@@ -27,7 +27,10 @@ def _quality_arm(args, kwargs, alias):
             if rate > 0 else 0)
     return {'quality': {'arm': arm, 'rate': rate, 'made': made,
                         'pending': tasks.filter(state='PENDING', arm=arm).count(),
-                        'cap': ingest.QUALITY_QUEUE_CAP}}
+                        'cap': ingest.QUALITY_QUEUE_CAP},
+            # Inside `carried_cuts()` v1 hands the guard's frontiers to the
+            # caller (BKD-9.2, not ported).
+            'carrying': ingest._carried.get() is not None}
 
 
 PREPARE = {
@@ -133,6 +136,118 @@ def write_tasks(writes, alias):
             new_ids[task_id] = AnalysisTask.objects.using(alias).create(**row).id
     for task_id in out.get('dropped', []):
         AnalysisTask.objects.using(alias).filter(id=new_ids.get(task_id, task_id)).delete()
+    # Solve tasks (the debt arm): new rows created, known ones updated.
+    from ..models import SolveTask
+    solve_ids = set(SolveTask.objects.using(alias).values_list('id', flat=True))
+    for row in out.get('solves', []):
+        row = dict(row)
+        solve_id = row.pop('id')
+        for name in ('created', 'leased_at', 'lease_heartbeat_at', 'completed'):
+            row[name] = _from_ms(row[name])
+        if solve_id in solve_ids:
+            SolveTask.objects.using(alias).filter(id=solve_id).update(**row)
+        else:
+            SolveTask.objects.using(alias).create(**row)
+    # Tombstones (PRI-1.7): v1 marks them with ``priority = DEAD``.
+    tombstones = out.get('tombstones') or []
+    if tombstones:
+        from .. import ingest
+        from ..models import Position
+        Position.objects.using(alias).filter(key__in=tombstones).update(priority=ingest.DEAD)
+    TASK_IDS.clear()
+    TASK_IDS.update(new_ids)
+
+
+# v2 task id -> Django id of the tasks the last write-back created; a result
+# naming a task ({"$task": id}) is decoded through it.
+TASK_IDS = {}
 
 
 WRITEBACK['ingest.request_analysis'] = write_tasks
+
+
+def _coverage(args, kwargs, alias):
+    """The queue, plus v1's scan order for the coverage arm (``-updated``)."""
+    from ..models import Position
+    out = _queue(args, kwargs, alias)
+    out['updated_order'] = list(Position.objects.using(alias).order_by('-updated').values_list('key', flat=True))
+    return out
+
+
+def _solves(args, kwargs, alias):
+    """The queue plus every ``SolveTask`` (times in epoch ms; no certificates)."""
+    from ..models import SolveTask
+    out = _queue(args, kwargs, alias)
+    rows = []
+    for row in SolveTask.objects.using(alias).order_by('id').values(
+            'id', 'position_id', 'campaign_id', 'goal', 'budget_stage', 'budget_nodes', 'state',
+            'machine', 'leased_at', 'lease_heartbeat_at', 'lease_token', 'lease_session', 'attempts',
+            'outcome', 'verified', 'reject_reason', 'searched_nodes', 'elapsed_seconds',
+            'solver_build', 'arm', 'created', 'completed'):
+        for name in ('created', 'leased_at', 'lease_heartbeat_at', 'completed'):
+            row[name] = _ms(row[name])
+        rows.append(row)
+    out['solves'] = rows
+    return out
+
+
+def _v1(fn):
+    """The v1 function behind an intercept wrapper (a preparer's own reads
+    are not the test's calls)."""
+    return getattr(fn, '__av2_original__', fn)
+
+
+def _priorities(args, kwargs, alias):
+    """What ``refresh_priorities_v1`` reads besides the graph: the stored
+    priorities (tombstones), the ACTIVE campaigns' votes, the root key, and
+    how old the pass cache is (seconds, or None)."""
+    import time
+    from .. import ingest
+    from ..models import Campaign, Position
+    cached = ingest._priority_refresh_cache.get('at')
+    return {
+        'priority': dict(Position.objects.using(alias).values_list('key', 'priority')),
+        'votes': {str(k): v for k, v in Campaign.objects.using(alias)
+                  .filter(state=Campaign.CState.ACTIVE).values_list('id', 'votes')},
+        'root': _v1(ingest.root_key)(),
+        'cache_age': (time.monotonic() - cached) if cached else None,
+        'started': time.monotonic(),
+    }
+
+
+def write_priorities(writes, alias):
+    """The changed priorities (bulk, as v1 writes them) and v1's bookkeeping
+    of a full pass: the refresh cache and ``_record_pass``."""
+    from .. import ingest
+    from ..models import Position
+    out = writes.get('$priorities')
+    if out is None:
+        return
+    for key, prio in out['changed'].items():
+        Position.objects.using(alias).filter(key=key).update(priority=prio)
+    started = _PRIORITY_STARTED.pop() if _PRIORITY_STARTED else None
+    import time
+    ingest._priority_refresh_cache['at'] = started if started is not None else time.monotonic()
+    _v1(ingest._record_pass)('full', out['scored'], started or time.monotonic(),
+                             delivered_at=timezone.now())
+
+
+# The monotonic start the preparer took, for the write-back's bookkeeping.
+_PRIORITY_STARTED = []
+
+
+def _priorities_prepared(args, kwargs, alias):
+    out = _priorities(args, kwargs, alias)
+    _PRIORITY_STARTED[:] = [out.pop('started')]
+    return out
+
+
+PREPARE['ingest.refresh_priorities'] = _priorities_prepared
+WRITEBACK['ingest.refresh_priorities'] = write_priorities
+
+
+for _name in ('ingest.next_tasks', 'ingest.enqueue_coverage_completion', 'ingest.enqueue_engine_debt'):
+    WRITEBACK[_name] = write_tasks
+PREPARE['ingest.next_tasks'] = _queue
+PREPARE['ingest.enqueue_coverage_completion'] = _coverage
+PREPARE['ingest.enqueue_engine_debt'] = _solves

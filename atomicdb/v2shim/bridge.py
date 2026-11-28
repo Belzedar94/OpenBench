@@ -23,6 +23,7 @@ A v1 value the v2 records cannot hold fails the call with ``V2Error``
 import datetime
 import decimal
 import importlib
+import inspect
 import json
 import os
 import re
@@ -146,6 +147,12 @@ def export_stubs():
         module = importlib.import_module(f'atomicdb.{name}')
         out.extend(f'{name}.{attr}' for attr, v in vars(module).items()
                    if isinstance(v, mock.NonCallableMock))
+        # A function a test defined put in its place (a spy that calls the
+        # real one): ``spy:module.name``.  The rule runs, but not through v1's
+        # function, so what the spy records would not happen on v2.
+        out.extend(f'spy:{name}.{attr}' for attr, v in vars(module).items()
+                   if inspect.isfunction(v)
+                   and (v.__module__ or '').startswith(('atomicdb.test', 'atomicdb.tests')))
     return sorted(out)
 
 
@@ -216,6 +223,11 @@ def decode(value, alias=None):
             return {_hashable(decode(v, alias)) for v in value['$set']}
         if '$tuple' in value and len(value) == 1:
             return tuple(decode(v, alias) for v in value['$tuple'])
+        if '$task' in value and len(value) == 1:
+            from ..models import AnalysisTask
+            from .prepare import TASK_IDS
+            task_id = TASK_IDS.get(value['$task'], value['$task'])
+            return AnalysisTask.objects.using(alias or _alias()).get(id=task_id)
         if '$outcome' in value:
             from ..ingest import RequestOutcome
             return RequestOutcome(value['$outcome'], **decode(value.get('detail') or {}, alias))
@@ -443,6 +455,8 @@ def call_v2(name, args=(), kwargs=None, alias=None):
     """Run the v2 entry ``name`` on the current database's rows."""
     kwargs = kwargs or {}
     original_args, original_kwargs = args, kwargs
+    from .prepare import TASK_IDS
+    TASK_IDS.clear()
     alias = alias or _alias()
     module = av2()
     started = time.perf_counter()

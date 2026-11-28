@@ -74,6 +74,30 @@ Adapters live in `crates/av2-shim/src/adapters.rs`:
 | `proof.refresh_proof_numbers` | `av2_proof::Proofs::refresh` | campaigns and `ProofNode` rows from the exported tables, v1's key order (`KeyOrdered`), `PROOF_*` constants as the test has them, solve gate from `ATOMICDB_SOLVE_GATE` (off by default); rows written back by (campaign, position) |
 | `ingest.request_analysis` | `av2_queue::QueueState::apply(Input::Request)` | tasks (epoch ms) and stored priorities from `prepare._queue`; deltas written back by `prepare.write_tasks`; returns v1's `RequestOutcome`; the both-flags `ValueError` |
 | `propagation_queue.drain_batch` | `av2_rules::climb` per closure source | golden cases; not the queue arms after the climb, the job summaries or `_after_commit` |
+| `ingest.next_tasks` | `av2_queue::RegretSelector` + `Input::Mint` | the regret path on the stored priorities (`prepare._queue`), tombstones imported; returns the PENDING tasks (`{"$task": id}`, decoded through `prepare.TASK_IDS`); the pn selector and the inline refresh fall back to v1 |
+| `ingest.enqueue_coverage_completion` | `arms::coverage_gap` + `Input::Arm(Coverage)` | scan in v1's `-updated` order (`prepare._coverage`) |
+| `ingest.enqueue_engine_debt` | `arms::scan_engine_debt` + `Input::Arm(Debt)` | candidates in key order; `SolveTask` rows from `prepare._solves`, new ones written back by `prepare.write_tasks` |
+| `ingest.refresh_priorities` | `av2_proof::priority::priorities` | the v1 engine (global regret walk from the start position); tombstones = stored `priority <= DEAD/2`; votes of ACTIVE campaigns; `top_k` returns v1's `_TopK` dict and writes nothing; otherwise changed priorities written back and the pass booked (`_priority_refresh_cache`, `_record_pass`) by `prepare.write_priorities`; `ATOMICDB_SELECTOR_V2` (bounded engine) falls back to v1 |
+
+**Partial ports fall back per call.** An adapter returns
+`EntryError::NotPorted` when the call asks for something v2 cannot be told
+about, and `intercept` runs that call on v1 (counted as a v1 call):
+
+- a v1 constant v2 hard-codes was patched by the test (`queue_constants_hold`,
+  `priority_constants_hold`, `rules_constants_hold`: e.g.
+  `SERVER_PICKED_MIN_NODES = 0`, `BACKED_ECHO_PLIES = 10**9`,
+  `BACKED_CYCLE_MAX_NODES = 0`);
+- a v1 loop internal was replaced by a function of the test (a spy:
+  `bridge.export_stubs` sends it as `spy:ingest._loop_at_best_exit`,
+  `ctx.spied`);
+- the ascent runs inside `ingest.carried_cuts()` (BKD-9.2, not ported);
+- `request_analysis` falls to `request_subtree` (Q-7.10; av2-queue answers
+  `saturated`);
+- a setting selects an engine that is not ported (`ATOMICDB_SELECTOR=pn`,
+  `ATOMICDB_INLINE_SELECTOR`, `ATOMICDB_SELECTOR_V2`).
+
+`won_line = ''` maps to NULL (v1's only reader, `enqueue_engine_debt`,
+excludes both).
 
 Loops are `V1Loops` with the `BACKED_LOOP_MAX_SECONDS` / `BACKED_CYCLE_MAX_SECONDS` the caller had
 (`adapters::loops_from`; a test that mocks `_loop_at_best_exit` out gets a
@@ -234,6 +258,19 @@ The 6: two need the breadth swap's expansion (stage (a)), one the carried
 cut (BKD-9.2), one a wall-clock loop budget, one disables a rule v2 has no
 switch for (`_without_the_rule` on the echo rule), one spies on
 `_loop_at_best_exit`'s arguments.
+
+### 28-Nov, third round
+
+With `next_tasks`, `enqueue_coverage_completion`, `enqueue_engine_debt`
+and `refresh_priorities` registered and the per-call fallbacks above:
+**282 of 1,314 portable tests pass on v2**, 0 `v2-fail`, 1,012 `v1-only`,
+18 `no-rule-call`, 2 skips, 0 broken. The six failures of the second round
+are gone: two run on v1 per call (a patched `BACKED_CYCLE_MAX_NODES`, the
+echo rule switched off through `BACKED_ECHO_PLIES`), two pass with their
+spied / carried call on v1 and the rest on v2, two (the breadth swap) fall
+to `request_subtree` and run on v1. Not registered: `request_subtree`
+(Q-7.10 not in av2-queue), the dn-repair and fragile arms (proof frontier,
+BKD-4 candidates), idle repair, autosolve and backlog (not ported).
 
 Golden, fresh sample (5,148 cases, 135 MB): echo 5,147 clean (1 v1
 error); `docs/golden-report.md` has the classification of the climbs that

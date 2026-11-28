@@ -121,7 +121,18 @@ def make_wrapper(name, original, routed):
             stats.v2_calls[name] = stats.v2_calls.get(name, 0) + 1
             # Still at depth 0: the follow-up calls an entry asks for
             # (``$calls``) are routed like the test's own calls.
-            return bridge.call_v2(name, args, kwargs)
+            try:
+                return bridge.call_v2(name, args, kwargs)
+            except bridge.V2Error as error:
+                if error.code != 'not_ported':
+                    raise
+                # The entry ports only part of the function (a branch, a
+                # setting): this call runs on v1 and counts as a v1 call.
+                stats.v2_calls[name] -= 1
+                if not stats.v2_calls[name]:
+                    del stats.v2_calls[name]
+                if stats.v2_errors:
+                    stats.v2_errors.pop()
         stats.v1_calls[name] = stats.v1_calls.get(name, 0) + 1
         if strict and not is_setup(name):
             raise NotPorted(f'{name} is not ported to v2 (ATOMICDB_V2_STRICT)')

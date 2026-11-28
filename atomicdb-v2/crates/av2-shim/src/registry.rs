@@ -184,6 +184,10 @@ pub static ENTRIES: &[Entry] = &[
         tables = ["atomicdb_proofcampaign", "atomicdb_proofnode"]
     ),
     entry!("ingest.request_analysis", crate::adapters::request_analysis),
+    entry!("ingest.next_tasks", crate::adapters::next_tasks),
+    entry!("ingest.enqueue_coverage_completion", crate::adapters::enqueue_coverage_completion),
+    entry!("ingest.enqueue_engine_debt", crate::adapters::enqueue_engine_debt),
+    entry!("ingest.refresh_priorities", crate::adapters::refresh_priorities),
     entry!("propagation_queue.drain_batch", crate::adapters::drain_batch, tables = ["atomicdb_propagationseed", "atomicdb_analysistask"]),
 ];
 
@@ -227,6 +231,12 @@ impl Ctx<'_> {
     /// Whether the caller had replaced `module.name` with a mock.
     pub fn stubbed(&self, module: &str, name: &str) -> bool {
         self.extra.stubbed.iter().any(|s| s.split_once('.') == Some((module, name)))
+    }
+
+    /// Whether the caller had replaced `module.name` with a function of its
+    /// own (`spy:module.name`, a spy that records and calls the real one).
+    pub fn spied(&self, module: &str, name: &str) -> bool {
+        self.extra.stubbed.iter().any(|s| s.strip_prefix("spy:").and_then(|s| s.split_once('.')) == Some((module, name)))
     }
 }
 
