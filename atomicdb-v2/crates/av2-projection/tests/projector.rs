@@ -7,6 +7,7 @@ use av2_facts::meta::{Meta, MetaOp};
 use av2_facts::{Clock, Closure, Fact, Opaque, RawJson};
 use av2_projection::query::MetaReader;
 use av2_projection::{FnResolver, LogTail, NoResolver, Projector};
+use av2_queue::backlog::{BacklogItem, ItemState};
 use av2_queue::model::{Ping, Pref, Task};
 use av2_queue::{Delta, Source, TState};
 use rusqlite::Connection;
@@ -283,6 +284,26 @@ fn closures_events_provenance_and_claims() {
     assert_eq!(c.query_row("SELECT COUNT(*) FROM db_event", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
 }
 
+fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {
+    let deltas = items
+        .iter()
+        .map(|&(id, pos, state, by)| Delta::BacklogItem {
+            item: Box::new(BacklogItem {
+                id,
+                backlog: "lost".into(),
+                pos,
+                state,
+                reason: String::new(),
+                adopted_by: by.into(),
+                adopted_at: (state == ItemState::Adopted).then_some(T0),
+                task: None,
+                added: T0,
+            }),
+        })
+        .collect();
+    queue(T0, "backlog", deltas)
+}
+
 #[test]
 fn people_ops() {
     let mut p = Projector::in_memory(Box::new(NoResolver)).unwrap();
@@ -324,18 +345,6 @@ fn people_ops() {
         vec![meta(T0, sug(1, 1, "First", "NEW")), meta(T0, sug(2, 2, "Second", "NEW")), meta(T0, sug(3, 1, "First fixed", "EDIT"))],
         vec![resolve(1, T0 + 10), resolve(2, T0 + 11), resolve(3, T0 + 12)],
         vec![meta(T0, sug(4, 2, "", "HIDE")), resolve(4, T0 + 13), meta(T0, sug(5, 1, "", "DEL")), resolve(5, T0 + 14)],
-        vec![meta(T0, MetaOp::BacklogAdd { backlog: "lost".into(), keys: vec![key(1), key(2), key(3), key(1)] })],
-        vec![meta(
-            T0,
-            MetaOp::BacklogState {
-                backlog: "lost".into(),
-                key: key(2),
-                state: "adopted".into(),
-                reason: String::new(),
-                adopted_by: "eve".into(),
-                task: Some(3),
-            },
-        )],
         vec![Fact::Meta(RawJson(r#"{"op":"from_the_future","at":1}"#.into()))],
     ];
     apply_all(&mut p, &frames);
@@ -352,25 +361,16 @@ fn people_ops() {
     // The reader over a file: write the same frames to a file projection.
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("meta.sqlite");
-    let mut q = Projector::open(&db, Box::new(NoResolver)).unwrap();
+    let mut q = Projector::open(&db, resolver()).unwrap();
     let rows = dump(p.conn());
     // Re-run on disk to read it through MetaReader.
     let frames2 = vec![
         vec![meta(T0, sug(1, 1, "First", "NEW")), meta(T0, sug(2, 2, "Second", "NEW")), meta(T0, sug(3, 1, "First fixed", "EDIT"))],
         vec![resolve(1, T0 + 10), resolve(2, T0 + 11), resolve(3, T0 + 12)],
         vec![meta(T0, sug(4, 2, "", "HIDE")), resolve(4, T0 + 13)],
-        vec![meta(T0, MetaOp::BacklogAdd { backlog: "lost".into(), keys: vec![key(1), key(2), key(3)] })],
-        vec![meta(
-            T0,
-            MetaOp::BacklogState {
-                backlog: "lost".into(),
-                key: key(2),
-                state: "adopted".into(),
-                reason: String::new(),
-                adopted_by: "eve".into(),
-                task: Some(3),
-            },
-        )],
+        // The backlog is queue state: its rows arrive whole, by position id.
+        vec![backlog(&[(1, 1, ItemState::Open, ""), (2, 2, ItemState::Open, ""), (3, 3, ItemState::Open, "")])],
+        vec![backlog(&[(2, 2, ItemState::Adopted, "eve")])],
     ];
     apply_all(&mut q, &frames2);
     drop(q);

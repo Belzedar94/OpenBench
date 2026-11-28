@@ -62,8 +62,8 @@ may derive it.
 | `RootRecord` | projection | meta `root_record` | |
 | `WatchedKey` | writer state + mirror | meta `watch_key` | The extremes need the list. |
 | `AliceGame` | projection | meta `alice_game` (whole-row upsert) | W5: the fun pages come last. |
-| `BacklogItem` | projection | meta `backlog_add`, `backlog_state` | The top-up reads the projection and turns adoptions into ordinary requests. |
-| `BacklogSubscription` | projection | meta `backlog_subscribe`, `backlog_checked` | |
+| `BacklogItem` | writer state (queue, Q-6.42) + mirror | queue `Delta::BacklogItem` | The queue names the position by id; the projection stores the key. |
+| `BacklogSubscription` | writer state (queue, Q-6.45) + mirror | queue `Delta::BacklogSub` | |
 
 The writer does not read any of the projection's derived rows
 (notifications, claim resolutions, per-account totals, event feeds).
@@ -87,7 +87,6 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
-- backlog: `backlog_add`, `backlog_state`, `backlog_subscribe`, `backlog_checked`
 - notifications: `notices_seen`, `notify_pref`
 - trust and claims: `trust_add`, `trust_remove`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
@@ -202,7 +201,7 @@ supplies:
 | `community_names()` | `community_names._load` (names in force, hidden; latest approval wins) |
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
-| `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box and top-up |
+| `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
 | `progress_latest()`, `progress_since(ms)`, `main_line_latest()`, `main_line_by_day(days)`, `root_extremes()`, `root_records(key)`, `watched_keys()` | roots page, home counters, root chart |
 | `applied_seq()`, `clock_ms()` | the version of the pages built from it (`SiteRead::page_version`) and the projection's lag |
 | `skipped()` | what the projector did not understand |

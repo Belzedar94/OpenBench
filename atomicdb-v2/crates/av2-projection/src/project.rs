@@ -368,16 +368,41 @@ impl Projector {
                         )?
                         .execute(params![account, machine, mode, serving.campaign, self.input_now(&rec.input)])?;
                 }
+                // The community backlog is queue state (Q-6.42, Q-6.45): its
+                // rows arrive whole.
+                Delta::BacklogItem { item } => self.upsert_backlog_item(item)?,
+                Delta::BacklogSub { sub } => {
+                    self.conn
+                        .prepare_cached(
+                            "INSERT OR REPLACE INTO backlog_subscription(id, username, backlog, batch_size, active, created, checked_at,
+                                 last_status, adopted_total)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        )?
+                        .execute(params![
+                            sub.id as i64,
+                            sub.username,
+                            sub.backlog,
+                            sub.batch_size,
+                            b(sub.active),
+                            sub.created,
+                            sub.checked_at,
+                            sub.last_status,
+                            sub.adopted_total as i64,
+                        ])?;
+                }
                 // Queue-internal state: tombstones, rate logs, dedup receipts,
-                // counters, configuration.  A dropped task is forgotten by
-                // the queue, not deleted: its history stays here.
+                // counters, configuration, arm cursors and memories.  A
+                // dropped task is forgotten by the queue, not deleted: its
+                // history stays here.
                 Delta::DropTask { .. }
                 | Delta::Dead { .. }
                 | Delta::ArmLog { .. }
                 | Delta::Receipt { .. }
                 | Delta::Counters { .. }
                 | Delta::SweepWaiting { .. }
-                | Delta::Config { .. } => {}
+                | Delta::Config { .. }
+                | Delta::Arms { .. }
+                | Delta::ArmSearched { .. } => {}
             }
         }
         for e in &rec.events {
@@ -549,6 +574,41 @@ impl Projector {
                 s.created,
                 s.completed,
                 seq as i64,
+            ])?;
+        Ok(())
+    }
+
+    fn upsert_backlog_item(&mut self, item: &av2_queue::backlog::BacklogItem) -> Result<()> {
+        // The queue names the position by id; v1 by key.  An unresolvable id
+        // keeps the key the row already had (imported rows).
+        let key = match self.key_of(item.pos)? {
+            Some(k) => k,
+            None => match self
+                .conn
+                .prepare_cached("SELECT key FROM backlog_item WHERE id = ?1")?
+                .query_row([item.id as i64], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                Some(k) => k,
+                None => return self.skip(self.applied, "backlog-item-without-key"),
+            },
+        };
+        let state = serde_json::to_value(item.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "open".into());
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO backlog_item(id, backlog, key, state, reason, adopted_by, adopted_at, task_id, added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?
+            .execute(params![
+                item.id as i64,
+                item.backlog,
+                key,
+                state,
+                item.reason,
+                item.adopted_by,
+                item.adopted_at,
+                item.task.map(|t| t as i64),
+                item.added,
             ])?;
         Ok(())
     }
@@ -817,38 +877,6 @@ impl Projector {
                     resolved_by,
                     at
                 ])?;
-            }
-            MetaOp::BacklogAdd { backlog, keys } => {
-                let mut st =
-                    c.prepare_cached("INSERT OR IGNORE INTO backlog_item(backlog, key, state, added) VALUES (?1, ?2, 'open', ?3)")?;
-                for k in keys {
-                    st.execute(params![backlog, k, at])?;
-                }
-            }
-            MetaOp::BacklogState { backlog, key, state, reason, adopted_by, task } => {
-                c.prepare_cached(
-                    "UPDATE backlog_item SET state = ?3, reason = ?4,
-                         adopted_by = CASE WHEN ?3 = 'adopted' THEN ?5 ELSE adopted_by END,
-                         adopted_at = CASE WHEN ?3 = 'adopted' THEN ?7 ELSE adopted_at END,
-                         task_id = COALESCE(?6, task_id)
-                     WHERE backlog = ?1 AND key = ?2",
-                )?
-                .execute(params![backlog, key, state, reason, adopted_by, task.map(|t| t as i64), at])?;
-            }
-            MetaOp::BacklogSubscribe { username, backlog, batch_size, active } => {
-                c.prepare_cached(
-                    "INSERT INTO backlog_subscription(username, backlog, batch_size, active, created) VALUES (?1, ?2, COALESCE(?3, 50), ?4, ?5)
-                     ON CONFLICT(username, backlog) DO UPDATE SET batch_size = COALESCE(?3, batch_size), active = ?4",
-                )?
-                .execute(params![username, backlog, batch_size, b(active), at])?;
-            }
-            MetaOp::BacklogChecked { username, backlog, status, adopted, deactivate } => {
-                c.prepare_cached(
-                    "UPDATE backlog_subscription SET checked_at = ?3, last_status = ?4, adopted_total = adopted_total + ?5,
-                         active = CASE WHEN ?6 = 1 THEN 0 ELSE active END
-                     WHERE username = ?1 AND backlog = ?2",
-                )?
-                .execute(params![username, backlog, at, status, adopted, b(deactivate)])?;
             }
             MetaOp::NoticesSeen { username, key, up_to } => {
                 c.prepare_cached(

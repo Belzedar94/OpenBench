@@ -18,7 +18,7 @@
 //! Who writes which op is part of the contract: an op whose table the writer
 //! reads (campaigns: the selector's bonus; trust: the trust gate; watched
 //! keys: the extremes) is logged by the writer as it changes its own state;
-//! the others (names, votes, backlog, notification marks) are inputs the HTTP
+//! the others (names, votes, notification marks) are inputs the HTTP
 //! layer hands to the writer, which logs them unchanged.  The projection
 //! never decides anything the writer reads.
 
@@ -33,9 +33,6 @@ fn proposed() -> String {
 }
 fn new_kind() -> String {
     "NEW".to_string()
-}
-fn yes() -> bool {
-    true
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -173,47 +170,6 @@ pub enum MetaOp {
         resolution: Option<String>,
         #[serde(default)]
         resolved_by: Option<String>,
-    },
-
-    // -------------------------------------------------------------- backlog
-    /// `BacklogItem`s offered (`manage.py atomicdb_backlog`); a key already
-    /// on that backlog is left as it is.
-    BacklogAdd {
-        backlog: String,
-        keys: Vec<String>,
-    },
-    /// One item changed state (`adopted` stamps `adopted_at`).
-    BacklogState {
-        backlog: String,
-        key: String,
-        state: String,
-        #[serde(default)]
-        reason: String,
-        #[serde(default)]
-        adopted_by: String,
-        #[serde(default)]
-        task: Option<u64>,
-    },
-    /// `BacklogSubscription` written (upsert by username and backlog).
-    BacklogSubscribe {
-        username: String,
-        backlog: String,
-        #[serde(default)]
-        batch_size: Option<u32>,
-        #[serde(default = "yes")]
-        active: bool,
-    },
-    /// A top-up looked at a subscription (`checked_at`, `last_status`, and
-    /// `adopted` more positions on `adopted_total`).
-    BacklogChecked {
-        username: String,
-        backlog: String,
-        status: String,
-        #[serde(default)]
-        adopted: u32,
-        /// The top-up turned the subscription off (backlog ran out).
-        #[serde(default)]
-        deactivate: bool,
     },
 
     // -------------------------------------------------------- notifications
