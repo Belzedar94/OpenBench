@@ -502,3 +502,79 @@ Two contracts for the loader that fills the store (found here):
 - floats must be parsed correctly rounded: `serde_json` without the
   `float_roundtrip` feature reads `221.45999999999998` one ulp off, and
   `seconds` then prints `221.46`.
+
+## v1 rule added after the spec: EXP-1.2 (to port with EXP-1 / POS-3)
+
+v1 PR #373 (`fix/expand-complete`, into `spell-runner`, 28-Nov, owner
+approval on Discord 13:11 UTC) adds a rule the spec does not have yet.  It
+belongs to whoever ports EXP-1 and POS-3 (the `landing` agent); this note is
+here instead of code to avoid touching that work.  Number proposed: EXP-1.2.
+
+- **Statement.** `mark_expanded_if_complete(pos, legal=None)`: when `pos` is
+  open (`UNKNOWN`) and unexpanded, has at least one legal move, and has an
+  edge on **every** legal move (`Edge(parent=pos, move_uci in legal)` covers
+  `legal`), set `pos.expanded = True` with a conditional update (only if the
+  row is still `expanded = False, status = 'UNKNOWN'`; a row closed or
+  expanded meanwhile is not touched and the call returns false).  Then the
+  side effects EXP-1.1 has on existing children, applied to the children of
+  those edges: revive every child with `priority <= DEAD/2` to `0.0`
+  (without touching `updated`), and, when `pos.reachable` (as read by the
+  caller), mark every unmarked child reachable.  No edge is written and no
+  position is created.  A node with one legal move and no edge for it is
+  left exactly as it was.  Returns whether it marked.  The caller climbs:
+  `backup_cascade([pos])` + `backup_backed_evals([pos, ...])` (the same
+  climb as `settle_linked_children`), so a node whose children allow it
+  closes at once (CAS-1.1 now sees `expanded = True`: every move loses /
+  every move draws) and its backed coverage becomes complete (BKD-4).
+- **Callers (every v1 path that writes edges outside `expand`).**
+  - `link_existing_children` (POS-3.1, and POS-3.2 through it): after the
+    insert, only when every `(uci, key)` it looked at was found (a partial
+    link costs the same SELECT + INSERT as before).  When it marks, its
+    return value is never empty (the closed linked children, or every linked
+    child when none is closed), so the caller's existing
+    `settle_linked_children` climb runs.  **This changes POS-3.1's "the node
+    stays `expanded = False`"** to "stays unexpanded while a legal move has no
+    edge".
+  - `_materialise_child` (click, `set_route`): when its `get_or_create` of
+    the parent's edge created the edge (`made`), it calls the rule on the
+    parent before the climbs; if it marked, the parent is climbed
+    (`backup_cascade([parent])` + `backup_backed_evals([parent])`) even when
+    the child is open, unless the `closed_below` climb from the child already
+    runs (that one re-reads the parent).  Argument `complete_parent=False`
+    skips it.
+  - `_request_children` (`api/request-children`) and `_request_moves` (the
+    move list): pass `complete_parent=False` per move and call
+    `_complete_parent(pos)` once after the loop, **also when no edge was
+    written** (a node already complete before the request is caught): mark,
+    then `settle_linked_children(pos)`.  Early returns (already solved, queue
+    full, bad input) skip it.
+  - `_relink_on_view` (POS-3.2): when every legal move already has its edge
+    (nothing missing), call the rule inside the same `atomic()` + swallowed
+    `DatabaseError` as the link, and climb with all parents if it marked.
+    Still gated by `ATOMICDB_LINK_CHILDREN_AT_CREATION` and the relink cache
+    entry, like the rest of POS-3.2.
+  - `_walk_pv_frontier` (Verify PV walk): when it created the edge from
+    `node`, call the rule on `node`; if it marked, climb `node`
+    (`backup_cascade([node])` + `backup_backed_evals([node])`) unless the
+    `closed_below` climb runs.
+  - Not called from the won-line chain (`_won_line_chain`,
+    `_materialise_stepwise`): every parent it writes an edge from is closed
+    by the same walk.
+- **Code (v1, after #373).** `atomicdb/ingest.py:mark_expanded_if_complete:739`,
+  `ingest.py:link_existing_children:631`, `ingest.py:_walk_pv_frontier:10110`,
+  `views.py:_materialise_child:4375`, `views.py:_complete_parent:4421`,
+  `views.py:_relink_on_view:5888`, `views.py:_request_children:3722`,
+  `views.py:_request_moves:3144`.
+- **Tests (v1).** `test_expand_complete.py` (12: the helper's missing-edge,
+  once-only, closed, stale-row and side-effect cases; request-children with
+  every reply closed closes the parent with no parent search; one reply
+  without an edge keeps it open and unexpanded; an open reply completes the
+  list without closing; the click on the last move closes the parent; a
+  click on an existing edge does not look; a node born with every child
+  closed closes at birth), `test_relink_on_view.py::RelinkOnViewTests::test_a_node_with_every_edge_is_marked_expanded_once`
+  (replaces `test_a_node_with_every_edge_costs_one_read`) and
+  `::test_linking_the_last_missing_children_marks_the_node_expanded`.
+- **Ordering.** After the edge that completes the list is written (for a
+  node born on a click: after its links, before the parent's edge; the climb
+  runs after both).  Determinism: the conditional update makes concurrent
+  markers idempotent; in the single-writer v2 it is a plain check-and-set.
