@@ -604,6 +604,7 @@ impl PipelineRules {
                 av2_landing::link::materialise_child(g, cfg, *parent, *mv, child, child_moves, parent_moves.as_ref())?
             }
             Door::Relink { pos, moves, .. } => av2_landing::link::relink_on_view(g, cfg, *pos, moves)?,
+            Door::Complete { pos, moves, .. } => av2_landing::link::complete_parent(g, *pos, moves)?,
             Door::Create { new, campaign, moves, .. } => {
                 let mut o = av2_landing::link::create_linked(g, cfg, new, *campaign, moves)?;
                 if let (Some(id), false) = (o.pos, o.linked.closed.is_empty()) {
