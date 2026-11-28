@@ -17,21 +17,9 @@ use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::conv::closure_is_independent;
 use serde_json::{Value, json};
 
-/// What the preparers established about the submission.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Verification {
-    /// A `PROVED` whose SOLVE certificate replayed (SOL-1).
-    Proof(Report),
-    /// A `DISPROVED_WHITE_WIN` whose survival certificate verified (SOL-3):
-    /// its report as v1 builds it (`root_tau`, `entry_clock`, `states`,
-    /// `edges`, `reachable`, `positions`, `verifier`).
-    Survival(Value),
-    /// A `PROVED` or `DISPROVED_WHITE_WIN` that did not verify, or came
-    /// without a certificate: v1's reason string.
-    Rejected(String),
-    /// `DISPROVED` or `UNKNOWN`: nothing to verify.
-    None,
-}
+/// What the preparers established about the submission (defined with the
+/// preparer, `av2_prepare::verdict::prepare_solve`).
+pub use av2_prepare::verdict::Verification;
 
 /// One solver result.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,8 +54,9 @@ pub struct SolveSummary {
     pub certificate_nodes: u64,
 }
 
+/// Python's `round(x, 4)`: the nearest 4-digit decimal.
 fn round4(x: f64) -> f64 {
-    (x * 10_000.0).round() / 10_000.0
+    format!("{x:.4}").parse().unwrap_or(x)
 }
 
 /// SOL-2.1 `apply_solve_result`, the tree half.
@@ -112,7 +101,7 @@ pub fn apply_solve_result(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut 
                        "depth": rep.depth, "bytes": r.certificate_bytes, "solver_seconds": r.solver_seconds}),
             );
             if g.core(r.pos).is_open() {
-                s.closed = close_by_certificate(g, env, r, rep)?;
+                s.closed = close_by_certificate(g, env, r.task, r.pos, r.goal, rep)?;
             } else {
                 s.upgraded = upgrade_by_certificate(g, out, r, rep)?;
             }
@@ -129,24 +118,26 @@ pub fn apply_solve_result(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut 
     Ok(s)
 }
 
-/// SOL-2.2 `_close_by_certificate`.
-fn close_by_certificate(g: &mut dyn GraphWrite, env: &mut ClimbEnv, r: &SolveResult, rep: &Report) -> Result<bool> {
-    let mut c = g.core(r.pos);
+/// SOL-2.2 `_close_by_certificate`: an open position closes with
+/// `closure = SOLVE`, `proof = ANDOR` and the certificate's slack (witness,
+/// distance and best move untouched).  Also CMD-3 `--close`.
+pub fn close_by_certificate(g: &mut dyn GraphWrite, env: &mut ClimbEnv, task: u64, pos: PosId, goal: Status, rep: &Report) -> Result<bool> {
+    let mut c = g.core(pos);
     if !c.is_open() {
         return Ok(false);
     }
-    c.set_status(r.goal, Closure::Solve, Proof::AndOr);
+    c.set_status(goal, Closure::Solve, Proof::AndOr);
     c.clock_slack = rep.clock_slack;
-    g.put_core(r.pos, c)?;
+    g.put_core(pos, c)?;
     emit_closure(
         g,
         env,
-        r.pos,
+        pos,
         vec![
             ("certificate_nodes".into(), json!(rep.nodes)),
             ("depth".into(), json!(rep.depth)),
             ("clock_slack".into(), json!(rep.clock_slack)),
-            ("task".into(), json!(r.task)),
+            ("task".into(), json!(task)),
         ],
     );
     Ok(true)

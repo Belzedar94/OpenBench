@@ -60,49 +60,97 @@ Differences from v1 that are not semantic: `CLOSURE_REVOKED.revived` is
 null and `.requeued` a boolean (tombstones and task ids are the queue's,
 D5); a TB-2.5 worker WDL with no tables configured is rejected without a
 `TB_REJECTED` event (production always has tables); the won-line walk is
-v1's step-by-step form (v1's batched form writes the same rows); SOL-3
-(survival certificate verification) is not ported yet: `apply_solve_result`
-takes its report as `Verification::Survival(report)`.
+v1's step-by-step form (v1's batched form writes the same rows); the
+queue's numbers of `CLOSURE_REVOKED` are settled by the writer (section 0b).
 
-## 0b. Interfaces for the `certs` agent (SOL-1..3, REV-1..4)
+## 0b. Certificates, revocation, trust and claims (SOL-1..3, REV-1..4, CLM-4, CMD)
 
-Solver certificates and revocation/trust are the `certs` agent's from
-28-Nov. A first port already exists (it was needed by MPV-3.1, which revokes
-a refuted witness): the agent owns these modules from now on, extends them
-and keeps their signatures stable for the landing, or changes them together
-with their callers.
+Owned by the `certs` agent from 28-Nov. The signatures the landing calls
+are unchanged; what was added is listed per module.
 
-| Module | What exists | Called by |
-|---|---|---|
-| `av2_closure::revoke` | `revoke_closure(g, env, out, seed, reason, requeue, mark_disputed) -> RevokeReport { revoked, requeued }` (REV-1.1), `clear_closure` (REV-1.2), `witness_runs_through` (REV-1.3), REV-1.4 as `Intent::Revive`, REV-3.1 as `Intent::DisputedReanalysis` | `mate::apply_prepared_line` (MPV-3.1), `solve` (SOL-2.4); later `verify_mates` / `recertify_mates` (CMD-1/2) |
-| `av2_closure::trust` | `TrustSet { gate, accounts }::account_trusted`, `delivering_account` (REV-2.1) | the landing (the `trusted` argument of `apply_prepared_line`) |
-| `av2_prepare::solve` | `compress`, `decompress` (SOL-1.1), `parse_header`, `verify_certificate[_limits]` -> `Report` (SOL-1.2..1.4) | the solver submit door, before the writer |
-| `av2_closure::solve` | `apply_solve_result(g, env, out, &SolveResult) -> SolveSummary` (SOL-2.1 tree half, SOL-2.2..2.5, SOL-3.4); `Verification::{Proof, Survival, Rejected, None}` | the solver submit door (attribution `SOLVE`) |
+| Module | Rules | API | Called by |
+|---|---|---|---|
+| `av2_prepare::solve` | SOL-1.1..1.4 | `compress`, `decompress`, `parse_header`, `verify_certificate[_limits]` -> `Report` (unchanged); `verify` (same, error as `Rejection`) | the solver submit door, before the writer; CMD-3 |
+| `av2_prepare::survive` | SOL-3.1..3.3, SOL-3.5 | `verify_certificate(text, root, SurvivalLimits) -> SurvivalReport` (rejection codes as v1), `verify_certificate_auto` (v1's routing for the `verifier` label), `declared_states`, `fortress_indicators`, `fortress_suspected`, `STAGE_BUDGETS` | the submit door; the solve scheduler |
+| `av2_prepare::verdict` | SOL-2.1 steps 1-2 | `prepare_solve(outcome, blob, root_fen, goal, native_present) -> Prepared { verification, certificate_bytes, verify_seconds }`; `Prepared::task_fields()` (the `SolveTask` columns), `rejected()`; `Verification` (re-exported as `av2_closure::solve::Verification`) | the submit door |
+| `av2_prepare::{container, py, rejection}` | SOL-1.1, Python string semantics | gzip as `gzip.GzipFile`, `int()`/`strip`/`split`/`repr` as Python | the verifiers |
+| `av2_closure::revoke` | REV-1.1..1.4, REV-3.1 | `revoke_closure(g, env, out, seed, reason, requeue, mark_disputed) -> RevokeReport` (unchanged), `revoke_closure_guarded`, `settle_revocation_event`, `plan_disputed_reanalysis -> Reanalysis` | `mate` (MPV-3.1), `solve` (SOL-2.4), `regrade` (CMD-1/2); the queue applies REV-3.1 |
+| `av2_closure::trust` | REV-2.1, SOL-2.6 | `TrustSet { gate, accounts, tb_trusted, staff }`: `account_trusted`, `trusted_submitter`, `apply(&TrustChange)`; `delivering_account` | the landing (`trusted` of `apply_prepared_line`), the submit door, TB-2.2 |
+| `av2_closure::claims` | CLM-4.1 | `ClaimBook`: `apply_intent(&Intent, provenance, now)`, `resolve(pos, status, now)`, `record`, `refute`, `open_on`, `take_changes`, serde snapshot + `restore` | the writer |
+| `av2_closure::solve` | SOL-2.1 tree half, SOL-2.2..2.5, SOL-3.4, REV-4.1 | `apply_solve_result(g, env, out, &SolveResult) -> SolveSummary` (unchanged), `close_by_certificate` (now public: CMD-3) | the writer, after the queue's `SolveSubmit` (attribution `SOLVE`) |
+| `av2_closure::regrade` | CMD-1, CMD-2, CMD-3 | `apply_mate_regrade(g, env, out, &MateRegrade) -> RegradeOutcome`, `regrade_candidates`, `mate_proof_seeds`, `budget_for_witness`, `already_certified_budget`, `recover_witness`, `certificate_rejected`, `close_by_stored_certificate` | the writer, one input per row of a `verify_mates` / `recertify_mates` / `verify_certificate` pass |
 
-Contracts the landing relies on:
+### What the writer does with the doors' output
 
-- `revoke_closure` runs the re-closing cascade itself (`backup_cascade` of
-  the revoked keys) and returns the revoked keys in revocation order, seed
-  first; the landing adds them to `revoked_here`.
-- Events go to `Out::events` with v1 kinds and payloads (`CLOSURE_REVOKED`,
-  `REVOKE_GUARD`, `MATE_PROOF_DISPUTED`, `SOLVE_*`, `PROOF_UPGRADED`,
-  `SURVIVE_VERIFIED`); work for others goes to `Out::intents`.
-- No door reads the clock: telemetry times (`verify_seconds`,
-  `solver_seconds`) are inputs.
+1. **Intents, in order, after each door call** (one input's intents before
+   the next input: a reanalysis one revocation asks for is absorbed by a later
+   closure, as in v1):
+   - `Revive { positions }` -> `av2_queue::Input::Revive`; count how many of
+     them were tombstones (`QueueState::is_dead` before reviving);
+   - `DisputedReanalysis { pos }` -> the queue applies
+     `revoke::plan_disputed_reanalysis(pending, visits, generations)`
+     (raise the highest-generation PENDING task to 2,000,000,000 and
+     `multipv = 2`, or create one at the first unused generation from
+     `max(visits, 0)`, source `AUTO`, never rate-limited). **The queue has no
+     input for this yet** (`av2-queue` to add);
+   - after a revocation's `Revive` (and its `DisputedReanalysis`, if any):
+     `revoke::settle_revocation_event(out, revived, requeued_task_id)`, which
+     writes v1's two numbers into `CLOSURE_REVOKED` (the door writes `null`
+     and a boolean);
+   - `RecordPendingClaim` / `RefutePendingClaims` -> `ClaimBook::apply_intent`
+     with the landing's closure provenance.
+2. **Every closure** (`Effects::node_closed`, CAS-7.1): besides
+   `Input::PositionClosed`, `ClaimBook::resolve(pos, status, now)`.
+3. **Trust** is writer state: `TrustSet` changed only by `TrustChange` inputs
+   (logged), read at each landing and submission.
 
-What is not done yet, for the `certs` agent:
+### Solver submissions (SOL-2.1, SOL-2.6)
 
-- SOL-3.1 to SOL-3.3: the survival certificate parser and verifier
-  (`atomicdb/survive.py`, its movegen budget, the native/reference routing)
-  producing the report `Verification::Survival` carries; SOL-3.5 (fortress
-  classifier, scheduling only).
-- SOL-2.1's `SolveTask` half (state machine, duplicate submit, telemetry
-  fields) and SOL-2.6 (the submit endpoint), with the queue.
-- Test ports beyond those in `crates/av2-closure/tests/doors.rs` and
-  `crates/av2-prepare/tests/solve.rs` (REV-1: 6 of 29; SOL-1: the 21
-  verifier tests as 7 grouped tests; SOL-2: 4); REV-4.1 is SOL-2.4.
-- CMD-1/2 (`verify_mates`, `recertify_mates`) and CMD-3 (`verify_certificate`)
-  as tools.
+The submit door (HTTP: agent `api`): authenticate, parse (outcome `PROVED`,
+`DISPROVED` or `UNKNOWN` only, as v1: `DISPROVED_WHITE_WIN` is refused at the
+door, Q7), certificate upload up to 4 MiB (413 above), then
+`prepare_solve(outcome, blob, position_fen, goal, native_present)` outside
+the writer. The writer applies the queue's `Input::SolveSubmit` (dup, lease
+checks, FAILED/COMPLETED, Q-2.59..2.61) and, for a COMPLETED submission,
+`apply_solve_result` under `SOLVE` attribution with
+`trusted_submitter = TrustSet::trusted_submitter(user)`.
+
+**For the queue (`av2-queue::SolveVerdict`)**: it carries `verified` and
+`reason` only; v1 also stores `certificate` (the blob), `certificate_bytes`,
+`certificate_nodes`, `certificate_format`, `survival_tau`, `survival_states`
+(`Prepared::task_fields()`), and `advisory_pn/dn`, `telemetry`. And
+`SOLVE_REJECTED` must be written once: the queue writes it today (with
+`pos` where v1 writes `key`), and `apply_solve_result` also writes it for a
+`Verification::Rejected`; the writer should call `apply_solve_result` only
+for COMPLETED submissions (as v1 returns early) and the queue's payload
+should use `key`.
+
+### Port notes
+
+- **Equivalence with v1** (v1's own code, run locally by the differential
+  tests): the verifiers on 2,345 scenarios (1,704 SOLVE, 641 survival:
+  random mates found in random games, v1's fixtures and mined certificate,
+  fortress boxes, each mutated 1-3 times), every answer identical (report,
+  or message and code) except 5 survival certificates whose states carry
+  castling rights without the pieces (FENs the library calls invalid: v2
+  refuses them as `state-not-canonical` before the movegen sees them, v1
+  rejects them later with another code). The writer halves on 260 random
+  graphs of real positions (121 revocations, 69 solver results, 36
+  `verify_mates` and 34 `recertify_mates` passes): closure columns, events,
+  tasks and tombstones identical in all 260.
+- **Outside FENs** go through `validate_fen` first: the certificate root
+  (SOLVE; with an expected root a different board/side/castling is "a
+  different position" first, as v1) and every survival state.
+- **D1**: the survival verifier's budget is v1's movegen count; v1's 120 s
+  timeout of the native tool is dropped. v2's verifier is native code
+  (100,000 positions/s, the native tool's speed), so it always runs;
+  `verify_certificate_auto` keeps v1's routing only for the `verifier` label.
+- **D3**: revocation queues parents in parent-list order, once per edge.
+- **Ported as is** (owner): the revocation asymmetry (keep test on raw
+  statuses, re-closing cascade with fresh context), Q9 double
+  `MATE_PROOF_DISPUTED` (the landing's), Q10 (no signal on an open
+  position), Q11 (upgrade of any non-ANDOR closure), Q7 (survival dead on the
+  wire).
 
 ## 1. The rules of chess are v1's library
 
@@ -213,6 +261,10 @@ cargo run --release -p av2-chess   --example bench     -- golden.jsonl 5000    #
 cargo run --release -p av2-tb      --example tbequiv   -- "DIR;DIR" --mmap g.jsonl
 cargo run --release -p av2-prepare --example mate_equiv   -- prod_mate.jsonl    # proofs vs v1, calibration
 cargo run --release -p av2-prepare --example zeroing_diff -- golden.jsonl...
+cargo run --release -p av2-prepare --example certs_bench                       # SOL-1/SOL-3 verifier speed
+cargo run --release -p av2-closure --example revoke_bench                       # REV-1 speed
+cargo test -p av2-prepare --test v1diff_certs                                    # verifiers vs v1 (verifiers_v1.json)
+cargo test -p av2-closure --test v1diff_certs_graph                              # REV/SOL-2/CMD vs v1 (graph_v1.json)
 ```
 
 Golden data: `crates/av2-chess/tools/golden.py` (positions, from a FEN list

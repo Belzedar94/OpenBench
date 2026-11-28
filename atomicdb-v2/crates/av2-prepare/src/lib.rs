@@ -8,17 +8,25 @@
 //! - [`tb`] (TB-2.2, TB-2.3, TB-3.1): validating a worker's WDL against the
 //!   server's tables, the server's own TB closure of a searched position,
 //!   and lines that end in a won ending.
+//! - [`solve`], [`survive`], [`verdict`] (SOL-1, SOL-3, SOL-2.1 steps 1-2):
+//!   the solver and survival certificates, replayed in full, and what a
+//!   solver submission's verification hands the queue and the writer.
 //! - [`FsfZeroing`]: `av2_rules::exact::Zeroing` answered by the
 //!   Fairy-Stockfish build, as v1's `logic.is_zeroing` does.
 //!
 //! Events v1 writes as `DBEvent` rows (`TB_REJECTED`, `TB_LINE_REJECTED`) are
 //! returned as [`Event`] values for the writer to log.
 
+pub mod container;
 pub mod line;
 pub mod mate;
+pub mod py;
+pub mod rejection;
 pub mod route;
 pub mod solve;
+pub mod survive;
 pub mod tb;
+pub mod verdict;
 
 use av2_model::Move;
 use serde_json::{Map, Value};
