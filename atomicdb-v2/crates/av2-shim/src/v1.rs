@@ -124,7 +124,7 @@ pub fn normalise(column: &str, v: &Value) -> Value {
     }
     match (column, v) {
         ("time_invested", Value::Number(n)) => n.as_f64().and_then(Number::from_f64).map(Value::Number).unwrap_or_else(|| v.clone()),
-        ("closure" | "proof" | "best_move" | "backed_move", Value::String(s)) if s.is_empty() => Value::Null,
+        ("closure" | "proof" | "best_move" | "backed_move" | "won_line", Value::String(s)) if s.is_empty() => Value::Null,
         _ => v.clone(),
     }
 }
@@ -280,7 +280,9 @@ fn apply_one(enc: &mut Encoded, column: &str, v: &Value) -> Result<(), MapError>
                 _ => return Err(err(column, v, "not a number")),
             }
         }
-        "won_line" => enc.won_line = as_text(column, v)?.map(|s| s.as_bytes().to_vec()),
+        // v1 treats '' and NULL alike (the only reader, `enqueue_engine_debt`,
+        // excludes both): no witness.
+        "won_line" => enc.won_line = as_text(column, v)?.filter(|s| !s.is_empty()).map(|s| s.as_bytes().to_vec()),
         "last_analysis" => {
             let n = normalise_json(v);
             enc.analysis = if n.is_null() { None } else { Some(serde_json::to_vec(&n).expect("JSON serialises")) };

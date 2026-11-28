@@ -35,7 +35,7 @@ and FIFO cascade pops.
 |---|---|---|---|---|
 | CAS-1.1 (proofs file) `backup_status` | `exact::backup_status` | yes | unit table; through the cascade (step 4) | none |
 | CAS-1.2 (proofs file) `backup_eval` | `exact::backup_eval` | yes | unit | none (no rule of the port calls it; kept for parity) |
-| DTM-5.1 `is_zeroing` | `exact::Zeroing` trait, `exact::BoardZeroing` | yes | `test_clock_slack.py::ZeroingTests` 2/2; differential vs the engine library, 0 of 9,994,032 pairs differ (`tests/zeroing_vs_engine.rs`) | v1 asks the pinned Fairy-Stockfish build for the halfmove counter after the move; the default oracle reads the parent's board (pawn move or capture of an occupied square, which is the atomic rule: en passant and promotions are pawn moves, castling never captures). A caller with the engine library can plug it in through the trait. |
+| DTM-5.1 `is_zeroing` | `exact::Zeroing` trait, `exact::BoardZeroing` | yes | `test_clock_slack.py::ZeroingTests` 2/2; differential vs the engine library, 0 of 9,994,032 pairs differ (`tests/zeroing_vs_engine.rs`); Chess960 castling fixed after stage-a's production check (`chess960_castling_resets_nothing`) | v1 asks the pinned Fairy-Stockfish build for the halfmove counter after the move; the default oracle reads the parent's board (pawn move or capture of an occupied square, which is the atomic rule: en passant and promotions are pawn moves, castling never captures). A caller with the engine library can plug it in through the trait. |
 | DTM-5.2 `edge_slack` | `exact::edge_slack` | yes | `SlackRecurrenceTests` (2) | Takes the zeroing answer instead of `(fen, uci)`. |
 | DTM-5.3 `edge_supports` | `exact::edge_supports` | yes | unit | as DTM-5.2 |
 | DTM-5.4 `minimax_slack` | `exact::minimax_slack` | yes | `SlackRecurrenceTests` (2) | as DTM-5.2 |
@@ -59,7 +59,7 @@ landing): `ProofRunTests` (MPV-2.1), `TablebaseDtzTests` (TB-2.4),
 | Rule | Rust | Ported | Tests | Deviations |
 |---|---|---|---|---|
 | DTM-4.1 `_own_witness_plies` | `read::own_witness` | yes | through DTM-1/2 (`OwnWitnessTests`, `LoserWitnessFloorTests`) | none |
-| DTM-1.1 winner's distance, `_witness_rank` | `distance::mate_distance_refresh` | yes | `test_mate_distance.py`: `ReportedShapeTests` 2/2 cascade tests, `OwnWitnessTests` 3/3 (the third with the revocation replaced by the reopened child it leaves), `UnnameableDistanceTests` 1/1; `tests.py::DtmRefineTests` 1/1; `test_chain_link_distance.py::EquivalentWitnessTests` (recurrence half) | Distances are `u16` in the record: a value past 65,534 saturates (only an inflating loop gets there, and DTM-3 plus the rewrite limit stop it long before).  **Deviation (golden case `…6833442`, 28-Nov)**: when the distance does not change, v1 keeps the stored `best_move` unless the better child is certified, even if the stored move's own child no longer gives the distance; a line that lengthens and shortens within one batch (FIFO pops, D3) then leaves a mate in 19 pointing at a mate in 20.  The port keeps the stored move only while its child still gives the distance (`cascade_dtm.rs`: `a_stored_move_that_no_longer_gives_the_distance_is_replaced`, `..._still_gives_the_distance_stays`; `av2-golden` `port_differences.rs`).  Ties between moves that both give the distance (`…4677240`, f7f8q vs f7f8r, and three more) keep whichever was stored first: refresh order, D3, both answers consistent. |
+| DTM-1.1 winner's distance, `_witness_rank` | `distance::mate_distance_refresh` | yes | `test_mate_distance.py`: `ReportedShapeTests` 2/2 cascade tests, `OwnWitnessTests` 3/3 (the third with the revocation replaced by the reopened child it leaves), `UnnameableDistanceTests` 1/1; `tests.py::DtmRefineTests` 1/1; `test_chain_link_distance.py::EquivalentWitnessTests` (recurrence half) | Distances are `u16` in the record: a value past 65,534 saturates (only an inflating loop gets there, and DTM-3 plus the rewrite limit stop it long before).  **Deviation (golden case `…6833442`, 28-Nov)**: when the distance does not change, v1 keeps the stored `best_move` unless the better child is certified, even if the stored move's own child no longer gives the distance; a line that lengthens and shortens within one batch (FIFO pops, D3) then leaves a mate in 19 pointing at a mate in 20.  The port keeps the stored move only while its child, **or the node's own line**, still gives the distance (`cascade_dtm.rs`: `a_stored_move_that_no_longer_gives_the_distance_is_replaced`, `..._still_gives_the_distance_stays`, `a_stored_move_backed_by_the_own_line_stays`; `av2-golden` `port_differences.rs`, both fixtures).  The first version (#366) also replaced moves the own MATE_PV line backs, 14 rewrites v1 does not make (golden case `…4247874`, fresh sample 1,003 to 989 clean), and repaired contradictions stored before the batch, which v1 keeps.  Narrowed the same day: the repair applies only to a row the cascade has already rewritten in this batch (`DtmOpts::repair`), and never when the own line gives the distance.  Fresh sample (1,065 drain cases): pure v1 rule 1,003 clean, this rule **1,001**.  The #366 case's `best_move`/`backed_move` now match v1 (it stays a diff on two `time_invested` fields of another port).  The 2 cases that are no longer clean (`…5027665`, `…5868353`) are the same transient hitting v1 itself: v1 ends with `mate_in` 27 and `best_move` c5c6 (a mate in 31), or 13 and c1c8 (15), and v2 writes the move the distance comes from.  Dropping the deviation altogether gives back exact v1 parity (1,003) with #366's contradiction; that choice is the owner's.  Ties between moves that both give the distance (`…4677240`, f7f8q vs f7f8r, and three more) keep whichever was stored first: refresh order, D3, both answers consistent. |
 | DTM-2.1 loser's distance | `distance::loser_distance` | yes | `AndMirrorTests` 2/2, `LoserWitnessFloorTests` 3/3 cascade tests, `tests.py::DtmTests` 2/2 | as DTM-1.1 |
 
 Not ported here: the `backfill_mate_distance` command tests (CMD-4, phase 3:
@@ -122,7 +122,7 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 |---|---|---|---|---|
 | BKD-1.1 decided child | `backed::child_contribution` | yes | `test_backup_echo.py::ContributionTests::test_a_proven_child_is_never_an_echo`, `test_backed_eval.py::BackedGuardTests::test_solved_children_enter_with_their_truth_value` | none |
 | BKD-1.2 open child | `backed::child_contribution` | yes | `ContributionTests` 4/4, `test_quality_tolerance.py` | none |
-| BKD-1.3 echo | `config::BACKED_ECHO_PLIES` | yes | `ContributionTests::test_an_echo_is_read_as_the_childs_own_measure`; the two `EchoFamilyTests` need the best-exit rule (LOOP-4, step 14) | The echo bound is a constant (v1's test patches it). |
+| BKD-1.3 echo | `backed::child_contribution_with`, `RulesConfig::echo_plies` (default `config::BACKED_ECHO_PLIES`) | yes | `ContributionTests::test_an_echo_is_read_as_the_childs_own_measure`; `EchoFamilyTests` (the one that sets `BACKED_ECHO_PLIES = 10 ** 9` runs through the shim's config) | The bound is configuration: `RulesConfig::echo_plies` for the ascent, `LoopCosts::echo_plies` for the children the loop rules re-read (kept equal; the shim sets both from v1's constant).  `stale_backed_rows` keeps the default. |
 | BKD-2.1 comparisons, quality tolerance | `conv::better_for_mover`, `backed::BACKED_QUALITY_TOLERANCE_DEN` | yes | `test_quality_tolerance.py` 17/17, ties tests | `quality < own * 0.5` is computed exactly as `2 * quality < own` (same answers for integers). |
 | BKD-3.1 `is_floor` | `backed::is_floor` | yes | `test_backprop_floor.py::FloorTests` 8/8 | none |
 | BKD-3.2 `_showcase_lines` | `backed::showcase_of` | yes | unit, FloorTests | A head that is not a UCI move is dropped (it can name no child, so no comparison changes). |
@@ -202,9 +202,15 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
   (`AV2_ZEROING_GAMES=10000`): 580,550 positions, 9,994,032 (FEN, move)
   pairs, 3,499,167 zeroing, 182,718 captures, 36,556 promotions, 965 en
   passant, 15,141 castling moves: **0 disagreements**.  `cargo test` runs
-  120 games (124,308 pairs, 2 s).  The board oracle stays the default; the
-  engine one can be plugged in through `exact::Zeroing` if a variant ever
-  needs it.
+  120 games (124,308 pairs, 2 s).  Random games start from the standard
+  position, so they never castle Chess960-style: **stage-a's check (#368)
+  on 2,053,979 legal moves of 90,137 production positions found 14
+  disagreements, all Chess960 castling** in the tree's Chess960 starts
+  (`c1c1`, `d1c1`: the king onto, or staying beside, its own rook was read
+  as a capture).  Fixed (28-Nov): a king never captures in atomic chess, so
+  a king move resets nothing; `chess960_castling_resets_nothing` checks three
+  such positions move by move against the engine.  The board oracle stays the
+  default; the engine one can be plugged in through `exact::Zeroing`.
 - The golden cases: done with the `shim` agent's `av2-golden` (below).
 
 ## Steps 11 and 12: repetition marking and returning lines
@@ -218,7 +224,7 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 | LOOP-2.3 `_line_verdict` | `repetition::line_verdict` | yes | `test_explorer_repetition_rows.py::BackupPinTests` (in `loops_pointer.rs`), `NoWayOutTests` | none |
 | LOOP-6.1 a repetition settles only a complete node | `backed::backed_for` (step 7) | yes | `RepetitionZeroContractTests` | none |
 | BKD-6.4 grounding with `returns`/`circular`, BKD-7.2 steps 2 and 4, BKD-7.6 settling look | `ascent::decide_level` with `V1Loops` | yes | `test_pointer_loop_grounding.py` 4/4, `test_repetition_progress.py` | none |
-| VIEW-3.1 `line_moves`, `repetition_moves` | not ported (read side, phase 5; the tests build it from the ported pieces) | no | | |
+| VIEW-3.1 `line_moves` (with `_returning_path`, `_line_exit`) | `av2_view::lines::line_moves` (crate `av2-view`) | yes | `av2-view/tests/lines.rs` (returning row with path and exit, repetition on the route, the query row); the api-golden fixture (below) | D1: one table may spend `cycle_budget` units and a request's tables share `LINE_WALK_REQUEST_UNITS` (1.5 s of v1's clock), instead of wall-clock deadlines. |
 
 ## Steps 13 and 14: pointer loops and the best exit
 
@@ -231,8 +237,10 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 
 Skipped (with reasons in the test files): tests through views, the API,
 commands, query counts; `WaitingTests::test_the_wheel_of_the_report_in_miniature`
-(patches `_rows_that_wait` away); the echo test that patches
-`BACKED_ECHO_PLIES`; the request deadline of `line_moves` (read side).
+(patches `_rows_that_wait` away: since #364 the shim honours it as
+`RulesConfig::waiting`); the echo test that patches `BACKED_ECHO_PLIES`:
+honoured since `RulesConfig::echo_plies`; the request deadline of
+`line_moves` (read side, `av2-view`).
 
 ### D1 calibration: the two wall-clock budgets as counted steps
 
@@ -449,3 +457,136 @@ rows are noisy; the pipeline rows are the real rules on a young graph
 (shallow climbs), not the production slice.  The post-commit proof replay
 runs on the writer thread between commits; moving it to its own thread is
 the next lever if batches grow.
+
+## The read side: `av2-view` (rules-spec section 11, VIEW)
+
+`crates/av2-view`, a pure library over any `GraphRead` (the store's
+reader) plus a `ViewSource` for what lives outside the graph (the deepest
+COMPLETED budget of a position, the opening catalog), for the website and
+the API alike:
+
+| Rule | Rust | Notes |
+|---|---|---|
+| VIEW-1.1 one number per node | `source::Pos::best_known_eval`, `query::query_block` | `score` and every row quote `best_known_eval`; `point` keeps the own eval |
+| VIEW-2.1 the move table | `moves::child_moves` | rank, tiers, mate distances, floors (`refuses_floor`), `borrowed` (`_own_line_values`), repetition and returning rows; ties by `(-rank, floor, uci != first, uci)` |
+| VIEW-2.2 header move, arrow, API `best_move` | `moves::header_move`, `first_among_equals`, `arrow_move` | |
+| VIEW-3.1 rows valued on the route | `lines::line_moves` | the backup's own marking and valuation; D1 counted budgets |
+| VIEW-2 sign flips, analysis block | `query::analysis_block`, `info_fields` | stored lines flipped to the side to move, pass summaries passed through in their stored key order |
+| endpoints | `api::api_query`, `api_principal_variations`, `api_backed_source` (`api::get` by path) | status and body text; headers, CSRF and nginx are the HTTP layer's |
+| `_parse_public_fen` | `fen::parse_public_fen` | |
+| `JsonResponse` bytes | `json::Json::dumps` | `", "`/`": "`, `ensure_ascii`, Python float `repr`, key order |
+
+**Checked against v1's recorded answers** (`av2-view/tests/api_golden.rs`,
+the api-golden fixture `tests/golden/v1-20261128/`, 28-Nov): the fixture's
+rows (200 positions, their edges, children and searched budgets) loaded into
+a graph, every recorded request about one of them answered and compared byte
+for byte:
+
+| Recorded answers | Byte-identical |
+|---|---:|
+| `api/query`, plain, on the 196 consistent positions | **216/216** (all 196 positions) |
+| `api/backed-source` whose walk stays inside the fixture | **46/46** |
+| `api/principal-variations` whose lines stay inside the fixture | **14/14** |
+| refusals (400 invalid fen, 404 unknown position), all three endpoints | **43/43** |
+| `api/query?opening=1` (no opening catalog in the fixture) | 1/30 |
+| walks below the fixture (backed-source 30, principal-variations 70) | 15/100 |
+| positions that moved between the recording and the read | 20/127 |
+
+The fixture has no repetition or returning row (its rows stop at the
+children); `tests/lines.rs` covers those shapes.  `AV2_VIEW_ACTUAL=<path>`
+writes the answers as a recording for `av2-compat compare --mode snapshot
+--strict-order --bytes`.
+
+Two contracts for the loader that fills the store (found here):
+- the JSON columns (`last_analysis`, `analysis_passes`) must be stored with
+  v1's key order and number text: the pass summaries go back out verbatim,
+  and `av2-shim`'s re-encoding through `serde_json` sorts keys;
+- floats must be parsed correctly rounded: `serde_json` without the
+  `float_roundtrip` feature reads `221.45999999999998` one ulp off, and
+  `seconds` then prints `221.46`.
+
+## v1 rule added after the spec: EXP-1.2 (to port with EXP-1 / POS-3)
+
+v1 PR #373 (`fix/expand-complete`, into `spell-runner`, 28-Nov, owner
+approval on Discord 13:11 UTC) adds a rule the spec does not have yet.  It
+belongs to whoever ports EXP-1 and POS-3 (the `landing` agent); this note is
+here instead of code to avoid touching that work.  Number proposed: EXP-1.2.
+
+- **Statement.** `mark_expanded_if_complete(pos, legal=None)`: when `pos` is
+  open (`UNKNOWN`) and unexpanded, has at least one legal move, and has an
+  edge on **every** legal move (`Edge(parent=pos, move_uci in legal)` covers
+  `legal`), set `pos.expanded = True` with a conditional update (only if the
+  row is still `expanded = False, status = 'UNKNOWN'`; a row closed or
+  expanded meanwhile is not touched and the call returns false).  Then the
+  side effects EXP-1.1 has on existing children, applied to the children of
+  those edges: revive every child with `priority <= DEAD/2` to `0.0`
+  (without touching `updated`), and, when `pos.reachable` (as read by the
+  caller), mark every unmarked child reachable.  No edge is written and no
+  position is created.  A node with one legal move and no edge for it is
+  left exactly as it was.  Returns whether it marked.  The caller climbs:
+  `backup_cascade([pos])` + `backup_backed_evals([pos, ...])` (the same
+  climb as `settle_linked_children`), so a node whose children allow it
+  closes at once (CAS-1.1 now sees `expanded = True`: every move loses /
+  every move draws) and its backed coverage becomes complete (BKD-4).
+- **Callers (every v1 path that writes edges outside `expand`).**
+  - `link_existing_children` (POS-3.1, and POS-3.2 through it): after the
+    insert, only when every `(uci, key)` it looked at was found (a partial
+    link costs the same SELECT + INSERT as before).  When it marks, its
+    return value is never empty (the closed linked children, or every linked
+    child when none is closed), so the caller's existing
+    `settle_linked_children` climb runs.  **This changes POS-3.1's "the node
+    stays `expanded = False`"** to "stays unexpanded while a legal move has no
+    edge".
+  - `_materialise_child` (click, `set_route`): when its `get_or_create` of
+    the parent's edge created the edge (`made`), it calls the rule on the
+    parent before the climbs; if it marked, the parent is climbed
+    (`backup_cascade([parent])` + `backup_backed_evals([parent])`) even when
+    the child is open, unless the `closed_below` climb from the child already
+    runs (that one re-reads the parent).  Argument `complete_parent=False`
+    skips it.
+  - `_request_children` (`api/request-children`) and `_request_moves` (the
+    move list): pass `complete_parent=False` per move and call
+    `_complete_parent(pos)` once after the loop, **also when no edge was
+    written** (a node already complete before the request is caught): mark,
+    then `settle_linked_children(pos)`.  Early returns (already solved, queue
+    full, bad input) skip it.
+  - `_relink_on_view` (POS-3.2): when every legal move already has its edge
+    (nothing missing), call the rule inside the same `atomic()` + swallowed
+    `DatabaseError` as the link, and climb with all parents if it marked.
+    Still gated by `ATOMICDB_LINK_CHILDREN_AT_CREATION` and the relink cache
+    entry, like the rest of POS-3.2.
+  - `_walk_pv_frontier` (Verify PV walk): when it created the edge from
+    `node`, call the rule on `node`; if it marked, climb `node`
+    (`backup_cascade([node])` + `backup_backed_evals([node])`) unless the
+    `closed_below` climb runs.
+  - Not called from the won-line chain (`_won_line_chain`,
+    `_materialise_stepwise`): every parent it writes an edge from is closed
+    by the same walk.
+- **Code (v1, after #373).** `atomicdb/ingest.py:mark_expanded_if_complete:739`,
+  `ingest.py:link_existing_children:631`, `ingest.py:_walk_pv_frontier:10110`,
+  `views.py:_materialise_child:4375`, `views.py:_complete_parent:4421`,
+  `views.py:_relink_on_view:5888`, `views.py:_request_children:3722`,
+  `views.py:_request_moves:3144`.
+- **Tests (v1).** `test_expand_complete.py` (12: the helper's missing-edge,
+  once-only, closed, stale-row and side-effect cases; request-children with
+  every reply closed closes the parent with no parent search; one reply
+  without an edge keeps it open and unexpanded; an open reply completes the
+  list without closing; the click on the last move closes the parent; a
+  click on an existing edge does not look; a node born with every child
+  closed closes at birth), `test_relink_on_view.py::RelinkOnViewTests::test_a_node_with_every_edge_is_marked_expanded_once`
+  (replaces `test_a_node_with_every_edge_costs_one_read`) and
+  `::test_linking_the_last_missing_children_marks_the_node_expanded`.
+- **Ordering.** After the edge that completes the list is written (for a
+  node born on a click: after its links, before the parent's edge; the climb
+  runs after both).  Determinism: the conditional update makes concurrent
+  markers idempotent; in the single-writer v2 it is a plain check-and-set.
+
+## Documented deviations (expected differences for the shadow differ)
+
+Differences between v1 and v2 that are decided and expected.  A shadow
+run that compares v2's writes with v1's (agent `shadow-diff`) classifies a
+difference by these signatures before calling it a failure.
+
+| Id | Rule | Signature (machine-checkable, on the rows after the batch) | Decision |
+|---|---|---|---|
+| DEV-DTM-1 | DTM-1.1 `mate_distance_refresh` | P is decisive with `mate_in = m` in **both** v1 and v2 and P's `best_move` differs; with `C1` = the child of v1's `best_move` and `C2` = the child of v2's `best_move`: `C1.status == P.status` and `C1.mate_in != m - 1` (v1's row is inconsistent: its move does not give its distance), while `C2.status == P.status` and `C2.mate_in == m - 1`.  The `backed_move` of P may differ in the same way (the ascent ties on the decided child). | Owner, 28-Nov: keep. A v1 row whose `best_move` contradicts its `mate_in` is a v1 bug, and bug fixes are allowed under the freeze.  Seen in the fresh golden sample: `…5027665` (v1 27 next to a mate in 31 through c5c6; v2 f5g6), `…5868353` (v1 13 next to c1c8, a mate in 15; v2 c1d1). |

@@ -1,0 +1,349 @@
+//! The writer's half of a landing: `ingest_analysis` (spec section 2.2) and
+//! the parts of `apply_job` that write (section 2.1 steps 6 and 7), on the
+//! batch overlay.  Pure: a function of the graph and the prepared input.
+
+use crate::claims::{ClaimMode, ClaimOutcome, seed_claim};
+use crate::landing::Landing;
+use crate::prepare::{PreparedLanding, TbPlan};
+use crate::showcase;
+use av2_closure::Out;
+use av2_expand::Expansion;
+use av2_model::{BlobRef, Edge, GraphRead, GraphWrite, Key, Move, PosId};
+use av2_prepare::tb::ServerTables;
+use av2_rules::RulesError;
+use av2_rules::climb::ClimbEnv;
+use serde_json::{Map, Value, json};
+
+/// A number as Python compares it (`int` or `float`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PyNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl PyNum {
+    /// `None` for JSON null; `Err` for a value Python would not compare with
+    /// an int (a string, a list...).
+    pub fn of(v: &Value) -> Result<Option<PyNum>, RulesError> {
+        Ok(match v {
+            Value::Null => None,
+            Value::Bool(b) => Some(PyNum::Int(*b as i64)),
+            Value::Number(n) => Some(match n.as_i64() {
+                Some(i) => PyNum::Int(i),
+                None => PyNum::Float(n.as_f64().unwrap_or(f64::NAN)),
+            }),
+            other => return Err(RulesError::Rejected(format!("eval_cp {other} is not a number"))),
+        })
+    }
+    fn f(self) -> f64 {
+        match self {
+            PyNum::Int(i) => i as f64,
+            PyNum::Float(f) => f,
+        }
+    }
+    pub fn gt(self, o: PyNum) -> bool {
+        match (self, o) {
+            (PyNum::Int(a), PyNum::Int(b)) => a > b,
+            _ => self.f() > o.f(),
+        }
+    }
+    pub fn lt(self, o: PyNum) -> bool {
+        match (self, o) {
+            (PyNum::Int(a), PyNum::Int(b)) => a < b,
+            _ => self.f() < o.f(),
+        }
+    }
+    pub fn ne(self, o: PyNum) -> bool {
+        match (self, o) {
+            (PyNum::Int(a), PyNum::Int(b)) => a != b,
+            _ => self.f() != o.f(),
+        }
+    }
+    /// Django's `IntegerField` (`int(value)`), on the v2 16-bit column.
+    pub fn to_cp(self) -> Result<i16, RulesError> {
+        let i = match self {
+            PyNum::Int(i) => i,
+            PyNum::Float(f) if f.is_finite() => f.trunc() as i64,
+            PyNum::Float(f) => return Err(RulesError::Rejected(format!("eval_cp {f} is not an integer"))),
+        };
+        i16::try_from(i)
+            .ok()
+            .filter(|v| *v != av2_model::record::NO_CP)
+            .ok_or_else(|| RulesError::Rejected(format!("eval_cp {i} does not fit the record")))
+    }
+}
+
+/// `better for the mover` (`>` for White, `<` for Black).
+fn better(stm_white: bool, a: PyNum, b: PyNum) -> bool {
+    if stm_white { a.gt(b) } else { a.lt(b) }
+}
+
+/// What the landing needs besides the graph.
+pub struct LandEnv<'a> {
+    /// Where claims live (CLM-1).
+    pub claims: ClaimMode,
+    /// The server's tables (the closure doors re-check TB lines, MPV-5.4).
+    pub tables: Option<&'a ServerTables>,
+    /// Golden-case diagnostics only (`av2-golden`, `AV2_GOLDEN_RACES`): the
+    /// children whose closure v1 lost to a concurrent closer.  Their line is
+    /// skipped as v1's `continue` skipped it.  Always empty in the writer.
+    pub races: std::collections::BTreeSet<Key>,
+}
+
+/// The outcome of one landing.
+#[derive(Clone, Debug, Default)]
+pub struct LandOutcome {
+    /// EXP-2.7: the position was closed (v1 `{'skipped': 'already-closed'}`).
+    pub skipped: bool,
+    /// TB-2.2: a refused worker WDL (`{'tb_rejected': True}`).
+    pub tb_rejected: bool,
+    /// The landing record (EXP-6.1); `None` when skipped or for a TB result.
+    pub landing: Option<Landing>,
+    pub expansion: Expansion,
+    /// v1's summary: `closed_children`, `revoked`, `certified`.
+    pub closed_children: u32,
+    pub certified: u32,
+    pub revoked: u32,
+    /// What the doors did besides the graph and the `Effects` calls
+    /// (`NODE_CLOSED` goes through the `ClimbEnv`'s effects): `DBEvent`s and
+    /// intents (pending claims, disputed reanalysis, revival).
+    pub out: Out,
+    /// The preparers' events (`TB_REJECTED`, `TB_LINE_REJECTED`).
+    pub prepare_events: Vec<av2_prepare::Event>,
+    /// TB-2.4 closed the position (`{'tb_closed': True}`); it climbed itself.
+    pub tb_closed: bool,
+    /// Children whose claim this pass changed (CLM-3), in line order.
+    pub reseeded: Vec<PosId>,
+}
+
+fn edge_child(g: &dyn GraphRead, parent: PosId, mv: Move, buf: &mut Vec<Edge>) -> Option<PosId> {
+    buf.clear();
+    g.children(parent, buf);
+    buf.iter().find(|e| e.mv == mv).map(|e| e.child)
+}
+
+fn blob_json(g: &dyn GraphRead, r: BlobRef) -> Option<Value> {
+    if r.is_none() {
+        return None;
+    }
+    g.blob(r).and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// `ingest_analysis(position_key, lines, nodes_budget, mate_proofs=...,
+/// restricted, trusted, arbiter_budget)` for a prepared landing, plus
+/// `apply_job`'s `time_invested`.  The climb (stage (b)) is the caller's:
+/// with the outcome's `landing` seeds.
+pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, climb: &mut ClimbEnv) -> Result<LandOutcome, RulesError> {
+    if p.pos.0 >= g.len() {
+        return Err(RulesError::Rejected(format!("no position {}", p.pos)));
+    }
+    let fen = g.fen(p.pos).ok_or_else(|| RulesError::Rejected(format!("{} has no FEN", p.pos)))?;
+    if Key::of_canonical_fen(&fen) != p.key {
+        return Err(RulesError::Rejected(format!("the prepared landing is not for {}", p.pos)));
+    }
+    let mut out = LandOutcome::default();
+    out.prepare_events.extend(p.events.iter().cloned());
+    match &p.tb {
+        TbPlan::Rejected => {
+            out.tb_rejected = true;
+            return Ok(out);
+        }
+        TbPlan::Closure(t) => {
+            // TB-2.4: close on the tables and climb from the position; a
+            // refusal at apply time is `tb_rejected` (no engine time).
+            match av2_closure::tb::apply_prepared_tb(g, climb, &mut out.out, p.pos, t).map_err(door)? {
+                Some(_) => {
+                    out.tb_closed = true;
+                    add_time(g, p)?;
+                }
+                None => out.tb_rejected = true,
+            }
+            return Ok(out);
+        }
+        TbPlan::None => {}
+    }
+    let snapshot = g.core(p.pos);
+    if !snapshot.is_open() {
+        // EXP-2.7: nothing is written but `time_invested`.
+        out.skipped = true;
+        add_time(g, p)?;
+        return Ok(out);
+    }
+    let snap_ext = g.ext(p.pos).unwrap_or_default();
+
+    // EXP-1.1, first thing: the lines name moves whose edges must exist.
+    if let Some(prep) = &p.expansion {
+        out.expansion = av2_expand::expand(g, p.pos, prep).map_err(|e| RulesError::Rejected(e.to_string()))?;
+    }
+    let stm_white = fen.split_whitespace().nth(1) == Some("w");
+    // Idempotent (the preparer did it): every cp score on the stored scale.
+    let lines = match av2_rules::bands::normalize_lines(&Value::Array(p.lines.clone()), stm_white) {
+        Value::Array(a) => a,
+        _ => unreachable!(),
+    };
+    let stored: Vec<Value> = match blob_json(g, snap_ext.analysis) {
+        Some(Value::Array(a)) => a,
+        Some(Value::Null) | None => Vec::new(),
+        Some(_) => return Err(RulesError::Rejected("last_analysis is not a list".into())),
+    };
+    let arbiter = p.arbiter.max(p.nodes);
+    // CLM-2.1
+    let seed_arbitrates =
+        showcase::seed_arbitrates(&stored, arbiter).ok_or_else(|| RulesError::Rejected("a stored _budget is not a number".into()))?;
+
+    let mut best: Option<(PyNum, Value, String)> = None;
+    let mut closed_keys: Vec<PosId> = Vec::new();
+    let mut buf = Vec::new();
+    for (index, ln) in lines.iter().enumerate() {
+        let Value::Object(line) = ln else { return Err(RulesError::Rejected(format!("line {index} is not an object"))) };
+        let uci = match line.get("move") {
+            Some(Value::String(s)) => s.clone(),
+            Some(_) => String::new(), // never equal to an edge's move
+            None => return Err(RulesError::Rejected(format!("line {index} has no move"))),
+        };
+        let Some(child) = Move::parse(&uci).ok().and_then(|mv| edge_child(g, p.pos, mv, &mut buf)) else {
+            continue; // the engine named a move our movegen does not know
+        };
+        let mv = Move::parse(&uci).expect("parsed above");
+        let ev_value = line.get("eval_cp").cloned().unwrap_or(Value::Null);
+        let ev = PyNum::of(&ev_value)?;
+        // CLM-1.1: the claim (before the mate arms of the same line).
+        if let Some(e) = ev {
+            match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates)? {
+                ClaimOutcome::Reseeded => out.reseeded.push(child),
+                ClaimOutcome::Unchanged | ClaimOutcome::Refused => {}
+            }
+        }
+        if let Some(proof) = p.proofs.get(&index) {
+            if !env.races.is_empty() && g.core(child).is_open() && races_skip(g, child, proof, p.trusted, &env.races) {
+                continue;
+            }
+            let o =
+                av2_closure::mate::apply_prepared_line(g, climb, &mut out.out, p.pos, child, proof, p.trusted, env.tables).map_err(door)?;
+            out.revoked += o.revoked.len() as u32;
+            closed_keys.extend(o.closed_keys);
+            out.closed_children += o.closed as u32;
+            out.certified += o.certified as u32;
+            if o.skip_best_eval {
+                continue; // a disputed line does not compete for the best eval
+            }
+        }
+        // EXP-2.1: the best eval of the pass, the first strictly better line.
+        if let Some(e) = ev
+            && best.as_ref().is_none_or(|(b, _, _)| better(stm_white, e, *b))
+        {
+            best = Some((e, ev_value.clone(), uci.clone()));
+        }
+    }
+
+    // EXP-2.2
+    let mut ext = g.ext(p.pos).unwrap_or_default();
+    ext.visits = snap_ext.visits.wrapping_add(1);
+    ext.nodes_invested = snap_ext.nodes_invested.wrapping_add(p.nodes);
+    // EXP-2.3
+    let arb = showcase::arbitrate(&lines, arbiter, &stored)
+        .ok_or_else(|| RulesError::Rejected("the stored showcase cannot be arbitrated".into()))?;
+    // EXP-2.4: the pass's own numbers, before the guards below.
+    let old_passes: Vec<Value> = match blob_json(g, snap_ext.passes) {
+        Some(Value::Array(a)) => a,
+        _ => Vec::new(),
+    };
+    let summary = showcase::pass_summary(
+        &lines,
+        p.nodes,
+        best.as_ref().map(|b| &b.1),
+        best.as_ref().map(|b| b.2.as_str()),
+        p.restricted,
+        arb.took_showcase,
+        &crate::time::isoformat(p.now),
+    );
+    let passes = showcase::push_pass(summary, &old_passes);
+    ext.passes = g.put_blob(&serde_json::to_vec(&Value::Array(passes)).expect("JSON"))?;
+    if let Some(la) = &arb.last_analysis {
+        ext.analysis = g.put_blob(&serde_json::to_vec(&Value::Array(la.clone())).expect("JSON"))?;
+    }
+    // EXP-2.5: a restricted pass may only improve the eval for the mover.
+    if p.restricted
+        && let (Some((b, _, _)), Some(stored_cp)) = (&best, snapshot.eval())
+        && !better(stm_white, *b, PyNum::Int(i64::from(stored_cp)))
+    {
+        best = None;
+    }
+    // EXP-2.6: a shallower pass decides nothing.
+    if arb.shallower {
+        best = None;
+    }
+    let mut core = g.core(p.pos);
+    core.best_move = snapshot.best_move;
+    core.eval_cp = snapshot.eval_cp;
+    if let Some((b, _, mv)) = &best {
+        if !mv.is_empty() {
+            core.best_move = Move::parse(mv).map_err(|e| RulesError::Rejected(e.to_string()))?;
+        }
+        core.eval_cp = b.to_cp()?;
+    }
+    g.put_core(p.pos, core)?;
+    g.put_ext(p.pos, ext)?;
+
+    // EXP-6.1
+    out.landing = Some(Landing::of(g, p.pos, &closed_keys, &out.reseeded, p.attribution.source));
+    add_time(g, p)?;
+    Ok(out)
+}
+
+fn door(e: av2_closure::DoorError) -> RulesError {
+    match e {
+        av2_closure::DoorError::Graph(g) => RulesError::Graph(g),
+        other => RulesError::Rejected(other.to_string()),
+    }
+}
+
+/// The diagnostic of [`LandEnv::races`]: the line would close the open
+/// child (MPV-2.6), and v1 lost that closure.
+fn races_skip(
+    g: &dyn GraphRead,
+    child: PosId,
+    proof: &av2_prepare::mate::PreparedLine,
+    trusted: bool,
+    races: &std::collections::BTreeSet<Key>,
+) -> bool {
+    let v = proof.verdict_v1();
+    let closes = v != "NO_MATE" && (v == "PROVEN" || trusted);
+    closes && g.fen(child).is_some_and(|f| races.contains(&Key::of_canonical_fen(&f)))
+}
+
+/// `apply_job` step 7: `time_invested += elapsed` (float addition, as SQL
+/// does it) unless the result was rejected; a zero elapsed writes nothing.
+fn add_time(g: &mut dyn GraphWrite, p: &PreparedLanding) -> Result<(), RulesError> {
+    if p.elapsed != 0.0 {
+        let mut ext = g.ext(p.pos).unwrap_or_default();
+        ext.time_invested += p.elapsed;
+        g.put_ext(p.pos, ext)?;
+    }
+    Ok(())
+}
+
+/// v1's job summary for a landing (what `IngestJob.summary` holds).
+pub fn summary(o: &LandOutcome, absorbed: usize) -> Value {
+    let mut s = Map::new();
+    if o.tb_rejected {
+        s.insert("tb_rejected".into(), json!(true));
+    } else if o.tb_closed {
+        s.insert("tb_closed".into(), json!(true));
+    } else if o.skipped {
+        s.insert("skipped".into(), json!("already-closed"));
+    } else {
+        s.insert("closed_children".into(), json!(o.closed_children));
+        s.insert("propagation".into(), json!("deferred"));
+        if o.revoked > 0 {
+            s.insert("revoked".into(), json!(o.revoked));
+        }
+        if o.certified > 0 {
+            s.insert("certified".into(), json!(o.certified));
+        }
+    }
+    if absorbed > 0 {
+        s.insert("absorbed".into(), json!(absorbed));
+    }
+    Value::Object(s)
+}

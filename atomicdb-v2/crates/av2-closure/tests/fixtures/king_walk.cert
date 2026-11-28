@@ -1,0 +1,43 @@
+# atomic-survival-threshold-v1
+ruleset atomic-fide-claim-v1
+canonical 2
+repetition NO_REPETITION_SHORTCUTS
+terminal_precedence terminal-before-clock/1
+root 6r1/k7/8/8/8/8/8/7K w - - 0 1
+entry_clock 0
+states 14
+edges 19
+---
+S 0 0 6r1/k7/8/8/8/8/8/7K w - - 0 1
+S 1 0 6r1/k7/8/8/8/8/7K/8 b - - 0 1
+S 2 0 6r1/1k6/8/8/8/8/7K/8 w - - 0 1
+S 3 0 6r1/1k6/8/8/8/7K/8/8 b - - 0 1
+S 4 0 6r1/1k6/8/8/8/8/8/7K b - - 0 1
+S 5 0 6r1/k7/8/8/8/7K/8/8 w - - 0 1
+S 6 0 6r1/k7/8/8/7K/8/8/8 b - - 0 1
+S 7 0 6r1/1k6/8/8/7K/8/8/8 w - - 0 1
+S 8 0 6r1/1k6/8/7K/8/8/8/8 b - - 0 1
+S 9 0 6r1/k7/8/7K/8/8/8/8 w - - 0 1
+S 10 0 6r1/k7/7K/8/8/8/8/8 b - - 0 1
+S 11 0 6r1/1k6/7K/8/8/8/8/8 w - - 0 1
+S 12 0 6r1/1k5K/8/8/8/8/8/8 b - - 0 1
+S 13 0 6r1/k6K/8/8/8/8/8/8 w - - 0 1
+W 0 h1h2 #1
+W 2 h2h3 #3
+W 2 h2h1 #4
+W 5 h3h4 #6
+W 5 h3h2 #1
+W 7 h4h5 #8
+W 7 h4h3 #3
+W 9 h5h6 #10
+W 9 h5h4 #6
+W 11 h6h7 #12
+W 11 h6h5 #8
+W 13 h7h6 #10
+B 1 a7b7 #2
+B 3 b7a7 #5
+B 4 b7a7 #0
+B 6 a7b7 #7
+B 8 b7a7 #9
+B 10 a7b7 #11
+B 12 b7a7 #13

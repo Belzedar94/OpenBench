@@ -15,6 +15,12 @@
 //! `--rules pipeline` runs the real batch pipeline (`pipeline.rs`: av2-rules
 //! with v1's loop rules, the queue, the proof numbers after the commit) on
 //! synthetic prepared landings; `stub` (the default) the stub rules.
+//!
+//! Built with `--features web`, `--web ADDR` also serves the website from
+//! this process (av2-web over the store's reader, the proof numbers and a
+//! read copy of the queue published after each commit): `--site-root DIR`
+//! (the assembled static site), `--origin URL`, and for signed-in visitors
+//! `--django-db FILE --secret-file FILE` (docs/web.md).
 
 use av2_server::pipeline::{PipelineInput, PipelineRules};
 use av2_server::stub::{StubInput, StubRules};
@@ -48,16 +54,170 @@ fn main() {
         max_batch: arg("--max-batch").and_then(|v| v.parse().ok()).unwrap_or(256),
         metrics_addr: Some(arg("--listen").unwrap_or_else(|| "127.0.0.1:9187".into())),
     };
-    if arg("--rules").as_deref() == Some("pipeline") {
+    if arg("--rules").as_deref() == Some("landing") {
         let root = av2_model::PosId(0);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start(store, PipelineRules::with_defaults(root), scfg).expect("start");
+        run_landing(svc);
+    } else if arg("--rules").as_deref() == Some("pipeline") {
+        let root = av2_model::PosId(0);
+        #[allow(unused_mut)]
+        let mut rules = PipelineRules::with_defaults(root);
+        #[cfg(feature = "web")]
+        let web = web::prepare(&mut rules);
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start(store, rules, scfg).expect("start");
+        #[cfg(feature = "web")]
+        web::start(svc.reader(), web);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
         let svc: Arc<Service<StubInput, ()>> = Service::start(store, StubRules, scfg).expect("start");
+        #[cfg(feature = "web")]
+        web::start(svc.reader(), (None, None));
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
+}
+
+/// A worker's search of `fen`, made up: up to 5 legal moves with random
+/// evals, each with a legal PV of up to 12 plies.
+fn fake_search(fen: &str, rng: &mut av2_model::Rng) -> Vec<serde_json::Value> {
+    let Ok(moves) = av2_chess::legal_moves(fen) else { return Vec::new() };
+    let mut picked: Vec<String> = Vec::new();
+    while picked.len() < moves.len().min(5) {
+        let m = &moves[rng.below(moves.len() as u64) as usize];
+        if !picked.contains(m) {
+            picked.push(m.clone());
+        }
+    }
+    let base = rng.below(400) as i64 - 200;
+    picked
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut pv = vec![m.clone()];
+            let mut cur = av2_chess::apply_move(fen, m).unwrap_or_default();
+            for _ in 0..rng.below(12) {
+                let Ok(next) = av2_chess::legal_moves(&cur) else { break };
+                if next.is_empty() {
+                    break;
+                }
+                let n = next[rng.below(next.len() as u64) as usize].clone();
+                cur = av2_chess::apply_move(&cur, &n).unwrap_or_default();
+                pv.push(n);
+            }
+            serde_json::json!({"move": m, "eval_cp": base - 10 * i as i64, "mate": null, "pv": pv,
+                               "raw": format!("info depth 20 seldepth 30 multipv {} score cp {} nodes 128000000 pv {}", i + 1, base - 10 * i as i64, pv.join(" "))})
+        })
+        .collect()
+}
+
+/// `--rules landing`: clients land made-up searches of real positions
+/// through the whole of stage (a) (preparer on the client thread, writer
+/// apply, climb, commit), growing a tree from the start position.
+fn run_landing(svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>) {
+    use av2_landing::{Search, TaskContext};
+    use av2_model::{GraphRead, PosId};
+    use av2_server::landing::{Door, Lander};
+    eprintln!("av2-server: metrics on http://{}/metrics", svc.metrics_addr().unwrap());
+    let lander = Lander::new(svc.reader());
+    if svc.reader().read(|v| v.is_empty()) {
+        let start = av2_chess::start_fen();
+        let new = av2_expand::NewPosition::from_fen(&start).unwrap();
+        svc.submit_wait(PipelineInput::Door(Box::new(Door::Create { now: 1, new, campaign: None, moves: Vec::new() }))).expect("root");
+    }
+    let secs: f64 = arg("--bench-secs").and_then(|v| v.parse().ok()).unwrap_or(10.0);
+    let clients: u64 = arg("--clients").and_then(|v| v.parse().ok()).unwrap_or(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicU64::new(0));
+    let prep_us = Arc::new(AtomicU64::new(0));
+    let created = Arc::new(AtomicU64::new(0));
+    let t0 = Instant::now();
+    let hs: Vec<_> = (0..clients)
+        .map(|c| {
+            let (svc, stop, done, prep_us, created, lander) =
+                (svc.clone(), stop.clone(), done.clone(), prep_us.clone(), created.clone(), lander.clone());
+            std::thread::spawn(move || {
+                let mut rng = av2_model::Rng::new(0x1A4D ^ (c << 32));
+                let mut k = 0i64;
+                while !stop.load(Ordering::Relaxed) {
+                    // Walk down from the start position to an open, unexpanded node.
+                    let target = svc.reader().read(|v| {
+                        let mut p = PosId(0);
+                        let mut kids = Vec::new();
+                        for _ in 0..64 {
+                            let core = v.core(p);
+                            if !core.is_open() {
+                                return None;
+                            }
+                            if !core.expanded() {
+                                return Some((p, v.fen(p)));
+                            }
+                            kids.clear();
+                            v.children(p, &mut kids);
+                            if kids.is_empty() {
+                                return None;
+                            }
+                            p = kids[rng.below(kids.len() as u64) as usize].child;
+                        }
+                        None
+                    });
+                    let Some((pos, Some(fen))) = target else { continue };
+                    let lines = fake_search(&fen, &mut rng);
+                    let search = Search {
+                        lines,
+                        nodes: 128_000_000,
+                        elapsed: 30.0,
+                        machine: format!("bench-{c}"),
+                        username: "bench".into(),
+                        ..Search::default()
+                    };
+                    let task = TaskContext {
+                        task: Some((c << 32) | k as u64),
+                        source: Some("AUTO".into()),
+                        budget_nodes: Some(128_000_000),
+                        ..TaskContext::default()
+                    };
+                    k += 1;
+                    let t = Instant::now();
+                    let now = 1_800_000_000_000 + (c as i64) * 1_000_000 + k;
+                    let Ok(p) = lander.prepare(pos, &search, &task, now) else { continue };
+                    prep_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    if let Ok(ack) = svc.submit_wait(PipelineInput::Search(Box::new(p))) {
+                        done.fetch_add(1, Ordering::Relaxed);
+                        if let av2_server::pipeline::PipelineOutput::Searched(s) = ack.output {
+                            created.fetch_add(s.created as u64, Ordering::Relaxed);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs_f64(secs));
+    stop.store(true, Ordering::Relaxed);
+    for h in hs {
+        let _ = h.join();
+    }
+    let el = t0.elapsed().as_secs_f64();
+    let m = svc.writer_metrics();
+    let n = done.load(Ordering::Relaxed);
+    let stage_means: Vec<String> = STAGES
+        .iter()
+        .zip(&m.stage)
+        .map(|(s, h)| format!("\"{s}\":{:.3}", if h.count() > 0 { h.sum() / h.count() as f64 * 1e3 } else { 0.0 }))
+        .collect();
+    println!(
+        "{{\"stage\":\"landing_bench\",\"fsync_delay_ms\":{},\"clients\":{clients},\"secs\":{el:.1},\"landings\":{n},\"landings_per_sec\":{:.0},\"positions_created\":{},\"prepare_us_mean\":{:.0},\"batches\":{},\"mean_batch\":{:.1},\"submit_to_visible_ms\":{{\"p50_le\":{},\"p99_le\":{},\"mean\":{:.3}}},\"stage_mean_ms\":{{{}}}}}",
+        arg("--fsync-delay-ms").unwrap_or_else(|| "0".into()),
+        n as f64 / el,
+        created.load(Ordering::Relaxed),
+        prep_us.load(Ordering::Relaxed) as f64 / n.max(1) as f64,
+        m.batches.get(),
+        m.inputs.get() as f64 / m.batches.get().max(1) as f64,
+        m.submit_to_visible.quantile_bound(0.5) * 1e3,
+        m.submit_to_visible.quantile_bound(0.99) * 1e3,
+        m.submit_to_visible.sum() / m.submit_to_visible.count().max(1) as f64 * 1e3,
+        stage_means.join(",")
+    );
 }
 
 fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk: fn(u64) -> I, rules: &str) {
@@ -130,5 +290,67 @@ fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// The website in this process (feature `web`, flag `--web ADDR`).
+#[cfg(feature = "web")]
+mod web {
+    use super::{PipelineRules, arg};
+    use av2_web::store_site::{QueueCopy, SharedQueue, StoreSite};
+    use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
+
+    /// How often the queue copy is refreshed at most (a clone of the queue
+    /// per commit would cost the writer; pages accept a second of lag).
+    const PUBLISH_EVERY: Duration = Duration::from_secs(1);
+
+    /// Before the service starts: keep the proof numbers and install the
+    /// queue publisher.
+    pub fn prepare(rules: &mut PipelineRules) -> (Option<av2_proof::SharedProofs>, Option<SharedQueue>) {
+        if arg("--web").is_none() {
+            return (None, None);
+        }
+        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let copy = queue.clone();
+        let mut last: Option<Instant> = None;
+        rules.publish = Some(Box::new(move |q, seq| {
+            if last.is_some_and(|t| t.elapsed() < PUBLISH_EVERY) {
+                return;
+            }
+            last = Some(Instant::now());
+            if let Ok(mut c) = copy.write() {
+                c.state = q.clone();
+                c.generation = seq;
+            }
+        }));
+        (Some(rules.proofs.clone()), Some(queue))
+    }
+
+    pub fn start(reader: av2_store::Reader, (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>)) {
+        let Some(addr) = arg("--web") else { return };
+        let site_root = std::path::PathBuf::from(arg("--site-root").unwrap_or_else(|| "target/site".into()));
+        let origin = arg("--origin").unwrap_or_else(|| format!("http://{addr}"));
+        let sessions: Arc<dyn av2_web::auth::Sessions> = match (arg("--django-db"), arg("--secret-file")) {
+            (Some(db), Some(secret)) => {
+                let key = std::fs::read_to_string(secret).expect("secret file").trim().to_string();
+                Arc::new(av2_web::auth::DjangoSqliteSessions::open(&db, key).expect("open the Django database read-only"))
+            }
+            _ => Arc::new(av2_web::auth::NoSessions),
+        };
+        let rest = av2_web::fixture::FixtureSite::load().expect("fixture");
+        let site = Arc::new(StoreSite::new(reader, proofs, queue, rest));
+        let state = av2_web::server::state(site, sessions, &site_root, &origin);
+        std::thread::Builder::new()
+            .name("av2-web".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
+                rt.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
+                    eprintln!("av2-server: website on http://{addr}/atomicdb/");
+                    axum::serve(listener, av2_web::server::router(state)).await.expect("serve");
+                });
+            })
+            .expect("web thread");
     }
 }

@@ -31,6 +31,8 @@ pub mod pages;
 pub mod read;
 #[cfg(feature = "ssr")]
 pub mod server;
+#[cfg(feature = "store")]
+pub mod store_site;
 #[cfg(feature = "ssr")]
 pub mod time;
 

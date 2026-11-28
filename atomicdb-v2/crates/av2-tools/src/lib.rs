@@ -2,6 +2,7 @@
 //! summaries, the v1 export format and its mapping onto v2 records.
 
 pub mod export;
+pub mod pgdump;
 pub mod queue_seed;
 
 use std::collections::HashMap;

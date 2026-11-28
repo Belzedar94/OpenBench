@@ -1,0 +1,152 @@
+//! What the views read: the graph, plus the two facts that live outside it.
+
+use av2_model::{Core, Ext, GraphRead, PosId, key::Key};
+
+/// The read side of the store, as the views need it.
+///
+/// The graph (`av2-store`'s reader, or any [`GraphRead`]) holds the
+/// positions; the deepest search of a position comes from the queue's
+/// COMPLETED tasks and the opening names from the catalog, so a caller that
+/// has them plugs them in here.
+pub trait ViewSource {
+    fn graph(&self) -> &dyn GraphRead;
+
+    /// `ingest.searched_budgets` for one position: the budget of the deepest
+    /// COMPLETED task with nodes, `None` when no search has reached it.
+    fn searched_budget(&self, _id: PosId) -> Option<u64> {
+        None
+    }
+
+    /// `views._line_readings_many(..., credit=True)` for one position:
+    /// `(opening name, who named it)` when its canonical line crosses a named
+    /// position, `None` when it does not or is not walkable.
+    fn opening(&self, _id: PosId) -> Option<(String, Option<String>)> {
+        None
+    }
+
+    /// `views._proof_numbers_for`: `(pn, dn)` of the active campaign's
+    /// `ProofNode`, `None` when the campaign has no row for it (never 1/1).
+    fn proof_numbers(&self, _id: PosId) -> Option<(u64, u64)> {
+        None
+    }
+
+    /// `views._pending_children` for one position: the states of its work in
+    /// flight (PENDING task = queued, LEASED = running, COMPLETED whose ingest
+    /// job is not applied yet = writing).
+    fn pending(&self, _id: PosId) -> PendingSet {
+        PendingSet::default()
+    }
+
+    /// `views._open_claims` for one open position: the unresolved
+    /// `PendingClaim` kind, a mate claim winning over a tablebase one.
+    fn open_claim(&self, _id: PosId) -> Option<ClaimKind> {
+        None
+    }
+}
+
+/// A state of work in flight on a row (`views.PENDING_ORDER`: the one
+/// closest to changing the number first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pending {
+    Writing,
+    Running,
+    Queued,
+}
+
+impl Pending {
+    /// v1's state name (`pending_state`).
+    pub fn v1(self) -> &'static str {
+        match self {
+            Pending::Writing => "writing",
+            Pending::Running => "running",
+            Pending::Queued => "queued",
+        }
+    }
+}
+
+/// The set of [`Pending`] states of one position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingSet {
+    pub writing: bool,
+    pub running: bool,
+    pub queued: bool,
+}
+
+impl PendingSet {
+    /// `next(s for s in PENDING_ORDER if s in states)`.
+    pub fn first(self) -> Option<Pending> {
+        if self.writing {
+            Some(Pending::Writing)
+        } else if self.running {
+            Some(Pending::Running)
+        } else if self.queued {
+            Some(Pending::Queued)
+        } else {
+            None
+        }
+    }
+
+    /// `in_flight`: queued or running (what the header's summary counts).
+    pub fn in_flight(self) -> bool {
+        self.queued || self.running
+    }
+}
+
+/// `PendingClaim.Kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClaimKind {
+    Mate,
+    Tb,
+}
+
+/// A bare graph: a source without searches or openings.
+pub struct Bare<'a>(pub &'a dyn GraphRead);
+
+impl ViewSource for Bare<'_> {
+    fn graph(&self) -> &dyn GraphRead {
+        self.0
+    }
+}
+
+/// One position as the views read it (v1's `Position` row).
+#[derive(Clone, Debug)]
+pub struct Pos {
+    pub id: PosId,
+    pub core: Core,
+    pub ext: Ext,
+    pub fen: String,
+    pub key: String,
+}
+
+impl Pos {
+    pub fn load(g: &dyn GraphRead, id: PosId) -> Pos {
+        let fen = g.fen(id).unwrap_or_default();
+        let key = Key::of_canonical_fen(&fen).to_hex();
+        Pos { id, core: g.core(id), ext: g.ext(id).unwrap_or_default(), fen, key }
+    }
+
+    /// `pos.fen.split()[1] == 'w'` (the record's side-to-move flag, which
+    /// the store keeps in step with the FEN).
+    pub fn white_to_move(&self) -> bool {
+        !self.core.black_to_move()
+    }
+
+    /// `ingest.best_known_eval`, White's side.
+    pub fn best_known_eval(&self) -> Option<i32> {
+        av2_rules::conv::best_known_eval(&self.core)
+    }
+
+    pub fn eval(&self) -> Option<i32> {
+        self.core.eval().map(i32::from)
+    }
+
+    pub fn backed(&self) -> Option<i32> {
+        self.core.backed().map(i32::from)
+    }
+}
+
+/// A White-side value from the side to move of `white`.
+#[inline]
+pub fn to_mover(v: i32, white: bool) -> i32 {
+    if white { v } else { -v }
+}

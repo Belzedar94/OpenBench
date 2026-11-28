@@ -18,6 +18,7 @@
 //! | `missing_write` | v1 wrote, v2 left another value | yes |
 //! | `extra_write` | v2 wrote, v1 did not | yes |
 //! | `unread_input` | a difference on a position or column the case never read (v2 started from a default, not from v1's value) | no, listed |
+//! | `existing_edge` | v2 wrote an edge whose (parent, move) the case read as existing, without its child | no |
 //! | `not_modeled` | a column v2 does not store (`priority`, `updated`) | no |
 //!
 //! Rows: `missing_row` / `extra_row` (a position inserted by one side only),
@@ -209,6 +210,9 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
             for (k, v) in overrides() {
                 extra.settings.insert(k, v);
             }
+            if kind == "stage_a" {
+                extra.prepared = crate::stage_a::prepared(case_v);
+            }
             match registry::call(name, &mut g, &args, &extra) {
                 Ok(_) => {}
                 Err(e) => {
@@ -220,7 +224,7 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
         }
     }
     rep.run_us = t1.elapsed().as_micros() as u64;
-    compare(&g, &w, &mut rep);
+    compare(&g, &w, &pre.known_pairs, &mut rep);
     if rep.status == "clean" && FAILURES.iter().any(|f| rep.counts.get(f).copied().unwrap_or(0) > 0) {
         rep.status = "diff";
     }
@@ -288,7 +292,7 @@ fn echo(g: &mut ShimGraph, w: &Written) -> Result<Vec<av2_shim::v1::MapError>, S
     Ok(lost)
 }
 
-fn compare(g: &ShimGraph, w: &Written, rep: &mut CaseReport) {
+fn compare(g: &ShimGraph, w: &Written, known_pairs: &BTreeSet<(String, String)>, rep: &mut CaseReport) {
     let ch = g.changes();
     let v2_updated: BTreeMap<&str, &Row> = ch.updated.iter().map(|(k, r)| (k.as_str(), r)).collect();
     let v2_created: BTreeMap<&str, &Row> = ch.created.iter().filter_map(|r| r.get("key").and_then(Value::as_str).map(|k| (k, r))).collect();
@@ -382,6 +386,8 @@ fn compare(g: &ShimGraph, w: &Written, rep: &mut CaseReport) {
                 push(rep, "match", &label, "edge", json!(a), json!(a))
             }
             (Some(a), None) => push(rep, "missing_edge", &label, "edge", json!(a), json!(g.edge_child(&k.0, &k.1))),
+            // The case read that (parent, move) existed, without its child.
+            (None, Some(b)) if known_pairs.contains(k) => push(rep, "existing_edge", &label, "edge", Value::Null, json!(b)),
             (None, Some(b)) => push(rep, "extra_edge", &label, "edge", Value::Null, json!(b)),
             (None, None) => {}
         }

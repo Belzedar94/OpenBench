@@ -6,7 +6,7 @@
 //! `$out`, side effects owned by other ports as `$calls`.
 
 use crate::registry::{Args, Ctx, EntryError};
-use av2_model::PosId;
+use av2_model::{GraphRead, PosId};
 use av2_rules::ascent::{self, AscentEnv, AscentOpts};
 use av2_rules::cascade::{self, Env};
 use av2_rules::climb::{self, ClimbEnv};
@@ -87,7 +87,18 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
     if ctx.stubbed("ingest", "_rows_that_wait") {
         cfg.waiting = false;
     }
+    cfg.echo_plies = echo_plies(ctx);
     cfg
+}
+
+/// `ingest.BACKED_ECHO_PLIES` as the caller had it (a test sets it to
+/// `10 ** 9` to switch the cut off; stored plies are 16-bit, so anything
+/// above saturates).
+fn echo_plies(ctx: &Ctx<'_>) -> u16 {
+    match ctx.constant("ingest", "BACKED_ECHO_PLIES").and_then(Value::as_u64) {
+        Some(v) => v.min(u16::MAX as u64) as u16,
+        None => av2_rules::config::BACKED_ECHO_PLIES,
+    }
 }
 
 /// v1's loop rules with the budgets the caller had (D1: one second of
@@ -107,11 +118,13 @@ pub fn loops_from(ctx: &Ctx<'_>) -> V1Loops {
     if ctx.stubbed("ingest", "_loop_at_best_exit") {
         costs.loop_budget = 0;
     }
+    costs.echo_plies = echo_plies(ctx);
     V1Loops::with_costs(costs)
 }
 
 /// `ingest.backup_cascade(seed_keys, report=None) -> changed_total`.
 pub fn backup_cascade(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    rules_constants_hold(ctx)?;
     let seeds = known_positions(ctx, args, 0, "seed_keys")?;
     let cfg = config_from(ctx);
     let mut rec = Recorder::default();
@@ -249,6 +262,7 @@ impl TaskSink for ShimTasks {
 /// `ingest.backup_backed_evals(seed_keys, max_plies=BACKED_MAX_PLIES,
 /// open_only=False, generation=0, report=None) -> changed_total`.
 pub fn backup_backed_evals(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    rules_constants_hold(ctx)?;
     let seeds = known_positions(ctx, args, 0, "seed_keys")?;
     let cfg = config_from(ctx);
     let max_plies = match args.get(1, "max_plies") {
@@ -324,6 +338,7 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
 /// cascade, idle repair, autosolve), the job summaries, the deletion of the
 /// seed rows and what `_after_commit` does.
 pub fn drain_batch(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    rules_constants_hold(ctx)?;
     let limit = match args.get(0, "limit") {
         Some(Value::Object(o)) => o.get("limit").and_then(Value::as_u64).unwrap_or(u64::MAX),
         Some(v) => v.as_u64().unwrap_or(u64::MAX),
@@ -630,15 +645,17 @@ fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
 fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
     let mut tasks = Vec::new();
     let mut dropped = Vec::new();
+    let mut tombstones = Vec::new();
     for d in &applied.deltas {
         match d {
             av2_queue::Delta::Task { task } => tasks.push(task_json(ctx, task)),
             av2_queue::Delta::DropTask { id } => dropped.push(json!(id)),
+            av2_queue::Delta::Dead { pos, dead: true, .. } => tombstones.push(json!(ctx.graph.key(PosId(*pos)))),
             _ => {}
         }
     }
-    if !tasks.is_empty() || !dropped.is_empty() {
-        ctx.writes.insert("$tasks".into(), json!({"tasks": tasks, "dropped": dropped}));
+    if !tasks.is_empty() || !dropped.is_empty() || !tombstones.is_empty() {
+        ctx.writes.insert("$tasks".into(), json!({"tasks": tasks, "dropped": dropped, "tombstones": tombstones}));
     }
     for e in &applied.events {
         ctx.facts
@@ -650,6 +667,7 @@ fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
 /// only_if_missing=False, one_search=False, only_unexplored=False,
 /// background=False) -> status` on `av2-queue` (`Input::Request`).
 pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
     let pos = args.pos(ctx.graph, 0, "pos")?;
     let subtree = ctx.constant("ingest", "SUBTREE_REQUEST_NODES").and_then(Value::as_u64);
     if args.bool_or(4, "only_if_missing", false)? && subtree.is_some() && args.get(3, "budget_floor").and_then(Value::as_u64) == subtree {
@@ -688,6 +706,11 @@ pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryEr
         // The queue's detail also carries the keys the view adds (`task`,
         // `priority`...) as nulls; `request_analysis` only attaches the ones
         // that say something.
+        // `saturated` is av2-queue's stand-in for the fall to
+        // `request_subtree` (Q-7.10, not ported): v1 runs the whole call.
+        av2_queue::Output::Request(out) if out.status == "saturated" => {
+            Err(EntryError::NotPorted("ingest.request_analysis (falls to request_subtree, Q-7.10)".into()))
+        }
         av2_queue::Output::Request(out) => {
             const VIEW_KEYS: &[&str] = &["backed", "budget_nodes", "priority", "task", "task_state", "ahead", "retry_after"];
             let detail: serde_json::Map<String, Value> = out
@@ -700,4 +723,415 @@ pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryEr
         }
         other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
     }
+}
+
+/// The stored v1 priorities the preparer sent, by position id.
+fn stored_priorities(ctx: &Ctx<'_>) -> std::collections::HashMap<u64, f64> {
+    ctx.extra
+        .prepared
+        .get("priority")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((ctx.graph.id(k)?.0, v.as_f64()?))).collect())
+        .unwrap_or_default()
+}
+
+/// The queue with v1's tombstones (`priority == DEAD`) imported.
+fn queue_with_dead(ctx: &Ctx<'_>, priority: &std::collections::HashMap<u64, f64>) -> av2_queue::QueueState {
+    let mut st = queue_of(ctx);
+    let dead = av2_queue::consts::DEAD;
+    for (&p, &v) in priority {
+        if v <= dead {
+            st.import_dead(p);
+        }
+    }
+    st
+}
+
+fn now_ms(ctx: &Ctx<'_>) -> i64 {
+    ctx.extra.prepared.get("now_ms").and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// `ingest.next_tasks(n) -> [AnalysisTask]`, the regret path (PRI-4.2) on
+/// `av2-queue`: the open positions by the **stored** priority (v1 consumes
+/// `priority` as it is; ties by id, D3), tombstones for the unreachable
+/// ones, a task minted per position on a free slot, the PENDING tasks
+/// returned in window order.  The pn selector and the inline refresh are
+/// not ported: those calls fall back to v1.
+pub fn next_tasks(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
+    use av2_queue::Refill;
+    let n = args.i64_or(0, "n", 1)?.max(0) as usize;
+    if ctx.setting("ATOMICDB_SELECTOR").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("pn")) {
+        return Err(EntryError::NotPorted("ingest.next_tasks (pn selector)".into()));
+    }
+    if ctx.setting("ATOMICDB_INLINE_SELECTOR").and_then(Value::as_bool) == Some(true) {
+        return Err(EntryError::NotPorted("ingest.next_tasks (inline refresh_priorities)".into()));
+    }
+    let priority = stored_priorities(ctx);
+    let mut st = queue_with_dead(ctx, &priority);
+    let dead = av2_queue::consts::DEAD;
+    let mut ranked: Vec<(f64, u64)> = priority.iter().map(|(&id, &p)| (p, id)).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let _ = dead;
+    let mut selector = av2_queue::RegretSelector { ranked };
+    let now = now_ms(ctx);
+    let applied = {
+        let mut env = av2_queue::GraphEnv::new(&*ctx.graph);
+        env.priority = Some(&priority);
+        let plan = selector.next_tasks(&st, &env, n, now);
+        st.apply(&av2_queue::Input::Mint { now, plan }, &env, &mut av2_queue::NoRefill)
+    };
+    queue_back(ctx, &applied);
+    match &applied.output {
+        av2_queue::Output::Minted { pending, .. } => Ok(Value::Array(pending.iter().map(|id| json!({"$task": id})).collect())),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `ingest.enqueue_coverage_completion(cap=COVERAGE_QUEUE_CAP,
+/// missing_max=COVERAGE_MISSING_MAX, scan=COVERAGE_SCAN_ROWS) -> made` on
+/// `av2-queue` (Q-8.9): the scan half here, in v1's order (`-updated`, sent
+/// by the preparer; v2 orders by record version), the enqueue half is
+/// `Input::Arm`.
+pub fn enqueue_coverage_completion(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
+    let cap = args.i64_or(0, "cap", av2_queue::consts::COVERAGE_QUEUE_CAP as i64)?.max(0) as usize;
+    let missing_max = args.i64_or(1, "missing_max", av2_queue::consts::COVERAGE_MISSING_MAX as i64)?.max(0) as usize;
+    let scan = args.i64_or(2, "scan", av2_queue::consts::COVERAGE_SCAN_ROWS as i64)?.max(0) as usize;
+    let order: Vec<PosId> = ctx
+        .extra
+        .prepared
+        .get("updated_order")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|k| k.as_str().and_then(|k| ctx.graph.id(k))).collect())
+        .unwrap_or_default();
+    let g = &*ctx.graph;
+    let cands: Vec<PosId> = order
+        .into_iter()
+        .filter(|&id| {
+            let c = g.core(id);
+            c.status() == av2_model::Status::Unknown && c.expanded()
+        })
+        .take(scan)
+        .collect();
+    let mut gaps = Vec::new();
+    let mut edges = Vec::new();
+    for &id in &cands {
+        edges.clear();
+        av2_model::GraphRead::children(g, id, &mut edges);
+        let rows: Vec<(u64, av2_model::Status, Option<i32>)> = edges
+            .iter()
+            .map(|e| {
+                let cc = g.core(e.child);
+                (e.child.0, cc.status(), cc.backed().or(cc.eval()).map(i32::from))
+            })
+            .collect();
+        let white = !g.core(id).black_to_move();
+        if let Some(missing) = av2_queue::arms::coverage_gap(white, &rows, missing_max) {
+            gaps.push(av2_queue::arms::CoverageGap { pos: id.0, missing });
+        }
+    }
+    let mut st = queue_of(ctx);
+    let mut cfg = st.config().clone();
+    cfg.coverage_cap = cap;
+    let now = now_ms(ctx);
+    let applied = {
+        let env = av2_queue::GraphEnv::new(&*ctx.graph);
+        st.apply(&av2_queue::Input::SetConfig { now, config: Box::new(cfg) }, &env, &mut av2_queue::NoRefill);
+        st.apply(
+            &av2_queue::Input::Arm { now, step: av2_queue::arms::ArmStep::Coverage { gaps, scanned: cands.len() } },
+            &env,
+            &mut av2_queue::NoRefill,
+        )
+    };
+    queue_back(ctx, &applied);
+    match &applied.output {
+        av2_queue::Output::Made { count } => Ok(json!(count)),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// A v1 `SolveTask` row as the preparer sends it (times in epoch ms).
+fn solve_of(ctx: &Ctx<'_>, r: &Value) -> Option<av2_queue::SolveTask> {
+    let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let pos = ctx.graph.id(r.get("position_id")?.as_str()?)?;
+    let mut t = av2_queue::SolveTask::new(
+        r.get("id")?.as_u64()?,
+        pos.0,
+        &s("goal"),
+        &s("budget_stage"),
+        r.get("budget_nodes").and_then(Value::as_u64).unwrap_or(0),
+        &s("arm"),
+        r.get("created").and_then(Value::as_i64).unwrap_or(0),
+    );
+    t.campaign = r.get("campaign_id").and_then(Value::as_u64).map(|c| c as u32);
+    t.state = match s("state").as_str() {
+        "LEASED" => av2_queue::SolveState::Leased,
+        "COMPLETED" => av2_queue::SolveState::Completed,
+        "FAILED" => av2_queue::SolveState::Failed,
+        _ => av2_queue::SolveState::Pending,
+    };
+    t.machine = s("machine");
+    t.leased_at = r.get("leased_at").and_then(Value::as_i64);
+    t.heartbeat_at = r.get("lease_heartbeat_at").and_then(Value::as_i64);
+    t.token = s("lease_token");
+    t.session = s("lease_session");
+    t.attempts = r.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+    t.outcome = s("outcome");
+    t.verified = r.get("verified").and_then(Value::as_bool).unwrap_or(false);
+    t.reject_reason = s("reject_reason");
+    t.searched_nodes = r.get("searched_nodes").and_then(Value::as_u64).unwrap_or(0);
+    t.elapsed = r.get("elapsed_seconds").and_then(Value::as_f64).unwrap_or(0.0);
+    t.solver_build = s("solver_build");
+    t.completed = r.get("completed").and_then(Value::as_i64);
+    Some(t)
+}
+
+fn solve_json(ctx: &Ctx<'_>, t: &av2_queue::SolveTask) -> Value {
+    let state = match t.state {
+        av2_queue::SolveState::Pending => "PENDING",
+        av2_queue::SolveState::Leased => "LEASED",
+        av2_queue::SolveState::Completed => "COMPLETED",
+        av2_queue::SolveState::Failed => "FAILED",
+    };
+    json!({
+        "id": t.id, "position_id": ctx.graph.key(PosId(t.pos)), "campaign_id": t.campaign, "goal": t.goal,
+        "budget_stage": t.stage, "budget_nodes": t.budget, "state": state, "machine": t.machine, "leased_at": t.leased_at,
+        "lease_heartbeat_at": t.heartbeat_at, "lease_token": t.token, "lease_session": t.session, "attempts": t.attempts,
+        "outcome": t.outcome, "verified": t.verified, "reject_reason": t.reject_reason, "searched_nodes": t.searched_nodes,
+        "elapsed_seconds": t.elapsed, "solver_build": t.solver_build, "arm": t.arm, "created": t.created, "completed": t.completed,
+    })
+}
+
+/// `ingest.enqueue_engine_debt(cap=DEBT_QUEUE_CAP, limit=None) -> made` on
+/// `av2-queue` (Q-8.6/Q-8.7): candidates scanned here in v1's key order,
+/// the enqueue half is `Input::Arm`; solve tasks written back by
+/// `prepare.write_solves`.
+pub fn enqueue_engine_debt(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
+    let cap = args.i64_or(0, "cap", av2_queue::consts::DEBT_QUEUE_CAP as i64)?.max(0) as usize;
+    let limit = match args.get(1, "limit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| EntryError::BadArgs(format!("limit: {v}")))? as usize),
+    };
+    let mut cands = av2_queue::arms::scan_engine_debt(&*ctx.graph);
+    cands.sort_by(|a, b| ctx.graph.key(PosId(a.0)).cmp(ctx.graph.key(PosId(b.0))));
+    let mut st = queue_of(ctx);
+    let empty = Vec::new();
+    for r in ctx.extra.prepared.get("solves").and_then(Value::as_array).unwrap_or(&empty) {
+        if let Some(t) = solve_of(ctx, r) {
+            st.import_solve(t);
+        }
+    }
+    let mut cfg = st.config().clone();
+    cfg.debt_cap = cap;
+    let now = now_ms(ctx);
+    let applied = {
+        let env = av2_queue::GraphEnv::new(&*ctx.graph);
+        st.apply(&av2_queue::Input::SetConfig { now, config: Box::new(cfg) }, &env, &mut av2_queue::NoRefill);
+        st.apply(
+            &av2_queue::Input::Arm { now, step: av2_queue::arms::ArmStep::Debt { candidates: cands, limit } },
+            &env,
+            &mut av2_queue::NoRefill,
+        )
+    };
+    queue_back(ctx, &applied);
+    let solves: Vec<Value> = applied
+        .deltas
+        .iter()
+        .filter_map(|d| if let av2_queue::Delta::Solve { task } = d { Some(solve_json(ctx, task)) } else { None })
+        .collect();
+    if !solves.is_empty() {
+        let mut w = ctx.writes.remove("$tasks").unwrap_or_else(|| json!({}));
+        w["solves"] = Value::Array(solves);
+        ctx.writes.insert("$tasks".into(), w);
+    }
+    match &applied.output {
+        av2_queue::Output::Made { count } => Ok(json!(count)),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// The v1 constants the queue port hard-codes, with v1's name and v2's
+/// value.  A test that patches one (`patch.object(ingest,
+/// 'SERVER_PICKED_MIN_NODES', 0)`) asks for behaviour v2 cannot be told
+/// about: the call falls back to v1 (`EntryError::NotPorted`).
+fn queue_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
+    use av2_queue::consts as q;
+    let pinned: &[(&str, i64)] = &[
+        ("SERVER_PICKED_MIN_NODES", q::SERVER_PICKED_MIN_NODES as i64),
+        ("AUTO_INTERIOR_MAX_NODES", q::AUTO_INTERIOR_MAX_NODES as i64),
+        ("DEPTH_BUDGET_THRESHOLD", q::DEPTH_BUDGET_THRESHOLD as i64),
+        ("DEPTH_MULTIPV", q::DEPTH_MULTIPV as i64),
+        ("MATE_CLAMP_PLIES", q::MATE_CLAMP_PLIES as i64),
+        ("MATE_CLAMP_FLOOR", q::MATE_CLAMP_MIN_NODES as i64),
+        ("MATE_CLAMP_PER_PLY", q::MATE_CLAMP_NODES_PER_PLY as i64),
+        ("MATE_CLAMP_CAP", q::MATE_CLAMP_MAX_NODES as i64),
+        ("MATE_CLAMP_MULTIPV", q::MATE_CLAMP_MULTIPV as i64),
+        ("VALUE_CASCADE_NODES", q::VALUE_CASCADE_NODES as i64),
+        ("VALUE_CASCADE_CAP", q::VALUE_CASCADE_CAP as i64),
+        ("DEBT_STAGE_NODES", q::DEBT_STAGE_NODES as i64),
+        ("COVERAGE_SEED_NODES", q::COVERAGE_SEED_NODES as i64),
+        ("COVERAGE_DECISIVE_CP", q::COVERAGE_DECISIVE_CP as i64),
+        ("SUBTREE_REQUEST_NODES", q::SUBTREE_REQUEST_NODES as i64),
+        ("REQUEST_QUEUE_MAX", q::REQUEST_QUEUE_MAX as i64),
+        ("QUALITY_QUEUE_CAP", q::QUALITY_QUEUE_CAP as i64),
+    ];
+    for (name, v2) in pinned {
+        if let Some(v1) = ctx.constant("ingest", name).and_then(Value::as_i64)
+            && v1 != *v2
+        {
+            return Err(EntryError::NotPorted(format!("ingest.{name} = {v1} (v2 has {v2})")));
+        }
+    }
+    Ok(())
+}
+
+/// `ingest.refresh_priorities(force=False, top_k=None, delta=None)`, the v1
+/// engine (`refresh_priorities_v1`, PRI-2.1 + PRI-3.3) on `av2-proof`: the
+/// global regret walk from the start position, then the formula on every
+/// open position that is not a tombstone (stored `priority <= DEAD/2`).
+/// With `top_k` nothing is written and `{key: priority}` of the K best comes
+/// back (v1's `_TopK`, ties on the key like its heap); otherwise the changed
+/// priorities go back in `$priorities` and the pass is booked by the
+/// write-back (`_priority_refresh_cache`, `_record_pass`) as v1 books it.
+/// The bounded engine (`ATOMICDB_SELECTOR_V2`) is not ported: v1 runs.
+pub fn refresh_priorities(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    use av2_proof::priority as p;
+    if ctx.setting("ATOMICDB_SELECTOR_V2").and_then(Value::as_bool) == Some(true) {
+        return Err(EntryError::NotPorted("ingest.refresh_priorities (bounded selector, ATOMICDB_SELECTOR_V2)".into()));
+    }
+    priority_constants_hold(ctx)?;
+    let force = args.get(0, "force").and_then(Value::as_bool).unwrap_or(false);
+    let top_k = match args.get(1, "top_k") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or_else(|| EntryError::BadArgs(format!("top_k: {v}")))?.max(0) as usize),
+    };
+    let refresh = ctx.constant("ingest", "PRIORITY_REFRESH_SECONDS").and_then(Value::as_f64).unwrap_or(30.0);
+    let age = ctx.extra.prepared.get("cache_age").and_then(Value::as_f64);
+    if top_k.is_none() && !force && age.is_some_and(|a| a < refresh) {
+        return Ok(json!(false));
+    }
+    let stored = stored_priorities(ctx);
+    let votes: p::Votes = ctx
+        .extra
+        .prepared
+        .get("votes")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_i64()?))).collect())
+        .unwrap_or_default();
+    let root = ctx.extra.prepared.get("root").and_then(Value::as_str).and_then(|k| ctx.graph.id(k)).unwrap_or(PosId(u64::MAX));
+    // Rows without a stored priority are not rows v1 has; they are not scored.
+    let scored = p::priorities(&*ctx.graph, root, &votes, |id| {
+        stored.get(&id.0).is_none_or(|&v| v.partial_cmp(&(p::DEAD / 2.0)) != Some(std::cmp::Ordering::Greater))
+    });
+    if let Some(k) = top_k {
+        // v1's heap holds (priority, key) and replaces only on a strictly
+        // greater priority.
+        let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(Ordered, String)>> = Default::default();
+        if k > 0 {
+            for &(id, prio) in &scored {
+                let item = (Ordered(prio), ctx.graph.key(id).to_string());
+                if heap.len() < k {
+                    heap.push(std::cmp::Reverse(item));
+                } else if prio > heap.peek().unwrap().0.0.0 {
+                    heap.pop();
+                    heap.push(std::cmp::Reverse(item));
+                }
+            }
+        }
+        let out: serde_json::Map<String, Value> = heap.into_iter().map(|std::cmp::Reverse((o, key))| (key, json!(o.0))).collect();
+        return Ok(Value::Object(out));
+    }
+    let changed: serde_json::Map<String, Value> = scored
+        .iter()
+        .filter(|(id, prio)| stored.get(&id.0) != Some(prio))
+        .map(|&(id, prio)| (ctx.graph.key(id).to_string(), json!(prio)))
+        .collect();
+    ctx.writes.insert("$priorities".into(), json!({"changed": changed, "scored": scored.len()}));
+    Ok(json!(true))
+}
+
+/// An `f64` with a total order (for the top-K heap).
+#[derive(PartialEq, Clone, Copy)]
+struct Ordered(f64);
+impl Eq for Ordered {}
+impl PartialOrd for Ordered {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Ordered {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// The selector constants `av2-proof` hard-codes (`priority.rs`), checked
+/// against v1's like `queue_constants_hold`.
+fn priority_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
+    use av2_proof::priority as p;
+    let pinned: &[(&str, f64)] = &[
+        ("DEAD", p::DEAD),
+        ("REGRET_WEIGHT", p::REGRET_WEIGHT),
+        ("DISCONNECTED_REGRET", p::DISCONNECTED_REGRET),
+        ("CAMPAIGN_BONUS", p::CAMPAIGN_BONUS),
+        ("EVAL_PROXIMITY_CAP", p::EVAL_PROXIMITY_CAP as f64),
+        ("MATE_BAND_BONUS", p::MATE_BAND_BONUS),
+        ("UNEXPANDED_BONUS", p::UNEXPANDED_BONUS),
+        ("VISIT_WEIGHT", p::VISIT_WEIGHT),
+        ("REGRET_CAP", p::REGRET_CAP),
+        ("MATE_BAND", p::MATE_BAND as f64),
+    ];
+    for (name, v2) in pinned {
+        if let Some(v1) = ctx.constant("ingest", name).and_then(Value::as_f64)
+            && v1 != *v2
+        {
+            return Err(EntryError::NotPorted(format!("ingest.{name} = {v1} (v2 has {v2})")));
+        }
+    }
+    Ok(())
+}
+
+/// The rules constants `av2-rules` hard-codes (`config.rs`) rather than
+/// takes in `RulesConfig`.  A test that patches one (`BACKED_ECHO_PLIES =
+/// 10**9`, the defect's record) runs on v1.
+fn rules_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
+    use av2_rules::config as r;
+    // A spy on one of v1's loop internals records calls v2 never makes.
+    for name in ["_loop_at_best_exit", "_value_on_line", "_rows_that_wait", "_decide_level", "_draw_cycling_children"] {
+        if ctx.spied("ingest", name) {
+            return Err(EntryError::NotPorted(format!("ingest.{name} replaced by the test")));
+        }
+    }
+    // Inside `carried_cuts()` v1 hands the ply guard's frontiers to the
+    // caller (BKD-9.2, not ported).
+    if ctx.extra.prepared.get("carrying").and_then(Value::as_bool) == Some(true) {
+        return Err(EntryError::NotPorted("ingest.carried_cuts (BKD-9.2)".into()));
+    }
+    let pinned: &[(&str, i64)] = &[
+        ("BACKED_EPSILON_CP", r::BACKED_EPSILON_CP as i64),
+        ("BACKED_ECHO_PLIES", r::BACKED_ECHO_PLIES as i64),
+        ("BACKED_GUARD_KEYS", r::BACKED_GUARD_KEYS as i64),
+        ("CARRY_MAX_KEYS", r::CARRY_MAX_KEYS as i64),
+        ("BACKED_CYCLE_MAX_PLIES", av2_rules::repetition::BACKED_CYCLE_MAX_PLIES as i64),
+        ("BACKED_CYCLE_MAX_NODES", av2_rules::repetition::BACKED_CYCLE_MAX_NODES),
+        ("SERVER_PICKED_MIN_NODES", av2_rules::purchase::SERVER_PICKED_MIN_NODES as i64),
+        ("AUTO_INTERIOR_MAX_NODES", av2_rules::purchase::AUTO_INTERIOR_MAX_NODES as i64),
+        ("QUALITY_QUEUE_CAP", av2_rules::purchase::QUALITY_QUEUE_CAP as i64),
+    ];
+    let ladder: Vec<i64> = av2_rules::purchase::BUDGET_LADDER.iter().map(|&b| b as i64).collect();
+    if let Some(v1) = ctx.constant("ingest", "BUDGET_LADDER").and_then(Value::as_array)
+        && v1.iter().map(Value::as_i64).collect::<Option<Vec<_>>>() != Some(ladder)
+    {
+        return Err(EntryError::NotPorted("ingest.BUDGET_LADDER differs from v2's".into()));
+    }
+    for (name, v2) in pinned {
+        if let Some(v1) = ctx.constant("ingest", name).and_then(Value::as_i64)
+            && v1 != *v2
+        {
+            return Err(EntryError::NotPorted(format!("ingest.{name} = {v1} (v2 has {v2})")));
+        }
+    }
+    Ok(())
 }

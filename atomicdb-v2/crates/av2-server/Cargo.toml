@@ -12,8 +12,24 @@ av2-model.workspace = true
 av2-facts.workspace = true
 av2-store.workspace = true
 av2-rules.workspace = true
+av2-chess.workspace = true
 av2-proof = { path = "../av2-proof" }
 av2-queue = { path = "../av2-queue" }
+# The v1 follower (src/bin/av2-follow.rs) reads COPY text and maps v1 rows.
+av2-tools = { path = "../av2-tools" }
+csv.workspace = true
+av2-landing = { path = "../av2-landing" }
+av2-closure = { path = "../av2-closure" }
+av2-prepare = { path = "../av2-prepare" }
+av2-expand = { path = "../av2-expand" }
+serde_json.workspace = true
+# The website in the same binary (`--web ADDR`, docs/web.md).
+av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }
+axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
+
+[features]
+web = ["dep:av2-web", "dep:tokio", "dep:axum"]
 
 [dev-dependencies]
 tempfile = "3"

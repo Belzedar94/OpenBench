@@ -10,7 +10,9 @@
 //! readers.
 
 pub mod http;
+pub mod landing;
 pub mod metrics;
+pub mod mirror;
 pub mod pipeline;
 pub mod stub;
 pub mod writer;

@@ -28,6 +28,7 @@
 //! do the same: run [`pf::validate_fen`] on anything that comes from outside.
 
 mod ffi;
+pub mod mate;
 pub mod pf;
 
 use av2_model::{Key, Status};
@@ -136,6 +137,11 @@ pub fn legal_moves(fen: &str) -> Result<Vec<String>> {
 }
 
 /// `logic._fen_after`: the movegen's FEN after one move, counters included.
+/// The move in SAN (`pyffish.get_san`), as v1's pages print it.
+pub fn san(fen: &str, uci: &str) -> Result<String> {
+    pf::san(fen, uci)
+}
+
 pub fn fen_after(fen: &str, uci: &str) -> Result<String> {
     pf::get_fen(fen, &[uci])
 }

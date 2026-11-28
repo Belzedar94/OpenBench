@@ -1,0 +1,210 @@
+{
+  "day": "2026-11-28",
+  "status": "dirty",
+  "generated_unix": 1795868000,
+  "expectations": "5d3dbf43435cae6e",
+  "passes": 2,
+  "failed_passes": 0,
+  "attempts": 4126,
+  "positions": 4117,
+  "positions_by_source": {
+    "fixture": 4117
+  },
+  "bodies_compared": 203,
+  "outcomes": {
+    "caught_up": 1,
+    "moving": 1,
+    "same": 4109,
+    "settled": 6
+  },
+  "settled_explained": 4,
+  "unexplained": 2,
+  "by_class": {
+    "D1-mate-proof": 1,
+    "D3-tie-order": 1,
+    "D4-claim-on-edge": 1,
+    "DEV-DTM-1": 1
+  },
+  "behind_jobs_max": null,
+  "behind_jobs_median": null,
+  "conclusive": 4116,
+  "thresholds": [
+    100,
+    2,
+    600
+  ],
+  "unexplained_cases": [
+    {
+      "key": "010b7e65e01af635a0bdd5544cccca4183ca4283525d0b02ba977a08169f8db2",
+      "source": "fixture",
+      "at_unix": 1795867900,
+      "classes": [
+        "unexplained"
+      ],
+      "fields": [
+        {
+          "what": "row",
+          "field": "backed_eval",
+          "v1": -131,
+          "v2": -94,
+          "class": "unexplained"
+        },
+        {
+          "what": "body",
+          "field": "$.score",
+          "v1": "131",
+          "v2": "94",
+          "class": "unexplained"
+        }
+      ]
+    },
+    {
+      "key": "b7467fba99328ca9b589141b6ac97981d806e2002086e25cf68bdf1b1dc81667",
+      "source": "fixture",
+      "at_unix": 1795867900,
+      "classes": [
+        "D1-walk-budget",
+        "unexplained"
+      ],
+      "fields": [
+        {
+          "what": "body",
+          "field": "$.moves[0].score",
+          "v1": "-131",
+          "v2": "-94",
+          "class": "D1-walk-budget"
+        },
+        {
+          "what": "body",
+          "field": "$.moves[0].backed_plies",
+          "v1": "0",
+          "v2": "1",
+          "class": "unexplained"
+        }
+      ]
+    }
+  ],
+  "examples": {
+    "D1-mate-proof": [
+      {
+        "key": "11efc52bbc3b134dbdd20f6ea9b2a0d57f92a85c74255b81e6a7caf1a5c94b63",
+        "source": "fixture",
+        "at_unix": 1795867900,
+        "classes": [
+          "D1-mate-proof"
+        ],
+        "fields": [
+          {
+            "what": "row",
+            "field": "proof",
+            "v1": "ENGINE",
+            "v2": "ANDOR",
+            "class": "D1-mate-proof"
+          },
+          {
+            "what": "body",
+            "field": "$.trust",
+            "v1": "\"ENGINE\"",
+            "v2": "\"ANDOR\"",
+            "class": "D1-mate-proof"
+          }
+        ]
+      }
+    ],
+    "D3-tie-order": [
+      {
+        "key": "0ca3f695181d490a733e06484dbc9703f5351e2cbf7b01faa0ca3c8201fa9563",
+        "source": "fixture",
+        "at_unix": 1795867900,
+        "classes": [
+          "D3-tie-order"
+        ],
+        "fields": [
+          {
+            "what": "row",
+            "field": "best_move",
+            "v1": "e7e6",
+            "v2": "b8a6",
+            "class": "D3-tie-order"
+          },
+          {
+            "what": "row",
+            "field": "backed_move",
+            "v1": "e7e6",
+            "v2": "b8a6",
+            "class": "D3-tie-order"
+          },
+          {
+            "what": "body",
+            "field": "$.best_move",
+            "v1": "\"e7e6\"",
+            "v2": "\"b8a6\"",
+            "class": "D3-tie-order"
+          },
+          {
+            "what": "body",
+            "field": "$.moves",
+            "v1": "\"\\\"e7e6\\\",\\\"b8a6\\\",\\\"b8c6\\\",\\\"c7c6\\\",\\\"g7g6\\\",\\\"g8h6\\\",\\\"b7b5\\\",\\\"a7a6\\\",\\\"a7a5\\\",\\\"f6f5\\\",\\\"f6e5\\\",\\\"c7c5\\\",\\\"g4f3\\\",\\\"b7b6\\\",\\\"b8d7\\\",\\\"d8c8\\\",\\\"d8d6\\\",\\\"d8d7\\\",\\\"e8d7\\\",\\\"e8f7\\\",\\\"g4c8\\\",\\\"g4d7\\\",\\...",
+            "v2": "\"\\\"b8a6\\\",\\\"e7e6\\\",\\\"b8c6\\\",\\\"c7c6\\\",\\\"g7g6\\\",\\\"g8h6\\\",\\\"b7b5\\\",\\\"a7a6\\\",\\\"a7a5\\\",\\\"f6f5\\\",\\\"f6e5\\\",\\\"c7c5\\\",\\\"g4f3\\\",\\\"b7b6\\\",\\\"b8d7\\\",\\\"d8c8\\\",\\\"d8d6\\\",\\\"d8d7\\\",\\\"e8d7\\\",\\\"e8f7\\\",\\\"g4c8\\\",\\\"g4d7\\\",\\...",
+            "class": "D3-tie-order"
+          }
+        ]
+      }
+    ],
+    "D4-claim-on-edge": [
+      {
+        "key": "0c7477ab267809f2e8cf86fc274988dbf1eb3be2391828defce7df14a6894dce",
+        "source": "fixture",
+        "at_unix": 1795867900,
+        "classes": [
+          "D4-claim-on-edge"
+        ],
+        "fields": [
+          {
+            "what": "row",
+            "field": "eval_cp",
+            "v1": 349,
+            "v2": null,
+            "class": "D4-claim-on-edge"
+          },
+          {
+            "what": "body",
+            "field": "$.score",
+            "v1": "int 349",
+            "v2": "null null",
+            "class": "D4-claim-on-edge"
+          },
+          {
+            "what": "body",
+            "field": "$.point",
+            "v1": "int 349",
+            "v2": "null null",
+            "class": "D4-claim-on-edge"
+          }
+        ]
+      }
+    ],
+    "DEV-DTM-1": [
+      {
+        "key": "21179209770256d1941d0f354a37dc7866f2ae6e515aa8ddb82ea9ea3441d801",
+        "source": "fixture",
+        "at_unix": 1795867900,
+        "classes": [
+          "DEV-DTM-1"
+        ],
+        "fields": [
+          {
+            "what": "row",
+            "field": "best_move",
+            "v1": "d1h5",
+            "v2": "f1b5",
+            "class": "DEV-DTM-1"
+          }
+        ]
+      }
+    ]
+  },
+  "moving_keys": [
+    "06019a9b89c28771f24df793b0a8c9c6c9ec9f23317f5fb31fa2d35e0ebc32b3"
+  ]
+}

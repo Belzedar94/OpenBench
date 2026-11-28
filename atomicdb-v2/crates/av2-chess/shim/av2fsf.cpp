@@ -227,4 +227,23 @@ int av2fsf_game_result(const char* fen, int* result) {
     }
 }
 
+// pf.get_san('atomic', fen, move) (chess960 false, the variant's default
+// notation): the move in SAN, as v1's pages print it.  Returns 0, 1 when the
+// move is not legal here (pyffish would print garbage), or -1 on an exception.
+int av2fsf_san(const char* fen, const char* uci, const char** out, size_t* len) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        Move m = UCI::to_move(pos, std::string(uci));
+        if (m == MOVE_NONE)
+            return 1;
+        outBuf = SAN::move_to_san(pos, m, default_notation(pos.variant()));
+        *out = hand_out(len);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 } // extern "C"

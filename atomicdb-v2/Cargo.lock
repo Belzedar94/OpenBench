@@ -162,6 +162,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-closure"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-expand",
+ "av2-model",
+ "av2-prepare",
+ "av2-rules",
+ "av2-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "av2-compat"
 version = "0.1.0"
 dependencies = [
@@ -192,11 +206,29 @@ dependencies = [
 name = "av2-golden"
 version = "0.1.0"
 dependencies = [
+ "av2-landing",
  "av2-model",
  "av2-shim",
  "flate2",
  "regex",
  "ruzstd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "av2-landing"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-closure",
+ "av2-expand",
+ "av2-facts",
+ "av2-model",
+ "av2-prepare",
+ "av2-rules",
+ "av2-store",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -208,6 +240,19 @@ dependencies = [
  "hex",
  "serde",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "av2-prepare"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-model",
+ "av2-rules",
+ "av2-tb",
+ "flate2",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -263,21 +308,53 @@ dependencies = [
 name = "av2-server"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
+ "av2-closure",
+ "av2-expand",
  "av2-facts",
+ "av2-landing",
  "av2-model",
+ "av2-prepare",
  "av2-proof",
  "av2-queue",
  "av2-rules",
  "av2-store",
+ "av2-tools",
+ "av2-web",
+ "axum",
+ "csv",
+ "serde_json",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "av2-shadow"
+version = "0.1.0"
+dependencies = [
+ "av2-compat",
+ "av2-facts",
+ "av2-model",
+ "av2-rules",
+ "av2-shim",
+ "av2-store",
+ "av2-view",
+ "flate2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "av2-shim"
 version = "0.1.0"
 dependencies = [
+ "av2-closure",
  "av2-facts",
+ "av2-landing",
  "av2-model",
+ "av2-prepare",
  "av2-proof",
  "av2-queue",
  "av2-rules",
@@ -322,6 +399,7 @@ dependencies = [
  "av2-rules",
  "av2-store",
  "csv",
+ "flate2",
  "memmap2",
  "serde_json",
  "tempfile",
@@ -329,10 +407,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-view"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-model",
+ "av2-proof",
+ "av2-rules",
+ "av2-shim",
+ "flate2",
+ "serde_json",
+]
+
+[[package]]
 name = "av2-web"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
  "av2-model",
+ "av2-proof",
+ "av2-queue",
+ "av2-rules",
+ "av2-store",
  "axum",
  "base64",
  "brotli",
