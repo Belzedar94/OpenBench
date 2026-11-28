@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 
 /// The steps one landing's mate checks may spend, shared by the line
 /// verifications, the AND/OR proofs and the TB lines (D1).  v1 shares one
-/// wall-clock allowance the same way (`ONLINE_MATE_PROOF_SECONDS`: 2.5 s in
-/// the repository, 1.0 s hot-patched on production).  Calibrated so that
-/// the budget bites as rarely as production's 1.0 s does: see
-/// `docs/stage-a.md`, "Calibrating the mate-proof budget".
-pub const ONLINE_MATE_PROOF_STEPS: u64 = 56_000;
+/// wall-clock allowance the same way (`ONLINE_MATE_PROOF_SECONDS`).  The
+/// owner chose the work of the repository's 2.5 s (28-Nov), measured on
+/// production at 17.9 us per position entered: `docs/stage-a.md`,
+/// "Calibrating the mate-proof budget".
+pub const ONLINE_MATE_PROOF_STEPS: u64 = 140_000;
 
 /// What a prepared line says (v1's tuple `(winner_white, pv_rest, verdict,
 /// extra)`).

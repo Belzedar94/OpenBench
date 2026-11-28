@@ -310,3 +310,12 @@ fn the_engine_zeroing_oracle() {
     assert!(z.is_zeroing("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", Move::parse("e4d5").unwrap()));
     assert!(!z.is_zeroing("8/8/8/8/8/8/1k6/K6Q w - - 0 1", Move::parse("h1h2").unwrap()));
 }
+
+/// The owner's budget (28-Nov): the work of the repository's 2.5 s.
+#[test]
+fn the_default_budget_is_the_owners() {
+    assert_eq!(av2_prepare::mate::ONLINE_MATE_PROOF_STEPS, 140_000);
+    let p = av2_prepare::mate::prepare_mate_proofs_default(WHITE_FORCED_FEN, &[mate_line(WHITE_FORCED_PV, 2)], None).unwrap();
+    assert_proven(p.lines[&0].clone(), true, WHITE_FORCED_PV);
+    assert!(!p.exhausted);
+}

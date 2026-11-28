@@ -83,13 +83,16 @@ as `prepare_mate_proofs` asks (`max_plies = len + 2`, the line as hint,
 | PROVEN proofs, positions needed: median / p90 / p99 / max | 1,460 / 91,000 / 162,000 / 181,000 |
 | PROVEN proofs that need more than 1.0 s of v1 | 35 of 214 |
 
-`ONLINE_MATE_PROOF_STEPS = 56,000`: the work production's 1.0 s buys.
-With it, the same 35 of 214 lines that production's deadline degrades to
-ENGINE are degraded here, but always the same ones, whatever the load.
-Raising it to 140,000 (the repository's 2.5 s) would certify all but 5; the
-choice of seconds was the owner's (production hot patch 24-Nov), so the step
-count follows production. The verification of the lines themselves costs one
-step per ply, negligible next to the proofs.
+**`ONLINE_MATE_PROOF_STEPS = 140,000`** (owner, 28-Nov 13:08 UTC): the
+work of the repository's 2.5 s, not production's hot-patched 1.0 s (which
+would be ~56,000). In the sample, all but 5 of the 214 PROVEN lines certify
+within it, against 179 under production's second. **Expected, listed
+difference for the shadow comparison:** lines that production degrades to
+ENGINE because its 1.0 s ran out (about 30 of every 214 proven lines in the
+sample) are certified ANDOR by v2, with the proof's slack instead of the
+length bound; nothing else changes, and v2 always certifies the same lines
+whatever the load. The verification of the lines themselves costs one step
+per ply, negligible next to the proofs.
 
 Equivalence of the proofs with v1 (same run): **1,714 proofs (three
 variants per line: hinted, a horizon one ply short, unhinted), 80 million
