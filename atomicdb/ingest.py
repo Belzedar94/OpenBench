@@ -607,7 +607,8 @@ def create_positions(new, born_reachable=False):
 # that ALREADY EXIST: one movegen, one indexed lookup of all the child keys,
 # one bulk insert.  Nothing is created that was not there: a missing child is
 # still made by ``expand``, by its rules, when the node is searched.  The node
-# stays ``expanded=False`` because its list of moves is still incomplete, and
+# stays ``expanded=False`` while its list of moves is still incomplete (when
+# the links complete it, § ``mark_expanded_if_complete`` marks it), and
 # that is exactly what the partial expansions of a click already were: the
 # status cascade only closes it on a winning child (§ logic.backup_status) and
 # the backed value treats the coverage as partial (§ the block above
@@ -633,9 +634,12 @@ def link_existing_children(pos, moves=None):
     Returns the keys of the linked children that are closed (status other
     than UNKNOWN): an edge to one of them can change what ``pos`` is worth,
     and the caller climbs from ``pos`` with ``settle_linked_children`` once
-    the edge from its own parent, if any, is written.  An empty list means
-    nothing to climb.  A position that is closed or already expanded is left
-    alone, as ``expand`` leaves it.
+    the edge from its own parent, if any, is written.  When the links gave
+    ``pos`` an edge on every legal move, ``pos`` is marked expanded
+    (§ ``mark_expanded_if_complete``) and the list is never empty: every
+    linked child when none is closed.  An empty list means nothing to climb.
+    A position that is closed or already expanded is left alone, as
+    ``expand`` leaves it.
 
     ``moves``, when given, is the list of ``(uci, child key)`` to look at
     instead of every legal move: the explorer passes only the legal moves
@@ -647,9 +651,11 @@ def link_existing_children(pos, moves=None):
         return []
     # Two moves can lead to the same position (two pieces capturing on the
     # same square both explode), and ``expand`` writes one edge per move.
+    legal = None
     if moves is None:
+        legal = list(logic.legal_moves(pos.fen))
         moves = [(uci, logic.key_of(logic.apply_move(pos.fen, uci)))
-                 for uci in logic.legal_moves(pos.fen)]
+                 for uci in legal]
     if not moves:
         return []
     found = {key: (status, priority) for key, status, priority in
@@ -669,8 +675,17 @@ def link_existing_children(pos, moves=None):
     if dead:
         Position.objects.filter(key__in=dead, priority__lte=DEAD / 2).update(
             priority=0.0)
-    return [key for key, (status, _priority) in found.items()
-            if status != 'UNKNOWN']
+    closed = [key for key, (status, _priority) in found.items()
+              if status != 'UNKNOWN']
+    # Every move looked at has its child: when that completes the move list,
+    # the node is expanded (§ ``mark_expanded_if_complete``), and the caller
+    # climbs from it even with no closed child, because the backed value of
+    # a node reads its coverage from ``expanded``.  Only then, so a partial
+    # link costs what it always cost.
+    if (all(key in found for _uci, key in moves)
+            and mark_expanded_if_complete(pos, legal)):
+        return closed or sorted(found)
+    return closed
 
 
 def get_or_create_position_linked(fen, campaign_id=None):
@@ -698,6 +713,61 @@ def settle_linked_children(pos, parent_keys=()):
     backup_backed_evals([pos.key, *parent_keys])
     pos.refresh_from_db()
     return pos
+
+
+# ---------------- a move list completed outside ``expand`` ----------------
+#
+# ``expanded`` says that the node has an edge on every legal move
+# (§ ``Position.expanded``), and the status cascade only reads "every move
+# loses" or "every move draws" on a node that says so (§ logic.backup_status).
+# ``expand`` sets it, but edges are also written one at a time: a click
+# (``views._materialise_child``), the move list and ``api/request-children``,
+# the Verify PV walk, and the links of ``link_existing_children``.  A node
+# whose move list those paths completed stayed ``expanded=False``, so a node
+# whose every reply was already closed stayed open until its own search
+# landed (Eclipsia, 28-Nov: 729bde46... waited 75 s with every reply closed).
+#
+# ``mark_expanded_if_complete`` is the rule that closes that gap: when the
+# node has an edge on EVERY legal move, it is marked expanded right there,
+# with the side effects ``expand`` has on the children it would have written
+# (a child on the tombstone is revived, a reachable node hands its mark down
+# one ply).  It writes no edge and makes no position, and a node with one
+# legal move and no edge for it is left exactly as it was.  The caller runs
+# the climb (``settle_linked_children``), so a node whose children allow it
+# closes at once.
+
+def mark_expanded_if_complete(pos, legal=None):
+    """Mark ``pos`` expanded when it has an edge on every legal move.
+
+    ``legal``, when given, is ``logic.legal_moves(pos.fen)`` as the caller
+    already has it.  Returns True when this call marked the node; False when
+    it was already expanded or closed, has no legal move, or a legal move
+    still has no edge.  The marking is a conditional UPDATE, so a node that
+    a concurrent writer expanded or closed meanwhile is not touched twice.
+    """
+    if pos.expanded or pos.status != 'UNKNOWN':
+        return False
+    legal = list(logic.legal_moves(pos.fen) if legal is None else legal)
+    if not legal:
+        return False
+    edges = dict(Edge.objects.filter(parent_id=pos.key, move_uci__in=legal)
+                 .values_list('move_uci', 'child_id'))
+    if any(uci not in edges for uci in legal):
+        return False
+    marked = Position.objects.filter(
+        pk=pos.pk, expanded=False, status='UNKNOWN').update(expanded=True)
+    if not marked:
+        return False
+    pos.expanded = True
+    children = sorted(set(edges.values()))
+    # What ``expand`` does to the children it writes, for the ones that are
+    # already there: a route revives, and reachability goes down one ply.
+    Position.objects.filter(key__in=children,
+                            priority__lte=DEAD / 2).update(priority=0.0)
+    if pos.reachable:
+        Position.objects.filter(key__in=children,
+                                reachable=False).update(reachable=True)
+    return True
 
 
 def expand(pos):
@@ -10072,15 +10142,20 @@ def _walk_pv_frontier(pos, pv, requested_by='', route=''):
             break
         child, closed_below = get_or_create_position_linked(
             logic.apply_move(node.fen, uci), campaign_id=node.campaign_id)
-        Edge.objects.get_or_create(parent=node, move_uci=uci,
-                                   defaults={'child': child})
+        _edge, made = Edge.objects.get_or_create(parent=node, move_uci=uci,
+                                                 defaults={'child': child})
+        # The edge may complete ``node``'s move list (§
+        # ``mark_expanded_if_complete``): then ``node`` is climbed too, by
+        # one of the two climbs below or by its own.
+        completed = made and mark_expanded_if_complete(node)
         if closed_below:
             # Born now and linked to closed children that already existed
             # (§ link_existing_children): the climb starts at the new node and
             # re-reads ``node`` on the way.  Read again, ``child`` says
             # whether that closed it, and the walk goes on from what it is.
             settle_linked_children(child, [node.key])
-        elif child.status != 'UNKNOWN' and node.status == 'UNKNOWN':
+        elif completed or (child.status != 'UNKNOWN'
+                           and node.status == 'UNKNOWN'):
             # LA MISMA CASCADA QUE EL ``goto`` DEL EXPLORADOR, y por el mismo
             # motivo (§ ``views.explore_play``, 29-jul): caminar una linea
             # tambien DESCUBRE terminales — el ultimo ply de una PV de mate

@@ -3203,7 +3203,8 @@ def _request_moves(request, key):
         if keys[uci] in on_line:
             outcomes.append((uci, 'blocked'))
             continue
-        child = children.get(uci) or _materialise_child(pos, uci)
+        child = (children.get(uci)
+                 or _materialise_child(pos, uci, complete_parent=False))
         # A chosen depth is a target, the ``only_if_missing`` of the API: a
         # move already searched that deep answers ``already-analyzed``, and
         # any other gets that rung and nothing above it.  Without a choice
@@ -3216,6 +3217,7 @@ def _request_moves(request, key):
             outcomes.extend((rest, 'queue-full') for rest in wanted[index:])
             break
         outcomes.append((uci, payload['status']))
+    _complete_parent(pos)
     counts = {}
     for _uci, status in outcomes:
         counts[status] = counts.get(status, 0) + 1
@@ -3824,7 +3826,7 @@ def _request_children(request, fen, user, chosen, selected=None, illegal=(),
             # another move order, but this move was never followed from here.
             # Linked first, as following it would link it, so what that
             # position knows (a closure, a value) reaches this parent too.
-            child = _materialise_child(pos, uci)
+            child = _materialise_child(pos, uci, complete_parent=False)
             edges[uci] = child
         if child is not None and child.status != 'UNKNOWN':
             skipped.append({'move': uci, 'key': child.key,
@@ -3847,7 +3849,7 @@ def _request_children(request, fen, user, chosen, selected=None, illegal=(),
         if child is None:
             # A move that is not a node yet, or a transposition never
             # followed from here: made or linked as following it would.
-            child = _materialise_child(pos, uci)
+            child = _materialise_child(pos, uci, complete_parent=False)
         if child.status != 'UNKNOWN':
             # Closed already, or making the node discovered that the move
             # ends the game.
@@ -3906,6 +3908,11 @@ def _request_children(request, fen, user, chosen, selected=None, illegal=(),
             # repeated call or when joining a request already on an engine,
             # and a line already there stays.
             entry.update(_api_moves_outcome(payload, task, child_route, ''))
+
+    # The moves made or linked above may have completed the position's move
+    # list; then it is marked expanded and closes now if its replies allow
+    # (§ ``_complete_parent``), instead of waiting for its own search.
+    _complete_parent(pos)
 
     # Skipped moves come back in the order of the request: the caller's list,
     # or the legal moves.
@@ -4365,7 +4372,7 @@ def _canonical_route(pos):
     return top, line, [step['uci'] for step in line]
 
 
-def _materialise_child(pos, uci):
+def _materialise_child(pos, uci, complete_parent=True):
     """The node ``uci`` leads to from ``pos``, made with its edge if missing.
 
     THE ONE WAY A CLICK MAKES A NODE.  Following a move (``goto``) and
@@ -4374,21 +4381,29 @@ def _materialise_child(pos, uci):
     click would have made it: same owner, same edge, same discovery of a
     terminal.  ``uci`` has to be a legal move of ``pos`` that does not
     re-enter the caller's line; both callers check that before they call.
+
+    A new edge can complete ``pos``'s move list, and then ``pos`` is marked
+    expanded (§ ``ingest.mark_expanded_if_complete``) and climbed, so it
+    closes at once when its children allow.  A batch that makes several
+    edges of the same ``pos`` passes ``complete_parent=False`` and asks once
+    at the end (§ ``_complete_parent``).
     """
     # Misma herencia que en ``ingest.expand``: un nodo que nace de un click
     # bajo una linea de campana es de esa campana.  Por ``campaign_id``, que
     # es lo unico que hace falta y no cuesta una consulta a ``Campaign``.
     child, closed_below = ingest.get_or_create_position_linked(
         logic.apply_move(pos.fen, uci), campaign_id=pos.campaign_id)
-    Edge.objects.get_or_create(parent=pos, move_uci=uci,
-                               defaults={'child': child})
+    _edge, made = Edge.objects.get_or_create(parent=pos, move_uci=uci,
+                                             defaults={'child': child})
+    completed = (complete_parent and made
+                 and ingest.mark_expanded_if_complete(pos))
     if closed_below:
         # The node was born now and some of the children it was linked to
         # (§ ingest.link_existing_children) are closed.  The climb starts at
         # the node and re-reads ``pos`` on the way, so it also does what the
         # branch below would do if the node closes.
         ingest.settle_linked_children(child, [pos.key])
-    elif child.status != 'UNKNOWN':
+    elif child.status != 'UNKNOWN' or completed:
         # Navegar puede DESCUBRIR un terminal (Bxe7 que explota al rey es
         # mate en 1 nada mas crear la arista).  Sin esta cascada el padre
         # seguia diciendo UNSOLVED +302 con un hijo WHITE_WIN TERMINAL en la
@@ -4401,6 +4416,19 @@ def _materialise_child(pos, uci):
         child.priority = 0.0   # ruta nueva: revive de la lapida
         child.save(update_fields=['priority'])
     return child
+
+
+def _complete_parent(pos):
+    """The end of a batch of moves of ``pos``: when ``pos`` now has an edge on
+    every legal move, mark it expanded and climb from it.
+
+    Asked once per batch instead of once per ``_materialise_child``, and
+    asked even when the batch made no edge, so a node whose move list was
+    already complete before the click is marked too.  Costs one movegen and
+    one indexed read when it marks nothing.
+    """
+    if ingest.mark_expanded_if_complete(pos):
+        ingest.settle_linked_children(pos)
 
 
 def goto(request, key, uci):
@@ -5869,14 +5897,17 @@ def _relink_on_view(pos, legal_ucis):
     as a sweep of the whole tree (MoKy, 24-Nov).
 
     The same rules as at birth: nothing is created that was not there, the
-    node stays ``expanded=False``, a closed or expanded node is left alone,
-    and a link to a closed child runs the same climb as every other discovery
-    of one (§ ``ingest.settle_linked_children``).  It costs, at most, one
-    read of the node's edges, one indexed lookup of the missing children and
-    one insert; the child keys come from the shared cache the move table
-    reads anyway (§ ``_child_keys``), so no move generation is paid twice.
-    A short cache entry per node (§ ``RELINK_ON_VIEW_SECONDS``) makes repeated
-    views free, and a node with an edge for every legal move costs one read.
+    node stays ``expanded=False`` while a legal move has no edge, a closed or
+    expanded node is left alone, and a link to a closed child runs the same
+    climb as every other discovery of one (§
+    ``ingest.settle_linked_children``).  It costs, at most, one read of the
+    node's edges, one indexed lookup of the missing children and one insert;
+    the child keys come from the shared cache the move table reads anyway
+    (§ ``_child_keys``), so no move generation is paid twice.  A short cache
+    entry per node (§ ``RELINK_ON_VIEW_SECONDS``) makes repeated views free.
+    A node that has, or is given here, an edge on every legal move is marked
+    expanded and climbed (§ ``ingest.mark_expanded_if_complete``), once:
+    after that the view leaves it alone like any expanded node.
 
     Returns ``pos``, read again when the climb ran.
     """
@@ -5890,7 +5921,16 @@ def _relink_on_view(pos, legal_ucis):
                  .values_list('move_uci', flat=True))
     missing = [uci for uci in legal_ucis if uci not in linked]
     closed = []
-    if missing:
+    if not missing:
+        # Every legal move already has its edge: the node is complete, and
+        # is marked so (§ ``ingest.mark_expanded_if_complete``) and climbed.
+        try:
+            with atomic():
+                closed = ingest.mark_expanded_if_complete(pos, legal_ucis)
+        except DatabaseError:
+            logger.exception('marking %s expanded on view failed', pos.key)
+            return pos
+    else:
         keys = _child_keys(pos, missing)
         try:
             with atomic():
