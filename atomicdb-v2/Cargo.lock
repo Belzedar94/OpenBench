@@ -162,6 +162,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-closure"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-expand",
+ "av2-model",
+ "av2-prepare",
+ "av2-rules",
+ "av2-store",
+ "serde_json",
+]
+
+[[package]]
 name = "av2-compat"
 version = "0.1.0"
 dependencies = [
@@ -218,6 +231,7 @@ dependencies = [
  "av2-model",
  "av2-rules",
  "av2-tb",
+ "flate2",
  "serde_json",
 ]
 

@@ -1,0 +1,46 @@
+# atomicdb-proof/1
+ruleset atomic-fide-claim-v1
+goal WHITE_WIN
+root r6k/6pp/8/8/8/8/6PP/3QK2R w K - 0 1
+nodes 40
+---
+O d1d8
+A 1 a8d8
+O h1f1
+A 5 g7g6 h7h6 g7g5 h7h5 h8g8
+O f1f8
+A 1 h8g7
+O f8f7
+A 3 g7h8 g7g8 g7h6
+O f7h7
+T explosion
+O f7h7
+T explosion
+O f7h7
+T explosion
+O f1f8
+A 1 h8h7
+O f8h8
+A 1 h7g6
+O h8h6
+T explosion
+O f1f8
+A 1 h8g7
+O f8f7
+A 4 g7h8 g7g8 g7h6 g7g6
+O f7h7
+T explosion
+O f7h7
+T explosion
+O f7h7
+T explosion
+O f7h7
+T explosion
+O f1f8
+A 1 h8h7
+O f8h8
+A 1 h7g6
+O h8h5
+T explosion
+O f1f8
+T mate

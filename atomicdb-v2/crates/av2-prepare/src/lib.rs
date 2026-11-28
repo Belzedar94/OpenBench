@@ -16,6 +16,8 @@
 
 pub mod line;
 pub mod mate;
+pub mod route;
+pub mod solve;
 pub mod tb;
 
 use av2_model::Move;
