@@ -58,6 +58,10 @@ pub struct QueueConfig {
     /// has not recomputed priority since 29-Aug (coordinator, 28-Nov).
     #[serde(default)]
     pub computed_priority: bool,
+    /// The v1 constants the v1 tests patch (frontier widths, subtree
+    /// bounds, backlog ceilings); defaults = v1 (`frontier::RuleLimits`).
+    #[serde(default)]
+    pub limits: crate::frontier::RuleLimits,
 }
 
 impl Default for QueueConfig {
@@ -80,6 +84,7 @@ impl Default for QueueConfig {
             dn_repair_cap: DN_REPAIR_QUEUE_CAP,
             fragile_cap: FRAGILE_QUEUE_CAP,
             computed_priority: false,
+            limits: crate::frontier::RuleLimits::default(),
         }
     }
 }

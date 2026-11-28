@@ -13,8 +13,10 @@
 //! - a purchase is `get_or_create(position=child, generation=visits)` with
 //!   the budget, `multipv_for(visits, budget)`, source `FILL`, arm `quality`;
 //!   an existing PENDING task with a smaller budget is raised to it (and
-//!   moved to the arm); either counts.  A created task enters the arm's
-//!   hourly log; a raise does not (v1 counts rows by `created`).
+//!   moved to the arm); either counts.  The arm's hourly log follows v1's
+//!   count of rows `arm = 'quality' AND created >= now - 1h`: a created
+//!   task enters it; a raised row leaves its old arm's hour and joins this
+//!   one when it was created inside the hour (`QueueState::rearm_log`).
 //!
 //! The writer opens a [`QualityBuyer`] around the batch's ascent, passes it
 //! as the ascent's `TaskSink`, and takes the deltas and events with
@@ -80,7 +82,7 @@ impl TaskSink for QualityBuyer<'_> {
     fn buy(&mut self, p: &Purchase) -> bool {
         let child = p.child.0;
         let visits = p.generation;
-        let counted = match self.q.slot(child, visits).map(|t| (t.id, t.state, t.budget)) {
+        let counted = match self.q.slot(child, visits).map(|t| (t.id, t.state, t.budget, t.arm.clone(), t.created)) {
             None => {
                 let id = self.q.alloc_task_id();
                 let mut t = Task::new(id, child, visits, p.budget, self.now);
@@ -91,13 +93,14 @@ impl TaskSink for QualityBuyer<'_> {
                 self.q.note_arm_created(ARM_QUALITY, self.now);
                 true
             }
-            Some((id, TState::Pending, budget)) if budget < p.budget => {
+            Some((id, TState::Pending, budget, arm, created)) if budget < p.budget => {
                 let to = p.budget;
                 self.q.update_task(id, |t| {
                     t.budget = to;
                     t.source = Source::Fill;
                     t.arm = ARM_QUALITY.to_string();
                 });
+                self.q.rearm_log(&arm, created, ARM_QUALITY, created, self.now);
                 true
             }
             Some(_) => false,
