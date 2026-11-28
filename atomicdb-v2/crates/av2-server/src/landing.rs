@@ -121,12 +121,21 @@ pub enum Door {
     /// (each with `parent_moves: None`, v1's `complete_parent=False`), also
     /// when no edge was written.  `moves` is the node's whole legal list.
     Complete { now: Ms, pos: PosId, moves: Moves },
+    /// MPV-6 `enqueue_pv_verification(pos, requested_by, route, line)`: the
+    /// Verify-PV walk, with the movegen prepared outside along the lines it
+    /// will most likely walk (`av2_landing::verify::prepare_walk`; whatever
+    /// the walk needs beyond that is computed in place).
+    VerifyPv { now: Ms, pos: PosId, account: String, route: String, line: usize, prepared: Box<av2_landing::verify::PreparedWalk> },
 }
 
 impl Door {
     pub fn now(&self) -> Ms {
         match self {
-            Door::Click { now, .. } | Door::Relink { now, .. } | Door::Create { now, .. } | Door::Complete { now, .. } => *now,
+            Door::Click { now, .. }
+            | Door::Relink { now, .. }
+            | Door::Create { now, .. }
+            | Door::Complete { now, .. }
+            | Door::VerifyPv { now, .. } => *now,
         }
     }
 }
