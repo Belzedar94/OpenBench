@@ -761,8 +761,16 @@ impl Store {
         Store::open(dir, cfg)
     }
 
-    /// Open the store in `dir`, replaying the log after the last checkpoint.
+    /// Open the store in `dir`, replaying the log after the last checkpoint
+    /// (upgrading an older graph format first, see `upgrade`).
     pub fn open(dir: &Path, cfg: Config) -> Result<Store> {
+        crate::upgrade::upgrade(dir, &cfg)?;
+        Store::open_format(dir, cfg, FORMAT_VERSION)
+    }
+
+    /// `open` for a graph of format `format` (the upgrade replays an old
+    /// log with it).
+    pub(crate) fn open_format(dir: &Path, cfg: Config, format: u64) -> Result<Store> {
         let t0 = Instant::now();
         let g = graph_dir(dir);
         let ld = log_dir(dir);
@@ -775,8 +783,8 @@ impl Store {
         if maps.ctl(C_MAGIC) != MAGIC {
             return Err(StoreError::Corrupt(format!("{} is not an AtomicDB v2 graph", g.display())));
         }
-        if maps.ctl(C_FORMAT) != FORMAT_VERSION {
-            return Err(StoreError::Corrupt(format!("graph format {} (this build reads {})", maps.ctl(C_FORMAT), FORMAT_VERSION)));
+        if maps.ctl(C_FORMAT) != format {
+            return Err(StoreError::Corrupt(format!("graph format {} (this build reads {})", maps.ctl(C_FORMAT), format)));
         }
         let manifest = Manifest::read(&g.join("manifest"))?.unwrap_or_else(Manifest::empty);
         let mut cfg = cfg;

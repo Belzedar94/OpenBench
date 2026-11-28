@@ -9,6 +9,7 @@
 //!             [--shadow-api https://belzedar.duckdns.org] [--shadow-api-rate 2] [--shadow-bodies 120]
 //!             [--shadow-touched 2000] [--shadow-parents 500] [--shadow-random 1000]
 //!             [--shadow-roots KEY,KEY] [--shadow-plies 40] [--shadow-settle-secs 600]]
+//!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //! ```
 //!
 //! With `--shadow-out` (build with `--features shadow`) the shadow differ
@@ -49,6 +50,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const POS_COLS: &[&str] = &[
@@ -399,6 +401,32 @@ fn main() {
     let hole_ttl = a.n("hole-secs", 120);
     let secs = a.get("secs").map(|_| a.n("secs", 0));
     let report = Duration::from_secs(a.n("report-secs", 60));
+    let stop_file = a.get("stop-file").map(std::path::PathBuf::from);
+    // One follower per store, whatever launched it.
+    let _lock = lock_store(&db).unwrap_or_else(|e| die(&e));
+    if let Some(p) = &stop_file
+        && p.exists()
+    {
+        die(&format!("{} exists: remove it to start", p.display()));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = || {
+        if !stop.load(Ordering::Relaxed) && stop_file.as_ref().is_some_and(|p| p.exists()) {
+            stop.store(true, Ordering::Relaxed);
+        }
+        stop.load(Ordering::Relaxed)
+    };
+    // Sleep, waking early for the stop file; true when it is time to stop.
+    let nap = |d: Duration| -> bool {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            if stopping() {
+                return true;
+            }
+            std::thread::sleep((end - Instant::now()).min(Duration::from_millis(250)));
+        }
+        stopping()
+    };
 
     let mut cur = match mirror::last_cursor(&db).unwrap_or_else(|e| die(&e)) {
         Some(c) => Cursor::parse(&c).unwrap_or_else(|e| die(&e)),
@@ -445,8 +473,13 @@ fn main() {
     let mut lag_ms: (i64, i64) = (0, 0);
     let mut rec = StringRecord::new();
     let mut scratch = Vec::new();
+    let mut exit = "lifetime";
     loop {
         if secs.is_some_and(|s| t0.elapsed().as_secs() >= s) {
+            break;
+        }
+        if stopping() {
+            exit = "stop-file";
             break;
         }
         let ts = Instant::now();
@@ -455,13 +488,13 @@ fn main() {
             Ok(p) => {
                 tot.failed_polls += 1;
                 eprintln!("poll: {} sections instead of 4", p.len());
-                std::thread::sleep(poll * 5);
+                nap(poll * 5);
                 continue;
             }
             Err(e) => {
                 tot.failed_polls += 1;
                 eprintln!("poll: {e}");
-                std::thread::sleep(poll * 5);
+                nap(poll * 5);
                 continue;
             }
         };
@@ -541,7 +574,7 @@ fn main() {
                 _ => {
                     tot.failed_polls += 1;
                     eprintln!("poll: fetching {} parents failed", fetch.len());
-                    std::thread::sleep(poll * 5);
+                    nap(poll * 5);
                     continue;
                 }
             }
@@ -629,7 +662,7 @@ fn main() {
             Err(e) => {
                 tot.failed_polls += 1;
                 eprintln!("apply: {e}");
-                std::thread::sleep(poll * 5);
+                nap(poll * 5);
                 continue;
             }
         }
@@ -638,11 +671,13 @@ fn main() {
             tot.sessions = v1.sessions;
             emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
         }
-        std::thread::sleep(if full { catchup } else { poll });
+        nap(if full { catchup } else { poll });
     }
     tot.sessions = v1.sessions;
     emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+    stop.store(true, Ordering::Relaxed);
     shadow::stop(&shadow);
+    eprintln!("stopping ({exit}) after poll {}", cur.polls);
     if let Some(store) = svc.shutdown() {
         drop(store);
     }
@@ -804,6 +839,24 @@ fn status_line(
         ssh.json(),
         apply.json()
     )
+}
+
+/// An exclusive lock on `DIR/follow.lock` for the life of the process
+/// (Windows: opened without sharing; elsewhere only a pid note).
+fn lock_store(db: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(db).map_err(|e| e.to_string())?;
+    let p = db.join("follow.lock");
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).truncate(false).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    let mut f = o.open(&p).map_err(|e| format!("{} is held by another follower ({e})", p.display()))?;
+    let _ = f.set_len(0);
+    let _ = writeln!(f, "{}", std::process::id());
+    Ok(f)
 }
 
 #[cfg(test)]

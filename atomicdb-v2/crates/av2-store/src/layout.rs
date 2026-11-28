@@ -164,6 +164,8 @@ pub fn region_bytes(slots: u64) -> u64 {
 
 /// Granularity of file growth (also the Windows allocation granularity).
 pub const GROW_ALIGN: u64 = 64 << 10;
+/// Largest single growth of a column or arena file.
+pub const MAX_GROW_STEP: u64 = 1 << 30;
 
 /// Chunk size of the page-checksum manifest.
 pub const CHUNK: u64 = 1 << 20;

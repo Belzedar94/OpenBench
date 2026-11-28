@@ -26,6 +26,7 @@ pub mod mapped;
 pub mod mem;
 pub mod store;
 pub mod testkit;
+mod upgrade;
 pub mod view;
 
 pub use batch::Batch;

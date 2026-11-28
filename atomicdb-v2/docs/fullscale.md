@@ -180,3 +180,53 @@ taken at 04:40 UTC; the run started at 13:38):
    poll every 2 s it makes about 43,000 ssh logins a day on production.  A
    single persistent `psql` session over one ssh connection would remove
    that; it is a small change in `V1::run`.
+
+## 6. The standing follower (since 28-Nov-2026)
+
+Owner: the AtomicDB v2 coordinator.  Folder (permanent, on the NVMe):
+`C:\Users\djime\Documents\Chess_variants\Codex\Fairy-Stockfish organization\atomicdb-v2-shadow\`
+with `store/`, `bin/av2-follow.exe` (a copy, so rebuilding or cleaning a
+checkout does not touch it), `logs/` and `av2_shadow.py`
+(`scripts/shadow/av2_shadow.py` in the repo).
+
+    python av2_shadow.py start | stop | status | ensure
+
+- `start` launches the supervisor hidden (`CREATE_NO_WINDOW`), below-normal
+  priority, outside the caller's job (`CREATE_BREAKAWAY_FROM_JOB`, as
+  `D:\OpenBench-workers\launch_t8.py` does), unless one is running
+  (`supervisor.pid` checked against the live process).
+- The supervisor runs the follower with a 6 h lifetime (`--secs`) and starts it
+  again when it exits (after a pause that grows to 15 min if it failed),
+  rotating `follow.jsonl`, `follow.out.log`, `follow.err.log` and
+  `supervisor.log` at 32 MB (5 kept) before each start.
+- `stop` writes `stop`: the follower finishes its poll, stops the writer
+  cleanly and exits, then the supervisor; `start` removes a stale stop file.
+- The follower takes `store/follow.lock` (opened without sharing) for its whole
+  life: a second follower on the store cannot start, whatever launched it.
+- `ensure` (start if not running) is what a scheduled relaunch would call; no
+  scheduled task exists (creating one is the owner's call).
+- The shadow differ runs inside the follower (`bin/av2-follow.exe` is built
+  with `--features shadow`) with `--shadow-out shadow/` and served-answer
+  comparisons against `https://belzedar.duckdns.org` at 2 requests/s
+  (docs/shadow.md).  Once per UTC day after 00:30 the supervisor runs
+  `nightly.ps1 -Out shadow -Exe bin/av2-shadow.exe` (yesterday's report and
+  the days-clean gate, never `-Post`), logged to `logs/nightly.log`; no
+  scheduled task is needed.  The days stay dirty until the follower lands
+  searches through the real pipeline (mode b).
+
+**Upgrades.**  `Store::open` brings an older graph format up to date (3 -> 4:
+the ext record grew to 72 bytes): it replays the log under the old format,
+checkpoints, rewrites `ext.col` into a new file, renames it over the old one
+and only then writes the new format number; a marker file makes an
+interrupted upgrade finish on the next open.  The shadow store went 3 -> 4 on
+28-Nov in about two minutes.
+
+**Disk.**  Files now grow by at most 1 GiB at a time (it was half their
+size: a 5 GB step of the FEN column at once).  Measured growth: 155 bytes of
+graph per new position (2.59M positions added 403 MB of live data) plus the
+archive of facts (0.31 GB for 9.5 hours of v1); with v1 creating about 6.5M
+positions a day, about 1.0 GB/day of graph and 0.8 GB/day of facts, so
+**about 1.8 GB/day**.  On 28-Nov the store took 53.3 GiB on disk (about 7 GiB
+of it allocated ahead) with 40 GiB free on C:, which is about 25 days if
+nothing else grows on C:.  The facts archive (`store/archive/`) is the part
+that grows without bound and can move to another disk.
