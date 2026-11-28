@@ -435,6 +435,7 @@ dependencies = [
  "av2-proof",
  "av2-rules",
  "av2-shim",
+ "av2-store",
  "flate2",
  "serde_json",
 ]
@@ -449,6 +450,7 @@ dependencies = [
  "av2-queue",
  "av2-rules",
  "av2-store",
+ "av2-view",
  "axum",
  "base64",
  "brotli",

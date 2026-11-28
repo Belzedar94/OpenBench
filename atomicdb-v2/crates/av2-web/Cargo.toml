@@ -37,7 +37,7 @@ ssr = [
 ]
 # The real store behind `SiteRead` (`store_site.rs`): av2-store's reader,
 # av2-proof, av2-queue, av2-chess (which builds Fairy-Stockfish from C++).
-store = ["ssr", "dep:av2-store", "dep:av2-rules", "dep:av2-proof", "dep:av2-queue", "dep:av2-chess"]
+store = ["ssr", "dep:av2-store", "dep:av2-rules", "dep:av2-proof", "dep:av2-queue", "dep:av2-chess", "dep:av2-view"]
 # The browser: only the islands are compiled in.
 hydrate = [
     "leptos/hydrate",
@@ -76,6 +76,7 @@ av2-rules = { workspace = true, optional = true }
 av2-chess = { workspace = true, optional = true }
 av2-proof = { path = "../av2-proof", optional = true }
 av2-queue = { path = "../av2-queue", optional = true }
+av2-view = { path = "../av2-view", optional = true }
 
 # hydrate
 console_error_panic_hook = { version = "0.1", optional = true }
