@@ -590,3 +590,52 @@ difference by these signatures before calling it a failure.
 | Id | Rule | Signature (machine-checkable, on the rows after the batch) | Decision |
 |---|---|---|---|
 | DEV-DTM-1 | DTM-1.1 `mate_distance_refresh` | P is decisive with `mate_in = m` in **both** v1 and v2 and P's `best_move` differs; with `C1` = the child of v1's `best_move` and `C2` = the child of v2's `best_move`: `C1.status == P.status` and `C1.mate_in != m - 1` (v1's row is inconsistent: its move does not give its distance), while `C2.status == P.status` and `C2.mate_in == m - 1`.  The `backed_move` of P may differ in the same way (the ascent ties on the decided child). | Owner, 28-Nov: keep. A v1 row whose `best_move` contradicts its `mate_in` is a v1 bug, and bug fixes are allowed under the freeze.  Seen in the fresh golden sample: `…5027665` (v1 27 next to a mate in 31 through c5c6; v2 f5g6), `…5868353` (v1 13 next to c1c8, a mate in 15; v2 c1d1). |
+
+## Known v1 gaps under review
+
+v1 behaviours that look wrong and wait for an owner decision.  Until one is
+taken the port keeps v1 exactly (gap included); if a fix is accepted, it is
+ported together with the rule it changes.
+
+### GAP-1 The multipv certificate does not hold against an unsearched claim (BKD-3.3, BKD-5.2)
+
+- **Case.** cz_eclipsia, 28-Nov 14:53 UTC, `0575b33a` (14. h5, Black to
+  move), "bad backprop".  The line 14...Qxe5 15.O-O-O d4 16.Be7 Rf4 17.hxg6
+  Kf7 18.Ne4 read +15.50 for nine plies, all of it from 18...h6 (`d2b20794`):
+  never searched, `eval_cp` 1550 seeded by an engine line on 1-Aug.  At
+  18.Ne4 (`48f054d3`, Black to move) the own `best_move` ...d3 was proven
+  lost; the restricted 128M pass of 26-Nov (...h6 among its `searchmoves`)
+  gave ...Rh4 1625, ...Bd2 1751, then three mates for White (bound 9985).
+- **Mechanism.** BKD-3.3 sets aside only floors (BKD-3.1); a seeded claim is
+  not a floor.  BKD-5.2 vetoes only a claim better for the mover than the
+  own `eval_cp`, and that number was the stale 1419 of the refuted ...d3
+  (EXP-2.5: a restricted pass can only improve `eval_cp`).  With the bound the
+  table is complete (BKD-4.3), so the minimum over informed children is the
+  1550 claim, quality 0, and it climbs.  The stored row matches the rules
+  exactly: not a stale row.
+- **Minimal case.** Side to move with own `eval_cp` E; a showcase of two or
+  more current lines with bound B; a child outside the lines with no search,
+  no backing and no proof, and a seeded `eval_cp` C that is worse than E for
+  the mover (so no veto), better than B, and better than every other
+  informed child.  The node backs C with quality 0.
+- **Size (production sample, 28-Nov).** `TABLESAMPLE SYSTEM (0.5)`, 1,041,959
+  of ~208.7M positions: 52 positions decided this way (~10,400 extrapolated,
+  95% CI about 7,600 to 13,300); 48 of them not on the own `best_move`.  On
+  main lines: of the 4,499 open informed positions within 3 plies of the
+  start, 11 have a backed line that ends in such a decision (9 distinct
+  deciding positions, plies 3 to 24); within 1 ply only 1. a4 (-514 from a
+  claim at ply 24, 4 cp from its own search there).
+- **Proposed v1 fix (a), not merged.**
+  [OpenBench#387](https://github.com/Belzedar94/OpenBench/pull/387) into
+  `spell-runner`: BKD-3.3 also holds against an unsearched claim (child
+  contribution from `eval_cp` with `nodes_invested == 0`, new flag
+  `_ChildValue.claim`), except the claim on the own `best_move` (same
+  exemption as BKD-5.2); `_decide_level` reads `last_analysis` for rows with
+  such a child as it does for floors.  `refuses_floor` (BKD-3.4, VIEW-2.1)
+  stays floors-only: the explorer row of an unsearched number already says
+  so and keeps its `borrowed` link, and the arrow follows the header's
+  move.  The set-aside claim buys its search like a floor (BKD-11.1, at the click
+  rung).  Tests: `atomicdb/test_backprop_claim_certificate.py` (9).
+- **Port impact if accepted.** BKD-1 (child contribution carries `claim`),
+  BKD-3.3, the gap-row read of BKD-7.2 (`_decide_level`), BKD-12.1 through it.
+  The rest of BKD-5 and the explorer are unchanged.
