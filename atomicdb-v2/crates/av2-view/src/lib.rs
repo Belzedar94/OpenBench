@@ -11,15 +11,25 @@
 //! - [`api`]: those endpoints by path and query string: status and body
 //! - [`fen`]: the public FEN parser, `_parse_public_fen`
 //! - [`json`]: JSON as Django's `JsonResponse` writes it, byte for byte
-//! - [`source`]: what a caller plugs in (graph, searched budgets, openings)
+//! - [`source`]: what a caller plugs in (graph, searched budgets, openings,
+//!   proof numbers, work in flight, open claims)
+//! - [`explorer`]: the explorer's table and header (`views.explore`): every
+//!   row field of `_child_moves`, `_with_search_depth`, `_with_pending_marks`,
+//!   blocked and off-tree moves, SAN, `_line_note`, `_moves_summary`
+//! - [`san`]: `atomicdb/san.py`, SAN read off the FEN
+//! - [`text`]: v1's words and number formats (`_claim_note`, `_own_search`,
+//!   `_human`, `_budget_label`, ...)
 //!
 //! Nothing here writes.  Checked against v1's recorded answers by
 //! `tests/api_golden.rs` (the api-golden fixture of 28-Nov-2026).
 
 pub mod api;
+pub mod explorer;
 pub mod fen;
 pub mod json;
 pub mod lines;
 pub mod moves;
 pub mod query;
+pub mod san;
 pub mod source;
+pub mod text;

@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 /// part the API shows).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReturningRow {
+    /// The positions of the path, one per move of `ucis`.
+    pub ids: Vec<PosId>,
     pub ucis: Vec<String>,
     /// `(index, uci, value from White's side)`.
     pub exit: Option<(usize, String, Option<i32>)>,
@@ -48,6 +50,13 @@ pub struct MoveRow {
     /// The value on the line, from the side to move (0 on a repetition).
     pub line_value: Option<i32>,
     pub returning: Option<ReturningRow>,
+    /// The child's own search nodes (`nodes_invested`).
+    pub nodes_invested: u64,
+    /// `not _walked_value(child)`: an own search, or search weight in its
+    /// backing (what the header's summary counts as searched).
+    pub searched: bool,
+    /// `ingest.is_unexplored(child)`: open, no own search, no backing weight.
+    pub unexplored: bool,
 }
 
 /// `_walked_value`: nothing has searched here (no own search, no weight in
@@ -135,6 +144,12 @@ pub fn first_among_equals(rows: &[MoveRow], p: &Pos) -> Option<Move> {
 
 /// VIEW-2.2 `_arrow_move` (the API's `best_move`).
 pub fn arrow_move(rows: &[MoveRow], p: &Pos) -> Option<String> {
+    arrow_move_with(rows, p, &[])
+}
+
+/// `_arrow_move(moves, pos)` on a page whose rows carry `blocked`: with no
+/// row carrying a number, a blocked `best_move` keeps the arrow quiet.
+pub fn arrow_move_with(rows: &[MoveRow], p: &Pos, blocked: &[&str]) -> Option<String> {
     let header = header_move(p);
     for r in rows {
         if r.line_value.is_some() {
@@ -153,7 +168,8 @@ pub fn arrow_move(rows: &[MoveRow], p: &Pos) -> Option<String> {
         }
         break;
     }
-    (!p.core.best_move.is_none()).then(|| p.core.best_move.to_uci())
+    let best = (!p.core.best_move.is_none()).then(|| p.core.best_move.to_uci())?;
+    (!blocked.contains(&best.as_str())).then_some(best)
 }
 
 /// `_child_moves(pos, route_keys)`: the rows, sorted.  `route` is the line
@@ -250,6 +266,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
                     return None;
                 }
                 Some(ReturningRow {
+                    ids: d.path.iter().map(|(k, _)| *k).collect(),
                     ucis: d.path.iter().map(|(_, m)| m.to_uci()).collect(),
                     exit: d.exit.map(|(i, m, v)| (i, m.to_uci(), v)),
                 })
@@ -281,6 +298,9 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             returns,
             line_value,
             returning,
+            nodes_invested: c.ext.nodes_invested,
+            searched: !walked_value(&c),
+            unexplored: status == Status::Unknown && walked_value(&c),
         });
     }
     let first = first_among_equals(&rows, p);

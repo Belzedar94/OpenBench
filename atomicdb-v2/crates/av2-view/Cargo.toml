@@ -11,6 +11,7 @@ publish.workspace = true
 av2-model.workspace = true
 av2-rules.workspace = true
 av2-chess.workspace = true
+av2-proof = { path = "../av2-proof" }
 
 [dev-dependencies]
 av2-shim = { path = "../av2-shim" }

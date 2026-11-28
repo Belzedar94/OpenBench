@@ -410,6 +410,7 @@ version = "0.1.0"
 dependencies = [
  "av2-chess",
  "av2-model",
+ "av2-proof",
  "av2-rules",
  "av2-shim",
  "flate2",

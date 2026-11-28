@@ -23,6 +23,80 @@ pub trait ViewSource {
     fn opening(&self, _id: PosId) -> Option<(String, Option<String>)> {
         None
     }
+
+    /// `views._proof_numbers_for`: `(pn, dn)` of the active campaign's
+    /// `ProofNode`, `None` when the campaign has no row for it (never 1/1).
+    fn proof_numbers(&self, _id: PosId) -> Option<(u64, u64)> {
+        None
+    }
+
+    /// `views._pending_children` for one position: the states of its work in
+    /// flight (PENDING task = queued, LEASED = running, COMPLETED whose ingest
+    /// job is not applied yet = writing).
+    fn pending(&self, _id: PosId) -> PendingSet {
+        PendingSet::default()
+    }
+
+    /// `views._open_claims` for one open position: the unresolved
+    /// `PendingClaim` kind, a mate claim winning over a tablebase one.
+    fn open_claim(&self, _id: PosId) -> Option<ClaimKind> {
+        None
+    }
+}
+
+/// A state of work in flight on a row (`views.PENDING_ORDER`: the one
+/// closest to changing the number first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pending {
+    Writing,
+    Running,
+    Queued,
+}
+
+impl Pending {
+    /// v1's state name (`pending_state`).
+    pub fn v1(self) -> &'static str {
+        match self {
+            Pending::Writing => "writing",
+            Pending::Running => "running",
+            Pending::Queued => "queued",
+        }
+    }
+}
+
+/// The set of [`Pending`] states of one position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingSet {
+    pub writing: bool,
+    pub running: bool,
+    pub queued: bool,
+}
+
+impl PendingSet {
+    /// `next(s for s in PENDING_ORDER if s in states)`.
+    pub fn first(self) -> Option<Pending> {
+        if self.writing {
+            Some(Pending::Writing)
+        } else if self.running {
+            Some(Pending::Running)
+        } else if self.queued {
+            Some(Pending::Queued)
+        } else {
+            None
+        }
+    }
+
+    /// `in_flight`: queued or running (what the header's summary counts).
+    pub fn in_flight(self) -> bool {
+        self.queued || self.running
+    }
+}
+
+/// `PendingClaim.Kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClaimKind {
+    Mate,
+    Tb,
 }
 
 /// A bare graph: a source without searches or openings.
