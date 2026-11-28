@@ -469,6 +469,12 @@ pub enum Input {
     Tick {
         now: Ms,
     },
+    /// Q-3.25 `absorb_shadowed_tasks` (hourly): absorb the PENDING tasks on a
+    /// closed position and those a COMPLETED search of their position covers
+    /// (`budget >= theirs` and completed at or after their creation).
+    Backfill {
+        now: Ms,
+    },
     SetConfig {
         now: Ms,
         config: Box<QueueConfig>,
@@ -502,6 +508,7 @@ impl Input {
             | Input::Purchases { now }
             | Input::BulkChildren { now, .. }
             | Input::Tick { now }
+            | Input::Backfill { now }
             | Input::SetConfig { now, .. } => *now,
         }
     }
@@ -546,6 +553,11 @@ pub enum Output {
     Tick {
         recycled_solves: usize,
         pruned: usize,
+    },
+    /// Q-3.25: how many PENDING tasks each class absorbed.
+    Backfill {
+        closed: usize,
+        shadowed: usize,
     },
     Ok,
 }

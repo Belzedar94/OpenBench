@@ -762,6 +762,44 @@ impl QueueState {
         self.pings.insert((machine.to_string(), user.to_string()), p);
     }
 
+    // ------------------------------------------------------------ backfill (Q-3.25)
+
+    /// True if `done` (a COMPLETED row) covers a PENDING row of its position.
+    fn shadows_pending(&self, done: &Task) -> bool {
+        let Some(completed) = done.completed else { return false };
+        self.idx.by_pos.get(&done.pos).into_iter().flatten().any(|id| {
+            self.tasks.get(id).map(|p| p.state == TState::Pending && done.budget >= p.budget && completed >= p.created).unwrap_or(false)
+        })
+    }
+
+    /// `manage.py absorb_shadowed_tasks` (Q-3.25): (a) PENDING tasks on a
+    /// position that is not UNKNOWN; (b) PENDING tasks on an UNKNOWN position
+    /// with a COMPLETED task of the same position (absorbed rows included, as
+    /// in v1) of at least their budget, completed at or after their creation.
+    /// The two classes are disjoint; both are absorbed (Q-3.14).  Returns
+    /// `(closed, shadowed)`.
+    pub(crate) fn backfill(&mut self, now: Ms, env: &dyn crate::env::QueueEnv) -> (usize, usize) {
+        let mut closed = Vec::new();
+        let mut shadowed = Vec::new();
+        for &id in &self.idx.pending {
+            let t = &self.tasks[&id];
+            if env.status(t.pos) != av2_model::Status::Unknown {
+                closed.push(id);
+                continue;
+            }
+            let covered = self.idx.by_pos.get(&t.pos).into_iter().flatten().any(|o| {
+                self.tasks
+                    .get(o)
+                    .map(|c| c.state == TState::Completed && c.budget >= t.budget && c.completed.map(|at| at >= t.created).unwrap_or(false))
+                    .unwrap_or(false)
+            });
+            if covered {
+                shadowed.push(id);
+            }
+        }
+        (self.absorb(&closed, now), self.absorb(&shadowed, now))
+    }
+
     // ------------------------------------------------------------ retention
 
     /// Fold out of memory the rows no rule can read again: COMPLETED rows on
@@ -782,6 +820,10 @@ impl QueueState {
             }
             drop.push(t.id);
         }
+        // Q-3.25 needs every COMPLETED row that still shadows a PENDING row of
+        // its position (`budget >= theirs`, completed at or after their
+        // creation): keep those until the backfill has absorbed the request.
+        drop.retain(|id| !self.shadows_pending(&self.tasks[id]));
         for id in &drop {
             let t = self.tasks[id].clone();
             let base = env.ladder(t.pos);
