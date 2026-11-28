@@ -475,6 +475,20 @@ the API alike:
 | endpoints | `api::api_query`, `api_principal_variations`, `api_backed_source` (`api::get` by path) | status and body text; headers, CSRF and nginx are the HTTP layer's |
 | `_parse_public_fen` | `fen::parse_public_fen` | |
 | `JsonResponse` bytes | `json::Json::dumps` | `", "`/`": "`, `ensure_ascii`, Python float `repr`, key order |
+| `views.explore`'s rules half | `explorer::explorer_table` | THE explorer-row function (owner/coordinator decision 28-Nov): `MoveRow` (the API row) + pn/dn, `claim` (`_claim_note`/`_FLOOR_NOTE`), `css`, `backed_light`, `own_search`, `mate_str`, `searched_h`, pending/claim marks, `blocked`, returning-line words with SAN, off-tree moves, playable moves, header values, `_line_note`, `_moves_summary`, `_node_story`; `av2-web`'s `StoreSite` renders from it |
+| `san.py` | `san::sans`, `san::san` | read off the FEN, the move generator only to disambiguate |
+| `_walk_lines_to_root` | `lineage::line_to_root` | the canonical line, v1's ceilings; computed fresh (v1 caches it 2 min) |
+| `openings.match_line_keys`, `community_names.in_force` / `deepest_on_line` / `credit`, `_opening_and_credit_for_keys` | `openings::*`, `ViewSource::opening` (default) | `?opening=1`; catalogue from the committed JSON (`Catalog::load`), hides and community names from the projection through `OpeningNames` |
+| `roots.value_of`, `value_text`, `numbered`, `walk_main_line`, `first_table`, `_first_table_rows` order | `roots::*` | the graph half of the roots page; records, snapshots, votes, routes are the projection's. Deviation: v1's `backed_move = ''` (stop) vs `NULL` (fall back to `best_move`) is one value in the record, read as `NULL` |
+
+Ported view tests (`crates/av2-view/tests/`): `arrow_tie_order.rs` (8/8 of
+`test_arrow_tie_order.py`), `repetition_rows.rs` (21: every data assertion of
+`test_explorer_repetition_rows.py`; the markup/tooltip and query-count tests
+are v1-specific), `floor_rows.rs` (the 6 view tests of
+`test_backprop_floor.py`), `headline_value.rs` (5 of 7; the two map-snapshot
+tests wait for the map port), `main_line.rs` (5 walk tests of
+`test_root_extremes.py::MainLineTests`), unit tests for `ValueTests` (3 of
+4; the migration one is v1-specific), `explorer.rs`, `lines.rs`.
 
 **Checked against v1's recorded answers** (`av2-view/tests/api_golden.rs`,
 the api-golden fixture `tests/golden/v1-20261128/`, 28-Nov): the fixture's
@@ -491,6 +505,14 @@ for byte:
 | `api/query?opening=1` (no opening catalog in the fixture) | 1/30 |
 | walks below the fixture (backed-source 30, principal-variations 70) | 15/100 |
 | positions that moved between the recording and the read | 20/127 |
+
+The same comparison runs a second time on a real av2-store the fixture is
+copied into (`tests/common/mod.rs::to_store`, one commit, the views on the
+store's lock-free reader): identical tallies, and the two graphs answer
+every recorded request byte for byte the same.  `examples/golden_server.rs`
+serves the three endpoints from that store over HTTP with v1's headers, for
+`av2-compat replay --mode snapshot --strict-order --bytes` (numbers in the
+PR).
 
 The fixture has no repetition or returning row (its rows stop at the
 children); `tests/lines.rs` covers those shapes.  `AV2_VIEW_ACTUAL=<path>`

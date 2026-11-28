@@ -214,8 +214,9 @@ pub fn move_css(status: Status, score: Option<i32>, win: Status) -> &'static str
     }
 }
 
-/// `_returning_lines`, for one row.
-fn returning_words(g: &dyn GraphRead, ret: &crate::moves::ReturningRow) -> Option<ReturningWords> {
+/// `_returning_lines`, for one row: `None` when a position of the path
+/// has no FEN.
+pub fn returning_words(g: &dyn GraphRead, ret: &crate::moves::ReturningRow) -> Option<ReturningWords> {
     let fens: Vec<String> = ret.ids.iter().map(|&k| g.fen(k)).collect::<Option<_>>()?;
     let sans_: Vec<String> = fens.iter().zip(&ret.ucis).map(|(f, u)| crate::san::san(f, u, None)).collect();
     let lead = if fens.first().and_then(|f| f.split_whitespace().nth(1)) == Some("b") { "\u{2026}" } else { "" };
