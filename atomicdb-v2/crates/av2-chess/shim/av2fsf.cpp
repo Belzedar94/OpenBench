@@ -235,7 +235,10 @@ int av2fsf_san(const char* fen, const char* uci, const char** out, size_t* len) 
         StateInfo st;
         Position pos;
         set_position(pos, st, fen);
-        Move m = UCI::to_move(pos, std::string(uci));
+        // UCI::to_move takes a non-const std::string&: a temporary does not
+        // bind to it (g++ refuses; MSVC accepts it as an extension).
+        std::string move(uci);
+        Move m = UCI::to_move(pos, move);
         if (m == MOVE_NONE)
             return 1;
         outBuf = SAN::move_to_san(pos, m, default_notation(pos.variant()));
