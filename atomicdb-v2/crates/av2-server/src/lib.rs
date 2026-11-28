@@ -10,6 +10,9 @@
 //! relational projection runs beside the writer (`projection.rs`).
 
 pub mod explain;
+#[cfg(feature = "api")]
+pub mod api;
+pub mod door;
 pub mod http;
 pub mod landing;
 pub mod metrics;

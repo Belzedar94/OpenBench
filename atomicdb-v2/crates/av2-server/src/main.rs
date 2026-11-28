@@ -26,6 +26,18 @@
 //! read copy of the queue published after each commit): `--site-root DIR`
 //! (the assembled static site), `--origin URL`, and for signed-in visitors
 //! `--django-db FILE --secret-file FILE` (docs/web.md).
+//!
+//! `--api ADDR` (implies `--rules pipeline`) serves the worker protocol and
+//! the public JSON API (docs/api.md) from this process; with the same address
+//! as `--web` both share one listener (`/atomicdb/api/...` to the API):
+//!
+//! ``text
+//!   --django-db /opt/openbench/db.sqlite3 --secret-file /opt/openbench/Config/secret.key
+//!   [--gate-policy FILE --engines-dir DIR] [--api-threads 4] [--tb-trusted a,b]
+//!   [--land-threads 2 | --no-land]         (accepted searches land through stage (a), or are only logged)
+//!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
+//!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
+//! ``
 
 use av2_server::pipeline::{PipelineInput, PipelineRules};
 use av2_server::stub::{StubInput, StubRules};
@@ -50,11 +62,23 @@ fn main() {
         fsync_delay: Duration::from_secs_f64(arg("--fsync-delay-ms").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 1e3),
         ..Config::default()
     };
-    let store = if flag("--create") && !db.join("graph").join("ctl").exists() { Store::create(&db, cfg) } else { Store::open(&db, cfg) }
-        .unwrap_or_else(|e| {
-            eprintln!("error: {e}");
+    let fresh = flag("--create") && !db.join("graph").join("ctl").exists();
+    #[allow(unused_mut)]
+    let mut store = if fresh { Store::create(&db, cfg) } else { Store::open(&db, cfg) }.unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(2)
+    });
+    #[cfg(feature = "api")]
+    let mut fixture_searched = None;
+    #[cfg(feature = "api")]
+    if let Some(dir) = arg("--fixture").filter(|_| fresh) {
+        let loaded = av2_server::api::fixture::load_store(&mut store, std::path::Path::new(&dir)).unwrap_or_else(|e| {
+            eprintln!("error: fixture: {e}");
             std::process::exit(2)
         });
+        eprintln!("av2-server: fixture loaded: {} positions, {} edges", loaded.positions, loaded.edges);
+        fixture_searched = Some(loaded.searched);
+    }
     let scfg = ServiceConfig {
         max_batch: arg("--max-batch").and_then(|v| v.parse().ok()).unwrap_or(256),
         metrics_addr: Some(arg("--listen").unwrap_or_else(|| "127.0.0.1:9187".into())),
@@ -68,24 +92,33 @@ fn main() {
                 .expect("start");
         let _projection = start_projection(&svc, &db);
         run_landing(svc);
-    } else if arg("--rules").as_deref() == Some("pipeline") {
+    } else if arg("--rules").as_deref() == Some("pipeline") || arg("--api").is_some() {
         let root = av2_model::PosId(0);
         #[allow(unused_mut)]
         let mut rules = PipelineRules::with_defaults(root);
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
-        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
-            Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
+        #[cfg(feature = "api")]
+        if let Some(s) = &fixture_searched {
+            av2_server::api::fixture::import_searched(&mut rules.queue, s);
+        }
+        #[cfg(feature = "api")]
+        let api = api_main::prepare(&mut rules);
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         let _projection = start_projection(&svc, &db);
-        #[cfg(feature = "web")]
-        web::start(svc.reader(), web);
+        #[cfg(feature = "api")]
+        let _shared = api_main::start(svc.clone(), api);
+        #[cfg(all(feature = "web", feature = "api"))]
+        web::start(svc.reader(), web, _shared);
+        #[cfg(all(feature = "web", not(feature = "api")))]
+        web::start(svc.reader(), web, None);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
         let svc: Arc<Service<StubInput, ()>> =
             Service::start_classified(store, StubRules, scfg, |i| matches!(i, StubInput::Landing { .. })).expect("start");
         #[cfg(feature = "web")]
-        web::start(svc.reader(), (None, None));
+        web::start(svc.reader(), (None, None), None);
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
 }
@@ -358,7 +391,12 @@ mod web {
         (Some(rules.proofs.clone()), Some(queue))
     }
 
-    pub fn start(reader: av2_store::Reader, (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>)) {
+    /// `api`: the API's router when it shares this listener (same address).
+    pub fn start(
+        reader: av2_store::Reader,
+        (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>),
+        api: Option<axum::Router>,
+    ) {
         let Some(addr) = arg("--web") else { return };
         let site_root = std::path::PathBuf::from(arg("--site-root").unwrap_or_else(|| "target/site".into()));
         let origin = arg("--origin").unwrap_or_else(|| format!("http://{addr}"));
@@ -379,9 +417,86 @@ mod web {
                 rt.block_on(async move {
                     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
                     eprintln!("av2-server: website on http://{addr}/atomicdb/");
-                    axum::serve(listener, av2_web::server::router(state)).await.expect("serve");
+                    let site = av2_web::server::router(state);
+                    let app = match api {
+                        Some(api) => axum::Router::new().route_service("/atomicdb/api/{*rest}", api).fallback_service(site),
+                        None => site,
+                    };
+                    axum::serve(listener, app).await.expect("serve");
                 });
             })
             .expect("web thread");
+    }
+}
+
+/// The HTTP layer in this process (feature `api`, flag `--api ADDR`).
+#[cfg(feature = "api")]
+mod api_main {
+    use super::{PipelineRules, arg};
+    use av2_server::api::{self, ApiState, SharedQueue, django};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    type Prepared = Option<(SharedQueue, Arc<AtomicBool>)>;
+
+    /// Before the service starts: the queue's read copy.
+    pub fn prepare(rules: &mut PipelineRules) -> Prepared {
+        arg("--api")?;
+        Some(api::install_publisher(rules))
+    }
+
+    /// Start the API; with the same address as `--web` it is not bound here and
+    /// its router is returned for the website's listener.
+    pub fn start(svc: Arc<api::Svc>, prepared: Prepared) -> Option<axum::Router> {
+        let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else { return None };
+        let mut st = ApiState::new(svc.clone(), queue);
+        match (arg("--django-db"), arg("--secret-file"), arg("--test-accounts")) {
+            (Some(db), Some(secret), _) => {
+                let key = std::fs::read_to_string(&secret).expect("--secret-file").trim_end_matches(['\r', '\n']).to_string();
+                st.accounts = Arc::new(django::DjangoAccounts::open(&db, key.clone()).expect("open the Django database read-only"));
+                st.sessions = Arc::new(django::DjangoSessions::open(&db, key).expect("open the Django database read-only"));
+            }
+            (_, _, Some(list)) => {
+                // A throwaway account file next to the store: local tests only.
+                let path = std::path::Path::new(&arg("--db").unwrap_or_default()).join("test-accounts.sqlite3");
+                let _ = std::fs::remove_file(&path);
+                let pairs: Vec<(String, String)> =
+                    list.split(',').filter_map(|p| p.split_once(':')).map(|(u, p)| (u.to_string(), p.to_string())).collect();
+                let users: Vec<(&str, &str, bool, bool)> = pairs.iter().map(|(u, p)| (u.as_str(), p.as_str(), true, false)).collect();
+                let path = path.to_string_lossy().into_owned();
+                django::create_test_database(&path, &users).expect("test accounts");
+                st.accounts = Arc::new(django::DjangoAccounts::open(&path, "av2-test-secret".into()).expect("test accounts"));
+                eprintln!("av2-server: test accounts {:?}", pairs.iter().map(|(u, _)| u).collect::<Vec<_>>());
+            }
+            _ => eprintln!("av2-server: no --django-db: every credential is refused"),
+        }
+        if let Some(policy) = arg("--gate-policy") {
+            st.gate = av2_queue::gate::GateFiles::new(
+                policy,
+                arg("--engines-dir").unwrap_or_else(|| av2_queue::gate::DEFAULT_ENGINES_DIR.into()),
+            );
+        }
+        if let Some(list) = arg("--tb-trusted") {
+            st.tb_trusted = list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        }
+        if !super::flag("--no-land") {
+            let threads = arg("--land-threads").and_then(|v| v.parse().ok()).unwrap_or(2);
+            let lander = av2_server::landing::Lander::new(svc.reader());
+            st.landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+        }
+        api::start_flusher(svc, stale);
+        if arg("--web").as_deref() == Some(addr.as_str()) {
+            eprintln!("av2-server: API on the website's listener, /atomicdb/api/");
+            return Some(api::shared_router(Arc::new(st)));
+        }
+        let threads = arg("--api-threads").and_then(|v| v.parse().ok()).unwrap_or(4);
+        match api::start(Arc::new(st), &addr, threads) {
+            Ok(local) => eprintln!("av2-server: API on http://{local}/atomicdb/api/"),
+            Err(e) => {
+                eprintln!("error: --api {addr}: {e}");
+                std::process::exit(2);
+            }
+        }
+        None
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "av2-server"
-description = "AtomicDB v2 service skeleton: the single writer with group commit, stub rules, Prometheus metrics"
+description = "AtomicDB v2 service: the single writer with group commit, the worker protocol and public JSON API (axum), Prometheus metrics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ csv.workspace = true
 av2-landing = { path = "../av2-landing" }
 av2-closure = { path = "../av2-closure" }
 av2-prepare = { path = "../av2-prepare" }
+# The API's write doors (seed + request) run in the writer: `door.rs`.
 av2-expand = { path = "../av2-expand" }
 # The relational projection (meta.sqlite) and its projector thread.
 av2-projection = { path = "../av2-projection" }
@@ -29,14 +30,45 @@ serde_json.workspace = true
 av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
+# The HTTP layer (`--api ADDR`, docs/api.md): worker protocol and public JSON API.
+av2-view = { path = "../av2-view", optional = true }
+av2-shim = { path = "../av2-shim", optional = true }
+rusqlite = { version = "0.43.0", optional = true, features = ["bundled"] }
+hmac = { version = "0.12", optional = true }
+sha2 = { workspace = true, optional = true }
+base64 = { version = "0.22", optional = true }
+getrandom = { version = "0.2", optional = true }
+form_urlencoded = { version = "1.2", optional = true }
+flate2 = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 
 # The shadow differ on its own thread inside av2-follow (`--shadow-out DIR`,
 # docs/shadow.md).  Optional: av2-shadow links av2-view and Fairy-Stockfish.
 av2-shadow = { path = "../av2-shadow", optional = true }
 
 [features]
+default = ["api"]
 web = ["dep:av2-web", "dep:tokio", "dep:axum"]
 shadow = ["dep:av2-shadow"]
+api = [
+    "dep:av2-view",
+    "dep:av2-shim",
+    "dep:tokio",
+    "dep:axum",
+    "dep:rusqlite",
+    "dep:hmac",
+    "dep:sha2",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:form_urlencoded",
+    "dep:flate2",
+    "dep:hex",
+]
 
 [dev-dependencies]
 tempfile = "3"
+av2-compat = { path = "../av2-compat" }
+
+[[example]]
+name = "api_bench"
+required-features = ["api"]
