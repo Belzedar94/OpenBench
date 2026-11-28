@@ -129,11 +129,19 @@ pub struct PipelineRules {
     /// The proof calls of each batch computed and not yet committed, oldest
     /// first, with the batch's logical time.
     pending: VecDeque<(Vec<Vec<PosId>>, Ms)>,
+    /// Called after each commit with the queue and the batch's sequence
+    /// number: how the website gets its read copy of the queue (av2-web,
+    /// `docs/web.md` `Running inside av2-server`).  Outside the batch:
+    /// it changes nothing the rules decide.
+    pub publish: Option<QueuePublisher>,
 }
+
+/// See `PipelineRules::publish`.
+pub type QueuePublisher = Box<dyn FnMut(&QueueState, u64) + Send>;
 
 impl PipelineRules {
     pub fn new(cfg: RulesConfig, queue: QueueState, proofs: SharedProofs) -> PipelineRules {
-        PipelineRules { cfg, loops: V1Loops::default(), queue, proofs, pending: VecDeque::new() }
+        PipelineRules { cfg, loops: V1Loops::default(), queue, proofs, pending: VecDeque::new(), publish: None }
     }
 
     /// The default campaign on `root` (the start position), gate-off stored
@@ -397,6 +405,9 @@ impl Rules for PipelineRules {
     }
 
     fn after_commit(&mut self, committed: &dyn GraphRead, seq: u64) {
+        if let Some(publish) = self.publish.as_mut() {
+            publish(&self.queue, seq);
+        }
         let Some((calls, now)) = self.pending.pop_front() else { return };
         if calls.is_empty() {
             return;

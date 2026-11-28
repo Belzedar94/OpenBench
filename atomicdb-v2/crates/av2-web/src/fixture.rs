@@ -106,6 +106,12 @@ pub const SITE_JSON: &str = include_str!("../fixtures/site.json");
 pub const HOME_JSON: &str = include_str!("../fixtures/home.json");
 pub const ROOTS_EXTRA_JSON: &str = include_str!("../fixtures/roots_extra.json");
 pub const MISC_JSON: &str = include_str!("../fixtures/misc.json");
+pub const ACCOUNT_QUEUES_JSON: &str = include_str!("../fixtures/account_queues.json");
+
+#[derive(Deserialize)]
+struct FxQueues {
+    queues: Vec<AccountQueue>,
+}
 
 #[derive(Deserialize)]
 struct FxMisc {
@@ -144,6 +150,7 @@ pub struct FixtureSite {
     home: HomeView,
     roots_extra: FxRootsExtra,
     misc: FxMisc,
+    queues: FxQueues,
     epoch: AtomicU64,
 }
 
@@ -170,8 +177,16 @@ impl FixtureSite {
             home: serde_json::from_str(HOME_JSON)?,
             roots_extra: serde_json::from_str(ROOTS_EXTRA_JSON)?,
             misc: serde_json::from_str(MISC_JSON)?,
+            queues: serde_json::from_str(ACCOUNT_QUEUES_JSON)?,
             epoch: AtomicU64::new(1),
         })
+    }
+
+    /// The opening name of a position (catalogue or community), from the
+    /// roots fixture: what the store adapter uses until the projection has
+    /// the openings table.
+    pub fn opening_of(&self, key: &str) -> Option<String> {
+        self.roots.openings.iter().find(|o| o.key == key).map(|o| o.label.clone())
     }
 
     /// Pretend the graph committed something (tests of the page cache).
@@ -404,6 +419,10 @@ impl SiteRead for FixtureSite {
                 seen: false,
             }],
         }
+    }
+
+    fn account_queue(&self, user: &str) -> Option<AccountQueue> {
+        self.queues.queues.iter().find(|q| q.user.eq_ignore_ascii_case(user)).cloned()
     }
 
     fn live_request(&self, _key: &str) -> Option<LiveRequest> {

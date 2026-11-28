@@ -14,6 +14,13 @@ av2-store.workspace = true
 av2-rules.workspace = true
 av2-proof = { path = "../av2-proof" }
 av2-queue = { path = "../av2-queue" }
+# The website in the same binary (`--web ADDR`, docs/web.md).
+av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }
+axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
+
+[features]
+web = ["dep:av2-web", "dep:tokio", "dep:axum"]
 
 [dev-dependencies]
 tempfile = "3"
