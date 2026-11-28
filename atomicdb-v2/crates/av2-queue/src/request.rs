@@ -24,9 +24,19 @@ pub enum Outcome {
     LadderSpent,
     /// Internal sentinel `_LADDER_EXHAUSTED`: never returned to a caller.
     LadderExhausted,
-    /// The ladder is spent and the request falls to `request_subtree`
-    /// (Q-7.10): not ported in this crate yet; the door answers `saturated`.
-    Subtree,
+    /// A walk below the position (Q-7.5 descent, Q-7.10 subtree):
+    /// `expanded` or `saturated`, with its `RequestOutcome.detail`.
+    Walked {
+        expanded: bool,
+        detail: Map<String, Value>,
+    },
+    /// The walk reached open positions that are not expanded: nothing was
+    /// changed; the writer expands them (EXP-1) and applies the input again
+    /// (see `frontier`).
+    NeedsExpansion(Vec<u64>),
+    /// v1 raises `ValueError` (no write): `budget_floor == 10B` together
+    /// with `only_if_missing`, `one_search` or `only_unexplored`.
+    Refused,
 }
 
 impl Outcome {
@@ -38,7 +48,10 @@ impl Outcome {
             Outcome::AlreadyAnalyzed { .. } => "already-analyzed",
             Outcome::LadderSpent => "ladder-spent",
             Outcome::LadderExhausted => "ladder-exhausted",
-            Outcome::Subtree => "saturated",
+            Outcome::Walked { expanded: true, .. } => "expanded",
+            Outcome::Walked { expanded: false, .. } => "saturated",
+            Outcome::NeedsExpansion(_) => "needs-expansion",
+            Outcome::Refused => "refused",
         }
     }
 }
@@ -211,7 +224,17 @@ impl QueueState {
 
     /// Q-6.8 `_revive_withdrawn`.
     #[allow(clippy::too_many_arguments)]
-    fn revive_withdrawn(&mut self, id: u64, budget: u64, multipv: u32, user: &str, route: &str, source: Source, background: bool, now: Ms) {
+    pub(crate) fn revive_withdrawn(
+        &mut self,
+        id: u64,
+        budget: u64,
+        multipv: u32,
+        user: &str,
+        route: &str,
+        source: Source,
+        background: bool,
+        now: Ms,
+    ) {
         self.update_task(id, |t| {
             t.state = TState::Pending;
             t.completed = None;
@@ -512,9 +535,9 @@ impl QueueState {
         }
     }
 
-    /// `request_analysis` (Q-6.22) without the breadth swap (off in
-    /// production, `ATOMICDB_BREADTH_SWAP`) and with `request_subtree`
-    /// reported as `Outcome::Subtree`.
+    /// `request_analysis` (Q-6.22): the breadth swap (Q-7.6 -> Q-7.5) and
+    /// the subtree request (Q-7.10) are in `frontier`.  Nothing here writes
+    /// before a walk, so `NeedsExpansion` leaves the queue untouched.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_analysis(
         &mut self,
@@ -530,13 +553,43 @@ impl QueueState {
         env: &dyn QueueEnv,
     ) -> Outcome {
         if budget_floor == Some(SUBTREE_REQUEST_NODES) {
-            return Outcome::Subtree;
+            if only_if_missing || one_search || only_unexplored {
+                return Outcome::Refused;
+            }
+            return self.request_subtree(pos, user, route, background, now, env);
+        }
+        let mut swapped = false;
+        if budget_floor.is_none() && !only_if_missing && !one_search && !only_unexplored && self.breadth_swap_eligible(pos, env) {
+            swapped = true;
+            match self.descend_frontier(pos, user, route, background, now, env) {
+                o @ Outcome::NeedsExpansion(_) => return o,
+                Outcome::Walked { expanded: true, detail } => {
+                    let mut payload = Map::new();
+                    payload.insert("key".into(), json!(pos));
+                    payload.insert("outcome".into(), json!("expanded"));
+                    for (k, v) in &detail {
+                        if v.is_i64() || v.is_u64() || v.is_string() {
+                            payload.insert(k.clone(), v.clone());
+                        }
+                    }
+                    self.event("BREADTH_SWAP", Value::Object(payload));
+                    return Outcome::Walked { expanded: true, detail };
+                }
+                // Saturated: the classic ladder (the walk's detail is dropped, as in v1).
+                _ => {}
+            }
         }
         let o = self.request_rung(pos, user, route, budget_floor, only_if_missing, only_unexplored, background, now, env);
         if o != Outcome::LadderExhausted {
             return o;
         }
-        if one_search { Outcome::LadderSpent } else { Outcome::Subtree }
+        if swapped {
+            return Outcome::Walked { expanded: false, detail: Map::new() };
+        }
+        if one_search {
+            return Outcome::LadderSpent;
+        }
+        self.request_subtree(pos, user, route, background, now, env)
     }
 
     // ------------------------------------------------------------ the door (Q-6.24..Q-6.27, Q-5.10)
@@ -558,7 +611,7 @@ impl QueueState {
     }
 
     /// Q-5.11: the receipt, at most one per account and minute.
-    fn lane_cap_receipt(&mut self, account: &str, now: Ms) {
+    pub(crate) fn lane_cap_receipt(&mut self, account: &str, now: Ms) {
         let key = format!("lane_cap:{account}");
         if self.receipts.get(&key).map(|&at| at >= now - LANE_CAP_RECEIPT_WINDOW).unwrap_or(false) {
             return;
@@ -584,8 +637,10 @@ impl QueueState {
         self.live_tasks_of(pos).iter().any(|t| t.source == Source::User)
     }
 
-    /// `views._queue_request` + the `then_verify` stamp of Q-6.27.
-    pub(crate) fn queue_request(&mut self, r: &RequestReq, env: &dyn QueueEnv) -> RequestOut {
+    /// `views._queue_request` + the `then_verify` stamp of Q-6.27.  `Err`
+    /// carries the positions a walk needs expanded first (`frontier`); the
+    /// queue is then unchanged.
+    pub(crate) fn queue_request(&mut self, r: &RequestReq, env: &dyn QueueEnv) -> Result<RequestOut, Vec<u64>> {
         let now = r.now;
         let mut detail = Map::new();
         let p = env.pos(r.pos);
@@ -595,7 +650,7 @@ impl QueueState {
             if let Some(s) = self.searched_budget(r.pos, env).filter(|&s| s >= want) {
                 detail.insert("completed_budget".into(), json!(s));
                 self.task_fields(r, &mut detail);
-                return RequestOut { status: "already-analyzed".into(), detail };
+                return Ok(RequestOut { status: "already-analyzed".into(), detail });
             }
         }
         // Q-6.25
@@ -613,7 +668,7 @@ impl QueueState {
                         self.update_task(id, |t| t.background = false);
                     }
                 }
-                return self.with_then_verify(r, "already-requested", detail);
+                return Ok(self.with_then_verify(r, "already-requested", detail));
             }
         }
         // Q-5.10 / Q-5.11
@@ -621,7 +676,7 @@ impl QueueState {
             self.lane_cap_receipt(&r.account, now);
             detail.insert("retry_after".into(), json!(QUEUE_FULL_RETRY_AFTER_SECONDS));
             self.task_fields(r, &mut detail);
-            return RequestOut { status: "queue-full-account".into(), detail };
+            return Ok(RequestOut { status: "queue-full-account".into(), detail });
         }
         let o = self.request_analysis(
             r.pos,
@@ -636,21 +691,40 @@ impl QueueState {
             env,
         );
         match &o {
+            Outcome::NeedsExpansion(positions) => {
+                debug_assert!(self.tx.tasks.is_empty() && self.tx.events.is_empty(), "a walk asked for expansion after a write");
+                return Err(positions.clone());
+            }
             Outcome::AlreadyQueued { adopted: true } => {
                 detail.insert("adopted".into(), json!(true));
             }
             Outcome::AlreadyAnalyzed { completed_budget } => {
                 detail.insert("completed_budget".into(), json!(completed_budget));
             }
+            // The walks' counters (`RequestOutcome.detail`, merged by the view).
+            Outcome::Walked { detail: d, .. } => {
+                for (k, v) in d {
+                    detail.insert(k.clone(), v.clone());
+                }
+            }
+            Outcome::Refused => {
+                detail.insert(
+                    "reason".into(),
+                    json!(
+                        "the subtree request buys searches below the position; only_if_missing and one_search ask about the position itself"
+                    ),
+                );
+            }
             _ => {}
         }
-        if matches!(o, Outcome::Queued | Outcome::AlreadyQueued { .. } | Outcome::Subtree) {
+        // 'saturated' bought nothing but walked: one click, one receipt.
+        if matches!(o, Outcome::Queued | Outcome::AlreadyQueued { .. } | Outcome::Walked { .. }) {
             self.log_request(&r.ip, r.pos, now);
         }
         // `ahead` (Q-5.8, `with_place`) is display only and v1 computes it
         // after the commit: the HTTP layer asks `user_queue_ahead` on a read
         // copy of the queue, so a deep queue never costs the writer.
-        self.with_then_verify(r, o.status(), detail)
+        Ok(self.with_then_verify(r, o.status(), detail))
     }
 
     fn with_then_verify(&mut self, r: &RequestReq, status: &str, mut detail: Map<String, Value>) -> RequestOut {
