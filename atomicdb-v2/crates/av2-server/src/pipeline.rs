@@ -91,7 +91,14 @@ pub struct PreparedLanding {
 
 #[derive(Clone, Debug)]
 pub enum PipelineInput {
+    /// A stand-in landing (benchmarks of the climb): expansion, visits,
+    /// nodes, own eval; no lines.
     Landing(Box<PreparedLanding>),
+    /// A search as stage (a)'s preparers hand it over (`av2-landing`, see
+    /// `landing.rs`): the real landing, lines, claims and mate lines.
+    Search(Box<av2_landing::PreparedLanding>),
+    /// A click or a page view that writes (POS-3).
+    Door(Box<crate::landing::Door>),
     Queue(Box<av2_queue::Input>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
@@ -105,6 +112,10 @@ pub enum PipelineInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PipelineOutput {
     Landed(LandingSummary),
+    /// A search landed (or was skipped, EXP-2.7).
+    Searched(SearchSummary),
+    /// A door ran.
+    Door(DoorSummary),
     /// EXP-2.7: the position was closed when the landing came.
     AlreadyClosed,
     Queue(av2_queue::Output),
@@ -121,6 +132,27 @@ pub struct LandingSummary {
     pub absorbed: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchSummary {
+    pub pos: PosId,
+    /// v1's `IngestJob.summary`: `closed_children`, `revoked`, `certified`,
+    /// `absorbed`, or `skipped` / `tb_rejected`.
+    pub summary: serde_json::Value,
+    pub created: usize,
+    pub closed: usize,
+    pub cascade_writes: usize,
+    pub backed_writes: u64,
+    pub bought: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DoorSummary {
+    pub pos: Option<PosId>,
+    pub created: bool,
+    pub edges: usize,
+    pub closed: usize,
+}
+
 pub struct PipelineRules {
     pub cfg: RulesConfig,
     pub loops: V1Loops,
@@ -134,6 +166,10 @@ pub struct PipelineRules {
     /// `docs/web.md` `Running inside av2-server`).  Outside the batch:
     /// it changes nothing the rules decide.
     pub publish: Option<QueuePublisher>,
+    /// Where claims live (CLM-1): v1's child `eval_cp`, or the edge (D4).
+    pub claims: av2_landing::ClaimMode,
+    /// The server's tables (TB-2.4 re-checks, MPV-5.4 ends of TB lines).
+    pub tables: Option<Arc<av2_prepare::tb::ServerTables>>,
 }
 
 /// See `PipelineRules::publish`.
@@ -141,7 +177,16 @@ pub type QueuePublisher = Box<dyn FnMut(&QueueState, u64) + Send>;
 
 impl PipelineRules {
     pub fn new(cfg: RulesConfig, queue: QueueState, proofs: SharedProofs) -> PipelineRules {
-        PipelineRules { cfg, loops: V1Loops::default(), queue, proofs, pending: VecDeque::new(), publish: None }
+        PipelineRules {
+            cfg,
+            loops: V1Loops::default(),
+            queue,
+            proofs,
+            pending: VecDeque::new(),
+            publish: None,
+            claims: av2_landing::ClaimMode::Child,
+            tables: None,
+        }
     }
 
     /// The default campaign on `root` (the start position), gate-off stored
@@ -369,6 +414,221 @@ impl PipelineRules {
     }
 }
 
+impl PipelineRules {
+    /// Stage (b) from seed lists, with the closures and events it reports
+    /// turned into facts and queue inputs.  Returns (cascade writes, backed
+    /// writes, purchases, closures).
+    #[allow(clippy::too_many_arguments)]
+    fn climb_from(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        cascade: &[PosId],
+        backed: &[PosId],
+        attribution: &Attribution,
+        landed: Option<PosId>,
+        now: Ms,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<(usize, u64, u64, usize), RulesError> {
+        let mut rec = Recorder::default();
+        let (report, purchases) = {
+            let mut pc = ProofCalls::new(&mut rec);
+            let mut buyer = self.queue.quality_buyer(now);
+            let mut z = av2_prepare::FsfZeroing;
+            let r = {
+                let mut env =
+                    ClimbEnv { cfg: &self.cfg, effects: &mut pc, zeroing: &mut z, tasks: &mut buyer, loops: &mut self.loops, attribution };
+                climb(g, cascade, backed, &mut env)?
+            };
+            if let Some(p) = landed {
+                pc.landing(p);
+            }
+            calls.extend(pc.calls);
+            (r, buyer.finish_fact())
+        };
+        facts.extend(purchases);
+        let closed: Vec<PosId> = rec.closed.iter().map(|c| c.pos).collect();
+        {
+            let key = key_hex(g);
+            for c in &rec.closed {
+                facts.push(Fact::Opaque(av2_facts::Opaque {
+                    kind: "NODE_CLOSED".into(),
+                    data: av2_facts::RawJson(c.payload(&key).to_string()),
+                }));
+            }
+            facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
+        }
+        for c in &closed {
+            self.queue_apply(g, &av2_queue::Input::PositionClosed { now, pos: c.0 }, facts);
+        }
+        Ok((report.cascade.changed.len(), report.ascent.changed, report.ascent.bought, closed.len()))
+    }
+
+    /// A search lands (spec section 2.1): stage (a) (`av2_landing::land`),
+    /// the climb from its seeds, the queue's side.
+    fn search(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        p: &av2_landing::PreparedLanding,
+        now: Ms,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<PipelineOutput, RulesError> {
+        // Stage (a): the landing, with the closure doors (`av2-closure`)
+        // reporting their closures through a climb environment of their own.
+        let mut rec_a = Recorder::default();
+        let o = {
+            let mut pc = ProofCalls::new(&mut rec_a);
+            let mut buyer = self.queue.quality_buyer(now);
+            let mut z = av2_prepare::FsfZeroing;
+            let tables = self.tables.clone();
+            let mut env = av2_landing::LandEnv { claims: self.claims, tables: tables.as_deref(), races: Default::default() };
+            let o = {
+                let mut cenv = ClimbEnv {
+                    cfg: &self.cfg,
+                    effects: &mut pc,
+                    zeroing: &mut z,
+                    tasks: &mut buyer,
+                    loops: &mut self.loops,
+                    attribution: &p.attribution,
+                };
+                av2_landing::land(g, p, &mut env, &mut cenv)?
+            };
+            calls.extend(pc.calls);
+            facts.extend(buyer.finish_fact());
+            o
+        };
+        // The landing record of the log (the search as accepted, with the
+        // landing's clock).
+        facts.push(Fact::Opaque(av2_facts::Opaque {
+            kind: "SEARCH_LANDED".into(),
+            data: av2_facts::RawJson(
+                serde_json::json!({"position": p.key.to_hex(), "task": p.task, "now_us": p.now, "nodes": p.nodes,
+                                   "arbiter": p.arbiter, "elapsed": p.elapsed, "machine": p.machine, "restricted": p.restricted,
+                                   "lines": p.lines, "trusted": p.trusted, "proof_steps": p.proof_steps,
+                                   "proof_budget_exhausted": p.proof_budget_exhausted})
+                .to_string(),
+            ),
+        }));
+        let opaque = |kind: &str, data: serde_json::Value| {
+            Fact::Opaque(av2_facts::Opaque { kind: kind.into(), data: av2_facts::RawJson(data.to_string()) })
+        };
+        let mut revive: Vec<u64> = o.expansion.children.iter().map(|c| c.0).collect();
+        {
+            let key = key_hex(g);
+            for e in &o.prepare_events {
+                facts.push(opaque(e.kind, serde_json::Value::Object(e.payload.clone())));
+            }
+            for c in &rec_a.closed {
+                facts.push(opaque("NODE_CLOSED", c.payload(&key)));
+            }
+            for e in &o.out.events {
+                facts.push(opaque(e.kind, e.payload.clone()));
+            }
+            facts.extend(rec_a.events.iter().map(|e| e.to_fact(&key)));
+            for i in &o.out.intents {
+                match i {
+                    av2_closure::Intent::RecordPendingClaim { child, parent, winner_white, pv, tb_line } => {
+                        let prov = p.attribution.provenance.clone().unwrap_or_default();
+                        facts.push(opaque(
+                            "pending_claim.v1",
+                            serde_json::json!({"position_key": key(*child), "parent_key": key(*parent), "task": prov.task,
+                                               "account": prov.account, "engine_sha": prov.engine_sha,
+                                               "kind": if *tb_line { "TB" } else { "MATE" },
+                                               "winner": if *winner_white { "WHITE" } else { "BLACK" }, "pv": pv.join(" ")}),
+                        ));
+                    }
+                    av2_closure::Intent::RefutePendingClaims { child, pv } => {
+                        facts
+                            .push(opaque("pending_claim_refuted.v1", serde_json::json!({"position_key": key(*child), "pv": pv.join(" ")})));
+                    }
+                    // REV-3.1: no queue input for it yet (docs/landing.md section 8).
+                    av2_closure::Intent::DisputedReanalysis { pos } => {
+                        facts.push(opaque("disputed_reanalysis.v1", serde_json::json!({"position_key": key(*pos)})));
+                    }
+                    av2_closure::Intent::Revive { positions } => revive.extend(positions.iter().map(|p| p.0)),
+                }
+            }
+        }
+        // Revival (stage-a.md section 2): every child the expansion reached,
+        // and what a revocation lifted (REV-1.4).
+        if !revive.is_empty() {
+            revive.sort_unstable();
+            revive.dedup();
+            self.queue_apply(g, &av2_queue::Input::Revive { now, positions: revive }, facts);
+        }
+        // CAS-7.1: the closures of stage (a) absorb their positions' tasks.
+        for c in &rec_a.closed {
+            self.queue_apply(g, &av2_queue::Input::PositionClosed { now, pos: c.pos.0 }, facts);
+        }
+        let (mut cascade_writes, mut backed_writes, mut bought, mut closed) = (0, 0, 0, rec_a.closed.len());
+        if let Some(l) = &o.landing {
+            let (c, b, p2, n) =
+                self.climb_from(g, &l.cascade_seeds(), &l.backed_seeds(), &p.attribution, Some(p.pos), now, facts, calls)?;
+            (cascade_writes, backed_writes, bought) = (c, b, p2);
+            closed += n;
+        }
+        // EXP-5.2: the landing absorbs the requests it covers (also when
+        // skipped; not on the TB path, as v1's `apply_job`).
+        let mut absorbed = 0;
+        if !o.tb_rejected
+            && !o.tb_closed
+            && let av2_queue::Output::Absorbed { count } =
+                self.queue_apply(g, &av2_queue::Input::Landed { now, pos: p.pos.0, task: p.task, arbiter: p.arbiter }, facts)
+        {
+            absorbed = count;
+        }
+        Ok(PipelineOutput::Searched(SearchSummary {
+            pos: p.pos,
+            summary: av2_landing::apply::summary(&o, absorbed),
+            created: o.expansion.created.len(),
+            closed,
+            cascade_writes,
+            backed_writes,
+            bought,
+        }))
+    }
+
+    /// A click or a page view that writes (POS-3), then its climb.
+    fn door(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        d: &crate::landing::Door,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<PipelineOutput, RulesError> {
+        use crate::landing::Door;
+        let cfg = crate::landing::link_config();
+        let out = match d {
+            Door::Click { parent, mv, child, child_moves, parent_moves, .. } => {
+                av2_landing::link::materialise_child(g, cfg, *parent, *mv, child, child_moves, parent_moves.as_ref())?
+            }
+            Door::Relink { pos, moves, .. } => av2_landing::link::relink_on_view(g, cfg, *pos, moves)?,
+            Door::Create { new, campaign, moves, .. } => {
+                let mut o = av2_landing::link::create_linked(g, cfg, new, *campaign, moves)?;
+                if let (Some(id), false) = (o.pos, o.linked.closed.is_empty()) {
+                    o.climb = av2_landing::link::settle(id, &[]);
+                }
+                o
+            }
+        };
+        let now = d.now();
+        if !out.linked.reached.is_empty() {
+            let mut positions: Vec<u64> = out.linked.reached.iter().map(|c| c.0).collect();
+            positions.sort_unstable();
+            positions.dedup();
+            self.queue_apply(g, &av2_queue::Input::Revive { now, positions }, facts);
+        }
+        let mut closed = 0;
+        if !out.climb.is_empty() {
+            let (_, _, _, n) =
+                self.climb_from(g, &out.climb.cascade, &out.climb.backed, &Attribution::default(), None, now, facts, calls)?;
+            closed = n;
+        }
+        Ok(PipelineOutput::Door(DoorSummary { pos: out.pos, created: out.created, edges: out.linked.edges, closed }))
+    }
+}
+
 impl Rules for PipelineRules {
     type Input = PipelineInput;
     type Output = PipelineOutput;
@@ -392,6 +652,15 @@ impl Rules for PipelineRules {
                     now = now.max(*at);
                     let l = synthetic(g, *seed, *at)?;
                     self.landing(g, &l, facts, &mut calls)?
+                }
+                PipelineInput::Search(p) => {
+                    let at = p.now / 1000;
+                    now = now.max(at);
+                    self.search(g, p, at, facts, &mut calls)?
+                }
+                PipelineInput::Door(d) => {
+                    now = now.max(d.now());
+                    self.door(g, d, facts, &mut calls)?
                 }
                 PipelineInput::Queue(q) => {
                     now = now.max(q.now());
@@ -457,6 +726,55 @@ mod tests {
         rules.after_commit(&g, 2);
         assert!(rules.pending.is_empty());
         assert!(!rules.proofs.read().unwrap().table(1).unwrap().is_empty());
+    }
+
+    /// A real search through the pipeline: the start position, a search of
+    /// it (expansion, claims, own eval), the climb, the queue's side.
+    #[test]
+    fn a_search_lands_through_the_pipeline() {
+        use crate::landing::Door;
+        let mut g = av2_rules::testkit::TestGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let mut facts = Vec::new();
+        let start = av2_chess::start_fen();
+        let new = av2_expand::NewPosition::from_fen(&start).unwrap();
+        let out = rules
+            .apply(&mut g, &[PipelineInput::Door(Box::new(Door::Create { now: 1, new, campaign: None, moves: Vec::new() }))], &mut facts)
+            .unwrap();
+        assert!(matches!(&out[0], PipelineOutput::Door(d) if d.created));
+        let search = av2_landing::Search {
+            lines: vec![
+                serde_json::json!({"move": "e2e4", "eval_cp": 40, "mate": null, "pv": ["e2e4", "e7e5"]}),
+                serde_json::json!({"move": "d2d4", "eval_cp": 30, "mate": null, "pv": ["d2d4"]}),
+            ],
+            nodes: 128_000_000,
+            elapsed: 10.0,
+            ..Default::default()
+        };
+        let ctx = av2_landing::PrepareCtx {
+            tables: None,
+            trusted: true,
+            submitter_trusted_beyond_tables: false,
+            budget: av2_landing::ProofBudget::Default,
+            recorded_tb: None,
+            now: 2_000_000,
+        };
+        let p = av2_landing::prepare(&g, PosId(0), &search, &av2_landing::TaskContext::default(), &ctx).unwrap();
+        let out = rules.apply(&mut g, &[PipelineInput::Search(Box::new(p.clone()))], &mut facts).unwrap();
+        let PipelineOutput::Searched(s) = &out[0] else { panic!("{out:?}") };
+        assert_eq!(s.created, 20);
+        assert_eq!(s.summary, serde_json::json!({"closed_children": 0, "propagation": "deferred"}));
+        let root = g.core(PosId(0));
+        assert!(root.expanded());
+        assert_eq!((root.eval(), root.best_move.to_uci()), (Some(40), "e2e4".to_string()));
+        assert_eq!(root.backed(), Some(40));
+        assert_eq!(g.ext(PosId(0)).unwrap().time_invested, 10.0);
+        assert!(facts.iter().any(|f| matches!(f, Fact::Opaque(o) if o.kind == "SEARCH_LANDED")));
+        // The same prepared landing again: the expansion is a no-op now.
+        let out = rules.apply(&mut g, &[PipelineInput::Search(Box::new(p))], &mut facts).unwrap();
+        let PipelineOutput::Searched(s) = &out[0] else { panic!() };
+        assert_eq!(s.created, 0);
+        assert_eq!(g.ext(PosId(0)).unwrap().visits, 2);
     }
 
     #[test]

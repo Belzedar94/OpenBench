@@ -13,6 +13,7 @@
 
 pub mod adapters;
 pub mod graph;
+pub mod landing;
 pub mod registry;
 pub mod v1;
 

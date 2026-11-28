@@ -205,11 +205,29 @@ dependencies = [
 name = "av2-golden"
 version = "0.1.0"
 dependencies = [
+ "av2-landing",
  "av2-model",
  "av2-shim",
  "flate2",
  "regex",
  "ruzstd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "av2-landing"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-closure",
+ "av2-expand",
+ "av2-facts",
+ "av2-model",
+ "av2-prepare",
+ "av2-rules",
+ "av2-store",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -289,8 +307,13 @@ dependencies = [
 name = "av2-server"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
+ "av2-closure",
+ "av2-expand",
  "av2-facts",
+ "av2-landing",
  "av2-model",
+ "av2-prepare",
  "av2-proof",
  "av2-queue",
  "av2-rules",
@@ -326,8 +349,11 @@ dependencies = [
 name = "av2-shim"
 version = "0.1.0"
 dependencies = [
+ "av2-closure",
  "av2-facts",
+ "av2-landing",
  "av2-model",
+ "av2-prepare",
  "av2-proof",
  "av2-queue",
  "av2-rules",

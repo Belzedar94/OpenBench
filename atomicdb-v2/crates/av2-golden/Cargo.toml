@@ -15,3 +15,6 @@ serde_json.workspace = true
 flate2 = "1"
 ruzstd = "0.8"
 regex = "1"
+
+[dev-dependencies]
+av2-landing = { path = "../av2-landing" }

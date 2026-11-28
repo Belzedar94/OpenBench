@@ -63,6 +63,11 @@ pub struct PreImage {
     pub edges: Vec<EdgeRow>,
     /// (parent, child) known only as a link.
     pub parent_links: BTreeSet<(String, String)>,
+    /// (parent, move) known to exist without its child (v1's won-line walk
+    /// reads `values_list('parent_id', 'move_uci')` to skip the edges it
+    /// already has).  The child of a move is a function of the parent, so
+    /// an edge v2 inserts on such a pair is the edge v1 had.
+    pub known_pairs: BTreeSet<(String, String)>,
 }
 
 impl PreImage {
@@ -92,6 +97,12 @@ impl PreImage {
 }
 
 pub fn pre_image(case: &Value) -> PreImage {
+    // Diagnostic (`AV2_GOLDEN_IMAGE=last`): the LAST value read of every
+    // column instead of the first, rows the case inserted left out.  A case
+    // that is clean only this way differs because another transaction wrote
+    // a row between two of its reads (READ COMMITTED), not because of a rule.
+    let last = std::env::var("AV2_GOLDEN_IMAGE").is_ok_and(|v| v == "last");
+    let inserted: BTreeSet<String> = if last { written(case).inserted.into_keys().collect() } else { BTreeSet::new() };
     let mut out = PreImage::default();
     let mut seen_edges: HashMap<(String, String), usize> = HashMap::new();
     let empty = vec![];
@@ -123,10 +134,17 @@ pub fn pre_image(case: &Value) -> PreImage {
             for row in rows {
                 let Some(row) = row.as_array() else { continue };
                 let Some(pk) = row.get(pk_index).and_then(pk_string) else { continue };
+                if last && inserted.contains(&pk) {
+                    continue;
+                }
                 let image = target.entry(pk).or_default();
                 for (i, c) in fields {
                     if let Some(v) = row.get(*i) {
-                        image.entry(c.to_string()).or_insert_with(|| v.clone());
+                        if last {
+                            image.insert(c.to_string(), v.clone());
+                        } else {
+                            image.entry(c.to_string()).or_insert_with(|| v.clone());
+                        }
                     }
                 }
             }
@@ -161,6 +179,9 @@ pub fn pre_image(case: &Value) -> PreImage {
                 }
                 (Some(parent), None, Some(child)) => {
                     out.parent_links.insert((parent, child));
+                }
+                (Some(parent), Some(mv), None) => {
+                    out.known_pairs.insert((parent, mv));
                 }
                 _ => {}
             }
