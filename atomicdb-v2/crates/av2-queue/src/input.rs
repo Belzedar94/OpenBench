@@ -467,6 +467,30 @@ pub enum Input {
         now: Ms,
         config: Box<QueueConfig>,
     },
+    /// The +16 sweep: a new plan, the drip, the operator actions (Q-10.1..Q-10.11).
+    Sweep16 {
+        now: Ms,
+        sweep: crate::sweep::SweepOp,
+    },
+    /// The background arms riding on a landing after the value cascade
+    /// (Q-8.23): idle repair (Q-10.26), then autosolve (SOL-4.7).  `parents`
+    /// are the landed position's parents as the landing saw them.
+    LandingArms {
+        now: Ms,
+        pos: u64,
+        #[serde(default)]
+        parents: Vec<u64>,
+    },
+    /// One step of the idle-repair or autosolve backlog walk (Q-10.27, SOL-4.8).
+    Backlog {
+        now: Ms,
+        step: crate::backlog::BacklogStep,
+    },
+    /// The quality arm's purchases decided by the backed ascent (Q-8.15).
+    Quality {
+        now: Ms,
+        purchase: crate::quality::QualityPurchase,
+    },
 }
 
 impl Input {
@@ -495,7 +519,11 @@ impl Input {
             | Input::Cascade { now, .. }
             | Input::BulkChildren { now, .. }
             | Input::Tick { now }
-            | Input::SetConfig { now, .. } => *now,
+            | Input::SetConfig { now, .. }
+            | Input::Sweep16 { now, .. }
+            | Input::LandingArms { now, .. }
+            | Input::Backlog { now, .. }
+            | Input::Quality { now, .. } => *now,
         }
     }
 }
@@ -541,4 +569,14 @@ pub enum Output {
         pruned: usize,
     },
     Ok,
+    /// `Input::LandingArms`: rows the idle repair and the autosolve bought
+    /// (v1 summary keys `repaired`, `autosolved`).
+    LandingArms {
+        repaired: usize,
+        autosolved: usize,
+    },
+    /// `sweep.rewind()`: the build id of the list, `None` without one.
+    Rewound {
+        build_id: Option<String>,
+    },
 }

@@ -34,6 +34,14 @@ pub mod request;
 pub mod selector;
 pub mod solve;
 pub mod state;
+// Q-10 sweep16 / idle repair, SOL-4 autosolve, Q-8.15 quality arm.
+pub mod arm_state;
+pub mod autosolve;
+pub mod backlog;
+pub mod quality;
+pub mod repair;
+pub mod showcase;
+pub mod sweep;
 
 pub use apply::Applied;
 pub use config::{QueueConfig, SelectorMode};

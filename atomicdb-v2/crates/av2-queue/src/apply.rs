@@ -103,6 +103,15 @@ impl QueueState {
                 self.tx.config = true;
                 Output::Ok
             }
+            Input::Sweep16 { now, sweep } => self.sweep_op(sweep, *now, env),
+            Input::LandingArms { now, pos, parents } => {
+                // Q-8.23, v1 order after the value cascade: idle repair, then autosolve.
+                let repaired = self.repair_from_landing(*pos, parents, *now, env);
+                let autosolved = self.autosolve_from_landing(*pos, *now, env);
+                Output::LandingArms { repaired, autosolved }
+            }
+            Input::Backlog { now, step } => Output::Made { count: self.backlog_step(step, *now, env) },
+            Input::Quality { now, purchase } => Output::Made { count: self.quality_purchase(purchase, *now, env) },
         };
         let (deltas, events, ladder) = self.finish();
         Applied { output, deltas, events, ladder }

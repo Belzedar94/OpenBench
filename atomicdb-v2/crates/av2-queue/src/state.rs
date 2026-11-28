@@ -122,6 +122,11 @@ pub enum Delta {
     Config {
         config: Box<QueueConfig>,
     },
+    /// Sweep plan and cursor, backlog cursors, repaired positions
+    /// (`arm_state`).
+    Arms {
+        delta: crate::arm_state::ArmDelta,
+    },
 }
 
 /// A log entry for the projection (v1 `DBEvent`), produced by an input.
@@ -180,6 +185,7 @@ pub(crate) struct TxLog {
     pub sweep: bool,
     pub config: bool,
     pub events: Vec<Event>,
+    pub arms_state: crate::arm_state::ArmTx,
 }
 
 /// The queue: see the module documentation.
@@ -202,6 +208,8 @@ pub struct QueueState {
     pub(crate) sweep_waiting: Option<(bool, Ms)>,
     pub(crate) idx: Indexes,
     pub(crate) tx: TxLog,
+    /// Sweep plan/cursor, backlog cursors, repaired positions (Q-10, SOL-4.8).
+    pub(crate) arms: crate::arm_state::ArmState,
 }
 
 /// Serialised form of the whole state (snapshot next to a checkpoint).
@@ -223,10 +231,15 @@ struct Snapshot {
     next_solve: u64,
     sweep_leases: u64,
     sweep_waiting: Option<(bool, Ms)>,
+    #[serde(default)]
+    arms: crate::arm_state::ArmState,
 }
 
 /// 2: the folded ladder moved to the ext record (it is graph data now).
-const SNAPSHOT_FORMAT: u32 = 2;
+/// 3: the arms' writer state (`arms`); a format-2 snapshot restores with an
+/// empty one.
+const SNAPSHOT_FORMAT: u32 = 3;
+const SNAPSHOT_FORMATS_READ: [u32; 2] = [2, 3];
 
 impl QueueState {
     pub fn new(config: QueueConfig) -> QueueState {
@@ -604,6 +617,7 @@ impl QueueState {
         if tx.counters {
             out.push(Delta::Counters { next_task: self.next_task, next_solve: self.next_solve, sweep_leases: self.sweep_leases });
         }
+        out.extend(self.arms.deltas(&tx.arms_state).into_iter().map(|delta| Delta::Arms { delta }));
         (out, tx.events, tx.ladder.into_iter().collect())
     }
 
@@ -670,6 +684,7 @@ impl QueueState {
                 }
                 Delta::SweepWaiting { waiting } => self.sweep_waiting = *waiting,
                 Delta::Config { config } => self.config = (**config).clone(),
+                Delta::Arms { delta } => self.arms.apply(delta),
             }
         }
         self.tx = TxLog::default();
@@ -694,13 +709,14 @@ impl QueueState {
             next_solve: self.next_solve,
             sweep_leases: self.sweep_leases,
             sweep_waiting: self.sweep_waiting,
+            arms: self.arms.clone(),
         };
         serde_json::to_vec(&snap).expect("snapshot serialises")
     }
 
     pub fn restore(bytes: &[u8]) -> Result<QueueState, String> {
         let s: Snapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        if s.format != SNAPSHOT_FORMAT {
+        if !SNAPSHOT_FORMATS_READ.contains(&s.format) {
             return Err(format!("queue snapshot format {} (expected {SNAPSHOT_FORMAT})", s.format));
         }
         let mut q = QueueState::new(s.config);
@@ -723,6 +739,7 @@ impl QueueState {
         q.next_solve = s.next_solve;
         q.sweep_leases = s.sweep_leases;
         q.sweep_waiting = s.sweep_waiting;
+        q.arms = s.arms;
         Ok(q)
     }
 
@@ -746,6 +763,9 @@ impl QueueState {
     }
     pub fn import_solve(&mut self, s: SolveTask) {
         self.next_solve = self.next_solve.max(s.id + 1);
+        if let Some(old) = self.solves.remove(&s.id) {
+            self.unindex_solve(&old);
+        }
         self.index_solve(&s);
         self.solves.insert(s.id, s);
     }
@@ -788,6 +808,7 @@ impl QueueState {
             let l = self.tx.ladder.entry(t.pos).or_insert(base);
             l.merge(&base);
             l.fold(&t);
+            self.note_pruned(&t);
             self.drop_task(*id);
         }
         // Arm logs only matter for an hour.

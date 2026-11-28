@@ -96,6 +96,25 @@ pub trait QueueEnv {
     fn ladder(&self, _pos: u64) -> crate::state::Ladder {
         crate::state::Ladder::default()
     }
+    /// v1 `Position.last_analysis` (the showcase): the JSON list of lines,
+    /// `None` when the position has none.  Read by the idle repair and the
+    /// autosolve arms (Q-10.20, SOL-4.2).
+    fn last_analysis(&self, _pos: u64) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+/// The lines list of a stored `last_analysis` blob (a JSON list, or the
+/// `{"lines": [...]}` form `first_line_mate` also reads).
+pub fn analysis_lines(analysis_json: &[u8]) -> Option<serde_json::Value> {
+    match serde_json::from_slice::<serde_json::Value>(analysis_json).ok()? {
+        a @ serde_json::Value::Array(_) => Some(a),
+        serde_json::Value::Object(mut o) => match o.remove("lines") {
+            Some(a @ serde_json::Value::Array(_)) => Some(a),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Where v1's stored priority comes from (`QueueEnv::queue_rank`).
@@ -266,6 +285,17 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
         }
         self.graph.ext(PosId(pos)).map(|e| crate::state::Ladder::from_ext(&e)).unwrap_or_default()
     }
+
+    fn last_analysis(&self, pos: u64) -> Option<serde_json::Value> {
+        if pos >= self.graph.len() {
+            return None;
+        }
+        let ext = self.graph.ext(PosId(pos))?;
+        if ext.analysis.is_none() {
+            return None;
+        }
+        self.graph.blob(ext.analysis).and_then(|b| analysis_lines(&b))
+    }
 }
 
 /// An in-memory environment for tests and the shadow: positions are plain
@@ -278,6 +308,8 @@ pub struct MemEnv {
     pub priority: std::collections::BTreeMap<u64, f64>,
     /// The ext ladder fields (`Applied::ladder` writes land here in tests).
     pub ladders: std::collections::BTreeMap<u64, crate::state::Ladder>,
+    /// `last_analysis` per position (`QueueEnv::last_analysis`).
+    pub analysis: std::collections::BTreeMap<u64, serde_json::Value>,
 }
 
 impl MemEnv {
@@ -325,5 +357,8 @@ impl QueueEnv for MemEnv {
     }
     fn ladder(&self, pos: u64) -> crate::state::Ladder {
         self.ladders.get(&pos).copied().unwrap_or_default()
+    }
+    fn last_analysis(&self, pos: u64) -> Option<serde_json::Value> {
+        self.analysis.get(&pos).cloned()
     }
 }

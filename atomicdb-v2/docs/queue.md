@@ -112,14 +112,14 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | 27 `bootstrap_root` | not ported (no production caller); recommendation: drop |
 | 28 production values | `QueueConfig` (code defaults, `production_known()` = pn, pool 64); the rest must be captured from production |
 | 29 cascade reads the pre-closure status | as is (`open_before`) |
-| 30 system callers lower a request's band | as is (bulk children with `source=AUTO` demotes, tested); the quality raise is not ported yet |
+| 30 system callers lower a request's band | as is (bulk children with `source=AUTO` demotes, tested; the quality raise demotes a PENDING request to FILL, tested) |
 | 31 stale fields on revive | as is |
 | 32 undo bypasses the cap | as is |
 | 33 two meanings of "already searched" | as is (`completed_max_budget` vs `searched_budget`) |
 | 34 MultiPV not recomputed on a raise | as is |
 | 35 backer lost on the follow-up path | as is |
 | 36 requests change other people's rows | as is (`then_verify`, background lift on every live USER row) |
-| 37 state files | writer state (sweep plan / backlog cursors not ported yet) |
+| 37 state files | writer state: sweep plan and cursor, backlog cursors (`arm_state`, §8) |
 | 38 bulk click skips an absorbed slot | as is |
 | 39 SolveTask uniqueness | as is |
 
@@ -136,9 +136,9 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | Q-5 lanes and fairness | ported (5.1-5.8, 5.10, 5.11); 5.9 queue table: projection |
 | Q-6 requests | ported 6.1-6.22 (breadth swap off, `request_subtree` answers `saturated`), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors; **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.45 lists, backlog adoption/subscriptions |
 | Q-7 frontier/subtree/breadth swap/uncertainty/witness arms | **not ported** |
-| Q-8 arms | ported 8.1-8.14, 8.16-8.21 (rates, receipts, debt, coverage, dn repair, fragile, bulk children); **not**: 8.15 quality (fires inside BKD-11) |
-| Q-10 sweep16, idle repair | lease side ported (share pass, `fits_slot`); drip/plan/backlog **not ported** |
-| SOL-4 autosolve | **not ported** (the proof lease that serves it is) |
+| Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 fires from BKD-11 through `Input::Quality` (§8) |
+| Q-10 sweep16, idle repair | ported 10.1-10.11, 10.20-10.28 (§8) |
+| SOL-4 autosolve | ported 4.1-4.8 (§8) |
 | Q-11 campaigns | lease side ported (worker campaign band); ownership/rotation: graph + people facts, not here |
 | PRI-1, PRI-2.1 | `av2-proof` (formula, walk); tombstones here |
 | PRI-3 refresh passes | replaced by in-memory compute (D5) |
@@ -189,7 +189,7 @@ is exact (property test) and 16x faster. The stand-in descent is not
 
 ## 6. Not done / next
 
-- Q-7, Q-8.15, Q-10 drips, SOL-4 autosolve, backlog adoption, Q-3.25 backfill.
+- Q-7, backlog adoption, Q-3.25 backfill.
 - `Descent` over `av2-proof` tables (PN-6/PN-9 descents are not ported yet).
 - `queue_ahead` is O(position): fine on a read copy; a counting structure if
   it ever moves back into the writer.
@@ -227,3 +227,101 @@ is exact (property test) and 16x faster. The stand-in descent is not
 3. **Queue facts:** `av2_facts::Fact::Queue`, kind 11 (payload unchanged;
    `fact::decode` still reads the earlier `Opaque "queue.v1"`).
 4. **D8 wire answer:** see 6b.
+
+## 8. Sweep16, idle repair, autosolve, quality arm (Q-10, SOL-4, Q-8.15)
+
+Modules: `sweep.rs` (Q-10.1..10.11), `repair.rs` (Q-10.20..10.27; Q-10.28
+`fits_slot` was already in `lease.rs`), `autosolve.rs` (SOL-4.1..4.8),
+`backlog.rs` (the walk both arms share), `quality.rs` (Q-8.15),
+`showcase.rs` (reading `last_analysis`: current lines, `info_fields`),
+`arm_state.rs` (their writer state). Tests: `tests/sweep.rs`,
+`tests/repair.rs`, `tests/autosolve.rs`, `tests/quality.rs` (53 Rust tests,
+about 165 v1 tests by name).
+
+### What the writer sends
+
+| Input | When | Rule |
+|---|---|---|
+| `Sweep16 { sweep: Plan { plan } }` | after `sweep::build_plan(graph, root, ...)` on a reader (v1: daily timer); the caller makes the build id | Q-10.2..10.4 |
+| `Sweep16 { sweep: Drip { cap, user_backlog_max, scan } }` | selector pass, step `sweep16` (after `repair-backlog`, before `pool`); `SweepOp::drip_default()` = the production flags | Q-10.5..10.8 |
+| `Sweep16 { sweep: Forget / WithdrawPending / Rewind }` | operator (`--stop`, `--withdraw` = Forget + WithdrawPending, `--rewind`) | Q-10.11 |
+| `LandingArms { pos, parents }` | each landing, after its `Cascade` (and after the Q-7.11/7.12 inputs): idle repair, then autosolve | Q-8.23, Q-10.26, SOL-4.7 |
+| `Backlog { step }` | selector pass, steps `autosolve95` then `repair-backlog`; `BacklogStep::new(q, arm, history)` with the history rows of `q.backlog_window(arm, 2000)` | Q-10.27, SOL-4.8 |
+| `Quality { purchase }` | from the backed ascent: one input per buyer per level, convergence before cycle disambiguation (`av2-rules` `LevelDecision.discrepancies` / `cycle_picks`, move as UCI) | Q-8.15 |
+
+`QueueEnv::last_analysis(pos)` (new, defaulted) reads the showcase;
+`GraphEnv` unwraps the blob (a list, or `{"lines": [...]}`).
+
+### Decisions (v1 mechanism -> v2)
+
+Kept, behaviour exact:
+- **The sweep drip and both idle-repair buyers are kept, not dropped.** The
+  single writer does not make them moot: the drip's cap (256 waiting), hourly
+  ceiling (1,200), user-backlog gate, 2,048-key scan per pass and plan order
+  decide which positions are bought and when; the backlog walks are the only
+  path to the showcases that landed before the arms existed or while their
+  queues were full. Cadence stays one step per selector pass.
+- Arms, caps, rooms, budgets (128,640,000 sweep, 128,640,000 / 514,560,000
+  repair, 8M F0 passes), receipts (`SWEEP16_ENQUEUED`, `IDLE_REPAIR`,
+  `AUTOSOLVE95_ENQUEUED`, `CYCLE_DISAMBIGUATION`, `QUALITY_CONVERGENCE`),
+  revive, the landing order, the walk's resume-mid-row and wrap-around.
+
+Changed (state that existed only because v1 had many processes):
+- `sweep16.json`, `sweep16_cursor.json`, `idle_repair.json`,
+  `autosolve.json`, `_memory`, `_backlog` -> `ArmState` in the queue state:
+  snapshot (format 3; format 2 still restores, empty) and `Delta::Arms`
+  (the plan only on Plan/Forget, a cursor delta per step). The unreadable-file
+  branches are gone with the files.
+- Rewind takes effect at once (v1: a running selector kept its in-memory
+  cursor until restarted, a multi-process artefact).
+- The `O_EXCL` lock of the plan build: gone (one plan input).
+- The plan's 7,200 s wall-clock deadline: dropped (D1); the walk keeps its
+  2.5M-node step budget and 200 plies, the scan is one pass over the ids
+  (v1: 256 key-prefix statements, same result set). `stopped: 'time'` is
+  never produced. `uuid4` build id and `built_at`: carried by the input.
+- Ties: the scan orders `(-|value|, id)` (v1 by key), the walk follows edge
+  order (D3); `connector_parents` cuts at 16 by id (v1 by key).
+- Backlog rows: the queue folds COMPLETED rows out of memory an hour after
+  they finish, so the step carries the history rows of its window
+  (`BacklogStep.history`, read from the projection); the writer merges them
+  with the rows it holds (its copy wins), giving v1's read whatever the
+  projection's lag. `1 + max(id)` is `max_task_id() + 1` (v1 differs only if
+  the newest row was hard-deleted by `withdraw_pending`). A step read for a
+  cursor that is no longer the writer's does nothing.
+- `_already_repaired` across retention: `ArmState.repaired` keeps the
+  positions whose repair ran after the row is folded out (`note_pruned` in
+  `prune`; `import_repaired` for the migration). Without it retention would
+  make "never repaired twice" false after an hour.
+- Hourly rooms count v1's rows (`arm = X AND created >= now - 1h`): a sweep
+  revive moves the row's entry to now, a quality raise moves the row's entry
+  from its old arm to `quality` (`rearm_log`). **Pre-existing drift
+  flagged:** `arms::fill_child` (coverage/dn promotions of an AUTO row) does
+  not take the row out of its old arm's hour (e.g. a `cascade` row promoted
+  to `coverage` still counts for `cascade`, v1 stops counting it).
+- Swallowed exceptions in the landing hooks (savepoints): moot (no failure
+  path in the pure rules); `FailureContainmentTests` not ported.
+- Duplicate autosolve passes from two concurrent buyers (no unique row in
+  v1): impossible with one writer.
+- `sweep_status().completed_retained` counts the rows in memory (v1 counted
+  every row ever made; display only).
+- The waiting flag and the lease counter of the share were already writer
+  state (OQ-12); the random fallback was already gone.
+
+Not ported: `reset_backlog_state` (operator deletes the file; v2 has no
+input for it yet), the hourly absorb pass interplay (Q-3.25 not ported),
+v1 query-count tests, CLI/orchestration tests, the workers page and feed
+visibility (projection), `ArbitrationTests` (EXP-2, landing pipeline).
+
+### Open points
+
+- Q-8.15 has two copies of the purchase arithmetic: `av2-rules::purchase`
+  (a `TaskSink` the ascent calls) and `av2-queue::quality` (this input).
+  Pick one at integration; this crate's input reproduces v1 exactly when the
+  writer sends one input per buyer per level.
+- Migration must seed: `import_repaired` (positions with a repair COMPLETED
+  with nodes among the rows not imported), `import_sweep` (plan + cursor),
+  `import_backlog_cursor` (both walks), `import_arm_created` (rows created in
+  the last hour, else every hourly ceiling starts empty at cut-over).
+- The plan is millions of ids in the snapshot (about 2M ids, ~16 MB of JSON):
+  acceptable next to 23 MB for 50k tasks, but a binary side file would be
+  smaller if it matters.
