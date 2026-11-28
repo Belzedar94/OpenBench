@@ -31,8 +31,12 @@ fn the_projection_follows_the_writer_and_restarts() {
     let db = dir.path().join("store");
     let meta = dir.path().join("meta.sqlite");
     let store = av2_store::Store::create(&db, cfg()).unwrap();
-    let svc: Arc<Service<PipelineInput, PipelineOutput>> =
-        Service::start(store, PipelineRules::with_defaults(PosId(0)), ServiceConfig { max_batch: 64, metrics_addr: None }).unwrap();
+    let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(
+        store,
+        PipelineRules::with_defaults(PosId(0)),
+        ServiceConfig { max_batch: 64, metrics_addr: None, ..ServiceConfig::default() },
+    )
+    .unwrap();
     let mut pcfg = ProjectionConfig::new(meta.clone(), db.clone());
     pcfg.poll = Duration::from_millis(5);
     let projection = Projection::start(pcfg.clone(), svc.reader()).unwrap();
