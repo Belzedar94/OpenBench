@@ -169,7 +169,12 @@ impl DjangoSqliteSessions {
         if !active || !ct_eq(hash.as_bytes(), session_auth_hash(&password, &self.secret).as_bytes()) {
             return None;
         }
-        Some(User { id, username, is_staff: staff })
+        // v1 `views._approver_gate`: `OpenBench_profile.approver`.  An account
+        // without a profile row (or a database without the table) is not one.
+        let approver = conn
+            .query_row("SELECT approver FROM OpenBench_profile WHERE user_id = ?1", [id], |r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        Some(User { id, username, is_staff: staff, approver })
     }
 }
 

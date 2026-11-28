@@ -527,6 +527,30 @@ impl SiteRead for StoreSite {
     fn live_request(&self, key: &str) -> Option<LiveRequest> {
         self.explorer(key, &[])?.live
     }
+
+    /// Projection (D7: `MetaReader::contributor`, labels from the graph).
+    fn contributor(&self, user: &str, every_worker: bool) -> Option<ContributorView> {
+        self.rest.contributor(user, every_worker)
+    }
+
+    fn account_named_any_case(&self, user: &str) -> Option<String> {
+        self.rest.account_named_any_case(user)
+    }
+
+    /// Projection (D7: `MetaReader::clubs`).
+    fn clubs(&self) -> Vec<ClubView> {
+        self.rest.clubs()
+    }
+
+    /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`).
+    fn account_settings(&self, user: &str) -> AccountSettings {
+        self.rest.account_settings(user)
+    }
+
+    /// Projection (D7: suggestions, flags, hidden names, routes).
+    fn suggestions(&self) -> SuggestionsView {
+        self.rest.suggestions()
+    }
 }
 
 #[cfg(test)]

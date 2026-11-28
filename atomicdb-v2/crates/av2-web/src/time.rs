@@ -44,9 +44,113 @@ pub fn jm(secs: i64, year: bool, time: bool) -> String {
     s
 }
 
+/// Django `date:"M d, Y"` (`Jul 23, 2026`).
+pub fn md_y(secs: i64) -> String {
+    let (y, m, d, ..) = civil(secs);
+    format!("{} {d:02}, {y}", MONTHS[(m - 1) as usize])
+}
+
+/// Django `date:"M d H:i"` (`Nov 28 14:03`).
+pub fn md_hm(secs: i64) -> String {
+    let (_, m, d, hh, mm, _) = civil(secs);
+    format!("{} {d:02} {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
+}
+
+/// Python `strftime('%b %d')` (`Nov 05`).
+pub fn bd(secs: i64) -> String {
+    let (_, m, d, ..) = civil(secs);
+    format!("{} {d:02}", MONTHS[(m - 1) as usize])
+}
+
+/// Python `datetime.isoformat(timespec='minutes')` of a UTC time
+/// (`2026-11-28T13:45+00:00`).
+pub fn iso_minutes(secs: i64) -> String {
+    let (y, m, d, hh, mm, _) = civil(secs);
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}+00:00")
+}
+
+/// Django `timesince(then, now, depth=1)`: the largest non-zero unit, the
+/// number and the unit joined by a no-break space (`3\u{a0}minutes`);
+/// `0\u{a0}minutes` when less than a minute passed or `then` is ahead.
+pub fn timesince(then: i64, now: i64) -> String {
+    if now <= then {
+        return "0\u{a0}minutes".into();
+    }
+    let (ty, tm, td, thh, tmm, tss) = civil(then);
+    let (ny, nm, nd, nhh, nmm, nss) = civil(now);
+    let mut months = (ny - ty) * 12 + (i64::from(nm) - i64::from(tm));
+    if td > nd || (td == nd && (thh, tmm, tss) > (nhh, nmm, nss)) {
+        months -= 1;
+    }
+    let (years, months) = (months.div_euclid(12), months.rem_euclid(12));
+    // The pivot: `then` plus whole years and months (day clamped to the month).
+    let total = ty * 12 + i64::from(tm) - 1 + years * 12 + months;
+    let (py, pm) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
+    let dim = days_in_month(py, pm);
+    let pivot = days_from_civil(py, pm, td.min(dim)) * 86_400 + i64::from(thh) * 3600 + i64::from(tmm) * 60 + i64::from(tss);
+    let mut rest = now - pivot;
+    let mut parts = vec![years, months];
+    for chunk in [604_800, 86_400, 3_600, 60] {
+        parts.push(rest / chunk);
+        rest %= chunk;
+    }
+    const NAMES: [(&str, &str); 6] =
+        [("year", "years"), ("month", "months"), ("week", "weeks"), ("day", "days"), ("hour", "hours"), ("minute", "minutes")];
+    match parts.iter().position(|&v| v != 0) {
+        Some(i) => {
+            let v = parts[i];
+            format!("{v}\u{a0}{}", if v == 1 { NAMES[i].0 } else { NAMES[i].1 })
+        }
+        None => "0\u{a0}minutes".into(),
+    }
+}
+
+/// v1 `contributors._ago`: `3\u{a0}minutes ago`, or `just now`.
+pub fn ago(then: i64, now: i64) -> String {
+    let t = timesince(then, now);
+    if t.starts_with("0\u{a0}") { "just now".into() } else { format!("{t} ago") }
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since the epoch of a civil date (Howard Hinnant's days_from_civil).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timesince_like_django() {
+        let t = 1_795_848_240; // 2026-11-28 06:44 UTC
+        assert_eq!(ago(t, t + 30), "just now");
+        assert_eq!(ago(t, t + 60), "1\u{a0}minute ago");
+        assert_eq!(ago(t, t + 3 * 3600 + 59), "3\u{a0}hours ago");
+        assert_eq!(ago(t, t + 8 * 86_400), "1\u{a0}week ago");
+        assert_eq!(ago(t - 40 * 86_400, t), "1\u{a0}month ago");
+        assert_eq!(ago(t - 400 * 86_400, t), "1\u{a0}year ago");
+        assert_eq!(ago(t + 5, t), "just now");
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2026, 11, 28) * 86_400 + 6 * 3600 + 44 * 60, t);
+        assert_eq!(iso_minutes(t), "2026-11-28T06:44+00:00");
+        assert_eq!(md_y(t), "Nov 28, 2026");
+        assert_eq!(bd(t - 23 * 86_400), "Nov 05");
+    }
 
     #[test]
     fn dates() {

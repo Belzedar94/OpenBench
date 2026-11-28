@@ -7,17 +7,23 @@
 
 pub mod account_queue;
 pub mod backlog;
+pub mod clubs;
+pub mod contributor;
 pub mod contributors;
 pub mod docs;
 pub mod explore;
 pub mod feeds;
+pub mod fun;
 pub mod home;
 pub mod lite;
 pub mod map;
 pub mod queue;
 pub mod root_chart;
 pub mod roots;
+pub mod settings;
 pub mod shell;
+pub mod suggestions;
+pub mod workers;
 
 use leptos::prelude::*;
 use shell::{Assets, Meta, Rendered};

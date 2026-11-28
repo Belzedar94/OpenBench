@@ -586,6 +586,144 @@ async fn me(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
 async fn user_queue_redirect(Path(user): Path<String>) -> Response<Body> {
     redirect(StatusCode::MOVED_PERMANENTLY, &format!("/atomicdb/queue/{}/", crate::format::query_value(&user)))
 }
+/// `workers/`: every live worker (v1 `cache_page(15)`).
+async fn workers(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
+        (pages::workers::render(s.site.workers()), StatusCode::OK)
+    }
+    let route = Route { kind: PageKind::Workers, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+}
+
+/// v1 `views.contributor`: usernames are cut at 64 characters.
+fn username_param(u: &str) -> String {
+    u.chars().take(64).collect()
+}
+
+/// `user/<user>/`: an account's page.  Public and the same for every
+/// visitor except the account itself (its titles say "Your", it gets the
+/// withdraw buttons and the receipt), so the cache keeps one shared entry
+/// per URL plus one per account looking at its own page.
+async fn contributor(
+    State(s): State<Shared>,
+    Path(user): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let user = r.param(0);
+        let is_self = r.user.as_ref().is_some_and(|u| u.username == user);
+        let every = r.query.get("workers").is_some_and(|w| w == "all");
+        match s.site.contributor(user, every) {
+            Some(c) => (pages::contributor::render(c, is_self, &r.query), StatusCode::OK),
+            // Your own page exists even before you did anything (v1: the
+            // header links here, and a new account must not land on a 404).
+            None if is_self => (
+                pages::contributor::render(crate::read::ContributorView { user: user.to_string(), ..Default::default() }, true, &r.query),
+                StatusCode::OK,
+            ),
+            None => (pages::missing(Some("No AtomicDB activity under that name (yet).")), StatusCode::NOT_FOUND),
+        }
+    }
+    let user = username_param(&user);
+    let viewer = identity(&s, &h, &uri).user;
+    let is_self = viewer.as_ref().is_some_and(|v| v.username == user);
+    if !is_self
+        && s.site.contributor(&user, false).is_none()
+        && let Some(canonical) = s.site.account_named_any_case(&user).filter(|c| *c != user)
+    {
+        return redirect(StatusCode::FOUND, &format!("/atomicdb/user/{canonical}/"));
+    }
+    let mut r = req(&uri, q, vec![user]);
+    r.user = viewer.filter(|_| is_self);
+    let route = Route { kind: PageKind::Contributor, render, output: Output::Html, policy: Policy::PerAccount };
+    serve(&s, &h, &uri, route, r)
+}
+
+/// `user/<user>/workers/`: the bare table of every worker, for the
+/// profile's "Show all" (v1 `cache_page(30)`); an empty 404 without
+/// activity.
+async fn contributor_workers(State(s): State<Shared>, Path(user): Path<String>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let page = |body: String| Page { meta: Default::default(), main_class: "", body, scripts: vec![] };
+        match s.site.contributor(r.param(0), true) {
+            Some(c) => (page(pages::contributor::workers_table(&c.workers)), StatusCode::OK),
+            None => (page(String::new()), StatusCode::NOT_FOUND),
+        }
+    }
+    let route = Route { kind: PageKind::Contributor, render, output: Output::Standalone, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![username_param(&user)]))
+}
+
+/// `clubs/` and `clubs/<slug>/` (v1 lower-cases the slug and cuts it at 16).
+async fn clubs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let slug = r.params.first().filter(|p| !p.is_empty()).map(String::as_str);
+        match pages::clubs::render(s.site.clubs(), slug) {
+            Some(p) => (p, StatusCode::OK),
+            None => (pages::missing(Some("There is no club with that name.")), StatusCode::NOT_FOUND),
+        }
+    }
+    let slug: String = slug.map(|Path(p)| p.to_lowercase().chars().take(16).collect()).unwrap_or_default();
+    let route = Route { kind: PageKind::Clubs, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]))
+}
+
+/// A page of one account, rendered for this request and never cached (v1:
+/// no cache on personal pages).
+fn personal(s: &AppState, h: &HeaderMap, uri: &Uri, page: Page, started: Instant) -> Response<Body> {
+    let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let c = build(s, page, 0, StatusCode::OK, &path, Output::Html);
+    let mut r = respond(s, h, uri, &c, started);
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    r
+}
+
+/// `notifications/settings/` (GET): the account's settings; sign in first.
+async fn account_settings(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    let started = Instant::now();
+    let Some(user) = identity(&s, &h, &uri).user else {
+        return redirect(StatusCode::FOUND, "/login/?next=%2Fatomicdb%2Fnotifications%2Fsettings%2F");
+    };
+    let saved = q.get("saved").is_some_and(|v| v == "1");
+    let page = pages::settings::render(s.site.account_settings(&user.username), saved);
+    personal(&s, &h, &uri, page, started)
+}
+
+/// `suggestions/` (GET): the moderation page, for approvers only (v1
+/// `_approver_gate`: anonymous visitors sign in, other accounts go to
+/// OpenBench's index).
+async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    let started = Instant::now();
+    match identity(&s, &h, &uri).user {
+        None => redirect(StatusCode::FOUND, "/login/"),
+        Some(u) if !u.approver => redirect(StatusCode::FOUND, "/index/"),
+        Some(_) => {
+            let page = pages::suggestions::render(s.site.suggestions(), &q);
+            personal(&s, &h, &uri, page, started)
+        }
+    }
+}
+
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`: static per deploy.
+async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let v = s.assets.v();
+        let page = match r.path.as_str() {
+            "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
+            "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
+            _ => pages::fun::index(&v),
+        };
+        (page, StatusCode::OK)
+    }
+    let mut r = req(&uri, HashMap::new(), vec![]);
+    // The query plays no part: one entry per page.
+    r.path = uri.path().to_string();
+    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, r)
+}
+
 /// `lite/?key=|fen=&path=&letters=1`: the explorer without JavaScript.
 async fn lite(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
@@ -657,6 +795,16 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/method/", get(method))
         .route("/atomicdb/me/", get(me))
         .route("/atomicdb/user/{user}/queue/", get(user_queue_redirect))
+        .route("/atomicdb/user/{user}/", get(contributor))
+        .route("/atomicdb/user/{user}/workers/", get(contributor_workers))
+        .route("/atomicdb/workers/", get(workers))
+        .route("/atomicdb/clubs/", get(clubs))
+        .route("/atomicdb/clubs/{slug}/", get(clubs))
+        .route("/atomicdb/notifications/settings/", get(account_settings))
+        .route("/atomicdb/suggestions/", get(suggestions))
+        .route("/atomicdb/fun/", get(fun))
+        .route("/atomicdb/fun/alice-atomic/", get(fun))
+        .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/lite/", get(lite))
@@ -906,8 +1054,133 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
-        let r = get(&app, "/atomicdb/workers/", &[]).await;
+        let r = get(&app, "/atomicdb/not-a-page/", &[]).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn people_pages_render() {
+        let (app, _) = app();
+        for (uri, needle) in [
+            ("/atomicdb/workers/", "279 workers from 8 accounts"),
+            ("/atomicdb/workers/", "<details class=\"fleet-server\">"),
+            ("/atomicdb/workers/", "quiet, last heard 13\u{a0}minutes ago"),
+            ("/atomicdb/user/Torom/", "<strong>#3</strong> of 40 all time"),
+            ("/atomicdb/user/Torom/", "Torom\u{2019}s queue"),
+            ("/atomicdb/user/Torom/", "Show all 57 workers"),
+            ("/atomicdb/user/Torom/", "Nov 15 to Nov 28 \u{b7} "),
+            ("/atomicdb/user/Torom/", "busiest day 6.04T"),
+            ("/atomicdb/user/Torom/", "href=\"/atomicdb/clubs/100t/\""),
+            ("/atomicdb/user/Torom/workers/", "<table class=\"contrib-workers\">"),
+            ("/atomicdb/clubs/", "Pick a club to see who is in it."),
+            ("/atomicdb/clubs/1T/", "accounts in the 1T club."),
+        ] {
+            let r = get(&app, uri, &[]).await;
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            assert!(text(r).await.contains(needle), "{uri}: {needle}");
+        }
+        let anon = text(get(&app, "/atomicdb/user/Torom/?cancelled=5", &[]).await).await;
+        assert!(!anon.contains("Withdraw") && !anon.contains("queue-receipt"), "no controls on someone else's page");
+        let r = get(&app, "/atomicdb/user/torom/", &[]).await;
+        assert_eq!(r.status(), StatusCode::FOUND, "another case goes to the real page");
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/Torom/");
+        assert_eq!(get(&app, "/atomicdb/user/nobody-at-all/", &[]).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, "/atomicdb/user/nobody-at-all/workers/", &[]).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, "/atomicdb/clubs/nope/", &[]).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    struct Approver;
+    impl Sessions for Approver {
+        fn user(&self, key: &str) -> Option<User> {
+            match key {
+                "mod" => Some(User { id: 1, username: "belzedar".into(), is_staff: true, approver: true }),
+                "plain" => Some(User { id: 2, username: "plain".into(), is_staff: false, approver: false }),
+                _ => None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn account_and_fun_pages() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let app = router(state(site, Arc::new(Approver), FsPath::new("does-not-exist"), "https://example.org"));
+        // Settings: sign in first; then the form with the account's values.
+        let r = get(&app, "/atomicdb/notifications/settings/", &[]).await;
+        assert_eq!(r.status(), StatusCode::FOUND);
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/?next="));
+        let r = get(&app, "/atomicdb/notifications/settings/?saved=1", &[("cookie", "sessionid=mod")]).await;
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "private, no-store");
+        let html = text(r).await;
+        for needle in [
+            "Account settings",
+            "id=\"notify-ready\" checked",
+            "value=\"Torom, anonymous\"",
+            "<option value=\"7\" selected",
+            ">desk<",
+            "Same as account (Mine first)",
+            "Same as account (King's Knight Opening)",
+            "Older machines (1)",
+            "class=\"acct-saved\"",
+        ] {
+            assert!(html.contains(needle), "settings: {needle}");
+        }
+        // Moderation: approvers only.
+        assert_eq!(get(&app, "/atomicdb/suggestions/", &[]).await.headers()[header::LOCATION], "/login/");
+        assert_eq!(get(&app, "/atomicdb/suggestions/", &[("cookie", "sessionid=plain")]).await.headers()[header::LOCATION], "/index/");
+        let r = get(&app, "/atomicdb/suggestions/?review=kept&line=set", &[("cookie", "sessionid=mod")]).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let html = text(r).await;
+        for needle in [
+            "Names under review <span class=\"dim\">(1)</span>",
+            "Kept: the name stays and the review is closed.",
+            "Saved: links to that name now take this line.",
+            "Restore catalogue name",
+            "now reads 'Reti Opening'",
+            "move order: 1. Nf3",
+            "<span class=\"dim\">HIDE NAME:</span>",
+            "SHOW NAME AGAIN",
+            "action=\"/atomicdb/suggestions/\"",
+        ] {
+            assert!(html.contains(needle), "suggestions: {needle}");
+        }
+        for (uri, needle) in [
+            ("/atomicdb/fun/", "class=\"fq-card-link\" href=\"/atomicdb/fun/tictactoedb/\""),
+            ("/atomicdb/fun/alice-atomic/", "data-csrf=\"\""),
+            ("/atomicdb/fun/alice-atomic/", "/static/atomicdb/funquests/alice_atomic_ui.js"),
+            ("/atomicdb/fun/tictactoedb/", "/static/atomicdb/funquests/tictactoedb.js"),
+        ] {
+            let r = get(&app, uri, &[]).await;
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            assert!(text(r).await.contains(needle), "{uri}: {needle}");
+        }
+    }
+
+    struct TheOwner;
+    impl Sessions for TheOwner {
+        fn user(&self, key: &str) -> Option<User> {
+            match key {
+                "torom" => Some(User { id: 3, username: "Torom".into(), is_staff: false, approver: false }),
+                "newbie" => Some(User { id: 9, username: "newbie".into(), is_staff: false, approver: false }),
+                _ => None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn own_page_has_controls() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let app = router(state(site, Arc::new(TheOwner), FsPath::new("does-not-exist"), "https://example.org"));
+        let mine = text(get(&app, "/atomicdb/user/Torom/?cancelled=77", &[("cookie", "sessionid=torom")]).await).await;
+        assert!(mine.contains("Your queue") && mine.contains("Your workers"));
+        assert!(mine.contains(">Withdraw<") && mine.contains("Clear my queue") && mine.contains("Withdraw all 281"));
+        assert!(mine.contains("Request withdrawn.") && mine.contains("action=\"/atomicdb/queue/cancel/77/\""));
+        // The shared copy is untouched by the owner's visit.
+        let anon = text(get(&app, "/atomicdb/user/Torom/?cancelled=77", &[]).await).await;
+        assert!(anon.contains("Torom\u{2019}s queue") && !anon.contains("Request withdrawn."));
+        // A brand-new account's own page exists.
+        let r = get(&app, "/atomicdb/user/newbie/", &[("cookie", "sessionid=newbie")]).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(text(r).await.contains("No analysis requests yet."));
     }
 
     #[tokio::test]
@@ -975,7 +1248,7 @@ mod tests {
     struct OneUser;
     impl Sessions for OneUser {
         fn user(&self, key: &str) -> Option<User> {
-            (key == "s1").then(|| User { id: 7, username: "belzedar".into(), is_staff: false })
+            (key == "s1").then(|| User { id: 7, username: "belzedar".into(), is_staff: false, approver: false })
         }
     }
 
