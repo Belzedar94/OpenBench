@@ -529,8 +529,33 @@ fn a_stored_move_that_no_longer_gives_the_distance_is_replaced() {
     f.closed(shorter, WhiteWin, MatePv, Proof::Engine, Some(18), Some(90), "");
     f.closed(stale, WhiteWin, MatePv, Proof::Engine, Some(20), Some(90), "");
     let kids = f.kids(node);
-    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, DtmOpts::default());
+    let repair = DtmOpts { repair: true, ..DtmOpts::default() };
+    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, repair);
     assert_eq!(got, (Some(19), mv("a2a3")));
+    // A contradiction stored before the batch (no repair): v1 keeps it
+    // (golden cases ...9318083 and five more).
+    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, DtmOpts::default());
+    assert_eq!(got, (Some(19), mv("b1c3")));
+}
+
+/// Golden case ...4247874: the node's own MATE_PV line gives the distance
+/// (15) and a child ties it (1 + 14); the stored move's child rose to 16.  The
+/// number does not hang on that child, so v1's rule stands: the distance is
+/// unchanged and the tying child is not certified, the stored move stays.
+#[test]
+fn a_stored_move_backed_by_the_own_line_stays() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3", "g8f6"]));
+    f.closed(node, WhiteWin, MatePv, Proof::Engine, Some(15), Some(90), "b1c3");
+    f.set_won_line(node, "b1c3 a7a6 c3d5 a6a5 d5e7 a5a4 e7g8 a4a3 g8h6 a3b2 h6f7 b2a1q f7d8 a1a2 d8c6");
+    let tying = f.child(node, "a2a3");
+    let stored = f.child(node, "b1c3");
+    f.closed(tying, WhiteWin, MatePv, Proof::Engine, Some(14), Some(90), "");
+    f.closed(stored, WhiteWin, MatePv, Proof::Engine, Some(16), Some(90), "");
+    let kids = f.kids(node);
+    let repair = DtmOpts { repair: true, ..DtmOpts::default() };
+    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, repair);
+    assert_eq!(got, (Some(15), mv("b1c3")));
 }
 
 /// The other half of the same rule, as v1: a stored move whose child gives

@@ -70,7 +70,6 @@ fn the_witness_move_is_the_child_the_mate_distance_comes_from() {
 /// deviation above, v2 switches to b2b1.  One of 14 climbs of the fresh
 /// sample that the deviation made differ (each confirmed by the oracle).
 #[test]
-#[ignore = "regression of the DTM-1.1 deviation, sent to rules-core"]
 fn a_stored_move_backed_by_the_own_line_stays_when_the_distance_does_not_change() {
     let (case, mut g) = load("own-witness-4247874.json");
     let extra = Extra { constants: case["constants"].as_object().cloned().unwrap_or_default(), ..Extra::default() };
