@@ -79,7 +79,6 @@ class ClaimCertificateTests(TestCase):
             claimed.eval_cp))
         # Before the rule: (1550, 'h7h6'), standing on nothing.
         self.assertEqual((node.backed_eval, node.backed_move), (1625, 'f4h4'))
-        self.assertTrue(ingest.refuses_floor(node, claimed, 'h7h6'))
 
     def test_the_search_that_would_settle_it_is_bought(self):
         node, claimed = _family('BOUGHT')
@@ -96,7 +95,6 @@ class ClaimCertificateTests(TestCase):
                                 showcase=_SHOWCASE[:2])
 
         self.assertEqual((node.backed_eval, node.backed_move), (1800, 'h7h6'))
-        self.assertFalse(ingest.refuses_floor(node, claimed, 'h7h6'))
 
     def test_a_claim_on_the_own_search_move_is_exempt(self):
         # The own search is the value of its move until the move is searched,
@@ -104,14 +102,12 @@ class ClaimCertificateTests(TestCase):
         node, claimed = _family('OWN', best_move='h7h6')
 
         self.assertEqual((node.backed_eval, node.backed_move), (1550, 'h7h6'))
-        self.assertFalse(ingest.refuses_floor(node, claimed, 'h7h6'))
 
     def test_once_the_move_is_searched_its_value_backs_up(self):
         # What is refused is the absence of a search, never its size.
         node, claimed = _family('SEARCHED', claim_nodes=128_000_000)
 
         self.assertEqual((node.backed_eval, node.backed_move), (1550, 'h7h6'))
-        self.assertFalse(ingest.refuses_floor(node, claimed, 'h7h6'))
 
     def test_without_two_lines_there_is_no_certificate_to_hold(self):
         # A single line bounds nothing (see _showcase_bound), so the rules
@@ -120,7 +116,6 @@ class ClaimCertificateTests(TestCase):
         node, claimed = _family('SINGLE', showcase=_SHOWCASE[:1])
 
         self.assertEqual((node.backed_eval, node.backed_move), (1419, None))
-        self.assertFalse(ingest.refuses_floor(node, claimed, 'h7h6'))
 
     def test_the_sweep_sees_the_old_value_as_stale(self):
         # A row written before the rule is one the backup now rewrites, so
@@ -147,10 +142,12 @@ class ClaimRowTests(TestCase):
         rows = views._child_moves(node)
         by_move = {row['uci']: row for row in rows}
 
+        # Value orders the table; the row is the walked number it is, and
+        # its tooltip says nothing has searched it.  It is no floor.
         self.assertEqual(rows[0]['uci'], 'h7h6')
-        self.assertTrue(by_move['h7h6']['floor'])
-        self.assertEqual(by_move['h7h6']['claim'], views._REFUSED_CLAIM_NOTE)
-        self.assertFalse(by_move['f4h4']['floor'])
+        self.assertTrue(by_move['h7h6']['walked'])
+        self.assertFalse(by_move['h7h6']['floor'])
+        self.assertIn('no direct search', by_move['h7h6']['claim'])
 
     def test_the_arrow_points_at_the_move_the_header_stands_on(self):
         node, claimed = _family('ARROW')

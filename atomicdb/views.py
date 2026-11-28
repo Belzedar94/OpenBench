@@ -5826,12 +5826,6 @@ _FLOOR_NOTE = ('nothing has searched this move and only some of the replies '
                'than the last of them, so it does not use this number until '
                'the move itself is searched')
 
-_REFUSED_CLAIM_NOTE = ('nothing has searched this move; this number was '
-                       'left on it by an engine line through it. The search '
-                       'of this position rated every move outside its lines '
-                       'no better than the last of them, so it does not use '
-                       'this number until the move itself is searched')
-
 
 def _move_css(status, score, win_status):
     """Color RELATIVO AL QUE MUEVE: su victoria en verde, su derrota en rojo."""
@@ -6449,10 +6443,7 @@ def _child_moves(pos, route_keys=None):
                       # suya", para el tooltip de la celda del eval.  Existe
                       # exactamente donde antes iba el chip mudo de la fila:
                       # caminado y sin respaldo que lo explique por su cuenta.
-                      'claim': ((_FLOOR_NOTE if ingest.is_floor(
-                                    c.status, c.nodes_invested,
-                                    c.backed_eval)
-                                 else _REFUSED_CLAIM_NOTE) if floor else
+                      'claim': (_FLOOR_NOTE if floor else
                                 _claim_note(line_numbers.get(e.move_uci),
                                             _line_value(pos,
                                                         line_numbers.get(e.move_uci),

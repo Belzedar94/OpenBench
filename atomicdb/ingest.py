@@ -2722,18 +2722,19 @@ def refuses_floor(row, child, move_uci):
 
     The explorer asks this of every row it paints, with the two positions in
     hand, and it is the question _backed_for answers for the backup: one
-    predicate, or the table and the header tell two stories again.  The
-    number may be a floor or an unsearched claim (see is_unsearched_claim).
+    predicate, or the table and the header tell two stories again.
+
+    Floors only.  A refused unsearched claim already has its row: the
+    explorer marks a number nothing has searched (``walked``), labels it
+    ``borrowed`` when no line of this position gives it, and its tooltip
+    says that the best line counts only searched moves until it is
+    searched; the arrow follows the header's move.  Flagging it as a floor
+    too would trade that link to the search that wrote the number for a
+    second note saying the same thing.
     """
-    if is_floor(child.status, child.nodes_invested, child.backed_eval):
-        judged, value = True, child.backed_eval
-    else:
-        judged = (move_uci != row.best_move and is_unsearched_claim(
-            child.status, child.nodes_invested, child.backed_eval,
-            child.eval_cp))
-        value = child.eval_cp
     return _beats_certificate(
-        judged, value, move_uci, _showcase_bound(row.last_analysis),
+        is_floor(child.status, child.nodes_invested, child.backed_eval),
+        child.backed_eval, move_uci, _showcase_bound(row.last_analysis),
         _showcase_lines(row.last_analysis), row.fen.split()[1] == 'w')
 
 
