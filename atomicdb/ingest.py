@@ -2491,10 +2491,10 @@ class _ChildValue:
     """Lo que un hijo aporta al negamax del padre."""
 
     __slots__ = ('move', 'value', 'quality', 'plies', 'key', 'spine', 'cycles',
-                 'floor', 'returns', 'exact', 'circular', 'mate_in')
+                 'floor', 'claim', 'returns', 'exact', 'circular', 'mate_in')
 
     def __init__(self, move, value, quality, plies, key=None, spine=None,
-                 floor=False, exact=False, mate_in=None):
+                 floor=False, exact=False, mate_in=None, claim=False):
         self.move, self.value = move, value
         self.quality, self.plies = quality, plies
         # The child's status is decided: its value is the truth, borrowed
@@ -2508,6 +2508,11 @@ class _ChildValue:
         # from the replies somebody opened (see is_floor).  What that is
         # worth to the parent is decided by the negamax, same as ``cycles``.
         self.floor = floor
+        # The child never had a search of its own and its number is the one
+        # an engine line through here left on it, borrowed from nobody (see
+        # is_unsearched_claim).  The certificate holds against it as against
+        # a floor (see the block above is_floor).
+        self.claim = claim
         # Lo que necesita el paseo de repeticion: a donde lleva esta arista y
         # por donde sigue el hijo prestandose el valor.  ``spine`` solo se
         # rellena cuando el valor es PRESTADO: un status probado o una eval
@@ -2589,7 +2594,7 @@ def _child_contribution(move_uci, status, eval_cp, backed_eval, backed_nodes,
                            floor=is_floor(status, nodes_invested, backed_eval))
     if eval_cp is not None:
         return _ChildValue(move_uci, eval_cp, nodes_invested or 0, 0,
-                           child_key)
+                           child_key, claim=not (nodes_invested or 0))
     return _ChildValue(move_uci, None, 0, 0, child_key)
 
 
@@ -2632,6 +2637,26 @@ def _better_for_mover(value, reference, stm_white):
 # the reported case of 28-Jul (369 in the header under a row at 416).  And a
 # position with no certificate, a single line or none, has nothing to hold
 # against anybody: a walked line shows what it leads to, as before.
+#
+# AND IT HOLDS AGAINST AN UNSEARCHED CLAIM TOO (cz_eclipsia, 28-Nov-2026).
+# Below 14. h5 Qxe5 the whole line read +15.50 for White, nine plies deep,
+# and all of it stood on 18. Ne4 h6: a move nobody had searched, carrying the
+# number an engine line through it had left there in August.  At 18. Ne4 the
+# own search's move ...d3 had since been proven lost, and a fresh 128M pass
+# over the unsolved moves, ...h6 among them, put ...Rh4 at +16.25 and ...Bd2
+# at +17.51 above three mates for White: ...h6 was rated no better for Black
+# than a mate in 13.  The claim veto (see _backed_for) did not see it,
+# because it compares a claim with the node's own number, and that number
+# was the 14.19 of the refuted ...d3, which a restricted pass may not make
+# worse.  So +15.50 beat every measured move and climbed the whole line.
+#
+# A claim is weaker than a floor, not stronger: a floor at least stands on a
+# search of some reply, a claim on no search of the move at all.  The same
+# certificate therefore holds against it: outside the current lines, a
+# number nobody searched is not taken when it is better for the mover than
+# the last of them, and its search is bought like a floor's.  One claim is
+# exempt, as it is from the veto: the one on the own search's own move,
+# whose value that search still is until the move is searched.
 
 
 def is_floor(status, nodes_invested, backed_eval):
@@ -2639,11 +2664,24 @@ def is_floor(status, nodes_invested, backed_eval):
 
     Never searched, not proven, and standing on a number borrowed from the
     replies somebody opened.  A seeded claim is not this: it is what an
-    engine said of a line through here, it carries no weight, and the
-    unsearched-claim veto already deals with it (see _backed_for).
+    engine said of a line through here, it carries no weight, and both the
+    unsearched-claim veto and the certificate deal with it (see _backed_for
+    and is_unsearched_claim).
     """
     return (backed_eval is not None and not (nodes_invested or 0)
             and _status_eval(status) is None)
+
+
+def is_unsearched_claim(status, nodes_invested, backed_eval, eval_cp):
+    """This position's number is a seeded claim: no search of its own.
+
+    Not proven, never searched, with no backing of its own, and an
+    ``eval_cp`` that an engine line through here left on it.  The
+    certificate of the position above holds against it as against a floor
+    (see the block above is_floor).
+    """
+    return (eval_cp is not None and backed_eval is None
+            and not (nodes_invested or 0) and _status_eval(status) is None)
 
 
 def _showcase_lines(last_analysis):
@@ -2667,9 +2705,16 @@ def _showcase_lines(last_analysis):
 
 
 def _beats_certificate(floor, value, move, bound, lines, stm_white):
-    """A floor, outside the lines, better for the mover than their last."""
+    """A floor or an unsearched claim (``floor``), outside the lines, better
+    for the mover than their last."""
     return (floor and bound is not None and move not in lines
             and _better_for_mover(value, bound, stm_white))
+
+
+def _certificate_holds_against(child, best_move):
+    """The certificate judges this ``_ChildValue``: a floor, or a claim on
+    any move but the own search's own (see the block above is_floor)."""
+    return child.floor or (child.claim and child.move != best_move)
 
 
 def refuses_floor(row, child, move_uci):
@@ -2677,11 +2722,18 @@ def refuses_floor(row, child, move_uci):
 
     The explorer asks this of every row it paints, with the two positions in
     hand, and it is the question _backed_for answers for the backup: one
-    predicate, or the table and the header tell two stories again.
+    predicate, or the table and the header tell two stories again.  The
+    number may be a floor or an unsearched claim (see is_unsearched_claim).
     """
+    if is_floor(child.status, child.nodes_invested, child.backed_eval):
+        judged, value = True, child.backed_eval
+    else:
+        judged = (move_uci != row.best_move and is_unsearched_claim(
+            child.status, child.nodes_invested, child.backed_eval,
+            child.eval_cp))
+        value = child.eval_cp
     return _beats_certificate(
-        is_floor(child.status, child.nodes_invested, child.backed_eval),
-        child.backed_eval, move_uci, _showcase_bound(row.last_analysis),
+        judged, value, move_uci, _showcase_bound(row.last_analysis),
         _showcase_lines(row.last_analysis), row.fen.split()[1] == 'w')
 
 
@@ -4006,12 +4058,14 @@ def _backed_for(row, children, discrepancies=None, bound=None,
             child.value, child.quality = 0, 0
     own = row.eval_cp
     own_quality = row.nodes_invested or 0
-    # THE CERTIFICATE HOLDS AGAINST A FLOOR (see the block above is_floor).
-    # The move is read as one nobody has valued: it stops being informed for
-    # everything below, exactly like the unopened moves the bound vouches for.
+    # THE CERTIFICATE HOLDS AGAINST A FLOOR, AND AGAINST AN UNSEARCHED CLAIM
+    # (see the block above is_floor).  The move is read as one nobody has
+    # valued: it stops being informed for everything below, exactly like the
+    # unopened moves the bound vouches for.
     floors = {id(c) for c in informed
               if not c.cycles and _beats_certificate(
-                  c.floor, c.value, c.move, bound, lines, stm_white)}
+                  _certificate_holds_against(c, row.best_move), c.value,
+                  c.move, bound, lines, stm_white)}
     if floors:
         if discrepancies is not None:
             # What settles a floor is a search of the move itself, of any
@@ -4581,11 +4635,12 @@ def _decide_level(rows, spines, loop_budget):
     # filas con huecos (aristas sin valor, o nodo sin expandir): son las
     # unicas donde la cota decide algo, y ``rows`` viene de un ``only()``
     # que a proposito no arrastra el JSON del escaparate por cada nodo.
-    # A floor is judged against the bound (see is_floor), so its row
-    # needs the showcase as much as a row with a gap does.
+    # A floor or an unsearched claim is judged against the bound (see
+    # is_floor), so its row needs the showcase as much as a row with a gap
+    # does.
     gaps = [row.key for row in rows
             if not row.expanded
-            or any(c.value is None or c.floor
+            or any(c.value is None or c.floor or c.claim
                    for c in children.get(row.key, ()))]
     showcases = (dict(Position.objects.filter(key__in=gaps)
                       .values_list('key', 'last_analysis'))
