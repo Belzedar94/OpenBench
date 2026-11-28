@@ -65,3 +65,88 @@ fn load_then_check_a_small_export() {
     assert!(!st.status.success());
     assert!(String::from_utf8_lossy(&st.stdout).contains("\"eval_cp\":3"));
 }
+
+/// The same kind of graph as a `pg_dump -Fc` archive: av2-load --pgdump,
+/// then av2-check against the archive (all rows, then a key-hash sample).
+#[test]
+fn load_then_check_a_pg_dump() {
+    let d = tempfile::tempdir().unwrap();
+    let cols = "key, fen, eval_cp, status, closure, best_move, expanded, depth_invested, nodes_invested, visits, priority, updated, campaign_id, won_line, last_analysis, time_invested, mate_in, proof, backed_eval, backed_move, backed_nodes, backed_plies, clock_slack, reachable, analysis_passes";
+    let mut pos = String::new();
+    // The root, with an analysis blob whose JSON holds a tab and a backslash (escaped in COPY text).
+    pos.push_str(&format!(
+        "{START}\trnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\t12\tUNKNOWN\t\\N\te2e4\tt\t30\t256000000\t2\t-1.5\t2026-11-28 00:00:00+00\t\\N\t\\N\t{{\"note\": \"a\\\\tb \\\\\\\\ c\"}}\t12.5\t\\N\t\\N\t15\te2e4\t128000000\t3\t\\N\tt\t[{{\"b\": 1}}]\n"
+    ));
+    let n = 300u32;
+    for i in 0..n {
+        let (status, closure, proof, mate, slack, won) = if i % 7 == 0 {
+            ("WHITE_WIN", "MATE_PV", "ANDOR", "7", "100", "e7e5 d1h5")
+        } else {
+            ("UNKNOWN", "\\N", "\\N", "\\N", "\\N", "\\N")
+        };
+        let fen = if i == 1 {
+            "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq d3 7 9"
+        } else {
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        };
+        pos.push_str(&format!(
+            "{}\t{fen}\t-30\t{status}\t{closure}\t\\N\tf\t0\t{}\t0\t0\t2026-11-28 00:00:00+00\t7\t{won}\t\\N\t0\t{mate}\t{proof}\t\\N\t\\N\t0\t0\t{slack}\tt\t[]\n",
+            key(i),
+            i as u64 * 1000
+        ));
+    }
+    // Edges out of order by id; a tree under the root plus transpositions and one dangling edge.
+    let moves = ["e2e4", "d2d4", "g1f3", "c2c4", "e7e5", "d7d5"];
+    let mut edges = Vec::new();
+    for i in 0..n {
+        let parent = if i < 6 { START.to_string() } else { key(i / 6 - 1) };
+        edges.push(format!("{}\t{}\t{}\t{parent}\n", 1000 - i, moves[(i % 6) as usize], key(i)));
+    }
+    edges.push(format!("2000\th2h4\t{}\t{}\n", key(10), key(1)));
+    edges.push(format!("2001\td7d5\t{}\t{}\n", key(99_999), key(0)));
+    edges.reverse();
+    let edges = edges.concat();
+    let bytes = av2_tools::pgdump::write_archive(
+        &[("atomicdb_edge", "id, move_uci, child_id, parent_id", &edges), ("atomicdb_position", cols, &pos)],
+        true,
+    );
+    let dump = d.path().join("v1.dump");
+    std::fs::write(&dump, bytes).unwrap();
+    let db = d.path().join("db");
+    let st = Command::new(env!("CARGO_BIN_EXE_av2-load"))
+        .args(["--pgdump", dump.to_str().unwrap(), "--out", db.to_str().unwrap(), "--shard-bits", "2", "--window", "64"])
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let out = String::from_utf8_lossy(&st.stdout);
+    for want in [
+        "\"positions\":301",
+        "\"edges\":301",
+        "\"dangling_edges\":1",
+        "\"orphans\":1",
+        "\"blob_fens\":1",
+        "\"multi_parent_children\":1",
+        "\"duplicate_moves\":0",
+    ] {
+        assert!(out.contains(want), "{want} in {out}");
+    }
+    assert!(!d.path().join("db.load-tmp").exists(), "bucket files are removed");
+    for extra in [&[][..], &["--sample-ppm", "300000"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_av2-check"))
+            .args(["--db", db.to_str().unwrap(), "--pgdump", dump.to_str().unwrap(), "--structure"])
+            .args(extra)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&st.stdout);
+        // The dangling edge is reported as bad: its child is not in the graph.
+        assert!(out.contains("\"differ\":0") && out.contains("\"missing\":0") && out.contains("\"problems\":[]"), "{out}");
+        if extra.is_empty() {
+            assert!(out.contains("\"checked\":301") && out.contains("\"bad\":1"), "{out}");
+        } else {
+            assert!(!out.contains("\"checked\":301,") && !out.contains("\"checked\":0,"), "a sample: {out}");
+        }
+    }
+    // The genesis fact names the source.
+    let st = Command::new(env!("CARGO_BIN_EXE_av2-replay")).args(["dump", "--store", db.to_str().unwrap()]).output().unwrap();
+    assert!(String::from_utf8_lossy(&st.stdout).contains("pg-dump"));
+}

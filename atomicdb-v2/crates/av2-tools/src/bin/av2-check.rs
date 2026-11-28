@@ -1,7 +1,8 @@
-//! av2-check: verify a store against a v1 export and against itself.
+﻿//! av2-check: verify a store against a v1 export and against itself.
 //!
 //! ```text
 //! av2-check --db DIR [--pos position.csv] [--edges edge.csv] [--every K] [--structure] [--scrub]
+//! av2-check --db DIR --pgdump FILE [--sample-ppm K] [--no-pos] [--no-edges] ...
 //! ```
 //!
 //! - `--pos`: every K-th row (default every row) is looked up by key and
@@ -9,6 +10,10 @@
 //!   compared over the rows read.
 //! - `--edges`: every K-th edge must be in its parent's block (same move,
 //!   same child) and the parent in the child's parent list.
+//! - `--pgdump`: the same two checks reading the position and edge tables
+//!   of a `pg_dump -Fc` archive; `--sample-ppm K` keeps the rows whose key
+//!   (the parent's, for edges) hashes into K per million, so a 1M sample of
+//!   the full graph is `--sample-ppm 4800`.
 //! - `--structure`: every edge points inside the graph, every parent list
 //!   matches the out blocks both ways, every key resolves to its id.
 //! - `--scrub`: checkpoint, then verify the page checksums.
@@ -16,7 +21,8 @@
 
 use av2_model::{Edge, GraphRead, PosId};
 use av2_store::{Config, Store};
-use av2_tools::export::{self, Cols};
+use av2_tools::export::{self, Rows};
+use av2_tools::pgdump::Archive;
 use av2_tools::{Args, die, emit};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -26,27 +32,46 @@ fn main() {
     let db = a.path("db");
     let out = a.get("json").map(std::path::PathBuf::from);
     let every = a.n("every", 1).max(1);
+    let ppm = a.get("sample-ppm").map(|_| a.n("sample-ppm", 1_000_000));
+    let archive = a.get("pgdump").map(|p| {
+        let mut ar = Archive::open(std::path::Path::new(p)).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        ar.locate().unwrap_or_else(|e| die(&e.to_string()));
+        ar
+    });
+    let source = |csv: Option<&str>, table: &str, skip: &str| -> Option<Rows> {
+        match (csv, &archive) {
+            (Some(p), _) => Some(Rows::csv(std::path::Path::new(p)).unwrap_or_else(|e| die(&e))),
+            (None, Some(ar)) if !a.flag(skip) => Some(Rows::pg(ar, table).unwrap_or_else(|e| die(&e))),
+            _ => None,
+        }
+    };
+    // Row selection: by key hash with --sample-ppm, else every K-th row.
+    let keep = |rows: u64, key: Option<&str>| -> bool {
+        match ppm {
+            Some(k) => key.and_then(|s| av2_model::Fingerprint::from_hex(s).ok()).is_some_and(|fp| export::sampled(&fp, k)),
+            None => (rows - 1).is_multiple_of(every),
+        }
+    };
     let cfg = Config { background_checkpoint: false, ..Config::default() };
     let store = Store::open(&db, cfg).unwrap_or_else(|e| die(&e.to_string()));
     let r = store.reader();
     let mut failed = false;
 
-    if let Some(p) = a.get("pos") {
+    if let Some(mut src) = source(a.get("pos"), "atomicdb_position", "no-pos") {
         let t0 = Instant::now();
-        let mut rdr = export::reader(std::path::Path::new(p)).unwrap_or_else(|e| die(&e));
-        let cols = Cols::new(&rdr.headers().unwrap().clone());
         let mut rec = csv::StringRecord::new();
         let (mut rows, mut checked, mut missing, mut differ) = (0u64, 0u64, 0u64, 0u64);
         let mut by_field: BTreeMap<&'static str, u64> = BTreeMap::new();
         let mut want_counts: BTreeMap<String, u64> = BTreeMap::new();
         let mut got_counts: BTreeMap<String, u64> = BTreeMap::new();
         let mut examples: Vec<String> = Vec::new();
-        while rdr.read_record(&mut rec).unwrap_or_else(|e| die(&e.to_string())) {
+        while src.next(&mut rec).unwrap_or_else(|e| die(&e)) {
+            let cols = src.cols();
             rows += 1;
-            if (rows - 1) % every != 0 {
+            if !keep(rows, cols.get(&rec, "key")) {
                 continue;
             }
-            let row = match export::parse_position(&cols, &rec) {
+            let row = match export::parse_position(cols, &rec) {
                 Ok(x) => x,
                 Err(e) => die(&format!("row {rows}: {e}")),
             };
@@ -95,21 +120,20 @@ fn main() {
         );
     }
 
-    if let Some(p) = a.get("edges") {
+    if let Some(mut src) = source(a.get("edges"), "atomicdb_edge", "no-edges") {
         let t0 = Instant::now();
-        let mut rdr = export::reader(std::path::Path::new(p)).unwrap_or_else(|e| die(&e));
-        let cols = Cols::new(&rdr.headers().unwrap().clone());
         let mut rec = csv::StringRecord::new();
         let (mut rows, mut checked, mut bad) = (0u64, 0u64, 0u64);
         let mut examples: Vec<String> = Vec::new();
         let mut es: Vec<Edge> = Vec::new();
         let mut ps: Vec<PosId> = Vec::new();
-        while rdr.read_record(&mut rec).unwrap_or_else(|e| die(&e.to_string())) {
+        while src.next(&mut rec).unwrap_or_else(|e| die(&e)) {
+            let cols = src.cols();
             rows += 1;
-            if (rows - 1) % every != 0 {
+            if !keep(rows, cols.get(&rec, "parent").or_else(|| cols.get(&rec, "parent_id"))) {
                 continue;
             }
-            let (id, pf, mv, cf) = export::parse_edge(&cols, &rec).unwrap_or_else(|e| die(&e));
+            let (id, pf, mv, cf) = export::parse_edge(cols, &rec).unwrap_or_else(|e| die(&e));
             checked += 1;
             let ok = r.read(|v| {
                 let (Some(p), Some(c)) = (v.lookup(&pf), v.lookup(&cf)) else { return false };

@@ -14,6 +14,10 @@ av2-store.workspace = true
 av2-rules.workspace = true
 av2-proof = { path = "../av2-proof" }
 av2-queue = { path = "../av2-queue" }
+# The v1 follower (src/bin/av2-follow.rs) reads COPY text and maps v1 rows.
+av2-tools = { path = "../av2-tools" }
+csv.workspace = true
+serde_json.workspace = true
 # The website in the same binary (`--web ADDR`, docs/web.md).
 av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }

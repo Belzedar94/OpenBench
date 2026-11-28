@@ -1,4 +1,4 @@
-//! The v1 export (Postgres `COPY ... CSV HEADER`, see `sql/export.sql`) and
+﻿//! The v1 export (Postgres `COPY ... CSV HEADER`, see `sql/export.sql`) and
 //! its mapping onto v2 records.
 //!
 //! Columns are found by name, so the same code reads the full export and
@@ -33,6 +33,43 @@ impl Cols {
 pub fn reader(path: &std::path::Path) -> Result<csv::Reader<std::io::BufReader<std::fs::File>>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(csv::ReaderBuilder::new().has_headers(true).buffer_capacity(1 << 20).from_reader(std::io::BufReader::with_capacity(4 << 20, f)))
+}
+
+/// Rows of a v1 table, from a CSV export or from a `pg_dump -Fc` archive.
+pub enum Rows {
+    Csv(csv::Reader<std::io::BufReader<std::fs::File>>, Cols),
+    Pg(crate::pgdump::TableRows, Cols),
+}
+
+impl Rows {
+    pub fn csv(path: &std::path::Path) -> Result<Rows, String> {
+        let mut r = reader(path)?;
+        let c = Cols::new(&r.headers().map_err(|e| e.to_string())?.clone());
+        Ok(Rows::Csv(r, c))
+    }
+    pub fn pg(ar: &crate::pgdump::Archive, table: &str) -> Result<Rows, String> {
+        let t = ar.rows(table).map_err(|e| e.to_string())?;
+        let c = t.cols();
+        Ok(Rows::Pg(t, c))
+    }
+    pub fn cols(&self) -> &Cols {
+        match self {
+            Rows::Csv(_, c) | Rows::Pg(_, c) => c,
+        }
+    }
+    /// The next row into `rec`; false at the end.
+    pub fn next(&mut self, rec: &mut StringRecord) -> Result<bool, String> {
+        match self {
+            Rows::Csv(r, _) => r.read_record(rec).map_err(|e| e.to_string()),
+            Rows::Pg(t, _) => t.next_record(rec).map_err(|e| e.to_string()),
+        }
+    }
+}
+
+/// Deterministic sampling by key: true for about `ppm` keys in a million,
+/// the same keys whatever the row order or the source.
+pub fn sampled(fp: &Fingerprint, ppm: u64) -> bool {
+    xxhash_rust::xxh3::xxh3_64(&fp.0) % 1_000_000 < ppm
 }
 
 pub fn parse_bool(s: &str) -> Result<bool, String> {
