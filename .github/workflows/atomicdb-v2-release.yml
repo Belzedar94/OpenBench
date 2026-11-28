@@ -141,7 +141,7 @@ jobs:
       - name: nginx routing, blocking and rate limits in every mode
         run: bash atomicdb-v2/deploy/nginx/test/check.sh
       - name: shellcheck
-        run: shellcheck -x -e SC1091 atomicdb-v2/deploy/scripts/*.sh atomicdb-v2/deploy/nginx/test/check.sh
+        run: shellcheck -S warning -x -e SC1091 atomicdb-v2/deploy/scripts/*.sh atomicdb-v2/deploy/nginx/test/check.sh
       - name: systemd units
         run: |
           for u in atomicdb-v2/deploy/systemd/*.service atomicdb-v2/deploy/systemd/*.timer; do

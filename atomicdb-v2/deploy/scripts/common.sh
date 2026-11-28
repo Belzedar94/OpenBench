@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by every AtomicDB v2 ops script (docs/ops.md).  Not executable.
 #
 # Reads /etc/atomicdb-v2/atomicdb-v2.env (AV2_ENV overrides the path) and
@@ -27,12 +28,10 @@ die() { log "ERROR: $*"; exit 1; }
 # True when now (UTC) is inside one of AV2_QUIET_WINDOWS ("HHMM-HHMM ...").
 in_quiet_window() {
   local now w a b
-  now=$(date -u +%H%M)
+  now=$((10#$(date -u +%H%M)))
   for w in ${AV2_QUIET_WINDOWS:-0430-0715}; do
-    a=${w%-*}; b=${w#*-}
-    if [ "$now" \> "$a" ] || [ "$now" = "$a" ]; then
-      if [ "$now" \< "$b" ]; then return 0; fi
-    fi
+    a=$((10#${w%-*})); b=$((10#${w#*-}))
+    if [ "$now" -ge "$a" ] && [ "$now" -lt "$b" ]; then return 0; fi
   done
   return 1
 }
@@ -40,8 +39,8 @@ in_quiet_window() {
 # True during the deploy-forbidden minutes (:02-:08 of every hour).
 in_deploy_minutes() {
   local m
-  m=$(date -u +%M)
-  [ "$m" \> "01" ] && [ "$m" \< "09" ]
+  m=$((10#$(date -u +%M)))
+  [ "$m" -ge 2 ] && [ "$m" -le 8 ]
 }
 
 # GET/POST on the service listener.

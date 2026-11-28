@@ -33,7 +33,7 @@ execute=0; follow_check=1; drain_timeout=1800
 while [ $# -gt 0 ]; do
   case "$1" in
     --execute) execute=1; shift ;;
-    --yes) AV2_YES=1; shift ;;
+    --yes) export AV2_YES=1; shift ;;
     --no-follow-check) follow_check=0; shift ;;
     --drain-timeout) drain_timeout=$2; shift 2 ;;
     *) die "unknown option $1" ;;
@@ -98,7 +98,8 @@ abort() {
     "$AV2_SYSTEMCTL" start atomicdb-v2-follow || log "could not restart the follower"
   fi
 }
-trap 'rc=$?; [ $rc -eq 0 ] || abort' EXIT
+on_exit() { [ "$1" -eq 0 ] || abort; }
+trap 'on_exit $?' EXIT
 
 log "1/8 nginx -> maint-v1"
 "$here/switch-nginx.sh" maint-v1
@@ -155,11 +156,14 @@ switched=1
 
 log "8/8 verification"
 if [ -x "$AV2_BIN/av2-compat" ]; then
-  "$AV2_BIN/av2-compat" replay --base-url "https://${AV2_PUBLIC_HOST}" --mode live --rate 2 --limit 60 \
+  if "$AV2_BIN/av2-compat" replay --base-url "https://${AV2_PUBLIC_HOST}" --mode live --rate 2 --limit 60 \
     --golden "${AV2_GOLDEN:-/opt/atomicdb-v2/current/tests/golden/v1-20261128/responses.jsonl.gz}" \
     --rules "${AV2_GOLDEN_RULES:-/opt/atomicdb-v2/current/tests/golden/normalize.json}" \
-    --report "$AV2_CUTOVER_DIR/compat-$stamp.jsonl" > "$AV2_CUTOVER_DIR/compat-$stamp.txt" 2>&1 \
-    && log "av2-compat live: clean" || log "av2-compat live: differences, see $AV2_CUTOVER_DIR/compat-$stamp.txt"
+    --report "$AV2_CUTOVER_DIR/compat-$stamp.jsonl" > "$AV2_CUTOVER_DIR/compat-$stamp.txt" 2>&1; then
+    log "av2-compat live: clean"
+  else
+    log "av2-compat live: differences, see $AV2_CUTOVER_DIR/compat-$stamp.txt"
+  fi
 fi
 before=$(admin GET /status | json_get inputs_total)
 if wait_until 600 "first worker inputs on v2" sh -c "[ \"\$($AV2_CURL -fsS http://$AV2_ADMIN_LISTEN/status | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"inputs_total\"])')\" -gt $before ]"; then

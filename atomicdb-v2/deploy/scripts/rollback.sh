@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --record) record=$2; shift 2 ;;
     --execute) execute=1; shift ;;
-    --yes) AV2_YES=1; shift ;;
+    --yes) export AV2_YES=1; shift ;;
     --inline) inline=--inline; shift ;;
     *) die "unknown option $1" ;;
   esac
