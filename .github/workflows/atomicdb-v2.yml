@@ -48,6 +48,14 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: test
         run: cargo test
+      # The website's feature builds live in the main job too, so a change to
+      # a crate av2-web reads (the queue, the store) cannot break them while
+      # this job stays green: av2-web over a real store, and av2-server with
+      # the website inside.
+      - name: clippy (av2-web store, av2-server web)
+        run: |
+          cargo clippy -p av2-web --features store --all-targets -- -D warnings
+          cargo clippy -p av2-server --features web --all-targets -- -D warnings
       - name: crash test (short)
         if: hashFiles('atomicdb-v2/crates/av2-tools/Cargo.toml') != ''
         run: |

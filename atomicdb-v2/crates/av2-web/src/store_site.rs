@@ -46,6 +46,27 @@ pub struct QueueCopy {
 
 pub type SharedQueue = Arc<RwLock<QueueCopy>>;
 
+/// The one thing `QueueState::searched_budget` / `completed_max_budget` read
+/// of the graph: the rungs folded out of the queue into the position's
+/// `Ext` (Q-6.2).  The page passes the `Ext` it copied in the same snapshot
+/// as the rest of the page, so no second read of the store is needed.
+struct ExtLadder<'a>(&'a av2_model::Ext);
+
+impl av2_queue::QueueEnv for ExtLadder<'_> {
+    fn pos(&self, _pos: u64) -> av2_queue::PosInfo {
+        av2_queue::PosInfo::default()
+    }
+    fn children(&self, _pos: u64) -> Vec<(String, u64)> {
+        Vec::new()
+    }
+    fn parents(&self, _pos: u64) -> Vec<u64> {
+        Vec::new()
+    }
+    fn ladder(&self, _pos: u64) -> av2_queue::Ladder {
+        av2_queue::Ladder::from_ext(self.0)
+    }
+}
+
 pub struct StoreSite {
     reader: av2_store::Reader,
     proofs: Option<av2_proof::SharedProofs>,
@@ -265,7 +286,7 @@ impl SiteRead for StoreSite {
                             let label = if t.state == TState::Leased { "running" } else { "queued" };
                             Pending { label: label.into(), tip: format!("{} {} nodes", label, budget_label(t.budget)) }
                         });
-                        (q.searched_budget(pos), pending)
+                        (q.searched_budget(pos, &ExtLadder(x)), pending)
                     })
                     .unwrap_or((None, None));
                 ChildRow {
@@ -314,7 +335,7 @@ impl SiteRead for StoreSite {
         } else {
             av2_chess::legal_moves(&raw.fen).unwrap_or_default().into_iter().map(|u| LegalMove { san: san(&raw.fen, &u), uci: u }).collect()
         };
-        let searched_here = self.queue_read(|q| q.completed_max_budget(raw.id.0)).flatten().unwrap_or(raw.ext.nodes_invested);
+        let searched_here = self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
         let analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
         let pv_verify_lines = analysis
