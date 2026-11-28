@@ -16,6 +16,9 @@ use av2_view::lines::LineBudget;
 use common::{Source, load_fixture, to_store};
 use std::time::Instant;
 
+/// `(name, path, extra query parameters)` of one measured call.
+type Call = (&'static str, &'static str, Vec<(String, String)>);
+
 fn stats(name: &str, mut t: Vec<f64>) {
     t.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let q = |p: f64| t[((t.len() - 1) as f64 * p).round() as usize];
@@ -36,7 +39,7 @@ fn main() {
     println!("|---|---:|---:|---:|---:|---:|---:|");
     let fens: Vec<String> =
         reader.read(|v| keys.iter().filter_map(|k| v.lookup(&Key::from_hex(k).unwrap().fingerprint()).and_then(|id| v.fen(id))).collect());
-    let calls: [(&str, &str, Vec<(String, String)>); 4] = [
+    let calls: [Call; 4] = [
         ("api/query", "/atomicdb/api/query", vec![]),
         ("api/query?opening=1", "/atomicdb/api/query", vec![("opening".into(), "1".into())]),
         ("api/principal-variations (5x5)", "/atomicdb/api/principal-variations", vec![]),
