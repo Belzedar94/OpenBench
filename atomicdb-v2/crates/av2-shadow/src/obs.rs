@@ -108,6 +108,25 @@ pub struct Evidence {
     pub v1_best: Option<BestChild>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_best: Option<BestChild>,
+    /// For served differences in the move table (`$.moves[i]...`): the
+    /// child that row shows, compared on its own, by the row's path
+    /// (`$.moves[3]`).  A parent's row that differs because its child does
+    /// takes the child's class.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub children: std::collections::BTreeMap<String, ChildObs>,
+}
+
+/// A child of a compared position, compared on its stored row only.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChildObs {
+    pub uci: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<FieldDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v1_row: Option<Row>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_row: Option<Row>,
 }
 
 /// The child a `best_move` leads to.
@@ -132,7 +151,12 @@ impl BestChild {
 
 impl Evidence {
     pub fn is_empty(&self) -> bool {
-        self.v1_row.is_none() && self.v2_row.is_none() && self.tie.is_none() && self.v1_best.is_none() && self.v2_best.is_none()
+        self.v1_row.is_none()
+            && self.v2_row.is_none()
+            && self.tie.is_none()
+            && self.v1_best.is_none()
+            && self.v2_best.is_none()
+            && self.children.is_empty()
     }
 }
 

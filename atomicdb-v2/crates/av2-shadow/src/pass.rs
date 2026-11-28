@@ -35,8 +35,29 @@ pub trait V2Read {
 
 impl V2Read for av2_store::Reader {
     fn read_dyn(&self, f: &mut dyn FnMut(&dyn ViewSource)) {
-        self.read(|v| f(&av2_view::source::Bare(v)));
+        self.read(|v| f(&LadderSource(v)));
     }
+}
+
+/// A graph whose searched budgets come from the ext records' ladder field
+/// (`ladder_searched`: the deepest COMPLETED search with nodes that left the
+/// queue, queue file Q-6.2).  That is all a store without a running queue
+/// knows; `searched-nodes-pending` covers the rest.
+pub struct LadderSource<'a>(pub &'a dyn av2_model::GraphRead);
+
+impl ViewSource for LadderSource<'_> {
+    fn graph(&self) -> &dyn av2_model::GraphRead {
+        self.0
+    }
+    fn searched_budget(&self, id: av2_model::PosId) -> Option<u64> {
+        self.0.ext(id).and_then(|e| av2_model::Ext::ladder_nodes(e.ladder_searched))
+    }
+}
+
+/// 04:30-07:15 UTC: production's pg_dump; no reads of v1 then.
+pub fn in_backup_window(now: u64) -> bool {
+    let m = now % 86_400 / 60;
+    (270..435).contains(&m)
 }
 
 /// Run `f` on a view of `v2` and return its result.
@@ -227,6 +248,46 @@ fn best_children(attempts: &mut [Attempt], batch: &crate::v1::Batch, inp: &mut I
     }
 }
 
+/// The children shown by differing rows of the served move table, compared
+/// on their stored rows (v1 by key, v2 from the graph), into the parent's
+/// evidence.
+fn move_children(
+    attempts: &mut [Attempt],
+    wants: Vec<(usize, String, String, String)>,
+    batch: &crate::v1::Batch,
+    inp: &mut Inputs<'_>,
+    errors: &mut Vec<String>,
+) {
+    if wants.is_empty() {
+        return;
+    }
+    let mut keys: Vec<String> = wants.iter().map(|w| w.3.clone()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut v1_rows: HashMap<String, crate::obs::Row> = HashMap::new();
+    let missing: Vec<String> = keys.iter().filter(|k| !batch.rows.contains_key(*k)).cloned().collect();
+    for part in missing.chunks(BATCH_KEYS) {
+        match inp.v1_rows.read(part) {
+            Ok(b) => v1_rows.extend(b.rows),
+            Err(e) => errors.push(format!("v1 read of {} move-row children: {e}", part.len())),
+        }
+    }
+    let none = HashSet::new();
+    let v2_sides = with(inp.v2, |src| v2::observe(src, &keys, &none));
+    let v2_rows: HashMap<&String, Option<crate::obs::Row>> = keys.iter().zip(v2_sides).map(|(k, s)| (k, s.row)).collect();
+    for (i, path, uci, child) in wants {
+        let r1 = batch.rows.get(&child).or_else(|| v1_rows.get(&child)).cloned();
+        let r2 = v2_rows.get(&child).cloned().flatten();
+        let s1 = Side { row: r1.clone(), ..Side::default() };
+        let s2 = Side { row: r2.clone(), ..Side::default() };
+        let diffs = diff(&s1, &s2, None);
+        let keep = !diffs.is_empty();
+        let obs =
+            crate::obs::ChildObs { uci, key: child, diffs, v1_row: if keep { r1 } else { None }, v2_row: if keep { r2 } else { None } };
+        attempts[i].evidence.children.insert(path, obs);
+    }
+}
+
 /// Compare `keys` now and return the attempts (nothing written).
 pub fn compare_keys(
     keys: &[(String, Source)],
@@ -238,6 +299,8 @@ pub fn compare_keys(
 ) -> (Vec<Attempt>, Option<Ids>, Option<Ids>) {
     let mut attempts = Vec::with_capacity(keys.len());
     let (mut v1_last, mut v2_last) = (None, None);
+    // (attempt index, row path, move, child key) of differing move rows.
+    let mut child_wants: Vec<(usize, String, String, String)> = Vec::new();
     for chunk in keys.chunks(BATCH_KEYS) {
         let first = attempts.len();
         let names: Vec<String> = chunk.iter().map(|(k, _)| k.clone()).collect();
@@ -276,6 +339,13 @@ pub fn compare_keys(
                 Side { row: batch.rows.get(k).cloned(), edges: batch.edges.get(k).cloned().unwrap_or_default(), body: v1_bodies.remove(k) };
             let v2s = if v1s.body.is_none() { Side { body: None, ..v2s } } else { v2s };
             let diffs = diff(&v1s, &v2s, inp.body_rules);
+            if let (Some(b1), Some(b2)) = (&v1s.body, &v2s.body) {
+                for (path, uci) in crate::compare::move_rows(&diffs, b1, b2) {
+                    if let Some(child) = v1s.edges.get(&uci).or_else(|| v2s.edges.get(&uci)) {
+                        child_wants.push((attempts.len(), path, uci, child.clone()));
+                    }
+                }
+            }
             let mut evidence = Evidence::default();
             if !diffs.is_empty() {
                 evidence.v1_row = v1s.row.clone();
@@ -301,6 +371,7 @@ pub fn compare_keys(
             });
         }
         best_children(&mut attempts[first..], &batch, inp, errors);
+        move_children(&mut attempts, std::mem::take(&mut child_wants), &batch, inp, errors);
         v1_last = batch.ids.clone();
         v2_last = v2_ids;
     }
