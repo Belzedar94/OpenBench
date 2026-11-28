@@ -28,6 +28,7 @@
 //! do the same: run [`pf::validate_fen`] on anything that comes from outside.
 
 mod ffi;
+pub mod mate;
 pub mod pf;
 
 use av2_model::{Key, Status};

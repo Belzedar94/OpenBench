@@ -18,6 +18,7 @@ members = [
     "crates/av2-expand",
     "crates/av2-web",
     "crates/av2-view",
+    "crates/av2-prepare",
     "bench",
 ]
 # `cargo build` / `cargo test` at the root build the v2 crates only.  The bench
@@ -40,6 +41,7 @@ default-members = [
     "crates/av2-expand",
     "crates/av2-web",
     "crates/av2-view",
+    "crates/av2-prepare",
 ]
 
 [workspace.package]
