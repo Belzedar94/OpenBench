@@ -96,11 +96,16 @@ impl QueueState {
                 true
             }
             Some((id, TState::Pending, Source::Auto)) => {
-                let arm = arm.to_string();
+                // v1 counts an arm's hourly rows by `(arm, created)`: the
+                // promoted row leaves its old arm's hour and joins this one,
+                // keeping its `created` (Q-8.3; same as the quality raise).
+                let (old_arm, created) = self.tasks.get(&id).map(|t| (t.arm.clone(), t.created)).unwrap_or_default();
+                let new_arm = arm.to_string();
                 self.update_task(id, |t| {
                     t.source = Source::Fill;
-                    t.arm = arm;
+                    t.arm = new_arm;
                 });
+                self.rearm_log(&old_arm, created, arm, created, now);
                 true
             }
             Some(_) => false,

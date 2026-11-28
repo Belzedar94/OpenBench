@@ -28,7 +28,7 @@ required-features = ["bench"]
 [features]
 # The benchmark binary reads a v2 store built by `av2-load` from the
 # production slice; it needs the store crate.
-bench = ["dep:av2-store", "dep:av2-tools", "dep:csv"]
+bench = ["dep:av2-store", "dep:csv"]
 
 [dependencies.csv]
 workspace = true
@@ -36,8 +36,4 @@ optional = true
 
 [dependencies.av2-store]
 workspace = true
-optional = true
-
-[dependencies.av2-tools]
-path = "../av2-tools"
 optional = true

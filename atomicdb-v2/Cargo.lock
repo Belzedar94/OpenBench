@@ -216,7 +216,6 @@ version = "0.1.0"
 dependencies = [
  "av2-model",
  "av2-store",
- "av2-tools",
  "csv",
  "serde_json",
  "sha2 0.10.9",
@@ -319,6 +318,7 @@ version = "0.1.0"
 dependencies = [
  "av2-facts",
  "av2-model",
+ "av2-queue",
  "av2-rules",
  "av2-store",
  "csv",

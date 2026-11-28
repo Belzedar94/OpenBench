@@ -392,10 +392,9 @@ Changed (state that existed only because v1 had many processes):
   retention would make "never repaired twice" false after an hour.
 - Hourly rooms count v1's rows (`arm = X AND created >= now - 1h`): a sweep
   revive moves the row's entry to now, a quality raise moves the row's entry
-  from its old arm to `quality` (`rearm_log`). **Pre-existing drift
-  flagged:** `arms::fill_child` (coverage/dn promotions of an AUTO row) does
-  not take the row out of its old arm's hour (e.g. a `cascade` row promoted
-  to `coverage` still counts for `cascade`, v1 stops counting it).
+  from its old arm to `quality` (`rearm_log`); since section 12 the
+  coverage/dn promotions of `arms::fill_child` do the same (the drift flagged
+  here is fixed).
 - Swallowed exceptions in the landing hooks (savepoints): moot (no failure
   path in the pure rules); `FailureContainmentTests` not ported.
 - Duplicate autosolve passes from two concurrent buyers (no unique row in
@@ -535,3 +534,45 @@ Tests: `tests/loaders.rs` (14: the rule parts of `ShallowScan` (3),
 `BestLineLoader` (4), and `BacklogStateTests::test_resetting_forgets_the_file`
 of idle repair and autosolve) and the two drip + absorb-pass tests in
 `tests/sweep.rs`.
+
+## 12. Cut-over seeding of the arms' history; owner answers of 28-Nov
+
+**Owner answers.** (1) Production has no `ATOMICDB_BREADTH_SWAP` (settings
+default False): breadth swap stays off by default (`QueueConfig::breadth_swap
+= false`), behind config.  (2) `arm_searched` stays queue state.  (3) The
+quality raise that demotes a pending USER request to FILL is ported as is.
+(4) The cut-over seeds the arms' history (below).
+
+**What is seeded** (`av2_tools::queue_seed::seed_arms`, called by the load
+path after the queue rows are imported; each piece optional):
+
+| Source | Hook | Without it |
+|---|---|---|
+| `arm_searched.csv` (`export.sql`): searched COMPLETED rows of `repair` / `deep25` | `import_arm_searched` | positions repaired or deep-searched before cut-over would be bought again |
+| `arm_created.csv`: rows of any arm created in v1's last hour, AnalysisTask and SolveTask, oldest first | `import_arm_created` | every hourly ceiling starts empty (Q-8.3) |
+| `sweep16.json` + `sweep16_cursor.json` (`ATOMICDB_STATE_DIR`) | `import_sweep` | sweep16 off until the next rebuild |
+| `idle_repair.json`, `autosolve.json` | `import_walk_cursor` | the history walks restart from the newest search |
+
+Mapping rules: keys are mapped to v2 ids with the store's lookup; an unknown
+key is dropped and counted (`SeedReport`).  A sweep key dropped before the
+cursor moves the cursor back by one, so the next key served is the one v1
+would serve.  The sweep cursor is used only when its `build_id` matches the
+plan (`_load_cursor`); a walk cursor that is missing, not an int or not
+positive means "from the top" (as v1 reads it).  `built_at` is parsed from
+v1's ISO string.  `export.sql` also exports `backlogitem.csv` and
+`backlogsubscription.csv` (rows for `import_backlog_item` /
+`import_backlog_sub`; mapping those CSV rows is the full load path's).
+
+**Dependency note.** `av2-tools` now depends on `av2-queue` (which depends
+on `av2-proof`).  The av2-proof bench binaries used to depend on
+`av2-tools` for four command-line helpers, which made a cycle that cargo
+resolves by silently dropping the edge; they now carry a copy of those
+helpers (`av2-proof/src/bin/cli/mod.rs`) and av2-proof no longer depends on
+av2-tools.
+
+**`arms::fill_child` hourly count (Q-8.3).**  A coverage / dn-repair
+promotion of a PENDING AUTO row rewrites its `arm`; v1 counts an arm's hour
+as `arm = X AND created >= now - 1h`, so the row leaves its old arm's count
+and joins the new arm's with its own `created`.  v2 now does the same
+(`rearm_log`, as the quality raise and the sweep revive do); v1 itself does
+not drift.  Test: `tests/selector.rs::a_promotion_moves_the_rows_hourly_entry`.

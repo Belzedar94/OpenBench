@@ -29,7 +29,9 @@ use av2_proof::numbers::Goal;
 use av2_proof::refresh::{ChildEdge, Cycling, compute_numbers};
 use av2_proof::table::Row;
 use av2_store::mem::MemGraph;
-use av2_tools::{Args, die};
+#[path = "cli/mod.rs"]
+mod cli;
+use cli::{Args, die};
 use std::collections::HashMap;
 
 struct Pos {
