@@ -81,21 +81,33 @@ not port differences.
 
 ## The port differences
 
-**`…6833442` (DTM-1.1, sent to rules-core).** Parent 3b746816 (White to
+**`…6833442` (DTM-1.1, fixed by #366).** Parent 3b746816 (White to
 move) has two winning replies: c1e3 (its mate falls from 20 to 18 in the
 batch) and f1d1 (mate 20). v2 closes it MINIMAX with `mate_in` 19 =
 1 + c1e3's 18, but writes `best_move` = `backed_move` = f1d1. The row
 contradicts itself. v1-isolated writes c1e3 under every seed.
 Repro shrunk to 25 positions and 2 seed rows:
 `crates/av2-golden/tests/fixtures/mate-witness-6833442.json`, test
-`port_differences::the_witness_move_is_the_child_the_mate_distance_comes_from`
-(`#[ignore]`d until fixed).
+`port_differences.rs`. rules-core fixed it in #366 ("a stored best_move stays only while its child gives the distance"); the test now runs in CI.
 
 **`…4677240` (promotion tie).** b968e92c: f7f8q and f7f8r both end at mate 8.
 v1-isolated picks q under every seed, v2 picks r. `uci_order` is right; the
 difference is when the parent is refreshed relative to its two children
 (FIFO pops, D3). The same shape as the three move ties above. Reported
 with the first one.
+
+**Regression of the #366 deviation (sent to rules-core).** With #364-#366
+the fresh sample goes from 1,003 to 989 clean climbs: 14 new cases, all
+`best_move` moves v2 now rewrites where v1 keeps them; the oracle confirms
+5 of 5 checked (v1-isolated keeps the stored move under every seed). Shape:
+a MATE_PV closure whose own line gives the distance, one child of that
+line gets longer, another child ties the distance; v1's
+`mate_distance_refresh` keeps the stored move (distance unchanged, child
+not verified), v2's "the stored move stays only while its child gives the
+distance" switches it. Repro, 7 positions:
+`tests/fixtures/own-witness-4247874.json`, test
+`port_differences::a_stored_move_backed_by_the_own_line_stays_when_the_distance_does_not_change`
+(`#[ignore]`d until fixed).
 
 ## How to reproduce
 

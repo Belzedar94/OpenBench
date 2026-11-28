@@ -227,16 +227,15 @@ repetition tests (`test_loop_best_exit` 17, `test_backprop_repetition` 8,
 
 ### 28-Nov, second round
 
-With `proof.refresh_proof_numbers`, `ingest.request_analysis` and
-`V1Loops` added: **234 of 1,314 portable tests pass on v2** (refresh 92
-tests, cascade 38, ascent 122, request 30 route to v2), 9 `v2-fail`, 1,051
-`v1-only`, 0 broken. The 9: four patch v1 internals to switch a rule off
-or spy on it (`_loop_at_best_exit`, `_without_the_rule`), two exercise a
-wall-clock loop budget (D1), two need the breadth swap's expansion (stage
-(a)), one the carried cut (BKD-9.2).
+With `proof.refresh_proof_numbers`, `ingest.request_analysis`, `V1Loops`
+with the caller's loop budgets (#364) and the DTM-1.1 fix (#366): **237 of
+1,314 portable tests pass on v2**, 6 `v2-fail`, 1,051 `v1-only`, 0 broken.
+The 6: two need the breadth swap's expansion (stage (a)), one the carried
+cut (BKD-9.2), one a wall-clock loop budget, one disables a rule v2 has no
+switch for (`_without_the_rule` on the echo rule), one spies on
+`_loop_at_best_exit`'s arguments.
 
 Golden, fresh sample (5,148 cases, 135 MB): echo 5,147 clean (1 v1
-error); climbs on v2 1,003 of 1,065 clean. `docs/golden-report.md` has the
-classification of the 62 (v1 oracle: 44 capture gaps, 10 v1
-nondeterminism, 2 carried cuts, 1 unsettled, 1 port difference sent to
-rules-core with a failing test, 4 tie orders).
+error); `docs/golden-report.md` has the classification of the climbs that
+differ (v1 oracle: capture gaps, v1 nondeterminism, carried cuts, tie
+orders, one port difference fixed in #366).

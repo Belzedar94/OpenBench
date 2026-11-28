@@ -2,14 +2,15 @@
 //! leaves KEY's `best_move` inconsistent with its `mate_in`: seed rows
 //! first, then positions (halving).  Prints the fixture JSON.
 //!
-//! `cargo run --release -p av2-golden --example minimize -- CASE.json KEY`.
-//! The predicate (`bad`) is the one of the first port difference found;
-//! change it for another.
+//! `cargo run --release -p av2-golden --example minimize -- CASE.json KEY [best=MOVE]`.
+//! With `best=MOVE` the predicate is "v2 writes another best_move than MOVE"
+//! (the move the v1 oracle keeps).
 use av2_shim::registry::{self, Extra};
 use av2_shim::{EdgeRow, ShimGraph};
 use serde_json::{Value, json};
 
 fn bad(case: &Value, seeds: &[Value], keep: Option<&std::collections::HashSet<String>>, key: &str) -> bool {
+    let expect = std::env::args().nth(3);
     let rows: Vec<serde_json::Map<String, Value>> = case["positions"]
         .as_array()
         .unwrap()
@@ -31,13 +32,22 @@ fn bad(case: &Value, seeds: &[Value], keep: Option<&std::collections::HashSet<St
         .collect();
     let mut g = ShimGraph::load(rows, edges);
     g.issues.clear();
-    let extra = Extra { settings: case["settings"].as_object().cloned().unwrap_or_default(), ..Extra::default() };
+    let extra = Extra {
+        settings: case["settings"].as_object().cloned().unwrap_or_default(),
+        constants: case["constants"].as_object().cloned().unwrap_or_default(),
+        ..Extra::default()
+    };
     let args = json!({"args": [case["inputs"]], "kwargs": {"seed_rows": seeds}});
-    if registry::call("propagation_queue.drain_batch", &mut g, &args, &extra).is_err() {
+    if let Err(e) = registry::call("propagation_queue.drain_batch", &mut g, &args, &extra) {
+        eprintln!("v2 error: {e}");
         return false;
     }
     let Some(id) = g.id(key) else { return false };
     let row = g.row(id);
+    if let Some(want) = expect.as_deref() {
+        // `best=MOVE`: the v1 oracle keeps MOVE; failing while v2 writes another.
+        return row["best_move"].as_str() != Some(want.trim_start_matches("best="));
+    }
     let (Some(mate), Some(best)) = (row["mate_in"].as_i64(), row["best_move"].as_str()) else { return false };
     let Some(child) = g.edge_child(key, best) else { return false };
     let cm = g.row(g.id(&child).unwrap())["mate_in"].as_i64();
@@ -86,6 +96,6 @@ fn main() {
         .iter()
         .filter(|e| set.contains(e["parent"].as_str().unwrap()) && set.contains(e["child"].as_str().unwrap()))
         .collect();
-    let out = json!({"id": case["id"], "kind": case["kind"], "inputs": case["inputs"], "settings": {}, "seed_rows": seeds, "positions": positions, "edges": edges, "key": key});
+    let out = json!({"id": case["id"], "kind": case["kind"], "inputs": case["inputs"], "settings": {}, "constants": case["constants"], "seed_rows": seeds, "positions": positions, "edges": edges, "key": key});
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
