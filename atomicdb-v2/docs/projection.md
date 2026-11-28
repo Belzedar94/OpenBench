@@ -110,12 +110,17 @@ projection stamps itself use it: `DBEvent.ts`, `RequestNotification.created`,
 `ClosureProvenance.closed_at`, claim resolutions. A replay gives the same
 stamps.
 
-**What the writer must emit** (coordination; nothing of this exists yet):
+**What the writer emits** (`av2-server`, `pipeline.rs` with the helpers of
+`projection.rs`):
 
-1. One `Clock` per frame. Without it the projection still works, through the
-   fallback above.
-2. One `Closure` per `node_closed`, from the `Effects` implementation.
-3. The meta ops of the tables it owns, in the frame where its state changes:
+1. One `Clock` per frame: the batch's latest input time (`now`, the HTTP
+   layer's wall clock), so a replay stamps the same rows. Done.
+2. One `Closure` per `node_closed`, at the three places the pipeline reports
+   closures (the stand-in landing, the climb, stage (a)'s doors). This
+   replaces the `Opaque` `NODE_CLOSED` it used to log, and carries the proof
+   and the provenance besides v1's payload. Done.
+3. The meta ops of the tables it owns, in the frame where its state changes,
+   through `projection::meta_fact`:
    - `campaign_*` (the closing door ends a campaign with `campaign_state DONE`
      and a `CAMPAIGN_CLOSED` event);
    - `trust_*`;
@@ -123,8 +128,23 @@ stamps.
    - `proof_campaign`;
    - the hourly `progress` and `main_line`;
    - `root_extreme` and `root_record`.
-4. For every landing, the queue's `landed` input (it already does) or a
-   `SearchLanded` fact: either one triggers the notifications.
+
+   Today the writer has no state for any of them: the trust set is an input
+   of the preparers, campaign votes are not loaded, and there are no
+   extremes, snapshots or watched keys. Whoever adds that state logs it
+   through `meta_fact`. Until then those tables keep their imported rows.
+4. For every landing, the queue's `landed` input or the pipeline's
+   `SEARCH_LANDED` record: either one triggers the notifications. Done.
+
+**Other `Opaque` kinds the projector reads:**
+
+| Kind | Logged by | Becomes |
+|---|---|---|
+| `SEARCH_LANDED` | `pipeline::search` | a landing (notifications); never an event, although its kind is upper case |
+| `pending_claim.v1`, `pending_claim_refuted.v1` | `pipeline::search` (CLM-4.1, CLM-4.3) | the same rows as `claim_stored` / `claim_refuted` |
+| `disputed_reanalysis.v1` | `pipeline::search` (REV-3.1) | nothing (no v1 row) |
+| `v1.dbevent` | the v1 follower (`mirror.rs`) | the v1 event with its own id and time (`INSERT OR IGNORE`, so an event both imported and followed is one row) |
+| `v1.cursor` | the v1 follower | nothing |
 
 ## 3. Events (`DBEvent`)
 
@@ -156,7 +176,8 @@ Visiting a position marks its notices seen, and so does the button: both are
 `notices_seen` ops. These are page views that write, so they become log
 inputs, as decided.
 
-Two deviations from v1, both invisible on a page:
+Two deviations from v1, both invisible on a page. The owner accepted both on
+28-Nov-2026:
 
 - v1 checks that the account exists in `auth_user`. The projection cannot
   read Django's database. Every name came from a signed-in session, so the
@@ -208,13 +229,28 @@ supplies:
 
 ## 6. Running it
 
-**In the service.** One thread owns a `Projector` and runs
-`run(tail, upto, poll, frames_per_tx, stop)`:
+**In the service.** `av2_server::projection::Projection` runs the projector
+on its own thread:
+
+```rust
+let p = Projection::start(ProjectionConfig::new(meta_path, store_dir), svc.reader())?;
+svc.add_metrics(...p.metrics_text()...);   // av2_projection_* gauges on /metrics
+let meta: Arc<MetaReader> = p.reader();    // what the site and the API read
+p.status();                                // applied_seq, writer_seq, lag(), errors, failed
+```
+
+The binary does the same with `av2-server --rules pipeline|landing --meta
+FILE`.
 
 - `upto` is the writer's applied sequence number (`Reader::applied_seq`), so
-  a frame written but not yet durable is never projected;
-- the resolver is the graph (`key_from_graph`: `sha256` of the stored FEN);
-- readers open `MetaReader` on the same file.
+  a frame written but not yet durable is never projected.
+- The resolver is the graph (`key_from_graph`: `sha256` of the stored FEN).
+- It commits every 512 frames and sleeps 250 ms when caught up.
+- An error is logged, counted, and retried after 5 s from the file's
+  checkpoint. A hole in the log stops the projector (`failed`) until the
+  projection is rebuilt.
+- It may lag: nothing waits for it. `/metrics` shows
+  `av2_projection_lag_frames`.
 
 **Standalone.** `av2-projection catch-up --store DIR --db meta.sqlite
 [--follow]` reads `log/` and `archive/` without opening the store. Without
@@ -303,11 +339,25 @@ would make it constant if it ever matters.
 
 ## 9. Open questions
 
-1. **SolveTask certificates.** v1 keeps the compressed certificate in the row.
+1. **SolveTask certificates** (the queue agent is adding the columns). Where
+   the compressed certificate lives:
+   - Not in `meta.sqlite`. The certificate is the evidence of a closure
+     (re-verification, revocation). The projection is a view that can be
+     deleted, so it must never hold the only copy.
+   - Recommendation: in the store's blob arena (`GraphWrite::put_blob`). The
+     queue's `SolveTask` carries the `BlobRef` with `certificate_bytes`,
+     `certificate_nodes`, `certificate_format`, `survival_tau`,
+     `survival_states`, `advisory_pn`/`advisory_dn` and `telemetry`, and the
+     submit's queue record logs them.
+   - The projection then mirrors every column except the blob, whose
+     reference it keeps so a page can link the certificate. `solve_task`
+     already has the size and format columns.
+
+   Earlier note, kept for context: v1 keeps the compressed certificate in the row.
    The queue's `SolveTask` does not carry it. Where it lives in v2 is for the
    queue or stage agent: a blob reference in a fact, or the store's blob
    arena. The projection keeps the sizes and the format.
-2. **Notification deviations** (section 4). Recommendation: accept both.
-3. **Writer obligations** (section 2). The writer agent must emit `Clock`,
-   `Closure` and the writer-owned meta ops. Until it does, those tables stay
-   at their imported state.
+2. **Notification deviations** (section 4): accepted by the owner, 28-Nov.
+3. **Writer-owned tables** (section 2): `Clock` and `Closure` are emitted.
+   The meta ops wait for the writer state they describe (campaign votes,
+   trust, watched keys, snapshots), which nobody has built yet.

@@ -138,6 +138,20 @@ pub fn is_event_kind(k: &str) -> bool {
     !k.is_empty() && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// `Opaque` kinds other crates log that the projector reads specially.
+pub mod opaque {
+    /// av2-server's landing record (`pipeline::search`): `{"task", ...}`.
+    pub const SEARCH_LANDED: &str = "SEARCH_LANDED";
+    /// av2-server's claim intents (`pipeline::search`).
+    pub const PENDING_CLAIM: &str = "pending_claim.v1";
+    pub const PENDING_CLAIM_REFUTED: &str = "pending_claim_refuted.v1";
+    pub const DISPUTED_REANALYSIS: &str = "disputed_reanalysis.v1";
+    /// The v1 follower (`av2_server::mirror`): one v1 `DBEvent`
+    /// `{"id", "ts", "kind", "payload"}`, and its cursor.
+    pub const V1_EVENT: &str = "v1.dbevent";
+    pub const V1_CURSOR: &str = "v1.cursor";
+}
+
 const DAY_MS: i64 = 86_400_000;
 
 fn day_of(ms: i64) -> i64 {
@@ -268,8 +282,45 @@ impl Projector {
             Fact::RequestQueued(_) | Fact::RequestChanged(_) | Fact::LeaseEvent(_) => {}
             Fact::Clock(_) => {}
             Fact::Opaque(o) => {
+                let json = || -> serde_json::Value {
+                    serde_json::from_str(if o.data.0.is_empty() { "{}" } else { &o.data.0 }).unwrap_or(serde_json::Value::Null)
+                };
                 if o.kind == av2_queue::fact::LEGACY_KIND {
                     self.queue_record(seq, &o.data)?;
+                } else if o.kind == opaque::SEARCH_LANDED {
+                    // The pipeline's landing record (av2-server `search`): a
+                    // landing, not a v1 event.
+                    if let Some(t) = json().get("task").and_then(|v| v.as_u64()) {
+                        self.notify(t)?;
+                    }
+                } else if o.kind == opaque::PENDING_CLAIM || o.kind == opaque::PENDING_CLAIM_REFUTED {
+                    // The landing's claim intents (CLM-4.1, CLM-4.3), as the
+                    // pipeline logs them: the same rows as the meta ops.
+                    let v = json();
+                    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let op = if o.kind == opaque::PENDING_CLAIM {
+                        MetaOp::ClaimStored {
+                            id: None,
+                            position_key: s("position_key"),
+                            parent_key: s("parent_key"),
+                            task: v.get("task").and_then(|x| x.as_u64()),
+                            account: s("account"),
+                            engine_sha: s("engine_sha"),
+                            kind: s("kind"),
+                            winner: s("winner"),
+                            pv: s("pv"),
+                        }
+                    } else {
+                        MetaOp::ClaimRefuted { position_key: s("position_key"), pv: s("pv"), parent_key: None }
+                    };
+                    self.meta(seq, Meta::new(0, op))?;
+                } else if o.kind == opaque::V1_EVENT {
+                    // The v1 follower (av2-server `mirror`) logs v1's events
+                    // with their own id and time: the projection keeps both.
+                    self.v1_event(seq, &json())?;
+                } else if o.kind == opaque::V1_CURSOR || o.kind == opaque::DISPUTED_REANALYSIS {
+                    // The follower's cursor; a re-analysis intent with no
+                    // v1 row (REV-3.1).
                 } else if is_event_kind(&o.kind) {
                     let payload: serde_json::Value = serde_json::from_str(if o.data.0.is_empty() { "{}" } else { &o.data.0 })
                         .unwrap_or_else(|_| serde_json::Value::String(o.data.0.clone()));
@@ -696,6 +747,34 @@ impl Projector {
             .prepare_cached("INSERT INTO db_event(ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
             .execute(params![self.clock, kind, key, source, payload.to_string(), seq as i64])?;
         self.stats.events += 1;
+        Ok(())
+    }
+
+    /// A v1 `DBEvent` the follower logged: kept with its v1 id (so an event
+    /// both imported and followed is one row) and its v1 time.
+    fn v1_event(&mut self, seq: u64, v: &serde_json::Value) -> Result<()> {
+        let (Some(id), Some(kind)) = (v.get("id").and_then(|x| x.as_i64()), v.get("kind").and_then(|x| x.as_str())) else {
+            return self.skip(seq, "v1-event-malformed");
+        };
+        let ts = match v.get("ts") {
+            Some(serde_json::Value::Number(n)) => n.as_i64(),
+            Some(serde_json::Value::String(s)) => crate::import::parse_ts(s),
+            _ => None,
+        }
+        .unwrap_or(self.clock);
+        let payload = match v.get("payload") {
+            // COPY text carries the payload as a JSON string.
+            Some(serde_json::Value::String(s)) => serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone())),
+            Some(p) => p.clone(),
+            None => serde_json::json!({}),
+        };
+        let key = payload.get("key").and_then(|x| x.as_str()).map(str::to_string);
+        let source = payload.get("source").and_then(|x| x.as_str()).map(str::to_string);
+        let n = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO db_event(id, ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .execute(params![id, ts, kind, key, source, payload.to_string(), seq as i64])?;
+        self.stats.events += n as u64;
         Ok(())
     }
 
