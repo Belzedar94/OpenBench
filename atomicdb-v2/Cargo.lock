@@ -329,6 +329,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-view"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-model",
+ "av2-rules",
+ "av2-shim",
+ "flate2",
+ "serde_json",
+]
+
+[[package]]
 name = "av2-web"
 version = "0.1.0"
 dependencies = [

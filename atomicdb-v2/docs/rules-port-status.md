@@ -35,7 +35,7 @@ and FIFO cascade pops.
 |---|---|---|---|---|
 | CAS-1.1 (proofs file) `backup_status` | `exact::backup_status` | yes | unit table; through the cascade (step 4) | none |
 | CAS-1.2 (proofs file) `backup_eval` | `exact::backup_eval` | yes | unit | none (no rule of the port calls it; kept for parity) |
-| DTM-5.1 `is_zeroing` | `exact::Zeroing` trait, `exact::BoardZeroing` | yes | `test_clock_slack.py::ZeroingTests` 2/2; differential vs the engine library, 0 of 9,994,032 pairs differ (`tests/zeroing_vs_engine.rs`) | v1 asks the pinned Fairy-Stockfish build for the halfmove counter after the move; the default oracle reads the parent's board (pawn move or capture of an occupied square, which is the atomic rule: en passant and promotions are pawn moves, castling never captures). A caller with the engine library can plug it in through the trait. |
+| DTM-5.1 `is_zeroing` | `exact::Zeroing` trait, `exact::BoardZeroing` | yes | `test_clock_slack.py::ZeroingTests` 2/2; differential vs the engine library, 0 of 9,994,032 pairs differ (`tests/zeroing_vs_engine.rs`); Chess960 castling fixed after stage-a's production check (`chess960_castling_resets_nothing`) | v1 asks the pinned Fairy-Stockfish build for the halfmove counter after the move; the default oracle reads the parent's board (pawn move or capture of an occupied square, which is the atomic rule: en passant and promotions are pawn moves, castling never captures). A caller with the engine library can plug it in through the trait. |
 | DTM-5.2 `edge_slack` | `exact::edge_slack` | yes | `SlackRecurrenceTests` (2) | Takes the zeroing answer instead of `(fen, uci)`. |
 | DTM-5.3 `edge_supports` | `exact::edge_supports` | yes | unit | as DTM-5.2 |
 | DTM-5.4 `minimax_slack` | `exact::minimax_slack` | yes | `SlackRecurrenceTests` (2) | as DTM-5.2 |
@@ -202,9 +202,15 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
   (`AV2_ZEROING_GAMES=10000`): 580,550 positions, 9,994,032 (FEN, move)
   pairs, 3,499,167 zeroing, 182,718 captures, 36,556 promotions, 965 en
   passant, 15,141 castling moves: **0 disagreements**.  `cargo test` runs
-  120 games (124,308 pairs, 2 s).  The board oracle stays the default; the
-  engine one can be plugged in through `exact::Zeroing` if a variant ever
-  needs it.
+  120 games (124,308 pairs, 2 s).  Random games start from the standard
+  position, so they never castle Chess960-style: **stage-a's check (#368)
+  on 2,053,979 legal moves of 90,137 production positions found 14
+  disagreements, all Chess960 castling** in the tree's Chess960 starts
+  (`c1c1`, `d1c1`: the king onto, or staying beside, its own rook was read
+  as a capture).  Fixed (28-Nov): a king never captures in atomic chess, so
+  a king move resets nothing; `chess960_castling_resets_nothing` checks three
+  such positions move by move against the engine.  The board oracle stays the
+  default; the engine one can be plugged in through `exact::Zeroing`.
 - The golden cases: done with the `shim` agent's `av2-golden` (below).
 
 ## Steps 11 and 12: repetition marking and returning lines
@@ -218,7 +224,7 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 | LOOP-2.3 `_line_verdict` | `repetition::line_verdict` | yes | `test_explorer_repetition_rows.py::BackupPinTests` (in `loops_pointer.rs`), `NoWayOutTests` | none |
 | LOOP-6.1 a repetition settles only a complete node | `backed::backed_for` (step 7) | yes | `RepetitionZeroContractTests` | none |
 | BKD-6.4 grounding with `returns`/`circular`, BKD-7.2 steps 2 and 4, BKD-7.6 settling look | `ascent::decide_level` with `V1Loops` | yes | `test_pointer_loop_grounding.py` 4/4, `test_repetition_progress.py` | none |
-| VIEW-3.1 `line_moves`, `repetition_moves` | not ported (read side, phase 5; the tests build it from the ported pieces) | no | | |
+| VIEW-3.1 `line_moves` (with `_returning_path`, `_line_exit`) | `av2_view::lines::line_moves` (crate `av2-view`) | yes | `av2-view/tests/lines.rs` (returning row with path and exit, repetition on the route, the query row); the api-golden fixture (below) | D1: one table may spend `cycle_budget` units and a request's tables share `LINE_WALK_REQUEST_UNITS` (1.5 s of v1's clock), instead of wall-clock deadlines. |
 
 ## Steps 13 and 14: pointer loops and the best exit
 
@@ -449,3 +455,50 @@ rows are noisy; the pipeline rows are the real rules on a young graph
 (shallow climbs), not the production slice.  The post-commit proof replay
 runs on the writer thread between commits; moving it to its own thread is
 the next lever if batches grow.
+
+## The read side: `av2-view` (rules-spec section 11, VIEW)
+
+`crates/av2-view`, a pure library over any `GraphRead` (the store's
+reader) plus a `ViewSource` for what lives outside the graph (the deepest
+COMPLETED budget of a position, the opening catalog), for the website and
+the API alike:
+
+| Rule | Rust | Notes |
+|---|---|---|
+| VIEW-1.1 one number per node | `source::Pos::best_known_eval`, `query::query_block` | `score` and every row quote `best_known_eval`; `point` keeps the own eval |
+| VIEW-2.1 the move table | `moves::child_moves` | rank, tiers, mate distances, floors (`refuses_floor`), `borrowed` (`_own_line_values`), repetition and returning rows; ties by `(-rank, floor, uci != first, uci)` |
+| VIEW-2.2 header move, arrow, API `best_move` | `moves::header_move`, `first_among_equals`, `arrow_move` | |
+| VIEW-3.1 rows valued on the route | `lines::line_moves` | the backup's own marking and valuation; D1 counted budgets |
+| VIEW-2 sign flips, analysis block | `query::analysis_block`, `info_fields` | stored lines flipped to the side to move, pass summaries passed through in their stored key order |
+| endpoints | `api::api_query`, `api_principal_variations`, `api_backed_source` (`api::get` by path) | status and body text; headers, CSRF and nginx are the HTTP layer's |
+| `_parse_public_fen` | `fen::parse_public_fen` | |
+| `JsonResponse` bytes | `json::Json::dumps` | `", "`/`": "`, `ensure_ascii`, Python float `repr`, key order |
+
+**Checked against v1's recorded answers** (`av2-view/tests/api_golden.rs`,
+the api-golden fixture `tests/golden/v1-20261128/`, 28-Nov): the fixture's
+rows (200 positions, their edges, children and searched budgets) loaded into
+a graph, every recorded request about one of them answered and compared byte
+for byte:
+
+| Recorded answers | Byte-identical |
+|---|---:|
+| `api/query`, plain, on the 196 consistent positions | **216/216** (all 196 positions) |
+| `api/backed-source` whose walk stays inside the fixture | **46/46** |
+| `api/principal-variations` whose lines stay inside the fixture | **14/14** |
+| refusals (400 invalid fen, 404 unknown position), all three endpoints | **43/43** |
+| `api/query?opening=1` (no opening catalog in the fixture) | 1/30 |
+| walks below the fixture (backed-source 30, principal-variations 70) | 15/100 |
+| positions that moved between the recording and the read | 20/127 |
+
+The fixture has no repetition or returning row (its rows stop at the
+children); `tests/lines.rs` covers those shapes.  `AV2_VIEW_ACTUAL=<path>`
+writes the answers as a recording for `av2-compat compare --mode snapshot
+--strict-order --bytes`.
+
+Two contracts for the loader that fills the store (found here):
+- the JSON columns (`last_analysis`, `analysis_passes`) must be stored with
+  v1's key order and number text: the pass summaries go back out verbatim,
+  and `av2-shim`'s re-encoding through `serde_json` sorts keys;
+- floats must be parsed correctly rounded: `serde_json` without the
+  `float_roundtrip` feature reads `221.45999999999998` one ulp off, and
+  `seconds` then prints `221.46`.

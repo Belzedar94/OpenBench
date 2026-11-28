@@ -102,6 +102,37 @@ fn play(seed: u64, games: u64, max_plies: usize) -> Tally {
     t
 }
 
+/// Chess960 castling, the 14 disagreements stage-a found on production
+/// (`c1c1`, `d1c1`): the king moves onto (or stays beside) its own rook,
+/// which the board read as a capture.  Every legal move of these positions
+/// against the engine; at least one king move onto an occupied square each.
+#[test]
+fn chess960_castling_resets_nothing() {
+    let mut oracle = BoardZeroing;
+    for fen in [
+        // King d1, rook c1: queenside castling is d1c1.
+        "4k3/8/8/8/8/8/PPPPPPPP/2RK4 w C - 0 1",
+        // King c1, rook a1: queenside castling leaves the king on c1.
+        "1r2k3/pppppppp/8/8/8/8/PPPPPPPP/R1K5 w A - 0 1",
+        // Black, king d8 and rook c8.
+        "2rk4/pppppppp/8/8/8/8/PPPPPPPP/4K3 b c - 0 1",
+    ] {
+        let moves = av2_chess::legal_moves(fen).expect("legal moves");
+        let board = av2_rules::exact::Board::parse(fen).unwrap();
+        let mut castles = 0;
+        for uci in &moves {
+            let mv = Move::parse(uci).unwrap();
+            let from = board.0[mv.from_sq() as usize];
+            if (from == b'K' || from == b'k') && board.0[mv.to_sq() as usize] != 0 {
+                castles += 1;
+            }
+            let engine = av2_chess::is_zeroing(fen, uci).unwrap();
+            assert_eq!(oracle.is_zeroing(fen, mv), engine, "{fen} {uci}");
+        }
+        assert!(castles > 0, "{fen}: no king move onto an occupied square among {moves:?}");
+    }
+}
+
 #[test]
 fn board_zeroing_agrees_with_the_engine_library() {
     let games = env_u64("AV2_ZEROING_GAMES", 120);
