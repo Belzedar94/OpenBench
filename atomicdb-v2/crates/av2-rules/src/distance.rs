@@ -75,7 +75,18 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
     let from_child = best.is_some() && derived == new_mate;
     if from_child {
         let b = best.unwrap();
-        if new_mate != stored || (core.best_move != b.mv && is_verified(&b.core)) {
+        // Deviation from v1 (golden case ...6833442): the stored move stays
+        // only while its own child still gives the distance.  v1 keeps it
+        // whenever the distance is unchanged and `b` is not certified, so a
+        // stored move whose line lengthened within the batch is left
+        // pointing at a longer mate than the node's.
+        let stored_gives_it = kids.iter().any(|k| {
+            k.mv == core.best_move
+                && k.core.status() == core.status()
+                && k.core.mate().is_some()
+                && 1 + mate_of(&k.core).unwrap() == derived.unwrap()
+        });
+        if new_mate != stored || (core.best_move != b.mv && (is_verified(&b.core) || !stored_gives_it)) {
             return (new_mate, b.mv);
         }
     }
