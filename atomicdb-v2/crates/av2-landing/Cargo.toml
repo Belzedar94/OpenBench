@@ -21,3 +21,4 @@ regex = "1"
 
 [dev-dependencies]
 av2-store.workspace = true
+av2-queue = { path = "../av2-queue" }

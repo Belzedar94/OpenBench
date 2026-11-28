@@ -246,9 +246,10 @@ av2-server --db DIR --create --rules landing --bench-secs 20 --clients 64 --fsyn
 
 - REV-3.1 `_queue_disputed_reanalysis` (`Intent::DisputedReanalysis`) has no
   queue input yet: logged as `disputed_reanalysis.v1` (queue agent).
-- EXP-1.2 from the request doors (`_request_children`, `_request_moves`)
-  and the Verify PV walk: those doors belong to the queue and MPV-6 ports;
-  `link::mark_expanded_if_complete` is the function they call.
+- EXP-1.2 from the request doors and the Verify PV walk: done (rules-core).
+  The request doors send `Door::Complete` once after their clicks
+  (`link::complete_parent`, v1 `views._complete_parent`); the walk's steps
+  are clicks with the parent's moves, so EXP-1.2 runs per new edge.
 - A claim accepted by the queue and not landed when the process stops is
   not re-landed at restart (v1's `IngestJob` row is durable and retried):
   the writer must rebuild "accepted, not landed" from the log (`Submit`
@@ -258,3 +259,39 @@ av2-server --db DIR --create --rules landing --bench-secs 20 --clients 64 --fsyn
   v2): the entries fall back to v2's own preparer (D1 budget, trusted by
   default for `ingest_analysis`, as v1's default).
 - D4 (section 5).
+
+## MPV-6: the Verify-PV walk (`verify`, rules-core)
+
+`ingest.enqueue_pv_verification` and its helpers (`rules-spec-proofs.md`
+MPV-6.1 to 6.6), ported to `av2_landing::verify`:
+
+| Rule | Where |
+|---|---|
+| MPV-6.1 candidates (`_verify_lines`, `_verify_tree_moves`, `_verify_candidates`) | `verify_lines`, `verify_tree_moves`, `verify_candidates` |
+| MPV-6.2 step rule | `verify_step` |
+| MPV-6.3 buying one node | `av2_queue::Input::VerifyBuy` (`av2-queue/src/verify.rs`), answered before the next step |
+| MPV-6.4 the walk | `walk_pv_frontier`: each step is the click's door (`link::materialise_child` with the node's moves, so the link at birth and EXP-1.2 run as for a click), then the caller's `WalkEnv::after_step` (revival, climb) |
+| MPV-6.5 covered prefix | `mark_verified` |
+| MPV-6.6 line selection and receipt | `enqueue_pv_verification` -> `VerifyOutcome` |
+
+**Prepared outside, applied inside.** The walk reads the graph and the
+queue's answers as it goes (a covered position hands the walk to its own
+line), so it runs in the writer: `av2_server::landing::Door::VerifyPv`, with
+`PipelineOutput::Verified(VerifyOutcome)`.  The movegen it needs (legal
+moves, child keys and their moves) is prepared outside by
+`prepare_walk(snapshot, pos, line)` along each candidate line as written; a
+step the walk takes off that path (a covered position's own line) is
+computed in place and kept.  Purchases are queue inputs, logged with the
+batch.
+
+**Differences.** `requested_at` is the input's `now`.  v1 guards the climb
+after a step onto a closed child with "the node is open"; v2 runs the
+click's climb (`materialise_child`), which on a closed node changes nothing.
+
+**Tests.** `tests/v1_mpv6.rs` (33): `test_pv_verify.py`
+EnqueuePvVerification (17), TreeCandidate (6, the receipt's sentence is the
+page's), ChosenLine (7), PvWalkDiscoversATerminal (the closure; the two
+"does not call the cascade" tests measure v1's cost, not a value);
+`test_link_children_at_creation.py::SolvedChildClimbsTests` (the walk);
+`test_then_verify.py::VerifyHonoursNewestFirstTests` (the effect of the
+LIFO preference).  `av2-server/tests/verify_door.rs`: the door end to end.

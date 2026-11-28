@@ -465,6 +465,16 @@ pub enum Input {
         #[serde(default)]
         children: Option<Vec<u64>>,
     },
+    /// MPV-6.3 `_buy_verification`: the Verify-PV walk (`av2_landing::verify`,
+    /// the writer's door) buys on one open position of the line; answered
+    /// with [`Output::VerifyBuy`] before the walk's next step.
+    VerifyBuy {
+        now: Ms,
+        account: String,
+        pos: u64,
+        #[serde(default)]
+        route: String,
+    },
     /// Periodic step: solve-lease recycle (SOL-5.4), retention.
     Tick {
         now: Ms,
@@ -581,6 +591,7 @@ impl Input {
             | Input::Cascade { now, .. }
             | Input::Purchases { now }
             | Input::BulkChildren { now, .. }
+            | Input::VerifyBuy { now, .. }
             | Input::Tick { now }
             | Input::SetConfig { now, .. }
             | Input::UncertaintyExpand { now, .. }
@@ -629,6 +640,11 @@ pub enum Output {
     Minted {
         created: usize,
         pending: Vec<u64>,
+    },
+    /// MPV-6.3: what one purchase of the Verify-PV walk found, and its budget.
+    VerifyBuy {
+        state: crate::verify::VerifyState,
+        budget: u64,
     },
     /// Rows made by an arm, a cascade or the bulk button.
     Made {
