@@ -20,7 +20,7 @@
 //! the arm's room) and the `rested`/`written` lists.  Here rows are read in
 //! id order and woken parents are listed in id order.
 
-use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of, showcase_from_graph};
+use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with, showcase_from_graph};
 use crate::config::{BACKED_EPSILON_CP, BACKED_GUARD_KEYS, RulesConfig};
 use crate::conv::status_eval;
 use crate::effects::{Effects, Event, GuardReason};
@@ -89,11 +89,11 @@ fn stored_of(g: &dyn GraphRead, id: PosId) -> Backed {
 
 /// BKD-7.2 `_decide_level`: what one level writes for `rows`, without
 /// writing or buying anything.
-pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules) -> LevelDecision {
+pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, echo_plies: u16) -> LevelDecision {
     let mut buf: Vec<Edge> = Vec::new();
     let mut children: LevelChildren = BTreeMap::new();
     for r in rows {
-        let kids = children_of(g, r.id, &mut buf);
+        let kids = children_of_with(g, r.id, &mut buf, echo_plies);
         if !kids.is_empty() {
             children.insert(r.id, kids);
         }
@@ -332,7 +332,7 @@ pub fn backup_backed_evals(
             break;
         }
         report.processed += rows.len() as u64;
-        let mut level = decide_level(&*g, &rows, &mut *env.loops);
+        let mut level = decide_level(&*g, &rows, &mut *env.loops, env.cfg.echo_plies);
         if !env.cfg.waiting {
             level.waiting.clear();
         }
@@ -445,7 +445,7 @@ pub fn stale_backed_rows(g: &dyn GraphRead, keys: &[PosId], loops: &mut dyn Loop
         return Vec::new();
     }
     loops.begin_ascent();
-    let level = decide_level(g, &rows, loops);
+    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES);
     rows.iter()
         .filter_map(|r| {
             let stored = stored_of(g, r.id);

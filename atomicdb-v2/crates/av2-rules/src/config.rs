@@ -47,6 +47,10 @@ pub struct RulesConfig {
     /// BKD-7.3 rows that wait: on (v1).  Off only reproduces the v1 tests
     /// that mock `_rows_that_wait` out (the shim passes it through).
     pub waiting: bool,
+    /// BKD-1.3 `ingest.BACKED_ECHO_PLIES`: a backed value carried further
+    /// than this many plies is read as the child's own eval.  The loop rules
+    /// read the same cut from `LoopCosts::echo_plies`.
+    pub echo_plies: u16,
 }
 
 impl Default for RulesConfig {
@@ -62,6 +66,7 @@ impl Default for RulesConfig {
             backed_max_revisits: BACKED_MAX_REVISITS,
             backed_max_nodes: BACKED_MAX_NODES,
             waiting: true,
+            echo_plies: BACKED_ECHO_PLIES,
         }
     }
 }

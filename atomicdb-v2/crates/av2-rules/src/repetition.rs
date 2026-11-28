@@ -15,7 +15,7 @@
 //! valuation stops where v1's clock would: when the count passes the budget
 //! of the same name.  The check sits exactly where v1 reads the clock.
 
-use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of, showcase_from_graph};
+use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with, showcase_from_graph};
 use crate::conv::better_for_mover;
 use crate::loops::LevelChildren;
 use av2_model::{Edge, GraphRead, Move, PosId, Status};
@@ -46,6 +46,10 @@ pub struct LoopCosts {
     pub cycle_budget: u64,
     /// `BACKED_LOOP_MAX_SECONDS` in units.
     pub loop_budget: u64,
+    /// Not a cost: the echo cut (BKD-1.3) of the children the loop rules
+    /// re-read, `ingest.BACKED_ECHO_PLIES`.  Keep it equal to the batch's
+    /// `RulesConfig::echo_plies`.
+    pub echo_plies: u16,
 }
 
 /// Calibrated on production, 28-Nov-2026 (read-only: v1's own
@@ -55,8 +59,15 @@ pub struct LoopCosts {
 /// fit of each top-level valuation's wall time on its re-reads and step
 /// queries gives 2.26 ms and 1.16 ms (R² = 0.983, 48 valuations); the
 /// best-exit calls give 30 µs per lap verdict and 4.0 ms of reads.
-pub const LOOP_COSTS: LoopCosts =
-    LoopCosts { reread: 2_260, step_query: 1_160, verdict: 30, loop_reads: 4_000, cycle_budget: 1_000_000, loop_budget: 1_000_000 };
+pub const LOOP_COSTS: LoopCosts = LoopCosts {
+    reread: 2_260,
+    step_query: 1_160,
+    verdict: 30,
+    loop_reads: 4_000,
+    cycle_budget: 1_000_000,
+    loop_budget: 1_000_000,
+    echo_plies: crate::config::BACKED_ECHO_PLIES,
+};
 impl Default for LoopCosts {
     fn default() -> Self {
         LOOP_COSTS
@@ -295,7 +306,7 @@ pub fn value_on_line(ctx: &mut LineCtx, key: PosId, played: &[PosId], budget: &m
     ctx.clock.charge(ctx.costs.reread);
     let row = Row { id: key, core: ctx.g.core(key), nodes_invested: ctx.g.ext(key).map(|e| e.nodes_invested).unwrap_or(0) };
     let mut children: LevelChildren = BTreeMap::new();
-    let kids = children_of(ctx.g, key, &mut Vec::new());
+    let kids = children_of_with(ctx.g, key, &mut Vec::new(), ctx.costs.echo_plies);
     if !kids.is_empty() {
         children.insert(key, kids);
     }

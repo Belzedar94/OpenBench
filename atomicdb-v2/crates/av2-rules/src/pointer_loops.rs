@@ -11,7 +11,8 @@
 //! `_loop_at_best_exit` makes; the four clock checks stay where they are.
 
 use crate::backed::{
-    Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, child_contribution, children_of, grounding, is_floor, showcase_from_graph,
+    Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, child_contribution_with, children_of_with, grounding, is_floor,
+    showcase_from_graph,
 };
 use crate::conv::status_eval;
 use crate::loops::LevelChildren;
@@ -152,11 +153,12 @@ pub fn region_children(
     members: &[PosId],
     by_key: &BTreeMap<PosId, &Row>,
     decided: &BTreeMap<PosId, Backed>,
+    echo_plies: u16,
 ) -> LevelChildren {
     let mut out: LevelChildren = BTreeMap::new();
     let mut buf = Vec::new();
     for &m in members {
-        let mut kids = children_of(g, m, &mut buf);
+        let mut kids = children_of_with(g, m, &mut buf, echo_plies);
         for k in kids.iter_mut() {
             let (Some(row), Some(d)) = (by_key.get(&k.id), decided.get(&k.id)) else { continue };
             let mut core = Core { backed_eval: d.value.map(|v| v as i16).unwrap_or(av2_model::record::NO_CP), ..row.core };
@@ -164,7 +166,7 @@ pub fn region_children(
             core.backed_plies = d.plies.clamp(0, u16::MAX as i64) as u16;
             core.mate_in = k.mate_in.map(|m| m as u16).unwrap_or(av2_model::record::NO_MATE);
             let ext = Ext { nodes_invested: row.nodes_invested, backed_nodes: d.quality, ..Ext::default() };
-            *k = child_contribution(k.mv, k.id, &core, &ext);
+            *k = child_contribution_with(k.mv, k.id, &core, &ext, echo_plies);
         }
         if !kids.is_empty() {
             out.insert(m, kids);
@@ -279,7 +281,7 @@ pub fn loop_at_best_exit(
     let index: HashMap<PosId, usize> = members.iter().enumerate().map(|(i, &k)| (k, i)).collect();
     // `_backed_children_by_parent(members)`: the first of the two reads.
     meter.charge(costs.loop_reads / 2);
-    let region = region_children(g, members, by_key, decided);
+    let region = region_children(g, members, by_key, decided, costs.echo_plies);
     let ways = loop_ways_out(g, members, &region, cache, decided, meter, costs);
     if meter.expired() {
         return None;

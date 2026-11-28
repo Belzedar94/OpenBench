@@ -76,8 +76,15 @@ pub fn is_floor(status: Status, nodes_invested: u64, backed_eval: Option<i32>) -
     backed_eval.is_some() && nodes_invested == 0 && status_eval(status).is_none()
 }
 
-/// BKD-1.1 to BKD-1.3 `_child_contribution`.
+/// BKD-1.1 to BKD-1.3 `_child_contribution`, with v1's `BACKED_ECHO_PLIES`.
 pub fn child_contribution(mv: Move, id: PosId, child: &Core, ext: &Ext) -> ChildValue {
+    child_contribution_with(mv, id, child, ext, BACKED_ECHO_PLIES)
+}
+
+/// `_child_contribution` with the echo cut (BKD-1.3) at `echo_plies`: a
+/// backed value carried further than that is no longer read at face value
+/// (`RulesConfig::echo_plies`; v1's tests patch the module constant).
+pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, echo_plies: u16) -> ChildValue {
     let mut c = ChildValue::uninformed(mv, id);
     if let Some(exact) = status_eval(child.status()) {
         c.value = Some(exact);
@@ -87,7 +94,7 @@ pub fn child_contribution(mv: Move, id: PosId, child: &Core, ext: &Ext) -> Child
         return c;
     }
     let backed = child.backed().map(i32::from);
-    if backed.is_some() && child.backed_plies <= BACKED_ECHO_PLIES {
+    if backed.is_some() && child.backed_plies <= echo_plies {
         c.value = backed;
         c.quality = ext.backed_nodes.max(ext.nodes_invested);
         c.plies = child.backed_plies as i64;
@@ -106,9 +113,14 @@ pub fn child_contribution(mv: Move, id: PosId, child: &Core, ext: &Ext) -> Child
 /// (v1 `_backed_children_by_parent`; its order is the database's and only
 /// orders the discrepancies, see `docs/rules-port-status.md`).
 pub fn children_of(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>) -> Vec<ChildValue> {
+    children_of_with(g, id, buf, BACKED_ECHO_PLIES)
+}
+
+/// [`children_of`] with the echo cut at `echo_plies`.
+pub fn children_of_with(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>, echo_plies: u16) -> Vec<ChildValue> {
     buf.clear();
     g.children(id, buf);
-    buf.iter().map(|e| child_contribution(e.mv, e.child, &g.core(e.child), &g.ext(e.child).unwrap_or_default())).collect()
+    buf.iter().map(|e| child_contribution_with(e.mv, e.child, &g.core(e.child), &g.ext(e.child).unwrap_or_default(), echo_plies)).collect()
 }
 
 // ---------------------------------------------------------------- showcase
