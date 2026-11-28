@@ -1,0 +1,30 @@
+[package]
+name = "av2-projection"
+description = "AtomicDB v2: the relational projection (meta.sqlite) of the log: projector, queries for the site and the API, import of v1's tables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+av2-facts.workspace = true
+av2-model.workspace = true
+# Log segments (`log::scan`, `read_segment`, `parse_body`).
+av2-store.workspace = true
+# The rows of the queue facts (kind 11): `Delta`, `Task`, `SolveTask`, `Ping`.
+av2-queue = { path = "../av2-queue" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+csv.workspace = true
+sha2.workspace = true
+hex.workspace = true
+crc32fast.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "av2-projection"
+path = "src/bin/av2-projection.rs"

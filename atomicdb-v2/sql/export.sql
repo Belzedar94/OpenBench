@@ -50,6 +50,33 @@ SET extra_float_digits = 3;  -- time_invested round-trips exactly
 \copy (SELECT * FROM atomicdb_workerping ORDER BY id) TO 'workerping.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_contributorpref ORDER BY id) TO 'contributorpref.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_workerserving ORDER BY id) TO 'workerserving.csv' WITH (FORMAT csv, HEADER true)
+-- The relational projection (meta.sqlite, crate av2-projection, docs/
+-- projection.md): `av2-projection import --csv DIR --db meta.sqlite --seq N`
+-- reads the files above it needs (campaign, campaignvote, closureprovenance,
+-- pendingclaim, trustedaccount, proofcampaign, solvetask, workerping,
+-- contributorpref, workerserving) and these.
+-- Every AnalysisTask, for the history (contributors, queues, served lists):
+-- no lease token or session (secrets of the live leases stay in the queue).
+\copy (SELECT id, position_id, generation, state, source, arm, budget_nodes, multipv, route, then_verify, requested_by, also_requested_by, backers, lane_account, queue_seq, background, machine, leased_at, lease_heartbeat_at, attempts, nodes_searched, elapsed_seconds, delivered_by, engine_sha, net_sha, created, requested_at, completed FROM atomicdb_analysistask ORDER BY id) TO 'analysistask.csv' WITH (FORMAT csv, HEADER true)
+-- Events (15M+ rows: the largest file after the graph).
+\copy (SELECT id, ts, kind, payload FROM atomicdb_dbevent ORDER BY id) TO 'dbevent.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_requestnotification ORDER BY id) TO 'requestnotification.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnamesuggestion ORDER BY id) TO 'openingnamesuggestion.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingroute) TO 'openingroute.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnamevote ORDER BY id) TO 'openingnamevote.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnameflag ORDER BY id) TO 'openingnameflag.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_backlogitem ORDER BY id) TO 'backlogitem.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_backlogsubscription ORDER BY id) TO 'backlogsubscription.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_progresssnapshot ORDER BY bucket_start) TO 'progresssnapshot.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_mainlinesnapshot ORDER BY bucket_start) TO 'mainlinesnapshot.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_rootextreme) TO 'rootextreme.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_rootrecord ORDER BY id) TO 'rootrecord.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_watchedkey) TO 'watchedkey.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_alicegame ORDER BY id) TO 'alicegame.csv' WITH (FORMAT csv, HEADER true)
+-- Not exported (docs/projection.md, "dropped"): ingestjob (below, replay
+-- only), propagationseed, proofnode, plannershadowcycle, plannershadowpick,
+-- requestlog, apirequestlog.
+
 -- The raw search payloads are the facts of the whole-history replay (plan
 -- section 7.3); 6.2M rows, ~8 GB: export separately when needed.
 -- \copy (SELECT id, task_id, position_id, payload, state, created FROM atomicdb_ingestjob ORDER BY id) TO 'ingestjob.csv' WITH (FORMAT csv, HEADER true)
