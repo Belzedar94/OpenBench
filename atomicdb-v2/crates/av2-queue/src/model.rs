@@ -263,11 +263,11 @@ pub struct SolveTask {
     #[serde(default)]
     pub solver_build: String,
     /// v1 `certificate` (the bytes live in the store's blob arena; this is
-    /// the `BlobRef` id, 0 = none), `certificate_bytes`, `certificate_nodes`,
+    /// the `BlobRef`, `NONE` = none), `certificate_bytes`, `certificate_nodes`,
     /// `certificate_format`, `survival_tau`, `survival_states`: set when a
     /// submission verifies (SOL-2).
     #[serde(default)]
-    pub certificate: u64,
+    pub certificate: av2_model::BlobRef,
     #[serde(default)]
     pub certificate_bytes: u64,
     #[serde(default)]
@@ -315,7 +315,7 @@ impl SolveTask {
             searched_nodes: 0,
             elapsed: 0.0,
             solver_build: String::new(),
-            certificate: 0,
+            certificate: av2_model::BlobRef::NONE,
             certificate_bytes: 0,
             certificate_nodes: 0,
             certificate_format: String::new(),

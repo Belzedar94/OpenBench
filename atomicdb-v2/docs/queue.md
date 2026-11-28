@@ -576,3 +576,42 @@ as `arm = X AND created >= now - 1h`, so the row leaves its old arm's count
 and joins the new arm's with its own `created`.  v2 now does the same
 (`rearm_log`, as the quality raise and the sweep revive do); v1 itself does
 not drift.  Test: `tests/selector.rs::a_promotion_moves_the_rows_hourly_entry`.
+
+## 13. Solve results (SOL-2 columns), `SOLVE_REJECTED`, REV-3.1
+
+**SolveTask columns.** `SolveSubmitReq` now carries the solver's advisory
+`pn`/`dn` and fortress telemetry, and `SolveVerdict` the rest of
+`av2_prepare::verdict::Prepared::task_fields()` (certificate bytes, nodes,
+format, survival tau and states) plus the certificate itself as a `BlobRef`
+into the store's blob arena (decision of 28-Nov: evidence never lives in
+meta.sqlite, a rebuildable view; the projection copies every SolveTask column
+except the blob).  As
+in v1 `apply_solve_result`: advisory and telemetry (when non-empty) are
+written on every submission; the certificate fields only when it verifies;
+the survival fields only for a verified `DISPROVED_WHITE_WIN`.
+`export.sql` already exports every SolveTask column (`certificate` as
+bytea: the load path stores it as a blob).
+
+**`SOLVE_REJECTED`** is written once, by the queue, with v1's payload keys
+`{task, key, reason[:500], machine}` (`key` is the position id, mapped to
+the hex key by the projection like every queue event).  Writer contract: it
+runs the rules' `apply_solve_result` only for a `Completed` submission,
+never for `Rejected` (agreed with the certs agent).
+
+**REV-3.1** `Input::DisputedReanalysis { now, pos }` (`reanalysis.rs`) is
+the task write of `_queue_disputed_reanalysis`: the highest-generation
+PENDING task of the position is raised to 2B and multipv 2 (any source), else
+a new AUTO 2B/multipv-2 task on the first generation not used from
+`max(visits, 0)` up.  No arm, no hourly ceiling, no server floor or interior
+cap.  The rules' `plan_disputed_reanalysis` (MPV-2.7, REV-1.1) decides when
+the writer sends it.
+
+**Entry points for the shim** (v1 functions its tests call directly):
+
+| v1 | v2 |
+|---|---|
+| `ingest._descend_frontier` (Q-7.5) | `Input::DescendFrontier { now, pos, account, route, background }` → `Output::Walked { status, detail }` or `Output::Expand` |
+| `ingest._next_tasks_by_proof(n)` (PN-6.6) | pure: `PnSelector { descent: &ProofDescent::new(graph, proofs, community) }.next_tasks(&q, &env, n, now)` → `MintPlan`; the write: `Input::Mint { now, plan }` (or `Input::Pool` with the selector as the writer's `Refill`) |
+| `sweep.drip` and the plan ops (Q-10.5..10.11) | `Input::Sweep16 { now, sweep: SweepOp }` |
+| idle-repair / autosolve backlog walks (Q-10.27, SOL-4.8) | `Input::HistoryWalk { now, step }` |
+| `enqueue_dn_repair` (Q-8.11) | `Input::Arm { now, step: ArmStep::DnRepair { frontier } }` |

@@ -26,11 +26,8 @@ impl QueueState {
     pub(crate) fn disputed_reanalysis(&mut self, pos: u64, now: Ms, env: &dyn QueueEnv) -> (u64, bool) {
         let top = BUDGET_LADDER[BUDGET_LADDER.len() - 1];
         let rows: Vec<&Task> = self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id)).collect();
-        let pending = rows
-            .iter()
-            .filter(|t| t.state == TState::Pending)
-            .max_by_key(|t| (t.generation, std::cmp::Reverse(t.id)))
-            .map(|t| t.id);
+        let pending =
+            rows.iter().filter(|t| t.state == TState::Pending).max_by_key(|t| (t.generation, std::cmp::Reverse(t.id))).map(|t| t.id);
         if let Some(id) = pending {
             self.update_task(id, |t| {
                 t.budget = t.budget.max(top);
@@ -38,15 +35,8 @@ impl QueueState {
             });
             return (id, false);
         }
-        let used: std::collections::BTreeSet<i32> = self
-            .idx
-            .by_pos
-            .get(&pos)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.tasks.get(id))
-            .map(|t| t.generation)
-            .collect();
+        let used: std::collections::BTreeSet<i32> =
+            self.idx.by_pos.get(&pos).into_iter().flatten().filter_map(|id| self.tasks.get(id)).map(|t| t.generation).collect();
         let mut generation = env.visits(pos).max(0);
         while used.contains(&generation) {
             generation += 1;

@@ -272,10 +272,10 @@ pub struct SolveVerdict {
     pub survival_tau: Option<i64>,
     #[serde(default)]
     pub survival_states: Option<u64>,
-    /// The certificate itself, stored by the writer as a blob (`BlobRef` id,
-    /// 0 = none); v1 keeps the bytes in `SolveTask.certificate`.
+    /// The certificate itself, stored by the writer in the store's blob arena
+    /// (owner/projection decision: never in meta.sqlite; `NONE` = none); v1 keeps the bytes in `SolveTask.certificate`.
     #[serde(default)]
-    pub certificate: u64,
+    pub certificate: av2_model::BlobRef,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -606,6 +606,20 @@ pub enum Input {
         now: Ms,
         pos: u64,
     },
+    /// Q-7.5 `_descend_frontier(pos, requested_by, route, background)` on its
+    /// own, without the request door's eligibility and ladder (v1 tests call
+    /// it directly; the door reaches it through `Request` when Q-7.6 holds).
+    /// No `BREADTH_SWAP` event: that is the door's.
+    DescendFrontier {
+        now: Ms,
+        pos: u64,
+        #[serde(default)]
+        account: String,
+        #[serde(default)]
+        route: String,
+        #[serde(default)]
+        background: bool,
+    },
 }
 
 impl Input {
@@ -650,7 +664,8 @@ impl Input {
             | Input::BacklogLoadClearWins { now, .. }
             | Input::BacklogTier { now, .. }
             | Input::ResetBacklogState { now, .. }
-            | Input::DisputedReanalysis { now, .. } => *now,
+            | Input::DisputedReanalysis { now, .. }
+            | Input::DescendFrontier { now, .. } => *now,
         }
     }
 }
@@ -706,6 +721,12 @@ pub enum Output {
     /// (EXP-1), in this order, and applies the same input again.
     Expand {
         positions: Vec<u64>,
+    },
+    /// `Input::DescendFrontier`: the walk's `RequestOutcome` (`status`
+    /// `expanded` / `saturated` and its detail).
+    Walked {
+        status: String,
+        detail: serde_json::Map<String, serde_json::Value>,
     },
     /// Q-6.42 `Adoption`.
     Adoption(crate::backlog::Adoption),

@@ -142,6 +142,18 @@ impl QueueState {
                 let (task, created) = self.disputed_reanalysis(*pos, *now, env);
                 Output::Reanalysis { task, created }
             }
+            Input::DescendFrontier { now, pos, account, route, background } => {
+                match self.descend_frontier(*pos, account, route, *background, *now, env) {
+                    crate::request::Outcome::NeedsExpansion(positions) => Output::Expand { positions },
+                    o => {
+                        let detail = match &o {
+                            crate::request::Outcome::Walked { detail, .. } => detail.clone(),
+                            _ => serde_json::Map::new(),
+                        };
+                        Output::Walked { status: o.status().to_string(), detail }
+                    }
+                }
+            }
         };
         let (deltas, events, ladder) = self.finish();
         Applied { output, deltas, events, ladder }

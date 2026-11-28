@@ -308,7 +308,7 @@ fn solve_submit(h: &mut H, id: u64, machine: &str, token: &str, outcome: &str, v
         task: id,
         token: token.into(),
         outcome: outcome.into(),
-        verdict: SolveVerdict { verified, reason: if verified { String::new() } else { "bad certificate".into() } },
+        verdict: SolveVerdict { verified, reason: if verified { String::new() } else { "bad certificate".into() }, ..Default::default() },
         ..Default::default()
     };
     match h.apply(Input::SolveSubmit(r)).output {
@@ -363,7 +363,7 @@ fn an_unverified_proof_fails() {
         task: id,
         token: g.token.clone(),
         outcome: "PROVED".into(),
-        verdict: SolveVerdict { verified: false, reason: "x".repeat(3000) },
+        verdict: SolveVerdict { verified: false, reason: "x".repeat(3000), ..Default::default() },
         ..Default::default()
     };
     let applied = h.apply(Input::SolveSubmit(r));
@@ -374,6 +374,135 @@ fn an_unverified_proof_fails() {
     assert_eq!(solve_submit(&mut h, id, "solver", &g.token, "UNKNOWN", true), SolveSubmitOut::NotLeased);
 }
 
+/// `apply_solve_result` columns (v1 `ingest.py:8769-8800`): advisory pn/dn
+/// and telemetry on every submission; the certificate, its size, node count
+/// and format only when it verifies; the survival fields only for a verified
+/// `DISPROVED_WHITE_WIN`.  `SOLVE_REJECTED` carries v1's keys.
+#[test]
+fn solve_result_columns_and_rejection_payload() {
+    let telemetry: std::collections::BTreeMap<String, f64> = [("score".to_string(), 0.5)].into();
+    let verdict = SolveVerdict {
+        verified: true,
+        certificate_bytes: 1234,
+        certificate_nodes: 77,
+        certificate_format: "solve-v1".into(),
+        survival_tau: Some(9),
+        survival_states: Some(40),
+        certificate: av2_model::BlobRef(5),
+        ..Default::default()
+    };
+    for (outcome, survival) in [("PROVED", false), ("DISPROVED_WHITE_WIN", true)] {
+        let mut h = H::new();
+        let id = solve_task(&mut h, 2_000_000, ARM_DEBT);
+        let g = acquire(&mut h, "solver", "s", None).unwrap();
+        let r = SolveSubmitReq {
+            now: h.now,
+            account: "s".into(),
+            machine: "solver".into(),
+            task: id,
+            token: g.token.clone(),
+            outcome: outcome.into(),
+            verdict: verdict.clone(),
+            advisory_pn: Some(3),
+            advisory_dn: Some(4),
+            telemetry: Some(telemetry.clone()),
+            ..Default::default()
+        };
+        h.apply(Input::SolveSubmit(r));
+        let s = h.q.solve(id).unwrap();
+        assert_eq!(
+            (s.certificate, s.certificate_bytes, s.certificate_nodes, s.certificate_format.as_str()),
+            (av2_model::BlobRef(5), 1234, 77, "solve-v1")
+        );
+        assert_eq!((s.survival_tau, s.survival_states), if survival { (Some(9), Some(40)) } else { (None, None) });
+        assert_eq!((s.advisory_pn, s.advisory_dn, s.telemetry.as_ref()), (Some(3), Some(4), Some(&telemetry)));
+    }
+    // Rejected: advisory and telemetry land, the certificate does not.
+    let mut h = H::new();
+    let id = solve_task(&mut h, 2_000_000, ARM_DEBT);
+    let g = acquire(&mut h, "solver", "s", None).unwrap();
+    let pos = h.q.solve(id).unwrap().pos;
+    let r = SolveSubmitReq {
+        now: h.now,
+        account: "s".into(),
+        machine: "solver".into(),
+        task: id,
+        token: g.token,
+        outcome: "PROVED".into(),
+        verdict: SolveVerdict {
+            verified: false,
+            reason: "PROVED without a certificate".into(),
+            certificate_bytes: 9,
+            ..Default::default()
+        },
+        advisory_pn: Some(1),
+        ..Default::default()
+    };
+    let applied = h.apply(Input::SolveSubmit(r));
+    let e = &applied.events[0];
+    assert_eq!(e.kind, "SOLVE_REJECTED");
+    assert_eq!(e.payload, serde_json::json!({"task": id, "key": pos, "reason": "PROVED without a certificate", "machine": "solver"}));
+    let s = h.q.solve(id).unwrap();
+    assert_eq!((s.certificate_bytes, s.advisory_pn, s.telemetry.is_none()), (0, Some(1), true));
+}
+
+/// REV-3.1 `_queue_disputed_reanalysis`: test_proofs.py::NewDisputedMateTests::
+/// test_new_dispute_does_not_close_and_queues_max_budget (task part),
+/// test_mate_clamp.py::WitnessRefutedTests::test_it_promotes_a_clamped_task_upwards,
+/// test_arm_rate_budget.py::UnbudgetedDoorsTests::test_the_disputed_witness_rebuy_is_never_rate_limited.
+#[test]
+fn disputed_reanalysis() {
+    let mut h = H::new();
+    // No PENDING task: a new AUTO 2B / multipv-2 task on the first free
+    // generation from `visits` up.
+    let p = h.pos();
+    h.env.info(p).visits = 3;
+    h.row(B128, |t| {
+        t.pos = p;
+        t.generation = 3;
+        t.state = TState::Completed;
+        t.completed = Some(t.created);
+    });
+    let out = h.apply(Input::DisputedReanalysis { now: h.now, pos: p }).output;
+    let Output::Reanalysis { task, created: true } = out else { panic!("{out:?}") };
+    let t = h.t(task);
+    assert_eq!((t.generation, t.budget, t.multipv, t.source, t.arm.as_str()), (4, B2, DEPTH_MULTIPV, Source::Auto, ""));
+    // A PENDING task (here a clamped 250k one): raised to 2B and depth width,
+    // whatever its source; the highest generation is the one raised.
+    let low = h.row(250_000, |t| {
+        t.pos = p;
+        t.generation = 5;
+        t.multipv = 1;
+        t.source = Source::User;
+    });
+    let out = h.apply(Input::DisputedReanalysis { now: h.now, pos: p }).output;
+    assert_eq!(out, Output::Reanalysis { task: low, created: false });
+    let t = h.t(low);
+    assert_eq!((t.budget, t.multipv, t.source), (B2, DEPTH_MULTIPV, Source::User));
+    assert_eq!(h.t(task).budget, B2, "the lower-generation row is left alone");
+    // Never rate-limited: no arm, no hourly entry.
+    let q = h.pos();
+    assert!(matches!(h.apply(Input::DisputedReanalysis { now: h.now, pos: q }).output, Output::Reanalysis { created: true, .. }));
+}
+/// `Input::DescendFrontier`: Q-7.5 called directly (the shim registers v1's
+/// `_descend_frontier` tests on it).  An unexpanded open position asks the
+/// writer to expand it; once expanded, the walk queues below it.
+#[test]
+fn descend_frontier_input() {
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.info(p).expanded = false;
+    let out = h.apply(Input::DescendFrontier { now: h.now, pos: p, account: "ann".into(), route: String::new(), background: false }).output;
+    assert_eq!(out, Output::Expand { positions: vec![p] });
+    h.env.info(p).expanded = true;
+    h.env.edge(p, "e2e4", 5000);
+    h.env.edge(p, "d2d4", 5001);
+    let out = h.apply(Input::DescendFrontier { now: h.now, pos: p, account: "ann".into(), route: String::new(), background: false }).output;
+    let Output::Walked { status, detail } = out else { panic!("{out:?}") };
+    assert_eq!(status, "expanded");
+    assert!(detail.get("children_queued").and_then(|v| v.as_u64()).unwrap_or(0) >= 1, "{detail:?}");
+    assert!(!h.q.live_tasks_of(5000).is_empty() || !h.q.live_tasks_of(5001).is_empty());
+}
 /// test_engine_debt.py::DebtIsServedLastTests / test_max_budget.py::SolveCapTests
 #[test]
 fn solve_selection_order() {
