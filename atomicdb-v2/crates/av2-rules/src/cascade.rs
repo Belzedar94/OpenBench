@@ -162,7 +162,8 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
                 }
             }
             if is_decisive(pos.status()) {
-                let opts = DtmOpts { hops: cfg.mate_support_hops, ..DtmOpts::default() };
+                // The DTM-1.1 repair only for a row this cascade already wrote.
+                let opts = DtmOpts { hops: cfg.mate_support_hops, repair: rewrites.contains_key(&key), ..DtmOpts::default() };
                 let (m, b) = mate_distance_refresh(gr, key, &pos, &kids, opts);
                 if (m, b) != (mate_of(&pos), pos.best_move) {
                     pos.mate_in = store_mate(m);

@@ -42,11 +42,17 @@ pub struct DtmOpts<'a> {
     pub loop_check: LoopCheck,
     pub overrides: Option<&'a Overrides>,
     pub hops: usize,
+    /// The DTM-1.1 deviation: replace a stored `best_move` that no longer
+    /// gives the distance.  Only for a position the caller has itself
+    /// rewritten in this batch (the cascade), where the contradiction is the
+    /// batch's own pop order; a stored state read from before the batch is
+    /// left as v1 leaves it.
+    pub repair: bool,
 }
 
 impl Default for DtmOpts<'_> {
     fn default() -> Self {
-        DtmOpts { loop_check: LoopCheck::Raise, overrides: None, hops: MATE_SUPPORT_HOPS }
+        DtmOpts { loop_check: LoopCheck::Raise, overrides: None, hops: MATE_SUPPORT_HOPS, repair: false }
     }
 }
 
@@ -75,18 +81,24 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
     let from_child = best.is_some() && derived == new_mate;
     if from_child {
         let b = best.unwrap();
-        // Deviation from v1 (golden case ...6833442): the stored move stays
-        // only while its own child still gives the distance.  v1 keeps it
-        // whenever the distance is unchanged and `b` is not certified, so a
-        // stored move whose line lengthened within the batch is left
-        // pointing at a longer mate than the node's.
+        // Deviation from v1 (golden case ...6833442): when only children
+        // give the distance, the stored move stays only while its own child
+        // still gives it.  v1 keeps it whenever the distance is unchanged and
+        // `b` is not certified, so a stored move whose line lengthened within
+        // the batch is left pointing at a longer mate than the node's.  When
+        // the node's own line gives the distance too (a MATE_PV witness,
+        // golden case ...4247874), the number does not hang on the stored
+        // move's child and v1's rule is kept as it is.  And only with
+        // `opts.repair` (the cascade, on a row it already wrote in this
+        // batch): a contradiction stored before the batch is v1's to keep.
         let stored_gives_it = kids.iter().any(|k| {
             k.mv == core.best_move
                 && k.core.status() == core.status()
                 && k.core.mate().is_some()
                 && 1 + mate_of(&k.core).unwrap() == derived.unwrap()
         });
-        if new_mate != stored || (core.best_move != b.mv && (is_verified(&b.core) || !stored_gives_it)) {
+        let own_gives_it = own.plies.is_some() && own.plies == new_mate;
+        if new_mate != stored || (core.best_move != b.mv && (is_verified(&b.core) || (opts.repair && !(stored_gives_it || own_gives_it)))) {
             return (new_mate, b.mv);
         }
     }
@@ -102,7 +114,7 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
 
 /// DTM-2.1 and DTM-3.1 `_loser_distance`.
 pub fn loser_distance(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], opts: DtmOpts) -> (Option<i64>, Move) {
-    let DtmOpts { loop_check, overrides, hops } = opts;
+    let DtmOpts { loop_check, overrides, hops, .. } = opts;
     let full = !kids.is_empty() && kids.iter().all(|k| k.core.mate().is_some());
     let own = own_witness(g, id, core);
     let stored = mate_of(core);
