@@ -76,6 +76,10 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
     if let Some(v) = ctx.setting("ATOMICDB_FRESH_CONTEXT").and_then(Value::as_bool) {
         cfg.fresh_context = v;
     }
+    // Experiment switches (not v1 settings): `av2-golden --set AV2_NOISE_CUT=false`.
+    if let Some(v) = ctx.setting("AV2_NOISE_CUT").and_then(Value::as_bool) {
+        cfg.noise_cut = v;
+    }
     if let Some(v) = ctx.setting("ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS").and_then(Value::as_bool) {
         cfg.auto_interior_deep_rungs = v;
     }
@@ -416,4 +420,284 @@ pub fn drain_batch(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> 
     }
     push_calls(ctx, calls);
     Ok(json!({"settled": rows.len().min(limit), "landings": landings.len(), "changed": changed}))
+}
+
+/// `proof.refresh_proof_numbers(seed_keys, campaigns=None,
+/// max_plies=PROOF_MAX_PLIES) -> written` on `av2-proof`
+/// (`Proofs::refresh`, the level loop of PN-4.2): the campaigns and their
+/// `ProofNode` rows come from the exported tables, rows are ordered like
+/// v1's database (`KeyOrdered`, the key), the solve gate follows
+/// `ATOMICDB_SOLVE_GATE` (off by default), and every row created or changed
+/// is written back by `(campaign, position)` (`prepare.write_proof_nodes`).
+pub fn refresh_proof_numbers(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    use av2_proof::graph::{KeyOrdered, fingerprint_order};
+    use av2_proof::{Campaign, Goal, ProofTable, Proofs, RefreshConfig};
+    let seeds = known_positions(ctx, args, 0, "seed_keys")?;
+    let empty = Vec::new();
+    let rows = |t: &str| ctx.extra.tables.get(t).and_then(Value::as_array).unwrap_or(&empty).clone();
+    // `campaigns=` (a list of ProofCampaign) refreshes exactly those; without
+    // it, the active ones (v1 `active_campaigns`).
+    let only: Option<Vec<u64>> = match args.get(1, "campaigns") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(crate::registry::items(v)?.iter().filter_map(|c| c.get("pk").and_then(Value::as_u64)).collect()),
+    };
+    let mut campaigns = Vec::new();
+    for r in rows("atomicdb_proofcampaign") {
+        let id = r.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let Some(root) = r.get("root_id").and_then(Value::as_str).and_then(|k| ctx.graph.id(k)) else { continue };
+        let active = match &only {
+            Some(ids) => ids.contains(&id),
+            None => r.get("active").and_then(Value::as_bool).unwrap_or(false),
+        };
+        campaigns.push(Campaign {
+            id: id as u32,
+            name: r.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            root,
+            goal: if r.get("goal").and_then(Value::as_str) == Some("BLACK_WIN") { Goal::BlackWin } else { Goal::WhiteWin },
+            active,
+            algorithm_version: r.get("algorithm_version").and_then(Value::as_i64).unwrap_or(1) as i32,
+            policy: r.get("repertoire_policy").cloned().unwrap_or(Value::Null),
+        });
+    }
+    campaigns.sort_by_key(|c| c.id);
+    let mut cfg = RefreshConfig::default();
+    let pint = |n: &str| ctx.constant("proof", n).and_then(Value::as_u64);
+    if let Some(v) = pint("PROOF_MAX_PLIES") {
+        cfg.max_plies = v as u32;
+    }
+    if let Some(v) = pint("PROOF_MAX_REVISITS") {
+        cfg.max_revisits = v as u8;
+    }
+    if let Some(v) = pint("PROOF_MAX_NODES") {
+        cfg.max_nodes = v;
+    }
+    if let Some(v) = pint("PROOF_CYCLE_MAX_PLIES") {
+        cfg.cycle_max_plies = v as u32;
+    }
+    if let Some(v) = args.get(2, "max_plies").and_then(Value::as_u64) {
+        cfg.max_plies = v as u32;
+    }
+    cfg.gate.enabled = ctx.setting("ATOMICDB_SOLVE_GATE").and_then(Value::as_bool).unwrap_or(false);
+    let mut proofs = Proofs::new(campaigns.clone(), cfg);
+    let mut before: std::collections::HashMap<(u32, PosId), av2_proof::Row> = std::collections::HashMap::new();
+    for c in &campaigns {
+        let mut t = ProofTable::new();
+        for r in rows("atomicdb_proofnode") {
+            if r.get("campaign_id").and_then(Value::as_u64) != Some(c.id as u64) {
+                continue;
+            }
+            let Some(id) = r.get("position_id").and_then(Value::as_str).and_then(|k| ctx.graph.id(k)) else { continue };
+            let row = av2_proof::Row {
+                pn: r.get("pn").and_then(Value::as_u64).unwrap_or(1),
+                dn: r.get("dn").and_then(Value::as_u64).unwrap_or(1),
+                expanded: r.get("expanded_in_proof").and_then(Value::as_bool).unwrap_or(false),
+                selected: r
+                    .get("selected_child")
+                    .and_then(Value::as_str)
+                    .and_then(|m| av2_model::Move::parse(m).ok())
+                    .unwrap_or(av2_model::Move::NONE),
+                born: 0,
+            };
+            t.put(id, row);
+            before.insert((c.id, id), row);
+        }
+        proofs.set_table(c.id, t);
+    }
+    let keys: Vec<u128> = (0..av2_model::GraphRead::len(&*ctx.graph))
+        .map(|i| fingerprint_order(&crate::graph::fingerprint_of(ctx.graph.key(PosId(i)))))
+        .collect();
+    let report = {
+        let g = KeyOrdered { graph: &*ctx.graph, keys: &keys };
+        proofs.refresh(&g, &seeds, 1, 0.0)
+    };
+    let mut out = Vec::new();
+    for c in &campaigns {
+        let Some(t) = proofs.table(c.id) else { continue };
+        let mut ids: Vec<PosId> = t.ids().collect();
+        ids.sort();
+        for id in ids {
+            let Some(row) = t.get(id) else { continue };
+            if before.get(&(c.id, id)).is_some_and(|b| b.same_values(&row)) {
+                continue;
+            }
+            out.push(json!({
+                "campaign_id": c.id, "position_id": ctx.graph.key(id), "pn": row.pn, "dn": row.dn,
+                "expanded_in_proof": row.expanded,
+                "selected_child": if row.selected.is_none() { Value::Null } else { Value::String(row.selected.to_uci()) },
+            }));
+        }
+    }
+    if !out.is_empty() {
+        ctx.writes.insert("atomicdb_proofnode".into(), Value::Array(out));
+    }
+    for e in &report.events {
+        let (kind, payload) = match e {
+            av2_proof::ProofEvent::Guard { campaign, reason, processed, plies, seed_count } => (
+                "PROOF_GUARD",
+                json!({"campaign": campaign, "reason": reason.v1(), "processed": processed, "plies": plies, "seed_count": seed_count}),
+            ),
+            av2_proof::ProofEvent::SolveGateDisagree { position, eval_cp, annoyance, factor } => (
+                "SOLVE_GATE_DISAGREE",
+                json!({"key": ctx.graph.key(*position), "eval_cp": eval_cp, "annoyance": annoyance, "factor": factor}),
+            ),
+        };
+        ctx.facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque { kind: kind.into(), data: av2_facts::RawJson(payload.to_string()) }));
+    }
+    Ok(json!(report.written))
+}
+
+/// A v1 `AnalysisTask` row as the preparer sends it (times in epoch ms).
+fn task_of(ctx: &Ctx<'_>, r: &Value) -> Option<av2_queue::Task> {
+    use av2_queue::{Source, TState};
+    let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let ms = |k: &str| r.get(k).and_then(Value::as_i64);
+    let pos = ctx.graph.id(r.get("position_id")?.as_str()?)?;
+    let mut t = av2_queue::Task::new(
+        r.get("id")?.as_u64()?,
+        pos.0,
+        r.get("generation").and_then(Value::as_i64).unwrap_or(0) as i32,
+        r.get("budget_nodes").and_then(Value::as_u64).unwrap_or(0),
+        ms("created").unwrap_or(0),
+    );
+    t.state = TState::from_v1(&s("state")).unwrap_or(TState::Pending);
+    t.source = Source::from_v1(&s("source")).unwrap_or(Source::Auto);
+    t.arm = s("arm");
+    t.multipv = r.get("multipv").and_then(Value::as_u64).unwrap_or(5) as u32;
+    t.route = s("route");
+    t.then_verify = r.get("then_verify").and_then(Value::as_bool).unwrap_or(false);
+    t.requested_by = s("requested_by");
+    t.also = r
+        .get("also_requested_by")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    t.lane_account = s("lane_account");
+    t.queue_seq = r.get("queue_seq").and_then(Value::as_i64).unwrap_or(0);
+    t.background = r.get("background").and_then(Value::as_bool).unwrap_or(false);
+    t.machine = s("machine");
+    t.leased_at = ms("leased_at");
+    t.heartbeat_at = ms("lease_heartbeat_at");
+    t.token = s("lease_token");
+    t.session = s("lease_session");
+    t.attempts = r.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+    t.nodes_searched = r.get("nodes_searched").and_then(Value::as_u64).unwrap_or(0);
+    t.elapsed = r.get("elapsed_seconds").and_then(Value::as_f64).unwrap_or(0.0);
+    t.delivered_by = s("delivered_by");
+    t.engine_sha = s("engine_sha");
+    t.net_sha = s("net_sha");
+    t.completed = ms("completed");
+    t.requested_at = ms("requested_at");
+    Some(t)
+}
+
+fn task_json(ctx: &Ctx<'_>, t: &av2_queue::Task) -> Value {
+    json!({
+        "id": t.id, "position_id": ctx.graph.key(PosId(t.pos)), "generation": t.generation, "state": t.state.v1(),
+        "source": t.source.v1(), "arm": t.arm, "budget_nodes": t.budget, "multipv": t.multipv, "route": t.route,
+        "then_verify": t.then_verify, "requested_by": t.requested_by, "also_requested_by": t.also, "backers": t.backers(),
+        "lane_account": t.lane_account, "queue_seq": t.queue_seq, "background": t.background, "machine": t.machine,
+        "leased_at": t.leased_at, "lease_heartbeat_at": t.heartbeat_at, "lease_token": t.token, "lease_session": t.session,
+        "attempts": t.attempts, "nodes_searched": t.nodes_searched, "elapsed_seconds": t.elapsed, "delivered_by": t.delivered_by,
+        "engine_sha": t.engine_sha, "net_sha": t.net_sha, "completed": t.completed, "created": t.created, "requested_at": t.requested_at,
+    })
+}
+
+/// The queue state of a call: v1's tasks (from the preparer) in a fresh
+/// `QueueState`, its configuration from v1's settings.
+fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
+    let mut cfg = av2_queue::QueueConfig::default();
+    let flag = |n: &str, d: bool| ctx.setting(n).and_then(Value::as_bool).unwrap_or(d);
+    cfg.breadth_swap = flag("ATOMICDB_BREADTH_SWAP", cfg.breadth_swap);
+    cfg.interior_deep_rungs = flag("ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS", cfg.interior_deep_rungs);
+    cfg.adversarial = flag("ATOMICDB_ADVERSARIAL", cfg.adversarial);
+    cfg.campaign_descent = flag("ATOMICDB_CAMPAIGN_DESCENT", cfg.campaign_descent);
+    cfg.or_clamp = flag("ATOMICDB_OR_CLAMP", cfg.or_clamp);
+    if let Some(v) = ctx.setting("ATOMICDB_SELECTOR").and_then(Value::as_str) {
+        cfg.selector = if v.eq_ignore_ascii_case("pn") { av2_queue::SelectorMode::Pn } else { av2_queue::SelectorMode::Regret };
+    }
+    let mut st = av2_queue::QueueState::new(cfg);
+    let empty = Vec::new();
+    for r in ctx.extra.prepared.get("tasks").and_then(Value::as_array).unwrap_or(&empty) {
+        if let Some(t) = task_of(ctx, r) {
+            st.import_task(t);
+        }
+    }
+    st
+}
+
+/// Hand the deltas and events of a queue input back to v1: task rows to
+/// write (`prepare.write_tasks`), events as `DBEvent`s.
+fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
+    let mut tasks = Vec::new();
+    let mut dropped = Vec::new();
+    for d in &applied.deltas {
+        match d {
+            av2_queue::Delta::Task { task } => tasks.push(task_json(ctx, task)),
+            av2_queue::Delta::DropTask { id } => dropped.push(json!(id)),
+            _ => {}
+        }
+    }
+    if !tasks.is_empty() || !dropped.is_empty() {
+        ctx.writes.insert("$tasks".into(), json!({"tasks": tasks, "dropped": dropped}));
+    }
+    for e in &applied.events {
+        ctx.facts
+            .push(av2_facts::Fact::Opaque(av2_facts::Opaque { kind: e.kind.clone(), data: av2_facts::RawJson(e.payload.to_string()) }));
+    }
+}
+
+/// `ingest.request_analysis(pos, requested_by='', route='', budget_floor=None,
+/// only_if_missing=False, one_search=False, only_unexplored=False,
+/// background=False) -> status` on `av2-queue` (`Input::Request`).
+pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let pos = args.pos(ctx.graph, 0, "pos")?;
+    let subtree = ctx.constant("ingest", "SUBTREE_REQUEST_NODES").and_then(Value::as_u64);
+    if args.bool_or(4, "only_if_missing", false)? && subtree.is_some() && args.get(3, "budget_floor").and_then(Value::as_u64) == subtree {
+        // v1: "asking for both at once is a caller's bug".
+        return Err(EntryError::Raise("ValueError", "only_if_missing asks about this node, a subtree budget about the ones below".into()));
+    }
+    let now = ctx.extra.prepared.get("now_ms").and_then(Value::as_i64).unwrap_or(0);
+    let req = av2_queue::RequestReq {
+        now,
+        account: args.str_or(1, "requested_by", "")?.to_string(),
+        pos: pos.0,
+        route: args.str_or(2, "route", "")?.to_string(),
+        budget_floor: args.get(3, "budget_floor").and_then(Value::as_u64),
+        only_if_missing: args.bool_or(4, "only_if_missing", false)?,
+        one_search: args.bool_or(5, "one_search", false)?,
+        only_unexplored: args.bool_or(6, "only_unexplored", false)?,
+        background: args.bool_or(7, "background", false)?,
+        ..Default::default()
+    };
+    let mut st = queue_of(ctx);
+    let priority: std::collections::HashMap<u64, f64> = ctx
+        .extra
+        .prepared
+        .get("priority")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((ctx.graph.id(k)?.0, v.as_f64()?))).collect())
+        .unwrap_or_default();
+    let applied = {
+        let mut env = av2_queue::GraphEnv::new(&*ctx.graph);
+        env.priority = Some(&priority);
+        st.apply(&av2_queue::Input::Request(req), &env, &mut av2_queue::NoRefill)
+    };
+    queue_back(ctx, &applied);
+    match &applied.output {
+        // v1 returns a `RequestOutcome` (a str with a `detail` mapping).
+        // The queue's detail also carries the keys the view adds (`task`,
+        // `priority`...) as nulls; `request_analysis` only attaches the ones
+        // that say something.
+        av2_queue::Output::Request(out) => {
+            const VIEW_KEYS: &[&str] = &["backed", "budget_nodes", "priority", "task", "task_state", "ahead", "retry_after"];
+            let detail: serde_json::Map<String, Value> = out
+                .detail
+                .iter()
+                .filter(|(k, v)| !v.is_null() && !VIEW_KEYS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            Ok(json!({"$outcome": out.status, "detail": detail}))
+        }
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
 }

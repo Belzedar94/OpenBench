@@ -65,20 +65,23 @@ fn backup_cascade(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
   `apply_*` helpers of the same module (e.g. the quality arm's purchases of
   the ascent: room in, `apply_purchase` out).
 
-Adapters for the rules live in `crates/av2-shim/src/adapters.rs`
-(`ingest.backup_cascade`, `ingest.backup_backed_evals` and, for golden
-cases, `propagation_queue.drain_batch`, the deferred climb, without the
-queue arms that follow it). Effects
-the rules report through `av2_rules::effects` map to v1 like this:
-`NODE_CLOSED` runs v1's `_emit_closure_events` after the write-back (its
-provenance, claims, tasks and campaigns belong to other ports), other
-events become their `DBEvent`, the proof-number refresh is a follow-up
-`proof.refresh_proof_numbers`, loops are `V1Loops` with the
-`BACKED_LOOP_MAX_SECONDS` / `BACKED_CYCLE_MAX_SECONDS` the caller had
+Adapters live in `crates/av2-shim/src/adapters.rs`:
+
+| v1 function | v2 | notes |
+|---|---|---|
+| `ingest.backup_cascade` | `av2_rules::cascade` | `report['changed']`; `NODE_CLOSED` runs v1's `_emit_closure_events` after the write-back (provenance, claims, tasks, campaigns belong to other ports); guard/cycle events as `DBEvent`s; the proof refresh is a follow-up `proof.refresh_proof_numbers` |
+| `ingest.backup_backed_evals` | `av2_rules::ascent` with `loops::V1Loops` | quality-arm purchases through a `TaskSink` fed by `prepare._quality_arm`, written back by `prepare.apply_purchase` |
+| `proof.refresh_proof_numbers` | `av2_proof::Proofs::refresh` | campaigns and `ProofNode` rows from the exported tables, v1's key order (`KeyOrdered`), `PROOF_*` constants as the test has them, solve gate from `ATOMICDB_SOLVE_GATE` (off by default); rows written back by (campaign, position) |
+| `ingest.request_analysis` | `av2_queue::QueueState::apply(Input::Request)` | tasks (epoch ms) and stored priorities from `prepare._queue`; deltas written back by `prepare.write_tasks`; returns v1's `RequestOutcome`; the both-flags `ValueError` |
+| `propagation_queue.drain_batch` | `av2_rules::climb` per closure source | golden cases; not the queue arms after the climb, the job summaries or `_after_commit` |
+
+Loops are `V1Loops` with the `BACKED_LOOP_MAX_SECONDS` / `BACKED_CYCLE_MAX_SECONDS` the caller had
 (`adapters::loops_from`; a test that mocks `_loop_at_best_exit` out gets a
 zero loop budget, which skips the rule as the mock does; one that mocks
 `_rows_that_wait` out gets `RulesConfig::waiting = false`).
 
+An adapter that must raise what v1 raises returns
+`EntryError::Raise("ValueError", message)`.
 Nothing else is needed on the Python side: `intercept` routes every name
 `av2.entries()` lists. Golden cases use two names: `propagation_queue.drain_batch`
 (a climb) and `ingest_queue.apply_job` (a landing).
@@ -165,6 +168,24 @@ Case status: `clean`, `diff`, `not_ported`, `v2_error`, `load_error`,
 `v1_error`; incomplete cases (oversize, uncaptured selects, unkeyed writes,
 capture errors) are counted with their reason.
 
+### Finding why a case differs
+
+```
+av2-golden --classify [--kind drain] PATH         # every differing case, a first class and its evidence
+av2-golden --explain CASE_ID[:KEY_PREFIX] PATH     # rows before / v1 wrote / v2 wrote, per position and child,
+                                                   # every value read twice, concurrent changes, v1 events
+AV2_GOLDEN_QUERIES=1 av2-golden --explain CASE:KEY PATH   # the statements that mention a key
+AV2_GOLDEN_EXPORT=DIR av2-golden --explain CASE PATH      # the case as JSON for the v1 oracle
+av2-golden --set AV2_NOISE_CUT=false ...           # force a setting (experiments)
+ATOMICDB_GOLDEN_ORACLE=DIR PYTHONHASHSEED=n python manage.py test atomicdb.v2shim.test_golden_v1
+```
+
+The **v1 oracle** settles a case: it loads exactly the rows v2 started
+from into the test database and runs v1's own `drain_batch` (arms off).
+v1-isolated equal to v2 and different from v1-recorded means production's
+v1 saw more than the case holds (a capture gap); v1-isolated different
+from v2 under every hash seed is a port difference. `docs/golden-report.md`
+is the classified report of the samples.
 ## Numbers (28-Nov, Windows tower, release build)
 
 Golden cases copied from production (9 files, 16 MB compressed, 532 cases:
@@ -203,3 +224,19 @@ repetition tests (`test_loop_best_exit` 17, `test_backprop_repetition` 8,
 `test_cycle_disambiguation` 3, `test_pointer_loop_grounding` 2,
 `test_backup_echo` 1, `test_stale_backed_sweep` 1): the adapters run
 `NoLoops` because steps 11-14 are not ported.
+
+### 28-Nov, second round
+
+With `proof.refresh_proof_numbers`, `ingest.request_analysis` and
+`V1Loops` added: **234 of 1,314 portable tests pass on v2** (refresh 92
+tests, cascade 38, ascent 122, request 30 route to v2), 9 `v2-fail`, 1,051
+`v1-only`, 0 broken. The 9: four patch v1 internals to switch a rule off
+or spy on it (`_loop_at_best_exit`, `_without_the_rule`), two exercise a
+wall-clock loop budget (D1), two need the breadth swap's expansion (stage
+(a)), one the carried cut (BKD-9.2).
+
+Golden, fresh sample (5,148 cases, 135 MB): echo 5,147 clean (1 v1
+error); climbs on v2 1,003 of 1,065 clean. `docs/golden-report.md` has the
+classification of the 62 (v1 oracle: 44 capture gaps, 10 v1
+nondeterminism, 2 carried cuts, 1 unsettled, 1 port difference sent to
+rules-core with a failing test, 4 tie orders).

@@ -8,5 +8,6 @@
 //! field by field, classifying every difference.
 
 pub mod case;
+pub mod explain;
 pub mod read;
 pub mod replay;

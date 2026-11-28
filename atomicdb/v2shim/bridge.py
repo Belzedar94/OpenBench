@@ -216,6 +216,9 @@ def decode(value, alias=None):
             return {_hashable(decode(v, alias)) for v in value['$set']}
         if '$tuple' in value and len(value) == 1:
             return tuple(decode(v, alias) for v in value['$tuple'])
+        if '$outcome' in value:
+            from ..ingest import RequestOutcome
+            return RequestOutcome(value['$outcome'], **decode(value.get('detail') or {}, alias))
         if '$float' in value and len(value) == 1:
             return float(value['$float'])
         return {k: decode(v, alias) for k, v in value.items()}
@@ -306,7 +309,8 @@ def write_back(name, reply, args, kwargs, alias):
         out = writes.pop('$out', None) or {}
         calls = writes.pop('$calls', None) or []
         if writes:
-            hook = WRITEBACK.get(name)
+            from . import prepare
+            hook = WRITEBACK.get(name) or prepare.WRITEBACK.get(name)
             if hook is not None:
                 hook(writes, alias)
             else:
@@ -431,6 +435,9 @@ class Stats:
 
 STATS = Stats()
 
+# Exceptions an entry may ask the adapter to raise (`EntryError::Raise`).
+RAISABLE = {'ValueError': ValueError, 'KeyError': KeyError, 'LookupError': LookupError}
+
 
 def call_v2(name, args=(), kwargs=None, alias=None):
     """Run the v2 entry ``name`` on the current database's rows."""
@@ -459,6 +466,8 @@ def call_v2(name, args=(), kwargs=None, alias=None):
         if not reply.get('ok'):
             error = V2Error(name, reply.get('error'), reply.get('message'),
                             reply.get('issues'))
+            if reply.get('error') == 'raise' and reply.get('exception') in RAISABLE:
+                raise RAISABLE[reply['exception']](reply.get('message'))
             STATS.v2_errors.append({'name': name, 'code': error.code,
                                     'message': (error.message or '')[:500]})
             raise error
