@@ -18,7 +18,7 @@
 //! | `D2-noise-cut` | `backed_eval` within the noise cut (`epsilon_cp`), with the `backed_*` columns that follow; only once D2 is enabled in v2 |
 //! | `D3-tie-order` | `best_move` / `backed_move` where v1's and v2's moves lead to children that stand equal (status, `mate_in`, best known eval) |
 //! | `D4-claim-on-edge` | `eval_cp` of an open position no search has reached (a claim: `nodes_invested` and `backed_nodes` 0 on both sides) |
-//! | `DEV-366-own-witness` | the documented deviation of #366: `best_move` of a MATE_PV closure with the same `mate_in` on both sides |
+//! | `DEV-DTM-1` | the documented deviation of DTM-1.1 (`docs/rules-port-status.md`, "Documented deviations"): P decisive with the same `mate_in` m on both sides, v1's `best_move` child (v1's row) of P's status with `mate_in` != m - 1, v2's (v2's row) with m - 1; `backed_move` may differ the same way |
 //! | `listed:<id>` | an entry of the file's `listed` array (a key, a field, values) |
 //!
 //! Served differences that follow from an explained stored difference of
@@ -80,11 +80,11 @@ pub const DECISION: &str = "decision";
 pub const D2_NOISE_CUT: &str = "D2-noise-cut";
 pub const D3_TIE_ORDER: &str = "D3-tie-order";
 pub const D4_CLAIM: &str = "D4-claim-on-edge";
-pub const DEV_366: &str = "DEV-366-own-witness";
+pub const DEV_DTM_1: &str = "DEV-DTM-1";
 pub const UNEXPLAINED: &str = "unexplained";
 
 /// Every built-in class, in report order.
-pub const CLASSES: &[&str] = &[D1_MATE_PROOF, D1_WALK_BUDGET, DECISION, D2_NOISE_CUT, D3_TIE_ORDER, D4_CLAIM, DEV_366];
+pub const CLASSES: &[&str] = &[D1_MATE_PROOF, D1_WALK_BUDGET, DECISION, D2_NOISE_CUT, D3_TIE_ORDER, D4_CLAIM, DEV_DTM_1];
 
 impl Expectations {
     pub fn load(path: &std::path::Path) -> Result<Expectations, String> {
@@ -148,7 +148,7 @@ fn served_follow(class: &str, path: &str, what: &str) -> bool {
     let at = |p: &str| path == p || path.starts_with(&format!("{p}.")) || path.starts_with(&format!("{p}["));
     match class {
         D1_MATE_PROOF => at("$.trust"),
-        D3_TIE_ORDER | DEV_366 => at("$.best_move") || (path == "$.moves" && what.contains("row order")),
+        D3_TIE_ORDER | DEV_DTM_1 => at("$.best_move") || (path == "$.moves" && what.contains("row order")),
         D2_NOISE_CUT => at("$.score") || at("$.backed_plies") || at("$.best_move") || (path == "$.moves" && what.contains("row order")),
         D4_CLAIM => at("$.point") || at("$.score"),
         _ => false,
@@ -190,8 +190,19 @@ pub fn classify(a: &Attempt, exp: &Expectations, day: &str) -> Verdict {
         text(r, "status").unwrap_or("UNKNOWN") == "UNKNOWN" && int(r, "nodes_invested") == Some(0) && int(r, "backed_nodes") == Some(0)
     };
     let claim = unsearched(r1) && unsearched(r2);
-    // DEV-366: best_move of a MATE_PV closure whose distance both sides agree on.
-    let own_witness = text(r1, "closure") == Some("MATE_PV") && text(r2, "closure") == Some("MATE_PV") && same("status") && same("mate_in");
+    // DEV-DTM-1 (rules-port-status.md, "Documented deviations"): P decisive
+    // with the same mate_in m on both sides; v1's move leads to a child of
+    // P's status whose mate_in is not m - 1, v2's to one whose mate_in is.
+    let dtm = (|| {
+        let st = text(r1, "status").filter(|s| *s != "UNKNOWN")?;
+        let m = int(r1, "mate_in")?;
+        if text(r2, "status") != Some(st) || int(r2, "mate_in") != Some(m) {
+            return None;
+        }
+        let (c1, c2) = (a.evidence.v1_best.as_ref()?, a.evidence.v2_best.as_ref()?);
+        Some(c1.status.as_deref() == Some(st) && c1.mate_in != Some(m - 1) && c2.status.as_deref() == Some(st) && c2.mate_in == Some(m - 1))
+    })()
+    .unwrap_or(false);
 
     let mut per: Vec<Option<String>> = a
         .diffs
@@ -201,7 +212,7 @@ pub fn classify(a: &Attempt, exp: &Expectations, day: &str) -> Verdict {
                 ("row", "proof") if mate_proof => Some(D1_MATE_PROOF),
                 ("row", "clock_slack" | "won_line") if mate_proof => Some(D1_MATE_PROOF),
                 ("row", "best_move" | "backed_move") if a.evidence.tie == Some(true) => Some(D3_TIE_ORDER),
-                ("row", "best_move") if own_witness => Some(DEV_366),
+                ("row", "best_move" | "backed_move") if dtm => Some(DEV_DTM_1),
                 ("row", "backed_eval" | "backed_nodes" | "backed_plies" | "backed_move") if noise => Some(D2_NOISE_CUT),
                 ("row", "eval_cp") if claim => Some(D4_CLAIM),
                 _ => None,
@@ -269,7 +280,7 @@ mod tests {
             v2_hash: 2,
             body: true,
             diffs,
-            evidence: Evidence { v1_row: Some(row(r1)), v2_row: Some(row(r2)), tie },
+            evidence: Evidence { v1_row: Some(row(r1)), v2_row: Some(row(r2)), tie, ..Evidence::default() },
         }
     }
 
@@ -305,15 +316,41 @@ mod tests {
     }
 
     #[test]
-    fn ties_own_witness_noise_and_claims() {
+    fn ties_dtm_deviation_noise_and_claims() {
         let all = exp(CLASSES);
         let tie = attempt(vec![d("row", "best_move", json!("f7f8q"), json!("f7f8r"))], json!({}), json!({}), Some(true));
         assert_eq!(classify(&tie, &all, "x").classes, vec![D3_TIE_ORDER.to_string()]);
         let no_tie = attempt(vec![d("row", "best_move", json!("f7f8q"), json!("f7f8r"))], json!({}), json!({}), Some(false));
         assert!(!classify(&no_tie, &all, "x").explained);
-        let mate = json!({"closure": "MATE_PV", "status": "WHITE_WIN", "mate_in": 19});
-        let own = attempt(vec![d("row", "best_move", json!("c1e3"), json!("f1d1"))], mate.clone(), mate, Some(false));
-        assert_eq!(classify(&own, &all, "x").classes, vec![DEV_366.to_string()]);
+        // DEV-DTM-1: `…5027665`, v1 27 next to a mate in 31 through c5c6; v2 f5g6.
+        let p = json!({"closure": "MINIMAX", "status": "WHITE_WIN", "mate_in": 27});
+        let child = |mv: &str, mate: i64| crate::obs::BestChild {
+            mv: mv.into(),
+            key: "c".into(),
+            status: Some("WHITE_WIN".into()),
+            mate_in: Some(mate),
+        };
+        let mut dtm = attempt(
+            vec![d("row", "best_move", json!("c5c6"), json!("f5g6")), d("row", "backed_move", json!("c5c6"), json!("f5g6"))],
+            p.clone(),
+            p.clone(),
+            Some(false),
+        );
+        dtm.evidence.v1_best = Some(child("c5c6", 30));
+        dtm.evidence.v2_best = Some(child("f5g6", 26));
+        assert_eq!(classify(&dtm, &all, "x").classes, vec![DEV_DTM_1.to_string()]);
+        // v1's row is consistent (its move gives the distance): not the deviation.
+        let mut fine = dtm.clone();
+        fine.evidence.v1_best = Some(child("c5c6", 26));
+        assert!(!classify(&fine, &all, "x").explained);
+        // the distance itself differs: not the deviation.
+        let mut far = dtm.clone();
+        far.evidence.v2_row = Some(row(json!({"status": "WHITE_WIN", "mate_in": 25})));
+        assert!(!classify(&far, &all, "x").explained);
+        // without v1's child row nothing is assumed
+        let mut blind = dtm.clone();
+        blind.evidence.v1_best = None;
+        assert!(!classify(&blind, &all, "x").explained);
         let noise = attempt(
             vec![d("row", "backed_eval", json!(120), json!(127)), d("row", "backed_plies", json!(3), json!(5))],
             json!({}),

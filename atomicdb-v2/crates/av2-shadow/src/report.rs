@@ -305,7 +305,7 @@ fn class_title(c: &str) -> &str {
         "D2-noise-cut" => "D2 noise cut",
         "D3-tie-order" => "D3 tie order",
         "D4-claim-on-edge" => "D4 claim on the edge",
-        "DEV-366-own-witness" => "#366 documented deviation",
+        "DEV-DTM-1" => "DEV-DTM-1 (v1 move contradicts its distance)",
         other => other,
     }
 }

@@ -51,7 +51,7 @@ fn a_perturbed_store_is_classified() {
     let r = &demo.report;
     eprintln!("{}", report::markdown(r, &demo.gate));
     // Every shape was found in the fixture.
-    for c in [classify::D1_MATE_PROOF, classify::D3_TIE_ORDER, classify::DEV_366, classify::D4_CLAIM, classify::UNEXPLAINED] {
+    for c in [classify::D1_MATE_PROOF, classify::D3_TIE_ORDER, classify::DEV_DTM_1, classify::D4_CLAIM, classify::UNEXPLAINED] {
         assert!(demo.perturbed.by_class.contains_key(c), "no position for {c}");
     }
     // Each perturbed position settled in its class.

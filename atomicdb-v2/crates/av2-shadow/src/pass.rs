@@ -188,6 +188,45 @@ pub fn sample(cfg: &Config, state: &State, now: u64, v2r: &dyn V2Read, touched: 
     out
 }
 
+/// For each attempt whose `best_move` differs, the child each side's move
+/// leads to, as that side holds it: v1's child row comes from v1 (one more
+/// read by key for the children the batch did not hold), v2's from v2.
+fn best_children(attempts: &mut [Attempt], batch: &crate::v1::Batch, inp: &mut Inputs<'_>, errors: &mut Vec<String>) {
+    let mut want: Vec<(usize, String, String)> = Vec::new();
+    for (i, a) in attempts.iter().enumerate() {
+        if let Some(d) = a.diffs.iter().find(|d| d.what == "row" && d.field == "best_move")
+            && let (Some(m1), Some(m2)) = (d.v1.as_str(), d.v2.as_str())
+        {
+            want.push((i, m1.to_string(), m2.to_string()));
+        }
+    }
+    if want.is_empty() {
+        return;
+    }
+    let v1_child = |key: &str, mv: &str| batch.edges.get(key).and_then(|e| e.get(mv)).cloned();
+    let mut missing: Vec<String> =
+        want.iter().filter_map(|(i, m1, _)| v1_child(&attempts[*i].key, m1)).filter(|c| !batch.rows.contains_key(c)).collect();
+    missing.sort();
+    missing.dedup();
+    let mut extra = std::collections::HashMap::new();
+    for part in missing.chunks(BATCH_KEYS) {
+        match inp.v1_rows.read(part) {
+            Ok(b) => extra.extend(b.rows),
+            Err(e) => errors.push(format!("v1 read of {} best-move children: {e}", part.len())),
+        }
+    }
+    for (i, m1, m2) in want {
+        let a = &mut attempts[i];
+        if let Some(c) = v1_child(&a.key, &m1)
+            && let Some(row) = batch.rows.get(&c).or_else(|| extra.get(&c))
+        {
+            a.evidence.v1_best = Some(crate::obs::BestChild::of_row(&m1, &c, row));
+        }
+        let key = a.key.clone();
+        a.evidence.v2_best = with(inp.v2, |src| v2::best_child(src.graph(), &key, &m2));
+    }
+}
+
 /// Compare `keys` now and return the attempts (nothing written).
 pub fn compare_keys(
     keys: &[(String, Source)],
@@ -200,6 +239,7 @@ pub fn compare_keys(
     let mut attempts = Vec::with_capacity(keys.len());
     let (mut v1_last, mut v2_last) = (None, None);
     for chunk in keys.chunks(BATCH_KEYS) {
+        let first = attempts.len();
         let names: Vec<String> = chunk.iter().map(|(k, _)| k.clone()).collect();
         let batch = match inp.v1_rows.read(&names) {
             Ok(b) => b,
@@ -260,6 +300,7 @@ pub fn compare_keys(
                 evidence,
             });
         }
+        best_children(&mut attempts[first..], &batch, inp, errors);
         v1_last = batch.ids.clone();
         v2_last = v2_ids;
     }

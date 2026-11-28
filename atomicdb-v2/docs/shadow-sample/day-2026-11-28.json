@@ -2,7 +2,7 @@
   "day": "2026-11-28",
   "status": "dirty",
   "generated_unix": 1795868000,
-  "expectations": "f155fb2e48a50f9f",
+  "expectations": "5d3dbf43435cae6e",
   "passes": 2,
   "failed_passes": 0,
   "attempts": 4126,
@@ -23,7 +23,7 @@
     "D1-mate-proof": 1,
     "D3-tie-order": 1,
     "D4-claim-on-edge": 1,
-    "DEV-366-own-witness": 1
+    "DEV-DTM-1": 1
   },
   "behind_jobs_max": null,
   "behind_jobs_median": null,
@@ -184,28 +184,21 @@
         ]
       }
     ],
-    "DEV-366-own-witness": [
+    "DEV-DTM-1": [
       {
-        "key": "610050a81f17c283177d5f91d8fec4add9007a52e57b1edcec59aa67c690ab26",
+        "key": "21179209770256d1941d0f354a37dc7866f2ae6e515aa8ddb82ea9ea3441d801",
         "source": "fixture",
         "at_unix": 1795867900,
         "classes": [
-          "DEV-366-own-witness"
+          "DEV-DTM-1"
         ],
         "fields": [
           {
             "what": "row",
             "field": "best_move",
-            "v1": "g8f6",
-            "v2": "f7f6",
-            "class": "DEV-366-own-witness"
-          },
-          {
-            "what": "body",
-            "field": "$.best_move",
-            "v1": "\"g8f6\"",
-            "v2": "\"f7f6\"",
-            "class": "DEV-366-own-witness"
+            "v1": "d1h5",
+            "v2": "f1b5",
+            "class": "DEV-DTM-1"
           }
         ]
       }

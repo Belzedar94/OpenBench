@@ -243,6 +243,8 @@ impl crate::pass::V2Read for FixtureV2 {
 #[derive(Clone, Debug, Default)]
 pub struct Perturbed {
     pub by_class: BTreeMap<&'static str, String>,
+    /// `(key, move)`: the `best_move` to give that position in v1's rows.
+    pub v1_best_move: Option<(String, String)>,
 }
 
 fn standing(g: &dyn GraphRead, id: PosId) -> (u8, Option<u16>, Option<i32>) {
@@ -255,22 +257,37 @@ fn standing(g: &dyn GraphRead, id: PosId) -> (u8, Option<u16>, Option<i32>) {
 /// - `D1-mate-proof`: a decisive ENGINE proof becomes ANDOR;
 /// - `D3-tie-order`: `best_move` (and `backed_move` if equal) moves to a
 ///   child that stands equal;
-/// - `DEV-366-own-witness`: `best_move` of a MATE_PV closure moves to a
-///   child that does not stand equal;
+/// - `DEV-DTM-1`: on **v1's** side, `best_move` of a decisive position moves
+///   to a child of the same status whose `mate_in` is not `mate_in - 1`
+///   (a v1 row that contradicts itself; v2 keeps the move the distance
+///   comes from): returned in [`Perturbed::v1_best_move`] for the caller's
+///   v1 rows;
 /// - `D4-claim-on-edge`: an unsearched child's claimed `eval_cp` is dropped;
 /// - `unexplained`: a `backed_eval` moves by 37 cp.
 pub fn perturb(store: &mut Store, g: &Golden) -> Result<Perturbed, String> {
     let reader = store.reader();
-    let plan: Vec<(&'static str, String, av2_model::Core)> = reader.read(|v| plan(v, g));
+    let plan: Vec<(&'static str, String, Change)> = reader.read(|v| plan(v, g));
     let mut b = store.batch();
     let mut out = Perturbed::default();
-    for (class, key, core) in plan {
-        let id = id_of(&b, &key).ok_or("planned key not in the store")?;
-        b.put_core(id, core).map_err(|e| e.to_string())?;
+    for (class, key, change) in plan {
+        match change {
+            Change::V2(core) => {
+                let id = id_of(&b, &key).ok_or("planned key not in the store")?;
+                b.put_core(id, core).map_err(|e| e.to_string())?;
+            }
+            Change::V1BestMove(mv) => out.v1_best_move = Some((key.clone(), mv.to_uci())),
+        }
         out.by_class.insert(class, key);
     }
     store.commit(b, &[]).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// One planned change.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    V2(av2_model::Core),
+    V1BestMove(Move),
 }
 
 /// What [`demo`] did and found.
@@ -314,6 +331,9 @@ pub fn demo(out: &Path, store_dir: &Path, t0: u64, exp: &crate::classify::Expect
     };
     shift(&mut store, &caught_up, 5)?;
     let mut v1 = g.v1();
+    if let Some((key, mv)) = &perturbed.v1_best_move {
+        v1.rows.get_mut(key).ok_or("DEV-DTM-1 key")?.insert("best_move".into(), Value::String(mv.clone()));
+    }
     let v2 = FixtureV2 { reader: store.reader(), searched: g.searched.clone() };
     let rules = crate::compare::BodyRules::default_rules()?;
     let mut cfg = crate::pass::Config {
@@ -364,7 +384,7 @@ pub fn demo(out: &Path, store_dir: &Path, t0: u64, exp: &crate::classify::Expect
     Ok(Demo { perturbed, caught_up, moving, passes, report, gate })
 }
 
-fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, av2_model::Core)> {
+fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, Change)> {
     let mut out = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
     let mut buf = Vec::new();
@@ -377,12 +397,12 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, av2_model::
         let mut c = v.core(id);
         if c.proof() == Proof::Engine && !c.is_open() {
             c.set_status(c.status(), c.closure(), Proof::AndOr);
-            out.push((crate::classify::D1_MATE_PROOF, k.clone(), c));
+            out.push((crate::classify::D1_MATE_PROOF, k.clone(), Change::V2(c)));
             used.insert(k.clone());
             break;
         }
     }
-    // D3 and DEV-366
+    // D3 and DEV-DTM-1
     let mut tie_done = false;
     let mut own_done = false;
     for k in &sorted {
@@ -407,18 +427,27 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, av2_model::
                 n.backed_move = alt.mv;
             }
             n.best_move = alt.mv;
-            out.push((crate::classify::D3_TIE_ORDER, k.clone(), n));
+            out.push((crate::classify::D3_TIE_ORDER, k.clone(), Change::V2(n)));
             used.insert(k.clone());
             tie_done = true;
             continue;
         }
+        // DEV-DTM-1 is a v1 row whose move contradicts its distance: made on
+        // v1's side (v2 keeps the move the distance comes from).
+        let m = c.mate();
+        let gives = |e: &Edge| {
+            let cc = v.core(e.child);
+            cc.status() == c.status() && m.is_some_and(|m| cc.mate() == Some(m.wrapping_sub(1)))
+        };
         if !own_done
-            && c.closure() == av2_model::Closure::MatePv
-            && let Some(alt) = buf.iter().find(|e| e.mv != best.mv && standing(v, e.child) != want)
+            && !c.is_open()
+            && gives(&best)
+            && let Some(alt) = buf.iter().find(|e| {
+                let cc = v.core(e.child);
+                e.mv != best.mv && cc.status() == c.status() && cc.mate().is_some() && !gives(e)
+            })
         {
-            let mut n = c;
-            n.best_move = alt.mv;
-            out.push((crate::classify::DEV_366, k.clone(), n));
+            out.push((crate::classify::DEV_DTM_1, k.clone(), Change::V1BestMove(alt.mv)));
             used.insert(k.clone());
             own_done = true;
         }
@@ -439,7 +468,7 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, av2_model::
             let Some(id) = id_of(v, k) else { continue };
             let mut c = v.core(id);
             c.eval_cp = NO_CP;
-            out.push((crate::classify::D4_CLAIM, k.clone(), c));
+            out.push((crate::classify::D4_CLAIM, k.clone(), Change::V2(c)));
             used.insert(k.clone());
             break;
         }
@@ -450,7 +479,7 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, av2_model::
         let mut c = v.core(id);
         if !used.contains(k) && c.backed().is_some() && c.is_open() {
             c.backed_eval = c.backed_eval.saturating_add(37);
-            out.push((crate::classify::UNEXPLAINED, k.clone(), c));
+            out.push((crate::classify::UNEXPLAINED, k.clone(), Change::V2(c)));
             break;
         }
     }

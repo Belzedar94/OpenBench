@@ -58,6 +58,22 @@ pub fn tie(g: &dyn GraphRead, key: &str, a: &str, b: &str) -> Option<bool> {
     Some(standing(&g.core(ca)) == standing(&g.core(cb)))
 }
 
+/// The child move `mv` of `key` leads to in v2, with its status and `mate_in`.
+pub fn best_child(g: &dyn GraphRead, key: &str, mv: &str) -> Option<crate::obs::BestChild> {
+    let id = id_of(g, key)?;
+    let m = Move::parse(mv).ok()?;
+    let mut buf = Vec::new();
+    g.children(id, &mut buf);
+    let c = buf.iter().find(|e| e.mv == m)?.child;
+    let core = g.core(c);
+    Some(crate::obs::BestChild {
+        mv: mv.into(),
+        key: key_of(g, c),
+        status: Some(core.status().v1().to_string()),
+        mate_in: core.mate().map(i64::from),
+    })
+}
+
 /// `n` distinct keys drawn uniformly over v2's ids (deterministic in `seed`).
 pub fn random_keys(g: &dyn GraphRead, n: usize, seed: u64) -> Vec<String> {
     let len = g.len();

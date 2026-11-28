@@ -116,8 +116,16 @@ after it.
 | `D2-noise-cut` | `backed_eval` within 10 cp, with the `backed_*` columns, `$.score`, `$.backed_plies`, `$.best_move`, the row order | **no**: turn on with D2's flag |
 | `D3-tie-order` | `best_move` / `backed_move` where both moves lead to children that stand equal (status, `mate_in`, best known eval), read on v2's graph; `$.best_move` and the row order follow | yes |
 | `D4-claim-on-edge` | `eval_cp` of an open position no search reached (`nodes_invested`, `backed_nodes` 0 on both sides); `$.point`, `$.score` follow | yes |
-| `DEV-366-own-witness` | `best_move` of a MATE_PV closure with the same `status` and `mate_in` on both sides (the open deviation of #366) | yes, until rules-core fixes it |
+| `DEV-DTM-1` | the documented deviation of `docs/rules-port-status.md` ("Documented deviations"): P decisive with the same `mate_in` m on both sides and another `best_move`; v1's move leads to a child (v1's row) of P's status with `mate_in` != m - 1, v2's to one (v2's row) with m - 1; `backed_move` may differ the same way. The pass reads v1's child row by key for every `best_move` difference | yes (owner, 28-Nov: keep) |
 | `listed:<id>` | entries of `listed` (any of key, what, field, v1, v2, until) | |
+
+New entries of the "Documented deviations" section become classes here
+(code plus an entry in `expected.json`), each with its signature tested.
+Two expected sources of difference need no class of their own: the mate
+proof's budget (v2's step count against production's 1.0 s gives more ANDOR
+certifications in v2) is `D1-mate-proof`; EXP-1.2 was deployed to v1 on
+28-Nov, so both sides should agree there and any difference is reported as
+unexplained.
 
 Everything else is **unexplained**. The capture artefacts of the golden
 cases (concurrent reads, edges inserted mid-batch, post-commit rechecks,
@@ -153,10 +161,11 @@ schedules it, e.g. 00:30 UTC).
 ## Development: the golden fixture
 
 `av2-shadow demo --out DIR` builds a real store from the api-golden
-fixture's 4,139 rows and 3,943 edges (`tests/golden/v1-20261128/`), checks
+fixture's 4,117 rows and 3,943 edges (`tests/golden/v1-20261128/`), checks
 it against the fixture (v1 = the rows and the 196 recorded answers of the
-consistent positions), perturbs one position per class (D1, D3, DEV-366, D4,
-one unexplained `backed_eval`), changes one position in v2 for the first
+consistent positions), perturbs one position per class (D1, D3, D4 and one
+unexplained `backed_eval` in v2; DEV-DTM-1 in v1, a move that contradicts
+its distance), changes one position in v2 for the first
 pass only (`caught_up`) and one in v1 between the passes (`moving`), runs
 two passes 700 s apart and writes the day's report. `tests/demo.rs` runs the
 same and checks that each perturbed position lands in its class, that an

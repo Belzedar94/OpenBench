@@ -27,9 +27,9 @@
    "active": true,
    "why": "Owner decision D4: claims stored on the edge of the search that made them, not as the child's eval_cp. Applies to children no search reached (nodes_invested and backed_nodes 0)."
   },
-  "DEV-366-own-witness": {
+  "DEV-DTM-1": {
    "active": true,
-   "why": "Documented deviation of #366 (golden-report.md, fixture own-witness-4247874.json, test ignored until fixed): v2 rewrites best_move of a MATE_PV closure when another child ties the distance; v1 keeps the stored move. Turn off when rules-core fixes it."
+   "why": "Documented deviation DEV-DTM-1 (docs/rules-port-status.md, 'Documented deviations'; owner, 28-Nov: keep). DTM-1.1: P decisive with the same mate_in m in v1 and v2, P's best_move differs; v1's move leads to a child of P's status with mate_in != m - 1 (v1's row contradicts itself), v2's to one with m - 1. backed_move may differ the same way. Golden cases ...5027665, ...5868353."
   }
  },
  "listed": []

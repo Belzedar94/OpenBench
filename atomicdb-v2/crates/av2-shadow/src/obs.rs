@@ -102,11 +102,37 @@ pub struct Evidence {
     /// `mate_in`, best known eval), read on v2's graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tie: Option<bool>,
+    /// For a `best_move` difference: the child each side's move leads to,
+    /// as that side holds it (v1's child row from v1, v2's from v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v1_best: Option<BestChild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_best: Option<BestChild>,
+}
+
+/// The child a `best_move` leads to.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct BestChild {
+    pub mv: String,
+    pub key: String,
+    pub status: Option<String>,
+    pub mate_in: Option<i64>,
+}
+
+impl BestChild {
+    pub fn of_row(mv: &str, key: &str, row: &Row) -> BestChild {
+        BestChild {
+            mv: mv.into(),
+            key: key.into(),
+            status: row.get("status").and_then(Value::as_str).map(str::to_string),
+            mate_in: row.get("mate_in").and_then(Value::as_i64),
+        }
+    }
 }
 
 impl Evidence {
     pub fn is_empty(&self) -> bool {
-        self.v1_row.is_none() && self.v2_row.is_none() && self.tie.is_none()
+        self.v1_row.is_none() && self.v2_row.is_none() && self.tie.is_none() && self.v1_best.is_none() && self.v2_best.is_none()
     }
 }
 
