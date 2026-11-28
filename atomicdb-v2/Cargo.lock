@@ -337,6 +337,7 @@ dependencies = [
  "av2-proof",
  "av2-queue",
  "av2-rules",
+ "av2-shadow",
  "av2-store",
  "av2-tools",
  "av2-web",

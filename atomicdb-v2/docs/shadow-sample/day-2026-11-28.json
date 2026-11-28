@@ -2,10 +2,10 @@
   "day": "2026-11-28",
   "status": "dirty",
   "generated_unix": 1795868000,
-  "expectations": "5d3dbf43435cae6e",
+  "expectations": "2991523e8de5a424",
   "passes": 2,
   "failed_passes": 0,
-  "attempts": 4126,
+  "attempts": 4127,
   "positions": 4117,
   "positions_by_source": {
     "fixture": 4117
@@ -14,15 +14,15 @@
   "outcomes": {
     "caught_up": 1,
     "moving": 1,
-    "same": 4109,
-    "settled": 6
+    "same": 4108,
+    "settled": 7
   },
-  "settled_explained": 4,
+  "settled_explained": 5,
   "unexplained": 2,
   "by_class": {
     "D1-mate-proof": 1,
     "D3-tie-order": 1,
-    "D4-claim-on-edge": 1,
+    "D4-claim-on-edge": 2,
     "DEV-DTM-1": 1
   },
   "behind_jobs_max": null,
@@ -63,7 +63,6 @@
       "source": "fixture",
       "at_unix": 1795867900,
       "classes": [
-        "D1-walk-budget",
         "unexplained"
       ],
       "fields": [
@@ -72,7 +71,7 @@
           "field": "$.moves[0].score",
           "v1": "-131",
           "v2": "-94",
-          "class": "D1-walk-budget"
+          "class": "unexplained"
         },
         {
           "what": "body",
@@ -153,7 +152,7 @@
     ],
     "D4-claim-on-edge": [
       {
-        "key": "0c7477ab267809f2e8cf86fc274988dbf1eb3be2391828defce7df14a6894dce",
+        "key": "015383f0e2ea42e55c7589b3edec7ec3271f14286f2e3ffa19df205084f13464",
         "source": "fixture",
         "at_unix": 1795867900,
         "classes": [
@@ -163,22 +162,39 @@
           {
             "what": "row",
             "field": "eval_cp",
-            "v1": 349,
+            "v1": -296,
             "v2": null,
             "class": "D4-claim-on-edge"
-          },
+          }
+        ]
+      },
+      {
+        "key": "b8d592399c3980e2b3e8822eed0278c2a236c71af2368071cf4898e3b0effddf",
+        "source": "fixture",
+        "at_unix": 1795867900,
+        "classes": [
+          "D4-claim-on-edge"
+        ],
+        "fields": [
           {
             "what": "body",
-            "field": "$.score",
-            "v1": "int 349",
+            "field": "$.moves[3].score",
+            "v1": "int -296",
             "v2": "null null",
             "class": "D4-claim-on-edge"
           },
           {
             "what": "body",
-            "field": "$.point",
-            "v1": "int 349",
+            "field": "$.moves[3].point",
+            "v1": "int -296",
             "v2": "null null",
+            "class": "D4-claim-on-edge"
+          },
+          {
+            "what": "body",
+            "field": "$.moves",
+            "v1": "\"\\\"c3d5\\\",\\\"d2d4\\\",\\\"c3b1\\\",\\\"f1c4\\\",\\\"a1b1\\\",\\\"a2a3\\\",\\\"a2a4\\\",\\\"b2b3\\\",\\\"b2b4\\\",\\\"c3a4\\\",\\\"c3b5\\\",\\\"c3e2\\\",\\\"d2d3\\\",\\\"e1e2\\\",\\\"e4e5\\\",\\\"f1a6\\\",\\\"f1b5\\\",\\\"f1d3\\\",\\\"f1e2\\\",\\\"f3f4\\\",\\\"g1e2\\\",\\\"g1h3\\\",\\...",
+            "v2": "\"\\\"c3d5\\\",\\\"d2d4\\\",\\\"c3b1\\\",\\\"a1b1\\\",\\\"a2a3\\\",\\\"a2a4\\\",\\\"b2b3\\\",\\\"b2b4\\\",\\\"c3a4\\\",\\\"c3b5\\\",\\\"c3e2\\\",\\\"d2d3\\\",\\\"e1e2\\\",\\\"e4e5\\\",\\\"f1a6\\\",\\\"f1b5\\\",\\\"f1c4\\\",\\\"f1d3\\\",\\\"f1e2\\\",\\\"f3f4\\\",\\\"g1e2\\\",\\\"g1h3\\\",\\...",
             "class": "D4-claim-on-edge"
           }
         ]

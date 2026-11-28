@@ -196,6 +196,40 @@ impl BodyRules {
     }
 }
 
+/// The row path (`$.moves[3]`) of a served difference inside the move
+/// table, if it is one.
+pub fn move_row_path(field: &str) -> Option<&str> {
+    let rest = field.strip_prefix("$.moves[")?;
+    let end = rest.find(']')?;
+    rest[..end].parse::<usize>().ok()?;
+    Some(&field[..8 + end + 1])
+}
+
+/// For every differing row of the move table: `(row path, move)`.  The path
+/// indexes v1's rows, except for a row only v2 has (`extra row`), which
+/// indexes v2's; av2-compat names the move of a missing or extra row.
+pub fn move_rows(diffs: &[FieldDiff], v1_body: &str, v2_body: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let parsed = |b: &str| av2_compat::json::parse(b).ok();
+    let (b1, b2) = (parsed(v1_body), parsed(v2_body));
+    let uci_at = |body: &Option<av2_compat::json::Json>, i: usize| -> Option<String> {
+        body.as_ref()?.get("moves")?.as_array()?.get(i)?.get("uci")?.as_str().map(str::to_string)
+    };
+    for d in diffs.iter().filter(|d| d.what == "body") {
+        let Some(path) = move_row_path(&d.field) else { continue };
+        if out.contains_key(path) {
+            continue;
+        }
+        let i: usize = path[8..path.len() - 1].parse().unwrap_or(0);
+        let named = d.note.split_once("row uci=").map(|(_, u)| u.trim().trim_matches('"').to_string());
+        let uci = if d.note.contains("extra row") { named.or_else(|| uci_at(&b2, i)) } else { named.or_else(|| uci_at(&b1, i)) };
+        if let Some(u) = uci {
+            out.insert(path.to_string(), u);
+        }
+    }
+    out
+}
+
 /// Is this body difference allowed by `normalize.json` itself (a budgeted
 /// path in snapshot mode, or an owner decision)?
 pub fn body_severity(d: &FieldDiff) -> Option<Severity> {

@@ -69,28 +69,37 @@ appends a summary to `passes.jsonl`.
 
 A store has one writer and no read-only open. So:
 
-- **live**: the pass runs inside the follower's process with its `Reader`
-  (`av2_store::Reader` implements `pass::V2Read`):
-
-  ```rust
-  let mut v1 = av2_shadow::v1::SshPsql::new(host, key, Duration::from_secs(60));
-  let mut api = av2_shadow::v1::PublicApi::new("https://belzedar.duckdns.org", 2.0);
-  let rules = av2_shadow::compare::BodyRules::default_rules()?;
-  let mut cursor = || last_cursor_ids();          // the follower's own cursor
-  let mut inp = av2_shadow::pass::Inputs {
-      v1_rows: &mut v1, v1_bodies: Some(&mut api), v2: &svc.reader(),
-      v2_ids: &mut cursor, touched: recently_landed_keys(), body_rules: Some(&rules),
-  };
-  av2_shadow::pass::run(&cfg, &mut inp, now_unix())?;
-  ```
-
-  on its own thread every 10 to 15 minutes (the follower's poll loop is
-  untouched; the pass only reads);
+- **live**: inside the follower's process. `av2-follow` built with
+  `--features shadow` and started with `--shadow-out DIR` runs
+  `av2_shadow::live` on its own thread: a pass every `--shadow-every-secs`
+  (720 by default; first after `--shadow-first-secs`, 300), through the
+  writer's `Reader` (`av2_store::Reader` implements `pass::V2Read`). The
+  follower's poll loop only hands the thread what it applied (the searched
+  positions and the parents of new edges, and its cursor up to the first
+  hole) through a `live::Feed`; the thread opens its own ssh session per
+  pass and never writes to the store. Flags: `--shadow-api URL` (served
+  answers, 2 req/s at most), `--shadow-bodies`, `--shadow-touched`,
+  `--shadow-parents`, `--shadow-random`, `--shadow-roots KEY,KEY` (default:
+  the start position), `--shadow-plies`, `--shadow-settle-secs`. Each pass
+  prints one `{"stage":"shadow",...}` line on stderr. Passes are skipped in
+  the backup window;
 - **offline**: `av2-shadow pass --v2-store DIR` opens a store nobody else
   has open (a stopped follower's store, or a copy). On Windows it refuses
   when any file of the store is held by another process; elsewhere it
   needs `--force-open`;
 - **development**: the golden fixture (`demo`, below).
+
+### What the live shadow will show until stage (a) is wired
+
+The follower today applies `MirrorRules` (`docs/fullscale.md` section 4):
+v1's new edges and positions are copied, but landings are only logged
+(`TODO(rules)` in `mirror.rs`). A position that existed at the snapshot and
+that v1 has searched or climbed since keeps its snapshot values in v2, so
+touched positions and their ancestors will differ (`eval_cp`, `backed_*`,
+`nodes_invested`, `visits`, `last_analysis`, ...) and the days will be
+dirty. That is the shadow doing its job, not noise to classify away; the
+counter starts meaning something once the follower hands landings to the
+real pipeline (fullscale decision 5.1 (b)).
 
 ## When a difference counts (`settle`)
 
@@ -117,7 +126,15 @@ after it.
 | `D3-tie-order` | `best_move` / `backed_move` where both moves lead to children that stand equal (status, `mate_in`, best known eval), read on v2's graph; `$.best_move` and the row order follow | yes |
 | `D4-claim-on-edge` | `eval_cp` of an open position no search reached (`nodes_invested`, `backed_nodes` 0 on both sides); `$.point`, `$.score` follow | yes |
 | `DEV-DTM-1` | the documented deviation of `docs/rules-port-status.md` ("Documented deviations"): P decisive with the same `mate_in` m on both sides and another `best_move`; v1's move leads to a child (v1's row) of P's status with `mate_in` != m - 1, v2's to one (v2's row) with m - 1; `backed_move` may differ the same way. The pass reads v1's child row by key for every `best_move` difference | yes (owner, 28-Nov: keep) |
+| `searched-nodes-pending` | `$.moves[i].searched_nodes` where v2 answers null. It is the child's deepest COMPLETED search, a queue fact; a store without a running queue knows only the ext `ladder_searched` field (`pass::LadderSource`), which the pg_dump load does not fill | yes, until the follower feeds completed budgets |
 | `listed:<id>` | entries of `listed` (any of key, what, field, v1, v2, until) | |
+
+**Children in parents' answers.** A differing row of a parent's move table
+(`$.moves[i]...`, or the table's row order) shows a child. The pass compares
+that child on its stored row (v1 by key, v2 from the graph) and keeps it in
+the parent's evidence (`ChildObs`). An explained child explains the row
+with its class; an unexplained child leaves the row unexplained even on a
+budgeted path; an equal child leaves the row to the other rules.
 
 New entries of the "Documented deviations" section become classes here
 (code plus an entry in `expected.json`), each with its signature tested.

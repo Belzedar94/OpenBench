@@ -18,6 +18,7 @@
 //!   listed entries (`tests/shadow/expected.json`) against unexplained;
 //! - [`report`]: the nightly report (markdown, JSON, a Discord summary) and
 //!   the days-clean counter;
+//! - [`live`]: the pass on its own thread inside the follower's process;
 //! - [`fixture`]: the api-golden fixture as both sides, for development and
 //!   the sample report.
 //!
@@ -26,6 +27,7 @@
 pub mod classify;
 pub mod compare;
 pub mod fixture;
+pub mod live;
 pub mod obs;
 pub mod pass;
 pub mod report;

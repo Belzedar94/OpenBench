@@ -1,5 +1,5 @@
 **AtomicDB v2 shadow, 2026-11-28**: 2 unexplained differences, counter back to 0
 Compared 4,117 positions (fixture 4,117) and 203 API answers over 2 passes.
-Identical: 4,110. Expected differences: 4 (D1 mate-proof budget 1, D3 tie order 1, D4 claim on the edge 1, DEV-DTM-1 (v1 move contradicts its distance) 1). Still moving: 1.
+Identical: 4,109. Expected differences: 5 (D1 mate-proof budget 1, D3 tie order 1, D4 claim on the edge 2, DEV-DTM-1 (v1 move contradicts its distance) 1). Still moving: 1.
 - `010b7e65e01af635`: row backed_eval, body $.score
-- `b7467fba99328ca9`: body $.moves[0].backed_plies
+- `b7467fba99328ca9`: body $.moves[0].score, body $.moves[0].backed_plies
