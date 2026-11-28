@@ -13,3 +13,4 @@ av2-chess.workspace = true
 av2-rules.workspace = true
 av2-tb = { path = "../av2-tb" }
 serde_json.workspace = true
+flate2 = "1"

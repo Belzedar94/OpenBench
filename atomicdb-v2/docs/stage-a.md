@@ -9,8 +9,100 @@ of what was measured.
 |---|---|---|
 | `av2-chess` | POS-1.1, POS-4.1, DTM-5.1 (engine), TB-1.1, TB-1.3, MPV-1.1, MPV-1.2, MPV-2.1, MPV-2.2 | anywhere (pure) |
 | `av2-tb` | TB-1.1, TB-1.2 | anywhere (pure, reads the table files) |
-| `av2-prepare` | MPV-2.4, TB-2.1, TB-2.2, TB-2.3, TB-3.1, the engine `Zeroing` oracle | preparers (before the writer) |
+| `av2-prepare` | MPV-2.4, TB-2.1, TB-2.2, TB-2.3, TB-2.5 (routing), TB-3.1, SOL-1.1 to SOL-1.4 (certificate replay), the engine `Zeroing` oracle | preparers (before the writer) |
 | `av2-expand` | POS-2.1, POS-5.1, EXP-1.1 | `prepare` before the writer, `expand` inside it |
+| `av2-closure` | MPV-2.6, MPV-2.7, MPV-2.8 (gate), MPV-3.1, MPV-4.1, MPV-5.1 to MPV-5.4, REV-1.1 to REV-1.4, REV-2.1, REV-3.1 (intent), REV-4.1, TB-2.4, TB-5.1, SOL-2.1 to SOL-2.5, SOL-3.4 | the writer (closure doors) |
+
+## 0. Wiring a landing (for the landing pipeline)
+
+The order is v1's (`rules-spec.md` section 2.1 and 2.2); the functions are:
+
+1. **Preparers**, before the writer: `av2_prepare::route::route_landing(fen,
+   open, tb_wdl, tb_dtz, submitter, lines, tables,
+   Some(ONLINE_MATE_PROOF_STEPS), &mut events)` (TB-2.5) gives
+   `WorkerTb(None)` (rejected: the job ends `tb_rejected`, **no line is
+   ingested**, no engine time credited), `WorkerTb(Some(p))` /
+   `ServerTb(p)` (close by tables), or `Lines { lines, prepared }` (the
+   normalised lines and `prepared.lines[index]`, v1's `mate_proofs`).
+   `av2_expand::prepare(fen)` gives the expansion.
+2. **Writer, TB result**: `av2_closure::tb::apply_prepared_tb(g, env, out,
+   pos, &p)` (TB-2.4; it climbs from the position itself).
+3. **Writer, ordinary landing**, inside the landing (EXP-2): after
+   `av2_expand::expand`, for each line in line order whose move has an edge
+   `pos -> child`: the claim seeding (CLM-1) first, then, when
+   `prepared.lines.get(&index)` exists,
+   `av2_closure::mate::apply_prepared_line(g, env, out, pos, child, prepared,
+   trusted, tables)` (MPV-3.1, MPV-4.1, MPV-2.7, MPV-2.8, MPV-2.6 in v1's
+   order). Its `LineOutcome`: `closed_keys` join the landing's
+   `closed_keys` (cascade seeds and the parents' audience, EXP-6.1),
+   `revoked` is `revoked_here`, `closed`/`certified` are the counters, and
+   when `skip_best_eval` is set v1 `continue`s before the line's eval counts
+   for the pass's best move.
+   `trusted` = `TrustSet::account_trusted(delivering_account(task.delivered_by,
+   payload.username))` (REV-2.1).
+4. **`Out`** of every door: `events` are `DBEvent` rows (other than
+   `NODE_CLOSED`, which goes through `Effects::node_closed` with the env's
+   attribution); `intents` go to their owners in order:
+   `RecordPendingClaim` / `RefutePendingClaims` (claims, CLM-4),
+   `DisputedReanalysis` (queue, REV-3.1: raise the highest-generation PENDING
+   task to 2,000,000,000 nodes and multipv 2, or create one),
+   `Revive { positions }` (queue `Input::Revive`, REV-1.4).
+5. **Other doors**: `av2_closure::revoke::revoke_closure` (REV-1.1; called by
+   MPV-3.1 and SOL-2.4 already, and by `verify_mates` / `recertify_mates`),
+   `av2_closure::chain::materialise_won_line` (MPV-5.1; also the proven-line
+   jump and `materialise_mate_lines`), `av2_closure::solve::apply_solve_result`
+   (SOL-2.1, with the attribution source `SOLVE`; verification first with
+   `av2_prepare::solve::verify_certificate`), `av2_closure::tb::plan_tb_sweep`
+   then `apply_prepared_tb` per item (TB-5.1, attribution of each item's
+   first task).
+
+Differences from v1 that are not semantic: `CLOSURE_REVOKED.revived` is
+null and `.requeued` a boolean (tombstones and task ids are the queue's,
+D5); a TB-2.5 worker WDL with no tables configured is rejected without a
+`TB_REJECTED` event (production always has tables); the won-line walk is
+v1's step-by-step form (v1's batched form writes the same rows); SOL-3
+(survival certificate verification) is not ported yet: `apply_solve_result`
+takes its report as `Verification::Survival(report)`.
+
+## 0b. Interfaces for the `certs` agent (SOL-1..3, REV-1..4)
+
+Solver certificates and revocation/trust are the `certs` agent's from
+28-Nov. A first port already exists (it was needed by MPV-3.1, which revokes
+a refuted witness): the agent owns these modules from now on, extends them
+and keeps their signatures stable for the landing, or changes them together
+with their callers.
+
+| Module | What exists | Called by |
+|---|---|---|
+| `av2_closure::revoke` | `revoke_closure(g, env, out, seed, reason, requeue, mark_disputed) -> RevokeReport { revoked, requeued }` (REV-1.1), `clear_closure` (REV-1.2), `witness_runs_through` (REV-1.3), REV-1.4 as `Intent::Revive`, REV-3.1 as `Intent::DisputedReanalysis` | `mate::apply_prepared_line` (MPV-3.1), `solve` (SOL-2.4); later `verify_mates` / `recertify_mates` (CMD-1/2) |
+| `av2_closure::trust` | `TrustSet { gate, accounts }::account_trusted`, `delivering_account` (REV-2.1) | the landing (the `trusted` argument of `apply_prepared_line`) |
+| `av2_prepare::solve` | `compress`, `decompress` (SOL-1.1), `parse_header`, `verify_certificate[_limits]` -> `Report` (SOL-1.2..1.4) | the solver submit door, before the writer |
+| `av2_closure::solve` | `apply_solve_result(g, env, out, &SolveResult) -> SolveSummary` (SOL-2.1 tree half, SOL-2.2..2.5, SOL-3.4); `Verification::{Proof, Survival, Rejected, None}` | the solver submit door (attribution `SOLVE`) |
+
+Contracts the landing relies on:
+
+- `revoke_closure` runs the re-closing cascade itself (`backup_cascade` of
+  the revoked keys) and returns the revoked keys in revocation order, seed
+  first; the landing adds them to `revoked_here`.
+- Events go to `Out::events` with v1 kinds and payloads (`CLOSURE_REVOKED`,
+  `REVOKE_GUARD`, `MATE_PROOF_DISPUTED`, `SOLVE_*`, `PROOF_UPGRADED`,
+  `SURVIVE_VERIFIED`); work for others goes to `Out::intents`.
+- No door reads the clock: telemetry times (`verify_seconds`,
+  `solver_seconds`) are inputs.
+
+What is not done yet, for the `certs` agent:
+
+- SOL-3.1 to SOL-3.3: the survival certificate parser and verifier
+  (`atomicdb/survive.py`, its movegen budget, the native/reference routing)
+  producing the report `Verification::Survival` carries; SOL-3.5 (fortress
+  classifier, scheduling only).
+- SOL-2.1's `SolveTask` half (state machine, duplicate submit, telemetry
+  fields) and SOL-2.6 (the submit endpoint), with the queue.
+- Test ports beyond those in `crates/av2-closure/tests/doors.rs` and
+  `crates/av2-prepare/tests/solve.rs` (REV-1: 6 of 29; SOL-1: the 21
+  verifier tests as 7 grouped tests; SOL-2: 4); REV-4.1 is SOL-2.4.
+- CMD-1/2 (`verify_mates`, `recertify_mates`) and CMD-3 (`verify_certificate`)
+  as tools.
 
 ## 1. The rules of chess are v1's library
 
