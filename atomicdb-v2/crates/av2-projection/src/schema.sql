@@ -1,0 +1,425 @@
+-- meta.sqlite: the relational projection of the AtomicDB v2 log (plan D7).
+--
+-- Conventions (docs/projection.md):
+--   * table and column names are v1's (`atomicdb_<model>` without the
+--     prefix, Django field names) where they mean the same thing;
+--   * every time is INTEGER Unix milliseconds, UTC;
+--   * booleans are INTEGER 0/1, JSON is TEXT;
+--   * positions are referred to by KEY (64 hex), the public identity;
+--     `pos_id` (the v2 id) is kept where the log gives it, for joins with
+--     the graph, and may be NULL on imported rows;
+--   * no secret is projected: lease tokens and sessions stay in the writer.
+--
+-- Every table is a function of (v1 import, log facts up to `applied_seq`):
+-- delete the file and replay to rebuild it.
+
+CREATE TABLE IF NOT EXISTS meta (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- v2 id -> key, filled from PositionCreated facts and from the resolver.
+CREATE TABLE IF NOT EXISTS pos_key (
+    id  INTEGER PRIMARY KEY,
+    key TEXT NOT NULL
+);
+
+-- AnalysisTask: the whole history (the queue keeps only live rows in memory).
+CREATE TABLE IF NOT EXISTS task (
+    id              INTEGER PRIMARY KEY,
+    pos_id          INTEGER,
+    key             TEXT,
+    generation      INTEGER NOT NULL DEFAULT 0,
+    state           TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT 'AUTO',
+    arm             TEXT NOT NULL DEFAULT '',
+    budget_nodes    INTEGER NOT NULL DEFAULT 0,
+    multipv         INTEGER NOT NULL DEFAULT 5,
+    route           TEXT NOT NULL DEFAULT '',
+    then_verify     INTEGER NOT NULL DEFAULT 0,
+    requested_by    TEXT NOT NULL DEFAULT '',
+    also_requested_by TEXT NOT NULL DEFAULT '[]',
+    backers         INTEGER NOT NULL DEFAULT 0,
+    lane_account    TEXT NOT NULL DEFAULT '',
+    queue_seq       INTEGER NOT NULL DEFAULT 0,
+    background      INTEGER NOT NULL DEFAULT 0,
+    machine         TEXT NOT NULL DEFAULT '',
+    leased_at       INTEGER,
+    lease_heartbeat_at INTEGER,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    nodes_searched  INTEGER NOT NULL DEFAULT 0,
+    elapsed_seconds REAL NOT NULL DEFAULT 0,
+    delivered_by    TEXT NOT NULL DEFAULT '',
+    engine_sha      TEXT NOT NULL DEFAULT '',
+    net_sha         TEXT NOT NULL DEFAULT '',
+    created         INTEGER NOT NULL DEFAULT 0,
+    requested_at    INTEGER,
+    completed       INTEGER,
+    seq             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS task_state_done ON task(state, completed);
+-- An account's queue lists and counts (source and completed inside: the
+-- served list is ordered by completion and counted without table reads).
+CREATE INDEX IF NOT EXISTS task_requester ON task(requested_by, source, state, completed);
+CREATE INDEX IF NOT EXISTS task_key ON task(key, id);
+CREATE INDEX IF NOT EXISTS task_pos ON task(pos_id);
+
+-- Completed-task totals by (machine, delivered_by): all time, and per UTC
+-- day.  Maintained with every task upsert (old contribution out, new in),
+-- so they always equal the GROUP BY of `task` (contributors._totals).
+CREATE TABLE IF NOT EXISTS contrib_total (
+    machine      TEXT NOT NULL,
+    delivered_by TEXT NOT NULL,
+    nodes        INTEGER NOT NULL DEFAULT 0,
+    tasks        INTEGER NOT NULL DEFAULT 0,
+    seconds      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (machine, delivered_by)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS contrib_day (
+    day          INTEGER NOT NULL,   -- Unix day (UTC midnight / 86400000)
+    machine      TEXT NOT NULL,
+    delivered_by TEXT NOT NULL,
+    nodes        INTEGER NOT NULL DEFAULT 0,
+    tasks        INTEGER NOT NULL DEFAULT 0,
+    seconds      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, machine, delivered_by)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS contrib_day_machine ON contrib_day(machine, day);
+
+-- SolveTask (without the certificate blob, which is not in the queue rows).
+CREATE TABLE IF NOT EXISTS solve_task (
+    id              INTEGER PRIMARY KEY,
+    pos_id          INTEGER,
+    key             TEXT,
+    campaign_id     INTEGER,
+    goal            TEXT NOT NULL,
+    budget_stage    TEXT NOT NULL DEFAULT 'F4',
+    budget_nodes    INTEGER NOT NULL DEFAULT 0,
+    state           TEXT NOT NULL,
+    machine         TEXT NOT NULL DEFAULT '',
+    leased_at       INTEGER,
+    lease_heartbeat_at INTEGER,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    outcome         TEXT NOT NULL DEFAULT '',
+    verified        INTEGER NOT NULL DEFAULT 0,
+    reject_reason   TEXT NOT NULL DEFAULT '',
+    searched_nodes  INTEGER NOT NULL DEFAULT 0,
+    elapsed_seconds REAL NOT NULL DEFAULT 0,
+    solver_build    TEXT NOT NULL DEFAULT '',
+    arm             TEXT NOT NULL DEFAULT '',
+    certificate_bytes INTEGER NOT NULL DEFAULT 0,
+    certificate_nodes INTEGER NOT NULL DEFAULT 0,
+    certificate_format TEXT NOT NULL DEFAULT '',
+    created         INTEGER NOT NULL DEFAULT 0,
+    completed       INTEGER,
+    seq             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS solve_state ON solve_task(state, created);
+CREATE INDEX IF NOT EXISTS solve_key ON solve_task(key);
+
+-- WorkerPing.
+CREATE TABLE IF NOT EXISTS worker_ping (
+    machine        TEXT NOT NULL,
+    user           TEXT NOT NULL,
+    threads        INTEGER NOT NULL DEFAULT 0,
+    hash_mb        INTEGER NOT NULL DEFAULT 0,
+    os             TEXT NOT NULL DEFAULT '',
+    tasks_done     INTEGER NOT NULL DEFAULT 0,
+    current_task_id INTEGER,
+    last_nps       INTEGER NOT NULL DEFAULT 0,
+    nps_updated    INTEGER,
+    last_seen      INTEGER NOT NULL DEFAULT 0,
+    last_result_at INTEGER,
+    worker_build   INTEGER,
+    PRIMARY KEY (machine, user)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS worker_user ON worker_ping(user, last_seen);
+CREATE INDEX IF NOT EXISTS worker_seen ON worker_ping(last_seen);
+
+-- ContributorPref and WorkerServing.
+CREATE TABLE IF NOT EXISTS contributor_pref (
+    account            TEXT PRIMARY KEY,
+    lifo_queue         INTEGER NOT NULL DEFAULT 0,
+    notify_ready       INTEGER NOT NULL DEFAULT 1,
+    serve_others_first INTEGER NOT NULL DEFAULT 0,
+    serve_order        TEXT NOT NULL DEFAULT 'own',
+    serve_for          TEXT NOT NULL DEFAULT '',
+    serve_campaign     INTEGER
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS worker_serving (
+    account  TEXT NOT NULL,
+    machine  TEXT NOT NULL,
+    mode     TEXT NOT NULL DEFAULT '',
+    campaign INTEGER,
+    updated  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account, machine)
+) WITHOUT ROWID;
+
+-- DBEvent.  `key` and `source` are copied out of the payload for the feeds
+-- and the attribution counts (v1 extracts them with KT() at query time).
+CREATE TABLE IF NOT EXISTS db_event (
+    id      INTEGER PRIMARY KEY,
+    ts      INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    key     TEXT,
+    source  TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    seq     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS event_kind_ts ON db_event(kind, ts);
+CREATE INDEX IF NOT EXISTS event_ts ON db_event(ts);
+CREATE INDEX IF NOT EXISTS event_key ON db_event(key) WHERE key IS NOT NULL;
+
+-- ClosureProvenance (one row per closed position, latest closure wins).
+CREATE TABLE IF NOT EXISTS closure_provenance (
+    key        TEXT PRIMARY KEY,
+    closed_at  INTEGER NOT NULL,
+    status     TEXT NOT NULL,
+    closure    TEXT NOT NULL DEFAULT '',
+    proof      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    task_id    INTEGER,
+    account    TEXT NOT NULL DEFAULT '',
+    engine_sha TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+
+-- TrustedAccount and PendingClaim.
+CREATE TABLE IF NOT EXISTS trusted_account (
+    username TEXT PRIMARY KEY,
+    note     TEXT NOT NULL DEFAULT '',
+    added    INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_claim (
+    id           INTEGER PRIMARY KEY,
+    position_key TEXT NOT NULL,
+    parent_key   TEXT NOT NULL,
+    task_id      INTEGER,
+    account      TEXT NOT NULL,
+    engine_sha   TEXT NOT NULL DEFAULT '',
+    kind         TEXT NOT NULL,
+    winner       TEXT NOT NULL,
+    pv           TEXT NOT NULL,
+    created      INTEGER NOT NULL,
+    resolved     INTEGER,
+    resolution   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS claim_pos_open ON pending_claim(position_key, resolved);
+
+-- Campaign and CampaignVote.
+CREATE TABLE IF NOT EXISTS campaign (
+    id             INTEGER PRIMARY KEY,
+    name           TEXT NOT NULL UNIQUE,
+    root_key       TEXT NOT NULL,
+    line_san       TEXT NOT NULL DEFAULT '',
+    active         INTEGER NOT NULL DEFAULT 0,
+    state          TEXT NOT NULL DEFAULT 'PROPOSED',
+    votes          INTEGER NOT NULL DEFAULT 0,
+    proposed_by    TEXT NOT NULL DEFAULT '',
+    proposed_token TEXT NOT NULL DEFAULT '',
+    proposed_ip    TEXT NOT NULL DEFAULT '',
+    activated_at   INTEGER,
+    created        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS campaign_state ON campaign(state);
+CREATE INDEX IF NOT EXISTS campaign_root ON campaign(root_key);
+CREATE TABLE IF NOT EXISTS campaign_vote (
+    id          INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL,
+    token       TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    created     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (campaign_id, token)
+);
+
+-- ProofCampaign (configuration of av2-proof; proof numbers are computed in
+-- memory, D5, so ProofNode is not projected).
+CREATE TABLE IF NOT EXISTS proof_campaign (
+    id                INTEGER PRIMARY KEY,
+    name              TEXT NOT NULL,
+    root_key          TEXT NOT NULL,
+    goal              TEXT NOT NULL DEFAULT 'WHITE_WIN',
+    active            INTEGER NOT NULL DEFAULT 1,
+    algorithm_version INTEGER NOT NULL DEFAULT 1,
+    repertoire_policy TEXT NOT NULL DEFAULT '{}',
+    created           INTEGER NOT NULL DEFAULT 0,
+    updated           INTEGER NOT NULL DEFAULT 0
+);
+
+-- RequestNotification.
+CREATE TABLE IF NOT EXISTS notification (
+    id       INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    task_id  INTEGER,
+    route    TEXT NOT NULL DEFAULT '',
+    created  INTEGER NOT NULL,
+    seen     INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS notification_per_task ON notification(task_id, username) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notification_unseen ON notification(username, seen);
+CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
+
+-- OpeningNameSuggestion, OpeningRoute, OpeningNameVote, OpeningNameFlag.
+CREATE TABLE IF NOT EXISTS name_suggestion (
+    id            INTEGER PRIMARY KEY,
+    key           TEXT NOT NULL,
+    proposed_name TEXT NOT NULL DEFAULT '',
+    kind          TEXT NOT NULL DEFAULT 'NEW',
+    previous_name TEXT NOT NULL DEFAULT '',
+    comment       TEXT NOT NULL DEFAULT '',
+    suggested_by  TEXT NOT NULL DEFAULT '',
+    ip            TEXT NOT NULL DEFAULT '',
+    created       INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL DEFAULT 'PENDING',
+    resolved_by   TEXT NOT NULL DEFAULT '',
+    resolved_at   INTEGER,
+    line          TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS suggestion_state ON name_suggestion(status, created);
+CREATE INDEX IF NOT EXISTS suggestion_by ON name_suggestion(suggested_by, created);
+CREATE INDEX IF NOT EXISTS suggestion_key ON name_suggestion(key);
+CREATE TABLE IF NOT EXISTS opening_route (
+    key      TEXT PRIMARY KEY,
+    line     TEXT NOT NULL,
+    line_san TEXT NOT NULL DEFAULT '',
+    set_by   TEXT NOT NULL DEFAULT '',
+    set_at   INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS name_vote (
+    key     TEXT NOT NULL,
+    voter   TEXT NOT NULL,
+    name    TEXT NOT NULL,
+    value   INTEGER NOT NULL,
+    ip      TEXT,
+    minted  INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, voter)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS name_vote_pos ON name_vote(key, name);
+CREATE INDEX IF NOT EXISTS name_vote_ip ON name_vote(ip, created);
+CREATE TABLE IF NOT EXISTS name_flag (
+    id                 INTEGER PRIMARY KEY,
+    key                TEXT NOT NULL,
+    name               TEXT NOT NULL,
+    catalogue_name     TEXT NOT NULL DEFAULT '',
+    named_by           TEXT NOT NULL DEFAULT '',
+    community          INTEGER NOT NULL DEFAULT 0,
+    up                 INTEGER NOT NULL DEFAULT 0,
+    down               INTEGER NOT NULL DEFAULT 0,
+    flagged_at         INTEGER NOT NULL DEFAULT 0,
+    discord_message_id TEXT NOT NULL DEFAULT '',
+    discord_thread_id  TEXT NOT NULL DEFAULT '',
+    posted_at          INTEGER,
+    post_attempts      INTEGER NOT NULL DEFAULT 0,
+    post_error         TEXT NOT NULL DEFAULT '',
+    resolution         TEXT NOT NULL DEFAULT '',
+    resolved_by        TEXT NOT NULL DEFAULT '',
+    resolved_at        INTEGER,
+    UNIQUE (key, name)
+);
+
+-- BacklogItem and BacklogSubscription.
+CREATE TABLE IF NOT EXISTS backlog_item (
+    id         INTEGER PRIMARY KEY,
+    backlog    TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    state      TEXT NOT NULL DEFAULT 'open',
+    reason     TEXT NOT NULL DEFAULT '',
+    adopted_by TEXT NOT NULL DEFAULT '',
+    adopted_at INTEGER,
+    task_id    INTEGER,
+    added      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (backlog, key)
+);
+CREATE INDEX IF NOT EXISTS backlog_state ON backlog_item(backlog, state, id);
+CREATE TABLE IF NOT EXISTS backlog_subscription (
+    id            INTEGER PRIMARY KEY,
+    username      TEXT NOT NULL,
+    backlog       TEXT NOT NULL,
+    batch_size    INTEGER NOT NULL DEFAULT 50,
+    active        INTEGER NOT NULL DEFAULT 1,
+    created       INTEGER NOT NULL DEFAULT 0,
+    checked_at    INTEGER,
+    last_status   TEXT NOT NULL DEFAULT '',
+    adopted_total INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (username, backlog)
+);
+
+-- Hourly and per-change observations (append-only except root_extreme).
+CREATE TABLE IF NOT EXISTS progress_snapshot (
+    bucket_start INTEGER PRIMARY KEY,
+    row          TEXT NOT NULL            -- every v1 column, as JSON
+);
+CREATE TABLE IF NOT EXISTS main_line_snapshot (
+    bucket_start INTEGER PRIMARY KEY,
+    captured_at  INTEGER NOT NULL DEFAULT 0,
+    value        INTEGER,
+    status       TEXT NOT NULL DEFAULT 'UNKNOWN',
+    plies        INTEGER NOT NULL DEFAULT 0,
+    moves        TEXT NOT NULL DEFAULT '',
+    san          TEXT NOT NULL DEFAULT '',
+    end_key      TEXT NOT NULL DEFAULT '',
+    end_value    INTEGER,
+    end_status   TEXT NOT NULL DEFAULT 'UNKNOWN',
+    end_reason   TEXT NOT NULL DEFAULT 'NO_MOVE'
+);
+CREATE TABLE IF NOT EXISTS root_extreme (
+    key          TEXT PRIMARY KEY,
+    best_value   INTEGER NOT NULL,
+    best_status  TEXT NOT NULL,
+    best_at      INTEGER NOT NULL,
+    worst_value  INTEGER NOT NULL,
+    worst_status TEXT NOT NULL,
+    worst_at     INTEGER NOT NULL,
+    last_value   INTEGER NOT NULL,
+    last_status  TEXT NOT NULL,
+    changed_at   INTEGER NOT NULL,
+    changes      INTEGER NOT NULL DEFAULT 0,
+    since        INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS root_record (
+    id          INTEGER PRIMARY KEY,
+    key         TEXT NOT NULL,
+    value       INTEGER NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'UNKNOWN',
+    at          INTEGER NOT NULL,
+    captured_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS root_record_key_at ON root_record(key, at);
+CREATE TABLE IF NOT EXISTS watched_key (
+    key    TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    added  INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+-- AliceGame (Fun side quests), imported and upserted whole.
+CREATE TABLE IF NOT EXISTS alice_game (
+    id           INTEGER PRIMARY KEY,
+    white_token  TEXT NOT NULL UNIQUE,
+    black_token  TEXT NOT NULL UNIQUE,
+    white_name   TEXT NOT NULL DEFAULT '',
+    black_name   TEXT NOT NULL DEFAULT '',
+    white_joined INTEGER NOT NULL DEFAULT 0,
+    black_joined INTEGER NOT NULL DEFAULT 0,
+    state        TEXT NOT NULL DEFAULT 'waiting',
+    afen         TEXT NOT NULL DEFAULT '',
+    moves        TEXT NOT NULL DEFAULT '',
+    ply          INTEGER NOT NULL DEFAULT 0,
+    seen         TEXT NOT NULL DEFAULT '',
+    result       TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT '',
+    draw_offer   TEXT NOT NULL DEFAULT '',
+    version      INTEGER NOT NULL DEFAULT 0,
+    creator_ip   TEXT,
+    created      INTEGER NOT NULL DEFAULT 0,
+    updated      INTEGER NOT NULL DEFAULT 0
+);
+
+-- What the projector skipped (unknown kinds and ops, undecodable records),
+-- counted per name: a reader that silently drops data would be a liar.
+CREATE TABLE IF NOT EXISTS skipped (
+    name  TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    last_seq INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;

@@ -26,6 +26,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
+pub mod meta;
+
 /// Envelope header size.
 pub const HEADER: usize = 8;
 
@@ -228,6 +230,49 @@ pub struct LeaseEvent {
     pub reason: String,
 }
 
+/// One closure won by a door (v1 `ingest._emit_closure_events`, rules spec
+/// CAS-7.1): written by the writer for every `Effects::node_closed` call, in
+/// the frame of the batch that closed the position.  The projection derives
+/// from it the `NODE_CLOSED` event (payload `{key, status, closure, source,
+/// **extra}`), the `ClosureProvenance` row and the resolution of the open
+/// `PendingClaim`s of the position (`docs/projection.md`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Closure {
+    /// Key of the closed position (64 hex).
+    pub key: String,
+    /// `WHITE_WIN`, `BLACK_WIN`, `DRAW`.
+    pub status: String,
+    /// `TB`, `MATE_PV`, `MINIMAX`, `TERMINAL`, `SOLVE`.
+    pub closure: String,
+    /// `ANDOR`, `ENGINE`, `DISPUTED`, `TB_LINE` or empty.
+    #[serde(default)]
+    pub proof: String,
+    /// `USER`, `FILL`, `AUTO`, `SOLVE`, `NONE` (CAS-4.1).
+    #[serde(default)]
+    pub source: String,
+    /// CAS-4.2 provenance (empty when no task produced the closure).
+    #[serde(default)]
+    pub task: Option<u64>,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub engine_sha: String,
+    /// The fields only some doors know (TB `dtz`, SOLVE certificate data),
+    /// merged into the `NODE_CLOSED` payload in this order.
+    #[serde(default)]
+    pub extra: Vec<(String, serde_json::Value)>,
+}
+
+/// The wall clock of a frame, in Unix milliseconds (data, never read by the
+/// rules).  The writer adds one to every frame it writes; the projection
+/// stamps the rows a frame creates with it (`DBEvent.ts` and the like).
+/// Without it the projection uses the latest time any fact of the log
+/// carried (`docs/projection.md`, "the log clock").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Clock {
+    pub ms: i64,
+}
+
 /// Something v2 does not model yet (a `DBEvent`, a vote...), kept as JSON.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Opaque {
@@ -251,6 +296,16 @@ pub enum Fact {
     /// One queue input applied by the writer: `{"input", "deltas", "events"}`
     /// (`av2-queue::fact`).  The payload is that JSON object, kept verbatim.
     Queue(RawJson),
+    /// A closure won by a door (kind 12).
+    Closure(Closure),
+    /// One relational change of the people side (kind 13): campaigns,
+    /// names, votes, backlog, notification marks, trust, claims, hourly
+    /// snapshots...  `{"op": ..., "at": ms, ...}`, kept verbatim; typed view
+    /// in [`meta::MetaOp`].  An op this build does not know is skipped by
+    /// readers and copied byte for byte by tools.
+    Meta(RawJson),
+    /// The frame's wall clock (kind 14).
+    Clock(Clock),
     /// A kind this build does not know, kept byte for byte.
     Unknown {
         kind: u16,
@@ -272,6 +327,10 @@ pub mod kind {
     pub const LEASE_EVENT: u16 = 9;
     pub const OPAQUE: u16 = 10;
     pub const QUEUE: u16 = 11;
+    /// `av2-projection` (docs/projection.md).
+    pub const CLOSURE: u16 = 12;
+    pub const META: u16 = 13;
+    pub const CLOCK: u16 = 14;
 }
 
 /// Current payload version written for every kind.
@@ -306,6 +365,9 @@ impl Fact {
             Fact::LeaseEvent(_) => kind::LEASE_EVENT,
             Fact::Opaque(_) => kind::OPAQUE,
             Fact::Queue(_) => kind::QUEUE,
+            Fact::Closure(_) => kind::CLOSURE,
+            Fact::Meta(_) => kind::META,
+            Fact::Clock(_) => kind::CLOCK,
             Fact::Unknown { kind, .. } => *kind,
         }
     }
@@ -323,6 +385,9 @@ impl Fact {
             Fact::LeaseEvent(_) => "lease_event",
             Fact::Opaque(_) => "opaque",
             Fact::Queue(_) => "queue",
+            Fact::Closure(_) => "closure",
+            Fact::Meta(_) => "meta",
+            Fact::Clock(_) => "clock",
             Fact::Unknown { .. } => "unknown",
         }
     }
@@ -340,6 +405,9 @@ impl Fact {
             Fact::LeaseEvent(x) => serde_json::to_vec(x),
             Fact::Opaque(x) => serde_json::to_vec(x),
             Fact::Queue(x) => serde_json::to_vec(x),
+            Fact::Closure(x) => serde_json::to_vec(x),
+            Fact::Meta(x) => serde_json::to_vec(x),
+            Fact::Clock(x) => serde_json::to_vec(x),
             Fact::Unknown { payload, .. } => Ok(payload.clone()),
         }
     }
@@ -390,6 +458,9 @@ fn decode_one(kind: u16, version: u16, at: usize, b: &[u8]) -> Result<Fact, Fact
         kind::LEASE_EVENT => Fact::LeaseEvent(parse(kind, at, b)?),
         kind::OPAQUE => Fact::Opaque(parse(kind, at, b)?),
         kind::QUEUE => Fact::Queue(parse(kind, at, b)?),
+        kind::CLOSURE => Fact::Closure(parse(kind, at, b)?),
+        kind::META => Fact::Meta(parse(kind, at, b)?),
+        kind::CLOCK => Fact::Clock(parse(kind, at, b)?),
         _ => Fact::Unknown { kind, version, payload: b.to_vec() },
     })
 }
@@ -481,6 +552,16 @@ mod tests {
             Fact::LeaseEvent(LeaseEvent { task: 9, event: "leased".into(), ..Default::default() }),
             Fact::Opaque(Opaque { kind: "dbevent".into(), data: RawJson("{\"k\":\"WALL\"}".into()) }),
             Fact::Queue(RawJson("{\"input\": {\"op\": \"tick\", \"now\": 1}, \"deltas\": []}".into())),
+            Fact::Closure(Closure {
+                key: "ab".repeat(32),
+                status: "DRAW".into(),
+                closure: "MINIMAX".into(),
+                source: "AUTO".into(),
+                extra: vec![("dtz".into(), serde_json::json!(3))],
+                ..Default::default()
+            }),
+            Fact::Meta(RawJson("{\"op\":\"trust_add\",\"at\":1,\"username\":\"x\"}".into())),
+            Fact::Clock(Clock { ms: 1_764_000_000_000 }),
             Fact::Unknown { kind: 999, version: 3, payload: b"{\"future\":true}".to_vec() },
         ]
     }

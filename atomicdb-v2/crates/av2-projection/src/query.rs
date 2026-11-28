@@ -1,0 +1,1890 @@
+//! What the site and the API read from the projection.
+//!
+//! [`MetaReader`] is `Send + Sync` and cheap to share (`Arc`): it keeps a
+//! small pool of read-only connections to `meta.sqlite` (WAL: readers never
+//! block the projector).  Every helper ports one v1 function and names it;
+//! the records are raw data (counts, Unix milliseconds, keys).  Wording
+//! (`human`, "3 minutes ago"), SAN labels and the live queue (`ahead`, what
+//! is charged now) are the caller's: the labels come from the graph and the
+//! move generator, the live queue from the writer's in-memory state.
+//!
+//! Times are passed in (`now_ms`) rather than read, so a page and a test see
+//! the same numbers.
+
+use crate::schema;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub type Result<T> = std::result::Result<T, rusqlite::Error>;
+
+pub const MINUTE_MS: i64 = 60_000;
+pub const HOUR_MS: i64 = 60 * MINUTE_MS;
+pub const DAY_MS: i64 = 24 * HOUR_MS;
+
+// ------------------------------------------------------------- constants
+// v1 `contributors.py`.
+pub const ONLINE_SECONDS: i64 = 240;
+pub const SPEED_MINUTES: i64 = 60;
+pub const QUEUE_ROWS: usize = 20;
+pub const SUGGESTION_ROWS: usize = 20;
+pub const SPARK_DAYS: i64 = 14;
+pub const LEADERBOARD_ROWS: usize = 10;
+pub const HOME_LEADERBOARD_ROWS: usize = 5;
+pub const FULL_LEADERBOARD_ROWS: usize = 500;
+pub const WORKER_ROWS: usize = 10;
+/// `contributors.MILESTONES`, highest first.
+pub const CLUBS: [(u64, &str); 6] = [
+    (100_000_000_000_000, "100T club"),
+    (10_000_000_000_000, "10T club"),
+    (1_000_000_000_000, "1T club"),
+    (100_000_000_000, "100B club"),
+    (10_000_000_000, "10B club"),
+    (1_000_000_000, "1B club"),
+];
+/// `views.MAX_REPORTED_NPS`.
+pub const MAX_REPORTED_NPS: f64 = 1e12;
+/// `views.LEASE_MINUTES`.
+pub const LEASE_MINUTES: i64 = av2_queue::consts::LEASE_MINUTES / MINUTE_MS;
+// v1 `metrics.py`.
+pub const LIVE_SECONDS: i64 = 180;
+pub const RATE_MINUTES: i64 = 10;
+// v1 `notifications.py`.
+pub const DROPDOWN_ROWS: usize = 10;
+pub const PAGE_ROWS: usize = 50;
+pub const BADGE_CAP: u32 = 99;
+// v1 `views.py`.
+pub const MILESTONES_SHOWN: usize = 12;
+/// `views.FEED_HIDDEN_KINDS`: internal events the milestones feed skips.
+pub const FEED_HIDDEN_KINDS: &[&str] = &[
+    "ARM_RATE_BUDGET",
+    "AUTOSOLVE95_ENQUEUED",
+    "BACKED_GUARD",
+    "BACKED_SWEEP",
+    "BREADTH_SWAP",
+    "BULK_REQUEST",
+    "CASCADE_CYCLE",
+    "CASCADE_GUARD",
+    "COVERAGE_ENQUEUED",
+    "DEBT_ENQUEUED",
+    "DN_REPAIR",
+    "FRAGILE_ENQUEUED",
+    "IDLE_REPAIR",
+    "LANDING_RECHECK",
+    "LANE_CAP_HIT",
+    "PROOF_GUARD",
+    "QUALITY_CONVERGENCE",
+    "REVOKE_GUARD",
+    "SHARED_ALT",
+    "SOLVE_DISPUTE_SIGNAL",
+    "SOLVE_GATE_DISAGREE",
+    "SOLVE_LEASE_RECYCLED",
+    "SOLVE_REJECTED",
+    "SOLVE_VERIFIED",
+    "SUBTREE_REQUEST",
+    "SEEDED",
+    "SURVIVE_VERIFIED",
+    "TB_LINE_REJECTED",
+    "TB_REJECTED",
+    "UNCERTAINTY_EXPAND",
+    "VALUE_CASCADE",
+    "CYCLE_DISAMBIGUATION",
+    "CLOCK_SLACK_BACKFILL",
+    "MATE_DISTANCE_BACKFILL",
+    "WON_LINES_MATERIALISED",
+];
+/// `ingest.CLOSURE_SOURCES`.
+pub const CLOSURE_SOURCES: [&str; 5] = ["USER", "FILL", "AUTO", "SOLVE", "NONE"];
+
+/// `contributors.MEDALS`.
+pub fn medal(rank: usize) -> &'static str {
+    match rank {
+        1 => "first",
+        2 => "second",
+        3 => "third",
+        _ => "",
+    }
+}
+
+/// `contributors.club_slug`: `"1T club"` -> `"1t"`.
+pub fn club_slug(label: &str) -> String {
+    label.split(' ').next().unwrap_or("").to_lowercase()
+}
+
+/// UTC midnight of the day `now_ms` falls in.
+pub fn utc_midnight(now_ms: i64) -> i64 {
+    now_ms.div_euclid(DAY_MS) * DAY_MS
+}
+
+// ------------------------------------------------------------- records
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Totals {
+    pub nodes: u64,
+    pub tasks: u64,
+    pub seconds: f64,
+}
+
+/// `contributors.measure_fleet`: totals by machine and by account, all time
+/// and the last 24 hours, plus today (UTC) by account.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Fleet {
+    pub machines_all: HashMap<String, Totals>,
+    pub machines_24h: HashMap<String, Totals>,
+    pub users_all: HashMap<String, Totals>,
+    pub users_24h: HashMap<String, Totals>,
+    pub users_today: HashMap<String, Totals>,
+    pub nodes_all: u64,
+    pub nodes_24h: u64,
+    pub nodes_today: u64,
+    pub measured_at: i64,
+}
+
+/// One row of a leaderboard (`contributors._standings`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Standing {
+    pub rank: usize,
+    pub medal: &'static str,
+    pub name: String,
+    pub nodes: u64,
+    pub tasks: u64,
+    /// Percent of the whole fleet, one decimal (0.0 renders as "<0.1").
+    pub share: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Board {
+    /// `Today (UTC)`, `Last 24 hours`, `All time`.
+    pub window: &'static str,
+    pub empty: &'static str,
+    pub rows: Vec<Standing>,
+    /// Accounts with nodes left out of `rows`.
+    pub more: usize,
+    pub accounts: usize,
+    pub fleet_nodes: u64,
+    /// Nodes no account can claim (0: none).
+    pub unclaimed: u64,
+}
+
+/// `contributors._rank`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Rank {
+    pub rank: usize,
+    pub of: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Club {
+    pub slug: String,
+    pub label: &'static str,
+    /// `"1T"`.
+    pub threshold_label: String,
+    pub threshold: u64,
+    /// `(nodes, tasks, name)`, most nodes first, then by name.
+    pub members: Vec<(u64, u64, String)>,
+}
+
+/// One task row, as the queue lists and the history show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TaskRow {
+    pub id: u64,
+    pub key: Option<String>,
+    pub pos_id: Option<u64>,
+    pub state: String,
+    pub source: String,
+    pub arm: String,
+    pub generation: i64,
+    pub budget_nodes: u64,
+    pub multipv: u32,
+    pub route: String,
+    pub requested_by: String,
+    pub backers: u32,
+    pub background: bool,
+    pub machine: String,
+    pub delivered_by: String,
+    pub nodes_searched: u64,
+    pub elapsed_seconds: f64,
+    pub leased_at: Option<i64>,
+    pub lease_heartbeat_at: Option<i64>,
+    pub created: i64,
+    pub requested_at: Option<i64>,
+    pub completed: Option<i64>,
+}
+
+impl TaskRow {
+    /// `AnalysisTask.request_time`.
+    pub fn request_time(&self) -> i64 {
+        self.requested_at.unwrap_or(self.created)
+    }
+    /// The profile's "quiet" flag of a leased row: no heartbeat within the
+    /// lease window.
+    pub fn quiet(&self, now_ms: i64) -> bool {
+        match self.lease_heartbeat_at.or(self.leased_at) {
+            None => true,
+            Some(beat) => beat < now_ms - LEASE_MINUTES * MINUTE_MS,
+        }
+    }
+}
+
+const TASK_COLS: &str = "id, key, pos_id, state, source, arm, generation, budget_nodes, multipv, route, requested_by, backers, \
+     background, machine, delivered_by, nodes_searched, elapsed_seconds, leased_at, lease_heartbeat_at, created, requested_at, completed";
+
+fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
+    Ok(TaskRow {
+        id: r.get::<_, i64>(0)? as u64,
+        key: r.get(1)?,
+        pos_id: r.get::<_, Option<i64>>(2)?.map(|x| x as u64),
+        state: r.get(3)?,
+        source: r.get(4)?,
+        arm: r.get(5)?,
+        generation: r.get(6)?,
+        budget_nodes: r.get::<_, i64>(7)?.max(0) as u64,
+        multipv: r.get::<_, i64>(8)?.max(0) as u32,
+        route: r.get(9)?,
+        requested_by: r.get(10)?,
+        backers: r.get::<_, i64>(11)?.max(0) as u32,
+        background: r.get::<_, i64>(12)? != 0,
+        machine: r.get(13)?,
+        delivered_by: r.get(14)?,
+        nodes_searched: r.get::<_, i64>(15)?.max(0) as u64,
+        elapsed_seconds: r.get(16)?,
+        leased_at: r.get(17)?,
+        lease_heartbeat_at: r.get(18)?,
+        created: r.get(19)?,
+        requested_at: r.get(20)?,
+        completed: r.get(21)?,
+    })
+}
+
+/// The three lists of an account's queue (`contributors._queue_rows`) with
+/// their full totals.  Rows come in v1's order; `pending` has at most
+/// `QUEUE_ROWS` rows (its place in the queue is the live queue's).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct QueueLists {
+    pub pending: Vec<TaskRow>,
+    pub pending_more: u64,
+    pub leased: Vec<TaskRow>,
+    pub running_total: u64,
+    pub done: Vec<TaskRow>,
+    pub done_more: u64,
+}
+
+impl QueueLists {
+    pub fn waiting_total(&self) -> u64 {
+        self.pending.len() as u64 + self.pending_more
+    }
+    pub fn served_total(&self) -> u64 {
+        self.done.len() as u64 + self.done_more
+    }
+}
+
+/// `WorkerPing`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Ping {
+    pub machine: String,
+    pub user: String,
+    pub threads: u32,
+    pub hash_mb: u64,
+    pub os: String,
+    pub tasks_done: u64,
+    pub current_task_id: Option<u64>,
+    pub last_nps: u64,
+    pub nps_updated: Option<i64>,
+    pub last_seen: i64,
+    pub last_result_at: Option<i64>,
+    pub worker_build: Option<i64>,
+}
+
+const PING_COLS: &str =
+    "machine, user, threads, hash_mb, os, tasks_done, current_task_id, last_nps, nps_updated, last_seen, last_result_at, worker_build";
+
+fn ping_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ping> {
+    Ok(Ping {
+        machine: r.get(0)?,
+        user: r.get(1)?,
+        threads: r.get::<_, i64>(2)?.max(0) as u32,
+        hash_mb: r.get::<_, i64>(3)?.max(0) as u64,
+        os: r.get(4)?,
+        tasks_done: r.get::<_, i64>(5)?.max(0) as u64,
+        current_task_id: r.get::<_, Option<i64>>(6)?.map(|x| x as u64),
+        last_nps: r.get::<_, i64>(7)?.max(0) as u64,
+        nps_updated: r.get(8)?,
+        last_seen: r.get(9)?,
+        last_result_at: r.get(10)?,
+        worker_build: r.get(11)?,
+    })
+}
+
+/// One row of a contributor's workers table (`contributors._worker_rows`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WorkerRow {
+    pub ping: Ping,
+    pub online: bool,
+    pub nodes_24h: u64,
+    pub tasks_24h: u64,
+    pub nodes_all: u64,
+    pub tasks_all: u64,
+    /// Nodes per second over the last `SPEED_MINUTES`, rounded.
+    pub nps: u64,
+    pub searches: u64,
+    /// What it searches now.
+    pub searching: Option<TaskRow>,
+}
+
+/// A suggestion as the profile lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SuggestionRow {
+    pub id: u64,
+    pub key: String,
+    pub proposed_name: String,
+    pub kind: String,
+    pub previous_name: String,
+    pub comment: String,
+    pub suggested_by: String,
+    pub created: i64,
+    pub status: String,
+    pub resolved_by: String,
+    pub resolved_at: Option<i64>,
+    pub line: String,
+}
+
+const SUGGESTION_COLS: &str =
+    "id, key, proposed_name, kind, previous_name, comment, suggested_by, created, status, resolved_by, resolved_at, line";
+
+fn suggestion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SuggestionRow> {
+    Ok(SuggestionRow {
+        id: r.get::<_, i64>(0)? as u64,
+        key: r.get(1)?,
+        proposed_name: r.get(2)?,
+        kind: r.get(3)?,
+        previous_name: r.get(4)?,
+        comment: r.get(5)?,
+        suggested_by: r.get(6)?,
+        created: r.get(7)?,
+        status: r.get(8)?,
+        resolved_by: r.get(9)?,
+        resolved_at: r.get(10)?,
+        line: r.get(11)?,
+    })
+}
+
+/// Everything of a contributor's page that comes from the projection
+/// (`contributors.present`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Contributor {
+    pub username: String,
+    pub requests_total: u64,
+    pub queue: QueueLists,
+    pub workers: Vec<WorkerRow>,
+    pub workers_more: usize,
+    pub workers_total: usize,
+    pub nodes_24h: u64,
+    pub tasks_24h: u64,
+    pub nodes_all: u64,
+    pub tasks_all: u64,
+    pub fleet_nodes_24h: u64,
+    /// Percent of the fleet's last 24 hours, one decimal.
+    pub fleet_share: f64,
+    pub rank_24h: Option<Rank>,
+    pub rank_all: Option<Rank>,
+    /// The highest club reached (`_badges`), at most one.
+    pub badges: Vec<&'static str>,
+    pub suggestions: Vec<SuggestionRow>,
+    pub suggestions_more: u64,
+    pub first_at: Option<i64>,
+    /// Nodes per UTC day of the last `SPARK_DAYS` days, oldest first:
+    /// `(day start ms, nodes)`.  Empty when the account has no machine.
+    pub spark: Vec<(i64, u64)>,
+}
+
+/// `contributors.present_queue`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AccountQueue {
+    pub username: String,
+    pub queue: QueueLists,
+    pub served_hour: u64,
+}
+
+/// A notice of the bell (`RequestNotification`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Notice {
+    pub id: u64,
+    pub key: String,
+    pub route: String,
+    pub created: i64,
+    pub seen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Notices {
+    pub unseen: u64,
+    pub rows: Vec<Notice>,
+}
+
+impl Notices {
+    /// `notifications.badge`.
+    pub fn badge(&self) -> String {
+        match self.unseen {
+            0 => String::new(),
+            n if n > BADGE_CAP as u64 => format!("{BADGE_CAP}+"),
+            n => n.to_string(),
+        }
+    }
+}
+
+/// A `DBEvent`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Event {
+    pub id: u64,
+    pub ts: i64,
+    pub kind: String,
+    pub key: Option<String>,
+    pub payload: serde_json::Value,
+}
+
+fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    let payload: String = r.get(4)?;
+    Ok(Event {
+        id: r.get::<_, i64>(0)? as u64,
+        ts: r.get(1)?,
+        kind: r.get(2)?,
+        key: r.get(3)?,
+        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+/// `metrics._compute` (the home page's live fleet meters).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WorkerMetrics {
+    pub workers: u64,
+    pub cores: u64,
+    /// Delivered nodes per second over the last `RATE_MINUTES`.
+    pub nps: u64,
+    pub nps_reported: u64,
+    pub positions_per_minute: f64,
+}
+
+/// `metrics._measure_activity` minus `requested`, which needs the live queue
+/// and the graph (pending USER rows on open positions: see
+/// [`MetaReader::pending_user_requests`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Activity {
+    pub analyses: u64,
+    pub closed_24h: u64,
+    pub nodes_24h: u64,
+}
+
+/// `metrics._window`: closures by source over a window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AttributionWindow {
+    pub hours: u32,
+    /// `(source, closures)` in `CLOSURE_SOURCES` order.
+    pub sources: Vec<(&'static str, u64)>,
+    pub stamped: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Attribution {
+    pub day: AttributionWindow,
+    pub week: AttributionWindow,
+}
+
+/// `Campaign`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Campaign {
+    pub id: u64,
+    pub name: String,
+    pub root_key: String,
+    pub line_san: String,
+    pub state: String,
+    pub votes: u64,
+    pub proposed_by: String,
+    pub activated_at: Option<i64>,
+    pub created: i64,
+}
+
+const CAMPAIGN_COLS: &str = "id, name, root_key, line_san, state, votes, proposed_by, activated_at, created";
+
+fn campaign_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Campaign> {
+    Ok(Campaign {
+        id: r.get::<_, i64>(0)? as u64,
+        name: r.get(1)?,
+        root_key: r.get(2)?,
+        line_san: r.get(3)?,
+        state: r.get(4)?,
+        votes: r.get::<_, i64>(5)?.max(0) as u64,
+        proposed_by: r.get(6)?,
+        activated_at: r.get(7)?,
+        created: r.get(8)?,
+    })
+}
+
+/// The community name in force on a position (`community_names._load`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NameEntry {
+    pub name: String,
+    pub kind: String,
+    /// The name it corrects (`previous_name`).
+    pub corrects: String,
+    pub approved_by: String,
+    pub approved_at: Option<i64>,
+    pub suggested_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HiddenEntry {
+    pub previous: String,
+    pub approved_by: String,
+    pub approved_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommunityNames {
+    pub names: HashMap<String, NameEntry>,
+    pub hidden: HashMap<String, HiddenEntry>,
+}
+
+/// An open `OpeningNameFlag`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Flag {
+    pub id: u64,
+    pub key: String,
+    pub name: String,
+    pub up: i64,
+    pub down: i64,
+}
+
+/// `OpeningRoute`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Route {
+    pub key: String,
+    pub line: String,
+    pub line_san: String,
+    pub set_by: String,
+    pub set_at: i64,
+}
+
+/// One backlog's counts (the queue page's backlog box).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct BacklogCounts {
+    pub backlog: String,
+    pub open: u64,
+    pub held: u64,
+    pub adopted: u64,
+    pub dropped: u64,
+    /// Distinct accounts that adopted from it.
+    pub adopters: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Subscription {
+    pub username: String,
+    pub backlog: String,
+    pub batch_size: u32,
+    pub active: bool,
+    pub created: i64,
+    pub checked_at: Option<i64>,
+    pub last_status: String,
+    pub adopted_total: u64,
+}
+
+/// `ClosureProvenance`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Provenance {
+    pub key: String,
+    pub closed_at: i64,
+    pub status: String,
+    pub closure: String,
+    pub proof: String,
+    pub source: String,
+    pub task_id: Option<u64>,
+    pub account: String,
+    pub engine_sha: String,
+}
+
+/// `PendingClaim`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Claim {
+    pub id: u64,
+    pub position_key: String,
+    pub parent_key: String,
+    pub task_id: Option<u64>,
+    pub account: String,
+    pub engine_sha: String,
+    pub kind: String,
+    pub winner: String,
+    pub pv: String,
+    pub created: i64,
+    pub resolved: Option<i64>,
+    pub resolution: String,
+}
+
+/// `MainLineSnapshot`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct MainLineRow {
+    pub bucket_start: i64,
+    pub captured_at: i64,
+    pub value: Option<i64>,
+    pub status: String,
+    pub plies: i64,
+    pub moves: String,
+    pub san: String,
+    pub end_key: String,
+    pub end_value: Option<i64>,
+    pub end_status: String,
+    pub end_reason: String,
+}
+
+const MAIN_LINE_COLS: &str = "bucket_start, captured_at, value, status, plies, moves, san, end_key, end_value, end_status, end_reason";
+
+fn main_line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MainLineRow> {
+    Ok(MainLineRow {
+        bucket_start: r.get(0)?,
+        captured_at: r.get(1)?,
+        value: r.get(2)?,
+        status: r.get(3)?,
+        plies: r.get(4)?,
+        moves: r.get(5)?,
+        san: r.get(6)?,
+        end_key: r.get(7)?,
+        end_value: r.get(8)?,
+        end_status: r.get(9)?,
+        end_reason: r.get(10)?,
+    })
+}
+
+/// `RootExtreme`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Extreme {
+    pub key: String,
+    pub best_value: i64,
+    pub best_status: String,
+    pub best_at: i64,
+    pub worst_value: i64,
+    pub worst_status: String,
+    pub worst_at: i64,
+    pub last_value: i64,
+    pub last_status: String,
+    pub changed_at: i64,
+    pub changes: i64,
+    pub since: i64,
+}
+
+// -------------------------------------------------------------- reader
+
+/// Shared read access to `meta.sqlite`.
+pub struct MetaReader {
+    path: PathBuf,
+    pool: Mutex<Vec<Connection>>,
+}
+
+impl MetaReader {
+    pub fn open(path: &Path) -> Result<MetaReader> {
+        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()) };
+        let c = r.connect()?;
+        r.pool.lock().unwrap().push(c);
+        Ok(r)
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        let c = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        schema::prepare_reader(&c)?;
+        Ok(c)
+    }
+
+    /// Run `f` on a pooled connection (inside one read transaction, so all
+    /// its statements see the same snapshot).
+    pub fn with<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        let c = match self.pool.lock().unwrap().pop() {
+            Some(c) => c,
+            None => self.connect()?,
+        };
+        c.execute_batch("BEGIN")?;
+        let r = f(&c);
+        let _ = c.execute_batch("COMMIT");
+        let mut p = self.pool.lock().unwrap();
+        if p.len() < 16 {
+            p.push(c);
+        }
+        r
+    }
+
+    /// The last frame the projection applied: the version of every page
+    /// built from it (`SiteRead::page_version`).
+    pub fn applied_seq(&self) -> Result<u64> {
+        self.with(|c| Ok(schema::get_u64(c, "applied_seq")?.unwrap_or(0)))
+    }
+
+    /// The projection's log clock (Unix ms of the last frame applied).
+    pub fn clock_ms(&self) -> Result<i64> {
+        self.with(|c| Ok(schema::get_u64(c, "clock_ms")?.unwrap_or(0) as i64))
+    }
+
+    // ------------------------------------------------------------ fleet
+
+    /// `contributors.measure_fleet(now)`.
+    pub fn fleet(&self, now_ms: i64) -> Result<Fleet> {
+        self.with(|c| fleet(c, now_ms))
+    }
+
+    /// `contributors.leaderboard(now, limit, all_time_limit, with_today)`:
+    /// the boards of the home page (`HOME_LEADERBOARD_ROWS`, no today) and
+    /// of the contributors page (`LEADERBOARD_ROWS`, all time up to
+    /// `FULL_LEADERBOARD_ROWS`, with today).
+    pub fn leaderboard(&self, now_ms: i64, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Result<Vec<Board>> {
+        let f = self.fleet(now_ms)?;
+        Ok(leaderboard_of(&f, limit, all_time_limit, with_today))
+    }
+
+    /// `contributors.clubs` (each account in its highest club only).
+    pub fn clubs(&self, now_ms: i64) -> Result<Vec<Club>> {
+        self.with(|c| {
+            let f = fleet(c, now_ms)?;
+            let totals = account_totals_by_pings(c, &f)?;
+            Ok(clubs_of(&totals))
+        })
+    }
+
+    // ------------------------------------------------------- contributor
+
+    /// `contributors.has_activity`: workers, requests or names.
+    pub fn has_activity(&self, username: &str) -> Result<bool> {
+        if username.is_empty() {
+            return Ok(false);
+        }
+        self.with(|c| {
+            let q = |sql: &str| -> Result<bool> { Ok(c.prepare_cached(sql)?.query_row([username], |_| Ok(())).optional()?.is_some()) };
+            Ok(q("SELECT 1 FROM worker_ping WHERE user = ?1 LIMIT 1")?
+                || q("SELECT 1 FROM task WHERE requested_by = ?1 AND source = 'USER' AND state != 'CANCELLED' LIMIT 1")?
+                || q("SELECT 1 FROM name_suggestion WHERE suggested_by = ?1 LIMIT 1")?)
+        })
+    }
+
+    /// `contributors.present(username, now, every_worker)`.
+    pub fn contributor(&self, username: &str, now_ms: i64, every_worker: bool) -> Result<Contributor> {
+        self.with(|c| {
+            let f = fleet(c, now_ms)?;
+            let pings: Vec<Ping> = c
+                .prepare_cached(&format!("SELECT {PING_COLS} FROM worker_ping WHERE user = ?1 ORDER BY last_seen DESC, machine"))?
+                .query_map([username], ping_row)?
+                .collect::<Result<_>>()?;
+            let mut machines: Vec<String> = pings.iter().map(|p| p.machine.clone()).collect();
+            machines.sort();
+            let queue = queue_lists(c, username, true)?;
+            let (mut nodes_24h, mut tasks_24h, mut nodes_all, mut tasks_all) = (0, 0, 0, 0);
+            for p in &pings {
+                let day = f.machines_24h.get(&p.machine).copied().unwrap_or_default();
+                let life = f.machines_all.get(&p.machine).copied().unwrap_or_default();
+                nodes_24h += day.nodes;
+                tasks_24h += day.tasks;
+                nodes_all += life.nodes;
+                tasks_all += life.tasks;
+            }
+            let shown: Vec<Ping> = if every_worker { pings.clone() } else { pings.iter().take(WORKER_ROWS).cloned().collect() };
+            let workers = worker_rows(c, &shown, &f, now_ms)?;
+            let suggestions: Vec<SuggestionRow> = c
+                .prepare_cached(&format!(
+                    "SELECT {SUGGESTION_COLS} FROM name_suggestion WHERE suggested_by = ?1 ORDER BY created DESC, id DESC LIMIT ?2"
+                ))?
+                .query_map(params![username, (SUGGESTION_ROWS + 1) as i64], suggestion_row)?
+                .collect::<Result<_>>()?;
+            let (suggestions, suggestions_more) = if suggestions.len() > SUGGESTION_ROWS {
+                let n: i64 = c
+                    .prepare_cached("SELECT COUNT(*) FROM name_suggestion WHERE suggested_by = ?1")?
+                    .query_row([username], |r| r.get(0))?;
+                (suggestions[..SUGGESTION_ROWS].to_vec(), (n as u64).saturating_sub(SUGGESTION_ROWS as u64))
+            } else {
+                (suggestions, 0)
+            };
+            let requests_total: i64 = c
+                .prepare_cached("SELECT COUNT(*) FROM task WHERE requested_by = ?1 AND source = 'USER' AND state != 'CANCELLED'")?
+                .query_row([username], |r| r.get(0))?;
+            let share = if f.nodes_24h > 0 { round1(100.0 * nodes_24h as f64 / f.nodes_24h as f64) } else { 0.0 };
+            Ok(Contributor {
+                username: username.to_string(),
+                requests_total: requests_total as u64,
+                queue,
+                workers_more: pings.len() - shown.len(),
+                workers_total: pings.len(),
+                workers,
+                nodes_24h,
+                tasks_24h,
+                nodes_all,
+                tasks_all,
+                fleet_nodes_24h: f.nodes_24h,
+                fleet_share: share,
+                rank_24h: rank_of(&f.users_24h, username),
+                rank_all: rank_of(&f.users_all, username),
+                badges: badges(nodes_all),
+                suggestions,
+                suggestions_more,
+                first_at: first_contribution(c, username, &machines)?,
+                spark: spark(c, &machines, now_ms)?,
+            })
+        })
+    }
+
+    /// `contributors.present_queue(username, now, live)`: the three lists
+    /// and the requests served in the last hour.
+    pub fn account_queue(&self, username: &str, now_ms: i64) -> Result<AccountQueue> {
+        self.with(|c| {
+            let queue = queue_lists(c, username, true)?;
+            let served_hour: i64 = c
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM task WHERE requested_by = ?1 AND source = 'USER' AND state = 'COMPLETED' AND completed >= ?2",
+                )?
+                .query_row(params![username, now_ms - HOUR_MS], |r| r.get(0))?;
+            Ok(AccountQueue { username: username.to_string(), queue, served_hour: served_hour as u64 })
+        })
+    }
+
+    /// `contributors.present_anonymous(now)`: anonymous requests; served is
+    /// the last 24 hours only (every AUTO row is anonymous too).
+    pub fn anonymous_queue(&self, now_ms: i64) -> Result<QueueLists> {
+        self.with(|c| {
+            let mut q = queue_lists(c, "", false)?;
+            q.done = c
+                .prepare_cached(&format!(
+                    "SELECT {TASK_COLS} FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND source = 'USER' AND requested_by = ''
+                     ORDER BY completed DESC, id DESC LIMIT ?2"
+                ))?
+                .query_map(params![now_ms - DAY_MS, QUEUE_ROWS as i64], task_row)?
+                .collect::<Result<_>>()?;
+            q.done_more = 0;
+            Ok(q)
+        })
+    }
+
+    /// `contributors.all_workers` / `my_workers`: every worker of the account.
+    pub fn workers_of(&self, username: &str, now_ms: i64) -> Result<Vec<WorkerRow>> {
+        self.with(|c| {
+            let f = fleet(c, now_ms)?;
+            let pings: Vec<Ping> = c
+                .prepare_cached(&format!("SELECT {PING_COLS} FROM worker_ping WHERE user = ?1"))?
+                .query_map([username], ping_row)?
+                .collect::<Result<_>>()?;
+            worker_rows(c, &pings, &f, now_ms)
+        })
+    }
+
+    /// Live workers (seen within `seconds`), most recently seen first.
+    pub fn live_pings(&self, now_ms: i64, seconds: i64) -> Result<Vec<Ping>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {PING_COLS} FROM worker_ping WHERE last_seen >= ?1 ORDER BY last_seen DESC, machine"))?
+                .query_map([now_ms - seconds * 1000], ping_row)?
+                .collect()
+        })
+    }
+
+    /// `metrics._compute(now)`.
+    pub fn worker_metrics(&self, now_ms: i64) -> Result<WorkerMetrics> {
+        self.with(|c| {
+            let live = now_ms - LIVE_SECONDS * 1000;
+            let mut st =
+                c.prepare_cached("SELECT threads, current_task_id, last_nps, nps_updated FROM worker_ping WHERE last_seen >= ?1")?;
+            let (mut workers, mut cores, mut nps_reported) = (0u64, 0u64, 0u64);
+            let rows = st.query_map([live], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?))
+            })?;
+            for row in rows {
+                let (threads, current, nps, updated) = row?;
+                workers += 1;
+                cores += threads.clamp(0, 1024) as u64;
+                if current.is_some() && updated.is_some_and(|u| u >= live) {
+                    nps_reported += nps.max(0) as u64;
+                }
+            }
+            let (done, nodes): (i64, Option<i64>) = c
+                .prepare_cached("SELECT COUNT(*), SUM(nodes_searched) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
+                .query_row([now_ms - RATE_MINUTES * MINUTE_MS], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(WorkerMetrics {
+                workers,
+                cores,
+                nps: py_round(nodes.unwrap_or(0) as f64 / (RATE_MINUTES * 60) as f64) as u64,
+                nps_reported,
+                positions_per_minute: done as f64 / RATE_MINUTES as f64,
+            })
+        })
+    }
+
+    /// `metrics._measure_activity` (see [`Activity`]).
+    pub fn activity(&self, now_ms: i64) -> Result<Activity> {
+        self.with(|c| {
+            let analyses: i64 = c.query_row("SELECT COALESCE(SUM(tasks), 0) FROM contrib_total", [], |r| r.get(0))?;
+            let closed: i64 = c
+                .prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1")?
+                .query_row([now_ms - DAY_MS], |r| r.get(0))?;
+            let nodes: i64 = c
+                .prepare_cached("SELECT COALESCE(SUM(nodes_searched), 0) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
+                .query_row([now_ms - DAY_MS], |r| r.get(0))?;
+            Ok(Activity { analyses: analyses as u64, closed_24h: closed as u64, nodes_24h: nodes as u64 })
+        })
+    }
+
+    /// PENDING USER rows `(task id, key)`: `metrics`' `requested` is the
+    /// count of those whose position is still open (the caller asks the
+    /// graph).
+    pub fn pending_user_requests(&self) -> Result<Vec<(u64, Option<String>)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, key FROM task WHERE state = 'PENDING' AND source = 'USER'")?
+                .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
+                .collect()
+        })
+    }
+
+    /// `metrics.attribution_windows`: closures by source, last 24 hours and
+    /// last 7 days.
+    pub fn attribution(&self, now_ms: i64) -> Result<Attribution> {
+        self.with(|c| {
+            let day = now_ms - DAY_MS;
+            let mut week_by: HashMap<Option<String>, u64> = HashMap::new();
+            let mut day_by: HashMap<Option<String>, u64> = HashMap::new();
+            let mut st = c.prepare_cached(
+                "SELECT source, COUNT(*), SUM(CASE WHEN ts >= ?2 THEN 1 ELSE 0 END) FROM db_event
+                 WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source",
+            )?;
+            let rows = st.query_map(params![now_ms - 7 * DAY_MS, day], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for row in rows {
+                let (s, n, d) = row?;
+                week_by.insert(s.clone(), n as u64);
+                day_by.insert(s, d as u64);
+            }
+            Ok(Attribution { day: window(24, &day_by), week: window(24 * 7, &week_by) })
+        })
+    }
+
+    /// `lanes._served_by_requester`: nodes delivered per requesting account
+    /// (USER rows) in the last hour.
+    pub fn served_by_requester(&self, now_ms: i64) -> Result<BTreeMap<String, u64>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT requested_by, COALESCE(SUM(nodes_searched), 0) FROM task
+                 WHERE state = 'COMPLETED' AND completed >= ?1 AND source = 'USER' GROUP BY requested_by",
+            )?
+            .query_map([now_ms - HOUR_MS], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?
+            .collect()
+        })
+    }
+
+    /// `lanes.fleet_nodes_last_hour`.
+    pub fn fleet_nodes_last_hour(&self, now_ms: i64) -> Result<u64> {
+        self.with(|c| {
+            let n: i64 = c
+                .prepare_cached("SELECT COALESCE(SUM(nodes_searched), 0) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
+                .query_row([now_ms - HOUR_MS], |r| r.get(0))?;
+            Ok(n.max(0) as u64)
+        })
+    }
+
+    // -------------------------------------------------------- history
+
+    /// Every task of a position, newest first (the queue history).
+    pub fn task_history(&self, key: &str, limit: usize) -> Result<Vec<TaskRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE key = ?1 ORDER BY id DESC LIMIT ?2"))?
+                .query_map(params![key, limit as i64], task_row)?
+                .collect()
+        })
+    }
+
+    pub fn task(&self, id: u64) -> Result<Option<TaskRow>> {
+        self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
+    }
+
+    /// The events that name a position, newest first.
+    pub fn events_of(&self, key: &str, limit: usize) -> Result<Vec<Event>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
+                .query_map(params![key, limit as i64], event_row)?
+                .collect()
+        })
+    }
+
+    /// The milestones feed (`views.milestones_page`): the latest events
+    /// except the internal kinds, newest first.
+    pub fn milestones(&self, limit: usize) -> Result<Vec<Event>> {
+        self.with(|c| {
+            let hidden = FEED_HIDDEN_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
+            c.prepare_cached(&format!(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind NOT IN ({hidden}) ORDER BY ts DESC, id DESC LIMIT ?1"
+            ))?
+            .query_map([limit as i64], event_row)?
+            .collect()
+        })
+    }
+
+    /// The latest events of some kinds, newest first.
+    pub fn events(&self, kinds: &[&str], limit: usize) -> Result<Vec<Event>> {
+        self.with(|c| {
+            let ks = kinds.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+            c.prepare(&format!("SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"))?
+                .query_map([limit as i64], event_row)?
+                .collect()
+        })
+    }
+
+    pub fn provenance(&self, key: &str) -> Result<Option<Provenance>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT key, closed_at, status, closure, proof, source, task_id, account, engine_sha FROM closure_provenance WHERE key = ?1",
+            )?
+            .query_row([key], |r| {
+                Ok(Provenance {
+                    key: r.get(0)?,
+                    closed_at: r.get(1)?,
+                    status: r.get(2)?,
+                    closure: r.get(3)?,
+                    proof: r.get(4)?,
+                    source: r.get(5)?,
+                    task_id: r.get::<_, Option<i64>>(6)?.map(|x| x as u64),
+                    account: r.get(7)?,
+                    engine_sha: r.get(8)?,
+                })
+            })
+            .optional()
+        })
+    }
+
+    /// The claims on a position, newest first (open ones have `resolved`
+    /// None).
+    pub fn claims(&self, key: &str) -> Result<Vec<Claim>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, position_key, parent_key, task_id, account, engine_sha, kind, winner, pv, created, resolved, resolution
+                 FROM pending_claim WHERE position_key = ?1 ORDER BY created DESC, id DESC",
+            )?
+            .query_map([key], |r| {
+                Ok(Claim {
+                    id: r.get::<_, i64>(0)? as u64,
+                    position_key: r.get(1)?,
+                    parent_key: r.get(2)?,
+                    task_id: r.get::<_, Option<i64>>(3)?.map(|x| x as u64),
+                    account: r.get(4)?,
+                    engine_sha: r.get(5)?,
+                    kind: r.get(6)?,
+                    winner: r.get(7)?,
+                    pv: r.get(8)?,
+                    created: r.get(9)?,
+                    resolved: r.get(10)?,
+                    resolution: r.get(11)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    pub fn trusted(&self) -> Result<Vec<String>> {
+        self.with(|c| c.prepare_cached("SELECT username FROM trusted_account ORDER BY username")?.query_map([], |r| r.get(0))?.collect())
+    }
+
+    // ---------------------------------------------------- notifications
+
+    /// `notifications._rows` + `unseen_count`: unseen first, newest first
+    /// inside each group.
+    pub fn notices(&self, username: &str, limit: usize) -> Result<Notices> {
+        if username.is_empty() {
+            return Ok(Notices::default());
+        }
+        self.with(|c| {
+            let unseen: i64 =
+                c.prepare_cached("SELECT COUNT(*) FROM notification WHERE username = ?1 AND seen = 0")?.query_row([username], |r| r.get(0))?;
+            let rows = c
+                .prepare_cached(
+                    "SELECT id, key, route, created, seen FROM notification WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
+                )?
+                .query_map(params![username, limit as i64], |r| {
+                    Ok(Notice {
+                        id: r.get::<_, i64>(0)? as u64,
+                        key: r.get(1)?,
+                        route: r.get(2)?,
+                        created: r.get(3)?,
+                        seen: r.get::<_, i64>(4)? != 0,
+                    })
+                })?
+                .collect::<Result<_>>()?;
+            Ok(Notices { unseen: unseen as u64, rows })
+        })
+    }
+
+    /// Does the account want "ready" notices (`ContributorPref.notify_ready`,
+    /// on without a row)?
+    pub fn notify_ready(&self, account: &str) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.prepare_cached("SELECT notify_ready FROM contributor_pref WHERE account = ?1")?
+                .query_row([account], |r| r.get::<_, i64>(0))
+                .optional()?
+                .map(|v| v != 0)
+                .unwrap_or(true))
+        })
+    }
+
+    // -------------------------------------------------------- campaigns
+
+    /// Campaigns in `state`, most voted first, then oldest first.
+    pub fn campaigns(&self, state: &str) -> Result<Vec<Campaign>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {CAMPAIGN_COLS} FROM campaign WHERE state = ?1 ORDER BY votes DESC, created, id"))?
+                .query_map([state], campaign_row)?
+                .collect()
+        })
+    }
+
+    pub fn campaign(&self, id: u64) -> Result<Option<Campaign>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {CAMPAIGN_COLS} FROM campaign WHERE id = ?1"))?
+                .query_row([id as i64], campaign_row)
+                .optional()
+        })
+    }
+
+    /// The open campaign (`PROPOSED`, `ACTIVE`, `PAUSED`) rooted at `key`:
+    /// proposing it again returns this one (`Campaign.OPEN_STATES`).
+    pub fn open_campaign_at(&self, key: &str) -> Result<Option<Campaign>> {
+        self.with(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {CAMPAIGN_COLS} FROM campaign WHERE root_key = ?1 AND state IN ('PROPOSED', 'ACTIVE', 'PAUSED') ORDER BY id LIMIT 1"
+            ))?
+            .query_row([key], campaign_row)
+            .optional()
+        })
+    }
+
+    /// The campaigns this voter token voted for.
+    pub fn votes_of(&self, token: &str) -> Result<HashSet<u64>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT campaign_id FROM campaign_vote WHERE token = ?1")?
+                .query_map([token], |r| Ok(r.get::<_, i64>(0)? as u64))?
+                .collect()
+        })
+    }
+
+    /// Proposals made with this voter token, or (`by_ip`) from this address
+    /// without a token: the per-visitor proposal cap counts these.
+    pub fn proposals_by(&self, token: &str, ip: &str) -> Result<(u64, u64)> {
+        self.with(|c| {
+            let t: i64 = if token.is_empty() {
+                0
+            } else {
+                c.prepare_cached("SELECT COUNT(*) FROM campaign WHERE proposed_token = ?1")?.query_row([token], |r| r.get(0))?
+            };
+            let i: i64 = if ip.is_empty() {
+                0
+            } else {
+                c.prepare_cached("SELECT COUNT(*) FROM campaign WHERE proposed_ip = ?1")?.query_row([ip], |r| r.get(0))?
+            };
+            Ok((t as u64, i as u64))
+        })
+    }
+
+    // ------------------------------------------------------------ names
+
+    /// `community_names._load`: the approved names in force and the hidden
+    /// positions (latest approval wins, ordered by `resolved_at`, then id).
+    pub fn community_names(&self) -> Result<CommunityNames> {
+        self.with(|c| {
+            let mut out = CommunityNames::default();
+            let mut st = c.prepare_cached(
+                "SELECT key, proposed_name, resolved_by, resolved_at, kind, previous_name, suggested_by FROM name_suggestion
+                 WHERE status = 'APPROVED' ORDER BY resolved_at IS NOT NULL, resolved_at, id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })?;
+            for row in rows {
+                let (key, name, by, at, kind, previous, suggested_by) = row?;
+                if kind == "HIDE" {
+                    out.names.remove(&key);
+                    out.hidden.insert(key, HiddenEntry { previous, approved_by: by, approved_at: at });
+                    continue;
+                }
+                out.hidden.remove(&key);
+                if kind == "DEL" {
+                    out.names.remove(&key);
+                    continue;
+                }
+                out.names.insert(key, NameEntry { name, kind, corrects: previous, approved_by: by, approved_at: at, suggested_by });
+            }
+            Ok(out)
+        })
+    }
+
+    /// `(up, down)` votes on the name a position shows now (`name_votes`:
+    /// only rows about that very name count).
+    pub fn name_tally(&self, key: &str, name: &str) -> Result<(u64, u64)> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT COALESCE(SUM(CASE WHEN value > 0 THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN value < 0 THEN 1 ELSE 0 END), 0)
+                 FROM name_vote WHERE key = ?1 AND name = ?2",
+            )?
+            .query_row(params![key, name], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+        })
+    }
+
+    /// Every tally at once: `{(key, name): (up, down)}` (the roots page).
+    pub fn name_tallies(&self) -> Result<HashMap<(String, String), (u64, u64)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT key, name, SUM(CASE WHEN value > 0 THEN 1 ELSE 0 END), SUM(CASE WHEN value < 0 THEN 1 ELSE 0 END)
+                 FROM name_vote GROUP BY key, name",
+            )?
+            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64))))?
+            .collect()
+        })
+    }
+
+    /// A voter's vote on a position: `(name, value)`.
+    pub fn name_vote_of(&self, key: &str, voter: &str) -> Result<Option<(String, i64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT name, value FROM name_vote WHERE key = ?1 AND voter = ?2")?
+                .query_row(params![key, voter], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+        })
+    }
+
+    /// Open flags (under review), oldest first.
+    pub fn open_flags(&self) -> Result<Vec<Flag>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, key, name, up, down FROM name_flag WHERE resolution = '' ORDER BY flagged_at, id")?
+                .query_map([], |r| {
+                    Ok(Flag { id: r.get::<_, i64>(0)? as u64, key: r.get(1)?, name: r.get(2)?, up: r.get(3)?, down: r.get(4)? })
+                })?
+                .collect()
+        })
+    }
+
+    /// Suggestions in `status`, newest first (the moderation page lists
+    /// `PENDING` oldest first: pass `oldest_first`).
+    pub fn suggestions(&self, status: &str, limit: usize, oldest_first: bool) -> Result<Vec<SuggestionRow>> {
+        let order = if oldest_first { "created, id" } else { "COALESCE(resolved_at, created) DESC, id DESC" };
+        self.with(|c| {
+            c.prepare(&format!("SELECT {SUGGESTION_COLS} FROM name_suggestion WHERE status = ?1 ORDER BY {order} LIMIT ?2"))?
+                .query_map(params![status, limit as i64], suggestion_row)?
+                .collect()
+        })
+    }
+
+    pub fn pending_suggestions_count(&self) -> Result<u64> {
+        self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM name_suggestion WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64))
+    }
+
+    pub fn routes(&self) -> Result<Vec<Route>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, line, line_san, set_by, set_at FROM opening_route ORDER BY key")?
+                .query_map([], |r| {
+                    Ok(Route { key: r.get(0)?, line: r.get(1)?, line_san: r.get(2)?, set_by: r.get(3)?, set_at: r.get(4)? })
+                })?
+                .collect()
+        })
+    }
+
+    // ---------------------------------------------------------- backlog
+
+    pub fn backlogs(&self) -> Result<Vec<BacklogCounts>> {
+        self.with(|c| {
+            let mut out: BTreeMap<String, BacklogCounts> = BTreeMap::new();
+            let mut st = c.prepare_cached("SELECT backlog, state, COUNT(*) FROM backlog_item GROUP BY backlog, state")?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? as u64)))? {
+                let (bl, state, n) = row?;
+                let e = out.entry(bl.clone()).or_insert_with(|| BacklogCounts { backlog: bl, ..Default::default() });
+                match state.as_str() {
+                    "open" => e.open += n,
+                    "held" => e.held += n,
+                    "adopted" => e.adopted += n,
+                    "dropped" => e.dropped += n,
+                    _ => {}
+                }
+            }
+            let mut st = c.prepare_cached(
+                "SELECT backlog, COUNT(DISTINCT adopted_by) FROM backlog_item WHERE state = 'adopted' AND adopted_by != '' GROUP BY backlog",
+            )?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))? {
+                let (bl, n) = row?;
+                if let Some(e) = out.get_mut(&bl) {
+                    e.adopters = n;
+                }
+            }
+            Ok(out.into_values().collect())
+        })
+    }
+
+    /// The next `n` open items of a backlog, in id order.
+    pub fn backlog_open(&self, backlog: &str, n: usize) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key FROM backlog_item WHERE backlog = ?1 AND state = 'open' ORDER BY id LIMIT ?2")?
+                .query_map(params![backlog, n as i64], |r| r.get(0))?
+                .collect()
+        })
+    }
+
+    pub fn subscriptions(&self, username: &str) -> Result<Vec<Subscription>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT username, backlog, batch_size, active, created, checked_at, last_status, adopted_total
+                 FROM backlog_subscription WHERE username = ?1 ORDER BY backlog",
+            )?
+            .query_map([username], |r| {
+                Ok(Subscription {
+                    username: r.get(0)?,
+                    backlog: r.get(1)?,
+                    batch_size: r.get::<_, i64>(2)?.max(0) as u32,
+                    active: r.get::<_, i64>(3)? != 0,
+                    created: r.get(4)?,
+                    checked_at: r.get(5)?,
+                    last_status: r.get(6)?,
+                    adopted_total: r.get::<_, i64>(7)?.max(0) as u64,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    // -------------------------------------------------------- snapshots
+
+    /// The newest `ProgressSnapshot` row (every v1 column, as JSON).
+    pub fn progress_latest(&self) -> Result<Option<serde_json::Value>> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT row FROM progress_snapshot ORDER BY bucket_start DESC LIMIT 1", [], |r| r.get::<_, String>(0))
+                .optional()?
+                .and_then(|s| serde_json::from_str(&s).ok()))
+        })
+    }
+
+    /// `ProgressSnapshot` rows since `ms`, oldest first.
+    pub fn progress_since(&self, ms: i64) -> Result<Vec<serde_json::Value>> {
+        self.with(|c| {
+            let rows: Vec<String> = c
+                .prepare_cached("SELECT row FROM progress_snapshot WHERE bucket_start >= ?1 ORDER BY bucket_start")?
+                .query_map([ms], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            Ok(rows.iter().filter_map(|s| serde_json::from_str(s).ok()).collect())
+        })
+    }
+
+    pub fn main_line_latest(&self) -> Result<Option<MainLineRow>> {
+        self.with(|c| {
+            c.query_row(&format!("SELECT {MAIN_LINE_COLS} FROM main_line_snapshot ORDER BY bucket_start DESC LIMIT 1"), [], main_line_row)
+                .optional()
+        })
+    }
+
+    /// The last snapshot of each UTC day, newest day first, `days` days.
+    pub fn main_line_by_day(&self, days: usize) -> Result<Vec<MainLineRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {MAIN_LINE_COLS} FROM main_line_snapshot WHERE bucket_start IN (
+                     SELECT MAX(bucket_start) FROM main_line_snapshot GROUP BY bucket_start / 86400000)
+                 ORDER BY bucket_start DESC LIMIT ?1"
+            ))?
+            .query_map([days as i64], main_line_row)?
+            .collect()
+        })
+    }
+
+    pub fn root_extremes(&self) -> Result<HashMap<String, Extreme>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT key, best_value, best_status, best_at, worst_value, worst_status, worst_at, last_value, last_status, changed_at,
+                     changes, since FROM root_extreme",
+            )?
+            .query_map([], |r| {
+                Ok(Extreme {
+                    key: r.get(0)?,
+                    best_value: r.get(1)?,
+                    best_status: r.get(2)?,
+                    best_at: r.get(3)?,
+                    worst_value: r.get(4)?,
+                    worst_status: r.get(5)?,
+                    worst_at: r.get(6)?,
+                    last_value: r.get(7)?,
+                    last_status: r.get(8)?,
+                    changed_at: r.get(9)?,
+                    changes: r.get(10)?,
+                    since: r.get(11)?,
+                })
+            })?
+            .map(|e| e.map(|e| (e.key.clone(), e)))
+            .collect()
+        })
+    }
+
+    /// `RootRecord` rows of a key, oldest first: `(at, value, status)`.
+    pub fn root_records(&self, key: &str) -> Result<Vec<(i64, i64, String)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT at, value, status FROM root_record WHERE key = ?1 ORDER BY at, id")?
+                .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
+    }
+
+    pub fn watched_keys(&self) -> Result<Vec<(String, String, i64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, source, added FROM watched_key ORDER BY added, key")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
+    }
+
+    /// What the projector skipped: `(name, count, last seq)`.
+    pub fn skipped(&self) -> Result<Vec<(String, u64, u64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT name, count, last_seq FROM skipped ORDER BY name")?
+                .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)))?
+                .collect()
+        })
+    }
+}
+
+// ---------------------------------------------------------- functions
+
+/// Python's `round(x)`: Rust's fixed-precision formatting rounds the exact
+/// binary value, ties to even, exactly as CPython's `round` does.
+fn py_round(x: f64) -> f64 {
+    format!("{x:.0}").parse().unwrap_or(x)
+}
+
+/// Python's `round(x, 1)` (`12.35` -> `12.3`: the double is below the tie).
+fn round1(x: f64) -> f64 {
+    format!("{x:.1}").parse().unwrap_or(x)
+}
+
+/// `contributors._owner_of_machine`: machine -> account where exactly one
+/// account announces that machine.
+fn owner_of_machine(c: &Connection) -> Result<HashMap<String, String>> {
+    let mut claims: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut st = c.prepare_cached("SELECT machine, user FROM worker_ping")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (m, u) = row?;
+        claims.entry(m).or_default().insert(u);
+    }
+    Ok(claims.into_iter().filter(|(_, u)| u.len() == 1).map(|(m, u)| (m, u.into_iter().next().unwrap())).collect())
+}
+
+fn fold(users: &mut HashMap<String, Totals>, account: &str, nodes: u64, tasks: u64) {
+    let e = users.entry(account.to_string()).or_default();
+    e.nodes += nodes;
+    e.tasks += tasks;
+}
+
+fn fleet(c: &Connection, now_ms: i64) -> Result<Fleet> {
+    let owner = owner_of_machine(c)?;
+    let mut f = Fleet { measured_at: now_ms, ..Default::default() };
+    // All time: the maintained totals (= the GROUP BY of the completed rows).
+    let mut st =
+        c.prepare_cached("SELECT machine, delivered_by, nodes, tasks, seconds FROM contrib_total WHERE tasks != 0 OR nodes != 0")?;
+    for row in st.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, f64>(4)?))
+    })? {
+        let (machine, delivered, nodes, tasks, secs) = row?;
+        let (nodes, tasks) = (nodes.max(0) as u64, tasks.max(0) as u64);
+        let m = f.machines_all.entry(machine.clone()).or_default();
+        m.nodes += nodes;
+        m.tasks += tasks;
+        m.seconds += secs;
+        let user = if delivered.is_empty() { owner.get(&machine).cloned() } else { Some(delivered) };
+        if let Some(u) = user {
+            fold(&mut f.users_all, &u, nodes, tasks);
+        }
+    }
+    // The last 24 hours, with today (UTC) as a tail of the same pass.
+    let midnight = utc_midnight(now_ms);
+    let mut st = c.prepare_cached(
+        "SELECT machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds),
+             SUM(CASE WHEN completed >= ?3 THEN nodes_searched ELSE 0 END), SUM(CASE WHEN completed >= ?3 THEN 1 ELSE 0 END)
+         FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed <= ?2 GROUP BY machine, delivered_by",
+    )?;
+    let rows = st.query_map(params![now_ms - DAY_MS, now_ms, midnight], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            r.get::<_, i64>(3)?,
+            r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+            r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+            r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+        ))
+    })?;
+    for row in rows {
+        let (machine, delivered, nodes, tasks, secs, tnodes, ttasks) = row?;
+        let (nodes, tasks, tnodes, ttasks) = (nodes.max(0) as u64, tasks.max(0) as u64, tnodes.max(0) as u64, ttasks.max(0) as u64);
+        let m = f.machines_24h.entry(machine.clone()).or_default();
+        m.nodes += nodes;
+        m.tasks += tasks;
+        m.seconds += secs;
+        let user = if delivered.is_empty() { owner.get(&machine).cloned() } else { Some(delivered) };
+        if let Some(u) = &user {
+            fold(&mut f.users_24h, u, nodes, tasks);
+        }
+        if ttasks > 0 {
+            f.nodes_today += tnodes;
+            if let Some(u) = &user {
+                fold(&mut f.users_today, u, tnodes, ttasks);
+            }
+        }
+    }
+    f.nodes_all = f.machines_all.values().map(|m| m.nodes).sum();
+    f.nodes_24h = f.machines_24h.values().map(|m| m.nodes).sum();
+    Ok(f)
+}
+
+/// `contributors._rank`: shared places on ties, `None` without nodes.
+pub fn rank_of(totals: &HashMap<String, Totals>, username: &str) -> Option<Rank> {
+    let mine = totals.get(username).map(|t| t.nodes).unwrap_or(0);
+    if mine == 0 {
+        return None;
+    }
+    let mut ladder: Vec<u64> = totals.values().map(|t| t.nodes).filter(|&n| n > 0).collect();
+    ladder.sort_unstable_by(|a, b| b.cmp(a));
+    Some(Rank { rank: ladder.iter().position(|&n| n == mine).unwrap() + 1, of: ladder.len() })
+}
+
+/// `contributors._standings`.
+pub fn standings(totals: &HashMap<String, Totals>, fleet_nodes: u64, limit: usize) -> (Vec<Standing>, usize, usize, u64) {
+    let mut ladder: Vec<u64> = totals.values().map(|t| t.nodes).filter(|&n| n > 0).collect();
+    ladder.sort_unstable_by(|a, b| b.cmp(a));
+    let mut ranked: Vec<(u64, &String)> = totals.iter().filter(|(_, t)| t.nodes > 0).map(|(n, t)| (t.nodes, n)).collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let rows: Vec<Standing> = ranked
+        .iter()
+        .take(limit)
+        .map(|&(nodes, name)| {
+            let rank = ladder.iter().position(|&n| n == nodes).unwrap() + 1;
+            let share = if fleet_nodes > 0 { round1(100.0 * nodes as f64 / fleet_nodes as f64) } else { 0.0 };
+            Standing { rank, medal: medal(rank), name: name.clone(), nodes, tasks: totals[name].tasks, share }
+        })
+        .collect();
+    let claimed: u64 = totals.values().map(|t| t.nodes).sum();
+    let more = ladder.len() - rows.len();
+    (rows, more, ladder.len(), fleet_nodes.saturating_sub(claimed))
+}
+
+/// `contributors.leaderboard` on a measured fleet.
+pub fn leaderboard_of(f: &Fleet, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Vec<Board> {
+    let board = |window, empty, totals: &HashMap<String, Totals>, fleet_nodes, limit| {
+        let (rows, more, accounts, unclaimed) = standings(totals, fleet_nodes, limit);
+        Board { window, empty, rows, more, accounts, fleet_nodes, unclaimed }
+    };
+    let mut out = Vec::new();
+    if with_today {
+        out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", &f.users_today, f.nodes_today, limit));
+    }
+    out.push(board("Last 24 hours", "No worker has searched anything in the last 24 hours.", &f.users_24h, f.nodes_24h, limit));
+    out.push(board("All time", "No worker has searched anything yet.", &f.users_all, f.nodes_all, all_time_limit.unwrap_or(limit)));
+    out
+}
+
+/// `contributors._account_totals`: every account's all-time totals summed
+/// over the machines it has a ping for (what a profile shows).
+fn account_totals_by_pings(c: &Connection, f: &Fleet) -> Result<HashMap<String, Totals>> {
+    let mut totals = HashMap::new();
+    let mut st = c.prepare_cached("SELECT machine, user FROM worker_ping")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (m, u) = row?;
+        if let Some(life) = f.machines_all.get(&m)
+            && life.nodes > 0
+        {
+            fold(&mut totals, &u, life.nodes, life.tasks);
+        }
+    }
+    Ok(totals)
+}
+
+/// `contributors._measure_clubs`.
+pub fn clubs_of(totals: &HashMap<String, Totals>) -> Vec<Club> {
+    let mut out = Vec::new();
+    let mut ceiling: Option<u64> = None;
+    for (threshold, label) in CLUBS {
+        let mut members: Vec<(u64, u64, String)> = totals
+            .iter()
+            .filter(|(_, t)| t.nodes >= threshold && ceiling.is_none_or(|c| t.nodes < c))
+            .map(|(n, t)| (t.nodes, t.tasks, n.clone()))
+            .collect();
+        members.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+        out.push(Club {
+            slug: club_slug(label),
+            label,
+            threshold_label: label.split(' ').next().unwrap_or("").to_string(),
+            threshold,
+            members,
+        });
+        ceiling = Some(threshold);
+    }
+    out
+}
+
+/// `contributors._badges`: the highest club reached.
+pub fn badges(nodes_total: u64) -> Vec<&'static str> {
+    CLUBS.iter().find(|(t, _)| nodes_total >= *t).map(|(_, l)| vec![*l]).unwrap_or_default()
+}
+
+/// with_done: read the served list too (the anonymous queue reads its own,
+/// bounded to a day: every AUTO row is anonymous as well).
+fn queue_lists(c: &Connection, username: &str, with_done: bool) -> Result<QueueLists> {
+    let mine = "requested_by = ?1 AND source = 'USER'";
+    let pending: Vec<TaskRow> = c
+        .prepare_cached(&format!(
+            "SELECT {TASK_COLS} FROM task WHERE {mine} AND state = 'PENDING' ORDER BY background, queue_seq, id LIMIT ?2"
+        ))?
+        .query_map(params![username, (QUEUE_ROWS + 1) as i64], task_row)?
+        .collect::<Result<_>>()?;
+    let count = |state: &str| -> Result<u64> {
+        Ok(c.prepare_cached(&format!("SELECT COUNT(*) FROM task WHERE {mine} AND state = ?2"))?
+            .query_row(params![username, state], |r| r.get::<_, i64>(0))? as u64)
+    };
+    let (pending, pending_more) =
+        if pending.len() > QUEUE_ROWS { (pending[..QUEUE_ROWS].to_vec(), count("PENDING")? - QUEUE_ROWS as u64) } else { (pending, 0) };
+    let leased: Vec<TaskRow> = c
+        .prepare_cached(&format!(
+            "SELECT {TASK_COLS} FROM task WHERE {mine} AND state = 'LEASED' ORDER BY leased_at DESC, id DESC LIMIT ?2"
+        ))?
+        .query_map(params![username, QUEUE_ROWS as i64], task_row)?
+        .collect::<Result<_>>()?;
+    let running_total = if leased.len() < QUEUE_ROWS { leased.len() as u64 } else { count("LEASED")? };
+    if !with_done {
+        return Ok(QueueLists { pending, pending_more, leased, running_total, done: Vec::new(), done_more: 0 });
+    }
+    let done: Vec<TaskRow> = c
+        .prepare_cached(&format!(
+            "SELECT {TASK_COLS} FROM task WHERE {mine} AND state = 'COMPLETED' ORDER BY completed DESC, id DESC LIMIT ?2"
+        ))?
+        .query_map(params![username, (QUEUE_ROWS + 1) as i64], task_row)?
+        .collect::<Result<_>>()?;
+    let (done, done_more) = if done.len() > QUEUE_ROWS {
+        (done[..QUEUE_ROWS].to_vec(), count("COMPLETED")?.saturating_sub(QUEUE_ROWS as u64))
+    } else {
+        (done, 0)
+    };
+    Ok(QueueLists { pending, pending_more, leased, running_total, done, done_more })
+}
+
+/// `contributors.speeds`: `{(account, machine): (nps, searches)}` over the
+/// last `SPEED_MINUTES`.
+fn speeds(c: &Connection, machines: &[String], now_ms: i64) -> Result<HashMap<(String, String), (f64, u64)>> {
+    let mut out = HashMap::new();
+    if machines.is_empty() {
+        return Ok(out);
+    }
+    let wanted: HashSet<&str> = machines.iter().map(String::as_str).collect();
+    let mut st = c.prepare_cached(
+        "SELECT delivered_by, machine, COUNT(*), SUM(nodes_searched), SUM(elapsed_seconds) FROM task
+         WHERE state = 'COMPLETED' AND completed >= ?1 AND nodes_searched > 0 AND elapsed_seconds > 0 GROUP BY delivered_by, machine",
+    )?;
+    for row in st.query_map([now_ms - SPEED_MINUTES * MINUTE_MS], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, f64>(4)?))
+    })? {
+        let (d, m, n, nodes, secs) = row?;
+        if wanted.contains(m.as_str()) && secs > 0.0 {
+            out.insert((d, m), ((nodes as f64 / secs).min(MAX_REPORTED_NPS), n as u64));
+        }
+    }
+    Ok(out)
+}
+
+/// `contributors._running_of`: what each ping is searching (its heartbeat's
+/// task on that machine, else the machine's oldest lease when the name is
+/// this account's alone).
+fn running_of(c: &Connection, pings: &[Ping]) -> Result<Vec<Option<TaskRow>>> {
+    let mut claims: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut st = c.prepare_cached("SELECT user FROM worker_ping WHERE machine = ?1")?;
+    for p in pings {
+        if !claims.contains_key(&p.machine) {
+            let users: HashSet<String> = st.query_map([&p.machine], |r| r.get(0))?.collect::<Result<_>>()?;
+            claims.insert(p.machine.clone(), users);
+        }
+    }
+    let mut by_id: HashMap<u64, TaskRow> = HashMap::new();
+    let mut by_machine: HashMap<String, TaskRow> = HashMap::new();
+    let mut st_m =
+        c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE state = 'LEASED' AND machine = ?1 ORDER BY leased_at, id"))?;
+    let mut st_i = c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE state = 'LEASED' AND id = ?1"))?;
+    let mut seen_m: HashSet<&str> = HashSet::new();
+    for p in pings {
+        if seen_m.insert(p.machine.as_str()) {
+            for t in st_m.query_map([&p.machine], task_row)? {
+                let t = t?;
+                by_id.insert(t.id, t.clone());
+                by_machine.entry(t.machine.clone()).or_insert(t);
+            }
+        }
+        if let Some(id) = p.current_task_id
+            && !by_id.contains_key(&id)
+            && let Some(t) = st_i.query_row([id as i64], task_row).optional()?
+        {
+            by_id.insert(t.id, t);
+        }
+    }
+    Ok(pings
+        .iter()
+        .map(|p| {
+            let t = p.current_task_id.and_then(|id| by_id.get(&id)).filter(|t| t.machine == p.machine);
+            match t {
+                Some(t) => Some(t.clone()),
+                None => {
+                    let alone = claims.get(&p.machine).is_some_and(|u| u.len() == 1 && u.contains(&p.user));
+                    if alone { by_machine.get(&p.machine).cloned() } else { None }
+                }
+            }
+        })
+        .collect())
+}
+
+/// `contributors._worker_rows`: live first, then most nodes, then machine.
+fn worker_rows(c: &Connection, pings: &[Ping], f: &Fleet, now_ms: i64) -> Result<Vec<WorkerRow>> {
+    let running = running_of(c, pings)?;
+    let machines: Vec<String> = pings.iter().map(|p| p.machine.clone()).collect();
+    let speed = speeds(c, &machines, now_ms)?;
+    let online_cutoff = now_ms - ONLINE_SECONDS * 1000;
+    let mut rows: Vec<WorkerRow> = pings
+        .iter()
+        .zip(running)
+        .map(|(p, task)| {
+            let day = f.machines_24h.get(&p.machine).copied().unwrap_or_default();
+            let life = f.machines_all.get(&p.machine).copied().unwrap_or_default();
+            let (nps, searches) = speed.get(&(p.user.clone(), p.machine.clone())).copied().unwrap_or((0.0, 0));
+            WorkerRow {
+                ping: p.clone(),
+                online: p.last_seen >= online_cutoff,
+                nodes_24h: day.nodes,
+                tasks_24h: day.tasks,
+                nodes_all: life.nodes,
+                tasks_all: life.tasks,
+                nps: py_round(nps) as u64,
+                searches,
+                searching: task,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        (!a.online).cmp(&!b.online).then_with(|| b.nodes_all.cmp(&a.nodes_all)).then_with(|| a.ping.machine.cmp(&b.ping.machine))
+    });
+    Ok(rows)
+}
+
+/// `contributors._first_contribution`.
+fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Result<Option<i64>> {
+    let mut stamps = Vec::new();
+    if !machines.is_empty() {
+        // The first completed day of any of its machines, then the first
+        // completed task of that day (contrib_day keeps per-day totals).
+        let mut st = c.prepare_cached("SELECT MIN(day) FROM contrib_day WHERE machine = ?1 AND tasks > 0")?;
+        let mut first_day: Option<i64> = None;
+        for m in machines {
+            if let Some(d) = st.query_row([m], |r| r.get::<_, Option<i64>>(0))? {
+                first_day = Some(first_day.map_or(d, |x: i64| x.min(d)));
+            }
+        }
+        if let Some(d) = first_day {
+            let mut st = c.prepare_cached(
+                "SELECT MIN(completed) FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed < ?2 AND machine = ?3",
+            )?;
+            let mut best: Option<i64> = None;
+            for m in machines {
+                if let Some(t) = st.query_row(params![d * DAY_MS, (d + 1) * DAY_MS, m], |r| r.get::<_, Option<i64>>(0))? {
+                    best = Some(best.map_or(t, |x: i64| x.min(t)));
+                }
+            }
+            if let Some(t) = best {
+                stamps.push(t);
+            }
+        }
+    }
+    if let Some(t) = c
+        .prepare_cached("SELECT MIN(created) FROM task WHERE requested_by = ?1 AND source = 'USER'")?
+        .query_row([username], |r| r.get::<_, Option<i64>>(0))?
+    {
+        stamps.push(t);
+    }
+    if let Some(t) = c
+        .prepare_cached("SELECT MIN(created) FROM name_suggestion WHERE suggested_by = ?1")?
+        .query_row([username], |r| r.get::<_, Option<i64>>(0))?
+    {
+        stamps.push(t);
+    }
+    Ok(stamps.into_iter().min())
+}
+
+/// `contributors._spark` data: nodes per UTC day of the last `SPARK_DAYS`
+/// days over the account's machines; empty when it has no machine or no
+/// node in the window.
+fn spark(c: &Connection, machines: &[String], now_ms: i64) -> Result<Vec<(i64, u64)>> {
+    if machines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let today = now_ms.div_euclid(DAY_MS);
+    let since = today - (SPARK_DAYS - 1);
+    let mut by_day: HashMap<i64, u64> = HashMap::new();
+    let mut st = c.prepare_cached("SELECT day, SUM(nodes) FROM contrib_day WHERE machine = ?1 AND day >= ?2 GROUP BY day")?;
+    for m in machines {
+        for row in st.query_map(params![m, since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (d, n) = row?;
+            *by_day.entry(d).or_default() += n.max(0) as u64;
+        }
+    }
+    let values: Vec<(i64, u64)> = (since..=today).map(|d| (d * DAY_MS, by_day.get(&d).copied().unwrap_or(0))).collect();
+    if values.iter().all(|(_, n)| *n == 0) {
+        return Ok(Vec::new());
+    }
+    Ok(values)
+}
+
+fn window(hours: u32, by: &HashMap<Option<String>, u64>) -> AttributionWindow {
+    let sources: Vec<(&'static str, u64)> =
+        CLOSURE_SOURCES.iter().map(|s| (*s, by.get(&Some(s.to_string())).copied().unwrap_or(0))).collect();
+    let stamped = sources.iter().map(|(_, n)| n).sum();
+    AttributionWindow { hours, sources, stamped, total: by.values().sum() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(n: u64) -> Totals {
+        Totals { nodes: n, tasks: 1, seconds: 0.0 }
+    }
+
+    #[test]
+    fn standings_share_places_on_ties() {
+        let totals: HashMap<String, Totals> = [("b".into(), t(5)), ("a".into(), t(5)), ("c".into(), t(1)), ("z".into(), t(0))].into();
+        let (rows, more, accounts, unclaimed) = standings(&totals, 20, 10);
+        let got: Vec<(usize, &str)> = rows.iter().map(|r| (r.rank, r.name.as_str())).collect();
+        assert_eq!(got, vec![(1, "a"), (1, "b"), (3, "c")]);
+        assert_eq!((more, accounts, unclaimed), (0, 3, 9));
+        assert_eq!(rows[0].share, 25.0);
+        assert_eq!(rows[0].medal, "first");
+        assert_eq!(rows[2].medal, "third");
+        assert_eq!(rank_of(&totals, "c"), Some(Rank { rank: 3, of: 3 }));
+        assert_eq!(rank_of(&totals, "z"), None);
+    }
+
+    #[test]
+    fn clubs_are_exclusive() {
+        let totals: HashMap<String, Totals> = [("x".into(), t(2_000_000_000_000)), ("y".into(), t(1_500_000_000))].into();
+        let cl = clubs_of(&totals);
+        assert_eq!(cl[2].slug, "1t");
+        assert_eq!(cl[2].members.len(), 1);
+        assert!(cl[3].members.is_empty());
+        assert_eq!(cl[5].members[0].2, "y");
+        assert_eq!(badges(2_000_000_000_000), vec!["1T club"]);
+        assert!(badges(10).is_empty());
+    }
+
+    #[test]
+    fn python_rounding() {
+        assert_eq!(round1(12.25), 12.2);
+        assert_eq!(round1(12.35), 12.3); // 123.49999.. in binary
+        assert_eq!(py_round(2.5), 2.0);
+        assert_eq!(py_round(3.5), 4.0);
+    }
+}
