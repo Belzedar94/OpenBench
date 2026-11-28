@@ -368,7 +368,8 @@ impl SiteRead for StoreSite {
             })
             .collect();
         let legal: Vec<LegalMove> = t.playable.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect();
-        let searched_here = self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
+        let searched_here =
+            self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
         let analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
         let pv_verify_lines = analysis
