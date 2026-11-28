@@ -13,8 +13,10 @@
 //! |---|---|
 //! | [`mate`] | MPV-2.6, MPV-2.7, MPV-2.8 (gate), MPV-3.1, MPV-4.1: one prepared line of a landing |
 //! | [`chain`] | MPV-5.1 to MPV-5.4: a witness line made into closed positions |
-//! | [`revoke`] | REV-1.1 to REV-1.4, REV-3.1 (as an intent) |
-//! | [`trust`] | REV-2.1 |
+//! | [`revoke`] | REV-1.1 to REV-1.4, REV-3.1 (as an intent, and the rule the queue applies) |
+//! | [`trust`] | REV-2.1, SOL-2.6 (who is a trusted submitter), trust changes as inputs |
+//! | [`claims`] | CLM-4.1: the pending-claim book the writer keeps |
+//! | [`regrade`] | CMD-1, CMD-2, CMD-3 as writer inputs |
 //! | [`tb`] | TB-2.4, TB-5.1 |
 //! | [`solve`] | SOL-2.1 to SOL-2.5, SOL-3.4 (verification is `av2_prepare::solve`) |
 //!
@@ -22,7 +24,9 @@
 //! them.
 
 pub mod chain;
+pub mod claims;
 pub mod mate;
+pub mod regrade;
 pub mod revoke;
 pub mod solve;
 pub mod tb;

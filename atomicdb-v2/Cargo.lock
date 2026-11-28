@@ -171,6 +171,7 @@ dependencies = [
  "av2-prepare",
  "av2-rules",
  "av2-store",
+ "serde",
  "serde_json",
 ]
 
@@ -232,6 +233,7 @@ dependencies = [
  "av2-rules",
  "av2-tb",
  "flate2",
+ "serde",
  "serde_json",
 ]
 

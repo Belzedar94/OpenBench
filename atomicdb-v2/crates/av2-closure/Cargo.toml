@@ -13,6 +13,7 @@ av2-chess.workspace = true
 av2-rules.workspace = true
 av2-expand = { path = "../av2-expand" }
 av2-prepare = { path = "../av2-prepare" }
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
