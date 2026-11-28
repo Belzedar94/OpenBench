@@ -171,9 +171,8 @@ impl DjangoSqliteSessions {
         }
         // v1 `views._approver_gate`: `OpenBench_profile.approver`.  An account
         // without a profile row (or a database without the table) is not one.
-        let approver = conn
-            .query_row("SELECT approver FROM OpenBench_profile WHERE user_id = ?1", [id], |r| r.get::<_, bool>(0))
-            .unwrap_or(false);
+        let approver =
+            conn.query_row("SELECT approver FROM OpenBench_profile WHERE user_id = ?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false);
         Some(User { id, username, is_staff: staff, approver })
     }
 }

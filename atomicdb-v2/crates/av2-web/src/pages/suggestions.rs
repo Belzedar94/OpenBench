@@ -84,9 +84,7 @@ fn resolved_name(s: &SuggestionItem) -> AnyView {
             let prev = if s.previous_name.is_empty() { "(no name)" } else { &s.previous_name };
             view! { <span class="dim">"EDIT:"</span>{format!(" '{prev}' \u{2192} '{}'", s.proposed_name)} }.into_any()
         }
-        "DEL" if !s.previous_name.is_empty() => {
-            view! { <span class="dim">"REMOVE:"</span>{format!(" '{}'", s.previous_name)} }.into_any()
-        }
+        "DEL" if !s.previous_name.is_empty() => view! { <span class="dim">"REMOVE:"</span>{format!(" '{}'", s.previous_name)} }.into_any(),
         "DEL" => view! { <span class="dim">"SHOW NAME AGAIN"</span> }.into_any(),
         "HIDE" => {
             let comment = (!s.comment.is_empty()).then(|| view! { <div class="dim contrib-spec">{s.comment.clone()}</div> });

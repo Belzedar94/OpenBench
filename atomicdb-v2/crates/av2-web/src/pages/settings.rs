@@ -42,11 +42,8 @@ pub fn worker_label(user: &str, machine: &str) -> String {
 fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
     let label = worker_label(&s.user, &w.machine);
     let order_name = serve_order_name(&s.serve_order);
-    let account_campaign = s
-        .serve_campaign
-        .and_then(|id| s.campaigns.iter().find(|c| c.0 == id))
-        .map(|c| c.1.clone())
-        .unwrap_or_else(|| "no campaign".into());
+    let account_campaign =
+        s.serve_campaign.and_then(|id| s.campaigns.iter().find(|c| c.0 == id)).map(|c| c.1.clone()).unwrap_or_else(|| "no campaign".into());
     let seen = if w.seen.is_empty() { "not seen lately".to_string() } else { format!("seen {}", w.seen) };
     let options = s
         .campaigns

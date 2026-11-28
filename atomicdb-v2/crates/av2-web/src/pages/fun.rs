@@ -66,7 +66,10 @@ pub fn index(v: &str) -> Page {
     Page {
         meta: Meta {
             title: "Fun side quests \u{b7} AtomicDB".into(),
-            description: Some("Fun side quests on AtomicDB: small games to play in the browser, from an atomic chess variant to a solved tic-tac-toe.".into()),
+            description: Some(
+                "Fun side quests on AtomicDB: small games to play in the browser, from an atomic chess variant to a solved tic-tac-toe."
+                    .into(),
+            ),
             extra_head: css(v),
             ..Default::default()
         },

@@ -26,6 +26,7 @@ use crate::fixture::FixtureSite;
 use crate::format::budget_label;
 use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
+pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
 use std::sync::{Arc, RwLock};
 
@@ -71,6 +72,9 @@ pub struct StoreSite {
     reader: av2_store::Reader,
     proofs: Option<av2_proof::SharedProofs>,
     queue: Option<SharedQueue>,
+    /// The relational projection (`meta.sqlite`, plan D7), once av2-server
+    /// hands it over: the pages it answers stop reading the fixture.
+    meta: Option<Arc<MetaReader>>,
     rest: FixtureSite,
     claims: Option<OpenClaims>,
 }
@@ -79,6 +83,21 @@ pub struct StoreSite {
 /// writer's claim book (av2-closure `ClaimBook::open_on`, D4), wired by the
 /// server with [`StoreSite::with_claims`].  `Mate` wins over `Tb`.
 pub type OpenClaims = Arc<dyn Fn(PosId) -> Option<av2_view::source::ClaimKind> + Send + Sync>;
+
+/// Unix milliseconds now (the projection's helpers take the time as an
+/// argument).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// `contributors.leaderboard` boards as the page's rows.
+fn board_rows(boards: &[av2_projection::query::Board], window: &str) -> Vec<ContributorRow> {
+    boards
+        .iter()
+        .find(|b| b.window == window)
+        .map(|b| b.rows.iter().map(|s| ContributorRow { user: s.name.clone(), nodes: s.nodes, tasks: s.tasks, machines: 0 }).collect())
+        .unwrap_or_default()
+}
 
 /// What one explorer read copies out of the store.
 struct Raw {
@@ -102,12 +121,18 @@ impl StoreSite {
         queue: Option<SharedQueue>,
         rest: FixtureSite,
     ) -> StoreSite {
-        StoreSite { reader, proofs, queue, rest, claims: None }
+        StoreSite { reader, proofs, queue, meta: None, rest, claims: None }
     }
 
     /// Read open claims from `claims` (unset: no row carries a claim mark).
     pub fn with_claims(mut self, claims: OpenClaims) -> StoreSite {
         self.claims = Some(claims);
+        self
+    }
+
+    /// Read the relational pages from the projection.
+    pub fn with_meta(mut self, meta: Arc<MetaReader>) -> StoreSite {
+        self.meta = Some(meta);
         self
     }
 
@@ -480,8 +505,19 @@ impl SiteRead for StoreSite {
         self.rest.queue()
     }
 
+    /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`
+    /// as the contributors page asks it: ten rows a board, 500 all time,
+    /// today included); the fixture without one.
     fn leaderboard(&self) -> Leaderboard {
-        self.rest.leaderboard()
+        use av2_projection::query::{FULL_LEADERBOARD_ROWS, LEADERBOARD_ROWS};
+        match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
+            Some(Ok(b)) => Leaderboard {
+                today: board_rows(&b, "Today (UTC)"),
+                last_24h: board_rows(&b, "Last 24 hours"),
+                all_time: board_rows(&b, "All time"),
+            },
+            _ => self.rest.leaderboard(),
+        }
     }
 
     fn workers(&self) -> WorkersView {
@@ -537,9 +573,14 @@ impl SiteRead for StoreSite {
         self.rest.account_named_any_case(user)
     }
 
-    /// Projection (D7: `MetaReader::clubs`).
+    /// Projection (`MetaReader::clubs`, v1 `contributors._measure_clubs`).
     fn clubs(&self) -> Vec<ClubView> {
-        self.rest.clubs()
+        match self.meta.as_ref().map(|m| m.clubs(now_ms())) {
+            Some(Ok(clubs)) => {
+                clubs.into_iter().map(|c| ClubView { slug: c.slug, label: c.label.to_string(), members: c.members }).collect()
+            }
+            _ => self.rest.clubs(),
+        }
     }
 
     /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`).
@@ -628,6 +669,26 @@ mod tests {
         let page = crate::pages::explore::render(e, &[]);
         assert!(page.body.contains("<strong data-uci=\"g1f3\" title=\"g1f3\">Nf3</strong>"));
         assert!(site.home().total.unwrap() >= 21);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relational_pages_from_the_projection() {
+        let (s, dir) = store();
+        let db = dir.join("meta.sqlite");
+        // An empty projection: the schema, no rows.
+        drop(av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap());
+        let meta = Arc::new(MetaReader::open(&db).unwrap());
+        let site = StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap()).with_meta(meta);
+        // The fixture has boards and club members; the empty projection none.
+        let lb = site.leaderboard();
+        assert!(lb.today.is_empty() && lb.last_24h.is_empty() && lb.all_time.is_empty());
+        let clubs = site.clubs();
+        assert_eq!(clubs.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(), ["100t", "10t", "1t", "100b", "10b", "1b"]);
+        assert!(clubs.iter().all(|c| c.members.is_empty()));
+        let page = crate::pages::clubs::render(clubs, Some("1t")).unwrap();
+        assert!(page.body.contains("Nobody has reached the 1T club yet."));
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn natural_order_and_servers() {
         let mut v = vec!["box#10", "box#2", "Box#1", "alpha"];
-        v.sort_by(|a, b| natural(a).cmp(&natural(b)));
+        v.sort_by_key(|a| natural(a));
         assert_eq!(v, ["alpha", "Box#1", "box#2", "box#10"]);
         assert_eq!(server_of("box#14"), "box");
         assert_eq!(server_of("box"), "box");

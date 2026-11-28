@@ -182,11 +182,7 @@ fn spark(days: &[(i64, u64)]) -> Option<AnyView> {
             }
         })
         .collect_view();
-    let label = format!(
-        "Engine nodes per day from {from} to {to}, {} in total, peaking at {} in a day",
-        human(total),
-        human(peak)
-    );
+    let label = format!("Engine nodes per day from {from} to {to}, {} in total, peaking at {} in a day", human(total), human(peak));
     let note = format!("{from} to {to} \u{b7} {} nodes \u{b7} busiest day {}", human(total), human(peak));
     Some(
         view! {
@@ -256,7 +252,8 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
     });
     let body = if has_queue {
         let leased = if c.leased.is_empty() {
-            view! { <p class="dim">{format!("Nothing of {} is on a worker right now.", if is_self { "yours" } else { "theirs" })}</p> }.into_any()
+            view! { <p class="dim">{format!("Nothing of {} is on a worker right now.", if is_self { "yours" } else { "theirs" })}</p> }
+                .into_any()
         } else {
             let items = c
                 .leased
@@ -441,7 +438,8 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
                 .iter()
                 .map(|r| {
                     let name = if r.edit {
-                        view! { <span class="dim">{format!("'{}' \u{2192}", r.previous)}</span>" "<strong>{r.name.clone()}</strong> }.into_any()
+                        view! { <span class="dim">{format!("'{}' \u{2192}", r.previous)}</span>" "<strong>{r.name.clone()}</strong> }
+                            .into_any()
                     } else {
                         view! { <strong>{r.name.clone()}</strong> }.into_any()
                     };

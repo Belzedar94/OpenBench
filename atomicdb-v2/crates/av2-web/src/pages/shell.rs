@@ -512,7 +512,11 @@ mod tests {
         let anon = identity_zone(&Identity::anonymous("/atomicdb/roots/?sort=name"));
         assert!(anon.contains("/login/?next=/atomicdb/roots/%3Fsort%3Dname"));
         assert!(!anon.contains("Account settings"));
-        let user = Identity { user: Some(User { id: 1, username: "a<b".into(), is_staff: false, approver: false }), notices: None, next: "/x/".into() };
+        let user = Identity {
+            user: Some(User { id: 1, username: "a<b".into(), is_staff: false, approver: false }),
+            notices: None,
+            next: "/x/".into(),
+        };
         let z = identity_zone(&user);
         assert!(z.contains("a&lt;b") && z.contains("Account settings") && z.contains("Sign out"));
     }
