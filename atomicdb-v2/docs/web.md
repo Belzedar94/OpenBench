@@ -441,6 +441,76 @@ Measured in headless Chrome against the local release server, fixture data,
 | Click after hover (prefetched) | **3.2 to 4.9 ms** | | |
 | Back | 3.4 to 8.0 ms | | |
 | Navigation JSON time to first byte (loopback HTTP) | 1.2 ms p50, 1.6 ms p90 | | |
+### 2.9 The real store behind `SiteRead`, inside av2-server (step 3)
+
+**One binary.** Per the plan, the website runs in the process that owns the
+graph. av2-server has a `web` cargo feature. With it, the flag `--web ADDR`
+starts a tokio runtime on its own thread that serves `av2_web::server::router`.
+The `/metrics` endpoint stays on its own std thread.
+
+```
+cargo build --release -p av2-server --features web
+av2-server --db DIR --rules pipeline --web 127.0.0.1:3000 --site-root target/site \
+    --origin https://belzedar.duckdns.org [--django-db /opt/openbench/db.sqlite3 --secret-file .../secret.key]
+```
+
+The store allows one writer per directory and has no read-only open, so a
+separate web process cannot read it. The website therefore lives in the
+writer's process, and reads through the same `av2_store::Reader` the writer
+publishes.
+
+**`StoreSite`** (`src/store_site.rs`, feature `store`) implements `SiteRead`
+from these sources:
+
+- **The explorer** comes from one `Reader::read` call per page, a seqlock
+  that never mixes two commits. The closure copies the position, its edges
+  with their children's `Core`/`Ext`, the parents and the route walk.
+  - Values: `av2_rules::conv::best_known_eval`, flipped to the side to move.
+  - Backed: `backed_plies` and `backed()`; walked when the position has no
+    `nodes_invested` and no `backed_nodes`.
+  - Mate: `mate_in`, plus one for the parent's move.
+  - Raw lines: the `analysis` blob's `raw` and `prior_pass`.
+  - Won line: the `won_line` blob, with SAN played out by av2-chess.
+- **Legal moves and SAN** come from av2-chess. Step 3 added
+  `av2_chess::san` (a shim export of Fairy-Stockfish's `SAN::move_to_san`,
+  as pyffish's `get_san`). It is tested equal to pyffish on the 800 or so
+  moves of the fixture.
+- **pn/dn** come from `av2_proof::SharedProofs::numbers_for`. The home
+  page's root pn/dn come from `headline_numbers`.
+- **Queue marks, the live request and the request ladder** come from a read
+  copy of the writer's `QueueState`. `PipelineRules::publish` is a new hook,
+  called in `after_commit` and outside the batch's decisions. av2-server
+  uses it to clone the queue into an `Arc<RwLock<QueueCopy>>` at most once a
+  second. The copy feeds `live_tasks_of` (queued or running marks, the live
+  line), `searched_budget` (depth column) and `completed_max_budget` (the
+  next rung).
+- **Page version.** The largest `Core.version` among the position and its
+  children, combined with the queue copy's generation. A commit elsewhere in
+  the graph leaves the page cached.
+- **Pages whose data has no v2 source yet** come from the fixture handed in
+  as `rest`. These are the relational projection of plan D7: openings,
+  contributors, queue lanes, snapshots, milestones, campaigns, notices and
+  account queues. Each method says so in a comment.
+
+**Not exact yet.**
+
+- `TODO(rules)`: row order. v1 sorts by `(-rank, floor, …)` with the rules'
+  rank. Until that function exists, rows are ordered: wins by shortest
+  mate, then value for the side to move, draws, losses by longest mate, then
+  unvalued rows; ties by UCI.
+- Row flags with no pure function yet:
+  - `borrowed`, `claim`, `repetition` and `blocked` are left at false;
+  - `returns` is not computed.
+- The live line uses the short wording ("Waiting for a worker · N nodes",
+  "Searching now on M · N nodes"). v1's place-in-queue and time estimates
+  are not ported yet (`queue_ahead` is available on the copy).
+
+**Feature flag and tests.** Without `store`, nothing above is compiled: CI's
+default build and the pages' tests keep using the fixture. With it,
+`cargo test -p av2-web --features store` builds a real store in a temporary
+directory (the start position and its 20 children, through
+`Store::batch()`/`commit`). It checks the rows, the order, SAN, the route,
+the parents and the page version, and renders the explorer page from it.
 ## 3. Build, run, test
 
 ```
@@ -534,13 +604,36 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - **W5.** Port everything eventually, low-traffic pages last.
 - **W6.** Accepted.
 
-### Still to port after step 2
+### Step 3 (this PR)
 
-- Pages: `lite/`, `workers/`, `user/<u>/` and its workers fragment,
-  `queue/<u>/`, `queue/anonymous/`, `clubs/`, `notifications/settings/`,
-  `suggestions/`, `fun/*`, and the redirects `method/`, `me/` and
-  `user/<u>/queue/`.
-- The signed-in explorer: depth slider, multi-select bar, move to front /
-  withdraw, receipts, pending suggestion, marking notices seen on visit.
-- Staff-only campaign buttons, on the home and campaigns pages.
-- The backlog box's receipts and the account's subscription state.
+- Ported:
+  - `lite/`, standalone and without JavaScript;
+  - `queue/<user>/` and `queue/anonymous/`;
+  - the redirects `method/`, `me/` and `user/<u>/queue/`.
+- `StoreSite` and the av2-server `web` feature (section 2.9).
+- `av2_chess::san`.
+
+### Still to port after step 3
+
+- **Pages:** `workers/`, `user/<u>/` and its workers fragment, `clubs/`,
+  `notifications/settings/`, `suggestions/`, `fun/*`. Production pages for
+  the user and fun views are saved for fixtures.
+- **The signed-in explorer:**
+  - depth slider;
+  - multi-select bar (v1 script #8);
+  - move to front / withdraw on the position;
+  - receipts;
+  - the pending name suggestion;
+  - marking notices seen on visit. This is a write: until v2 owns
+    notifications, Django does it.
+- **Staff-only campaign buttons**, on the home and campaigns pages.
+- **The backlog box's receipts and the account's subscriptions.**
+- **`StoreSite`:**
+  - row flags (borrowed, claim, repetition, returns), waiting on rules
+    functions;
+  - row order (`TODO(rules)`);
+  - the queue table and lanes, account queues and the workers list, from the
+    queue copy;
+  - the projection-backed pages, once `meta.sqlite` exists.
+- **nginx.** The POST routes `queue/(bump|cancel|clear|lifo|adopt|subscribe)/`
+  must keep going to Django even after `queue/<user>/` moves to v2.

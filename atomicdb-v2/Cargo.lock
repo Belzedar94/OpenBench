@@ -270,7 +270,10 @@ dependencies = [
  "av2-queue",
  "av2-rules",
  "av2-store",
+ "av2-web",
+ "axum",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -344,7 +347,12 @@ dependencies = [
 name = "av2-web"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
  "av2-model",
+ "av2-proof",
+ "av2-queue",
+ "av2-rules",
+ "av2-store",
  "axum",
  "base64",
  "brotli",

@@ -140,3 +140,18 @@ pub fn game_result(fen: &str) -> Result<i32> {
     }
     Ok(res)
 }
+
+/// `pyffish.get_san('atomic', fen, move)`: the move in SAN (the variant's
+/// default notation), as v1's pages print it.
+pub fn san(fen: &str, uci: &str) -> Result<String> {
+    init();
+    let c = cstr(fen)?;
+    let u = cstr(uci)?;
+    let mut p: *const c_char = std::ptr::null();
+    let mut len = 0usize;
+    match unsafe { ffi::av2fsf_san(c.as_ptr(), u.as_ptr(), &mut p, &mut len) } {
+        0 => Ok(take(p, len)),
+        1 => Err(ChessError::IllegalMove { index: 0, uci: uci.to_string() }),
+        _ => Err(ChessError::Engine("san")),
+    }
+}

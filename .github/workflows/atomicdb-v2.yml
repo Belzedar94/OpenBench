@@ -82,6 +82,10 @@ jobs:
           restore-keys: av2-web-${{ runner.os }}-
       - name: clippy (hydrate, wasm32)
         run: cargo clippy -p av2-web --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
+      - name: test (store feature: SiteRead over a real store)
+        run: cargo test -p av2-web --features store
+      - name: build av2-server with the website
+        run: cargo build -p av2-server --features web
       - name: cargo-leptos
         run: command -v cargo-leptos || cargo install cargo-leptos --version 0.3.12 --locked
       - name: build (server + islands)

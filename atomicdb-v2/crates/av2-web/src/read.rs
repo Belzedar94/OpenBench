@@ -383,6 +383,33 @@ pub struct QueueView {
     pub fleet_nodes_last_hour: u64,
 }
 
+/// One request on an account's queue page (v1 `contributors.present_queue`
+/// rows), its detail already worded by the source.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub key: String,
+    #[serde(default)]
+    pub play: String,
+    pub san: String,
+    pub full: String,
+    /// Place in the visitor queue (waiting rows).
+    pub place: Option<u32>,
+    /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
+    pub detail: String,
+}
+
+/// One account's queue page, or the anonymous one (`user` empty).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct AccountQueue {
+    pub user: String,
+    pub waiting: Option<String>,
+    pub running: Option<String>,
+    pub served_hour: Option<String>,
+    pub served_total: Option<String>,
+    pub leased: Vec<QueueItem>,
+    pub pending: Vec<QueueItem>,
+    pub done: Vec<QueueItem>,
+}
 // ---------------------------------------------------------------- people
 
 /// One row of the contributors leaderboard (v1 `contributors.leaderboard`).
@@ -621,6 +648,7 @@ pub enum PageKind {
     Map,
     Milestones,
     Campaigns,
+    AccountQueue,
     /// Pages that change only with a deploy (docs).
     Static,
 }
@@ -658,6 +686,9 @@ pub trait SiteRead: Send + Sync {
     fn campaigns(&self) -> Vec<CampaignRow>;
     /// The notices of account `user_id` (bell and notifications page).
     fn notices(&self, user_id: i64) -> Notices;
+    /// The queue page of `user` (empty for the anonymous visitors), or
+    /// `None` for an account with no requests.
+    fn account_queue(&self, user: &str) -> Option<AccountQueue>;
     /// The live request of a position, as `api/live-request` returns it.
     fn live_request(&self, key: &str) -> Option<LiveRequest>;
 }

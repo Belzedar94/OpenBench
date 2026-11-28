@@ -14,4 +14,5 @@ unsafe extern "C" {
     pub fn av2fsf_children(fen: *const c_char, out: *mut *const c_char, len: *mut usize) -> c_int;
     pub fn av2fsf_is_immediate_game_end(fen: *const c_char, result: *mut c_int) -> c_int;
     pub fn av2fsf_game_result(fen: *const c_char, result: *mut c_int) -> c_int;
+    pub fn av2fsf_san(fen: *const c_char, uci: *const c_char, out: *mut *const c_char, len: *mut usize) -> c_int;
 }

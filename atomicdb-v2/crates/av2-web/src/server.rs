@@ -191,6 +191,8 @@ pub enum Output {
     Html,
     /// `{url, title, description, canonical, main}` for explore-nav.js.
     Nav,
+    /// The page body is the whole document (lite: no base template).
+    Standalone,
 }
 
 /// How a route is cached.
@@ -246,6 +248,7 @@ fn build(state: &AppState, page: Page, version: u64, status: StatusCode, path: &
             .unwrap_or_default();
             (None, json, "application/json")
         }
+        Output::Standalone => (None, page.body, "text/html; charset=utf-8"),
     };
     let hash = xxhash_rust::xxh3::xxh3_64(raw.as_bytes());
     Cached {
@@ -319,6 +322,7 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
     let mut ckey = match route.output {
         Output::Html => req.path.clone(),
         Output::Nav => format!("nav:{}", req.path),
+        Output::Standalone => format!("raw:{}", req.path),
     };
     if route.policy == Policy::PerAccount {
         ckey.push_str(&format!("#u{}", req.user.as_ref().map(|u| u.id).unwrap_or(0)));
@@ -548,6 +552,72 @@ async fn sitemap(State(s): State<Shared>) -> Response<Body> {
         .body(Body::from(xml))
         .unwrap_or_default()
 }
+/// `queue/anonymous/` and `queue/<user>/`: one account's requests.
+async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        match s.site.account_queue(r.param(0)) {
+            Some(q) => (pages::account_queue::render(q), StatusCode::OK),
+            None => (pages::missing(Some("No requests from this account.")), StatusCode::NOT_FOUND),
+        }
+    }
+    let user = user.map(|Path(u)| u).unwrap_or_default();
+    let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![user]))
+}
+
+fn redirect(status: StatusCode, to: &str) -> Response<Body> {
+    Response::builder().status(status).header(header::LOCATION, to).body(Body::empty()).unwrap_or_default()
+}
+
+/// v1 `method/`: the method page lives under the docs.
+async fn method() -> Response<Body> {
+    redirect(StatusCode::MOVED_PERMANENTLY, "/atomicdb/docs/method/")
+}
+
+/// v1 `me/`: the signed-in account's profile, or sign in first.
+async fn me(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    match identity(&s, &h, &uri).user {
+        Some(u) => redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&u.username))),
+        None => redirect(StatusCode::FOUND, "/login/?next=/atomicdb/me/"),
+    }
+}
+
+/// v1 `user/<u>/queue/`: moved to `queue/<u>/`.
+async fn user_queue_redirect(Path(user): Path<String>) -> Response<Body> {
+    redirect(StatusCode::MOVED_PERMANENTLY, &format!("/atomicdb/queue/{}/", crate::format::query_value(&user)))
+}
+/// `lite/?key=|fen=&path=&letters=1`: the explorer without JavaScript.
+async fn lite(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let letters = r.query.get("letters").is_some_and(|v| v == "1");
+        let path: Vec<String> =
+            r.query.get("path").map(|p| p.split(',').filter(|k| is_key(k)).map(str::to_string).collect()).unwrap_or_default();
+        let fen = r.query.get("fen").map(|f| f.trim().to_string()).unwrap_or_default();
+        let key = match (r.query.get("key"), fen.is_empty()) {
+            (Some(k), _) => k.clone(),
+            (None, false) => match av2_model::key::strip_counters(&fen) {
+                Some(c) => av2_model::Key::of_canonical_fen(&c).to_hex(),
+                None => String::new(),
+            },
+            (None, true) => s.site.root_key(),
+        };
+        let e = is_key(&key).then(|| s.site.explorer(&key, &[])).flatten();
+        let (status, error) = match (&e, fen.is_empty()) {
+            (Some(_), _) => (StatusCode::OK, None),
+            (None, false) => (StatusCode::NOT_FOUND, Some("That position is not in AtomicDB (yet), or the FEN was not accepted.")),
+            (None, true) => (StatusCode::NOT_FOUND, Some("That position is not in AtomicDB (yet).")),
+        };
+        let body = pages::lite::render(e.as_ref(), &path, letters, error, &fen);
+        (Page { meta: Default::default(), main_class: "", body, scripts: vec![] }, status)
+    }
+    let route = Route { kind: PageKind::Explorer, render, output: Output::Standalone, policy: Policy::Fresh };
+    let key = q.get("key").cloned();
+    let mut r = req(&uri, q, vec![]);
+    if let Some(k) = key {
+        r.params = vec![k];
+    }
+    serve(&s, &h, &uri, route, r)
+}
 async fn static_file(State(s): State<Shared>, Path(path): Path<String>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let Some(f) = s.statics.get(&path) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -582,8 +652,14 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/nav/explore/{key}/", get(nav_explore))
         .route("/atomicdb/roots/", get(roots))
         .route("/atomicdb/queue/", get(queue))
+        .route("/atomicdb/queue/anonymous/", get(account_queue))
+        .route("/atomicdb/queue/{user}/", get(account_queue))
+        .route("/atomicdb/method/", get(method))
+        .route("/atomicdb/me/", get(me))
+        .route("/atomicdb/user/{user}/queue/", get(user_queue_redirect))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
+        .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
@@ -874,6 +950,10 @@ mod tests {
         for (uri, needle) in [
             ("/atomicdb/milestones/", "Solved: WHITE_WIN via MINIMAX"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
+            ("/atomicdb/queue/anonymous/", "Requests made without an account"),
+            ("/atomicdb/lite/", "<h1>AtomicDB lite</h1>"),
+            ("/atomicdb/lite/?key=b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879&letters=1", "class=\"letters\""),
+            ("/atomicdb/queue/Torom/", "Torom's queue"),
             ("/atomicdb/docs/", "AtomicDB documentation"),
             ("/atomicdb/docs/queue/", "docs-pager"),
             ("/atomicdb/sitemap.xml", "/atomicdb/docs/api/"),

@@ -15,6 +15,12 @@
 //! `--rules pipeline` runs the real batch pipeline (`pipeline.rs`: av2-rules
 //! with v1's loop rules, the queue, the proof numbers after the commit) on
 //! synthetic prepared landings; `stub` (the default) the stub rules.
+//!
+//! Built with `--features web`, `--web ADDR` also serves the website from
+//! this process (av2-web over the store's reader, the proof numbers and a
+//! read copy of the queue published after each commit): `--site-root DIR`
+//! (the assembled static site), `--origin URL`, and for signed-in visitors
+//! `--django-db FILE --secret-file FILE` (docs/web.md).
 
 use av2_server::pipeline::{PipelineInput, PipelineRules};
 use av2_server::stub::{StubInput, StubRules};
@@ -50,12 +56,19 @@ fn main() {
     };
     if arg("--rules").as_deref() == Some("pipeline") {
         let root = av2_model::PosId(0);
-        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
-            Service::start(store, PipelineRules::with_defaults(root), scfg).expect("start");
+        #[allow(unused_mut)]
+        let mut rules = PipelineRules::with_defaults(root);
+        #[cfg(feature = "web")]
+        let web = web::prepare(&mut rules);
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start(store, rules, scfg).expect("start");
+        #[cfg(feature = "web")]
+        web::start(svc.reader(), web);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
         let svc: Arc<Service<StubInput, ()>> = Service::start(store, StubRules, scfg).expect("start");
+        #[cfg(feature = "web")]
+        web::start(svc.reader(), (None, None));
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
 }
@@ -130,5 +143,67 @@ fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// The website in this process (feature `web`, flag `--web ADDR`).
+#[cfg(feature = "web")]
+mod web {
+    use super::{PipelineRules, arg};
+    use av2_web::store_site::{QueueCopy, SharedQueue, StoreSite};
+    use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
+
+    /// How often the queue copy is refreshed at most (a clone of the queue
+    /// per commit would cost the writer; pages accept a second of lag).
+    const PUBLISH_EVERY: Duration = Duration::from_secs(1);
+
+    /// Before the service starts: keep the proof numbers and install the
+    /// queue publisher.
+    pub fn prepare(rules: &mut PipelineRules) -> (Option<av2_proof::SharedProofs>, Option<SharedQueue>) {
+        if arg("--web").is_none() {
+            return (None, None);
+        }
+        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let copy = queue.clone();
+        let mut last: Option<Instant> = None;
+        rules.publish = Some(Box::new(move |q, seq| {
+            if last.is_some_and(|t| t.elapsed() < PUBLISH_EVERY) {
+                return;
+            }
+            last = Some(Instant::now());
+            if let Ok(mut c) = copy.write() {
+                c.state = q.clone();
+                c.generation = seq;
+            }
+        }));
+        (Some(rules.proofs.clone()), Some(queue))
+    }
+
+    pub fn start(reader: av2_store::Reader, (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>)) {
+        let Some(addr) = arg("--web") else { return };
+        let site_root = std::path::PathBuf::from(arg("--site-root").unwrap_or_else(|| "target/site".into()));
+        let origin = arg("--origin").unwrap_or_else(|| format!("http://{addr}"));
+        let sessions: Arc<dyn av2_web::auth::Sessions> = match (arg("--django-db"), arg("--secret-file")) {
+            (Some(db), Some(secret)) => {
+                let key = std::fs::read_to_string(secret).expect("secret file").trim().to_string();
+                Arc::new(av2_web::auth::DjangoSqliteSessions::open(&db, key).expect("open the Django database read-only"))
+            }
+            _ => Arc::new(av2_web::auth::NoSessions),
+        };
+        let rest = av2_web::fixture::FixtureSite::load().expect("fixture");
+        let site = Arc::new(StoreSite::new(reader, proofs, queue, rest));
+        let state = av2_web::server::state(site, sessions, &site_root, &origin);
+        std::thread::Builder::new()
+            .name("av2-web".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
+                rt.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
+                    eprintln!("av2-server: website on http://{addr}/atomicdb/");
+                    axum::serve(listener, av2_web::server::router(state)).await.expect("serve");
+                });
+            })
+            .expect("web thread");
     }
 }
