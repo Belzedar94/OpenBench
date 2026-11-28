@@ -734,22 +734,29 @@ impl QueueState {
     /// `load_keys(backlog, keys)` over position ids: idempotent, a position
     /// already on the list (any state) is left as it is.
     pub(crate) fn backlog_load(&mut self, backlog: &str, positions: &[u64], now: Ms) -> Output {
+        let rows: Vec<(u64, ItemState)> = positions.iter().map(|&p| (p, ItemState::Open)).collect();
+        self.backlog_load_rows(backlog, &rows, now)
+    }
+
+    /// `load_keys` where each NEW row has its own first state (OPEN, or HELD
+    /// for a clear win under the floor); a row already there is left alone.
+    fn backlog_load_rows(&mut self, backlog: &str, rows: &[(u64, ItemState)], now: Ms) -> Output {
         if !known(backlog) {
             return Output::Status { status: "bad-request".into() };
         }
         let mut seen = BTreeSet::new();
-        let valid: Vec<u64> = positions.iter().copied().filter(|p| seen.insert(*p)).collect();
+        let valid: Vec<(u64, ItemState)> = rows.iter().copied().filter(|(p, _)| seen.insert(*p)).collect();
         let mut added = 0;
-        for pos in &valid {
-            if self.backlog.by_key.contains_key(&(backlog.to_string(), *pos)) {
+        for &(pos, state) in &valid {
+            if self.backlog.by_key.contains_key(&(backlog.to_string(), pos)) {
                 continue;
             }
             let id = self.backlog.next_item.max(1);
             self.put_backlog_item(BacklogItem {
                 id,
                 backlog: backlog.to_string(),
-                pos: *pos,
-                state: ItemState::Open,
+                pos,
+                state,
                 reason: String::new(),
                 adopted_by: String::new(),
                 adopted_at: None,
@@ -759,6 +766,49 @@ impl QueueState {
             added += 1;
         }
         Output::Loaded { added, known: valid.len() - added }
+    }
+
+    /// The write half of `load_clear_wins(keys)` (`backlog_load::read_clear_wins`
+    /// is the read): the qualifying keys in the list's order, a new row under
+    /// the floor added HELD (v1: added, then `update(state=HELD)` on the rows
+    /// that were not there before, which are still OPEN).
+    pub(crate) fn backlog_load_clear_wins(&mut self, rows: &[crate::backlog_load::ClearWinRow], now: Ms) -> Output {
+        let rows: Vec<(u64, ItemState)> = rows.iter().map(|r| (r.pos, if r.held { ItemState::Held } else { ItemState::Open })).collect();
+        self.backlog_load_rows(CLEAR_WINS, &rows, now)
+    }
+
+    /// The write half of `tier_clear_wins()` (`backlog_load::tier_chunk` is
+    /// the read): each move applies only to a clear-wins row still in the
+    /// state the reader saw (`filter(pk__in=..., state=...).update(...)`),
+    /// and only open -> held, held -> open, held -> dropped (`done`).
+    pub(crate) fn backlog_tier(&mut self, moves: &[crate::backlog_load::TierMove]) -> Output {
+        let (mut held, mut opened, mut dropped) = (0, 0, 0);
+        for m in moves {
+            let Some(item) = self.backlog.items.get(&m.item) else { continue };
+            if item.backlog != CLEAR_WINS || item.state != m.from {
+                continue;
+            }
+            let counter = match (m.from, m.to) {
+                (ItemState::Open, ItemState::Held) => &mut held,
+                (ItemState::Held, ItemState::Open) => &mut opened,
+                (ItemState::Held, ItemState::Dropped) => &mut dropped,
+                _ => continue,
+            };
+            *counter += 1;
+            let mut item = item.clone();
+            item.state = m.to;
+            if m.to == ItemState::Dropped {
+                item.reason = DONE.to_string();
+            }
+            self.put_backlog_item(item);
+        }
+        Output::Tiered { held, opened, dropped }
+    }
+
+    /// Is `pos` on `backlog`, in any state (`load_keys`'s "already there",
+    /// what a `--dry-run` subtracts)?
+    pub fn backlog_has(&self, backlog: &str, pos: u64) -> bool {
+        self.backlog.by_key.contains_key(&(backlog.to_string(), pos))
     }
 
     /// Q-6.45 `subscribe(username, backlog, size)`.

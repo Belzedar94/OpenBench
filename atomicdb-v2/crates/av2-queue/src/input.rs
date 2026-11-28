@@ -553,6 +553,26 @@ pub enum Input {
         now: Ms,
         step: crate::history_walk::WalkStep,
     },
+    /// `backlog.load_clear_wins(keys)`, the write: the rows
+    /// `backlog_load::read_clear_wins` kept, in the list's order; a NEW row
+    /// with `held` starts HELD (under the floor).
+    BacklogLoadClearWins {
+        now: Ms,
+        rows: Vec<crate::backlog_load::ClearWinRow>,
+    },
+    /// `backlog.tier_clear_wins()`, the write: the moves
+    /// `backlog_load::tier_chunk` decided, each applied only to a row still
+    /// in the state it was read in.
+    BacklogTier {
+        now: Ms,
+        moves: Vec<crate::backlog_load::TierMove>,
+    },
+    /// `idle_repair.reset_backlog_state()` / `autosolve.reset_backlog_state()`
+    /// (operator): forget that walk's cursor (v1 deleted its state file).
+    ResetBacklogState {
+        now: Ms,
+        arm: crate::arm_state::WalkArm,
+    },
 }
 
 impl Input {
@@ -593,7 +613,10 @@ impl Input {
             | Input::Sweep16 { now, .. }
             | Input::LandingArms { now, .. }
             | Input::HistoryWalk { now, .. }
-            | Input::Backfill { now } => *now,
+            | Input::Backfill { now }
+            | Input::BacklogLoadClearWins { now, .. }
+            | Input::BacklogTier { now, .. }
+            | Input::ResetBacklogState { now, .. } => *now,
         }
     }
 }
@@ -668,5 +691,11 @@ pub enum Output {
     /// `sweep.rewind()`: the build id of the list, `None` without one.
     Rewound {
         build_id: Option<String>,
+    },
+    /// `tier_clear_wins` counts of the rows actually moved.
+    Tiered {
+        held: usize,
+        opened: usize,
+        dropped: usize,
     },
 }

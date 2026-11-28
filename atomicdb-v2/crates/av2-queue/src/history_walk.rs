@@ -109,6 +109,15 @@ impl QueueState {
         step.cursor == self.walk_window(step.arm, step.window).0
     }
 
+    /// `idle_repair.reset_backlog_state()` / `autosolve.reset_backlog_state()`
+    /// (operator): forget where the walk stands (v1 deleted
+    /// `idle_repair.json` / `autosolve.json` and the process memory), so the
+    /// next step starts again from the newest search.  The other walk's
+    /// cursor is untouched (one file per arm in v1).
+    pub(crate) fn reset_backlog_state(&mut self, arm: WalkArm) {
+        self.set_walk_cursor(arm, None);
+    }
+
     /// Apply a history-walk step.
     pub(crate) fn history_walk_step(&mut self, step: &WalkStep, now: Ms, env: &dyn crate::env::QueueEnv) -> usize {
         match step.arm {
