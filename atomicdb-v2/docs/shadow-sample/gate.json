@@ -1,0 +1,14 @@
+{
+  "days_clean": 0,
+  "required": 14,
+  "passed": false,
+  "since": null,
+  "last_day": "2026-11-28",
+  "last_status": "dirty",
+  "history": [
+    [
+      "2026-11-28",
+      "dirty"
+    ]
+  ]
+}

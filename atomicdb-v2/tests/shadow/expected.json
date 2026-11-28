@@ -1,0 +1,36 @@
+{
+ "version": 1,
+ "about": "Differences between v2 and v1 that the shadow accepts (av2-shadow, docs/shadow.md). A class explains a settled difference only while it is active here. 'listed' names single cases: an id, why, and any of key, what (row|edge|body|presence), field, v1, v2, until (last UTC day). Every change to this file is a reviewed PR; the report records the file's digest.",
+ "classes": {
+  "D1-mate-proof": {
+   "active": true,
+   "why": "Owner decision D1 (28-Nov): step budgets instead of wall clock. v2 counts ONLINE_MATE_PROOF_STEPS; production stops at a hot-patched 1.0 s (~56,000 positions; the repository's 2.5 s is ~140,000). A proof that fits one budget and not the other ends ANDOR on one side and ENGINE on the other."
+  },
+  "D1-walk-budget": {
+   "active": true,
+   "why": "Owner decision D1: v1's line walk spends 1.5 s of wall clock (repetition and returning rows, their scores, the arrow), so v1 is not deterministic there. These are the paths normalize.json marks budgeted."
+  },
+  "decision": {
+   "active": true,
+   "why": "Served paths listed under an owner decision in tests/golden/normalize.json (none today)."
+  },
+  "D2-noise-cut": {
+   "active": false,
+   "epsilon_cp": 10,
+   "why": "Owner decision D2: drop the noise cut (BACKED_EPSILON_CP = 10) and the size guards, only after the exact port passes and behind a flag. Turn on together with the flag in the shadowed build."
+  },
+  "D3-tie-order": {
+   "active": true,
+   "why": "Owner decision D3: ties by id and FIFO cascade pops. v1 pops a Python set (not deterministic, golden-report.md); where two children stand equal the chosen move may differ."
+  },
+  "D4-claim-on-edge": {
+   "active": true,
+   "why": "Owner decision D4: claims stored on the edge of the search that made them, not as the child's eval_cp. Applies to children no search reached (nodes_invested and backed_nodes 0)."
+  },
+  "DEV-DTM-1": {
+   "active": true,
+   "why": "Documented deviation DEV-DTM-1 (docs/rules-port-status.md, 'Documented deviations'; owner, 28-Nov: keep). DTM-1.1: P decisive with the same mate_in m in v1 and v2, P's best_move differs; v1's move leads to a child of P's status with mate_in != m - 1 (v1's row contradicts itself), v2's to one with m - 1. backed_move may differ the same way. Golden cases ...5027665, ...5868353."
+  }
+ },
+ "listed": []
+}
