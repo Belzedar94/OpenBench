@@ -4,10 +4,10 @@
 //!
 //! Two buyers: at a landing (`QueueState::autosolve_from_landing`, called
 //! from `Input::LandingArms` after the idle repair, as in v1) and the walk
-//! down the backlog (`Input::Backlog` with `BacklogArm::Autosolve`).
+//! down the completed searches (`Input::HistoryWalk` with `WalkArm::Autosolve`).
 
-use crate::arm_state::BacklogArm;
-use crate::backlog::BacklogStep;
+use crate::arm_state::WalkArm;
+use crate::history_walk::WalkStep;
 use crate::consts::*;
 use crate::env::QueueEnv;
 use crate::model::*;
@@ -183,7 +183,7 @@ impl QueueState {
         if self.autosolve_rate().is_none() {
             return 0;
         }
-        let analysis = env.last_analysis(pos);
+        let analysis = env.analysis(pos);
         let (own, moves) = claims(analysis.as_ref());
         if own.is_none() && moves.is_empty() {
             return 0;
@@ -208,7 +208,7 @@ impl QueueState {
     }
 
     /// `autosolve.drip_backlog(target, scan, window)` (SOL-4.8).
-    pub(crate) fn autosolve_backlog(&mut self, step: &BacklogStep, now: Ms, env: &dyn QueueEnv) -> usize {
+    pub(crate) fn autosolve_walk(&mut self, step: &WalkStep, now: Ms, env: &dyn QueueEnv) -> usize {
         let Some(rate) = self.autosolve_rate() else { return 0 };
         let target = step.target.min(AUTOSOLVE_BACKLOG_TARGET);
         if target == 0 {
@@ -216,10 +216,10 @@ impl QueueState {
         }
         let reserve = (rate - rate / 2) as usize;
         let (room, pending) = self.autosolve_room(target, reserve, now);
-        if room == 0 || !self.backlog_current(step) {
+        if room == 0 || !self.walk_current(step) {
             return 0;
         }
-        let walk = self.backlog_rows(step, 0);
+        let walk = self.walk_rows(step, 0);
         let mut resume = walk.resume;
         let mut keys: Vec<u64> = Vec::new();
         for &(_, key) in &walk.rows {
@@ -230,7 +230,7 @@ impl QueueState {
         let mut claimed: BTreeMap<u64, Claims> = BTreeMap::new();
         for &key in &keys {
             if self.open_alive(key, env) {
-                let (own, moves) = claims(env.last_analysis(key).as_ref());
+                let (own, moves) = claims(env.analysis(key).as_ref());
                 if own.is_some() || !moves.is_empty() {
                     claimed.insert(key, (own, moves));
                 }
@@ -276,7 +276,7 @@ impl QueueState {
             serde_json::json!({"via": "backlog", "cursor": resume, "scanned": walk.rows.len()}),
             now,
         );
-        self.save_backlog(BacklogArm::Autosolve, resume);
+        self.save_walk_cursor(WalkArm::Autosolve, resume);
         made
     }
 }

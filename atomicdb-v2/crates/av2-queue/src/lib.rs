@@ -19,12 +19,14 @@
 
 pub mod apply;
 pub mod arms;
+pub mod backlog;
 pub mod budget;
 pub mod config;
 pub mod consts;
 pub mod descent;
 pub mod env;
 pub mod fact;
+pub mod frontier;
 pub mod gate;
 pub mod input;
 pub mod lease;
@@ -37,7 +39,7 @@ pub mod state;
 // Q-10 sweep16 / idle repair, SOL-4 autosolve, Q-8.15 quality arm.
 pub mod arm_state;
 pub mod autosolve;
-pub mod backlog;
+pub mod history_walk;
 pub mod quality;
 pub mod repair;
 pub mod showcase;
@@ -52,3 +54,5 @@ pub use input::*;
 pub use model::*;
 pub use selector::{Descent, MintPlan, NoRefill, PnSelector, Refill, RegretSelector};
 pub use state::{Delta, Event, Ladder, QueueState};
+pub use backlog::{Adoption, BacklogItem, BacklogSub, ItemState, TopUpSummary};
+pub use frontier::RuleLimits;

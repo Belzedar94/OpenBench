@@ -134,11 +134,11 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | Q-9 engine gate | ported (`gate.rs`, file stamps cached like v1, exact `REJECTION_DETAIL`) |
 | Q-3, Q-4 ingest/propagation queues | replaced by the single writer; interface = `Claim` out, `Landed`/`PositionClosed` in |
 | Q-5 lanes and fairness | ported (5.1-5.8, 5.10, 5.11); 5.9 queue table: projection |
-| Q-6 requests | ported 6.1-6.22 (breadth swap off, `request_subtree` answers `saturated`), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors; **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.45 lists, backlog adoption/subscriptions |
-| Q-7 frontier/subtree/breadth swap/uncertainty/witness arms | **not ported** |
-| Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 fires from BKD-11 through `Input::Quality` (§8) |
-| Q-10 sweep16, idle repair | ported 10.1-10.11, 10.20-10.28 (§8) |
-| SOL-4 autosolve | ported 4.1-4.8 (§8) |
+| Q-6 requests | ported 6.1-6.22 (breadth swap and `request_subtree` wired in, §8), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors, 6.42-6.45 backlog adoption and subscriptions (§8); **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.41 lists |
+| Q-7 frontier/subtree/breadth swap/uncertainty/witness arms | ported 7.1-7.12 (`frontier.rs`, §8) |
+| Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 fires from BKD-11 through `Input::Quality` (§9) |
+| Q-10 sweep16, idle repair | ported 10.1-10.11, 10.20-10.28 (§9) |
+| SOL-4 autosolve | ported 4.1-4.8 (§9) |
 | Q-11 campaigns | lease side ported (worker campaign band); ownership/rotation: graph + people facts, not here |
 | PRI-1, PRI-2.1 | `av2-proof` (formula, walk); tombstones here |
 | PRI-3 refresh passes | replaced by in-memory compute (D5) |
@@ -189,7 +189,9 @@ is exact (property test) and 16x faster. The stand-in descent is not
 
 ## 6. Not done / next
 
-- Q-7, backlog adoption, Q-3.25 backfill.
+- Q-3.25 backfill; the backlog loaders other than `load_keys` (`load_clear_wins`,
+  `tier_clear_wins`, the shallow, deep-wins and best-line scans: they read the
+  graph and the sweep plan).
 - `Descent` over `av2-proof` tables (PN-6/PN-9 descents are not ported yet).
 - `queue_ahead` is O(position): fine on a read copy; a counting structure if
   it ever moves back into the writer.
@@ -228,11 +230,108 @@ is exact (property test) and 16x faster. The stand-in descent is not
    `fact::decode` still reads the earlier `Opaque "queue.v1"`).
 4. **D8 wire answer:** see 6b.
 
-## 8. Sweep16, idle repair, autosolve, quality arm (Q-10, SOL-4, Q-8.15)
+## 8. Frontier, subtree and backlogs (Q-7, Q-6.42..Q-6.45)
+
+Code: `frontier.rs` (Q-7.1..Q-7.12), `backlog.rs` (Q-6.42..Q-6.45); tests
+`tests/frontier.rs` (66), `tests/backlog.rs` (54), timings
+`tests/frontier_timing.rs` (ignored, release).
+
+**Expansion is a writer effect.** v1's walks call EXP-1 `expand` on the
+positions they reach (`_ensure_expanded`, `_expand_frontier`,
+`_subtree_parents`). Each walk here is a read-only probe followed by the
+execution of its plan. When the probe reaches an open position that is not
+expanded, the request changes nothing (no delta, no event) and answers
+`Output::Expand { positions }` (walk order; a whole subtree chunk at once).
+The writer expands them (EXP-1, with the revivals it causes) and applies the
+**same input** again; the re-run gets one level further. This gives v1's
+result exactly: the descent buys only where it stops; in the subtree walk a
+purchase touches only its own position, no later candidate reads it (visited
+set), and its answer (`_request_rung(only_if_missing)`) is decided by the
+reads the coverage already made; nothing before the walk writes on the paths
+that reach it (Q-6.24/6.25/5.10 write only when they return early);
+`expand` is idempotent and changes no status or value. An `Expand` answer
+needs no logging (no deltas).
+
+**Writer contract additions.**
+
+| The writer must send | When | Rule |
+|---|---|---|
+| on `Output::Expand { positions }` | expand them (EXP-1), re-apply the same input | Q-7.3, Q-7.8 |
+| `Input::UncertaintyExpand { keys }` | per landing, keys = position + parents, after the status cascade and the backed climb | Q-7.11 |
+| `Input::WitnessRefuted { pos, parents }` | right after it | Q-7.12 |
+| `Input::BacklogTopUp { active_accounts }` | every ~5 min (`warm_public_snapshot`); accounts = subscribers with `User.is_active` | Q-6.45 |
+| `Input::BacklogLoad`, `BacklogAdopt`, `BacklogSubscribe`, `BacklogUnsubscribe` | the loaders and the queue page doors | Q-6.42, Q-6.45 |
+
+**Backlog rows live in the queue state** (snapshot + whole-row deltas
+`Delta::BacklogItem` / `Delta::BacklogSub`), not in a relational side table:
+an adoption reads OPEN rows in id order, mints tasks and moves the rows in
+one writer step, and the top-up reads and writes subscriptions with the
+tasks it creates. A row names its position by id (the loader maps v1's
+`position_key`). `SKIP LOCKED` is moot with one writer: rows are taken in id
+order (D3).
+
+**Remembered arms.** `idle_repair._already_repaired` and
+`backlog._already_deep` read searched COMPLETED rows of the `repair` and
+`deep25` arms forever, but retention folds such rows out after an hour.
+Retention now records `(position, arm)` for those two arms
+(`state::REMEMBERED_ARMS`, `Delta::ArmSearched`, snapshot field
+`arm_searched`); migration: `export.sql` must list the v1 rows of those arms
+that are not imported (`QueueState::import_arm_searched`).
+
+**Snapshot.** The new fields (`backlog_items`, `backlog_subs`,
+`arm_searched`, `config.limits`, and §9's `arms`) are format 3; a format-2
+snapshot restores with them empty / default (tested).
+
+**Determinism (D3) and D1.**
+- Q-7.4 route of a child reached by two moves: the last edge in edge order
+  (as `enqueue_unexplored_children`); Q-7.5 `Edge...first()` without order:
+  the first edge in edge order.
+- Q-7.11 / Q-7.12 unordered `key__in` rows with a cumulative cap: ascending
+  position id.
+- Q-6.45 `top_up`: the 30 s monotonic budget is a step budget
+  (`TOPUP_STEP_BUDGET` = 40 = the subscription cap, so a pass starts every
+  subscription it reads, as v1's passes do in practice); the input may lower
+  it. The per-pass `has_open` memo is kept stale as in v1 (tested). v1's
+  "an untick during the pass wins" cannot happen with one writer; the
+  conditional record is kept.
+
+**Other choices.**
+- v1's `mock.patch` of module constants (frontier widths and caps, subtree
+  bounds, `ADOPT_WAITING_MAX`, the `REQUEST_QUEUE_MAX` the adoption reads)
+  is `QueueConfig::limits` (`frontier::RuleLimits`, defaults = v1), so the
+  ported tests set them through a logged input.
+- `descent_key`, the `key` of `BREADTH_SWAP` / `SUBTREE_REQUEST` /
+  `UNCERTAINTY_EXPAND` and `parent`/`child` of `WITNESS_REFUTED` carry the
+  position id (v1: the key); the HTTP layer and the projection map it.
+- `lines_short` needs `len(legal_moves(fen))`: `QueueEnv::legal_move_count`
+  counts the edges of an expanded position (every open position with a
+  stored search is expanded, `ingest.py:1036`); `None` reads as "not short"
+  (v1's unreadable-FEN answer).
+- `budget_floor == 10B` with `only_if_missing`/`one_search`/`only_unexplored`
+  (v1 raises `ValueError`, the API refuses it before): `refused`, nothing
+  written.
+- The Q-10 predicates the verdicts read are the Q-10 port's own
+  (`sweep::qualifies`, `repair::shallow_showcase`, `showcase::info_field`,
+  `showcase::quiet_top`, `showcase::current_lines`): one copy.
+- Not ported (not in these rule ids): the loaders other than `load_keys`,
+  the counts cache, the receipt texts, the JSON/HTML doors.
+
+**Numbers** (release, 5950X, `tests/frontier_timing.rs`):
+
+| Measure | Result |
+|---|---|
+| Subtree click, 3 searched lines x 30 replies, 78 searches bought | 158 us |
+| Subtree click, 3 searched lines x 64 replies, 78 searches bought | 194 us |
+| Breadth-swap click, 20 children, 8 bought (incl. a state clone) | 22.5 us |
+| Adopt 100 lost lines (201 deltas) | 0.70 ms |
+| Adopt clear wins at 8M, a batch of 100 places = 1,600 positions (3,201 deltas) | 12.1 ms |
+
+## 9. Sweep16, idle repair, autosolve, quality arm (Q-10, SOL-4, Q-8.15)
 
 Modules: `sweep.rs` (Q-10.1..10.11), `repair.rs` (Q-10.20..10.27; Q-10.28
 `fits_slot` was already in `lease.rs`), `autosolve.rs` (SOL-4.1..4.8),
-`backlog.rs` (the walk both arms share), `quality.rs` (Q-8.15),
+`history_walk.rs` (the walk down the completed searches both arms share,
+v1 `drip_backlog`), `quality.rs` (Q-8.15),
 `showcase.rs` (reading `last_analysis`: current lines, `info_fields`),
 `arm_state.rs` (their writer state). Tests: `tests/sweep.rs`,
 `tests/repair.rs`, `tests/autosolve.rs`, `tests/quality.rs` (53 Rust tests,
@@ -246,11 +345,11 @@ about 165 v1 tests by name).
 | `Sweep16 { sweep: Drip { cap, user_backlog_max, scan } }` | selector pass, step `sweep16` (after `repair-backlog`, before `pool`); `SweepOp::drip_default()` = the production flags | Q-10.5..10.8 |
 | `Sweep16 { sweep: Forget / WithdrawPending / Rewind }` | operator (`--stop`, `--withdraw` = Forget + WithdrawPending, `--rewind`) | Q-10.11 |
 | `LandingArms { pos, parents }` | each landing, after its `Cascade` (and after the Q-7.11/7.12 inputs): idle repair, then autosolve | Q-8.23, Q-10.26, SOL-4.7 |
-| `Backlog { step }` | selector pass, steps `autosolve95` then `repair-backlog`; `BacklogStep::new(q, arm, history)` with the history rows of `q.backlog_window(arm, 2000)` | Q-10.27, SOL-4.8 |
+| `HistoryWalk { step }` | selector pass, steps `autosolve95` then `repair-backlog`; `WalkStep::new(q, arm, history)` with the history rows of `q.walk_window(arm, 2000)` | Q-10.27, SOL-4.8 |
 | `Quality { purchase }` | from the backed ascent: one input per buyer per level, convergence before cycle disambiguation (`av2-rules` `LevelDecision.discrepancies` / `cycle_picks`, move as UCI) | Q-8.15 |
 
-`QueueEnv::last_analysis(pos)` (new, defaulted) reads the showcase;
-`GraphEnv` unwraps the blob (a list, or `{"lines": [...]}`).
+`QueueEnv::analysis(pos)` (shared with §8) reads the showcase; `GraphEnv`
+unwraps the blob (a list, or `{"lines": [...]}`: `env::analysis_blob_lines`).
 
 ### Decisions (v1 mechanism -> v2)
 
@@ -258,7 +357,7 @@ Kept, behaviour exact:
 - **The sweep drip and both idle-repair buyers are kept, not dropped.** The
   single writer does not make them moot: the drip's cap (256 waiting), hourly
   ceiling (1,200), user-backlog gate, 2,048-key scan per pass and plan order
-  decide which positions are bought and when; the backlog walks are the only
+  decide which positions are bought and when; the history walks are the only
   path to the showcases that landed before the arms existed or while their
   queues were full. Cadence stays one step per selector pass.
 - Arms, caps, rooms, budgets (128,640,000 sweep, 128,640,000 / 514,560,000
@@ -269,7 +368,8 @@ Kept, behaviour exact:
 Changed (state that existed only because v1 had many processes):
 - `sweep16.json`, `sweep16_cursor.json`, `idle_repair.json`,
   `autosolve.json`, `_memory`, `_backlog` -> `ArmState` in the queue state:
-  snapshot (format 3; format 2 still restores, empty) and `Delta::Arms`
+  snapshot (format 3, shared with §8's new fields; format 2 still restores,
+  empty) and `Delta::Arms`
   (the plan only on Plan/Forget, a cursor delta per step). The unreadable-file
   branches are gone with the files.
 - Rewind takes effect at once (v1: a running selector kept its in-memory
@@ -283,15 +383,15 @@ Changed (state that existed only because v1 had many processes):
   order (D3); `connector_parents` cuts at 16 by id (v1 by key).
 - Backlog rows: the queue folds COMPLETED rows out of memory an hour after
   they finish, so the step carries the history rows of its window
-  (`BacklogStep.history`, read from the projection); the writer merges them
+  (`WalkStep.history`, read from the projection); the writer merges them
   with the rows it holds (its copy wins), giving v1's read whatever the
   projection's lag. `1 + max(id)` is `max_task_id() + 1` (v1 differs only if
   the newest row was hard-deleted by `withdraw_pending`). A step read for a
   cursor that is no longer the writer's does nothing.
-- `_already_repaired` across retention: `ArmState.repaired` keeps the
-  positions whose repair ran after the row is folded out (`note_pruned` in
-  `prune`; `import_repaired` for the migration). Without it retention would
-  make "never repaired twice" false after an hour.
+- `_already_repaired` across retention: §8's remembered arms
+  (`arm_searched`, `state::REMEMBERED_ARMS`), one record read by both the
+  idle repair and the backlog verdicts (`QueueState::arm_ran`); without it
+  retention would make "never repaired twice" false after an hour.
 - Hourly rooms count v1's rows (`arm = X AND created >= now - 1h`): a sweep
   revive moves the row's entry to now, a quality raise moves the row's entry
   from its old arm to `quality` (`rearm_log`). **Pre-existing drift
@@ -318,9 +418,9 @@ visibility (projection), `ArbitrationTests` (EXP-2, landing pipeline).
   (a `TaskSink` the ascent calls) and `av2-queue::quality` (this input).
   Pick one at integration; this crate's input reproduces v1 exactly when the
   writer sends one input per buyer per level.
-- Migration must seed: `import_repaired` (positions with a repair COMPLETED
-  with nodes among the rows not imported), `import_sweep` (plan + cursor),
-  `import_backlog_cursor` (both walks), `import_arm_created` (rows created in
+- Migration must seed: `import_arm_searched` (§8: repair and deep25 rows
+  COMPLETED with nodes among the rows not imported), `import_sweep` (plan + cursor),
+  `import_walk_cursor` (both walks), `import_arm_created` (rows created in
   the last hour, else every hourly ceiling starts empty at cut-over).
 - The plan is millions of ids in the snapshot (about 2M ids, ~16 MB of JSON):
   acceptable next to 23 MB for 50k tasks, but a binary side file would be

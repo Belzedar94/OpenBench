@@ -5,17 +5,17 @@
 //! child).
 //!
 //! Two buyers: at a landing (`QueueState::repair_from_landing`, called from
-//! `Input::LandingArms`) and the walk down the backlog (`Input::Backlog`
-//! with `BacklogArm::Repair`).  Slot routing (`fits_slot`, Q-10.28) is in
+//! `Input::LandingArms`) and the walk down the completed searches (`Input::HistoryWalk`
+//! with `WalkArm::Repair`).  Slot routing (`fits_slot`, Q-10.28) is in
 //! `lease.rs`.
 
-use crate::arm_state::BacklogArm;
-use crate::backlog::BacklogStep;
+use crate::arm_state::WalkArm;
+use crate::history_walk::WalkStep;
 use crate::budget::*;
 use crate::consts::*;
 use crate::env::QueueEnv;
 use crate::model::*;
-use crate::showcase::{current_lines, info_field, py_int};
+use crate::showcase::{current_lines, info_field, py_int, quiet_top};
 use crate::state::QueueState;
 use av2_model::Status;
 use serde_json::Value;
@@ -55,12 +55,7 @@ pub fn shallow_showcase(last_analysis: Option<&Value>) -> Option<u64> {
     if depth >= REPAIR_SHALLOW_DEPTH {
         return None;
     }
-    let mate = top.get("mate").map(|m| !m.is_null()).unwrap_or(false);
-    let score = top.get("eval_cp").and_then(py_int);
-    match score {
-        Some(s) if !mate && s.unsigned_abs() < MATE_BAND as u64 => Some(searched as u64),
-        _ => None,
-    }
+    quiet_top(top).then_some(searched as u64)
 }
 
 /// `repair_budget(searched, interior)` (Q-10.21).
@@ -137,16 +132,9 @@ impl QueueState {
     /// `_already_repaired(keys)` (Q-10.23): a repair PENDING or LEASED, or
     /// COMPLETED with nodes (the rows in memory, and those folded out).
     pub fn already_repaired(&self, keys: &BTreeSet<u64>) -> BTreeSet<u64> {
-        keys.iter()
-            .copied()
-            .filter(|k| {
-                self.arms.repaired.contains(k)
-                    || self.idx.by_pos.get(k).into_iter().flatten().any(|id| {
-                        let t = &self.tasks[id];
-                        t.arm == ARM_REPAIR && (t.state.charged() || (t.state == TState::Completed && t.nodes_searched > 0))
-                    })
-            })
-            .collect()
+        // One record with the backlog verdicts (Q-6.43): the rows in memory,
+        // and `arm_searched` for the rows folded out (`REMEMBERED_ARMS`).
+        keys.iter().copied().filter(|&k| self.arm_ran(k, ARM_REPAIR, true)).collect()
     }
 
     /// `_room(cap, reserve)` (Q-10.24): `(room, pending)`; pending counts
@@ -230,7 +218,7 @@ impl QueueState {
         }
         let p = env.pos(pos);
         let mut targets: Vec<Target> = Vec::new();
-        let analysis = env.last_analysis(pos);
+        let analysis = env.analysis(pos);
         if let Some(searched) = shallow_showcase(analysis.as_ref())
             && let Some(budget) = repair_budget(searched, p.backed_move, self.config.interior_deep_rungs)
         {
@@ -259,14 +247,14 @@ impl QueueState {
     }
 
     /// `idle_repair.drip_backlog(target, scan, window)` (Q-10.27).
-    pub(crate) fn repair_backlog(&mut self, step: &BacklogStep, now: Ms, env: &dyn QueueEnv) -> usize {
+    pub(crate) fn repair_walk(&mut self, step: &WalkStep, now: Ms, env: &dyn QueueEnv) -> usize {
         let Some(rate) = self.repair_rate() else { return 0 };
         let reserve = (rate - rate / 2) as usize;
         let (room, pending) = self.repair_room(step.target, reserve, now, env);
-        if room == 0 || !self.backlog_current(step) {
+        if room == 0 || !self.walk_current(step) {
             return 0;
         }
-        let walk = self.backlog_rows(step, REPAIR_MIN_NODES);
+        let walk = self.walk_rows(step, REPAIR_MIN_NODES);
         let mut resume = walk.resume;
         let mut keys: Vec<u64> = Vec::new();
         for &(_, key) in &walk.rows {
@@ -278,7 +266,7 @@ impl QueueState {
         let mut interior = BTreeSet::new();
         for &key in &keys {
             if self.open_alive(key, env) {
-                showcases.insert(key, env.last_analysis(key));
+                showcases.insert(key, env.analysis(key));
                 if env.pos(key).backed_move {
                     interior.insert(key);
                 }
@@ -322,7 +310,7 @@ impl QueueState {
                 serde_json::json!({"via": "backlog", "cursor": resume, "scanned": walk.rows.len()}),
             );
         }
-        self.save_backlog(BacklogArm::Repair, resume);
+        self.save_walk_cursor(WalkArm::Repair, resume);
         made.len()
     }
 }

@@ -11,8 +11,8 @@
 mod common;
 
 use av2_model::Status;
-use av2_queue::arm_state::BacklogArm;
-use av2_queue::backlog::{BacklogStep, HistoryRow};
+use av2_queue::arm_state::WalkArm;
+use av2_queue::history_walk::{WalkStep, HistoryRow};
 use av2_queue::consts::*;
 use av2_queue::repair::*;
 use av2_queue::*;
@@ -266,7 +266,7 @@ fn a_repair_that_ran_is_remembered_after_retention() {
     let a = h.apply(Input::Tick { now: h.now });
     assert!(matches!(a.output, Output::Tick { pruned: 1, .. }));
     assert!(h.q.task(id).is_none());
-    assert!(h.q.arm_state().repaired.contains(&root));
+    assert!(h.q.arm_searched(root, ARM_REPAIR));
     h.q = QueueState::restore(&h.q.snapshot()).unwrap();
     land(&mut h, root, 15);
     assert!(repairs(&h).is_empty());
@@ -442,7 +442,7 @@ fn its_own_hourly_ceiling() {
     assert_eq!(h.q.config().arm_rate(ARM_CASCADE), Some(30));
 }
 
-// ------------------------------------------------------------ the backlog walk
+// ------------------------------------------------------------ the history walk
 
 struct B {
     h: H,
@@ -471,12 +471,12 @@ impl B {
         self.searched_with(showcase(depth, SEARCHED, 30), SEARCHED)
     }
     fn step_with(&mut self, target: usize, scan: usize, window: u64) -> (usize, Vec<Event>) {
-        let mut step = BacklogStep::new(&self.h.q, BacklogArm::Repair, self.history.clone());
+        let mut step = WalkStep::new(&self.h.q, WalkArm::Repair, self.history.clone());
         step.target = target;
         step.scan = scan;
         step.window = window;
-        step.cursor = self.h.q.backlog_window(BacklogArm::Repair, window).0;
-        let a = self.h.apply(Input::Backlog { now: self.h.now, step });
+        step.cursor = self.h.q.walk_window(WalkArm::Repair, window).0;
+        let a = self.h.apply(Input::HistoryWalk { now: self.h.now, step });
         let Output::Made { count } = a.output else { panic!() };
         (count, a.events)
     }
@@ -498,7 +498,7 @@ impl B {
 
 /// test_idle_repair.py::BacklogTests::test_the_walk_buys_the_shallow_showcases_of_the_past
 #[test]
-fn backlog_buys_the_shallow_showcases_of_the_past() {
+fn walk_buys_the_shallow_showcases_of_the_past() {
     let mut b = B::new();
     let shallow: Vec<u64> = (0..3).map(|_| b.searched(15)).collect();
     b.searched(26);
@@ -518,7 +518,7 @@ fn backlog_buys_the_shallow_showcases_of_the_past() {
 /// test_idle_repair.py::BacklogTests::test_newest_first ::test_it_stops_at_half_the_cap
 /// ::test_the_room_left_is_where_the_next_step_starts
 #[test]
-fn backlog_order_cap_and_resume() {
+fn walk_order_cap_and_resume() {
     let mut b = B::new();
     let first = b.searched(15);
     let second = b.searched(15);
@@ -547,7 +547,7 @@ fn backlog_order_cap_and_resume() {
 /// test_idle_repair.py::BacklogTests::test_half_the_hourly_ceiling_is_left_to_landings
 /// ::test_zero_stops_the_walk_too
 #[test]
-fn backlog_leaves_half_the_hour_to_landings() {
+fn walk_leaves_half_the_hour_to_landings() {
     let mut b = B::new();
     b.h.config(|c| {
         c.arm_rates.insert(ARM_REPAIR.into(), 4);
@@ -574,7 +574,7 @@ fn backlog_leaves_half_the_hour_to_landings() {
 /// ::test_a_step_never_reads_more_than_its_scan ::test_past_the_oldest_search_it_starts_again_from_the_newest
 /// ::test_a_full_queue_costs_one_count_and_no_walk
 #[test]
-fn backlog_window_scan_and_wrap() {
+fn walk_window_scan_and_wrap() {
     let mut b = B::new();
     let target = b.searched(15);
     let filler = b.h.pos();
@@ -619,7 +619,7 @@ fn backlog_window_scan_and_wrap() {
 /// test_idle_repair.py::BacklogTests::test_connectors_of_the_past_are_found_too
 /// ::test_what_is_already_repaired_is_skipped_without_room
 #[test]
-fn backlog_connectors_and_already_repaired() {
+fn walk_connectors_and_already_repaired() {
     let mut b = B::new();
     let grand = b.h.pos();
     b.h.env.info(grand).visits = 1;
@@ -654,7 +654,7 @@ fn backlog_connectors_and_already_repaired() {
 /// test_idle_repair.py::BacklogStateTests::test_a_restart_resumes_the_walk (the cursor is in the
 /// snapshot), and the walk reads the rows the queue folded out of memory from the step's history.
 #[test]
-fn backlog_resumes_after_a_restart_and_reads_the_history() {
+fn walk_resumes_after_a_restart_and_reads_the_history() {
     let mut b = B::new();
     let older = b.searched(15);
     let newer = b.searched(15);
@@ -684,7 +684,7 @@ fn backlog_resumes_after_a_restart_and_reads_the_history() {
     got.sort();
     assert_eq!(got, shallow);
     // A step read for an older cursor does nothing.
-    let mut stale = BacklogStep::new(&b.h.q, BacklogArm::Repair, vec![]);
+    let mut stale = WalkStep::new(&b.h.q, WalkArm::Repair, vec![]);
     stale.cursor += 1;
-    assert_eq!(b.h.apply(Input::Backlog { now: b.h.now, step: stale }).output, Output::Made { count: 0 });
+    assert_eq!(b.h.apply(Input::HistoryWalk { now: b.h.now, step: stale }).output, Output::Made { count: 0 });
 }

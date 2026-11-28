@@ -46,10 +46,16 @@ pub fn py_int_not_bool(v: &Value) -> Option<i64> {
 /// never line dicts, so it has no lines; the v2 blob form `{"lines": [...]}`
 /// is unwrapped by the environment before it gets here.
 pub fn lines(last_analysis: Option<&Value>) -> &[Value] {
-    match last_analysis {
-        Some(Value::Array(a)) => a.as_slice(),
-        _ => &[],
+    crate::frontier::analysis_lines(last_analysis)
+}
+
+/// The top line has no mate and an int score outside the mate band (the
+/// tail of `idle_repair.shallow_showcase` and `backlog.best_line_shallow`).
+pub fn quiet_top(top: &serde_json::Map<String, Value>) -> bool {
+    if top.get("mate").map(|m| !m.is_null()).unwrap_or(false) {
+        return false;
     }
+    matches!(top.get("eval_cp").and_then(py_int), Some(s) if s.unsigned_abs() < crate::consts::MATE_BAND as u64)
 }
 
 /// The current lines: dict lines without a truthy `prior_pass`.

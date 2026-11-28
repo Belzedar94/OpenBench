@@ -1,5 +1,5 @@
-//! Writer state of the sweep and of the two backlog walks (Q-10.4, Q-10.8,
-//! Q-10.11, Q-10.23, Q-10.27, SOL-4.8).
+//! Writer state of the sweep and of the two history walks (Q-10.4, Q-10.8,
+//! Q-10.11, Q-10.27, SOL-4.8).
 //!
 //! v1 kept this in files under `ATOMICDB_STATE_DIR` (`sweep16.json`,
 //! `sweep16_cursor.json`, `idle_repair.json`, `autosolve.json`) plus module
@@ -8,16 +8,14 @@
 //! payload is one [`ArmDelta`] (the plan only when it changes, a cursor on its
 //! own, so a drip logs a few bytes and not the list).
 //!
-//! `repaired` is the memory of `_already_repaired` (Q-10.23) for the rows the
-//! queue folds out of memory: a repair COMPLETED with `nodes_searched > 0`
-//! is never bought again, ever, but retention drops the row an hour after it
-//! completed.  Its position goes here first (`note_pruned`), and the
-//! migration seeds it from v1 (`import_repaired`).
+//! The memory of `_already_repaired` (Q-10.23) across retention is not here:
+//! it is `QueueState::arm_searched` (`state::REMEMBERED_ARMS`, one record for
+//! the repair and the deep-wins searches, Q-6.43), seeded at migration by
+//! `import_arm_searched`.
 //!
 //! [`Delta::Arms`]: crate::state::Delta::Arms
 
 use crate::consts::*;
-use crate::model::{TState, Task};
 use crate::state::QueueState;
 use crate::sweep::SweepPlan;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -41,10 +39,11 @@ impl<'de> Deserialize<'de> for SharedPlan {
     }
 }
 
-/// Which backlog walk (Q-10.27 / SOL-4.8).
+/// Which walk down the completed searches (Q-10.27 / SOL-4.8; v1
+/// `drip_backlog`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BacklogArm {
+pub enum WalkArm {
     Repair,
     Autosolve,
 }
@@ -70,9 +69,6 @@ pub struct ArmState {
     /// `autosolve._backlog['cursor']`.
     #[serde(default)]
     pub autosolve_cursor: Option<u64>,
-    /// Positions with a repair that ran, whose row was folded out of memory.
-    #[serde(default)]
-    pub repaired: BTreeSet<u64>,
 }
 
 /// One change to [`ArmState`], as logged.
@@ -81,8 +77,7 @@ pub struct ArmState {
 pub enum ArmDelta {
     Plan { plan: Option<SharedPlan> },
     SweepCursor { cursor: Option<SweepCursor> },
-    Backlog { arm: BacklogArm, cursor: Option<u64> },
-    Repaired { pos: u64 },
+    Walk { arm: WalkArm, cursor: Option<u64> },
 }
 
 /// What changed in the current input (the `TxLog` part of the arms).
@@ -90,8 +85,7 @@ pub enum ArmDelta {
 pub(crate) struct ArmTx {
     pub plan: bool,
     pub sweep_cursor: bool,
-    pub backlog: BTreeSet<BacklogArm>,
-    pub repaired: BTreeSet<u64>,
+    pub walks: BTreeSet<WalkArm>,
 }
 
 impl ArmState {
@@ -103,11 +97,8 @@ impl ArmState {
         if tx.sweep_cursor {
             out.push(ArmDelta::SweepCursor { cursor: self.sweep_cursor.clone() });
         }
-        for &arm in &tx.backlog {
-            out.push(ArmDelta::Backlog { arm, cursor: self.backlog_cursor(arm) });
-        }
-        for &pos in &tx.repaired {
-            out.push(ArmDelta::Repaired { pos });
+        for &arm in &tx.walks {
+            out.push(ArmDelta::Walk { arm, cursor: self.walk_cursor(arm) });
         }
         out
     }
@@ -116,24 +107,21 @@ impl ArmState {
         match d {
             ArmDelta::Plan { plan } => self.plan = plan.clone(),
             ArmDelta::SweepCursor { cursor } => self.sweep_cursor = cursor.clone(),
-            ArmDelta::Backlog { arm, cursor } => *self.backlog_cursor_mut(*arm) = *cursor,
-            ArmDelta::Repaired { pos } => {
-                self.repaired.insert(*pos);
-            }
+            ArmDelta::Walk { arm, cursor } => *self.walk_cursor_mut(*arm) = *cursor,
         }
     }
 
-    pub fn backlog_cursor(&self, arm: BacklogArm) -> Option<u64> {
+    pub fn walk_cursor(&self, arm: WalkArm) -> Option<u64> {
         match arm {
-            BacklogArm::Repair => self.repair_cursor,
-            BacklogArm::Autosolve => self.autosolve_cursor,
+            WalkArm::Repair => self.repair_cursor,
+            WalkArm::Autosolve => self.autosolve_cursor,
         }
     }
 
-    fn backlog_cursor_mut(&mut self, arm: BacklogArm) -> &mut Option<u64> {
+    fn walk_cursor_mut(&mut self, arm: WalkArm) -> &mut Option<u64> {
         match arm {
-            BacklogArm::Repair => &mut self.repair_cursor,
-            BacklogArm::Autosolve => &mut self.autosolve_cursor,
+            WalkArm::Repair => &mut self.repair_cursor,
+            WalkArm::Autosolve => &mut self.autosolve_cursor,
         }
     }
 }
@@ -143,11 +131,11 @@ impl QueueState {
         &self.arms
     }
 
-    pub(crate) fn set_backlog_cursor(&mut self, arm: BacklogArm, cursor: Option<u64>) {
-        let slot = self.arms.backlog_cursor_mut(arm);
+    pub(crate) fn set_walk_cursor(&mut self, arm: WalkArm, cursor: Option<u64>) {
+        let slot = self.arms.walk_cursor_mut(arm);
         if *slot != cursor {
             *slot = cursor;
-            self.tx.arms_state.backlog.insert(arm);
+            self.tx.arms_state.walks.insert(arm);
         }
     }
 
@@ -163,17 +151,10 @@ impl QueueState {
         }
     }
 
-    /// Retention hook: a repair that ran stays "repaired" after its row goes.
-    pub(crate) fn note_pruned(&mut self, t: &Task) {
-        if t.arm == ARM_REPAIR && t.state == TState::Completed && t.nodes_searched > 0 && self.arms.repaired.insert(t.pos) {
-            self.tx.arms_state.repaired.insert(t.pos);
-        }
-    }
-
-    /// Migration: a v1 position with a repair COMPLETED with `nodes_searched
-    /// > 0` among the rows the queue does not import.
-    pub fn import_repaired(&mut self, pos: u64) {
-        self.arms.repaired.insert(pos);
+    /// `(position, arm)` of the searched rows of `REMEMBERED_ARMS` folded out
+    /// of memory (`_already_repaired`, `_already_deep`).
+    pub fn arm_searched(&self, pos: u64, arm: &str) -> bool {
+        self.arm_searched.contains(&(pos, arm.to_string()))
     }
 
     /// Migration: a v1 sweep plan (`sweep16.json`) and its cursor.
@@ -183,9 +164,9 @@ impl QueueState {
         self.arms.sweep_cursor = cursor.map(|cursor| SweepCursor { build_id, cursor });
     }
 
-    /// Migration: a backlog cursor (`idle_repair.json` / `autosolve.json`).
-    pub fn import_backlog_cursor(&mut self, arm: BacklogArm, cursor: Option<u64>) {
-        *self.arms.backlog_cursor_mut(arm) = cursor.filter(|&c| c > 0);
+    /// Migration: a walk cursor (`idle_repair.json` / `autosolve.json`).
+    pub fn import_walk_cursor(&mut self, arm: WalkArm, cursor: Option<u64>) {
+        *self.arms.walk_cursor_mut(arm) = cursor.filter(|&c| c > 0);
     }
 
     /// Migration (and tests): a row of `arm` created at `at` inside the last

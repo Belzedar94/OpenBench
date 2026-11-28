@@ -8,9 +8,9 @@
 mod common;
 
 use av2_model::Status;
-use av2_queue::arm_state::BacklogArm;
+use av2_queue::arm_state::WalkArm;
 use av2_queue::autosolve::*;
-use av2_queue::backlog::BacklogStep;
+use av2_queue::history_walk::WalkStep;
 use av2_queue::consts::*;
 use av2_queue::*;
 use common::*;
@@ -289,7 +289,7 @@ fn never_ask_twice() {
     assert_eq!(q(&mut h, pos), 1);
     assert_eq!(q(&mut h, pos), 0);
     assert_eq!(passes(&h).len(), 1);
-    // ::test_a_failed_pass_is_never_bought_again (and the backlog neither)
+    // ::test_a_failed_pass_is_never_bought_again (and the history walk neither)
     let (mut h, pos) = setup();
     solve(&mut h, pos, |s| {
         s.state = SolveState::Failed;
@@ -297,7 +297,7 @@ fn never_ask_twice() {
         s.reject_reason = "PROVED without a certificate".into();
     });
     assert_eq!(q(&mut h, pos), 0);
-    assert_eq!(backlog(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
+    assert_eq!(walk(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
     assert_eq!(passes(&h).len(), 1);
     // ::test_a_pass_that_proved_nothing_is_never_bought_again
     let (mut h, pos) = setup();
@@ -306,7 +306,7 @@ fn never_ask_twice() {
         s.outcome = "UNKNOWN".into();
     });
     assert_eq!(q(&mut h, pos), 0);
-    assert_eq!(backlog(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
+    assert_eq!(walk(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
     // ::test_a_pass_still_running_is_not_doubled
     let (mut h, pos) = setup();
     solve(&mut h, pos, |s| {
@@ -419,7 +419,7 @@ fn its_own_cap_and_hourly_ceiling() {
     });
     let (n, ev) = from_landing(&mut h, pos);
     assert_eq!((n, ev.len()), (0, 0));
-    assert_eq!(backlog(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
+    assert_eq!(walk(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000), 0);
     assert!(passes(&h).is_empty());
 }
 
@@ -443,30 +443,30 @@ fn the_solver_leases_it() {
     assert_eq!((g.pos, g.goal.as_str(), g.stage.as_str(), g.budget), (pos, WHITE_WIN, "F0", AUTOSOLVE_NODES));
 }
 
-// ------------------------------------------------------------ the backlog walk
+// ------------------------------------------------------------ the history walk
 
-fn backlog_out(h: &mut H, target: usize, scan: usize, window: u64) -> (usize, Vec<Event>) {
-    let mut step = BacklogStep::new(&h.q, BacklogArm::Autosolve, vec![]);
+fn walk_out(h: &mut H, target: usize, scan: usize, window: u64) -> (usize, Vec<Event>) {
+    let mut step = WalkStep::new(&h.q, WalkArm::Autosolve, vec![]);
     step.target = target;
     step.scan = scan;
     step.window = window;
-    let a = h.apply(Input::Backlog { now: h.now, step });
+    let a = h.apply(Input::HistoryWalk { now: h.now, step });
     let Output::Made { count } = a.output else { panic!() };
     (count, a.events)
 }
 
-fn backlog(h: &mut H, target: usize, scan: usize, window: u64) -> usize {
-    backlog_out(h, target, scan, window).0
+fn walk(h: &mut H, target: usize, scan: usize, window: u64) -> usize {
+    walk_out(h, target, scan, window).0
 }
 
 fn drip(h: &mut H) -> usize {
-    backlog(h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000)
+    walk(h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000)
 }
 
 /// test_autosolve.py::BacklogTests::test_the_walk_buys_the_reported_mates_of_the_past
 /// ::test_the_children_of_a_closed_parent_wait ::test_nothing_scans_the_tree
 #[test]
-fn backlog_buys_the_reported_mates_of_the_past() {
+fn walk_buys_the_reported_mates_of_the_past() {
     let mut h = H::new();
     let old = searched(&mut h, &[mate("e8d8", 9), mate("e8e7", 7)]);
     let kid = child(&mut h, old, "e8e7");
@@ -477,7 +477,7 @@ fn backlog_buys_the_reported_mates_of_the_past() {
     let walked_in = child(&mut h, blunder, "e1f1");
     searched(&mut h, &[cp("e8e7", 9500)]);
     searched(&mut h, &[cp("e8e7", -40)]);
-    let (n, ev) = backlog_out(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000);
+    let (n, ev) = walk_out(&mut h, AUTOSOLVE_BACKLOG_TARGET, 200, 2_000);
     assert_eq!(n, 3);
     let mut got: Vec<(u64, String)> = passes(&h).iter().map(|s| (s.pos, s.goal.clone())).collect();
     got.sort();
@@ -506,13 +506,13 @@ fn backlog_buys_the_reported_mates_of_the_past() {
 /// test_autosolve.py::BacklogTests::test_newest_first ::test_it_stops_at_half_the_cap
 /// ::test_the_target_never_passes_half_the_cap ::test_the_room_left_is_where_the_next_step_starts
 #[test]
-fn backlog_order_cap_and_resume() {
+fn walk_order_cap_and_resume() {
     let mut h = H::new();
     let first = searched(&mut h, &[mate("e8e7", 5)]);
     let second = searched(&mut h, &[mate("e8e7", 5)]);
-    assert_eq!(backlog(&mut h, 16, 1, 2_000), 1);
+    assert_eq!(walk(&mut h, 16, 1, 2_000), 1);
     assert_eq!(passes(&h)[0].pos, second);
-    assert_eq!(backlog(&mut h, 16, 1, 2_000), 1);
+    assert_eq!(walk(&mut h, 16, 1, 2_000), 1);
     assert_eq!(passes_of(&h, first).len(), 1);
 
     let mut h = H::new();
@@ -526,7 +526,7 @@ fn backlog_order_cap_and_resume() {
     for _ in 0..AUTOSOLVE_BACKLOG_TARGET + 4 {
         searched(&mut h, &[mate("e8e7", 5)]);
     }
-    assert_eq!(backlog(&mut h, AUTOSOLVE_QUEUE_CAP, 200, 2_000), AUTOSOLVE_BACKLOG_TARGET);
+    assert_eq!(walk(&mut h, AUTOSOLVE_QUEUE_CAP, 200, 2_000), AUTOSOLVE_BACKLOG_TARGET);
 
     let mut h = H::new();
     for _ in 0..AUTOSOLVE_BACKLOG_TARGET + 4 {
@@ -546,7 +546,7 @@ fn backlog_order_cap_and_resume() {
 /// test_autosolve.py::BacklogTests::test_a_step_that_fills_its_room_mid_search_reads_it_again
 /// ::test_a_position_searched_twice_is_read_once
 #[test]
-fn backlog_mid_search_and_twice_searched() {
+fn walk_mid_search_and_twice_searched() {
     let mut h = H::new();
     let parent = searched(&mut h, &[mate("e8f8", 9), mate("e8e7", 5), mate("e8d8", 7)]);
     let mut family = vec![parent];
@@ -583,7 +583,7 @@ fn backlog_mid_search_and_twice_searched() {
 /// ::test_a_step_reads_a_bounded_window_and_resumes_below_it ::test_a_step_never_reads_more_than_its_scan
 /// ::test_past_the_oldest_search_it_starts_again_from_the_newest ::test_a_full_queue_costs_one_count_and_no_walk
 #[test]
-fn backlog_hour_window_scan_and_wrap() {
+fn walk_hour_window_scan_and_wrap() {
     let mut h = H::new();
     h.config(|c| {
         c.arm_rates.insert(ARM_AUTOSOLVE95.into(), 4);
@@ -607,24 +607,24 @@ fn backlog_hour_window_scan_and_wrap() {
             t.nodes_searched = FLOOR;
         });
     }
-    assert_eq!(backlog(&mut h, 16, 200, 3), 0);
-    assert_eq!(backlog(&mut h, 16, 200, 3), 1);
+    assert_eq!(walk(&mut h, 16, 200, 3), 0);
+    assert_eq!(walk(&mut h, 16, 200, 3), 1);
     assert_eq!(passes(&h)[0].pos, target);
 
     let mut h = H::new();
     for _ in 0..7 {
         searched(&mut h, &[cp("e8e7", 20)]);
     }
-    backlog(&mut h, 16, 3, 2_000);
+    walk(&mut h, 16, 3, 2_000);
     assert_eq!(h.q.arm_state().autosolve_cursor, Some(h.q.max_task_id() - 2));
     assert_eq!(h.q.arm_state().repair_cursor, None, "not the repair walk's cursor");
 
     let mut h = H::new();
     searched(&mut h, &[mate("e8e7", 5)]);
-    assert_eq!(backlog(&mut h, 16, 200, 1_000_000_000_000), 1);
+    assert_eq!(walk(&mut h, 16, 200, 1_000_000_000_000), 1);
     assert_eq!(h.q.arm_state().autosolve_cursor, None);
     let dropped = searched(&mut h, &[mate("e8e7", 5)]);
-    assert_eq!(backlog(&mut h, 16, 200, 1_000_000_000_000), 1);
+    assert_eq!(walk(&mut h, 16, 200, 1_000_000_000_000), 1);
     assert_eq!(passes_of(&h, dropped).len(), 1);
     assert_eq!(passes(&h).len(), 2);
 
@@ -640,16 +640,16 @@ fn backlog_hour_window_scan_and_wrap() {
 /// test_autosolve.py::BacklogStateTests::test_a_restart_resumes_the_walk
 /// ::test_it_does_not_share_the_repair_walks_file (separate cursors)
 #[test]
-fn backlog_resumes_after_a_restart() {
+fn walk_resumes_after_a_restart() {
     let mut h = H::new();
     let older = searched(&mut h, &[mate("e8e7", 5)]);
     let newer = searched(&mut h, &[mate("e8e7", 5)]);
     let newer_task = h.q.max_task_id();
-    backlog(&mut h, 16, 1, 2_000);
+    walk(&mut h, 16, 1, 2_000);
     assert_eq!(h.q.arm_state().autosolve_cursor, Some(newer_task));
     assert_eq!(h.q.arm_state().repair_cursor, None);
     h.q = QueueState::restore(&h.q.snapshot()).unwrap();
-    backlog(&mut h, 16, 1, 2_000);
+    walk(&mut h, 16, 1, 2_000);
     let mut got: Vec<u64> = passes(&h).iter().map(|s| s.pos).collect();
     got.sort();
     assert_eq!(got, vec![older, newer]);

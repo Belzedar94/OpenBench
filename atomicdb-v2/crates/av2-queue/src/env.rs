@@ -96,17 +96,33 @@ pub trait QueueEnv {
     fn ladder(&self, _pos: u64) -> crate::state::Ladder {
         crate::state::Ladder::default()
     }
-    /// v1 `Position.last_analysis` (the showcase): the JSON list of lines,
-    /// `None` when the position has none.  Read by the idle repair and the
-    /// autosolve arms (Q-10.20, SOL-4.2).
-    fn last_analysis(&self, _pos: u64) -> Option<serde_json::Value> {
+    /// The position's `last_analysis` JSON as v1 stores it (a list of
+    /// lines), `None` when there is none (Q-7.1 ranking, Q-7.12 witness,
+    /// Q-6.43 verdicts, Q-10.20 idle repair, SOL-4.2 autosolve).
+    fn analysis(&self, _pos: u64) -> Option<serde_json::Value> {
         None
+    }
+    /// `analysis_passes` JSON (Q-6.43 `showcase_restricted`).
+    fn analysis_passes(&self, _pos: u64) -> Option<serde_json::Value> {
+        None
+    }
+    /// `Position.best_move` (UCI), `None` for NULL (Q-7.12).
+    fn best_move(&self, _pos: u64) -> Option<String> {
+        None
+    }
+    /// `len(logic.legal_moves(fen))` (Q-6.43 `lines_short`).  An expanded
+    /// position has one edge per legal move (EXP-1), and every open
+    /// position with a stored search is expanded (`ingest_analysis` expands
+    /// before it stores, `ingest.py:1036`), so the default counts the edges;
+    /// `None` (unexpanded) reads as "not short", v1's unreadable-FEN answer.
+    fn legal_move_count(&self, pos: u64) -> Option<usize> {
+        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
     }
 }
 
 /// The lines list of a stored `last_analysis` blob (a JSON list, or the
 /// `{"lines": [...]}` form `first_line_mate` also reads).
-pub fn analysis_lines(analysis_json: &[u8]) -> Option<serde_json::Value> {
+pub fn analysis_blob_lines(analysis_json: &[u8]) -> Option<serde_json::Value> {
     match serde_json::from_slice::<serde_json::Value>(analysis_json).ok()? {
         a @ serde_json::Value::Array(_) => Some(a),
         serde_json::Value::Object(mut o) => match o.remove("lines") {
@@ -116,7 +132,6 @@ pub fn analysis_lines(analysis_json: &[u8]) -> Option<serde_json::Value> {
         _ => None,
     }
 }
-
 /// Where v1's stored priority comes from (`QueueEnv::queue_rank`).
 pub trait StoredPriority {
     fn get(&self, pos: u64) -> f64;
@@ -148,7 +163,7 @@ impl V1Priority {
     }
     /// Positions with a non-zero stored value.
     pub fn non_zero(&self) -> usize {
-        self.map.as_ref().map(|m| m.chunks_exact(8).filter(|c| *c != [0u8; 8]).count()).unwrap_or(0)
+        self.map.as_ref().map(|m| m.as_chunks::<8>().0.iter().filter(|c| **c != [0u8; 8]).count()).unwrap_or(0)
     }
 }
 
@@ -286,7 +301,7 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
         self.graph.ext(PosId(pos)).map(|e| crate::state::Ladder::from_ext(&e)).unwrap_or_default()
     }
 
-    fn last_analysis(&self, pos: u64) -> Option<serde_json::Value> {
+    fn analysis(&self, pos: u64) -> Option<serde_json::Value> {
         if pos >= self.graph.len() {
             return None;
         }
@@ -294,7 +309,26 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
         if ext.analysis.is_none() {
             return None;
         }
-        self.graph.blob(ext.analysis).and_then(|b| analysis_lines(&b))
+        self.graph.blob(ext.analysis).and_then(|b| analysis_blob_lines(&b))
+    }
+
+    fn analysis_passes(&self, pos: u64) -> Option<serde_json::Value> {
+        if pos >= self.graph.len() {
+            return None;
+        }
+        let ext = self.graph.ext(PosId(pos))?;
+        if ext.passes.is_none() {
+            return None;
+        }
+        self.graph.blob(ext.passes).and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    fn best_move(&self, pos: u64) -> Option<String> {
+        if pos >= self.graph.len() {
+            return None;
+        }
+        let m = self.graph.core(PosId(pos)).best_move;
+        if m.is_none() { None } else { Some(m.to_uci()) }
     }
 }
 
@@ -308,8 +342,12 @@ pub struct MemEnv {
     pub priority: std::collections::BTreeMap<u64, f64>,
     /// The ext ladder fields (`Applied::ladder` writes land here in tests).
     pub ladders: std::collections::BTreeMap<u64, crate::state::Ladder>,
-    /// `last_analysis` per position (`QueueEnv::last_analysis`).
+    /// `last_analysis` / `analysis_passes` JSON, `best_move` (frontier, backlog).
     pub analysis: std::collections::BTreeMap<u64, serde_json::Value>,
+    pub passes: std::collections::BTreeMap<u64, serde_json::Value>,
+    pub best_moves: std::collections::BTreeMap<u64, String>,
+    /// Legal-move counts of positions whose edges a test does not build.
+    pub legal_counts: std::collections::BTreeMap<u64, usize>,
 }
 
 impl MemEnv {
@@ -358,7 +396,19 @@ impl QueueEnv for MemEnv {
     fn ladder(&self, pos: u64) -> crate::state::Ladder {
         self.ladders.get(&pos).copied().unwrap_or_default()
     }
-    fn last_analysis(&self, pos: u64) -> Option<serde_json::Value> {
+    fn analysis(&self, pos: u64) -> Option<serde_json::Value> {
         self.analysis.get(&pos).cloned()
+    }
+    fn analysis_passes(&self, pos: u64) -> Option<serde_json::Value> {
+        self.passes.get(&pos).cloned()
+    }
+    fn best_move(&self, pos: u64) -> Option<String> {
+        self.best_moves.get(&pos).cloned()
+    }
+    fn legal_move_count(&self, pos: u64) -> Option<usize> {
+        if let Some(n) = self.legal_counts.get(&pos) {
+            return Some(*n);
+        }
+        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
     }
 }

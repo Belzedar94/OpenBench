@@ -83,6 +83,7 @@ impl T {
             moves.push(self.mv());
         }
         let mut nodes = Vec::new();
+        #[allow(clippy::needless_range_loop)] // `moves[i]` only below the last ply
         for i in 0..=plies {
             let last = i == plies;
             nodes.push(self.pos(P {
