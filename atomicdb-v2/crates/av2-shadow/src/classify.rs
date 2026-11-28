@@ -21,9 +21,15 @@
 //! | `DEV-DTM-1` | the documented deviation of DTM-1.1 (`docs/rules-port-status.md`, "Documented deviations"): P decisive with the same `mate_in` m on both sides, v1's `best_move` child (v1's row) of P's status with `mate_in` != m - 1, v2's (v2's row) with m - 1; `backed_move` may differ the same way |
 //! | `listed:<id>` | an entry of the file's `listed` array (a key, a field, values) |
 //!
+//! | `searched-nodes-pending` | `$.moves[i].searched_nodes` where v2 answers null: the queue's completed budgets do not reach the live store yet (until then v2 knows a child's deepest search only from the ladder fields of its ext record) |
+//!
 //! Served differences that follow from an explained stored difference of
 //! the same position (`$.trust` after `proof`, `$.best_move` and the row
-//! order after a move tie, ...) take its class.
+//! order after a move tie, ...) take its class.  A differing row of the
+//! move table (`$.moves[i]...`) takes the class of the child it shows,
+//! compared on its own row by the pass ([`crate::obs::ChildObs`]): an
+//! explained child explains the row, an unexplained child leaves it
+//! unexplained, an equal child leaves it to the rules above.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,10 +87,11 @@ pub const D2_NOISE_CUT: &str = "D2-noise-cut";
 pub const D3_TIE_ORDER: &str = "D3-tie-order";
 pub const D4_CLAIM: &str = "D4-claim-on-edge";
 pub const DEV_DTM_1: &str = "DEV-DTM-1";
+pub const SEARCHED_PENDING: &str = "searched-nodes-pending";
 pub const UNEXPLAINED: &str = "unexplained";
 
 /// Every built-in class, in report order.
-pub const CLASSES: &[&str] = &[D1_MATE_PROOF, D1_WALK_BUDGET, DECISION, D2_NOISE_CUT, D3_TIE_ORDER, D4_CLAIM, DEV_DTM_1];
+pub const CLASSES: &[&str] = &[D1_MATE_PROOF, D1_WALK_BUDGET, DECISION, D2_NOISE_CUT, D3_TIE_ORDER, D4_CLAIM, DEV_DTM_1, SEARCHED_PENDING];
 
 impl Expectations {
     pub fn load(path: &std::path::Path) -> Result<Expectations, String> {
@@ -224,15 +231,49 @@ pub fn classify(a: &Attempt, exp: &Expectations, day: &str) -> Verdict {
     // (a changed arrow after a move tie is the tie, not the walk budget),
     // then what normalize.json itself allows.
     let stored: BTreeSet<String> = a.diffs.iter().zip(&per).filter(|(d, _)| d.what == "row").filter_map(|(_, c)| c.clone()).collect();
-    for (d, c) in a.diffs.iter().zip(per.iter_mut()) {
+    // Rows of the move table that differ because the child they show does:
+    // the child's verdict (an unexplained child leaves its row unexplained,
+    // whatever the path).
+    let child_verdicts: BTreeMap<&str, Verdict> = a
+        .evidence
+        .children
+        .iter()
+        .filter(|(_, c)| !c.diffs.is_empty())
+        .map(|(p, c)| (p.as_str(), classify(&child_attempt(a, c), exp, day)))
+        .collect();
+    let explained_children: BTreeSet<&str> =
+        child_verdicts.values().filter(|v| v.explained).flat_map(|v| v.classes.iter().map(String::as_str)).collect();
+    let any_unexplained_child = child_verdicts.values().any(|v| !v.explained);
+    let mut forced = vec![false; a.diffs.len()];
+    for ((d, c), f) in a.diffs.iter().zip(per.iter_mut()).zip(forced.iter_mut()) {
         if c.is_some() || d.what != "body" {
             continue;
         }
+        if let Some(v) = crate::compare::move_row_path(&d.field).and_then(|p| child_verdicts.get(p)) {
+            if v.explained {
+                *c = Some(v.classes.join("+"));
+            } else {
+                *f = true;
+            }
+            continue;
+        }
+        if d.field == "$.moves" && d.note.contains("row order") && !explained_children.is_empty() && !any_unexplained_child {
+            *c = Some(explained_children.iter().copied().collect::<Vec<_>>().join("+"));
+        }
+    }
+    for ((d, c), f) in a.diffs.iter().zip(per.iter_mut()).zip(&forced) {
+        if c.is_some() || *f || d.what != "body" {
+            continue;
+        }
         *c = stored.iter().find(|s| served_follow(s, &d.field, &d.note)).cloned().or_else(|| {
-            let class = match body_severity(d) {
-                Some(Severity::Warning) => D1_WALK_BUDGET,
-                Some(Severity::Info) => DECISION,
-                _ => return None,
+            let class = if searched_pending(d) {
+                SEARCHED_PENDING
+            } else {
+                match body_severity(d) {
+                    Some(Severity::Warning) => D1_WALK_BUDGET,
+                    Some(Severity::Info) => DECISION,
+                    _ => return None,
+                }
             };
             exp.active(class).then(|| class.to_string())
         });
@@ -246,8 +287,34 @@ pub fn classify(a: &Attempt, exp: &Expectations, day: &str) -> Verdict {
         }
     }
     let per_diff: Vec<String> = per.into_iter().map(|c| c.unwrap_or_else(|| UNEXPLAINED.to_string())).collect();
-    let classes: BTreeSet<String> = per_diff.iter().cloned().collect();
+    let classes: BTreeSet<String> = per_diff.iter().flat_map(|c| c.split('+').map(str::to_string)).collect();
     Verdict { explained: !classes.contains(UNEXPLAINED), classes: classes.into_iter().collect(), per_diff }
+}
+
+/// A child of `a` (from its evidence) as an attempt of its own.
+fn child_attempt(a: &Attempt, c: &crate::obs::ChildObs) -> Attempt {
+    Attempt {
+        key: c.key.clone(),
+        source: a.source,
+        pass: a.pass.clone(),
+        at_unix: a.at_unix,
+        v1_ids: None,
+        v2_ids: None,
+        v1_hash: 0,
+        v2_hash: 0,
+        body: false,
+        diffs: c.diffs.clone(),
+        evidence: crate::obs::Evidence { v1_row: c.v1_row.clone(), v2_row: c.v2_row.clone(), ..Default::default() },
+    }
+}
+
+/// `$.moves[i].searched_nodes` where v2 has no value: the deepest completed
+/// search of the child comes from the queue, which the live store does not
+/// receive yet.
+fn searched_pending(d: &FieldDiff) -> bool {
+    let v2 = d.v2.as_str().unwrap_or("");
+    crate::compare::move_row_path(&d.field).is_some_and(|p| d.field[p.len()..] == *".searched_nodes")
+        && (v2 == "null" || v2.starts_with("null "))
 }
 
 #[cfg(test)]
@@ -367,6 +434,57 @@ mod tests {
         let searched = json!({"status": "UNKNOWN", "nodes_invested": 128000000, "backed_nodes": 0});
         let real = attempt(vec![d("row", "eval_cp", json!(35), json!(36))], searched.clone(), searched, None);
         assert!(!classify(&real, &all, "x").explained);
+    }
+
+    #[test]
+    fn move_rows_take_their_childs_class() {
+        let all = exp(CLASSES);
+        let body = |field: &str, v1: &str, v2: &str| FieldDiff { note: "failure value".into(), ..d("body", field, json!(v1), json!(v2)) };
+        let open = json!({"status": "UNKNOWN", "nodes_invested": 0, "backed_nodes": 0});
+        let claim = crate::obs::ChildObs {
+            uci: "e2e4".into(),
+            key: "c1".into(),
+            diffs: vec![d("row", "eval_cp", json!(35), json!(null))],
+            v1_row: Some(row(open.clone())),
+            v2_row: Some(row(open)),
+        };
+        let searched = json!({"status": "UNKNOWN", "nodes_invested": 9, "backed_nodes": 0});
+        let real = crate::obs::ChildObs {
+            uci: "d2d4".into(),
+            key: "c2".into(),
+            diffs: vec![d("row", "eval_cp", json!(35), json!(36))],
+            v1_row: Some(row(searched.clone())),
+            v2_row: Some(row(searched)),
+        };
+        let equal = crate::obs::ChildObs { uci: "g1f3".into(), key: "c3".into(), ..Default::default() };
+        let mut a = attempt(
+            vec![
+                body("$.moves[0].score", "35", "null"),
+                body("$.moves[0].point", "35", "null"),
+                body("$.moves[2].searched_nodes", "int 128000000", "null null"),
+            ],
+            json!({}),
+            json!({}),
+            None,
+        );
+        a.evidence.children.insert("$.moves[0]".into(), claim);
+        a.evidence.children.insert("$.moves[2]".into(), equal);
+        let v = classify(&a, &all, "x");
+        assert_eq!(v.per_diff, vec![D4_CLAIM, D4_CLAIM, SEARCHED_PENDING], "{v:?}");
+        assert!(v.explained);
+        // A child that differs unexplained leaves its row unexplained, even on
+        // a budgeted path.
+        let mut b = attempt(
+            vec![FieldDiff { note: "warning value".into(), ..d("body", "$.moves[1].score", json!("35"), json!("36")) }],
+            json!({}),
+            json!({}),
+            None,
+        );
+        b.evidence.children.insert("$.moves[1]".into(), real);
+        assert_eq!(classify(&b, &all, "x").per_diff, vec![UNEXPLAINED]);
+        // searched_nodes with a value on v2's side is a real difference.
+        let c = attempt(vec![body("$.moves[2].searched_nodes", "int 128000000", "int 4000000")], json!({}), json!({}), None);
+        assert!(!classify(&c, &all, "x").explained);
     }
 
     #[test]

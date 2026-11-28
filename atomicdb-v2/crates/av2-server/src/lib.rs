@@ -6,14 +6,15 @@
 //!
 //! What is not here yet: the preparers (stage (a), `av2-chess`/`av2-proof`),
 //! the queue and lease protocol (`av2-queue`), the HTTP API and pages
-//! (`av2-web`), the projector.  They plug in as producers of inputs and as
-//! readers.
+//! (`av2-web`).  They plug in as producers of inputs and as readers.  The
+//! relational projection runs beside the writer (`projection.rs`).
 
 pub mod http;
 pub mod landing;
 pub mod metrics;
 pub mod mirror;
 pub mod pipeline;
+pub mod projection;
 pub mod stub;
 pub mod writer;
 
@@ -52,7 +53,12 @@ pub struct Service<I, O> {
     gauges: Arc<Mutex<StoreGauges>>,
     started: Instant,
     metrics_addr: Mutex<Option<SocketAddr>>,
+    /// More Prometheus text appended to `/metrics` (the projector's).
+    extra_metrics: Mutex<Vec<ExtraMetrics>>,
 }
+
+/// A producer of Prometheus text for `/metrics`.
+pub type ExtraMetrics = Box<dyn Fn() -> String + Send + Sync>;
 
 impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
     /// Start the writer thread on `store` with `rules`.
@@ -77,6 +83,7 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             gauges,
             started: Instant::now(),
             metrics_addr: Mutex::new(None),
+            extra_metrics: Mutex::new(Vec::new()),
         });
         if let Some(addr) = &cfg.metrics_addr {
             let weak = Arc::downgrade(&svc);
@@ -116,6 +123,11 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
         self.submit(input).recv().unwrap_or_else(|_| Err("writer stopped".into()))
     }
 
+    /// Append `f()` to every `/metrics` answer (e.g. `Projection::metrics_text`).
+    pub fn add_metrics(&self, f: ExtraMetrics) {
+        self.extra_metrics.lock().unwrap().push(f);
+    }
+
     /// Where `/metrics` is served, if it is.
     pub fn metrics_addr(&self) -> Option<SocketAddr> {
         *self.metrics_addr.lock().unwrap()
@@ -138,7 +150,7 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
         let stages: Vec<(String, &metrics::Histogram)> =
             writer::STAGES.iter().zip(&m.stage).map(|(s, h)| (format!("stage=\"{s}\""), h)).collect();
         let one = |v: f64| vec![(String::new(), v)];
-        metrics::render(&[
+        let mut text = metrics::render(&[
             Family::Histogram {
                 name: "av2_writer_stage_seconds",
                 help: "Time per batch stage (queue_wait is per input).",
@@ -204,7 +216,11 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
                 help: "Seconds since the service started.",
                 samples: one(self.started.elapsed().as_secs_f64()),
             },
-        ])
+        ]);
+        for f in self.extra_metrics.lock().unwrap().iter() {
+            text.push_str(&f());
+        }
+        text
     }
 
     /// Stop taking inputs, drain the queue, return the store.

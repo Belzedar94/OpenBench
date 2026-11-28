@@ -101,6 +101,10 @@ impl QueueState {
                     env,
                 ),
             },
+            Input::VerifyBuy { now, account, pos, route } => {
+                let (state, budget) = self.buy_verification(*pos, account, route, *now, env);
+                Output::VerifyBuy { state, budget }
+            }
             Input::Tick { now } => {
                 let recycled_solves = self.recycle_stale_solve_leases(*now);
                 let pruned = self.prune(*now, env);

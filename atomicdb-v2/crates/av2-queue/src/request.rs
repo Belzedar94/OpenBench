@@ -213,7 +213,7 @@ impl QueueState {
     }
 
     /// Q-6.18 `_apply_lifo_preference`.
-    fn apply_lifo(&mut self, id: u64, user: &str) {
+    pub(crate) fn apply_lifo(&mut self, id: u64, user: &str) {
         if user.is_empty() || !self.prefs.get(user).map(|p| p.lifo_queue).unwrap_or(false) {
             return;
         }

@@ -20,7 +20,19 @@ pub trait ViewSource {
     /// `views._line_readings_many(..., credit=True)` for one position:
     /// `(opening name, who named it)` when its canonical line crosses a named
     /// position, `None` when it does not or is not walkable.
-    fn opening(&self, _id: PosId) -> Option<(String, Option<String>)> {
+    ///
+    /// The default walks the canonical line (`lineage::line_to_root`, 96
+    /// plies) and names it from [`ViewSource::opening_names`]; `None`
+    /// without names.
+    fn opening(&self, id: PosId) -> Option<(String, Option<String>)> {
+        let names = self.opening_names()?;
+        let line = crate::lineage::line_to_root(self.graph(), id, crate::lineage::LINEAGE_SEARCH_MAX_PLIES)?;
+        Some(crate::openings::opening_and_credit_for_keys(names, &line.line_keys()))
+    }
+
+    /// The opening catalogue and the community names (`openings`,
+    /// `community_names`), when the caller has them.
+    fn opening_names(&self) -> Option<&dyn crate::openings::OpeningNames> {
         None
     }
 

@@ -1,0 +1,640 @@
+//! The projector against the facts the writer logs: task history and the
+//! per-account totals, notifications, closures and claims, the people ops,
+//! idempotence, determinism across batch sizes, and tailing a real store
+//! across `log/` and `archive/`.
+
+use av2_facts::meta::{Meta, MetaOp};
+use av2_facts::{Clock, Closure, Fact, Opaque, RawJson};
+use av2_projection::query::MetaReader;
+use av2_projection::{FnResolver, LogTail, NoResolver, Projector};
+use av2_queue::backlog::{BacklogItem, ItemState};
+use av2_queue::model::{Ping, Pref, Task};
+use av2_queue::{Delta, Source, TState};
+use rusqlite::Connection;
+use std::path::Path;
+
+const T0: i64 = 1_795_856_400_000; // 2026-11-28 09:00 UTC
+
+fn key(i: u64) -> String {
+    format!("{i:064x}")
+}
+
+fn resolver() -> Box<FnResolver<impl Fn(u64) -> Option<String> + Send>> {
+    Box::new(FnResolver(|id| Some(key(id))))
+}
+
+fn queue(now: i64, op: &str, deltas: Vec<Delta>) -> Fact {
+    queue_ev(now, op, deltas, serde_json::json!([]))
+}
+
+fn queue_ev(now: i64, op: &str, deltas: Vec<Delta>, events: serde_json::Value) -> Fact {
+    let rec = serde_json::json!({"input": {"op": op, "now": now}, "deltas": deltas, "events": events});
+    Fact::Queue(RawJson(rec.to_string()))
+}
+
+fn landed(now: i64, pos: u64, task: u64) -> Fact {
+    let rec =
+        serde_json::json!({"input": {"op": "landed", "now": now, "pos": pos, "task": task, "arbiter": 1}, "deltas": [], "events": []});
+    Fact::Queue(RawJson(rec.to_string()))
+}
+
+fn task_delta(t: &Task) -> Delta {
+    Delta::Task { task: Box::new(t.clone()) }
+}
+
+fn meta(at: i64, op: MetaOp) -> Fact {
+    Meta::new(at, op).to_fact()
+}
+
+/// A USER request, leased, delivered by `owner` on `machine`.
+fn lifecycle(id: u64, pos: u64, requester: &str, machine: &str, owner: &str, nodes: u64, done_at: i64) -> Vec<Vec<Fact>> {
+    let mut t = Task::new(id, pos, 0, nodes, done_at - 120_000);
+    t.source = Source::User;
+    t.requested_by = requester.to_string();
+    let f1 = vec![queue(done_at - 120_000, "request", vec![task_delta(&t)])];
+    t.state = TState::Leased;
+    t.machine = machine.to_string();
+    t.leased_at = Some(done_at - 60_000);
+    let ping = Ping { threads: 8, last_seen: done_at - 60_000, current_task: Some(id), ..Default::default() };
+    let f2 =
+        vec![queue(done_at - 60_000, "lease", vec![task_delta(&t), Delta::Ping { machine: machine.into(), user: owner.into(), ping }])];
+    t.state = TState::Completed;
+    t.nodes_searched = nodes;
+    t.elapsed = 50.0;
+    t.delivered_by = owner.to_string();
+    t.completed = Some(done_at);
+    let f3 = vec![queue(done_at, "submit", vec![task_delta(&t)]), landed(done_at, pos, id)];
+    vec![f1, f2, f3]
+}
+
+fn apply_all(p: &mut Projector, frames: &[Vec<Fact>]) {
+    for f in frames {
+        let seq = p.applied_seq() + 1;
+        p.apply_frame(seq, f).unwrap();
+    }
+    p.commit().unwrap();
+}
+
+fn dump(c: &Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for t in tables {
+        let mut st = c.prepare(&format!("SELECT * FROM \"{t}\" ORDER BY 1, 2")).unwrap();
+        let n = st.column_count();
+        let rows = st
+            .query_map([], |r| {
+                let mut s = format!("{t}:");
+                for i in 0..n {
+                    let v: rusqlite::types::Value = r.get(i)?;
+                    s.push_str(&format!("{v:?}|"));
+                }
+                Ok(s)
+            })
+            .unwrap();
+        for r in rows {
+            out.push(r.unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn totals_follow_the_completed_rows_including_revival() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let mut frames = lifecycle(1, 10, "alice", "box#1", "bob", 1_000, T0);
+    frames.extend(lifecycle(2, 11, "alice", "box#1", "bob", 500, T0 + 1000));
+    // An absorbed AUTO row: COMPLETED without machine or nodes...
+    let mut t = Task::new(3, 12, 0, 8_000_000, T0);
+    t.state = TState::Completed;
+    t.completed = Some(T0 + 2000);
+    frames.push(vec![queue(T0 + 2000, "position_closed", vec![task_delta(&t)])]);
+    apply_all(&mut p, &frames);
+    let c = p.conn();
+    let tot: (i64, i64) = c
+        .query_row("SELECT nodes, tasks FROM contrib_total WHERE machine = 'box#1' AND delivered_by = 'bob'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(tot, (1_500, 2));
+    let absorbed: i64 = c.query_row("SELECT tasks FROM contrib_total WHERE machine = '' AND delivered_by = ''", [], |r| r.get(0)).unwrap();
+    assert_eq!(absorbed, 1);
+    // ...revived to PENDING: its contribution goes away.
+    t.state = TState::Pending;
+    t.completed = None;
+    apply_all(&mut p, &[vec![queue(T0 + 3000, "request", vec![task_delta(&t)])]]);
+    let c = p.conn();
+    let absorbed: i64 = c.query_row("SELECT tasks FROM contrib_total WHERE machine = '' AND delivered_by = ''", [], |r| r.get(0)).unwrap();
+    assert_eq!(absorbed, 0);
+    // The maintained totals equal the GROUP BY of the rows.
+    let group: Vec<(String, String, i64, i64)> = c
+        .prepare(
+            "SELECT machine, delivered_by, SUM(nodes_searched), COUNT(*) FROM task WHERE state = 'COMPLETED' GROUP BY 1, 2 ORDER BY 1, 2",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let kept: Vec<(String, String, i64, i64)> = c
+        .prepare("SELECT machine, delivered_by, nodes, tasks FROM contrib_total WHERE tasks != 0 ORDER BY 1, 2")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(group, kept);
+    // Keys come from the resolver; the task history keeps every row.
+    let k: String = c.query_row("SELECT key FROM task WHERE id = 2", [], |r| r.get(0)).unwrap();
+    assert_eq!(k, key(11));
+}
+
+#[test]
+fn notifications_on_landing() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    // carol muted the notice.
+    apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false })]]);
+    // Backers joined (dan, carol; alice twice is one notice).
+    let mut t = Task::new(1, 10, 0, 1_000, T0 - 120_000);
+    t.source = Source::User;
+    t.requested_by = "alice".into();
+    t.also = vec!["dan".into(), "carol".into(), "alice".into()];
+    let mut frames = vec![vec![queue(T0 - 120_000, "request", vec![task_delta(&t)])]];
+    t.state = TState::Completed;
+    t.machine = "m".into();
+    t.nodes_searched = 1_000;
+    t.completed = Some(T0);
+    frames.push(vec![queue(T0, "submit", vec![task_delta(&t)]), landed(T0, 10, 1)]);
+    // The landing input comes twice (SearchLanded + queue): one notice each.
+    frames.push(vec![Fact::SearchLanded(av2_facts::SearchLanded { task: 1, position: key(10), ..Default::default() })]);
+    // An AUTO 8M landing notifies nobody (not deserved).
+    let mut a = Task::new(2, 20, 0, 8_000_000, T0);
+    a.requested_by = "alice".into();
+    a.state = TState::Completed;
+    a.completed = Some(T0);
+    frames.push(vec![queue(T0, "submit", vec![task_delta(&a)]), landed(T0, 20, 2)]);
+    apply_all(&mut p, &frames);
+    let r = notices(&p);
+    assert_eq!(r, vec![("alice".to_string(), key(10)), ("dan".to_string(), key(10))]);
+    // Seen: a visit to the position marks only that position's notices.
+    apply_all(&mut p, &[vec![meta(T0 + 5, MetaOp::NoticesSeen { username: "dan".into(), key: Some(key(99)), up_to: None })]]);
+    let unseen: i64 = p.conn().query_row("SELECT COUNT(*) FROM notification WHERE seen = 0", [], |r| r.get(0)).unwrap();
+    assert_eq!(unseen, 2);
+    apply_all(&mut p, &[vec![meta(T0 + 6, MetaOp::NoticesSeen { username: "dan".into(), key: Some(key(10)), up_to: None })]]);
+    let unseen: i64 = p.conn().query_row("SELECT COUNT(*) FROM notification WHERE seen = 0", [], |r| r.get(0)).unwrap();
+    assert_eq!(unseen, 1);
+    let created: i64 = p.conn().query_row("SELECT created FROM notification WHERE username = 'alice'", [], |r| r.get(0)).unwrap();
+    assert_eq!(created, T0);
+}
+
+fn notices(p: &Projector) -> Vec<(String, String)> {
+    p.conn()
+        .prepare("SELECT username, key FROM notification ORDER BY username")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn closures_events_provenance_and_claims() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let claim = |id: u64, winner: &str| {
+        meta(
+            T0,
+            MetaOp::ClaimStored {
+                id: Some(id),
+                position_key: key(5),
+                parent_key: key(4),
+                task: Some(9),
+                account: "x".into(),
+                engine_sha: String::new(),
+                kind: "MATE".into(),
+                winner: winner.into(),
+                pv: "e2e4 e7e5".into(),
+            },
+        )
+    };
+    let frames = vec![
+        vec![Fact::Clock(Clock { ms: T0 }), claim(1, "WHITE"), claim(2, "BLACK"), claim(3, "WHITE")],
+        vec![
+            Fact::Clock(Clock { ms: T0 + 10 }),
+            meta(0, MetaOp::ClaimRefuted { position_key: key(5), pv: "e2e4 e7e5".into(), parent_key: Some(key(4)) }),
+        ],
+        vec![
+            Fact::Clock(Clock { ms: T0 + 20 }),
+            claim(4, "WHITE"),
+            claim(5, "BLACK"),
+            Fact::Closure(Closure {
+                key: key(5),
+                status: "WHITE_WIN".into(),
+                closure: "TB".into(),
+                proof: String::new(),
+                source: "USER".into(),
+                task: Some(9),
+                account: "x".into(),
+                engine_sha: "abc".into(),
+                extra: vec![("dtz".into(), serde_json::json!(12))],
+            }),
+            Fact::Opaque(Opaque { kind: "CLOSURE_REVOKED".into(), data: RawJson(r#"{"key":"k","reason":"x"}"#.into()) }),
+            Fact::Opaque(Opaque { kind: "lowercase-not-an-event".into(), data: RawJson("{}".into()) }),
+            queue_ev(T0 + 20, "cascade", vec![], serde_json::json!([{"kind": "VALUE_CASCADE", "payload": {"pos": 7, "queued": 2}}])),
+        ],
+    ];
+    apply_all(&mut p, &frames);
+    let c = p.conn();
+    let res: Vec<(i64, String)> = c
+        .prepare("SELECT id, resolution FROM pending_claim ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want: Vec<(i64, String)> = vec![(1, "REFUTED"), (2, "REFUTED"), (3, "REFUTED"), (4, "CONFIRMED"), (5, "CONTRADICTED")]
+        .into_iter()
+        .map(|(i, s)| (i, s.to_string()))
+        .collect();
+    assert_eq!(res, want);
+    let ev: (i64, String, String, String) = c
+        .query_row("SELECT ts, key, source, payload FROM db_event WHERE kind = 'NODE_CLOSED'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!((ev.0, ev.1.as_str(), ev.2.as_str()), (T0 + 20, key(5).as_str(), "USER"));
+    let payload: serde_json::Value = serde_json::from_str(&ev.3).unwrap();
+    assert_eq!(payload["dtz"], 12);
+    assert_eq!(payload["closure"], "TB");
+    let prov: (String, i64, String) = c
+        .query_row("SELECT engine_sha, task_id, closure FROM closure_provenance WHERE key = ?1", [key(5)], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(prov, ("abc".into(), 9, "TB".into()));
+    // The queue's event named the position by id: the projection names it by key.
+    let vc: String = c.query_row("SELECT payload FROM db_event WHERE kind = 'VALUE_CASCADE'", [], |r| r.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&vc).unwrap(), serde_json::json!({"key": key(7), "queued": 2}));
+    let skipped: i64 = c.query_row("SELECT count FROM skipped WHERE name = 'opaque:lowercase-not-an-event'", [], |r| r.get(0)).unwrap();
+    assert_eq!(skipped, 1);
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM db_event", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+}
+
+fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {
+    let deltas = items
+        .iter()
+        .map(|&(id, pos, state, by)| Delta::BacklogItem {
+            item: Box::new(BacklogItem {
+                id,
+                backlog: "lost".into(),
+                pos,
+                state,
+                reason: String::new(),
+                adopted_by: by.into(),
+                adopted_at: (state == ItemState::Adopted).then_some(T0),
+                task: None,
+                added: T0,
+            }),
+        })
+        .collect();
+    queue(T0, "backlog", deltas)
+}
+
+#[test]
+fn people_ops() {
+    let mut p = Projector::in_memory(Box::new(NoResolver)).unwrap();
+    let sug = |id: u64, key_n: u64, name: &str, kind: &str| MetaOp::NameSuggest {
+        id: Some(id),
+        key: key(key_n),
+        proposed_name: name.into(),
+        kind: kind.into(),
+        previous_name: String::new(),
+        comment: String::new(),
+        suggested_by: "eve".into(),
+        ip: "1.2.3.4".into(),
+        line: String::new(),
+    };
+    let resolve = |id: u64, at: i64| meta(at, MetaOp::NameResolve { id, status: "APPROVED".into(), resolved_by: "mod".into() });
+    let frames = vec![
+        vec![meta(
+            T0,
+            MetaOp::CampaignPropose {
+                id: 7,
+                name: "Nf3 line".into(),
+                root: key(1),
+                line_san: "1.Nf3".into(),
+                state: "PROPOSED".into(),
+                proposed_by: "eve".into(),
+                proposed_token: "tok".into(),
+                proposed_ip: String::new(),
+            },
+        )],
+        vec![
+            meta(T0 + 1, MetaOp::CampaignVote { campaign: 7, token: "a".into(), name: String::new() }),
+            meta(T0 + 2, MetaOp::CampaignVote { campaign: 7, token: "b".into(), name: String::new() }),
+            meta(T0 + 3, MetaOp::CampaignVote { campaign: 7, token: "a".into(), name: String::new() }),
+        ],
+        vec![
+            meta(T0 + 4, MetaOp::CampaignUnvote { campaign: 7, token: "b".into() }),
+            meta(T0 + 5, MetaOp::CampaignState { id: 7, state: "ACTIVE".into() }),
+        ],
+        vec![meta(T0, sug(1, 1, "First", "NEW")), meta(T0, sug(2, 2, "Second", "NEW")), meta(T0, sug(3, 1, "First fixed", "EDIT"))],
+        vec![resolve(1, T0 + 10), resolve(2, T0 + 11), resolve(3, T0 + 12)],
+        vec![meta(T0, sug(4, 2, "", "HIDE")), resolve(4, T0 + 13), meta(T0, sug(5, 1, "", "DEL")), resolve(5, T0 + 14)],
+        vec![Fact::Meta(RawJson(r#"{"op":"from_the_future","at":1}"#.into()))],
+    ];
+    apply_all(&mut p, &frames);
+    let c = p.conn();
+    let camp: (i64, String, i64, Option<i64>) = c
+        .query_row("SELECT votes, state, active, activated_at FROM campaign WHERE id = 7", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!(camp, (1, "ACTIVE".into(), 1, Some(T0 + 5)));
+    let skipped: i64 = c.query_row("SELECT count FROM skipped WHERE name = 'meta:unknown-op'", [], |r| r.get(0)).unwrap();
+    assert_eq!(skipped, 1);
+    drop(frames);
+    // The reader over a file: write the same frames to a file projection.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut q = Projector::open(&db, resolver()).unwrap();
+    let rows = dump(p.conn());
+    // Re-run on disk to read it through MetaReader.
+    let frames2 = vec![
+        vec![meta(T0, sug(1, 1, "First", "NEW")), meta(T0, sug(2, 2, "Second", "NEW")), meta(T0, sug(3, 1, "First fixed", "EDIT"))],
+        vec![resolve(1, T0 + 10), resolve(2, T0 + 11), resolve(3, T0 + 12)],
+        vec![meta(T0, sug(4, 2, "", "HIDE")), resolve(4, T0 + 13)],
+        // The backlog is queue state: its rows arrive whole, by position id.
+        vec![backlog(&[(1, 1, ItemState::Open, ""), (2, 2, ItemState::Open, ""), (3, 3, ItemState::Open, "")])],
+        vec![backlog(&[(2, 2, ItemState::Adopted, "eve")])],
+    ];
+    apply_all(&mut q, &frames2);
+    drop(q);
+    let r = MetaReader::open(&db).unwrap();
+    let names = r.community_names().unwrap();
+    assert_eq!(names.names.get(&key(1)).map(|e| e.name.as_str()), Some("First fixed"));
+    assert!(!names.names.contains_key(&key(2)));
+    assert!(names.hidden.contains_key(&key(2)));
+    let bl = r.backlogs().unwrap();
+    assert_eq!((bl[0].open, bl[0].adopted, bl[0].adopters), (2, 1, 1));
+    assert!(!rows.is_empty());
+}
+
+#[test]
+fn idempotent_and_batch_size_independent() {
+    let mut frames: Vec<Vec<Fact>> = Vec::new();
+    for i in 0..40u64 {
+        frames.extend(lifecycle(
+            i + 1,
+            100 + i % 7,
+            &format!("u{}", i % 3),
+            &format!("m{}", i % 4),
+            &format!("o{}", i % 4),
+            1000 + i,
+            T0 + i as i64 * 1000,
+        ));
+        if i % 9 == 0 {
+            frames.push(vec![Fact::Closure(Closure {
+                key: key(100 + i % 7),
+                status: "DRAW".into(),
+                closure: "MINIMAX".into(),
+                ..Default::default()
+            })]);
+        }
+    }
+    // One frame at a time, one commit at the end.
+    let mut a = Projector::in_memory(resolver()).unwrap();
+    apply_all(&mut a, &frames);
+    // Commit after every frame, and every frame offered twice.
+    let mut b = Projector::in_memory(resolver()).unwrap();
+    for (i, f) in frames.iter().enumerate() {
+        let seq = i as u64 + 1;
+        assert!(b.apply_frame(seq, f).unwrap());
+        assert!(!b.apply_frame(seq, f).unwrap());
+        b.commit().unwrap();
+    }
+    assert_eq!(dump(a.conn()), dump(b.conn()));
+    assert_eq!(a.applied_seq(), frames.len() as u64);
+}
+
+fn frame_body(seq: u64, facts: &[Fact]) -> Vec<u8> {
+    let enc = av2_facts::encode_all(facts);
+    let mut body = Vec::new();
+    body.extend_from_slice(&seq.to_le_bytes());
+    body.extend_from_slice(&(enc.len() as u32).to_le_bytes());
+    body.extend_from_slice(&enc);
+    body
+}
+
+#[test]
+fn tail_follows_appends_and_segment_rolls() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    std::fs::create_dir_all(&log).unwrap();
+    // Small segments so that the frames span several files.
+    let mut w = av2_store::log::LogWriter::create(&log, 1, 4096, None).unwrap();
+    let mut frames = Vec::new();
+    for i in 0..30u64 {
+        frames.extend(lifecycle(i + 1, i, "alice", "m", "bob", 1000, T0 + i as i64 * 1000));
+    }
+    let mut seq = 0u64;
+    let write = |w: &mut av2_store::log::LogWriter, n: usize, seq: &mut u64| {
+        for _ in 0..n {
+            *seq += 1;
+            w.append(*seq, &frame_body(*seq, &frames[*seq as usize - 1]), false).unwrap();
+        }
+    };
+    write(&mut w, 40, &mut seq);
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let mut tail = LogTail::new(dir.path());
+    // Not past `upto`.
+    let c = p.catch_up(&mut tail, 25, 7).unwrap();
+    assert_eq!((c.frames, c.last_seq), (25, 25));
+    let c = p.catch_up(&mut tail, u64::MAX, 7).unwrap();
+    assert_eq!(c.last_seq, 40);
+    // A half-written frame at the end is "not yet": nothing past 40.
+    let mut f = std::fs::OpenOptions::new().append(true).open(av2_store::log::scan(&log).unwrap().last().unwrap().path.clone()).unwrap();
+    std::io::Write::write_all(&mut f, &[200, 0, 0, 0, 1, 2, 3, 4, 9, 9]).unwrap();
+    drop(f);
+    let c = p.catch_up(&mut tail, u64::MAX, 7).unwrap();
+    assert_eq!((c.frames, c.last_seq), (0, 40));
+    drop(p);
+    // A fresh process (no cursor) resumes from the checkpoint in the file.
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    assert_eq!(p.applied_seq(), 40);
+    let c = p.catch_up(&mut LogTail::new(dir.path()), u64::MAX, 100).unwrap();
+    assert_eq!(c.frames, 0);
+    let n: i64 = p.conn().query_row("SELECT COUNT(*) FROM task WHERE state = 'COMPLETED'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 13); // frames 3, 6, ..., 39
+    let _ = &mut w;
+}
+
+#[test]
+fn tail_reads_the_archive_of_a_real_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("store");
+    let cfg = av2_store::Config {
+        durable: false,
+        seg_bytes: 16 << 10,
+        prealloc: false,
+        ckpt_bytes: 24 << 10,
+        ckpt_interval: std::time::Duration::from_millis(1),
+        background_checkpoint: false,
+        shard_bits: 2,
+        initial_positions: 1024,
+        km_compact_min: 4096,
+        ..av2_store::Config::default()
+    };
+    let mut store = av2_store::Store::create(&store_dir, cfg).unwrap();
+    let mut frames = Vec::new();
+    for i in 0..60u64 {
+        frames.extend(lifecycle(i + 1, i, "alice", "m", "bob", 1000, T0 + i as i64 * 1000));
+    }
+    for f in &frames {
+        let b = store.batch();
+        store.commit(b, &av2_facts::encode_all(f)).unwrap();
+    }
+    store.checkpoint().unwrap();
+    let last = store.last_seq();
+    store.close().unwrap();
+    let archived = std::fs::read_dir(store_dir.join("archive")).map(|d| d.count()).unwrap_or(0);
+    assert!(archived > 0, "the checkpoint should have archived segments");
+    let mut p = Projector::open(&dir.path().join("meta.sqlite"), resolver()).unwrap();
+    let c = p.catch_up(&mut LogTail::new(&store_dir), u64::MAX, 50).unwrap();
+    assert_eq!(c.last_seq, last);
+    let n: i64 = p.conn().query_row("SELECT COUNT(*) FROM task WHERE state = 'COMPLETED'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 60);
+}
+
+#[test]
+fn queries_port_the_contributor_numbers() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let now = T0 + 10 * 3_600_000;
+    let mut frames = Vec::new();
+    // bob delivers 3 searches on box#1 (stamped), 2 inside the last 24 h.
+    frames.extend(lifecycle(1, 1, "alice", "box#1", "bob", 3_000_000_000, now - 3 * 86_400_000));
+    frames.extend(lifecycle(2, 2, "alice", "box#1", "bob", 1_000, now - 3_600_000));
+    frames.extend(lifecycle(3, 3, "", "box#1", "bob", 2_000, now - 60_000));
+    // An old unstamped row on "shared" (two accounts announce it): nobody's.
+    let mut t = Task::new(4, 4, 0, 500, now - 7_200_000);
+    t.state = TState::Completed;
+    t.machine = "shared".into();
+    t.nodes_searched = 500;
+    t.completed = Some(now - 7_200_000);
+    frames.push(vec![queue(
+        now - 7_200_000,
+        "submit",
+        vec![
+            task_delta(&t),
+            Delta::Ping { machine: "shared".into(), user: "bob".into(), ping: Ping { last_seen: now - 10_000, ..Default::default() } },
+            Delta::Ping { machine: "shared".into(), user: "carl".into(), ping: Ping { last_seen: now - 10_000, ..Default::default() } },
+        ],
+    )]);
+    // An old unstamped row on "solo" (only dora announces it): dora's.
+    let mut s = t.clone();
+    s.id = 5;
+    s.machine = "solo".into();
+    s.nodes_searched = 700;
+    frames.push(vec![queue(
+        now - 7_200_000,
+        "submit",
+        vec![
+            task_delta(&s),
+            Delta::Ping { machine: "solo".into(), user: "dora".into(), ping: Ping { last_seen: now, threads: 4, ..Default::default() } },
+        ],
+    )]);
+    frames.push(vec![queue(now, "pref", vec![Delta::Pref { account: "alice".into(), pref: Pref::default() }])]);
+    apply_all(&mut p, &frames);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("m.sqlite");
+    p.conn().execute("VACUUM INTO ?1", [db.to_str().unwrap()]).unwrap();
+    let r = MetaReader::open(&db).unwrap();
+    let f = r.fleet(now).unwrap();
+    assert_eq!(f.users_all["bob"].nodes, 3_000_003_000);
+    assert_eq!(f.users_all["dora"].nodes, 700);
+    assert!(!f.users_all.contains_key("carl"));
+    assert_eq!(f.nodes_all, 3_000_004_200);
+    assert_eq!(f.users_24h["bob"].nodes, 3_000);
+    assert_eq!(f.nodes_24h, 4_200);
+    let boards = r.leaderboard(now, 10, None, true).unwrap();
+    assert_eq!(boards.len(), 3);
+    assert_eq!(boards[2].rows[0].name, "bob");
+    assert_eq!(boards[2].unclaimed, 500);
+    let me = r.contributor("bob", now, false).unwrap();
+    assert_eq!(me.nodes_all, 3_000_003_500); // box#1 + shared (its pings)
+    assert_eq!(me.badges, vec!["1B club"]);
+    // bob made no request: his first contribution is box#1's first completion.
+    assert_eq!(me.first_at, Some(now - 3 * 86_400_000));
+    // alice has no machine: her first request.
+    let alice = r.contributor("alice", now, false).unwrap();
+    assert_eq!(alice.first_at, Some(now - 3 * 86_400_000 - 120_000));
+    assert_eq!(alice.requests_total, 2);
+    assert_eq!(me.rank_all.unwrap().rank, 1);
+    assert_eq!(me.workers.len(), 2);
+    assert_eq!(me.spark.len(), 14);
+    assert_eq!(me.spark.iter().map(|d| d.1).sum::<u64>(), 3_000_003_500);
+    let clubs = r.clubs(now).unwrap();
+    assert_eq!(clubs.iter().find(|c| c.slug == "1b").unwrap().members[0].2, "bob");
+    let q = r.account_queue("alice", now).unwrap();
+    assert_eq!(q.queue.done.len(), 2);
+    assert_eq!(q.served_hour, 1); // completed exactly an hour ago counts (>=)
+    assert!(r.has_activity("alice").unwrap());
+    assert!(!r.has_activity("nobody").unwrap());
+    let n = r.notices("alice", 10).unwrap();
+    assert_eq!(n.unseen, 2);
+    let wm = r.worker_metrics(now).unwrap();
+    assert_eq!((wm.workers, wm.cores), (4, 12));
+    let _ = Path::new("");
+}
+
+#[test]
+fn opaque_kinds_of_the_pipeline_and_the_follower() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let mut frames = lifecycle(1, 10, "alice", "m", "bob", 1_000, T0);
+    // Drop the queue's `landed` input: the pipeline's landing record alone
+    // must notify (and must not become a v1 event).
+    frames[2].pop();
+    let op = |kind: &str, data: serde_json::Value| Fact::Opaque(Opaque { kind: kind.into(), data: RawJson(data.to_string()) });
+    frames.push(vec![op("SEARCH_LANDED", serde_json::json!({"position": key(10), "task": 1, "lines": [1, 2, 3]}))]);
+    frames.push(vec![
+        op(
+            "pending_claim.v1",
+            serde_json::json!({"position_key": key(5), "parent_key": key(4), "task": 1, "account": "x", "engine_sha": "",
+                               "kind": "MATE", "winner": "WHITE", "pv": "e2e4"}),
+        ),
+        op("pending_claim.v1", serde_json::json!({"position_key": key(6), "parent_key": key(4), "account": "x", "kind": "TB", "winner": "BLACK", "pv": "a2a3"})),
+        op("pending_claim_refuted.v1", serde_json::json!({"position_key": key(6), "pv": "a2a3"})),
+        op("disputed_reanalysis.v1", serde_json::json!({"position_key": key(6)})),
+    ]);
+    // The follower's v1 event, twice (a replayed poll): one row, v1's id and time.
+    let v1 = serde_json::json!({"id": 777, "ts": "2026-11-28 08:00:00+00", "kind": "NODE_CLOSED",
+                                "payload": {"key": key(9), "status": "DRAW", "closure": "MINIMAX", "source": "AUTO"}});
+    frames.push(vec![op("v1.dbevent", v1.clone()), op("v1.cursor", serde_json::json!({"edge": 5}))]);
+    frames.push(vec![op("v1.dbevent", v1)]);
+    apply_all(&mut p, &frames);
+    let c = p.conn();
+    assert_eq!(notices(&p), vec![("alice".to_string(), key(10))]);
+    let events: Vec<(i64, i64, String)> = c
+        .prepare("SELECT id, ts, kind FROM db_event ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(events, vec![(777, 1_795_852_800_000, "NODE_CLOSED".to_string())]);
+    let claims: Vec<(String, String)> = c
+        .prepare("SELECT kind, resolution FROM pending_claim ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(claims, vec![("MATE".to_string(), String::new()), ("TB".to_string(), "REFUTED".to_string())]);
+    let skipped: i64 = c.query_row("SELECT COUNT(*) FROM skipped", [], |r| r.get(0)).unwrap();
+    assert_eq!(skipped, 0);
+}

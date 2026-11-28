@@ -62,13 +62,38 @@ SET extra_float_digits = 3;  -- time_invested round-trips exactly
 -- autosolve95 counts SolveTask rows, SOL-4.5).  AnalysisTask.created has no
 -- index in v1: like the rest of this file, run it on the restored copy.
 \copy (SELECT 'task' AS tbl, arm, (extract(epoch FROM created) * 1000)::bigint AS created_ms FROM atomicdb_analysistask WHERE arm <> '' AND created >= now() - interval '1 hour' UNION ALL SELECT 'solve', arm, (extract(epoch FROM created) * 1000)::bigint FROM atomicdb_solvetask WHERE arm <> '' AND created >= now() - interval '1 hour' ORDER BY 3) TO 'arm_created.csv' WITH (FORMAT csv, HEADER true)
--- Community backlogs (Q-6.42..6.45): lists and subscriptions are queue state
--- (av2-queue import_backlog_item / import_backlog_sub).
-\copy (SELECT * FROM atomicdb_backlogitem ORDER BY id) TO 'backlogitem.csv' WITH (FORMAT csv, HEADER true)
-\copy (SELECT * FROM atomicdb_backlogsubscription ORDER BY id) TO 'backlogsubscription.csv' WITH (FORMAT csv, HEADER true)
+-- Community backlogs (Q-6.42..6.45): backlogitem.csv and backlogsubscription.csv
+-- (exported below for the projection) are also queue state (av2-queue
+-- import_backlog_item / import_backlog_sub).
 -- Not SQL: copy sweep16.json, sweep16_cursor.json, idle_repair.json and
 -- autosolve.json from ATOMICDB_STATE_DIR next to these files (queue_seed.rs
 -- reads them; a missing file means "off" / "from the top", as in v1).
+-- The relational projection (meta.sqlite, crate av2-projection, docs/
+-- projection.md): `av2-projection import --csv DIR --db meta.sqlite --seq N`
+-- reads the files above it needs (campaign, campaignvote, closureprovenance,
+-- pendingclaim, trustedaccount, proofcampaign, solvetask, workerping,
+-- contributorpref, workerserving) and these.
+-- Every AnalysisTask, for the history (contributors, queues, served lists):
+-- no lease token or session (secrets of the live leases stay in the queue).
+\copy (SELECT id, position_id, generation, state, source, arm, budget_nodes, multipv, route, then_verify, requested_by, also_requested_by, backers, lane_account, queue_seq, background, machine, leased_at, lease_heartbeat_at, attempts, nodes_searched, elapsed_seconds, delivered_by, engine_sha, net_sha, created, requested_at, completed FROM atomicdb_analysistask ORDER BY id) TO 'analysistask.csv' WITH (FORMAT csv, HEADER true)
+-- Events (15M+ rows: the largest file after the graph).
+\copy (SELECT id, ts, kind, payload FROM atomicdb_dbevent ORDER BY id) TO 'dbevent.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_requestnotification ORDER BY id) TO 'requestnotification.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnamesuggestion ORDER BY id) TO 'openingnamesuggestion.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingroute) TO 'openingroute.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnamevote ORDER BY id) TO 'openingnamevote.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_openingnameflag ORDER BY id) TO 'openingnameflag.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_backlogitem ORDER BY id) TO 'backlogitem.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_backlogsubscription ORDER BY id) TO 'backlogsubscription.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_progresssnapshot ORDER BY bucket_start) TO 'progresssnapshot.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_mainlinesnapshot ORDER BY bucket_start) TO 'mainlinesnapshot.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_rootextreme) TO 'rootextreme.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_rootrecord ORDER BY id) TO 'rootrecord.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_watchedkey) TO 'watchedkey.csv' WITH (FORMAT csv, HEADER true)
+\copy (SELECT * FROM atomicdb_alicegame ORDER BY id) TO 'alicegame.csv' WITH (FORMAT csv, HEADER true)
+-- Not exported (docs/projection.md, "dropped"): ingestjob (below, replay
+-- only), propagationseed, proofnode, plannershadowcycle, plannershadowpick,
+-- requestlog, apirequestlog.
 
 -- The raw search payloads are the facts of the whole-history replay (plan
 -- section 7.3); 6.2M rows, ~8 GB: export separately when needed.

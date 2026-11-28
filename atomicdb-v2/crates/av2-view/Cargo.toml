@@ -15,5 +15,6 @@ av2-proof = { path = "../av2-proof" }
 
 [dev-dependencies]
 av2-shim = { path = "../av2-shim" }
+av2-store.workspace = true
 flate2.workspace = true
 serde_json.workspace = true

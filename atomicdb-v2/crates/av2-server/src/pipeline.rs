@@ -20,8 +20,10 @@
 //!    log;
 //! 4. or applies a **queue input** (lease, submit, request...) as it is.
 //!
-//! The rules' events (`NODE_CLOSED`, guards, purchases) go into the frame as
-//! `Opaque` facts.  After the frame is durable and applied (the store's epoch
+//! The rules' events (guards, purchases) go into the frame as `Opaque`
+//! facts, every closure as a `Closure` fact (kind 12, `projection.rs`), and
+//! the frame gets its `Clock` (kind 14): what the relational projection
+//! reads.  After the frame is durable and applied (the store's epoch
 //! publishes it to readers), the writer calls [`Rules::after_commit`]: the
 //! batch's proof calls are replayed on the committed view
 //! (`av2_proof::Proofs::after_batch`, PN-8.2), under the write lock of the
@@ -116,6 +118,8 @@ pub enum PipelineOutput {
     Searched(SearchSummary),
     /// A door ran.
     Door(DoorSummary),
+    /// MPV-6: the Verify-PV walk's receipt.
+    Verified(av2_landing::verify::VerifyOutcome),
     /// EXP-2.7: the position was closed when the landing came.
     AlreadyClosed,
     Queue(av2_queue::Output),
@@ -382,8 +386,7 @@ impl PipelineRules {
         {
             let key = key_hex(g);
             for c in &rec.closed {
-                let payload = c.payload(&key);
-                facts.push(Fact::Opaque(av2_facts::Opaque { kind: "NODE_CLOSED".into(), data: av2_facts::RawJson(payload.to_string()) }));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
@@ -451,10 +454,7 @@ impl PipelineRules {
         {
             let key = key_hex(g);
             for c in &rec.closed {
-                facts.push(Fact::Opaque(av2_facts::Opaque {
-                    kind: "NODE_CLOSED".into(),
-                    data: av2_facts::RawJson(c.payload(&key).to_string()),
-                }));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
@@ -520,7 +520,7 @@ impl PipelineRules {
                 facts.push(opaque(e.kind, serde_json::Value::Object(e.payload.clone())));
             }
             for c in &rec_a.closed {
-                facts.push(opaque("NODE_CLOSED", c.payload(&key)));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             for e in &o.out.events {
                 facts.push(opaque(e.kind, e.payload.clone()));
@@ -598,12 +598,20 @@ impl PipelineRules {
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PipelineOutput, RulesError> {
         use crate::landing::Door;
+        if let Door::VerifyPv { now, pos, account, route, line, prepared } = d {
+            let mut prepared = (**prepared).clone();
+            let mut env = VerifyWalk { rules: self, facts, calls, now: *now, account: account.clone() };
+            let out = av2_landing::verify::enqueue_pv_verification(g, &mut env, &mut prepared, *pos, route, *line)?;
+            return Ok(PipelineOutput::Verified(out));
+        }
         let cfg = crate::landing::link_config();
         let out = match d {
             Door::Click { parent, mv, child, child_moves, parent_moves, .. } => {
                 av2_landing::link::materialise_child(g, cfg, *parent, *mv, child, child_moves, parent_moves.as_ref())?
             }
             Door::Relink { pos, moves, .. } => av2_landing::link::relink_on_view(g, cfg, *pos, moves)?,
+            Door::Complete { pos, moves, .. } => av2_landing::link::complete_parent(g, *pos, moves)?,
+            Door::VerifyPv { .. } => unreachable!("handled above"),
             Door::Create { new, campaign, moves, .. } => {
                 let mut o = av2_landing::link::create_linked(g, cfg, new, *campaign, moves)?;
                 if let (Some(id), false) = (o.pos, o.linked.closed.is_empty()) {
@@ -669,6 +677,8 @@ impl Rules for PipelineRules {
             };
             out.push(o);
         }
+        // The frame's clock, for the projection's stamps (kind 14).
+        facts.extend(crate::projection::clock_fact(now));
         self.pending.push_back((calls, now));
         Ok(out)
     }
@@ -690,6 +700,63 @@ impl Rules for PipelineRules {
     }
 }
 
+/// MPV-6: the writer around the Verify-PV walk.  After each step's door:
+/// the revival of the children it reached and its climb, as for a click;
+/// each purchase is a queue input (`av2_queue::Input::VerifyBuy`), logged
+/// with the batch like any other.
+struct VerifyWalk<'a> {
+    rules: &'a mut PipelineRules,
+    facts: &'a mut Vec<Fact>,
+    calls: &'a mut Vec<Vec<PosId>>,
+    now: Ms,
+    account: String,
+}
+
+impl av2_landing::verify::WalkEnv for VerifyWalk<'_> {
+    fn after_step(&mut self, g: &mut dyn GraphWrite, out: &av2_landing::link::DoorOutcome) -> Result<(), RulesError> {
+        if !out.linked.reached.is_empty() {
+            let mut positions: Vec<u64> = out.linked.reached.iter().map(|c| c.0).collect();
+            positions.sort_unstable();
+            positions.dedup();
+            self.rules.queue_apply(g, &av2_queue::Input::Revive { now: self.now, positions }, self.facts);
+        }
+        if !out.climb.is_empty() {
+            self.rules.climb_from(
+                g,
+                &out.climb.cascade,
+                &out.climb.backed,
+                &Attribution::default(),
+                None,
+                self.now,
+                self.facts,
+                self.calls,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn buy(&mut self, g: &dyn GraphRead, child: PosId, route: &str) -> (av2_landing::verify::Buy, u64) {
+        use av2_landing::verify::Buy;
+        use av2_queue::VerifyState;
+        let input = av2_queue::Input::VerifyBuy { now: self.now, account: self.account.clone(), pos: child.0, route: route.to_string() };
+        let applied = self.rules.queue.apply(&input, &GraphEnv::new(g), &mut NoRefill);
+        if !applied.deltas.is_empty() || !applied.events.is_empty() {
+            self.facts.push(av2_queue::fact::record(&input, &applied));
+        }
+        match applied.output {
+            av2_queue::Output::VerifyBuy { state, budget } => (
+                match state {
+                    VerifyState::Covered => Buy::Covered,
+                    VerifyState::InFlight => Buy::InFlight,
+                    VerifyState::Queued => Buy::Queued,
+                },
+                budget,
+            ),
+            // Not an answer the input has: buy nothing, walk on.
+            _ => (Buy::InFlight, 0),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

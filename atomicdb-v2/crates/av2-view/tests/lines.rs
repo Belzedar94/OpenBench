@@ -102,7 +102,7 @@ fn the_query_block_shows_the_returning_row() {
     let moves = body.get("moves").and_then(Json::as_array).unwrap();
     let row = moves.iter().find(|m| m.get("uci").and_then(Json::as_str) == Some("a1a2")).unwrap();
     assert_eq!(row.get("returns"), Some(&Json::Bool(true)));
-    assert_eq!(row.get("score"), Some(&Json::Int(-50)));
+    assert_eq!(row.get("score").and_then(Json::as_int), Some(-50));
     assert_eq!(row.get("returns_line").unwrap().dumps(), r#"["a2a1"]"#);
     assert_eq!(row.get("returns_exit").unwrap().dumps(), r#"{"index": 0, "uci": "h7h6", "score": -50}"#);
 }

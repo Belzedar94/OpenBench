@@ -5,7 +5,17 @@
 //!            [--start-dump FILE | --start-edge N --start-job N --start-event N]
 //!            [--poll-ms 2000] [--catchup-ms 250] [--edges 5000] [--jobs 1000] [--events 5000]
 //!            [--secs S] [--report-secs 60] [--json OUT] [--metrics 127.0.0.1:9188] [--create]
+//!            [--shadow-out DIR [--shadow-every-secs 720] [--shadow-first-secs 300]
+//!             [--shadow-api https://belzedar.duckdns.org] [--shadow-api-rate 2] [--shadow-bodies 120]
+//!             [--shadow-touched 2000] [--shadow-parents 500] [--shadow-random 1000]
+//!             [--shadow-roots KEY,KEY] [--shadow-plies 40] [--shadow-settle-secs 600]]
 //! ```
+//!
+//! With `--shadow-out` (build with `--features shadow`) the shadow differ
+//! runs a pass on its own thread every `--shadow-every-secs`, through this
+//! process's store reader, comparing what v2 holds with v1 (its own ssh
+//! session, read-only, by key; the API at 2 req/s at most).  Attempts and
+//! passes go under DIR (`docs/shadow.md`); the nightly report reads them.
 //!
 //! One `ssh HOST psql` session serves every poll (reopened after a failure);
 //! each poll is a read-only, repeatable-read
@@ -422,6 +432,7 @@ fn main() {
         Service::start(store, MirrorRules, ServiceConfig { max_batch: 4, metrics_addr: a.get("metrics").map(str::to_string) })
             .unwrap_or_else(|e| die(&e.to_string()));
     let reader = svc.reader();
+    let shadow = shadow::start(&a, &v1.host, &v1.key, &svc);
 
     let ecols: Vec<String> = ["e_id", "e_move", "e_child", "e_parent"].iter().chain(POS_COLS).map(|s| s.to_string()).collect();
     let ecols = Cols::new(&StringRecord::from(ecols));
@@ -601,9 +612,11 @@ fn main() {
         tot.holes_filled +=
             next.edge.observe(&eids, now, hole_ttl) + next.job.observe(&jids, now, hole_ttl) + next.event.observe(&vids, now, hole_ttl);
         input.cursor = next.json();
+        let touched = shadow::touched(&shadow, &input);
         let ta = Instant::now();
         match svc.submit_wait(input) {
             Ok(ack) => {
+                shadow::applied(&shadow, touched, &next, now);
                 lat_apply.add(ta.elapsed().as_secs_f64() * 1e3);
                 let o = ack.output;
                 tot.out.positions_created += o.positions_created;
@@ -629,8 +642,126 @@ fn main() {
     }
     tot.sessions = v1.sessions;
     emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+    shadow::stop(&shadow);
     if let Some(store) = svc.shutdown() {
         drop(store);
+    }
+}
+
+/// The shadow thread (`--shadow-out`, feature `shadow`): a no-op without the
+/// feature, an error if the flag is given without it.
+mod shadow {
+    use super::{Cursor, MirrorInput, MirrorOutput, Service, Tail};
+    use av2_tools::{Args, die};
+    use std::sync::Arc;
+
+    #[cfg(feature = "shadow")]
+    pub type Handle = Option<Arc<av2_shadow::live::Feed>>;
+    #[cfg(not(feature = "shadow"))]
+    pub type Handle = Option<()>;
+
+    /// The start position's key (the default root of the main lines).
+    #[cfg(feature = "shadow")]
+    const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
+
+    #[cfg(feature = "shadow")]
+    pub fn start(a: &Args, host: &str, key: &str, svc: &Arc<Service<MirrorInput, MirrorOutput>>) -> Handle {
+        let out = std::path::PathBuf::from(a.get("shadow-out")?);
+        let roots: Vec<String> = match a.get("shadow-roots") {
+            Some(r) => r.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            None => vec![av2_model::key::Key::of_canonical_fen(START_FEN).to_hex()],
+        };
+        let pass = av2_shadow::pass::Config {
+            out: out.clone(),
+            fixed: Vec::new(),
+            random: a.n("shadow-random", 1000) as usize,
+            touched: a.n("shadow-touched", 2000) as usize,
+            parents: a.n("shadow-parents", 500) as usize,
+            roots,
+            main_line_plies: a.n("shadow-plies", 40) as usize,
+            bodies: a.n("shadow-bodies", 120) as usize,
+            seed: a.n("shadow-seed", 1),
+            settle_secs: a.n("shadow-settle-secs", 600),
+            max_attempts: 4,
+        };
+        let every = a.n("shadow-every-secs", 720);
+        if !(60..=86_400).contains(&every) {
+            die("--shadow-every-secs: between 60 and 86400");
+        }
+        let cfg = av2_shadow::live::LiveConfig {
+            pass,
+            every: std::time::Duration::from_secs(every),
+            first_after: std::time::Duration::from_secs(a.n("shadow-first-secs", 300)),
+            v1_host: host.to_string(),
+            ssh_key: key.to_string(),
+            v1_api: a.get("shadow-api").map(str::to_string),
+            api_rate: a.f("shadow-api-rate", av2_shadow::v1::PRODUCTION_RATE),
+            backup_window: true,
+        };
+        let feed = av2_shadow::live::Feed::new();
+        av2_shadow::live::spawn(cfg, svc.reader(), feed.clone()).unwrap_or_else(|e| die(&format!("shadow thread: {e}")));
+        eprintln!("shadow: a pass every {every} s into {}", out.display());
+        Some(feed)
+    }
+
+    #[cfg(not(feature = "shadow"))]
+    pub fn start(a: &Args, _host: &str, _key: &str, _svc: &Arc<Service<MirrorInput, MirrorOutput>>) -> Handle {
+        if a.get("shadow-out").is_some() {
+            die("--shadow-out needs a build with --features shadow");
+        }
+        None
+    }
+
+    /// The keys a poll touches: searched positions and parents of new edges.
+    pub fn touched(h: &Handle, input: &MirrorInput) -> Vec<String> {
+        if h.is_none() {
+            return Vec::new();
+        }
+        input.landings.iter().map(|l| l.position.clone()).chain(input.edges.iter().map(|e| e.parent.key.clone())).collect()
+    }
+
+    /// What the follower has applied in a table: everything up to the first
+    /// hole (a row still missing below `last`).
+    #[cfg_attr(not(feature = "shadow"), allow(dead_code))]
+    fn applied_upto(t: &Tail) -> u64 {
+        t.holes.iter().map(|h| h.0.saturating_sub(1)).min().unwrap_or(t.last).min(t.last)
+    }
+
+    #[cfg(feature = "shadow")]
+    pub fn applied(h: &Handle, touched: Vec<String>, c: &Cursor, now: u64) {
+        if let Some(feed) = h {
+            let ids = av2_shadow::obs::Ids {
+                edge: applied_upto(&c.edge),
+                job: applied_upto(&c.job),
+                event: applied_upto(&c.event),
+                at_unix: now,
+            };
+            feed.applied(touched.iter().map(String::as_str), ids);
+        }
+    }
+
+    #[cfg(not(feature = "shadow"))]
+    pub fn applied(_h: &Handle, _touched: Vec<String>, _c: &Cursor, _now: u64) {}
+
+    #[cfg(feature = "shadow")]
+    pub fn stop(h: &Handle) {
+        if let Some(feed) = h {
+            feed.stop();
+        }
+    }
+
+    #[cfg(not(feature = "shadow"))]
+    pub fn stop(_h: &Handle) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn applied_stops_at_the_first_hole() {
+            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![] }), 10);
+            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0), (9, 0)] }), 6);
+        }
     }
 }
 

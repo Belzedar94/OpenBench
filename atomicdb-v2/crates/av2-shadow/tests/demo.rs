@@ -67,12 +67,27 @@ fn a_perturbed_store_is_classified() {
     assert_eq!(r.outcomes.get("caught_up"), Some(&1), "{:?}", r.outcomes);
     assert_eq!(r.outcomes.get("moving"), Some(&1), "{:?}", r.outcomes);
     assert!(r.moving_keys.contains(&demo.moving));
-    // The only unexplained positions are the perturbed one and fixture
-    // positions whose move rows show its new value.
+    // The only unexplained positions are the perturbed one and its parents,
+    // whose move rows show its new value.  The parents of the D4 claim show
+    // it too and take its class.
+    let g = Golden::load(&fixture::golden_dir()).unwrap();
+    let parents_of =
+        |child: &str| -> Vec<String> { g.edges.iter().filter(|(_, es)| es.values().any(|c| c == child)).map(|(p, _)| p.clone()).collect() };
     let bad = &demo.perturbed.by_class[classify::UNEXPLAINED];
+    let bad_parents = parents_of(bad);
     for c in &r.unexplained_cases {
-        assert!(&c.key == bad || c.fields.iter().all(|f| f.what == "body" && f.field.starts_with("$.moves")), "{c:?}");
+        assert!(&c.key == bad || bad_parents.contains(&c.key), "{c:?}");
     }
+    let claim = &demo.perturbed.by_class[classify::D4_CLAIM];
+    let claim_parents: Vec<String> = parents_of(claim).into_iter().filter(|p| g.consistent.contains(p)).collect();
+    assert!(!claim_parents.is_empty());
+    let d4_examples: Vec<&str> = r.examples.get(classify::D4_CLAIM).into_iter().flatten().map(|c| c.key.as_str()).collect();
+    assert!(
+        claim_parents.iter().any(|p| d4_examples.contains(&p.as_str())) || r.by_class.get(classify::D4_CLAIM).is_some_and(|n| *n >= 2),
+        "a parent of the claim should be explained by D4: {:?} {:?}",
+        r.by_class,
+        d4_examples
+    );
     assert_eq!(r.status, "dirty");
     assert_eq!(demo.gate.days_clean, 0);
     // The Discord summary fits.

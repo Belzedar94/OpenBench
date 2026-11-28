@@ -452,8 +452,8 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, Change)> {
             own_done = true;
         }
     }
-    // D4: a claim whose parents answer no recorded body (their move rows
-    // would show the change, which the classes do not follow into parents).
+    // D4: a claim shown in a recorded answer of a parent (the parent's move
+    // row changes with it and must take the child's class).
     let mut parents: HashMap<&String, Vec<&String>> = HashMap::new();
     for (p, es) in &g.edges {
         for c in es.values() {
@@ -463,8 +463,8 @@ fn plan(v: &dyn GraphRead, g: &Golden) -> Vec<(&'static str, String, Change)> {
     for (k, fr) in &g.rows {
         let r = &fr.row;
         let claim = r["status"] == "UNKNOWN" && !r["eval_cp"].is_null() && r["nodes_invested"] == 0 && r["backed_nodes"] == 0;
-        let quiet = parents.get(k).is_none_or(|ps| ps.iter().all(|p| !with_body.contains(*p)));
-        if claim && quiet && !used.contains(k) {
+        let shown = parents.get(k).is_some_and(|ps| ps.iter().any(|p| with_body.contains(*p)));
+        if claim && shown && !used.contains(k) {
             let Some(id) = id_of(v, k) else { continue };
             let mut c = v.core(id);
             c.eval_cp = NO_CP;

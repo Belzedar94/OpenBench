@@ -30,6 +30,7 @@ pub mod payload;
 pub mod prepare;
 pub mod showcase;
 pub mod time;
+pub mod verify;
 
 pub use apply::{LandEnv, LandOutcome, land};
 pub use av2_prepare::mate::PreparedLine;

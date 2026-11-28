@@ -58,6 +58,7 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | `Input::Landed { pos, task, arbiter }` | a search landed (arbiter per EXP-5.1) | Q-3.13 / EXP-5.2 |
 | `Input::PositionClosed { pos }` | every closure | CAS-7 |
 | `Input::Revive { positions }` | expand / link / revocation / goto revive a tombstone | PRI-1.7 |
+| `Input::VerifyBuy { account, pos, route }` -> `Output::VerifyBuy { state, budget }` | one per open position the Verify-PV walk reaches (`av2_landing::verify`, the writer's `Door::VerifyPv`), read before the walk's next step; `src/verify.rs` (rules-core) | MPV-6.3 `_buy_verification` |
 | `Input::Cascade { pos, open_before }` | after a landing's climb, status before the cascade | PRI-4.9 |
 | `Input::Tick { now }` | every selector pass (and at least every few minutes) | SOL-5.4, retention |
 | `Input::Arm`, `Input::Pool` | the selector cycle, in PRI-6.1 order | Q-8, PRI-4.3 |

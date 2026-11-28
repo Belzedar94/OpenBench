@@ -1,0 +1,1197 @@
+//! The projector: log facts -> `meta.sqlite`.
+//!
+//! - **Idempotent.**  Frames are applied in sequence-number order inside
+//!   SQLite transactions that also write `applied_seq`; a frame at or below
+//!   it is skipped.  A crash loses at most the open transaction, which is
+//!   applied again from the log.
+//! - **Deterministic.**  Every row is a function of (import, facts up to
+//!   `applied_seq`): times come from the facts (the log clock, below), ids
+//!   the projection assigns are `max + 1` in log order.
+//! - **The log clock.**  A frame's time is its `Fact::Clock` if it has one,
+//!   else the latest time any fact of the log carried so far (a queue
+//!   input's `now`, a landing's receipt, a meta op's `at`).  Rows the
+//!   projection stamps itself (`DBEvent.ts`, `RequestNotification.created`)
+//!   use it.
+//! - **Never decides for the writer.**  Everything the writer reads
+//!   (campaign state, trust, watched keys, queue rows) is mirrored from the
+//!   facts the writer logged, not computed here.  What only pages read
+//!   (notifications, claim resolutions, the per-account totals) is derived.
+
+use crate::schema;
+use av2_facts::meta::{Meta, MetaOp, Row};
+use av2_facts::{Fact, RawJson};
+use av2_queue::model::{Ping, SolveState, SolveTask, Task};
+use av2_queue::{Delta, Event as QEvent, Source, TState};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use std::path::Path;
+
+pub type Result<T> = std::result::Result<T, ProjError>;
+
+#[derive(Debug)]
+pub enum ProjError {
+    Sql(rusqlite::Error),
+    Tail(crate::tail::TailError),
+    Fact(String),
+    Io(std::io::Error),
+}
+impl std::fmt::Display for ProjError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProjError::Sql(e) => write!(f, "sqlite: {e}"),
+            ProjError::Tail(e) => write!(f, "{e}"),
+            ProjError::Fact(e) => write!(f, "fact: {e}"),
+            ProjError::Io(e) => write!(f, "I/O: {e}"),
+        }
+    }
+}
+impl std::error::Error for ProjError {}
+impl From<rusqlite::Error> for ProjError {
+    fn from(e: rusqlite::Error) -> Self {
+        ProjError::Sql(e)
+    }
+}
+impl From<crate::tail::TailError> for ProjError {
+    fn from(e: crate::tail::TailError) -> Self {
+        ProjError::Tail(e)
+    }
+}
+impl From<std::io::Error> for ProjError {
+    fn from(e: std::io::Error) -> Self {
+        ProjError::Io(e)
+    }
+}
+
+/// v2 position id -> key, for the queue rows (which carry ids).  In the
+/// service it is the graph (`sha256(fen(id))`); the projection caches every
+/// answer in `pos_key`, and `PositionCreated` facts fill it too.
+pub trait Resolver: Send {
+    fn key_of(&self, id: u64) -> Option<String>;
+}
+
+/// Knows nothing: only `pos_key` (PositionCreated facts) resolves.
+pub struct NoResolver;
+impl Resolver for NoResolver {
+    fn key_of(&self, _id: u64) -> Option<String> {
+        None
+    }
+}
+
+/// Any closure is a resolver.
+pub struct FnResolver<F: Fn(u64) -> Option<String> + Send>(pub F);
+impl<F: Fn(u64) -> Option<String> + Send> Resolver for FnResolver<F> {
+    fn key_of(&self, id: u64) -> Option<String> {
+        (self.0)(id)
+    }
+}
+
+/// Resolve through a graph: the key is `sha256` of the stored canonical FEN.
+pub fn key_from_graph(g: &dyn av2_model::GraphRead, id: u64) -> Option<String> {
+    if id >= g.len() {
+        return None;
+    }
+    let fen = g.fen(av2_model::PosId(id))?;
+    Some(av2_model::Key::of_canonical_fen(&fen).to_hex())
+}
+
+/// Counters of one projector (frames, facts by kind, rows written).
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub frames: u64,
+    pub facts: u64,
+    pub queue_records: u64,
+    pub task_rows: u64,
+    pub events: u64,
+    pub closures: u64,
+    pub meta_ops: u64,
+    pub notifications: u64,
+    pub skipped: std::cell::Cell<u64>,
+}
+
+pub struct Projector {
+    conn: Connection,
+    resolver: Box<dyn Resolver>,
+    applied: u64,
+    clock: i64,
+    in_tx: bool,
+    /// id -> key answers already read or resolved (bounded: cleared when full).
+    keys: std::collections::HashMap<u64, String>,
+    pub stats: Stats,
+}
+
+/// Entries of the id -> key cache before it is cleared.
+const KEY_CACHE: usize = 1 << 20;
+
+/// The JSON of a queue fact (`av2-queue::fact::Record`, read side).
+#[derive(Deserialize)]
+struct QueueRecord {
+    input: serde_json::Value,
+    #[serde(default)]
+    deltas: Vec<Delta>,
+    #[serde(default)]
+    events: Vec<QEvent>,
+}
+
+/// v1 `DBEvent.kind` values are upper snake case; an `Opaque` fact with such
+/// a kind is a `DBEvent` (that is how `av2-rules::effects` logs them).
+pub fn is_event_kind(k: &str) -> bool {
+    !k.is_empty() && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// `Opaque` kinds other crates log that the projector reads specially.
+pub mod opaque {
+    /// av2-server's landing record (`pipeline::search`): `{"task", ...}`.
+    pub const SEARCH_LANDED: &str = "SEARCH_LANDED";
+    /// av2-server's claim intents (`pipeline::search`).
+    pub const PENDING_CLAIM: &str = "pending_claim.v1";
+    pub const PENDING_CLAIM_REFUTED: &str = "pending_claim_refuted.v1";
+    pub const DISPUTED_REANALYSIS: &str = "disputed_reanalysis.v1";
+    /// The v1 follower (`av2_server::mirror`): one v1 `DBEvent`
+    /// `{"id", "ts", "kind", "payload"}`, and its cursor.
+    pub const V1_EVENT: &str = "v1.dbevent";
+    pub const V1_CURSOR: &str = "v1.cursor";
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn day_of(ms: i64) -> i64 {
+    ms.div_euclid(DAY_MS)
+}
+
+fn b(x: bool) -> i64 {
+    x as i64
+}
+
+impl Projector {
+    /// Open (creating if needed) the projection at `path`.
+    pub fn open(path: &Path, resolver: Box<dyn Resolver>) -> Result<Projector> {
+        let conn = Connection::open(path)?;
+        schema::prepare_writer(&conn)?;
+        schema::migrate(&conn)?;
+        let applied = schema::get_u64(&conn, "applied_seq")?.unwrap_or(0);
+        let clock = schema::get_u64(&conn, "clock_ms")?.unwrap_or(0) as i64;
+        Ok(Projector { conn, resolver, applied, clock, in_tx: false, keys: Default::default(), stats: Stats::default() })
+    }
+
+    /// An in-memory projection (tests).
+    pub fn in_memory(resolver: Box<dyn Resolver>) -> Result<Projector> {
+        let conn = Connection::open_in_memory()?;
+        conn.set_prepared_statement_cache_capacity(256);
+        schema::migrate(&conn)?;
+        Ok(Projector { conn, resolver, applied: 0, clock: 0, in_tx: false, keys: Default::default(), stats: Stats::default() })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// The last frame applied (and committed, outside a transaction).
+    pub fn applied_seq(&self) -> u64 {
+        self.applied
+    }
+
+    pub fn clock_ms(&self) -> i64 {
+        self.clock
+    }
+
+    pub fn begin(&mut self) -> Result<()> {
+        if !self.in_tx {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+            self.in_tx = true;
+        }
+        Ok(())
+    }
+
+    pub fn commit(&mut self) -> Result<()> {
+        if self.in_tx {
+            schema::set(&self.conn, "applied_seq", &self.applied.to_string())?;
+            schema::set(&self.conn, "clock_ms", &self.clock.to_string())?;
+            self.conn.execute_batch("COMMIT")?;
+            self.in_tx = false;
+        }
+        Ok(())
+    }
+
+    pub fn rollback(&mut self) -> Result<()> {
+        if self.in_tx {
+            self.conn.execute_batch("ROLLBACK")?;
+            self.in_tx = false;
+            self.applied = schema::get_u64(&self.conn, "applied_seq")?.unwrap_or(0);
+            self.clock = schema::get_u64(&self.conn, "clock_ms")?.unwrap_or(0) as i64;
+        }
+        Ok(())
+    }
+
+    /// Apply the facts section of frame `seq` (the bytes of the log).
+    /// Returns false when the frame was already applied.
+    pub fn apply_frame_bytes(&mut self, seq: u64, facts: &[u8]) -> Result<bool> {
+        if seq <= self.applied {
+            return Ok(false);
+        }
+        let facts = av2_facts::decode_all(facts).map_err(|e| ProjError::Fact(format!("frame {seq}: {e}")))?;
+        self.apply_frame(seq, &facts)
+    }
+
+    /// Apply decoded facts of frame `seq`.  Must be called in sequence
+    /// order; opens a transaction if none is open (call `commit` after).
+    pub fn apply_frame(&mut self, seq: u64, facts: &[Fact]) -> Result<bool> {
+        if seq <= self.applied {
+            return Ok(false);
+        }
+        self.begin()?;
+        self.clock = frame_clock(self.clock, facts);
+        for f in facts {
+            self.apply_fact(seq, f)?;
+            self.stats.facts += 1;
+        }
+        self.applied = seq;
+        self.stats.frames += 1;
+        Ok(true)
+    }
+
+    fn skip(&self, seq: u64, name: &str) -> Result<()> {
+        self.stats.skipped.set(self.stats.skipped.get() + 1);
+        self.conn
+            .prepare_cached(
+                "INSERT INTO skipped(name, count, last_seq) VALUES (?1, 1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET count = count + 1, last_seq = ?2",
+            )?
+            .execute(params![name, seq as i64])?;
+        Ok(())
+    }
+
+    fn apply_fact(&mut self, seq: u64, f: &Fact) -> Result<()> {
+        match f {
+            Fact::Genesis(g) => {
+                schema::set(&self.conn, "genesis_source", &g.source)?;
+                schema::set(&self.conn, "genesis_seq", &seq.to_string())?;
+            }
+            Fact::PositionCreated(p) => {
+                self.conn
+                    .prepare_cached("INSERT OR REPLACE INTO pos_key(id, key) VALUES (?1, ?2)")?
+                    .execute(params![p.id as i64, p.key])?;
+            }
+            Fact::EdgesAdded(_) => {}
+            Fact::SearchLanded(s) => {
+                self.notify(s.task)?;
+            }
+            // Inputs whose effects arrive as other facts: the closure as a
+            // `Closure`, the revocation as a `CLOSURE_REVOKED` event, the
+            // queue changes as kind 11.
+            Fact::ProofAccepted(_) | Fact::ProofRevoked(_) => {}
+            Fact::RequestQueued(_) | Fact::RequestChanged(_) | Fact::LeaseEvent(_) => {}
+            Fact::Clock(_) => {}
+            Fact::Opaque(o) => {
+                let json = || -> serde_json::Value {
+                    serde_json::from_str(if o.data.0.is_empty() { "{}" } else { &o.data.0 }).unwrap_or(serde_json::Value::Null)
+                };
+                if o.kind == av2_queue::fact::LEGACY_KIND {
+                    self.queue_record(seq, &o.data)?;
+                } else if o.kind == opaque::SEARCH_LANDED {
+                    // The pipeline's landing record (av2-server `search`): a
+                    // landing, not a v1 event.
+                    if let Some(t) = json().get("task").and_then(|v| v.as_u64()) {
+                        self.notify(t)?;
+                    }
+                } else if o.kind == opaque::PENDING_CLAIM || o.kind == opaque::PENDING_CLAIM_REFUTED {
+                    // The landing's claim intents (CLM-4.1, CLM-4.3), as the
+                    // pipeline logs them: the same rows as the meta ops.
+                    let v = json();
+                    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let op = if o.kind == opaque::PENDING_CLAIM {
+                        MetaOp::ClaimStored {
+                            id: None,
+                            position_key: s("position_key"),
+                            parent_key: s("parent_key"),
+                            task: v.get("task").and_then(|x| x.as_u64()),
+                            account: s("account"),
+                            engine_sha: s("engine_sha"),
+                            kind: s("kind"),
+                            winner: s("winner"),
+                            pv: s("pv"),
+                        }
+                    } else {
+                        MetaOp::ClaimRefuted { position_key: s("position_key"), pv: s("pv"), parent_key: None }
+                    };
+                    self.meta(seq, Meta::new(0, op))?;
+                } else if o.kind == opaque::V1_EVENT {
+                    // The v1 follower (av2-server `mirror`) logs v1's events
+                    // with their own id and time: the projection keeps both.
+                    self.v1_event(seq, &json())?;
+                } else if o.kind == opaque::V1_CURSOR || o.kind == opaque::DISPUTED_REANALYSIS {
+                    // The follower's cursor; a re-analysis intent with no
+                    // v1 row (REV-3.1).
+                } else if is_event_kind(&o.kind) {
+                    let payload: serde_json::Value = serde_json::from_str(if o.data.0.is_empty() { "{}" } else { &o.data.0 })
+                        .unwrap_or_else(|_| serde_json::Value::String(o.data.0.clone()));
+                    self.event(seq, &o.kind, payload)?;
+                } else {
+                    self.skip(seq, &format!("opaque:{}", o.kind))?;
+                }
+            }
+            Fact::Queue(raw) => self.queue_record(seq, raw)?,
+            Fact::Closure(c) => self.closure(seq, c)?,
+            Fact::Meta(raw) => match Meta::parse(raw) {
+                Ok(m) => self.meta(seq, m)?,
+                Err(e) => self.skip(seq, &format!("meta-undecodable:{e}"))?,
+            },
+            Fact::Unknown { kind, .. } => self.skip(seq, &format!("kind:{kind}"))?,
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- keys
+
+    /// Key of v2 position `id`: `pos_key`, else the resolver (cached).
+    pub fn key_of(&mut self, id: u64) -> Result<Option<String>> {
+        if let Some(k) = self.keys.get(&id) {
+            return Ok(Some(k.clone()));
+        }
+        let k = self.key_of_uncached(id)?;
+        if let Some(k) = &k {
+            if self.keys.len() >= KEY_CACHE {
+                self.keys.clear();
+            }
+            self.keys.insert(id, k.clone());
+        }
+        Ok(k)
+    }
+
+    fn key_of_uncached(&mut self, id: u64) -> Result<Option<String>> {
+        if let Some(k) = self
+            .conn
+            .prepare_cached("SELECT key FROM pos_key WHERE id = ?1")?
+            .query_row([id as i64], |r| r.get::<_, String>(0))
+            .optional()?
+        {
+            return Ok(Some(k));
+        }
+        let k = self.resolver.key_of(id);
+        if let Some(k) = &k {
+            self.conn.prepare_cached("INSERT OR REPLACE INTO pos_key(id, key) VALUES (?1, ?2)")?.execute(params![id as i64, k])?;
+        }
+        Ok(k)
+    }
+
+    // --------------------------------------------------------------- queue
+
+    fn queue_record(&mut self, seq: u64, raw: &RawJson) -> Result<()> {
+        let rec: QueueRecord = match serde_json::from_str(&raw.0) {
+            Ok(r) => r,
+            Err(e) => return self.skip(seq, &format!("queue-undecodable:{e}")),
+        };
+        self.stats.queue_records += 1;
+        for d in &rec.deltas {
+            match d {
+                Delta::Task { task } => self.upsert_task(seq, task)?,
+                Delta::Solve { task } => self.upsert_solve(seq, task)?,
+                Delta::Ping { machine, user, ping } => self.upsert_ping(machine, user, ping)?,
+                Delta::Pref { account, pref } => {
+                    let order = serde_json::to_value(pref.serve_order)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "own".into());
+                    self.conn
+                        .prepare_cached(
+                            "INSERT INTO contributor_pref(account, lifo_queue, serve_others_first, serve_order, serve_for, serve_campaign)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                             ON CONFLICT(account) DO UPDATE SET lifo_queue = ?2, serve_others_first = ?3, serve_order = ?4,
+                                 serve_for = ?5, serve_campaign = ?6",
+                        )?
+                        .execute(params![
+                            account,
+                            b(pref.lifo_queue),
+                            b(order == "others"),
+                            order,
+                            pref.serve_for.join(","),
+                            pref.serve_campaign
+                        ])?;
+                }
+                Delta::Serving { account, machine, serving } => {
+                    let mode = match serde_json::to_value(serving.mode).ok().and_then(|v| v.as_str().map(str::to_string)).as_deref() {
+                        Some("account") | None => String::new(),
+                        Some(m) => m.to_string(),
+                    };
+                    self.conn
+                        .prepare_cached(
+                            "INSERT INTO worker_serving(account, machine, mode, campaign, updated) VALUES (?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT(account, machine) DO UPDATE SET mode = ?3, campaign = ?4, updated = ?5",
+                        )?
+                        .execute(params![account, machine, mode, serving.campaign, self.input_now(&rec.input)])?;
+                }
+                // The community backlog is queue state (Q-6.42, Q-6.45): its
+                // rows arrive whole.
+                Delta::BacklogItem { item } => self.upsert_backlog_item(item)?,
+                Delta::BacklogSub { sub } => {
+                    self.conn
+                        .prepare_cached(
+                            "INSERT OR REPLACE INTO backlog_subscription(id, username, backlog, batch_size, active, created, checked_at,
+                                 last_status, adopted_total)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        )?
+                        .execute(params![
+                            sub.id as i64,
+                            sub.username,
+                            sub.backlog,
+                            sub.batch_size,
+                            b(sub.active),
+                            sub.created,
+                            sub.checked_at,
+                            sub.last_status,
+                            sub.adopted_total as i64,
+                        ])?;
+                }
+                // Queue-internal state: tombstones, rate logs, dedup receipts,
+                // counters, configuration, arm cursors and memories.  A
+                // dropped task is forgotten by the queue, not deleted: its
+                // history stays here.
+                Delta::DropTask { .. }
+                | Delta::Dead { .. }
+                | Delta::ArmLog { .. }
+                | Delta::Receipt { .. }
+                | Delta::Counters { .. }
+                | Delta::SweepWaiting { .. }
+                | Delta::Config { .. }
+                | Delta::Arms { .. }
+                | Delta::ArmSearched { .. } => {}
+            }
+        }
+        for e in &rec.events {
+            let mut payload = e.payload.clone();
+            // v2 queue events name positions by id ("pos"); v1's payloads
+            // carry the key ("key").
+            if let Some(obj) = payload.as_object_mut()
+                && !obj.contains_key("key")
+                && let Some(id) = obj.get("pos").and_then(|v| v.as_u64())
+                && let Some(k) = self.key_of(id)?
+            {
+                obj.remove("pos");
+                obj.insert("key".into(), serde_json::Value::String(k));
+            }
+            self.event(seq, &e.kind, payload)?;
+        }
+        // A landing: notify whoever asked for the task (v1 notifies when the
+        // ingest job is applied, `ingest_queue._notify_requester`).
+        if rec.input.get("op").and_then(|v| v.as_str()) == Some("landed")
+            && let Some(t) = rec.input.get("task").and_then(|v| v.as_u64())
+        {
+            self.notify(t)?;
+        }
+        Ok(())
+    }
+
+    fn input_now(&self, input: &serde_json::Value) -> i64 {
+        input.get("now").and_then(|v| v.as_i64()).unwrap_or(self.clock)
+    }
+
+    /// Upsert one task row and keep the per-account totals equal to the
+    /// GROUP BY of the completed rows (old contribution out, new one in).
+    pub(crate) fn upsert_task(&mut self, seq: u64, t: &Task) -> Result<()> {
+        type Old = (String, String, String, i64, f64, Option<i64>, Option<String>);
+        let old: Option<Old> = self
+            .conn
+            .prepare_cached("SELECT state, machine, delivered_by, nodes_searched, elapsed_seconds, completed, key FROM task WHERE id = ?1")?
+            .query_row([t.id as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .optional()?;
+        let key = match self.key_of(t.pos)? {
+            Some(k) => Some(k),
+            None => old.as_ref().and_then(|o| o.6.clone()),
+        };
+        if let Some((state, machine, delivered, nodes, secs, completed, _)) = &old
+            && state == "COMPLETED"
+        {
+            self.contribute(machine, delivered, -nodes, -1, -secs, *completed)?;
+        }
+        self.conn
+            .prepare_cached(
+                "INSERT INTO task(id, pos_id, key, generation, state, source, arm, budget_nodes, multipv, route, then_verify,
+                     requested_by, also_requested_by, backers, lane_account, queue_seq, background, machine, leased_at,
+                     lease_heartbeat_at, attempts, nodes_searched, elapsed_seconds, delivered_by, engine_sha, net_sha,
+                     created, requested_at, completed, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
+                     ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+                 ON CONFLICT(id) DO UPDATE SET pos_id = ?2, key = ?3, generation = ?4, state = ?5, source = ?6, arm = ?7,
+                     budget_nodes = ?8, multipv = ?9, route = ?10, then_verify = ?11, requested_by = ?12, also_requested_by = ?13,
+                     backers = ?14, lane_account = ?15, queue_seq = ?16, background = ?17, machine = ?18, leased_at = ?19,
+                     lease_heartbeat_at = ?20, attempts = ?21, nodes_searched = ?22, elapsed_seconds = ?23, delivered_by = ?24,
+                     engine_sha = ?25, net_sha = ?26, created = ?27, requested_at = ?28, completed = ?29, seq = ?30",
+            )?
+            .execute(params![
+                t.id as i64,
+                t.pos as i64,
+                key,
+                t.generation,
+                t.state.v1(),
+                t.source.v1(),
+                t.arm,
+                t.budget as i64,
+                t.multipv,
+                t.route,
+                b(t.then_verify),
+                t.requested_by,
+                serde_json::to_string(&t.also).unwrap_or_else(|_| "[]".into()),
+                t.also.len() as i64,
+                t.lane_account,
+                t.queue_seq,
+                b(t.background),
+                t.machine,
+                t.leased_at,
+                t.heartbeat_at,
+                t.attempts,
+                t.nodes_searched as i64,
+                t.elapsed,
+                t.delivered_by,
+                t.engine_sha,
+                t.net_sha,
+                t.created,
+                t.requested_at,
+                t.completed,
+                seq as i64,
+            ])?;
+        if t.state == TState::Completed {
+            self.contribute(&t.machine, &t.delivered_by, t.nodes_searched as i64, 1, t.elapsed, t.completed)?;
+        }
+        self.stats.task_rows += 1;
+        Ok(())
+    }
+
+    pub(crate) fn contribute(
+        &self,
+        machine: &str,
+        delivered_by: &str,
+        nodes: i64,
+        tasks: i64,
+        secs: f64,
+        completed: Option<i64>,
+    ) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(machine, delivered_by) DO UPDATE SET nodes = nodes + ?3, tasks = tasks + ?4, seconds = seconds + ?5",
+            )?
+            .execute(params![machine, delivered_by, nodes, tasks, secs])?;
+        if let Some(c) = completed {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 > 0 THEN ?7 END)
+                     ON CONFLICT(day, machine, delivered_by) DO UPDATE SET nodes = nodes + ?4, tasks = tasks + ?5, seconds = seconds + ?6,
+                         first_completed = CASE WHEN ?5 > 0 THEN MIN(COALESCE(first_completed, ?7), ?7) ELSE first_completed END",
+                )?
+                .execute(params![day_of(c), machine, delivered_by, nodes, tasks, secs, c])?;
+        }
+        Ok(())
+    }
+
+    fn upsert_solve(&mut self, seq: u64, s: &SolveTask) -> Result<()> {
+        let key = self.key_of(s.pos)?;
+        let state = match s.state {
+            SolveState::Pending => "PENDING",
+            SolveState::Leased => "LEASED",
+            SolveState::Completed => "COMPLETED",
+            SolveState::Failed => "FAILED",
+        };
+        self.conn
+            .prepare_cached(
+                "INSERT INTO solve_task(id, pos_id, key, campaign_id, goal, budget_stage, budget_nodes, state, machine, leased_at,
+                     lease_heartbeat_at, attempts, outcome, verified, reject_reason, searched_nodes, elapsed_seconds, solver_build,
+                     arm, created, completed, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                 ON CONFLICT(id) DO UPDATE SET pos_id = ?2, key = COALESCE(?3, key), campaign_id = ?4, goal = ?5,
+                     budget_stage = ?6, budget_nodes = ?7, state = ?8, machine = ?9, leased_at = ?10, lease_heartbeat_at = ?11,
+                     attempts = ?12, outcome = ?13, verified = ?14, reject_reason = ?15, searched_nodes = ?16,
+                     elapsed_seconds = ?17, solver_build = ?18, arm = ?19, created = ?20, completed = ?21, seq = ?22",
+            )?
+            .execute(params![
+                s.id as i64,
+                s.pos as i64,
+                key,
+                s.campaign,
+                s.goal,
+                s.stage,
+                s.budget as i64,
+                state,
+                s.machine,
+                s.leased_at,
+                s.heartbeat_at,
+                s.attempts,
+                s.outcome,
+                b(s.verified),
+                s.reject_reason,
+                s.searched_nodes as i64,
+                s.elapsed,
+                s.solver_build,
+                s.arm,
+                s.created,
+                s.completed,
+                seq as i64,
+            ])?;
+        Ok(())
+    }
+
+    fn upsert_backlog_item(&mut self, item: &av2_queue::backlog::BacklogItem) -> Result<()> {
+        // The queue names the position by id; v1 by key.  An unresolvable id
+        // keeps the key the row already had (imported rows).
+        let key = match self.key_of(item.pos)? {
+            Some(k) => k,
+            None => match self
+                .conn
+                .prepare_cached("SELECT key FROM backlog_item WHERE id = ?1")?
+                .query_row([item.id as i64], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                Some(k) => k,
+                None => return self.skip(self.applied, "backlog-item-without-key"),
+            },
+        };
+        let state = serde_json::to_value(item.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "open".into());
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO backlog_item(id, backlog, key, state, reason, adopted_by, adopted_at, task_id, added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?
+            .execute(params![
+                item.id as i64,
+                item.backlog,
+                key,
+                state,
+                item.reason,
+                item.adopted_by,
+                item.adopted_at,
+                item.task.map(|t| t as i64),
+                item.added,
+            ])?;
+        Ok(())
+    }
+
+    fn upsert_ping(&mut self, machine: &str, user: &str, p: &Ping) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO worker_ping(machine, user, threads, hash_mb, os, tasks_done, current_task_id, last_nps,
+                     nps_updated, last_seen, last_result_at, worker_build)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?
+            .execute(params![
+                machine,
+                user,
+                p.threads,
+                p.hash_mb as i64,
+                p.os,
+                p.tasks_done as i64,
+                p.current_task.map(|x| x as i64),
+                p.last_nps as i64,
+                p.nps_updated,
+                p.last_seen,
+                p.last_result_at,
+                p.worker_build,
+            ])?;
+        Ok(())
+    }
+
+    /// `ingest_queue._notify_requester`: one notice per account that asked
+    /// for task `t` (author first, then the backers, de-duplicated), when
+    /// the notice is deserved (`notification_deserved`) and the account did
+    /// not mute it (`ContributorPref.notify_ready`).  The unique (task,
+    /// username) pair makes it idempotent.
+    fn notify(&mut self, t: u64) -> Result<()> {
+        type Row = (String, String, String, i64, String, Option<String>);
+        let row: Option<Row> = self
+            .conn
+            .prepare_cached("SELECT requested_by, also_requested_by, source, budget_nodes, route, key FROM task WHERE id = ?1")?
+            .query_row([t as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .optional()?;
+        let Some((author, also, source, budget, route, key)) = row else { return Ok(()) };
+        let mut wanted: Vec<String> = Vec::new();
+        let backers: Vec<String> = serde_json::from_str(&also).unwrap_or_default();
+        for name in std::iter::once(author).chain(backers) {
+            if !name.is_empty() && !wanted.contains(&name) {
+                wanted.push(name);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let source = Source::from_v1(&source).unwrap_or(Source::Auto);
+        if !av2_queue::request::notification_deserved(source, budget.max(0) as u64) {
+            return Ok(());
+        }
+        let Some(key) = key else {
+            return self.skip(self.applied, "notification-without-key");
+        };
+        for name in wanted {
+            let muted: Option<i64> = self
+                .conn
+                .prepare_cached("SELECT notify_ready FROM contributor_pref WHERE account = ?1")?
+                .query_row([&name], |r| r.get(0))
+                .optional()?;
+            if muted == Some(0) {
+                continue;
+            }
+            let n = self
+                .conn
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO notification(username, key, task_id, route, created, seen) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                )?
+                .execute(params![name, key, t as i64, route, self.clock])?;
+            self.stats.notifications += n as u64;
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------- events
+
+    pub(crate) fn event(&mut self, seq: u64, kind: &str, payload: serde_json::Value) -> Result<()> {
+        let key = payload.get("key").and_then(|v| v.as_str()).map(str::to_string);
+        let source = payload.get("source").and_then(|v| v.as_str()).map(str::to_string);
+        self.conn
+            .prepare_cached("INSERT INTO db_event(ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+            .execute(params![self.clock, kind, key, source, payload.to_string(), seq as i64])?;
+        self.stats.events += 1;
+        Ok(())
+    }
+
+    /// A v1 `DBEvent` the follower logged: kept with its v1 id (so an event
+    /// both imported and followed is one row) and its v1 time.
+    fn v1_event(&mut self, seq: u64, v: &serde_json::Value) -> Result<()> {
+        let (Some(id), Some(kind)) = (v.get("id").and_then(|x| x.as_i64()), v.get("kind").and_then(|x| x.as_str())) else {
+            return self.skip(seq, "v1-event-malformed");
+        };
+        let ts = match v.get("ts") {
+            Some(serde_json::Value::Number(n)) => n.as_i64(),
+            Some(serde_json::Value::String(s)) => crate::import::parse_ts(s),
+            _ => None,
+        }
+        .unwrap_or(self.clock);
+        let payload = match v.get("payload") {
+            // COPY text carries the payload as a JSON string.
+            Some(serde_json::Value::String(s)) => serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone())),
+            Some(p) => p.clone(),
+            None => serde_json::json!({}),
+        };
+        let key = payload.get("key").and_then(|x| x.as_str()).map(str::to_string);
+        let source = payload.get("source").and_then(|x| x.as_str()).map(str::to_string);
+        let n = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO db_event(id, ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .execute(params![id, ts, kind, key, source, payload.to_string(), seq as i64])?;
+        self.stats.events += n as u64;
+        Ok(())
+    }
+
+    /// CAS-7.1 on the projection side: the `NODE_CLOSED` event, the
+    /// provenance row (latest closure wins) and the resolution of the open
+    /// claims on the position (`CONFIRMED` for the claimed winner,
+    /// `CONTRADICTED` otherwise).
+    fn closure(&mut self, seq: u64, c: &av2_facts::Closure) -> Result<()> {
+        let mut payload = serde_json::json!({"key": c.key, "status": c.status, "closure": c.closure, "source": c.source});
+        for (k, v) in &c.extra {
+            payload[k.as_str()] = v.clone();
+        }
+        self.event(seq, "NODE_CLOSED", payload)?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO closure_provenance(key, closed_at, status, closure, proof, source, task_id, account, engine_sha)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(key) DO UPDATE SET closed_at = ?2, status = ?3, closure = ?4, proof = ?5, source = ?6, task_id = ?7,
+                     account = ?8, engine_sha = ?9",
+            )?
+            .execute(params![
+                c.key,
+                self.clock,
+                c.status,
+                c.closure,
+                c.proof,
+                c.source,
+                c.task.map(|t| t as i64),
+                c.account,
+                c.engine_sha
+            ])?;
+        let winner = match c.status.as_str() {
+            "WHITE_WIN" => "WHITE",
+            "BLACK_WIN" => "BLACK",
+            _ => "",
+        };
+        self.conn
+            .prepare_cached(
+                "UPDATE pending_claim SET resolved = ?2,
+                     resolution = CASE WHEN winner = ?3 THEN 'CONFIRMED' ELSE 'CONTRADICTED' END
+                 WHERE position_key = ?1 AND resolved IS NULL",
+            )?
+            .execute(params![c.key, self.clock, winner])?;
+        self.stats.closures += 1;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- meta
+
+    fn next_id(&self, table: &str) -> Result<i64> {
+        Ok(self.conn.query_row(&format!("SELECT COALESCE(MAX(id), 0) + 1 FROM {table}"), [], |r| r.get(0))?)
+    }
+
+    fn meta(&mut self, seq: u64, m: Meta) -> Result<()> {
+        let at = if m.at != 0 { m.at } else { self.clock };
+        self.stats.meta_ops += 1;
+        let c = &self.conn;
+        match m.op {
+            MetaOp::CampaignPropose { id, name, root, line_san, state, proposed_by, proposed_token, proposed_ip } => {
+                let activated = (state == "ACTIVE").then_some(at);
+                c.prepare_cached(
+                    "INSERT INTO campaign(id, name, root_key, line_san, active, state, votes, proposed_by, proposed_token, proposed_ip,
+                         activated_at, created)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, root_key = ?3, line_san = ?4, active = ?5, state = ?6,
+                         proposed_by = ?7, proposed_token = ?8, proposed_ip = ?9",
+                )?
+                .execute(params![
+                    id as i64,
+                    name,
+                    root,
+                    line_san,
+                    b(state == "ACTIVE"),
+                    state,
+                    proposed_by,
+                    proposed_token,
+                    proposed_ip,
+                    activated,
+                    at
+                ])?;
+            }
+            MetaOp::CampaignState { id, state } => {
+                c.prepare_cached(
+                    "UPDATE campaign SET state = ?2, active = ?3, activated_at = CASE WHEN ?3 = 1 THEN ?4 ELSE activated_at END WHERE id = ?1",
+                )?
+                .execute(params![id as i64, state, b(state == "ACTIVE"), at])?;
+            }
+            MetaOp::CampaignVote { campaign, token, name } => {
+                c.prepare_cached("INSERT OR IGNORE INTO campaign_vote(campaign_id, token, name, created) VALUES (?1, ?2, ?3, ?4)")?
+                    .execute(params![campaign as i64, token, name, at])?;
+                recount_votes(c, campaign)?;
+            }
+            MetaOp::CampaignUnvote { campaign, token } => {
+                c.prepare_cached("DELETE FROM campaign_vote WHERE campaign_id = ?1 AND token = ?2")?
+                    .execute(params![campaign as i64, token])?;
+                recount_votes(c, campaign)?;
+            }
+            MetaOp::NameSuggest { id, key, proposed_name, kind, previous_name, comment, suggested_by, ip, line } => {
+                let id = match id {
+                    Some(i) => i as i64,
+                    None => self.next_id("name_suggestion")?,
+                };
+                self.conn
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO name_suggestion(id, key, proposed_name, kind, previous_name, comment, suggested_by, ip,
+                             created, status, resolved_by, resolved_at, line)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'PENDING', '', NULL, ?10)",
+                    )?
+                    .execute(params![id, key, proposed_name, kind, previous_name, comment, suggested_by, ip, at, line])?;
+            }
+            MetaOp::NameResolve { id, status, resolved_by } => {
+                c.prepare_cached("UPDATE name_suggestion SET status = ?2, resolved_by = ?3, resolved_at = ?4 WHERE id = ?1")?
+                    .execute(params![id as i64, status, resolved_by, at])?;
+            }
+            MetaOp::RouteSet { key, line, line_san, set_by } => {
+                c.prepare_cached("INSERT OR REPLACE INTO opening_route(key, line, line_san, set_by, set_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
+                    .execute(params![key, line, line_san, set_by, at])?;
+            }
+            MetaOp::RouteClear { key } => {
+                c.prepare_cached("DELETE FROM opening_route WHERE key = ?1")?.execute([key])?;
+            }
+            MetaOp::NameVote { key, voter, name, value, ip, minted } => {
+                c.prepare_cached(
+                    "INSERT INTO name_vote(key, voter, name, value, ip, minted, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT(key, voter) DO UPDATE SET name = ?3, value = ?4, ip = ?5, minted = ?6, updated = ?7",
+                )?
+                .execute(params![key, voter, name, value, ip, b(minted), at])?;
+            }
+            MetaOp::NameUnvote { key, voter } => {
+                c.prepare_cached("DELETE FROM name_vote WHERE key = ?1 AND voter = ?2")?.execute(params![key, voter])?;
+            }
+            MetaOp::NameFlag { id, key, name, catalogue_name, named_by, community, up, down } => {
+                let id = match id {
+                    Some(i) => i as i64,
+                    None => self.next_id("name_flag")?,
+                };
+                self.conn
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO name_flag(id, key, name, catalogue_name, named_by, community, up, down, flagged_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    )?
+                    .execute(params![id, key, name, catalogue_name, named_by, b(community), up, down, at])?;
+            }
+            MetaOp::NameFlagUpdate {
+                id,
+                discord_message_id,
+                discord_thread_id,
+                posted,
+                post_attempts,
+                post_error,
+                up,
+                down,
+                resolution,
+                resolved_by,
+            } => {
+                c.prepare_cached(
+                    "UPDATE name_flag SET
+                         discord_message_id = COALESCE(?2, discord_message_id),
+                         discord_thread_id = COALESCE(?3, discord_thread_id),
+                         posted_at = CASE WHEN ?4 = 1 THEN ?11 ELSE posted_at END,
+                         post_attempts = COALESCE(?5, post_attempts),
+                         post_error = COALESCE(?6, post_error),
+                         up = COALESCE(?7, up), down = COALESCE(?8, down),
+                         resolution = COALESCE(?9, resolution),
+                         resolved_by = COALESCE(?10, resolved_by),
+                         resolved_at = CASE WHEN ?9 IS NOT NULL THEN ?11 ELSE resolved_at END
+                     WHERE id = ?1",
+                )?
+                .execute(params![
+                    id as i64,
+                    discord_message_id,
+                    discord_thread_id,
+                    b(posted),
+                    post_attempts,
+                    post_error,
+                    up,
+                    down,
+                    resolution,
+                    resolved_by,
+                    at
+                ])?;
+            }
+            MetaOp::NoticesSeen { username, key, up_to } => {
+                c.prepare_cached(
+                    "UPDATE notification SET seen = 1 WHERE username = ?1 AND seen = 0
+                         AND (?2 IS NULL OR key = ?2) AND (?3 IS NULL OR id <= ?3)",
+                )?
+                .execute(params![username, key, up_to.map(|x| x as i64)])?;
+            }
+            MetaOp::NotifyPref { account, notify_ready } => {
+                c.prepare_cached(
+                    "INSERT INTO contributor_pref(account, notify_ready) VALUES (?1, ?2)
+                     ON CONFLICT(account) DO UPDATE SET notify_ready = ?2",
+                )?
+                .execute(params![account, b(notify_ready)])?;
+            }
+            MetaOp::TrustAdd { username, note } => {
+                c.prepare_cached(
+                    "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",
+                )?
+                .execute(params![username, note, at])?;
+            }
+            MetaOp::TrustRemove { username } => {
+                c.prepare_cached("DELETE FROM trusted_account WHERE username = ?1")?.execute([username])?;
+            }
+            MetaOp::ClaimStored { id, position_key, parent_key, task, account, engine_sha, kind, winner, pv } => {
+                let id = match id {
+                    Some(i) => i as i64,
+                    None => self.next_id("pending_claim")?,
+                };
+                self.conn
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO pending_claim(id, position_key, parent_key, task_id, account, engine_sha, kind, winner, pv,
+                             created, resolved, resolution)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, '')",
+                    )?
+                    .execute(params![id, position_key, parent_key, task.map(|t| t as i64), account, engine_sha, kind, winner, pv, at])?;
+            }
+            MetaOp::ClaimRefuted { position_key, pv, parent_key } => {
+                c.prepare_cached(
+                    "UPDATE pending_claim SET resolved = ?3, resolution = 'REFUTED'
+                     WHERE position_key = ?1 AND pv = ?2 AND resolved IS NULL AND (?4 IS NULL OR parent_key = ?4)",
+                )?
+                .execute(params![position_key, pv, at, parent_key])?;
+            }
+            MetaOp::Progress { row } => {
+                let Some(bucket) = row_i64(&row, "bucket_start") else { return self.skip(seq, "progress-without-bucket") };
+                let mut row = row;
+                row.entry("captured_at").or_insert(serde_json::Value::from(at));
+                c.prepare_cached("INSERT OR IGNORE INTO progress_snapshot(bucket_start, row) VALUES (?1, ?2)")?
+                    .execute(params![bucket, serde_json::Value::Object(row).to_string()])?;
+            }
+            MetaOp::MainLine { row } => {
+                let Some(bucket) = row_i64(&row, "bucket_start") else { return self.skip(seq, "main-line-without-bucket") };
+                c.prepare_cached(
+                    "INSERT OR IGNORE INTO main_line_snapshot(bucket_start, captured_at, value, status, plies, moves, san, end_key,
+                         end_value, end_status, end_reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )?
+                .execute(params![
+                    bucket,
+                    row_i64(&row, "captured_at").unwrap_or(at),
+                    row_i64(&row, "value"),
+                    row_str(&row, "status").unwrap_or("UNKNOWN"),
+                    row_i64(&row, "plies").unwrap_or(0),
+                    row_str(&row, "moves").unwrap_or(""),
+                    row_str(&row, "san").unwrap_or(""),
+                    row_str(&row, "end_key").unwrap_or(""),
+                    row_i64(&row, "end_value"),
+                    row_str(&row, "end_status").unwrap_or("UNKNOWN"),
+                    row_str(&row, "end_reason").unwrap_or("NO_MOVE"),
+                ])?;
+            }
+            MetaOp::RootExtreme { row } => {
+                let Some(key) = row_str(&row, "key") else { return self.skip(seq, "root-extreme-without-key") };
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO root_extreme(key, best_value, best_status, best_at, worst_value, worst_status, worst_at,
+                         last_value, last_status, changed_at, changes, since)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                )?
+                .execute(params![
+                    key,
+                    row_i64(&row, "best_value").unwrap_or(0),
+                    row_str(&row, "best_status").unwrap_or("UNKNOWN"),
+                    row_i64(&row, "best_at").unwrap_or(at),
+                    row_i64(&row, "worst_value").unwrap_or(0),
+                    row_str(&row, "worst_status").unwrap_or("UNKNOWN"),
+                    row_i64(&row, "worst_at").unwrap_or(at),
+                    row_i64(&row, "last_value").unwrap_or(0),
+                    row_str(&row, "last_status").unwrap_or("UNKNOWN"),
+                    row_i64(&row, "changed_at").unwrap_or(at),
+                    row_i64(&row, "changes").unwrap_or(0),
+                    row_i64(&row, "since").unwrap_or(at),
+                ])?;
+            }
+            MetaOp::RootRecord { key, value, status, at_ms } => {
+                let status = if status.is_empty() { "UNKNOWN".to_string() } else { status };
+                c.prepare_cached("INSERT INTO root_record(key, value, status, at, captured_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
+                    .execute(params![key, value, status, at_ms, at])?;
+            }
+            MetaOp::WatchKey { key, source, added } => {
+                c.prepare_cached("INSERT OR IGNORE INTO watched_key(key, source, added) VALUES (?1, ?2, ?3)")?.execute(params![
+                    key,
+                    source,
+                    added.unwrap_or(at)
+                ])?;
+            }
+            MetaOp::ProofCampaign { row } => {
+                let Some(id) = row_i64(&row, "id") else { return self.skip(seq, "proof-campaign-without-id") };
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO proof_campaign(id, name, root_key, goal, active, algorithm_version, repertoire_policy,
+                         created, updated)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE((SELECT created FROM proof_campaign WHERE id = ?1), ?8), ?8)",
+                )?
+                .execute(params![
+                    id,
+                    row_str(&row, "name").unwrap_or(""),
+                    row_str(&row, "root_key").or_else(|| row_str(&row, "root")).unwrap_or(""),
+                    row_str(&row, "goal").unwrap_or("WHITE_WIN"),
+                    row.get("active").and_then(|v| v.as_bool()).map(b).unwrap_or(1),
+                    row_i64(&row, "algorithm_version").unwrap_or(1),
+                    row.get("repertoire_policy").map(|v| v.to_string()).unwrap_or_else(|| "{}".into()),
+                    at,
+                ])?;
+            }
+            MetaOp::AliceGame { row } => {
+                let Some(id) = row_i64(&row, "id") else { return self.skip(seq, "alice-game-without-id") };
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO alice_game(id, white_token, black_token, white_name, black_name, white_joined, black_joined,
+                         state, afen, moves, ply, seen, result, reason, draw_offer, version, creator_ip, created, updated)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                )?
+                .execute(params![
+                    id,
+                    row_str(&row, "white_token").unwrap_or(""),
+                    row_str(&row, "black_token").unwrap_or(""),
+                    row_str(&row, "white_name").unwrap_or(""),
+                    row_str(&row, "black_name").unwrap_or(""),
+                    row.get("white_joined").and_then(|v| v.as_bool()).map(b).unwrap_or(0),
+                    row.get("black_joined").and_then(|v| v.as_bool()).map(b).unwrap_or(0),
+                    row_str(&row, "state").unwrap_or("waiting"),
+                    row_str(&row, "afen").unwrap_or(""),
+                    row_str(&row, "moves").unwrap_or(""),
+                    row_i64(&row, "ply").unwrap_or(0),
+                    row_str(&row, "seen").unwrap_or(""),
+                    row_str(&row, "result").unwrap_or(""),
+                    row_str(&row, "reason").unwrap_or(""),
+                    row_str(&row, "draw_offer").unwrap_or(""),
+                    row_i64(&row, "version").unwrap_or(0),
+                    row_str(&row, "creator_ip"),
+                    row_i64(&row, "created").unwrap_or(at),
+                    row_i64(&row, "updated").unwrap_or(at),
+                ])?;
+            }
+            MetaOp::Unknown => {
+                let name = "meta:unknown-op".to_string();
+                self.stats.meta_ops -= 1;
+                return self.skip(seq, &name);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn recount_votes(c: &Connection, campaign: u64) -> rusqlite::Result<()> {
+    // `Campaign.votes` is a cache of the COUNT, recomputed whole, never
+    // incremented (v1 model docstring).
+    c.prepare_cached("UPDATE campaign SET votes = (SELECT COUNT(*) FROM campaign_vote WHERE campaign_id = ?1) WHERE id = ?1")?
+        .execute([campaign as i64])?;
+    Ok(())
+}
+
+fn row_i64(r: &Row, k: &str) -> Option<i64> {
+    r.get(k).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+}
+fn row_str<'a>(r: &'a Row, k: &str) -> Option<&'a str> {
+    r.get(k).and_then(|v| v.as_str())
+}
+
+/// The frame's time: its `Clock` fact, else the latest time of the log.
+pub fn frame_clock(prev: i64, facts: &[Fact]) -> i64 {
+    let mut latest = prev;
+    for f in facts {
+        let t = match f {
+            Fact::Clock(c) => return c.ms,
+            Fact::SearchLanded(s) => s.received_unix_ms,
+            Fact::LeaseEvent(l) => l.at_unix_ms,
+            Fact::Queue(raw) => queue_now(&raw.0),
+            Fact::Opaque(o) if o.kind == av2_queue::fact::LEGACY_KIND => queue_now(&o.data.0),
+            Fact::Meta(raw) => meta_at(&raw.0),
+            _ => 0,
+        };
+        latest = latest.max(t);
+    }
+    latest
+}
+
+fn queue_now(s: &str) -> i64 {
+    #[derive(Deserialize)]
+    struct Now {
+        #[serde(default)]
+        now: i64,
+    }
+    #[derive(Deserialize)]
+    struct Rec {
+        input: Now,
+    }
+    serde_json::from_str::<Rec>(s).map(|r| r.input.now).unwrap_or(0)
+}
+
+fn meta_at(s: &str) -> i64 {
+    #[derive(Deserialize)]
+    struct At {
+        #[serde(default)]
+        at: i64,
+    }
+    serde_json::from_str::<At>(s).map(|r| r.at).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_kinds() {
+        assert!(is_event_kind("NODE_CLOSED"));
+        assert!(is_event_kind("SOLVE_LEASE_RECYCLED"));
+        assert!(!is_event_kind("queue.v1"));
+        assert!(!is_event_kind(""));
+        assert!(!is_event_kind("dbevent"));
+    }
+
+    #[test]
+    fn days() {
+        assert_eq!(day_of(0), 0);
+        assert_eq!(day_of(DAY_MS - 1), 0);
+        assert_eq!(day_of(DAY_MS), 1);
+        assert_eq!(day_of(-1), -1);
+    }
+}

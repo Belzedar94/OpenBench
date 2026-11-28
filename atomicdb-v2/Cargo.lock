@@ -256,6 +256,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-projection"
+version = "0.1.0"
+dependencies = [
+ "av2-facts",
+ "av2-model",
+ "av2-queue",
+ "av2-store",
+ "crc32fast",
+ "csv",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "av2-proof"
 version = "0.1.0"
 dependencies = [
@@ -315,9 +333,11 @@ dependencies = [
  "av2-landing",
  "av2-model",
  "av2-prepare",
+ "av2-projection",
  "av2-proof",
  "av2-queue",
  "av2-rules",
+ "av2-shadow",
  "av2-store",
  "av2-tools",
  "av2-web",
@@ -415,6 +435,7 @@ dependencies = [
  "av2-proof",
  "av2-rules",
  "av2-shim",
+ "av2-store",
  "flate2",
  "serde_json",
 ]
@@ -429,6 +450,7 @@ dependencies = [
  "av2-queue",
  "av2-rules",
  "av2-store",
+ "av2-view",
  "axum",
  "base64",
  "brotli",

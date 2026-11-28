@@ -22,14 +22,21 @@ av2-landing = { path = "../av2-landing" }
 av2-closure = { path = "../av2-closure" }
 av2-prepare = { path = "../av2-prepare" }
 av2-expand = { path = "../av2-expand" }
+# The relational projection (meta.sqlite) and its projector thread.
+av2-projection = { path = "../av2-projection" }
 serde_json.workspace = true
 # The website in the same binary (`--web ADDR`, docs/web.md).
 av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 
+# The shadow differ on its own thread inside av2-follow (`--shadow-out DIR`,
+# docs/shadow.md).  Optional: av2-shadow links av2-view and Fairy-Stockfish.
+av2-shadow = { path = "../av2-shadow", optional = true }
+
 [features]
 web = ["dep:av2-web", "dep:tokio", "dep:axum"]
+shadow = ["dep:av2-shadow"]
 
 [dev-dependencies]
 tempfile = "3"

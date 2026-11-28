@@ -285,6 +285,22 @@ pub fn relink_on_view(g: &mut dyn GraphWrite, cfg: LinkConfig, pos: PosId, moves
     Ok(out)
 }
 
+/// `views._complete_parent(pos)` (EXP-1.2): the request doors
+/// (`_request_children`, `_request_moves`) materialise each requested move
+/// with `complete_parent=False` and then call this once after the loop,
+/// also when no edge was written (a node already complete before the request
+/// is caught): mark, then `settle_linked_children(pos)`.  `legal` is the
+/// node's whole legal list.  A node left unmarked climbs nothing.
+pub fn complete_parent(g: &mut dyn GraphWrite, pos: PosId, legal: &Moves) -> Result<DoorOutcome, RulesError> {
+    let mut out = DoorOutcome { pos: Some(pos), ..DoorOutcome::default() };
+    if let Some(kids) = mark_expanded_if_complete(g, pos, legal)? {
+        out.linked.marked = true;
+        out.linked.reached = kids;
+        out.climb = settle(pos, &[]);
+    }
+    Ok(out)
+}
+
 /// The keys of children as `GraphRead` sees them (tests).
 pub fn child_ids(g: &dyn GraphRead, pos: PosId) -> Vec<PosId> {
     let mut v = Vec::new();

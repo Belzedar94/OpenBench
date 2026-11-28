@@ -46,6 +46,7 @@ pub mod history_walk;
 pub mod repair;
 pub mod showcase;
 pub mod sweep;
+pub mod verify;
 
 pub use apply::Applied;
 pub use backlog::{Adoption, BacklogItem, BacklogSub, ItemState, TopUpSummary};
@@ -58,3 +59,4 @@ pub use input::*;
 pub use model::*;
 pub use selector::{Descent, MintPlan, NoRefill, PnSelector, Refill, RegretSelector};
 pub use state::{Delta, Event, Ladder, QueueState};
+pub use verify::VerifyState;

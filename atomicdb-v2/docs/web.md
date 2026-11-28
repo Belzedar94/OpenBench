@@ -494,13 +494,15 @@ from these sources:
 
 **Not exact yet.**
 
-- `TODO(rules)`: row order. v1 sorts by `(-rank, floor, …)` with the rules'
-  rank. Until that function exists, rows are ordered: wins by shortest
-  mate, then value for the side to move, draws, losses by longest mate, then
-  unvalued rows; ties by UCI.
-- Row flags with no pure function yet:
-  - `borrowed`, `claim`, `repetition` and `blocked` are left at false;
-  - `returns` is not computed.
+- Rows come from `av2_view::explorer::explorer_table`, the one explorer-row
+  function `api/query` also uses: v1's order `(-rank, floor, …)`, values,
+  `borrowed`, `claim`, `repetition`, `blocked`, `returns`, pn/dn, pending
+  marks, the arrow, `_moves_summary`.  The active route is the validated
+  `?play=`, else the canonical line from the start position (v1
+  `_canonical_route`); the breadcrumb shows that line too.  Not mapped yet
+  into `ChildRow`: the returning-line words and `claim_mark` (the table has
+  them), v1's `writing` mark (no ingest queue in v2) and open claims (no
+  `PendingClaim` source).
 - The live line uses the short wording ("Waiting for a worker · N nodes",
   "Searching now on M · N nodes"). v1's place-in-queue and time estimates
   are not ported yet (`queue_ahead` is available on the copy).
@@ -629,9 +631,8 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - **Staff-only campaign buttons**, on the home and campaigns pages.
 - **The backlog box's receipts and the account's subscriptions.**
 - **`StoreSite`:**
-  - row flags (borrowed, claim, repetition, returns), waiting on rules
-    functions;
-  - row order (`TODO(rules)`);
+  - the returning-line chip and the claim mark in `ChildRow` (the rules
+    table already has them);
   - the queue table and lanes, account queues and the workers list, from the
     queue copy;
   - the projection-backed pages, once `meta.sqlite` exists.

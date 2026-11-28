@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 resolver = "3"
 members = [
     "crates/av2-model",
@@ -22,6 +22,7 @@ members = [
     "crates/av2-closure",
     "crates/av2-shadow",
     "crates/av2-landing",
+    "crates/av2-projection",
     "bench",
 ]
 # `cargo build` / `cargo test` at the root build the v2 crates only.  The bench
@@ -48,6 +49,7 @@ default-members = [
     "crates/av2-closure",
     "crates/av2-shadow",
     "crates/av2-landing",
+    "crates/av2-projection",
 ]
 
 [workspace.package]

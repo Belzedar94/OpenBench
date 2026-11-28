@@ -109,7 +109,10 @@ def _queue(args, kwargs, alias):
             row[name] = _ms(row[name])
         tasks.append(row)
     priority = dict(Position.objects.using(alias).values_list('key', 'priority'))
-    return {'now_ms': _ms(timezone.now()), 'tasks': tasks, 'priority': priority}
+    from .. import ingest
+    arm_rates = {arm: ingest.arm_rate(arm) for arm in ingest.ARM_RATE_SETTING}
+    return {'now_ms': _ms(timezone.now()), 'tasks': tasks, 'priority': priority,
+            'arm_rates': arm_rates}
 
 
 PREPARE['ingest.request_analysis'] = _queue
@@ -251,3 +254,83 @@ for _name in ('ingest.next_tasks', 'ingest.enqueue_coverage_completion', 'ingest
 PREPARE['ingest.next_tasks'] = _queue
 PREPARE['ingest.enqueue_coverage_completion'] = _coverage
 PREPARE['ingest.enqueue_engine_debt'] = _solves
+
+PREPARE['ingest.request_subtree'] = _queue
+WRITEBACK['ingest.request_subtree'] = write_tasks
+
+for _name in ('idle_repair.queue_from_landing', 'autosolve.queue_from_landing'):
+    PREPARE[_name] = _solves
+    WRITEBACK[_name] = write_tasks
+
+
+
+def _backlog(args, kwargs, alias):
+    """The queue plus every ``BacklogItem`` and ``BacklogSubscription`` (times
+    in epoch ms), and the subscribers whose account is active (top-up)."""
+    from django.contrib.auth import get_user_model
+    from ..models import BacklogItem, BacklogSubscription
+    out = _queue(args, kwargs, alias)
+    items = []
+    for row in BacklogItem.objects.using(alias).order_by('id').values(
+            'id', 'backlog', 'position_key', 'state', 'reason', 'adopted_by',
+            'adopted_at', 'task_id', 'added'):
+        row['adopted_at'], row['added'] = _ms(row['adopted_at']), _ms(row['added'])
+        items.append(row)
+    subs = []
+    for row in BacklogSubscription.objects.using(alias).order_by('id').values(
+            'id', 'username', 'backlog', 'batch_size', 'active', 'created',
+            'checked_at', 'last_status', 'adopted_total'):
+        row['created'], row['checked_at'] = _ms(row['created']), _ms(row['checked_at'])
+        subs.append(row)
+    names = {s['username'] for s in subs}
+    out['backlog_items'] = items
+    # v1 counts the legal moves of the FEN (`lines_short`); v2's graph
+    # env counts edges, which an unexpanded position has none of.
+    from .. import logic
+    from ..models import Position
+    keys = {row['position_key'] for row in items}
+    legal_moves = _v1(logic.legal_moves)
+    out['legal_counts'] = {key: len(legal_moves(fen)) for key, fen in
+                           Position.objects.using(alias).filter(key__in=keys).values_list('key', 'fen')}
+    out['backlog_subs'] = subs
+    out['active_accounts'] = sorted(get_user_model().objects.using(alias).filter(
+        username__in=names, is_active=True).values_list('username', flat=True))
+    return out
+
+
+def write_backlog(writes, alias):
+    """Tasks first (``write_tasks``: new ids into ``TASK_IDS``), then the
+    backlog rows the call changed, and the counts cache v1 clears."""
+    from ..models import BacklogItem, BacklogSubscription
+    write_tasks(writes, alias)
+    out = writes.get('$backlog') or {}
+    known = set(BacklogItem.objects.using(alias).values_list('id', flat=True))
+    for row in out.get('items', []):
+        row = dict(row)
+        item_id = row.pop('id')
+        row['adopted_at'], row['added'] = _from_ms(row['adopted_at']), _from_ms(row['added'])
+        if row.get('task_id') is not None:
+            row['task_id'] = TASK_IDS.get(row['task_id'], row['task_id'])
+        if item_id in known:
+            BacklogItem.objects.using(alias).filter(id=item_id).update(**row)
+        else:
+            BacklogItem.objects.using(alias).create(**row)
+    known = set(BacklogSubscription.objects.using(alias).values_list('id', flat=True))
+    for row in out.get('subs', []):
+        row = dict(row)
+        sub_id = row.pop('id')
+        row['created'], row['checked_at'] = _from_ms(row['created']), _from_ms(row['checked_at'])
+        if sub_id in known:
+            BacklogSubscription.objects.using(alias).filter(id=sub_id).update(**row)
+        else:
+            BacklogSubscription.objects.using(alias).create(**row)
+    if out.get('clear_counts'):
+        from django.core.cache import cache
+        from .. import backlog
+        cache.delete(backlog.COUNTS_CACHE_KEY)
+
+
+for _name in ('backlog.load_keys', 'backlog.adopt', 'backlog.subscribe', 'backlog.unsubscribe',
+              'backlog.top_up'):
+    PREPARE[_name] = _backlog
+    WRITEBACK[_name] = write_backlog

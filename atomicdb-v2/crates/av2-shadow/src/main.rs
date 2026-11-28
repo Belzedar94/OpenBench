@@ -84,12 +84,6 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
-/// 04:30-07:15 UTC: production's pg_dump; no reads of v1 then.
-fn in_backup_window(now: u64) -> bool {
-    let m = now % 86_400 / 60;
-    (270..435).contains(&m)
-}
-
 /// Is any file of the store's log held open by another process?  On Windows
 /// a file opened with no sharing fails while anyone else holds it; elsewhere
 /// there is no such test and the caller must pass `--force-open`.
@@ -116,7 +110,7 @@ fn store_in_use(store: &Path) -> Result<bool, String> {
 
 fn cmd_pass(a: &Args) {
     let now = now_unix();
-    if in_backup_window(now) && !a.flag("allow-backup-window") {
+    if pass::in_backup_window(now) && !a.flag("allow-backup-window") {
         eprintln!("av2-shadow: 04:30-07:15 UTC is production's backup window; no pass");
         return;
     }
@@ -241,7 +235,7 @@ fn cmd_demo(a: &Args) {
 /// 28-Nov: checks the v1 path end to end and shows how much moved since.
 fn cmd_probe(a: &Args) {
     let now = now_unix();
-    if in_backup_window(now) {
+    if pass::in_backup_window(now) {
         die("04:30-07:15 UTC is production's backup window");
     }
     let g = fixture::Golden::load(&fixture::golden_dir()).unwrap_or_else(|e| die(&e));

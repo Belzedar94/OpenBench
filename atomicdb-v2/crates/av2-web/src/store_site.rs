@@ -25,7 +25,7 @@
 use crate::fixture::FixtureSite;
 use crate::format::budget_label;
 use crate::read::*;
-use av2_model::{Edge, GraphRead, Key, PosId};
+use av2_model::{GraphRead, Key, PosId};
 use av2_queue::{QueueState, TState};
 use std::sync::{Arc, RwLock};
 
@@ -82,7 +82,9 @@ struct Raw {
     ext: av2_model::Ext,
     analysis: Option<Vec<u8>>,
     won_line: Option<Vec<u8>>,
-    kids: Vec<(Edge, av2_model::Core, av2_model::Ext, String)>,
+    /// The move table and header values, from the rules (`av2_view`): the
+    /// same rows `api/query` prints, plus the page's words and marks.
+    table: av2_view::explorer::ExplorerTable,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
 }
@@ -106,16 +108,28 @@ impl StoreSite {
 
     fn read_raw(&self, key: &str, route: &[String]) -> Option<Raw> {
         let root = av2_chess::root_key().to_hex();
+        let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
+        let queue = self.queue.as_ref().and_then(|q| q.read().ok());
         self.reader.read(|v| {
             let id = Self::lookup(v, key)?;
             let core = v.core(id);
             let ext = av2_rules::read::ext_of(v, id);
-            let mut edges = Vec::new();
-            v.children(id, &mut edges);
-            let kids = edges
-                .iter()
-                .map(|e| (*e, v.core(e.child), av2_rules::read::ext_of(v, e.child), v.fen(e.child).unwrap_or_default()))
-                .collect();
+            // v1 `explore`: the active route is the validated `?play=`, or
+            // else the canonical line when it starts at the start position
+            // (`_canonical_route`); the rows are valued on it and the moves
+            // back onto it are blocked.
+            let explicit = Self::lookup(v, &root)
+                .and_then(|r| av2_view::explorer::route_from(v, r, route).ok())
+                .filter(|ids| ids.last() == Some(&id) && !route.is_empty());
+            let lineage =
+                if explicit.is_none() { av2_view::lineage::line_to_root(v, id, av2_view::lineage::EXPLORER_LINE_PLIES) } else { None };
+            let route_ids: Option<Vec<PosId>> = explicit.clone().or_else(|| {
+                let l = lineage.as_ref().filter(|l| l.from_root())?;
+                Some(std::iter::once(l.top).chain(l.steps.iter().map(|s| s.1)).collect())
+            });
+            let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state) };
+            let table =
+                av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
             let mut ps = Vec::new();
             v.parents(id, &mut ps);
             let mut parents = Vec::new();
@@ -139,7 +153,19 @@ impl StoreSite {
                     at = e.child;
                 }
                 (at == id).then_some(steps)
-            })();
+            })()
+            .filter(|_| explicit.is_some())
+            .or_else(|| {
+                // Without a route that leads here: the canonical line.
+                let l = lineage.as_ref().filter(|l| l.from_root())?;
+                let mut at = l.top;
+                let mut steps = Vec::new();
+                for (k, (mv, child)) in l.keys.iter().zip(&l.steps) {
+                    steps.push((v.fen(at)?, mv.to_uci(), k.clone()));
+                    at = *child;
+                }
+                Some(steps)
+            });
             Some(Raw {
                 id,
                 fen: v.fen(id)?,
@@ -147,7 +173,7 @@ impl StoreSite {
                 analysis: (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten(),
                 won_line: (!ext.won_line.is_none()).then(|| v.blob(ext.won_line)).flatten(),
                 ext,
-                kids,
+                table,
                 parents,
                 line,
             })
@@ -157,6 +183,43 @@ impl StoreSite {
     fn queue_read<R>(&self, f: impl FnOnce(&QueueState) -> R) -> Option<R> {
         let q = self.queue.as_ref()?.read().ok()?;
         Some(f(&q.state))
+    }
+}
+
+/// What the rules read besides the graph (`av2_view::source::ViewSource`):
+/// the deepest search from the queue copy, pn/dn of the active campaign,
+/// work in flight from the queue copy.  v1's `writing` mark (a delivered
+/// result waiting in the ingest queue) has no v2 counterpart: group commit
+/// applies a submit with its batch.  Open claims (`PendingClaim`) have no v2
+/// source yet.
+struct SiteSource<'a> {
+    g: &'a dyn GraphRead,
+    proofs: Option<&'a av2_proof::Proofs>,
+    queue: Option<&'a QueueState>,
+}
+
+impl av2_view::source::ViewSource for SiteSource<'_> {
+    fn graph(&self) -> &dyn GraphRead {
+        self.g
+    }
+    fn searched_budget(&self, id: PosId) -> Option<u64> {
+        self.queue.and_then(|q| q.searched_budget(id.0, &av2_queue::GraphEnv::new(self.g)))
+    }
+    fn proof_numbers(&self, id: PosId) -> Option<(u64, u64)> {
+        self.proofs.and_then(|p| p.numbers_for(&[id]).into_iter().next().flatten())
+    }
+    fn pending(&self, id: PosId) -> av2_view::source::PendingSet {
+        let mut s = av2_view::source::PendingSet::default();
+        if let Some(q) = self.queue {
+            for t in q.live_tasks_of(id.0) {
+                if t.state == TState::Leased {
+                    s.running = true;
+                } else {
+                    s.queued = true;
+                }
+            }
+        }
+        s
     }
 }
 
@@ -249,7 +312,6 @@ impl SiteRead for StoreSite {
         let raw = self.read_raw(key, route)?;
         let core = raw.core;
         let mover_white = !core.black_to_move();
-        let win = Status::win_for(mover_white);
         let closed = !core.is_open();
         let walked = raw.ext.nodes_invested == 0 && raw.ext.backed_nodes == 0;
         let backed = |c: &av2_model::Core, e: &av2_model::Ext| {
@@ -270,71 +332,42 @@ impl SiteRead for StoreSite {
                 Err(_) => break,
             }
         }
-        let ids: Vec<PosId> = raw.kids.iter().map(|k| k.0.child).collect();
-        let proofs = self.proofs.as_ref().and_then(|p| p.read().ok().map(|p| p.numbers_for(&ids))).unwrap_or_else(|| vec![None; ids.len()]);
-        let mut rows: Vec<ChildRow> = raw
-            .kids
+        // The rows come from the rules (`av2_view::explorer`, v1
+        // `_child_moves` + `_with_search_depth` + `_with_pending_marks`): the
+        // same values, flags and order `api/query` serves.
+        let t = &raw.table;
+        let rows: Vec<ChildRow> = t
+            .rows
             .iter()
-            .zip(proofs)
-            .map(|((e, c, x, fen), proof)| {
-                let uci = e.mv.to_uci();
-                let status = status_of(c);
-                let pos = e.child.0;
-                let (searched, pending) = self
-                    .queue_read(|q| {
-                        let pending = q.live_tasks_of(pos).first().map(|t| {
-                            let label = if t.state == TState::Leased { "running" } else { "queued" };
-                            Pending { label: label.into(), tip: format!("{} {} nodes", label, budget_label(t.budget)) }
-                        });
-                        (q.searched_budget(pos, &ExtLadder(x)), pending)
-                    })
-                    .unwrap_or((None, None));
+            .map(|r| {
+                let m = &r.row;
                 ChildRow {
-                    san: san(&raw.fen, &uci),
-                    key: Key::of_canonical_fen(fen).to_hex(),
-                    status,
-                    closure: closure_of(c),
-                    unexplored: c.eval().is_none() && x.visits <= 0 && status == Status::Unknown,
-                    score: if status.is_closed() { None } else { for_mover(av2_rules::conv::best_known_eval(c), mover_white) },
-                    mate_plies: status
-                        .is_closed()
-                        .then(|| if c.closure() == av2_model::Closure::Terminal { 1 } else { 1 + u32::from(c.mate().unwrap_or(0)) }),
-                    backed: backed(c, x),
-                    own_search: (x.nodes_invested > 0)
-                        .then(|| c.eval().map(|cp| (for_mover(Some(i32::from(cp)), mover_white).unwrap_or(0), x.nodes_invested)))
-                        .flatten(),
-                    proof,
-                    searched_nodes: searched.or((x.nodes_invested > 0).then_some(x.nodes_invested)),
-                    visits: x.visits.max(0) as u64,
-                    pending,
-                    enters_opening: self.rest.opening_of(&Key::of_canonical_fen(fen).to_hex()),
-                    uci,
-                    ..Default::default()
+                    uci: m.uci.clone(),
+                    san: r.san.clone(),
+                    key: m.key.clone(),
+                    status: m.status.into(),
+                    closure: (!m.closure.v1().is_empty()).then(|| m.closure.v1().to_string()),
+                    unexplored: m.unexplored,
+                    score: m.score,
+                    // v1 shows `M{n}` with n = (plies + 1) // 2; ChildRow
+                    // carries plies, so the n of the rules goes back as 2n - 1.
+                    mate_plies: m.mate.map(|n| (2 * n.unsigned_abs()).saturating_sub(1) as u32),
+                    backed: r.backed.then_some(Backed { plies: m.backed_plies as u32, light: r.backed_light }),
+                    borrowed: m.borrowed,
+                    claim: r.claim.clone(),
+                    repetition: m.repetition,
+                    blocked: r.blocked,
+                    returns: m.returns,
+                    own_search: (m.nodes_invested > 0).then_some(m.point.map(|p| (p, m.nodes_invested))).flatten(),
+                    proof: r.pn.zip(r.dn),
+                    searched_nodes: m.searched_nodes,
+                    visits: m.visits.max(0) as u64,
+                    pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),
+                    enters_opening: if r.blocked { None } else { self.rest.opening_of(&m.key) },
                 }
             })
             .collect();
-        // TODO(rules): v1 orders rows by (-rank, floor, ...) with the rules'
-        // rank; until that function exists: wins by shortest mate, then by
-        // value for the side to move, draws, losses by longest mate, unvalued
-        // last, ties by UCI (v1's ORDER BY move_uci).
-        rows.sort_by_key(|r| {
-            let class = match r.status {
-                s if s == win => (0, i64::from(r.mate_plies.unwrap_or(0))),
-                Status::Unknown => match r.score {
-                    Some(s) => (1, -i64::from(s)),
-                    None => (3, 0),
-                },
-                Status::Draw => (2, 0),
-                _ => (4, -i64::from(r.mate_plies.unwrap_or(0))),
-            };
-            (class, r.uci.clone())
-        });
-        let terminal = core.closure() == av2_model::Closure::Terminal;
-        let legal = if terminal {
-            vec![]
-        } else {
-            av2_chess::legal_moves(&raw.fen).unwrap_or_default().into_iter().map(|u| LegalMove { san: san(&raw.fen, &u), uci: u }).collect()
-        };
+        let legal: Vec<LegalMove> = t.playable.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect();
         let searched_here =
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
@@ -362,15 +395,8 @@ impl SiteRead for StoreSite {
             })
             .flatten();
         let unexplored_count = rows.iter().filter(|r| r.unexplored).count() as u32;
-        let searched_rows = rows.iter().filter(|r| r.searched_nodes.is_some()).count();
-        let from_lines = rows.iter().filter(|r| r.searched_nodes.is_none() && r.score.is_some()).count();
-        let mut summary = Vec::new();
-        if searched_rows > 0 {
-            summary.push(format!("{} searched", crate::format::thousands(searched_rows as u64)));
-        }
-        if from_lines > 0 {
-            summary.push(format!("{} from lines only", crate::format::thousands(from_lines as u64)));
-        }
+        // v1 `_moves_summary`, without its "Moves here: " prefix.
+        let summary = t.moves_summary.strip_prefix("Moves here: ").unwrap_or(&t.moves_summary).to_string();
         let (line, line_from_root) = match &raw.line {
             Some(steps) => (numbered(steps), true),
             None => (vec![], key == self.root_key()),
@@ -387,12 +413,12 @@ impl SiteRead for StoreSite {
                 mate_in: closed.then(|| core.mate().map(u32::from)).flatten(),
                 won_line_san: won_san.join(" "),
                 won_line,
-                best_move: (!core.best_move.is_none()).then(|| core.best_move.to_uci()),
+                best_move: raw.table.arrow.clone(),
                 visits: raw.ext.visits.max(0) as u64,
                 nodes_invested: raw.ext.nodes_invested,
                 time_invested: raw.ext.time_invested,
                 analysis,
-                moves_summary: summary.join(" \u{b7} "),
+                moves_summary: summary,
             },
             legal,
             line,
@@ -479,7 +505,7 @@ impl SiteRead for StoreSite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use av2_model::{Core, Fingerprint, GraphWrite, Move, Status as MStatus};
+    use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
 
     /// A store with the start position and its children, two of them valued.
     fn store() -> (av2_store::Store, std::path::PathBuf) {

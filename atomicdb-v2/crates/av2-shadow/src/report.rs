@@ -306,6 +306,7 @@ fn class_title(c: &str) -> &str {
         "D3-tie-order" => "D3 tie order",
         "D4-claim-on-edge" => "D4 claim on the edge",
         "DEV-DTM-1" => "DEV-DTM-1 (v1 move contradicts its distance)",
+        "searched-nodes-pending" => "searched_nodes not fed to v2 yet",
         other => other,
     }
 }
