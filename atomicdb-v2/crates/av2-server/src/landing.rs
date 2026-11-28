@@ -1,0 +1,132 @@
+//! Stage (a) in the writer: a submitted search lands end to end.
+//!
+//! 1. The queue accepts the submit (`av2_queue::Input::Submit` ->
+//!    `SubmitOut::Accepted { claim }`, logged in the frame).
+//! 2. A preparer, outside the writer, reads the position from the committed
+//!    graph (one short read) and prepares the landing ([`prepare_claim`]:
+//!    payload, `validate_fen`, movegen, mate proofs with the D1 budget, TB,
+//!    the walks of the lines that may close something).
+//! 3. The writer applies it ([`PipelineInput::Search`](crate::pipeline::PipelineInput::Search)):
+//!    `av2_landing::land` (stage (a)), the climb from the landing's seeds
+//!    (stage (b), `av2_rules::climb`), the queue's side (revival of the
+//!    children reached, absorption by every closure and by the landing).
+//!
+//! [`Lander`] does 2 and 3 for a client and waits for the commit.
+
+use crate::Service;
+use crate::pipeline::{Ms, PipelineInput, PipelineOutput};
+use av2_landing::link::{LinkConfig, Moves};
+use av2_landing::prepare::{PrepareCtx, PrepareError, PreparedLanding, ProofBudget, Snapshot, prepare_from};
+use av2_landing::{Search, TaskContext};
+use av2_model::{Move, PosId};
+use av2_prepare::tb::ServerTables;
+use av2_store::Reader;
+use std::sync::Arc;
+
+/// The time of a landing in microseconds from the queue's milliseconds.
+pub fn micros(now: Ms) -> i64 {
+    now.saturating_mul(1000)
+}
+
+/// What the queue hands over for an accepted search, as the landing reads it.
+pub fn search_of(claim: &av2_queue::Claim) -> (Search, TaskContext) {
+    let lines = serde_json::from_str::<serde_json::Value>(&claim.lines).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let search = Search {
+        lines,
+        nodes: claim.nodes,
+        elapsed: claim.elapsed,
+        machine: claim.machine.clone(),
+        username: claim.username.clone(),
+        restricted: claim.restricted,
+        tb_wdl: claim.tb_wdl.map(serde_json::Value::from),
+        tb_dtz: claim.tb_dtz.map(serde_json::Value::from),
+    };
+    let task = TaskContext {
+        task: Some(claim.task),
+        source: Some(claim.source.v1().to_string()),
+        requested_by: claim.requested_by.clone(),
+        budget_nodes: i64::try_from(claim.budget).ok(),
+        route: String::new(),
+        then_verify: claim.then_verify,
+        delivered_by: claim.username.clone(),
+        engine_sha: claim.engine_sha.clone(),
+    };
+    (search, task)
+}
+
+/// Who may close on unproven lines (REV-2.1), answered from the trust facts.
+pub type Trust = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The preparers' side of the landing pipeline.
+#[derive(Clone)]
+pub struct Lander {
+    pub reader: Reader,
+    pub tables: Option<Arc<ServerTables>>,
+    pub trust: Trust,
+    /// Accounts believed beyond the server's tables (TB-2.2).
+    pub tb_trusted: Trust,
+    pub budget: ProofBudget,
+}
+
+impl Lander {
+    pub fn new(reader: Reader) -> Lander {
+        Lander { reader, tables: None, trust: Arc::new(|_| false), tb_trusted: Arc::new(|_| false), budget: ProofBudget::Default }
+    }
+
+    /// Prepare a search of `pos` at `now` (outside the writer).
+    pub fn prepare(&self, pos: PosId, search: &Search, task: &TaskContext, now: Ms) -> Result<PreparedLanding, PrepareError> {
+        let snap = self.reader.read(|v| Snapshot::read(v, pos))?;
+        let account = task.account(search);
+        let ctx = PrepareCtx {
+            tables: self.tables.as_deref(),
+            trusted: (self.trust)(&account),
+            submitter_trusted_beyond_tables: (self.tb_trusted)(&search.username),
+            budget: self.budget.clone(),
+            recorded_tb: None,
+            now: micros(now),
+        };
+        prepare_from(&snap, search, task, &ctx)
+    }
+
+    /// Prepare an accepted claim.
+    pub fn prepare_claim(&self, claim: &av2_queue::Claim, now: Ms) -> Result<PreparedLanding, PrepareError> {
+        let (search, task) = search_of(claim);
+        self.prepare(PosId(claim.pos), &search, &task, now)
+    }
+
+    /// Prepare and land, waiting for the commit.
+    pub fn land(&self, svc: &Service<PipelineInput, PipelineOutput>, claim: &av2_queue::Claim, now: Ms) -> Result<PipelineOutput, String> {
+        let p = self.prepare_claim(claim, now).map_err(|e| e.to_string())?;
+        svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output)
+    }
+
+    /// The legal moves of `pos` with their child keys (POS-3 doors).
+    pub fn moves(&self, pos: PosId) -> Result<Moves, String> {
+        let fen = self.reader.read(|v| av2_model::GraphRead::fen(v, pos)).ok_or_else(|| format!("{pos} has no FEN"))?;
+        av2_landing::link::prepare_moves(&fen).map_err(|e| e.to_string())
+    }
+}
+
+/// A click or a page view that writes (POS-3), prepared.
+#[derive(Clone, Debug)]
+pub enum Door {
+    /// `views._materialise_child(parent, mv)`.
+    Click { now: Ms, parent: PosId, mv: Move, child: av2_expand::NewPosition, child_moves: Moves, parent_moves: Option<Moves> },
+    /// `views._relink_on_view(pos, legal moves)`.
+    Relink { now: Ms, pos: PosId, moves: Moves },
+    /// `ingest.get_or_create_position_linked(fen, campaign)` + its climb.
+    Create { now: Ms, new: av2_expand::NewPosition, campaign: Option<u32>, moves: Moves },
+}
+
+impl Door {
+    pub fn now(&self) -> Ms {
+        match self {
+            Door::Click { now, .. } | Door::Relink { now, .. } | Door::Create { now, .. } => *now,
+        }
+    }
+}
+
+/// `ATOMICDB_LINK_CHILDREN_AT_CREATION` as the writer has it.
+pub fn link_config() -> LinkConfig {
+    LinkConfig::default()
+}

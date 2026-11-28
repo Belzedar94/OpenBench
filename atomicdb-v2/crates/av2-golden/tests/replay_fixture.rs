@@ -53,8 +53,11 @@ fn v2_mode_runs_the_climb_and_says_what_is_not_ported() {
     assert_eq!(drain.status, "diff", "{:?}", drain.error);
     assert_eq!(drain.counts["missing_write"], 5);
     assert_eq!(drain.counts["extra_write"], 4);
-    // Landings (stage (a)) are not ported yet.
-    assert_eq!(replay::replay(&c[1], "fixture", Mode::V2).status, "not_ported");
+    // Landings (stage (a), `ingest_queue.apply_job`) run too; the
+    // hand-written case is not a real landing, so only that it ran is
+    // asserted (the production cases are the test: docs/landing.md).
+    let landing = replay::replay(&c[1], "fixture", Mode::V2);
+    assert!(landing.status == "clean" || landing.status == "diff", "{}: {:?}", landing.status, landing.error);
 }
 
 #[test]

@@ -21,6 +21,7 @@ members = [
     "crates/av2-prepare",
     "crates/av2-closure",
     "crates/av2-shadow",
+    "crates/av2-landing",
     "bench",
 ]
 # `cargo build` / `cargo test` at the root build the v2 crates only.  The bench
@@ -46,6 +47,7 @@ default-members = [
     "crates/av2-prepare",
     "crates/av2-closure",
     "crates/av2-shadow",
+    "crates/av2-landing",
 ]
 
 [workspace.package]
@@ -68,7 +70,10 @@ flate2 = "1"
 hex = "0.4"
 memmap2 = "0.9.12"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: parse every float to the nearest double, as Python
+# does.  Without it a v1 float can come back one ULP off (golden landings:
+# `time_invested` 370.09999999999997 read as 370.1).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }

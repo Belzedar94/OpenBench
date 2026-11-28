@@ -54,7 +54,12 @@ fn main() {
         max_batch: arg("--max-batch").and_then(|v| v.parse().ok()).unwrap_or(256),
         metrics_addr: Some(arg("--listen").unwrap_or_else(|| "127.0.0.1:9187".into())),
     };
-    if arg("--rules").as_deref() == Some("pipeline") {
+    if arg("--rules").as_deref() == Some("landing") {
+        let root = av2_model::PosId(0);
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
+            Service::start(store, PipelineRules::with_defaults(root), scfg).expect("start");
+        run_landing(svc);
+    } else if arg("--rules").as_deref() == Some("pipeline") {
         let root = av2_model::PosId(0);
         #[allow(unused_mut)]
         let mut rules = PipelineRules::with_defaults(root);
@@ -71,6 +76,148 @@ fn main() {
         web::start(svc.reader(), (None, None));
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
+}
+
+/// A worker's search of `fen`, made up: up to 5 legal moves with random
+/// evals, each with a legal PV of up to 12 plies.
+fn fake_search(fen: &str, rng: &mut av2_model::Rng) -> Vec<serde_json::Value> {
+    let Ok(moves) = av2_chess::legal_moves(fen) else { return Vec::new() };
+    let mut picked: Vec<String> = Vec::new();
+    while picked.len() < moves.len().min(5) {
+        let m = &moves[rng.below(moves.len() as u64) as usize];
+        if !picked.contains(m) {
+            picked.push(m.clone());
+        }
+    }
+    let base = rng.below(400) as i64 - 200;
+    picked
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut pv = vec![m.clone()];
+            let mut cur = av2_chess::apply_move(fen, m).unwrap_or_default();
+            for _ in 0..rng.below(12) {
+                let Ok(next) = av2_chess::legal_moves(&cur) else { break };
+                if next.is_empty() {
+                    break;
+                }
+                let n = next[rng.below(next.len() as u64) as usize].clone();
+                cur = av2_chess::apply_move(&cur, &n).unwrap_or_default();
+                pv.push(n);
+            }
+            serde_json::json!({"move": m, "eval_cp": base - 10 * i as i64, "mate": null, "pv": pv,
+                               "raw": format!("info depth 20 seldepth 30 multipv {} score cp {} nodes 128000000 pv {}", i + 1, base - 10 * i as i64, pv.join(" "))})
+        })
+        .collect()
+}
+
+/// `--rules landing`: clients land made-up searches of real positions
+/// through the whole of stage (a) (preparer on the client thread, writer
+/// apply, climb, commit), growing a tree from the start position.
+fn run_landing(svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>) {
+    use av2_landing::{Search, TaskContext};
+    use av2_model::{GraphRead, PosId};
+    use av2_server::landing::{Door, Lander};
+    eprintln!("av2-server: metrics on http://{}/metrics", svc.metrics_addr().unwrap());
+    let lander = Lander::new(svc.reader());
+    if svc.reader().read(|v| v.is_empty()) {
+        let start = av2_chess::start_fen();
+        let new = av2_expand::NewPosition::from_fen(&start).unwrap();
+        svc.submit_wait(PipelineInput::Door(Box::new(Door::Create { now: 1, new, campaign: None, moves: Vec::new() }))).expect("root");
+    }
+    let secs: f64 = arg("--bench-secs").and_then(|v| v.parse().ok()).unwrap_or(10.0);
+    let clients: u64 = arg("--clients").and_then(|v| v.parse().ok()).unwrap_or(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicU64::new(0));
+    let prep_us = Arc::new(AtomicU64::new(0));
+    let created = Arc::new(AtomicU64::new(0));
+    let t0 = Instant::now();
+    let hs: Vec<_> = (0..clients)
+        .map(|c| {
+            let (svc, stop, done, prep_us, created, lander) =
+                (svc.clone(), stop.clone(), done.clone(), prep_us.clone(), created.clone(), lander.clone());
+            std::thread::spawn(move || {
+                let mut rng = av2_model::Rng::new(0x1A4D ^ (c << 32));
+                let mut k = 0i64;
+                while !stop.load(Ordering::Relaxed) {
+                    // Walk down from the start position to an open, unexpanded node.
+                    let target = svc.reader().read(|v| {
+                        let mut p = PosId(0);
+                        let mut kids = Vec::new();
+                        for _ in 0..64 {
+                            let core = v.core(p);
+                            if !core.is_open() {
+                                return None;
+                            }
+                            if !core.expanded() {
+                                return Some((p, v.fen(p)));
+                            }
+                            kids.clear();
+                            v.children(p, &mut kids);
+                            if kids.is_empty() {
+                                return None;
+                            }
+                            p = kids[rng.below(kids.len() as u64) as usize].child;
+                        }
+                        None
+                    });
+                    let Some((pos, Some(fen))) = target else { continue };
+                    let lines = fake_search(&fen, &mut rng);
+                    let search = Search {
+                        lines,
+                        nodes: 128_000_000,
+                        elapsed: 30.0,
+                        machine: format!("bench-{c}"),
+                        username: "bench".into(),
+                        ..Search::default()
+                    };
+                    let task = TaskContext {
+                        task: Some((c << 32) | k as u64),
+                        source: Some("AUTO".into()),
+                        budget_nodes: Some(128_000_000),
+                        ..TaskContext::default()
+                    };
+                    k += 1;
+                    let t = Instant::now();
+                    let now = 1_800_000_000_000 + (c as i64) * 1_000_000 + k;
+                    let Ok(p) = lander.prepare(pos, &search, &task, now) else { continue };
+                    prep_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    if let Ok(ack) = svc.submit_wait(PipelineInput::Search(Box::new(p))) {
+                        done.fetch_add(1, Ordering::Relaxed);
+                        if let av2_server::pipeline::PipelineOutput::Searched(s) = ack.output {
+                            created.fetch_add(s.created as u64, Ordering::Relaxed);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs_f64(secs));
+    stop.store(true, Ordering::Relaxed);
+    for h in hs {
+        let _ = h.join();
+    }
+    let el = t0.elapsed().as_secs_f64();
+    let m = svc.writer_metrics();
+    let n = done.load(Ordering::Relaxed);
+    let stage_means: Vec<String> = STAGES
+        .iter()
+        .zip(&m.stage)
+        .map(|(s, h)| format!("\"{s}\":{:.3}", if h.count() > 0 { h.sum() / h.count() as f64 * 1e3 } else { 0.0 }))
+        .collect();
+    println!(
+        "{{\"stage\":\"landing_bench\",\"fsync_delay_ms\":{},\"clients\":{clients},\"secs\":{el:.1},\"landings\":{n},\"landings_per_sec\":{:.0},\"positions_created\":{},\"prepare_us_mean\":{:.0},\"batches\":{},\"mean_batch\":{:.1},\"submit_to_visible_ms\":{{\"p50_le\":{},\"p99_le\":{},\"mean\":{:.3}}},\"stage_mean_ms\":{{{}}}}}",
+        arg("--fsync-delay-ms").unwrap_or_else(|| "0".into()),
+        n as f64 / el,
+        created.load(Ordering::Relaxed),
+        prep_us.load(Ordering::Relaxed) as f64 / n.max(1) as f64,
+        m.batches.get(),
+        m.inputs.get() as f64 / m.batches.get().max(1) as f64,
+        m.submit_to_visible.quantile_bound(0.5) * 1e3,
+        m.submit_to_visible.quantile_bound(0.99) * 1e3,
+        m.submit_to_visible.sum() / m.submit_to_visible.count().max(1) as f64 * 1e3,
+        stage_means.join(",")
+    );
 }
 
 fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk: fn(u64) -> I, rules: &str) {

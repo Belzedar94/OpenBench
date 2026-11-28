@@ -189,6 +189,8 @@ pub static ENTRIES: &[Entry] = &[
     entry!("ingest.enqueue_engine_debt", crate::adapters::enqueue_engine_debt),
     entry!("ingest.refresh_priorities", crate::adapters::refresh_priorities),
     entry!("propagation_queue.drain_batch", crate::adapters::drain_batch, tables = ["atomicdb_propagationseed", "atomicdb_analysistask"]),
+    entry!("ingest_queue.apply_job", crate::landing::apply_job, tables = ["atomicdb_analysistask"]),
+    entry!("ingest.ingest_analysis", crate::landing::ingest_analysis, tables = ["atomicdb_analysistask"]),
 ];
 
 pub fn find(name: &str) -> Option<&'static Entry> {
