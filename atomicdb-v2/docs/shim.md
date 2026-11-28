@@ -78,6 +78,10 @@ Adapters live in `crates/av2-shim/src/adapters.rs`:
 | `ingest.enqueue_coverage_completion` | `arms::coverage_gap` + `Input::Arm(Coverage)` | scan in v1's `-updated` order (`prepare._coverage`) |
 | `ingest.enqueue_engine_debt` | `arms::scan_engine_debt` + `Input::Arm(Debt)` | candidates in key order; `SolveTask` rows from `prepare._solves`, new ones written back by `prepare.write_tasks` |
 | `ingest.refresh_priorities` | `av2_proof::priority::priorities` | the v1 engine (global regret walk from the start position); tombstones = stored `priority <= DEAD/2`; votes of ACTIVE campaigns; `top_k` returns v1's `_TopK` dict and writes nothing; otherwise changed priorities written back and the pass booked (`_priority_refresh_cache`, `_record_pass`) by `prepare.write_priorities`; `ATOMICDB_SELECTOR_V2` (bounded engine) falls back to v1 |
+| `ingest.request_subtree` | `Input::Request` with `budget_floor = SUBTREE_REQUEST_NODES` (Q-7.10) | v1 calls it from `request_analysis` with the same arguments; frontier widths and subtree bounds from v1's constants (`adapters::limits_from`); positions the walk needs expanded come back as `$expand` (below) |
+| `idle_repair.queue_from_landing` / `autosolve.queue_from_landing` | `Input::LandingArms` (Q-10.26, SOL-4.7) | the input runs both arms, as `ingest_analysis` does; a call keeps its own arm's deltas (analysis tasks / solve tasks) and receipts; hourly rooms from v1's rows (analysis arms count `AnalysisTask`, solve arms `SolveTask`), arm rates from the settings (`ingest.arm_rate`), tombstones imported |
+| `backlog.load_keys`, `adopt`, `subscribe`, `unsubscribe`, `top_up` | `Input::Backlog*` (Q-6.42, Q-6.45) | `BacklogItem` / `BacklogSubscription` rows in (`prepare._backlog`) and back (`prepare.write_backlog`, after the tasks so new task ids map); `adopt` returns v1's `Adoption` (`$new`); a valid key with no position in v2 runs `load_keys` on v1, an open row on one runs the call on v1; v1's FEN legal-move counts for `lines_short` (`ShimEnv`: `GraphEnv` counts edges, none on an unexpanded position); `top_up(seconds=...)` (D1) and a test that wraps `adopt` (a write inside the pass) run on v1 |
+| `idle_repair.shallow_showcase`, `repair_budget`, `autosolve.mate_goal`, `claims`, `sweep.qualifies` | the same functions in `av2-queue` | pure: `bridge.PURE_ENTRIES` read no rows (they run in a `SimpleTestCase`), and a `Position` argument comes whole (`$model`) |
 
 **Partial ports fall back per call.** An adapter returns
 `EntryError::NotPorted` when the call asks for something v2 cannot be told
@@ -85,16 +89,28 @@ about, and `intercept` runs that call on v1 (counted as a v1 call):
 
 - a v1 constant v2 hard-codes was patched by the test (`queue_constants_hold`,
   `priority_constants_hold`, `rules_constants_hold`: e.g.
-  `SERVER_PICKED_MIN_NODES = 0`, `BACKED_ECHO_PLIES = 10**9`,
-  `BACKED_CYCLE_MAX_NODES = 0`);
+  `SERVER_PICKED_MIN_NODES = 0`, `BACKED_CYCLE_MAX_NODES = 0`;
+  `BACKED_ECHO_PLIES` is configuration since #379);
 - a v1 loop internal was replaced by a function of the test (a spy:
   `bridge.export_stubs` sends it as `spy:ingest._loop_at_best_exit`,
   `ctx.spied`);
 - the ascent runs inside `ingest.carried_cuts()` (BKD-9.2, not ported);
-- `request_analysis` falls to `request_subtree` (Q-7.10; av2-queue answers
-  `saturated`);
 - a setting selects an engine that is not ported (`ATOMICDB_SELECTOR=pn`,
   `ATOMICDB_INLINE_SELECTOR`, `ATOMICDB_SELECTOR_V2`).
+
+The call's rows hold a value outside what v2 stores (a fixture's
+`status='WIN'`, `unrepresentable`): that call runs on v1 too. The per-test
+report counts every fallback by code (`fallbacks`).
+
+**Expansion.** A queue walk that reaches open positions that are not
+expanded changes nothing and answers `Output::Expand`; the adapter returns
+`{"$expand": [keys]}`, `bridge._expand_and_retry` runs v1's `expand` on
+them and makes the same call again (at most `EXPAND_ROUNDS`), as the v2
+writer does (queue.md section 8). The report counts the expansions.
+
+**Moves in fixtures.** Stand-ins (`SyntheticMoves`) also cover the lines of
+`last_analysis` (`move`, `pv`) and comma-separated routes; a UCI move the
+call itself names (a route `'a1a2'`) is never used as a stand-in.
 
 `won_line = ''` maps to NULL (v1's only reader, `enqueue_engine_debt`,
 excludes both).
@@ -113,7 +129,7 @@ Nothing else is needed on the Python side: `intercept` routes every name
 ## Running v1's tests on v2
 
 ```
-python atomicdb-v2/scripts/build_av2_py.py            # once per Rust change
+python atomicdb-v2/scripts/build_av2_py.py            # once per Rust change (AV2_CARGO = a cargo wrapper, e.g. a build gate)
 ATOMICDB_ENGINE=v2 python manage.py test atomicdb \
     --testrunner atomicdb.v2shim.runner.ShimRunner --portability portable \
     --shim-report shim-v2.json
@@ -271,6 +287,35 @@ spied / carried call on v1 and the rest on v2, two (the breadth swap) fall
 to `request_subtree` and run on v1. Not registered: `request_subtree`
 (Q-7.10 not in av2-queue), the dn-repair and fragile arms (proof frontier,
 BKD-4 candidates), idle repair, autosolve and backlog (not ported).
+
+### 28-Nov, fourth round (after #370/#371, #379, #382)
+
+With `request_subtree`, the landing arms, the backlogs and the pure arm
+helpers registered (this PR) and the landing entries of #382
+(`ingest.ingest_analysis`, `ingest_queue.apply_job`) routed: **449 of 1,314
+portable tests pass on v2**, 40 `v2-fail`, 805 `v1-only`, 18
+`no-rule-call`, 2 skips, 0 broken. None of the 40 is on an entry of this
+PR: all are `ingest.ingest_analysis` (#382). The 11 tests whose `apply_job`
+calls v2 could not decode (`bad_args`: `job.position`) now fall back to v1
+per call (`intercept.FALLBACK_BY_NAME`, counted as `not_ported:bad_args`).
+
+The 40, by what the landing on v2 does not do yet (for the owner of the
+landing entries):
+
+| tests | v1 test class | what fails | likely cause |
+|---:|---|---|---|
+| 6 | `test_autosolve.LandingTests` | no `SolveTask` / `AUTOSOLVE95_ENQUEUED`; the summary has no `autosolved` | the landing arms after the cascade (Q-8.23, `Input::LandingArms`) are not run by `ingest_analysis` |
+| 13 | `test_idle_repair`: `ShallowLandingTests` 5, `ConnectorTests` 4, `ArbitrationTests` 2, `CapAndRateTests` 2 | no repair task; the summary has no `repaired` | the same (idle repair, Q-10.26) |
+| 7 | `test_deferred_propagation`: `EquivalenceTests` 3, `DeduplicationTests` 2, `StageATests` 2 | no `PropagationSeed`; climbs not deduplicated; stage a/b split | deferred propagation (seeds the landing writes, climbed by `drain_batch`) |
+| 5 | `test_closure_trust.TablebaseLineTests` | no TB_LINE closure, no `TB_LINE_REJECTED`, no `PendingClaim` | TB lines (MPV-5): the shim has no server tables and tests do not prepare `tb_line_ends` |
+| 7 | `test_chain_link_distance.NewClosureTests` 3, `test_mate_distance.CertifiedLineAdoptionTests` 2, `test_closure_reaches_all_parents` 1, `test_clock_slack` 1 | `proof` stays ENGINE where v1 writes ANDOR; chain links and the clock slack of a proven mate | certificates: without prepared `mate_proofs`, the v2 proof preparer (D1 budget) does not certify what v1 certifies |
+| 2 | `test_proofs.NewDisputedMateTests`, `test_revocation.OnlineDisputeRevokesTests` | no `DISPUTED`, no revocation | refuted witnesses (`_revoke_contradicted_mate`, MPV-2.7) |
+
+One of them
+(`test_closure_reaches_all_parents...test_a_certified_line_upgrades_every_parent_standing_on_it`)
+was a baseline pass while `ingest_analysis` ran on v1. It is out of the
+baseline until the certificate path passes; `--update-baseline` puts it
+back once it does.
 
 Golden, fresh sample (5,148 cases, 135 MB): echo 5,147 clean (1 v1
 error); `docs/golden-report.md` has the classification of the climbs that

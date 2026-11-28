@@ -13,6 +13,7 @@ otherwise.  No maturin, no wheel: the module is only for the test suite.
 import argparse
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 
@@ -27,8 +28,10 @@ def main():
     parser.add_argument('--out', default=os.path.join(WORKSPACE, 'target', 'av2py'))
     args = parser.parse_args()
     profile = 'debug' if args.debug else 'release'
-    cmd = ['cargo', 'build', '-p', 'av2-py', '--features', 'extension-module',
-           '-j', str(args.jobs)]
+    # `AV2_CARGO` replaces `cargo` (a wrapper such as a build gate).
+    cargo = shlex.split(os.environ.get('AV2_CARGO', 'cargo'), posix=os.name != 'nt')
+    cmd = cargo + ['build', '--package', 'av2-py', '--features', 'extension-module',
+           '--jobs', str(args.jobs)]
     if not args.debug:
         cmd.append('--release')
     env = dict(os.environ)

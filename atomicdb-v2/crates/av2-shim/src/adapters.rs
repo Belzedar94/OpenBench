@@ -630,10 +630,25 @@ fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
     if let Some(v) = ctx.setting("ATOMICDB_SELECTOR").and_then(Value::as_str) {
         cfg.selector = if v.eq_ignore_ascii_case("pn") { av2_queue::SelectorMode::Pn } else { av2_queue::SelectorMode::Regret };
     }
+    cfg.limits = limits_from(ctx);
+    // `ingest.arm_rate(arm)` as the caller's settings give it (0 = off).
+    if let Some(rates) = ctx.extra.prepared.get("arm_rates").and_then(Value::as_object) {
+        for (arm, rate) in rates {
+            if let Some(r) = rate.as_u64() {
+                cfg.arm_rates.insert(arm.clone(), r as u32);
+            }
+        }
+    }
     let mut st = av2_queue::QueueState::new(cfg);
     let empty = Vec::new();
+    // v1's hourly rooms count the rows an arm created in the last hour.
+    let hour_ago = now_ms(ctx) - 3_600_000;
     for r in ctx.extra.prepared.get("tasks").and_then(Value::as_array).unwrap_or(&empty) {
         if let Some(t) = task_of(ctx, r) {
+            // A solve arm's hour counts its `SolveTask` rows (`queue_with_solves`).
+            if !t.arm.is_empty() && t.created >= hour_ago && !SOLVE_ARMS.contains(&t.arm.as_str()) {
+                st.import_arm_created(&t.arm, t.created);
+            }
             st.import_task(t);
         }
     }
@@ -643,23 +658,42 @@ fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
 /// Hand the deltas and events of a queue input back to v1: task rows to
 /// write (`prepare.write_tasks`), events as `DBEvent`s.
 fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
+    let deltas: Vec<&av2_queue::Delta> = applied.deltas.iter().collect();
+    let events: Vec<&av2_queue::Event> = applied.events.iter().collect();
+    queue_back_parts(ctx, &deltas, &events);
+}
+
+/// `queue_back` on a chosen part of an input's deltas and events.
+fn queue_back_parts(ctx: &mut Ctx<'_>, deltas: &[&av2_queue::Delta], events: &[&av2_queue::Event]) {
     let mut tasks = Vec::new();
     let mut dropped = Vec::new();
     let mut tombstones = Vec::new();
-    for d in &applied.deltas {
+    let mut solves = Vec::new();
+    for d in deltas {
         match d {
             av2_queue::Delta::Task { task } => tasks.push(task_json(ctx, task)),
             av2_queue::Delta::DropTask { id } => dropped.push(json!(id)),
             av2_queue::Delta::Dead { pos, dead: true, .. } => tombstones.push(json!(ctx.graph.key(PosId(*pos)))),
+            av2_queue::Delta::Solve { task } => solves.push(solve_json(ctx, task)),
             _ => {}
         }
     }
-    if !tasks.is_empty() || !dropped.is_empty() || !tombstones.is_empty() {
-        ctx.writes.insert("$tasks".into(), json!({"tasks": tasks, "dropped": dropped, "tombstones": tombstones}));
+    if !tasks.is_empty() || !dropped.is_empty() || !tombstones.is_empty() || !solves.is_empty() {
+        ctx.writes.insert("$tasks".into(), json!({"tasks": tasks, "dropped": dropped, "tombstones": tombstones, "solves": solves}));
     }
-    for e in &applied.events {
-        ctx.facts
-            .push(av2_facts::Fact::Opaque(av2_facts::Opaque { kind: e.kind.clone(), data: av2_facts::RawJson(e.payload.to_string()) }));
+    for e in events {
+        // The queue names positions by id in these payload fields (v1: the key).
+        let mut payload = e.payload.clone();
+        if let Some(m) = payload.as_object_mut() {
+            for field in ["key", "descent_key", "parent", "child", "position"] {
+                if let Some(id) = m.get(field).and_then(Value::as_u64)
+                    && id < av2_model::GraphRead::len(&*ctx.graph)
+                {
+                    m.insert(field.into(), json!(ctx.graph.key(PosId(id))));
+                }
+            }
+        }
+        ctx.facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque { kind: e.kind.clone(), data: av2_facts::RawJson(payload.to_string()) }));
     }
 }
 
@@ -667,16 +701,8 @@ fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
 /// only_if_missing=False, one_search=False, only_unexplored=False,
 /// background=False) -> status` on `av2-queue` (`Input::Request`).
 pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
-    queue_constants_hold(ctx)?;
     let pos = args.pos(ctx.graph, 0, "pos")?;
-    let subtree = ctx.constant("ingest", "SUBTREE_REQUEST_NODES").and_then(Value::as_u64);
-    if args.bool_or(4, "only_if_missing", false)? && subtree.is_some() && args.get(3, "budget_floor").and_then(Value::as_u64) == subtree {
-        // v1: "asking for both at once is a caller's bug".
-        return Err(EntryError::Raise("ValueError", "only_if_missing asks about this node, a subtree budget about the ones below".into()));
-    }
-    let now = ctx.extra.prepared.get("now_ms").and_then(Value::as_i64).unwrap_or(0);
     let req = av2_queue::RequestReq {
-        now,
         account: args.str_or(1, "requested_by", "")?.to_string(),
         pos: pos.0,
         route: args.str_or(2, "route", "")?.to_string(),
@@ -687,6 +713,13 @@ pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryEr
         background: args.bool_or(7, "background", false)?,
         ..Default::default()
     };
+    run_request(ctx, req)
+}
+
+/// One `Input::Request` on the call's queue; v1's `RequestOutcome` back.
+fn run_request(ctx: &mut Ctx<'_>, mut req: av2_queue::RequestReq) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
+    req.now = now_ms(ctx);
     let mut st = queue_of(ctx);
     let priority: std::collections::HashMap<u64, f64> = ctx
         .extra
@@ -706,11 +739,13 @@ pub fn request_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryEr
         // The queue's detail also carries the keys the view adds (`task`,
         // `priority`...) as nulls; `request_analysis` only attaches the ones
         // that say something.
-        // `saturated` is av2-queue's stand-in for the fall to
-        // `request_subtree` (Q-7.10, not ported): v1 runs the whole call.
-        av2_queue::Output::Request(out) if out.status == "saturated" => {
-            Err(EntryError::NotPorted("ingest.request_analysis (falls to request_subtree, Q-7.10)".into()))
-        }
+        av2_queue::Output::Expand { positions } => Ok(expand_answer(ctx, positions)),
+        // v1 raises before writing anything (the subtree budget with a flag
+        // that asks about the position itself).
+        av2_queue::Output::Request(out) if out.status == "refused" => Err(EntryError::Raise(
+            "ValueError",
+            "the subtree request buys searches below the position; only_if_missing and one_search ask about the position itself".into(),
+        )),
         av2_queue::Output::Request(out) => {
             const VIEW_KEYS: &[&str] = &["backed", "budget_nodes", "priority", "task", "task_state", "ahead", "retry_after"];
             let detail: serde_json::Map<String, Value> = out
@@ -936,16 +971,6 @@ pub fn enqueue_engine_debt(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, Entr
         )
     };
     queue_back(ctx, &applied);
-    let solves: Vec<Value> = applied
-        .deltas
-        .iter()
-        .filter_map(|d| if let av2_queue::Delta::Solve { task } = d { Some(solve_json(ctx, task)) } else { None })
-        .collect();
-    if !solves.is_empty() {
-        let mut w = ctx.writes.remove("$tasks").unwrap_or_else(|| json!({}));
-        w["solves"] = Value::Array(solves);
-        ctx.writes.insert("$tasks".into(), w);
-    }
     match &applied.output {
         av2_queue::Output::Made { count } => Ok(json!(count)),
         other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
@@ -1094,8 +1119,8 @@ fn priority_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
 }
 
 /// The rules constants `av2-rules` hard-codes (`config.rs`) rather than
-/// takes in `RulesConfig`.  A test that patches one (`BACKED_ECHO_PLIES =
-/// 10**9`, the defect's record) runs on v1.
+/// takes in `RulesConfig`.  A test that patches one
+/// (`BACKED_CYCLE_MAX_NODES = 0`) runs on v1.
 fn rules_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
     use av2_rules::config as r;
     // A spy on one of v1's loop internals records calls v2 never makes.
@@ -1111,7 +1136,6 @@ fn rules_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
     }
     let pinned: &[(&str, i64)] = &[
         ("BACKED_EPSILON_CP", r::BACKED_EPSILON_CP as i64),
-        ("BACKED_ECHO_PLIES", r::BACKED_ECHO_PLIES as i64),
         ("BACKED_GUARD_KEYS", r::BACKED_GUARD_KEYS as i64),
         ("CARRY_MAX_KEYS", r::CARRY_MAX_KEYS as i64),
         ("BACKED_CYCLE_MAX_PLIES", av2_rules::repetition::BACKED_CYCLE_MAX_PLIES as i64),
@@ -1135,3 +1159,486 @@ fn rules_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
     }
     Ok(())
 }
+
+/// A walk reached open positions that are not expanded (`Output::Expand`):
+/// nothing was changed; the bridge expands them with v1's `expand` and makes
+/// the same call again (`bridge._expand_and_retry`).
+fn expand_answer(ctx: &mut Ctx<'_>, positions: &[u64]) -> Value {
+    ctx.writes.clear();
+    ctx.facts.clear();
+    json!({"$expand": positions.iter().map(|&p| ctx.graph.key(PosId(p)).to_string()).collect::<Vec<_>>()})
+}
+
+/// `frontier::RuleLimits` from v1's constants as the caller has them (tests
+/// patch the frontier widths, the subtree bounds, `ADOPT_WAITING_MAX`, the
+/// `REQUEST_QUEUE_MAX` the adoption reads).
+fn limits_from(ctx: &Ctx<'_>) -> av2_queue::RuleLimits {
+    let mut l = av2_queue::RuleLimits::default();
+    let int = |m: &str, n: &str| ctx.constant(m, n).and_then(Value::as_i64);
+    if let Some(v) = int("ingest", "FRONTIER_OR_WIDTH") {
+        l.frontier_or_width = v.max(0) as usize;
+    }
+    if let Some(v) = int("ingest", "FRONTIER_BLIND_WIDTH") {
+        l.frontier_blind_width = v.max(0) as usize;
+    }
+    if let Some(v) = int("ingest", "FRONTIER_AND_CAP") {
+        l.frontier_and_cap = v.max(0) as usize;
+    }
+    if let Some(v) = int("ingest", "FRONTIER_CLICK_CAP") {
+        l.frontier_click_cap = v;
+    }
+    if let Some(v) = int("ingest", "FRONTIER_DESCENT_MAX_PLIES") {
+        l.descent_max_plies = v.max(0) as u32;
+    }
+    if let Some(v) = int("ingest", "SUBTREE_TASK_CAP") {
+        l.subtree_task_cap = v.max(0) as u64;
+    }
+    if let Some(v) = int("ingest", "SUBTREE_SCAN_CAP") {
+        l.subtree_scan_cap = v.max(0) as usize;
+    }
+    if let Some(v) = int("ingest", "SUBTREE_CHUNK") {
+        l.subtree_chunk = v.max(0) as usize;
+    }
+    if let Some(v) = int("views", "REQUEST_QUEUE_MAX") {
+        l.backlog_queue_max = v.max(0) as usize;
+    }
+    if let Some(v) = ctx.constant("backlog", "ADOPT_WAITING_MAX").and_then(Value::as_f64) {
+        l.adopt_waiting_max = v;
+    }
+    l
+}
+
+/// `ingest.request_subtree(pos, requested_by='', route='', background=False)`
+/// = `request_analysis(pos, ..., budget_floor=SUBTREE_REQUEST_NODES)` (v1
+/// calls it from there): av2-queue's Q-7.10 walk.
+pub fn request_subtree(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let subtree =
+        ctx.constant("ingest", "SUBTREE_REQUEST_NODES").and_then(Value::as_u64).unwrap_or(av2_queue::consts::SUBTREE_REQUEST_NODES);
+    let pos = args.pos(ctx.graph, 0, "pos")?;
+    let req = av2_queue::RequestReq {
+        account: args.str_or(1, "requested_by", "")?.to_string(),
+        pos: pos.0,
+        route: args.str_or(2, "route", "")?.to_string(),
+        budget_floor: Some(subtree),
+        background: args.bool_or(3, "background", false)?,
+        ..Default::default()
+    };
+    run_request(ctx, req)
+}
+
+/// The queue with v1's `SolveTask` rows imported (`prepare._solves`), and
+/// the solve arms' hourly logs.
+fn queue_with_solves(ctx: &Ctx<'_>) -> av2_queue::QueueState {
+    let priority = stored_priorities(ctx);
+    let mut st = queue_with_dead(ctx, &priority);
+    let hour_ago = now_ms(ctx) - 3_600_000;
+    let empty = Vec::new();
+    for r in ctx.extra.prepared.get("solves").and_then(Value::as_array).unwrap_or(&empty) {
+        if let Some(t) = solve_of(ctx, r) {
+            if !t.arm.is_empty() && t.created >= hour_ago {
+                st.import_arm_created(&t.arm, t.created);
+            }
+            st.import_solve(t);
+        }
+    }
+    st
+}
+
+/// Which arm of `Input::LandingArms` a v1 call stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum LandingArm {
+    Repair,
+    Autosolve,
+}
+
+/// `Input::LandingArms` runs the idle repair, then autosolve (Q-8.23), as
+/// `ingest_analysis` calls them; v1's tests call each alone.  The repair
+/// writes analysis tasks and autosolve solve tasks, and neither reads what
+/// the other wrote, so a call keeps the deltas and events of its own arm.
+fn landing_arm(ctx: &mut Ctx<'_>, pos: PosId, parents: Vec<u64>, arm: LandingArm) -> Result<Value, EntryError> {
+    queue_constants_hold(ctx)?;
+    let mut st = queue_with_solves(ctx);
+    let now = now_ms(ctx);
+    let applied = {
+        let env = av2_queue::GraphEnv::new(&*ctx.graph);
+        st.apply(&av2_queue::Input::LandingArms { now, pos: pos.0, parents }, &env, &mut av2_queue::NoRefill)
+    };
+    // Autosolve's receipts: its own kinds, and the arm-rate receipt of its arm.
+    let autosolve_event = |e: &av2_queue::Event| {
+        e.kind.starts_with("AUTOSOLVE") || e.payload.get("arm").and_then(Value::as_str) == Some(av2_queue::consts::ARM_AUTOSOLVE95)
+    };
+    let deltas: Vec<&av2_queue::Delta> = applied
+        .deltas
+        .iter()
+        .filter(|d| match d {
+            av2_queue::Delta::Solve { .. } => arm == LandingArm::Autosolve,
+            av2_queue::Delta::Task { .. } | av2_queue::Delta::DropTask { .. } | av2_queue::Delta::Dead { .. } => arm == LandingArm::Repair,
+            _ => false,
+        })
+        .collect();
+    let events: Vec<&av2_queue::Event> = applied.events.iter().filter(|e| autosolve_event(e) == (arm == LandingArm::Autosolve)).collect();
+    queue_back_parts(ctx, &deltas, &events);
+    match &applied.output {
+        av2_queue::Output::LandingArms { repaired, autosolved } => {
+            Ok(json!(if arm == LandingArm::Repair { *repaired } else { *autosolved }))
+        }
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `idle_repair.queue_from_landing(pos, parent_keys) -> repaired` (Q-10.26).
+pub fn idle_repair_from_landing(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let pos = args.pos(ctx.graph, 0, "pos")?;
+    let parents = known_positions(ctx, args, 1, "parent_keys")?.into_iter().map(|p| p.0).collect();
+    landing_arm(ctx, pos, parents, LandingArm::Repair)
+}
+
+/// `autosolve.queue_from_landing(pos) -> passes` (SOL-4.7).
+pub fn autosolve_from_landing(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let pos = args.pos(ctx.graph, 0, "pos")?;
+    landing_arm(ctx, pos, Vec::new(), LandingArm::Autosolve)
+}
+
+// ------------------------------------------------ pure helpers of the arms
+
+/// `idle_repair.shallow_showcase(last_analysis) -> nodes | None` (Q-10.20).
+pub fn shallow_showcase(_ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    Ok(json!(av2_queue::repair::shallow_showcase(args.get(0, "last_analysis"))))
+}
+
+/// `idle_repair.repair_budget(searched, interior=False) -> budget | None`
+/// (Q-10.21); `ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS` as the caller has it.
+pub fn repair_budget(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let searched = args.i64_or(0, "searched", 0)?.max(0) as u64;
+    let interior = args.bool_or(1, "interior", false)?;
+    let deep = ctx.setting("ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS").and_then(Value::as_bool).unwrap_or(false);
+    Ok(json!(av2_queue::repair::repair_budget(searched, interior, deep)))
+}
+
+/// `autosolve.mate_goal(line) -> goal | None` (SOL-4.1).
+pub fn mate_goal(_ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    Ok(json!(args.get(0, "line").and_then(av2_queue::autosolve::mate_goal_of)))
+}
+
+/// `autosolve.claims(last_analysis) -> (own goal, [(move, goal)])` (SOL-4.2).
+pub fn claims(_ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let (own, moves) = av2_queue::autosolve::claims(args.get(0, "last_analysis"));
+    let moves: Vec<Value> = moves.into_iter().map(|(m, g)| json!({"$tuple": [m, g]})).collect();
+    Ok(json!({"$tuple": [own, moves]}))
+}
+
+/// `sweep.qualifies(pos) -> bool` (Q-10.1).
+/// A pure entry: the position comes whole (`{"$model": ..., "fields": ...}`,
+/// it may not be saved, as in v1's `SimpleTestCase`).
+pub fn sweep_qualifies(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let Some(f) = args.require(0, "pos")?.get("fields") else {
+        let pos = args.pos(ctx.graph, 0, "pos")?;
+        let env = av2_queue::GraphEnv::new(&*ctx.graph);
+        return Ok(json!(av2_queue::sweep::qualifies(&av2_queue::QueueEnv::pos(&env, pos.0))));
+    };
+    // v1: `pos.status != 'UNKNOWN'` -> False, whatever the other value is.
+    if f.get("status").and_then(Value::as_str) != Some("UNKNOWN") {
+        return Ok(json!(false));
+    }
+    let cp = |k: &str| f.get(k).and_then(Value::as_i64).map(|v| v as i32);
+    let info = av2_queue::PosInfo {
+        exists: true,
+        status: av2_model::Status::Unknown,
+        visits: f.get("visits").and_then(Value::as_i64).unwrap_or(0) as i32,
+        nodes_invested: f.get("nodes_invested").and_then(Value::as_u64).unwrap_or(0),
+        eval_cp: cp("eval_cp"),
+        backed_eval: cp("backed_eval"),
+        white_to_move: f.get("fen").and_then(Value::as_str).and_then(|s| s.split_whitespace().nth(1)) == Some("w"),
+        ..Default::default()
+    };
+    Ok(json!(av2_queue::sweep::qualifies(&info)))
+}
+
+// ------------------------------------------------------------ backlogs
+
+fn item_state(s: &str) -> av2_queue::ItemState {
+    match s {
+        "adopted" => av2_queue::ItemState::Adopted,
+        "dropped" => av2_queue::ItemState::Dropped,
+        "held" => av2_queue::ItemState::Held,
+        _ => av2_queue::ItemState::Open,
+    }
+}
+
+fn item_state_v1(s: &av2_queue::ItemState) -> &'static str {
+    match s {
+        av2_queue::ItemState::Open => "open",
+        av2_queue::ItemState::Adopted => "adopted",
+        av2_queue::ItemState::Dropped => "dropped",
+        av2_queue::ItemState::Held => "held",
+    }
+}
+
+/// The queue with v1's `BacklogItem` and `BacklogSubscription` rows
+/// (`prepare._backlog`).  A row on a position v2 does not know cannot be
+/// represented (the queue names positions by id): an OPEN or HELD one would
+/// be read by the call, so the call runs on v1.
+fn queue_with_backlog(ctx: &Ctx<'_>) -> Result<av2_queue::QueueState, EntryError> {
+    queue_constants_hold(ctx)?;
+    let priority = stored_priorities(ctx);
+    let mut st = queue_with_dead(ctx, &priority);
+    let empty = Vec::new();
+    let s = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    for r in ctx.extra.prepared.get("backlog_items").and_then(Value::as_array).unwrap_or(&empty) {
+        let key = s(r, "position_key");
+        let state = item_state(&s(r, "state"));
+        let Some(pos) = ctx.graph.id(&key) else {
+            if matches!(state, av2_queue::ItemState::Open | av2_queue::ItemState::Held) {
+                return Err(EntryError::NotPorted(format!("a backlog row on a position v2 does not have ({key})")));
+            }
+            continue;
+        };
+        st.import_backlog_item(av2_queue::BacklogItem {
+            id: r.get("id").and_then(Value::as_u64).unwrap_or(0),
+            backlog: s(r, "backlog"),
+            pos: pos.0,
+            state,
+            reason: s(r, "reason"),
+            adopted_by: s(r, "adopted_by"),
+            adopted_at: r.get("adopted_at").and_then(Value::as_i64),
+            task: r.get("task_id").and_then(Value::as_u64),
+            added: r.get("added").and_then(Value::as_i64).unwrap_or(0),
+        });
+    }
+    for r in ctx.extra.prepared.get("backlog_subs").and_then(Value::as_array).unwrap_or(&empty) {
+        st.import_backlog_sub(av2_queue::BacklogSub {
+            id: r.get("id").and_then(Value::as_u64).unwrap_or(0),
+            username: s(r, "username"),
+            backlog: s(r, "backlog"),
+            batch_size: r.get("batch_size").and_then(Value::as_i64).unwrap_or(0),
+            active: r.get("active").and_then(Value::as_bool).unwrap_or(false),
+            created: r.get("created").and_then(Value::as_i64).unwrap_or(0),
+            checked_at: r.get("checked_at").and_then(Value::as_i64),
+            last_status: s(r, "last_status"),
+            adopted_total: r.get("adopted_total").and_then(Value::as_u64).unwrap_or(0),
+        });
+    }
+    Ok(st)
+}
+
+/// `queue_back` plus the backlog rows (`$backlog`, written by
+/// `prepare.write_backlog` after the tasks, so a new task id maps).
+fn backlog_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
+    queue_back(ctx, applied);
+    let mut items = Vec::new();
+    let mut subs = Vec::new();
+    for d in &applied.deltas {
+        match d {
+            av2_queue::Delta::BacklogItem { item } => items.push(json!({
+                "id": item.id, "backlog": item.backlog, "position_key": ctx.graph.key(PosId(item.pos)),
+                "state": item_state_v1(&item.state), "reason": item.reason, "adopted_by": item.adopted_by,
+                "adopted_at": item.adopted_at, "task_id": item.task, "added": item.added,
+            })),
+            av2_queue::Delta::BacklogSub { sub } => subs.push(json!({
+                "id": sub.id, "username": sub.username, "backlog": sub.backlog, "batch_size": sub.batch_size,
+                "active": sub.active, "created": sub.created, "checked_at": sub.checked_at,
+                "last_status": sub.last_status, "adopted_total": sub.adopted_total,
+            })),
+            _ => {}
+        }
+    }
+    if !items.is_empty() || !subs.is_empty() {
+        ctx.writes.insert("$backlog".into(), json!({"items": items, "subs": subs}));
+    }
+}
+
+fn run_backlog(ctx: &mut Ctx<'_>, input: av2_queue::Input) -> Result<av2_queue::Applied, EntryError> {
+    let mut st = queue_with_backlog(ctx)?;
+    let legal = legal_counts(ctx);
+    let applied = {
+        let env = ShimEnv { inner: av2_queue::GraphEnv::new(&*ctx.graph), legal: &legal };
+        st.apply(&input, &env, &mut av2_queue::NoRefill)
+    };
+    backlog_back(ctx, &applied);
+    Ok(applied)
+}
+
+fn bad_backlog(name: &str) -> EntryError {
+    EntryError::Raise("ValueError", format!("unknown backlog {name:?}"))
+}
+
+/// `backlog.load_keys(backlog, keys, chunk=2000) -> (added, already there,
+/// invalid)` (Q-6.42).  Keys are checked here as v1 does (stripped, lower
+/// case, 64 hex); a valid key v2 has no position for runs the call on v1.
+pub fn backlog_load_keys(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let backlog = args.str_or(0, "backlog", "")?.to_string();
+    let keys = crate::registry::items(args.require(1, "keys")?)?;
+    let mut invalid = 0usize;
+    let mut positions = Vec::new();
+    for k in keys {
+        let Some(k) = k.as_str() else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        if k.is_empty() {
+            continue;
+        }
+        if k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit()) {
+            invalid += 1;
+            continue;
+        }
+        match ctx.graph.id(&k) {
+            Some(id) => positions.push(id.0),
+            None => return Err(EntryError::NotPorted(format!("backlog key without a position in v2 ({k})"))),
+        }
+    }
+    let now = now_ms(ctx);
+    let applied = run_backlog(ctx, av2_queue::Input::BacklogLoad { now, backlog: backlog.clone(), positions })?;
+    match &applied.output {
+        av2_queue::Output::Loaded { added, known } => {
+            if *added > 0 {
+                let mut w = ctx.writes.remove("$backlog").unwrap_or_else(|| json!({}));
+                w["clear_counts"] = json!(true);
+                ctx.writes.insert("$backlog".into(), w);
+            }
+            Ok(json!({"$tuple": [added, known, invalid]}))
+        }
+        av2_queue::Output::Status { .. } => Err(bad_backlog(&backlog)),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `backlog.adopt(username, backlog, size) -> Adoption` (Q-6.42).
+pub fn backlog_adopt(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let account = args.str_or(0, "username", "")?.to_string();
+    let backlog = args.str_or(1, "backlog", "")?.to_string();
+    let size = args.i64_or(2, "size", 0)?;
+    let now = now_ms(ctx);
+    let applied = run_backlog(ctx, av2_queue::Input::BacklogAdopt { now, account, backlog, size })?;
+    match &applied.output {
+        av2_queue::Output::Adoption(a) => Ok(json!({"$new": "backlog.Adoption", "kwargs": {
+            "status": a.status, "adopted": a.adopted, "dropped": a.dropped,
+            "task_ids": a.task_ids.iter().map(|id| json!({"$task_id": id})).collect::<Vec<_>>(),
+            "held": a.held, "places": a.places,
+        }})),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `backlog.subscribe(username, backlog, size) -> status` (Q-6.45).
+pub fn backlog_subscribe(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let account = args.str_or(0, "username", "")?.to_string();
+    let backlog = args.str_or(1, "backlog", "")?.to_string();
+    let size = args.i64_or(2, "size", 0)?;
+    let now = now_ms(ctx);
+    let applied = run_backlog(ctx, av2_queue::Input::BacklogSubscribe { now, account, backlog, size })?;
+    status_of(&applied)
+}
+
+/// `backlog.unsubscribe(username, backlog) -> status` (Q-6.45).
+pub fn backlog_unsubscribe(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    let account = args.str_or(0, "username", "")?.to_string();
+    let backlog = args.str_or(1, "backlog", "")?.to_string();
+    let now = now_ms(ctx);
+    let applied = run_backlog(ctx, av2_queue::Input::BacklogUnsubscribe { now, account, backlog })?;
+    status_of(&applied)
+}
+
+fn status_of(applied: &av2_queue::Applied) -> Result<Value, EntryError> {
+    match &applied.output {
+        av2_queue::Output::Status { status } => Ok(json!(status)),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `backlog.top_up(max_subscriptions=None, seconds=None) -> summary`
+/// (Q-6.45).  `seconds` (v1's wall-clock cut) has no meaning on v2 (D1: a
+/// step budget); a call that passes one runs on v1.
+pub fn backlog_top_up(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
+    if !matches!(args.get(1, "seconds"), None | Some(Value::Null)) {
+        return Err(EntryError::NotPorted("backlog.top_up(seconds=...) (D1)".into()));
+    }
+    // A test that wraps `adopt` acts between two steps of the pass (an untick
+    // in flight): a second writer, which v2 does not have.
+    if ctx.spied("backlog", "adopt") {
+        return Err(EntryError::NotPorted("backlog.adopt replaced by the test (a write inside the pass)".into()));
+    }
+    let max_subscriptions = match args.get(0, "max_subscriptions") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| EntryError::BadArgs(format!("max_subscriptions: {v}")))? as usize),
+    };
+    let active_accounts: Vec<String> = ctx
+        .extra
+        .prepared
+        .get("active_accounts")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let now = now_ms(ctx);
+    let applied = run_backlog(ctx, av2_queue::Input::BacklogTopUp { now, active_accounts, max_subscriptions, step_budget: None })?;
+    match &applied.output {
+        av2_queue::Output::TopUp(s) => Ok(serde_json::to_value(s).unwrap_or(Value::Null)),
+        other => Err(EntryError::BadArgs(format!("unexpected queue output {other:?}"))),
+    }
+}
+
+/// `len(logic.legal_moves(fen))` per position, as the preparer read it
+/// (`legal_counts`): v1 counts the moves of the FEN, `GraphEnv` counts the
+/// edges and knows nothing of a position that is not expanded.
+fn legal_counts(ctx: &Ctx<'_>) -> std::collections::HashMap<u64, usize> {
+    ctx.extra
+        .prepared
+        .get("legal_counts")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((ctx.graph.id(k)?.0, v.as_u64()? as usize))).collect())
+        .unwrap_or_default()
+}
+
+/// `GraphEnv` with v1's legal-move counts.
+struct ShimEnv<'a, G: av2_model::GraphRead + ?Sized> {
+    inner: av2_queue::GraphEnv<'a, G>,
+    legal: &'a std::collections::HashMap<u64, usize>,
+}
+
+impl<G: av2_model::GraphRead + ?Sized> av2_queue::QueueEnv for ShimEnv<'_, G> {
+    fn pos(&self, pos: u64) -> av2_queue::PosInfo {
+        self.inner.pos(pos)
+    }
+    fn status(&self, pos: u64) -> av2_model::Status {
+        self.inner.status(pos)
+    }
+    fn visits(&self, pos: u64) -> i32 {
+        self.inner.visits(pos)
+    }
+    fn campaign(&self, pos: u64) -> u32 {
+        self.inner.campaign(pos)
+    }
+    fn tb_applicable(&self, pos: u64) -> bool {
+        self.inner.tb_applicable(pos)
+    }
+    fn children(&self, pos: u64) -> Vec<(String, u64)> {
+        self.inner.children(pos)
+    }
+    fn parents(&self, pos: u64) -> Vec<u64> {
+        self.inner.parents(pos)
+    }
+    fn server_tables_cover(&self, pos: u64) -> bool {
+        self.inner.server_tables_cover(pos)
+    }
+    fn queue_rank(&self, pos: u64) -> f64 {
+        self.inner.queue_rank(pos)
+    }
+    fn computed_priority(&self, pos: u64) -> Option<f64> {
+        self.inner.computed_priority(pos)
+    }
+    fn ladder(&self, pos: u64) -> av2_queue::Ladder {
+        self.inner.ladder(pos)
+    }
+    fn analysis(&self, pos: u64) -> Option<Value> {
+        self.inner.analysis(pos)
+    }
+    fn analysis_passes(&self, pos: u64) -> Option<Value> {
+        self.inner.analysis_passes(pos)
+    }
+    fn best_move(&self, pos: u64) -> Option<String> {
+        self.inner.best_move(pos)
+    }
+    fn legal_move_count(&self, pos: u64) -> Option<usize> {
+        self.legal.get(&pos).copied().or_else(|| self.inner.legal_move_count(pos))
+    }
+}
+/// The arms whose rows are `SolveTask`s.
+const SOLVE_ARMS: &[&str] = &[av2_queue::consts::ARM_AUTOSOLVE95, av2_queue::consts::ARM_DEBT, av2_queue::consts::ARM_FRAGILE];
