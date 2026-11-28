@@ -87,7 +87,18 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
     if ctx.stubbed("ingest", "_rows_that_wait") {
         cfg.waiting = false;
     }
+    cfg.echo_plies = echo_plies(ctx);
     cfg
+}
+
+/// `ingest.BACKED_ECHO_PLIES` as the caller had it (a test sets it to
+/// `10 ** 9` to switch the cut off; stored plies are 16-bit, so anything
+/// above saturates).
+fn echo_plies(ctx: &Ctx<'_>) -> u16 {
+    match ctx.constant("ingest", "BACKED_ECHO_PLIES").and_then(Value::as_u64) {
+        Some(v) => v.min(u16::MAX as u64) as u16,
+        None => av2_rules::config::BACKED_ECHO_PLIES,
+    }
 }
 
 /// v1's loop rules with the budgets the caller had (D1: one second of
@@ -107,6 +118,7 @@ pub fn loops_from(ctx: &Ctx<'_>) -> V1Loops {
     if ctx.stubbed("ingest", "_loop_at_best_exit") {
         costs.loop_budget = 0;
     }
+    costs.echo_plies = echo_plies(ctx);
     V1Loops::with_costs(costs)
 }
 

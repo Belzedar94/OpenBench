@@ -122,7 +122,7 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 |---|---|---|---|---|
 | BKD-1.1 decided child | `backed::child_contribution` | yes | `test_backup_echo.py::ContributionTests::test_a_proven_child_is_never_an_echo`, `test_backed_eval.py::BackedGuardTests::test_solved_children_enter_with_their_truth_value` | none |
 | BKD-1.2 open child | `backed::child_contribution` | yes | `ContributionTests` 4/4, `test_quality_tolerance.py` | none |
-| BKD-1.3 echo | `config::BACKED_ECHO_PLIES` | yes | `ContributionTests::test_an_echo_is_read_as_the_childs_own_measure`; the two `EchoFamilyTests` need the best-exit rule (LOOP-4, step 14) | The echo bound is a constant (v1's test patches it). |
+| BKD-1.3 echo | `backed::child_contribution_with`, `RulesConfig::echo_plies` (default `config::BACKED_ECHO_PLIES`) | yes | `ContributionTests::test_an_echo_is_read_as_the_childs_own_measure`; `EchoFamilyTests` (the one that sets `BACKED_ECHO_PLIES = 10 ** 9` runs through the shim's config) | The bound is configuration: `RulesConfig::echo_plies` for the ascent, `LoopCosts::echo_plies` for the children the loop rules re-read (kept equal; the shim sets both from v1's constant).  `stale_backed_rows` keeps the default. |
 | BKD-2.1 comparisons, quality tolerance | `conv::better_for_mover`, `backed::BACKED_QUALITY_TOLERANCE_DEN` | yes | `test_quality_tolerance.py` 17/17, ties tests | `quality < own * 0.5` is computed exactly as `2 * quality < own` (same answers for integers). |
 | BKD-3.1 `is_floor` | `backed::is_floor` | yes | `test_backprop_floor.py::FloorTests` 8/8 | none |
 | BKD-3.2 `_showcase_lines` | `backed::showcase_of` | yes | unit, FloorTests | A head that is not a UCI move is dropped (it can name no child, so no comparison changes). |
@@ -237,8 +237,10 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 
 Skipped (with reasons in the test files): tests through views, the API,
 commands, query counts; `WaitingTests::test_the_wheel_of_the_report_in_miniature`
-(patches `_rows_that_wait` away); the echo test that patches
-`BACKED_ECHO_PLIES`; the request deadline of `line_moves` (read side).
+(patches `_rows_that_wait` away: since #364 the shim honours it as
+`RulesConfig::waiting`); the echo test that patches `BACKED_ECHO_PLIES`:
+honoured since `RulesConfig::echo_plies`; the request deadline of
+`line_moves` (read side, `av2-view`).
 
 ### D1 calibration: the two wall-clock budgets as counted steps
 
@@ -578,3 +580,13 @@ here instead of code to avoid touching that work.  Number proposed: EXP-1.2.
   node born on a click: after its links, before the parent's edge; the climb
   runs after both).  Determinism: the conditional update makes concurrent
   markers idempotent; in the single-writer v2 it is a plain check-and-set.
+
+## Documented deviations (expected differences for the shadow differ)
+
+Differences between v1 and v2 that are decided and expected.  A shadow
+run that compares v2's writes with v1's (agent `shadow-diff`) classifies a
+difference by these signatures before calling it a failure.
+
+| Id | Rule | Signature (machine-checkable, on the rows after the batch) | Decision |
+|---|---|---|---|
+| DEV-DTM-1 | DTM-1.1 `mate_distance_refresh` | P is decisive with `mate_in = m` in **both** v1 and v2 and P's `best_move` differs; with `C1` = the child of v1's `best_move` and `C2` = the child of v2's `best_move`: `C1.status == P.status` and `C1.mate_in != m - 1` (v1's row is inconsistent: its move does not give its distance), while `C2.status == P.status` and `C2.mate_in == m - 1`.  The `backed_move` of P may differ in the same way (the ascent ties on the decided child). | Owner, 28-Nov: keep. A v1 row whose `best_move` contradicts its `mate_in` is a v1 bug, and bug fixes are allowed under the freeze.  Seen in the fresh golden sample: `…5027665` (v1 27 next to a mate in 31 through c5c6; v2 f5g6), `…5868353` (v1 13 next to c1c8, a mate in 15; v2 c1d1). |
