@@ -138,6 +138,10 @@ impl QueueState {
                 self.reset_backlog_state(*arm);
                 Output::Ok
             }
+            Input::DisputedReanalysis { now, pos } => {
+                let (task, created) = self.disputed_reanalysis(*pos, *now, env);
+                Output::Reanalysis { task, created }
+            }
         };
         let (deltas, events, ladder) = self.finish();
         Applied { output, deltas, events, ladder }

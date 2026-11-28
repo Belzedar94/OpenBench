@@ -259,6 +259,23 @@ pub struct SolveVerdict {
     /// The rejection reason when PROVED does not verify.
     #[serde(default)]
     pub reason: String,
+    /// The rest of `av2_prepare::verdict::Prepared::task_fields()` (the writer
+    /// copies them field for field): written on the task only when verified,
+    /// as v1 does.
+    #[serde(default)]
+    pub certificate_bytes: u64,
+    #[serde(default)]
+    pub certificate_nodes: u64,
+    #[serde(default)]
+    pub certificate_format: String,
+    #[serde(default)]
+    pub survival_tau: Option<i64>,
+    #[serde(default)]
+    pub survival_states: Option<u64>,
+    /// The certificate itself, stored by the writer as a blob (`BlobRef` id,
+    /// 0 = none); v1 keeps the bytes in `SolveTask.certificate`.
+    #[serde(default)]
+    pub certificate: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -280,6 +297,15 @@ pub struct SolveSubmitReq {
     pub elapsed: f64,
     #[serde(default)]
     pub solver_build: String,
+    /// `pn` / `dn` posted by the solver (advisory, v1 `as_int`).
+    #[serde(default)]
+    pub advisory_pn: Option<i64>,
+    #[serde(default)]
+    pub advisory_dn: Option<i64>,
+    /// Fortress telemetry (`fortress_*` fields, already clamped to
+    /// `[0, 1e9]` by the door); `None` or empty leaves the column alone.
+    #[serde(default)]
+    pub telemetry: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -573,6 +599,13 @@ pub enum Input {
         now: Ms,
         arm: crate::arm_state::WalkArm,
     },
+    /// REV-3.1 `_queue_disputed_reanalysis(pos)`: the 2B / multipv-2 follow-up
+    /// of a refuted witness (the rules' `plan_disputed_reanalysis` decides
+    /// when: MPV-2.7 new dispute, REV-1.1 revocation).
+    DisputedReanalysis {
+        now: Ms,
+        pos: u64,
+    },
 }
 
 impl Input {
@@ -616,7 +649,8 @@ impl Input {
             | Input::Backfill { now }
             | Input::BacklogLoadClearWins { now, .. }
             | Input::BacklogTier { now, .. }
-            | Input::ResetBacklogState { now, .. } => *now,
+            | Input::ResetBacklogState { now, .. }
+            | Input::DisputedReanalysis { now, .. } => *now,
         }
     }
 }
@@ -697,5 +731,10 @@ pub enum Output {
         held: usize,
         opened: usize,
         dropped: usize,
+    },
+    /// REV-3.1: the task raised (`created` false) or created.
+    Reanalysis {
+        task: u64,
+        created: bool,
     },
 }
