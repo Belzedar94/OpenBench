@@ -512,6 +512,43 @@ fn a_tie_between_verified_witnesses_takes_the_first_edge() {
     assert_eq!(got, (Some(1), mv("a2a3")));
 }
 
+/// Golden case belzedar-3628836-1795856833442-37e361 (DTM-1.1 deviation):
+/// the node stood on b1c3 (a mate in 20 below) and already says 19, which
+/// a2a3's mate in 18 gives; b1c3's line went to 18 and back to 20 within
+/// the batch.  v1's rule keeps the stored move when the distance does not
+/// change and the better child is not certified, which leaves a mate in 19
+/// pointing at a mate in 20.  The port keeps the stored move only while its
+/// own child still gives the distance.
+#[test]
+fn a_stored_move_that_no_longer_gives_the_distance_is_replaced() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3", "g8f6"]));
+    f.closed(node, WhiteWin, Minimax, Proof::Engine, Some(19), Some(90), "b1c3");
+    let shorter = f.child(node, "a2a3");
+    let stale = f.child(node, "b1c3");
+    f.closed(shorter, WhiteWin, MatePv, Proof::Engine, Some(18), Some(90), "");
+    f.closed(stale, WhiteWin, MatePv, Proof::Engine, Some(20), Some(90), "");
+    let kids = f.kids(node);
+    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, DtmOpts::default());
+    assert_eq!(got, (Some(19), mv("a2a3")));
+}
+
+/// The other half of the same rule, as v1: a stored move whose child gives
+/// the distance too stays, certified or not (no churn between equals).
+#[test]
+fn a_stored_move_that_still_gives_the_distance_stays() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3", "g8f6"]));
+    f.closed(node, WhiteWin, Minimax, Proof::Engine, Some(19), Some(90), "b1c3");
+    let first = f.child(node, "a2a3");
+    let stored = f.child(node, "b1c3");
+    f.closed(first, WhiteWin, MatePv, Proof::Engine, Some(18), Some(90), "");
+    f.closed(stored, WhiteWin, MatePv, Proof::Engine, Some(18), Some(90), "");
+    let kids = f.kids(node);
+    let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, DtmOpts::default());
+    assert_eq!(got, (Some(19), mv("b1c3")));
+}
+
 // ------------------------------------------------------------ test_mate_distance_cycles.py (DTM-3.1)
 
 const OWN_LINE: &str = "e7e5 f3e5 d7d6 e5f7 e8f7 d1e2 f7g6 e2e4 g6h6";
