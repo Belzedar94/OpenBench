@@ -122,7 +122,31 @@ pub enum Delta {
     Config {
         config: Box<QueueConfig>,
     },
+    /// Sweep plan and cursor, history-walk cursors (`arm_state`).
+    Arms {
+        delta: crate::arm_state::ArmDelta,
+    },
+    /// A community backlog row (Q-6.42), whole.
+    BacklogItem {
+        item: Box<crate::backlog::BacklogItem>,
+    },
+    /// A backlog subscription (Q-6.45), whole.
+    BacklogSub {
+        sub: Box<crate::backlog::BacklogSub>,
+    },
+    /// A searched COMPLETED row of a remembered arm left memory
+    /// (`state::REMEMBERED_ARMS`): the fact that it ran stays.
+    ArmSearched {
+        pos: u64,
+        arm: String,
+    },
 }
+
+/// Arms whose searched COMPLETED rows a rule asks about forever, so the
+/// fact survives retention (`prune`): `idle_repair._already_repaired`
+/// (`repair`) and `backlog._already_deep` (`deep25`), both read by the
+/// backlog verdicts (Q-6.43).
+pub const REMEMBERED_ARMS: &[&str] = &[ARM_REPAIR, crate::backlog::DEEP_ARM];
 
 /// A log entry for the projection (v1 `DBEvent`), produced by an input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,6 +204,10 @@ pub(crate) struct TxLog {
     pub sweep: bool,
     pub config: bool,
     pub events: Vec<Event>,
+    pub arms_state: crate::arm_state::ArmTx,
+    pub backlog_items: BTreeSet<u64>,
+    pub backlog_subs: BTreeSet<u64>,
+    pub arm_searched: BTreeSet<(u64, String)>,
 }
 
 /// The queue: see the module documentation.
@@ -202,6 +230,13 @@ pub struct QueueState {
     pub(crate) sweep_waiting: Option<(bool, Ms)>,
     pub(crate) idx: Indexes,
     pub(crate) tx: TxLog,
+    /// Sweep plan/cursor, history-walk cursors (Q-10, SOL-4.8).
+    pub(crate) arms: crate::arm_state::ArmState,
+    /// Community backlogs and subscriptions (Q-6.42..Q-6.45).
+    pub(crate) backlog: crate::backlog::Backlogs,
+    /// `(position, arm)` of searched COMPLETED rows of `REMEMBERED_ARMS`
+    /// folded out of memory.
+    pub(crate) arm_searched: BTreeSet<(u64, String)>,
 }
 
 /// Serialised form of the whole state (snapshot next to a checkpoint).
@@ -223,10 +258,22 @@ struct Snapshot {
     next_solve: u64,
     sweep_leases: u64,
     sweep_waiting: Option<(bool, Ms)>,
+    #[serde(default)]
+    arms: crate::arm_state::ArmState,
+    #[serde(default)]
+    backlog_items: Vec<crate::backlog::BacklogItem>,
+    #[serde(default)]
+    backlog_subs: Vec<crate::backlog::BacklogSub>,
+    #[serde(default)]
+    arm_searched: Vec<(u64, String)>,
 }
 
 /// 2: the folded ladder moved to the ext record (it is graph data now).
-const SNAPSHOT_FORMAT: u32 = 2;
+/// 3: the arms' writer state (`arms`), the community backlogs and
+/// subscriptions, the remembered searched arms (`arm_searched`); a format-2
+/// snapshot restores with them empty.
+const SNAPSHOT_FORMAT: u32 = 3;
+const SNAPSHOT_FORMATS_READ: [u32; 2] = [2, 3];
 
 impl QueueState {
     pub fn new(config: QueueConfig) -> QueueState {
@@ -604,6 +651,20 @@ impl QueueState {
         if tx.counters {
             out.push(Delta::Counters { next_task: self.next_task, next_solve: self.next_solve, sweep_leases: self.sweep_leases });
         }
+        out.extend(self.arms.deltas(&tx.arms_state).into_iter().map(|delta| Delta::Arms { delta }));
+        for id in tx.backlog_items {
+            if let Some(item) = self.backlog.items.get(&id) {
+                out.push(Delta::BacklogItem { item: Box::new(item.clone()) });
+            }
+        }
+        for id in tx.backlog_subs {
+            if let Some(sub) = self.backlog.subs.get(&id) {
+                out.push(Delta::BacklogSub { sub: Box::new(sub.clone()) });
+            }
+        }
+        for (pos, arm) in tx.arm_searched {
+            out.push(Delta::ArmSearched { pos, arm });
+        }
         (out, tx.events, tx.ladder.into_iter().collect())
     }
 
@@ -670,6 +731,12 @@ impl QueueState {
                 }
                 Delta::SweepWaiting { waiting } => self.sweep_waiting = *waiting,
                 Delta::Config { config } => self.config = (**config).clone(),
+                Delta::Arms { delta } => self.arms.apply(delta),
+                Delta::BacklogItem { item } => self.backlog.put_item((**item).clone()),
+                Delta::BacklogSub { sub } => self.backlog.put_sub((**sub).clone()),
+                Delta::ArmSearched { pos, arm } => {
+                    self.arm_searched.insert((*pos, arm.clone()));
+                }
             }
         }
         self.tx = TxLog::default();
@@ -694,13 +761,17 @@ impl QueueState {
             next_solve: self.next_solve,
             sweep_leases: self.sweep_leases,
             sweep_waiting: self.sweep_waiting,
+            arms: self.arms.clone(),
+            backlog_items: self.backlog.items.values().cloned().collect(),
+            backlog_subs: self.backlog.subs.values().cloned().collect(),
+            arm_searched: self.arm_searched.iter().cloned().collect(),
         };
         serde_json::to_vec(&snap).expect("snapshot serialises")
     }
 
     pub fn restore(bytes: &[u8]) -> Result<QueueState, String> {
         let s: Snapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        if s.format != SNAPSHOT_FORMAT {
+        if !SNAPSHOT_FORMATS_READ.contains(&s.format) {
             return Err(format!("queue snapshot format {} (expected {SNAPSHOT_FORMAT})", s.format));
         }
         let mut q = QueueState::new(s.config);
@@ -723,6 +794,14 @@ impl QueueState {
         q.next_solve = s.next_solve;
         q.sweep_leases = s.sweep_leases;
         q.sweep_waiting = s.sweep_waiting;
+        q.arms = s.arms;
+        for item in s.backlog_items {
+            q.backlog.put_item(item);
+        }
+        for sub in s.backlog_subs {
+            q.backlog.put_sub(sub);
+        }
+        q.arm_searched = s.arm_searched.into_iter().collect();
         Ok(q)
     }
 
@@ -746,6 +825,9 @@ impl QueueState {
     }
     pub fn import_solve(&mut self, s: SolveTask) {
         self.next_solve = self.next_solve.max(s.id + 1);
+        if let Some(old) = self.solves.remove(&s.id) {
+            self.unindex_solve(&old);
+        }
         self.index_solve(&s);
         self.solves.insert(s.id, s);
     }
@@ -760,6 +842,19 @@ impl QueueState {
     }
     pub fn import_ping(&mut self, machine: &str, user: &str, p: Ping) {
         self.pings.insert((machine.to_string(), user.to_string()), p);
+    }
+    /// A v1 `BacklogItem` row (migration).
+    pub fn import_backlog_item(&mut self, item: crate::backlog::BacklogItem) {
+        self.backlog.put_item(item);
+    }
+    /// A v1 `BacklogSubscription` row (migration).
+    pub fn import_backlog_sub(&mut self, sub: crate::backlog::BacklogSub) {
+        self.backlog.put_sub(sub);
+    }
+    /// A searched COMPLETED v1 row of a `REMEMBERED_ARMS` arm that is not
+    /// imported as a task (migration: `export.sql` must list them).
+    pub fn import_arm_searched(&mut self, pos: u64, arm: &str) {
+        self.arm_searched.insert((pos, arm.to_string()));
     }
 
     // ------------------------------------------------------------ backfill (Q-3.25)
@@ -830,6 +925,12 @@ impl QueueState {
             let l = self.tx.ladder.entry(t.pos).or_insert(base);
             l.merge(&base);
             l.fold(&t);
+            if t.nodes_searched > 0 && REMEMBERED_ARMS.contains(&t.arm.as_str()) {
+                let key = (t.pos, t.arm.clone());
+                if self.arm_searched.insert(key.clone()) {
+                    self.tx.arm_searched.insert(key);
+                }
+            }
             self.drop_task(*id);
         }
         // Arm logs only matter for an hour.
@@ -911,6 +1012,7 @@ impl QueueState {
         if pa != pb {
             return Err("pending-by-arm index differs from a rebuild".into());
         }
+        self.backlog.check()?;
         // One live proof lease per machine identity is NOT a v1 invariant
         // (Q-2.55 only prevents a second one at acquire time), so not checked.
         Ok(())

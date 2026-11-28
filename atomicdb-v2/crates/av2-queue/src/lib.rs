@@ -19,12 +19,14 @@
 
 pub mod apply;
 pub mod arms;
+pub mod backlog;
 pub mod budget;
 pub mod config;
 pub mod consts;
 pub mod descent;
 pub mod env;
 pub mod fact;
+pub mod frontier;
 pub mod gate;
 pub mod input;
 pub mod lease;
@@ -35,12 +37,21 @@ pub mod request;
 pub mod selector;
 pub mod solve;
 pub mod state;
+// Q-10 sweep16 / idle repair, SOL-4 autosolve.
+pub mod arm_state;
+pub mod autosolve;
+pub mod history_walk;
+pub mod repair;
+pub mod showcase;
+pub mod sweep;
 
 pub use apply::Applied;
+pub use backlog::{Adoption, BacklogItem, BacklogSub, ItemState, TopUpSummary};
 pub use config::{QueueConfig, SelectorMode};
 pub use consts::Ms;
 pub use descent::ProofDescent;
 pub use env::{GraphEnv, MemEnv, PosInfo, QueueEnv, StoredPriority, V1Priority};
+pub use frontier::RuleLimits;
 pub use input::*;
 pub use model::*;
 pub use selector::{Descent, MintPlan, NoRefill, PnSelector, Refill, RegretSelector};
