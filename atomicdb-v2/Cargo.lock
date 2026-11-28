@@ -250,6 +250,7 @@ dependencies = [
 name = "av2-rules"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
  "av2-facts",
  "av2-model",
  "av2-proof",
@@ -320,6 +321,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "xxhash-rust",
+]
+
+[[package]]
+name = "av2-view"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-model",
+ "av2-rules",
+ "av2-shim",
+ "flate2",
+ "serde_json",
 ]
 
 [[package]]

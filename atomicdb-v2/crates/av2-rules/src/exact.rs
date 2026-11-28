@@ -30,7 +30,7 @@ pub struct Kid {
 /// the move.  The rules only need the answer, so it is a trait: the default
 /// [`BoardZeroing`] reads the parent's FEN (a pawn move or a capture of an
 /// occupied square, which is what resets the counter in atomic: en passant
-/// and promotions are pawn moves, castling never captures); a caller with
+/// and promotions are pawn moves; a king move never resets it, Chess960 castling onto the own rook included); a caller with
 /// the engine library may plug that in instead.
 pub trait Zeroing {
     fn is_zeroing(&mut self, parent_fen: &str, mv: Move) -> bool;
@@ -65,9 +65,14 @@ impl Board {
         Some(Board(b))
     }
 
-    /// Pawn move or capture.
+    /// Pawn move or capture.  A king never captures in atomic chess, so a
+    /// king move onto an occupied square is castling (Chess960's king takes
+    /// own rook, `d1c1`, or a king that stays, `c1c1`) and resets nothing.
     pub fn is_zeroing(&self, mv: Move) -> bool {
         let piece = self.0[mv.from_sq() as usize];
+        if piece == b'K' || piece == b'k' {
+            return false;
+        }
         piece == b'P' || piece == b'p' || self.0[mv.to_sq() as usize] != 0
     }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "av2-view"
+description = "AtomicDB v2: the values served but not stored (rules-spec VIEW), as v1's public API answers them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+av2-model.workspace = true
+av2-rules.workspace = true
+av2-chess.workspace = true
+
+[dev-dependencies]
+av2-shim = { path = "../av2-shim" }
+flate2.workspace = true
+serde_json.workspace = true
