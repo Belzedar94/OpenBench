@@ -467,6 +467,60 @@ pub enum Input {
         now: Ms,
         config: Box<QueueConfig>,
     },
+    /// Q-7.11 `_uncertainty_expand(keys)`: `keys` = the landed position and
+    /// its parents, sent by the landing pipeline (EXP-6 order: after the
+    /// status cascade and the backed climb, before `WitnessRefuted`).
+    UncertaintyExpand {
+        now: Ms,
+        keys: Vec<u64>,
+    },
+    /// Q-7.12 `_witness_refuted_revisit(pos, parent_keys)`, right after
+    /// `UncertaintyExpand` for the same landing.
+    WitnessRefuted {
+        now: Ms,
+        pos: u64,
+        parents: Vec<u64>,
+    },
+    /// `backlog.load_keys(backlog, keys)`: the loader maps the keys to
+    /// position ids (an unknown key has no id: v1 would drop it as `closed`
+    /// at adoption).
+    BacklogLoad {
+        now: Ms,
+        backlog: String,
+        positions: Vec<u64>,
+    },
+    /// Q-6.42 `backlog.adopt(username, backlog, size)`.
+    BacklogAdopt {
+        now: Ms,
+        account: String,
+        backlog: String,
+        size: i64,
+    },
+    /// Q-6.45 `backlog.subscribe`.
+    BacklogSubscribe {
+        now: Ms,
+        account: String,
+        backlog: String,
+        size: i64,
+    },
+    /// Q-6.45 `backlog.unsubscribe`.
+    BacklogUnsubscribe {
+        now: Ms,
+        account: String,
+        backlog: String,
+    },
+    /// Q-6.45 `backlog.top_up()`.  `active_accounts`: the subscribers whose
+    /// `User.is_active` is true (accounts are not queue state).
+    /// `step_budget` replaces v1's 30 s wall-clock cut (owner decision D1):
+    /// subscriptions started at most, default `TOPUP_STEP_BUDGET`.
+    BacklogTopUp {
+        now: Ms,
+        active_accounts: Vec<String>,
+        #[serde(default)]
+        max_subscriptions: Option<usize>,
+        #[serde(default)]
+        step_budget: Option<usize>,
+    },
 }
 
 impl Input {
@@ -495,7 +549,14 @@ impl Input {
             | Input::Cascade { now, .. }
             | Input::BulkChildren { now, .. }
             | Input::Tick { now }
-            | Input::SetConfig { now, .. } => *now,
+            | Input::SetConfig { now, .. }
+            | Input::UncertaintyExpand { now, .. }
+            | Input::WitnessRefuted { now, .. }
+            | Input::BacklogLoad { now, .. }
+            | Input::BacklogAdopt { now, .. }
+            | Input::BacklogSubscribe { now, .. }
+            | Input::BacklogUnsubscribe { now, .. }
+            | Input::BacklogTopUp { now, .. } => *now,
         }
     }
 }
@@ -541,4 +602,19 @@ pub enum Output {
         pruned: usize,
     },
     Ok,
+    /// A walk below a position reached open positions that are not
+    /// expanded (Q-7.3, Q-7.8): nothing changed; the writer expands them
+    /// (EXP-1), in this order, and applies the same input again.
+    Expand {
+        positions: Vec<u64>,
+    },
+    /// Q-6.42 `Adoption`.
+    Adoption(crate::backlog::Adoption),
+    /// `load_keys`: `(added, already there)`.
+    Loaded {
+        added: usize,
+        known: usize,
+    },
+    /// Q-6.45 `top_up` summary.
+    TopUp(crate::backlog::TopUpSummary),
 }

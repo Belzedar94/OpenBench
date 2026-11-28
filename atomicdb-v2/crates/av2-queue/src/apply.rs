@@ -34,7 +34,10 @@ impl QueueState {
             Input::SolveAcquire(r) => Output::SolveAcquire { task: self.solve_acquire(r) },
             Input::SolveHeartbeat(r) => Output::SolveHeartbeat { ok: self.solve_heartbeat(r) },
             Input::SolveSubmit(r) => Output::SolveSubmit(self.solve_submit(r)),
-            Input::Request(r) => Output::Request(self.queue_request(r, env)),
+            Input::Request(r) => match self.queue_request(r, env) {
+                Ok(out) => Output::Request(out),
+                Err(positions) => Output::Expand { positions },
+            },
             Input::Withdraw { now, account, task } => Output::Status { status: self.withdraw(account, *task, *now, env).into() },
             Input::Undo { account, task, .. } => Output::Status { status: self.undo(account, *task, env).into() },
             Input::ClearQueue { now, account } => {
@@ -102,6 +105,17 @@ impl QueueState {
                 self.config = (**config).clone();
                 self.tx.config = true;
                 Output::Ok
+            }
+            Input::UncertaintyExpand { now, keys } => Output::Made { count: self.uncertainty_expand(keys, *now, env) },
+            Input::WitnessRefuted { now, pos, parents } => Output::Made { count: self.witness_refuted_revisit(*pos, parents, *now, env) },
+            Input::BacklogLoad { now, backlog, positions } => self.backlog_load(backlog, positions, *now),
+            Input::BacklogAdopt { now, account, backlog, size } => Output::Adoption(self.backlog_adopt(account, backlog, *size, *now, env)),
+            Input::BacklogSubscribe { now, account, backlog, size } => {
+                Output::Status { status: self.backlog_subscribe(account, backlog, *size, *now).into() }
+            }
+            Input::BacklogUnsubscribe { account, backlog, .. } => Output::Status { status: self.backlog_unsubscribe(account, backlog).into() },
+            Input::BacklogTopUp { now, active_accounts, max_subscriptions, step_budget } => {
+                Output::TopUp(self.backlog_top_up(active_accounts, *max_subscriptions, *step_budget, *now, env))
             }
         };
         let (deltas, events, ladder) = self.finish();
