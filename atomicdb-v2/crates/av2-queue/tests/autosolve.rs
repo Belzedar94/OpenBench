@@ -10,8 +10,8 @@ mod common;
 use av2_model::Status;
 use av2_queue::arm_state::WalkArm;
 use av2_queue::autosolve::*;
-use av2_queue::history_walk::WalkStep;
 use av2_queue::consts::*;
+use av2_queue::history_walk::WalkStep;
 use av2_queue::*;
 use common::*;
 use serde_json::{Value, json};
@@ -140,7 +140,16 @@ fn mate_rule_and_claims() {
     l["mate"] = json!(-5);
     assert_eq!(mate_goal(&line(&l)), None);
     // ::test_nothing_else_is_a_claim
-    for v in [json!(null), json!({}), json!("e2e4"), json!({"eval_cp": null}), json!({"eval_cp": "9995"}), json!({"eval_cp": true}), cp("a", 10_000), cp("a", -10_000)] {
+    for v in [
+        json!(null),
+        json!({}),
+        json!("e2e4"),
+        json!({"eval_cp": null}),
+        json!({"eval_cp": "9995"}),
+        json!({"eval_cp": true}),
+        cp("a", 10_000),
+        cp("a", -10_000),
+    ] {
         assert_eq!(mate_goal_of(&v), None, "{v}");
     }
     // ::test_only_the_current_pass_claims_and_shortest_mates_come_first
@@ -438,7 +447,8 @@ fn the_solver_leases_it() {
     h.env.info(pos).white_to_move = true;
     q(&mut h, pos);
     let token = h.token();
-    let r = SolveAcquireReq { now: h.now, account: "solver".into(), machine: "m1".into(), session: "s1".into(), token, ..Default::default() };
+    let r =
+        SolveAcquireReq { now: h.now, account: "solver".into(), machine: "m1".into(), session: "s1".into(), token, ..Default::default() };
     let Output::SolveAcquire { task: Some(g) } = h.apply(Input::SolveAcquire(r)).output else { panic!() };
     assert_eq!((g.pos, g.goal.as_str(), g.stage.as_str(), g.budget), (pos, WHITE_WIN, "F0", AUTOSOLVE_NODES));
 }

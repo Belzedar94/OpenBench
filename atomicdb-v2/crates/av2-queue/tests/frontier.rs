@@ -111,7 +111,8 @@ impl T {
     }
     /// v1 `_multipv(*moves)` lines on a position.
     fn lines(&mut self, pos: u64, moves: &[&str], top: i64) {
-        let v: Vec<Value> = moves.iter().enumerate().map(|(i, m)| json!({"move": m, "eval_cp": top - 10 * i as i64, "mate": null, "pv": [m]})).collect();
+        let v: Vec<Value> =
+            moves.iter().enumerate().map(|(i, m)| json!({"move": m, "eval_cp": top - 10 * i as i64, "mate": null, "pv": [m]})).collect();
         self.h.env.analysis.insert(pos, Value::Array(v));
     }
     /// v1 `_exhaust_ladder(pos, budget)`: a COMPLETED (absorbed) row.
@@ -193,7 +194,8 @@ impl T {
     }
     /// v1 `_queued_moves(parent)`.
     fn queued_moves(&self, parent: u64) -> Vec<String> {
-        let mut v: Vec<String> = self.h.env.children(parent).into_iter().filter(|(_, c)| !self.live(*c).is_empty()).map(|(m, _)| m).collect();
+        let mut v: Vec<String> =
+            self.h.env.children(parent).into_iter().filter(|(_, c)| !self.live(*c).is_empty()).map(|(m, _)| m).collect();
         v.sort();
         v
     }

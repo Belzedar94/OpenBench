@@ -60,11 +60,7 @@ pub fn quiet_top(top: &serde_json::Map<String, Value>) -> bool {
 
 /// The current lines: dict lines without a truthy `prior_pass`.
 pub fn current_lines(last_analysis: Option<&Value>) -> Vec<&serde_json::Map<String, Value>> {
-    lines(last_analysis)
-        .iter()
-        .filter_map(|l| l.as_object())
-        .filter(|o| !o.get("prior_pass").map(truthy).unwrap_or(false))
-        .collect()
+    lines(last_analysis).iter().filter_map(|l| l.as_object()).filter(|o| !o.get("prior_pass").map(truthy).unwrap_or(false)).collect()
 }
 
 fn is_word(c: char) -> bool {
@@ -134,7 +130,8 @@ mod tests {
 
     #[test]
     fn info_fields_like_v1() {
-        let raw = json!("info depth 15 seldepth 24 multipv 1 score cp 30 nodes 128001500 nps 6000000 hashfull 412 tbhits 0 time 21000 pv e1e2");
+        let raw =
+            json!("info depth 15 seldepth 24 multipv 1 score cp 30 nodes 128001500 nps 6000000 hashfull 412 tbhits 0 time 21000 pv e1e2");
         assert_eq!(info_field(Some(&raw), "depth"), Some(15));
         assert_eq!(info_field(Some(&raw), "seldepth"), Some(24));
         assert_eq!(info_field(Some(&raw), "nodes"), Some(128_001_500));

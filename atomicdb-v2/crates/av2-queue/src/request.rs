@@ -26,7 +26,10 @@ pub enum Outcome {
     LadderExhausted,
     /// A walk below the position (Q-7.5 descent, Q-7.10 subtree):
     /// `expanded` or `saturated`, with its `RequestOutcome.detail`.
-    Walked { expanded: bool, detail: Map<String, Value> },
+    Walked {
+        expanded: bool,
+        detail: Map<String, Value>,
+    },
     /// The walk reached open positions that are not expanded: nothing was
     /// changed; the writer expands them (EXP-1) and applies the input again
     /// (see `frontier`).
@@ -221,7 +224,17 @@ impl QueueState {
 
     /// Q-6.8 `_revive_withdrawn`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn revive_withdrawn(&mut self, id: u64, budget: u64, multipv: u32, user: &str, route: &str, source: Source, background: bool, now: Ms) {
+    pub(crate) fn revive_withdrawn(
+        &mut self,
+        id: u64,
+        budget: u64,
+        multipv: u32,
+        user: &str,
+        route: &str,
+        source: Source,
+        background: bool,
+        now: Ms,
+    ) {
         self.update_task(id, |t| {
             t.state = TState::Pending;
             t.completed = None;
@@ -697,7 +710,9 @@ impl QueueState {
             Outcome::Refused => {
                 detail.insert(
                     "reason".into(),
-                    json!("the subtree request buys searches below the position; only_if_missing and one_search ask about the position itself"),
+                    json!(
+                        "the subtree request buys searches below the position; only_if_missing and one_search ask about the position itself"
+                    ),
                 );
             }
             _ => {}

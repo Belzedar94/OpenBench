@@ -83,6 +83,7 @@ impl QueueState {
             }
             Input::Pool { now, target } => Output::Made { count: self.top_up_pool(env, refill, *now, *target) },
             Input::Arm { now, step } => Output::Made { count: self.arm_step(step, *now, env) },
+            Input::Purchases { .. } => Output::Ok,
             Input::Cascade { now, pos, open_before } => Output::Made { count: self.queue_value_cascade(*pos, *open_before, *now, env) },
             Input::BulkChildren { now, account, pos, route, source, children } => Output::Made {
                 count: self.enqueue_unexplored_children(
@@ -113,7 +114,9 @@ impl QueueState {
             Input::BacklogSubscribe { now, account, backlog, size } => {
                 Output::Status { status: self.backlog_subscribe(account, backlog, *size, *now).into() }
             }
-            Input::BacklogUnsubscribe { account, backlog, .. } => Output::Status { status: self.backlog_unsubscribe(account, backlog).into() },
+            Input::BacklogUnsubscribe { account, backlog, .. } => {
+                Output::Status { status: self.backlog_unsubscribe(account, backlog).into() }
+            }
             Input::BacklogTopUp { now, active_accounts, max_subscriptions, step_budget } => {
                 Output::TopUp(self.backlog_top_up(active_accounts, *max_subscriptions, *step_budget, *now, env))
             }
@@ -125,7 +128,6 @@ impl QueueState {
                 Output::LandingArms { repaired, autosolved }
             }
             Input::HistoryWalk { now, step } => Output::Made { count: self.history_walk_step(step, *now, env) },
-            Input::Quality { now, purchase } => Output::Made { count: self.quality_purchase(purchase, *now, env) },
         };
         let (deltas, events, ladder) = self.finish();
         Applied { output, deltas, events, ladder }

@@ -441,6 +441,12 @@ pub enum Input {
         now: Ms,
         step: crate::arms::ArmStep,
     },
+    /// The quality arm's purchases made by the backed ascent (Q-8.15,
+    /// BKD-11, `quality.rs`).  Applying it changes nothing: the rules made
+    /// the purchases and the record's deltas carry them.
+    Purchases {
+        now: Ms,
+    },
     /// The value cascade of a landing (PRI-4.9).
     Cascade {
         now: Ms,
@@ -541,11 +547,6 @@ pub enum Input {
         now: Ms,
         step: crate::history_walk::WalkStep,
     },
-    /// The quality arm's purchases decided by the backed ascent (Q-8.15).
-    Quality {
-        now: Ms,
-        purchase: crate::quality::QualityPurchase,
-    },
 }
 
 impl Input {
@@ -572,6 +573,7 @@ impl Input {
             | Input::Pool { now, .. }
             | Input::Arm { now, .. }
             | Input::Cascade { now, .. }
+            | Input::Purchases { now }
             | Input::BulkChildren { now, .. }
             | Input::Tick { now }
             | Input::SetConfig { now, .. }
@@ -584,8 +586,7 @@ impl Input {
             | Input::BacklogTopUp { now, .. }
             | Input::Sweep16 { now, .. }
             | Input::LandingArms { now, .. }
-            | Input::HistoryWalk { now, .. }
-            | Input::Quality { now, .. } => *now,
+            | Input::HistoryWalk { now, .. } => *now,
         }
     }
 }

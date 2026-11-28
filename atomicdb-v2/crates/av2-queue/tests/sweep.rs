@@ -123,8 +123,7 @@ struct Tree {
 fn tree() -> Tree {
     let mut g = G { g: MemGraph::new() };
     let root = g.pos(P { backed_move: Some("e2e3"), backed: Some(2500), visits: 1, ..Default::default() });
-    let black =
-        g.pos(P { black: true, visits: 1, nodes: ONCE, backed_move: Some("e7e6"), backed: Some(2500), ..Default::default() });
+    let black = g.pos(P { black: true, visits: 1, nodes: ONCE, backed_move: Some("e7e6"), backed: Some(2500), ..Default::default() });
     g.edge(root, "e2e3", black);
     let in_tree = g.pos(cand(false, 1700));
     g.edge(black, "e7e6", in_tree);

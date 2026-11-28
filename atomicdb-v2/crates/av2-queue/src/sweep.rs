@@ -306,7 +306,9 @@ impl QueueState {
                 }
                 Output::Rewound { build_id }
             }
-            SweepOp::Drip { cap, user_backlog_max, scan } => Output::Made { count: self.sweep_drip(*cap, *user_backlog_max, *scan, now, env) },
+            SweepOp::Drip { cap, user_backlog_max, scan } => {
+                Output::Made { count: self.sweep_drip(*cap, *user_backlog_max, *scan, now, env) }
+            }
         }
     }
 

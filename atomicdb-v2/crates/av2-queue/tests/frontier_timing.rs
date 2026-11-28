@@ -73,7 +73,10 @@ fn time_subtree_click() {
                 bought = o.detail["searches_queued"].as_u64().unwrap();
             }
         }
-        println!("subtree click, 3 searched lines x {width} replies: {bought} searches bought, {:.1} us per click", total as f64 / reps as f64 / 1000.0);
+        println!(
+            "subtree click, 3 searched lines x {width} replies: {bought} searches bought, {:.1} us per click",
+            total as f64 / reps as f64 / 1000.0
+        );
     }
 }
 
@@ -100,7 +103,10 @@ fn time_breadth_swap_click() {
             status = o.status;
         }
     }
-    println!("breadth swap click (20 children, blind width 8): {status}, {:.1} us per click incl. state clone", t.elapsed().as_nanos() as f64 / reps as f64 / 1000.0);
+    println!(
+        "breadth swap click (20 children, blind width 8): {status}, {:.1} us per click incl. state clone",
+        t.elapsed().as_nanos() as f64 / reps as f64 / 1000.0
+    );
 }
 
 #[test]

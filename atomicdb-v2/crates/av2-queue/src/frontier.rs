@@ -136,7 +136,10 @@ pub fn analysis_lines(v: Option<&Value>) -> &[Value] {
 /// `line.get('move') if isinstance(line, dict) else None`, per line, in
 /// order (only a string can match an edge's move).
 pub fn line_moves(analysis: Option<&Value>) -> Vec<Option<String>> {
-    analysis_lines(analysis).iter().map(|l| l.as_object().and_then(|o| o.get("move")).and_then(|m| m.as_str()).map(str::to_string)).collect()
+    analysis_lines(analysis)
+        .iter()
+        .map(|l| l.as_object().and_then(|o| o.get("move")).and_then(|m| m.as_str()).map(str::to_string))
+        .collect()
 }
 
 /// Q-7.1 `_frontier_rank(child, stm_white)`.
@@ -193,11 +196,7 @@ pub fn rank_frontier(lines: &[Option<String>], stm_white: bool, moves: &[(String
 
 /// Q-7.2 `_frontier_width(attacker_to_move, informed)`.
 pub fn frontier_width(attacker_to_move: bool, informed: bool, lim: &RuleLimits) -> usize {
-    if attacker_to_move {
-        if informed { lim.frontier_or_width } else { lim.frontier_blind_width }
-    } else {
-        lim.frontier_and_cap
-    }
+    if attacker_to_move { if informed { lim.frontier_or_width } else { lim.frontier_blind_width } } else { lim.frontier_and_cap }
 }
 
 /// Q-7.7 `_subtree_attacker_white(pos)`.
@@ -237,8 +236,19 @@ impl FrontierCounts {
 /// Where the descent probe (Q-7.5) ends.
 enum DescentEnd {
     /// Some child of `node` can still be bought: `_expand_frontier` there.
-    Expand { node: u64, plies: u32, remaining: i64, route: String, totals: FrontierCounts },
-    Saturated { stop: &'static str, node: u64, plies: u32, totals: FrontierCounts },
+    Expand {
+        node: u64,
+        plies: u32,
+        remaining: i64,
+        route: String,
+        totals: FrontierCounts,
+    },
+    Saturated {
+        stop: &'static str,
+        node: u64,
+        plies: u32,
+        totals: FrontierCounts,
+    },
 }
 
 /// One step of a subtree plan (Q-7.10), in v1's order.
@@ -358,7 +368,16 @@ impl QueueState {
     /// Q-7.4 `_expand_frontier(parent, limit, requested_by, route, background)`.
     /// The parent is already expanded (the probe asked for it).
     #[allow(clippy::too_many_arguments)]
-    fn expand_frontier(&mut self, parent: u64, limit: i64, user: &str, route: &str, background: bool, now: Ms, env: &dyn QueueEnv) -> FrontierCounts {
+    fn expand_frontier(
+        &mut self,
+        parent: u64,
+        limit: i64,
+        user: &str,
+        route: &str,
+        background: bool,
+        now: Ms,
+        env: &dyn QueueEnv,
+    ) -> FrontierCounts {
         let mut ucis: BTreeMap<u64, String> = BTreeMap::new();
         if !route.is_empty() {
             for (m, c) in env.children(parent) {
@@ -454,7 +473,14 @@ impl QueueState {
 
     /// The read-only walk of `request_subtree`: `Ok(None)` = closed root,
     /// `Err` = positions to expand.
-    fn subtree_probe(&self, root: u64, user: &str, route: &str, background: bool, env: &dyn QueueEnv) -> Result<Option<SubtreePlan>, Vec<u64>> {
+    fn subtree_probe(
+        &self,
+        root: u64,
+        user: &str,
+        route: &str,
+        background: bool,
+        env: &dyn QueueEnv,
+    ) -> Result<Option<SubtreePlan>, Vec<u64>> {
         let r = env.pos(root);
         if r.status != Status::Unknown {
             return Ok(None);
@@ -494,7 +520,12 @@ impl QueueState {
                     if !p.expanded {
                         unexpanded.push(*key);
                     }
-                    parents.push(WalkParent { pos: *key, white_to_move: p.white_to_move, lines: line_moves(env.analysis(*key).as_ref()), route: rt.clone() });
+                    parents.push(WalkParent {
+                        pos: *key,
+                        white_to_move: p.white_to_move,
+                        lines: line_moves(env.analysis(*key).as_ref()),
+                        route: rt.clone(),
+                    });
                 }
                 if !unexpanded.is_empty() {
                     return Err(unexpanded);
@@ -514,7 +545,8 @@ impl QueueState {
                         if !visited.insert(child.pos) {
                             continue;
                         }
-                        let child_route = if parent.route.is_empty() { String::new() } else { format!("{},{}", parent.route, first_move[&child.pos]) };
+                        let child_route =
+                            if parent.route.is_empty() { String::new() } else { format!("{},{}", parent.route, first_move[&child.pos]) };
                         candidates.push((child.pos, child_route));
                     }
                 }
@@ -575,7 +607,8 @@ impl QueueState {
                     debug_assert!(matches!(o, Outcome::Queued | Outcome::AlreadyQueued { .. }), "subtree purchase answered {o:?}");
                 }
                 SubtreeStep::Lift { pos } => {
-                    let ids: Vec<u64> = self.live_tasks_of(*pos).iter().filter(|t| t.source == Source::User && t.background).map(|t| t.id).collect();
+                    let ids: Vec<u64> =
+                        self.live_tasks_of(*pos).iter().filter(|t| t.source == Source::User && t.background).map(|t| t.id).collect();
                     for id in ids {
                         self.update_task(id, |t| t.background = false);
                     }
@@ -609,7 +642,8 @@ impl QueueState {
         if !self.config.breadth_swap {
             return 0;
         }
-        let rows: BTreeSet<u64> = keys.iter().copied().filter(|&k| k != 0 && env.pos(k).exists && env.status(k) == Status::Unknown).collect();
+        let rows: BTreeSet<u64> =
+            keys.iter().copied().filter(|&k| k != 0 && env.pos(k).exists && env.status(k) == Status::Unknown).collect();
         let mut total = 0;
         for key in rows {
             let p = env.pos(key);
@@ -646,7 +680,8 @@ impl QueueState {
         if child_value.abs() >= MATE_BAND {
             return 0;
         }
-        let candidates: BTreeSet<u64> = parents.iter().copied().filter(|&k| k != 0 && env.pos(k).exists && env.status(k) == Status::Unknown).collect();
+        let candidates: BTreeSet<u64> =
+            parents.iter().copied().filter(|&k| k != 0 && env.pos(k).exists && env.status(k) == Status::Unknown).collect();
         let mut queued = 0;
         for parent in candidates {
             if queued >= WITNESS_REFUTED_CAP {

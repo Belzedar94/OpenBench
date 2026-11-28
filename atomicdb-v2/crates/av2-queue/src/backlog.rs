@@ -33,9 +33,9 @@ use crate::budget::{multipv_for, rung_matching};
 use crate::consts::*;
 use crate::env::{PosInfo, QueueEnv};
 use crate::frontier::analysis_lines;
-use crate::showcase::{current_lines, info_field, quiet_top, truthy};
 use crate::input::Output;
 use crate::model::*;
+use crate::showcase::{current_lines, info_field, quiet_top, truthy};
 use crate::state::QueueState;
 use av2_model::Status;
 use serde::{Deserialize, Serialize};
@@ -532,9 +532,13 @@ impl QueueState {
         if self.arm_searched.contains(&(pos, arm.to_string())) {
             return true;
         }
-        self.idx.by_pos.get(&pos).into_iter().flatten().map(|id| &self.tasks[id]).any(|t| {
-            t.arm == arm && ((live_counts && t.state.charged()) || (t.state == TState::Completed && t.nodes_searched > 0))
-        })
+        self.idx
+            .by_pos
+            .get(&pos)
+            .into_iter()
+            .flatten()
+            .map(|id| &self.tasks[id])
+            .any(|t| t.arm == arm && ((live_counts && t.state.charged()) || (t.state == TState::Completed && t.nodes_searched > 0)))
     }
 
     /// Q-6.43 `_verdict(backlog, row, repaired)`.
@@ -808,7 +812,14 @@ impl QueueState {
 
     /// `_top_up_one(sub, enabled, has_open)`: `(status, adopted, active)`.
     /// `memo` is the pass's `open_now` (stale on purpose, as in v1).
-    fn top_up_one(&mut self, sub: &BacklogSub, enabled: &BTreeSet<String>, memo: &mut BTreeMap<String, bool>, now: Ms, env: &dyn QueueEnv) -> (String, usize, bool) {
+    fn top_up_one(
+        &mut self,
+        sub: &BacklogSub,
+        enabled: &BTreeSet<String>,
+        memo: &mut BTreeMap<String, bool>,
+        now: Ms,
+        env: &dyn QueueEnv,
+    ) -> (String, usize, bool) {
         let (user, backlog, batch) = (sub.username.as_str(), sub.backlog.as_str(), sub.batch_size);
         if !known(backlog) || !sizes_of(backlog).contains(&batch) {
             return ("bad-request".into(), 0, false);
@@ -854,7 +865,14 @@ impl QueueState {
     }
 
     /// Q-6.45 `top_up(max_subscriptions, seconds)`.
-    pub(crate) fn backlog_top_up(&mut self, active_accounts: &[String], max_subscriptions: Option<usize>, step_budget: Option<usize>, now: Ms, env: &dyn QueueEnv) -> TopUpSummary {
+    pub(crate) fn backlog_top_up(
+        &mut self,
+        active_accounts: &[String],
+        max_subscriptions: Option<usize>,
+        step_budget: Option<usize>,
+        now: Ms,
+        env: &dyn QueueEnv,
+    ) -> TopUpSummary {
         let limit = max_subscriptions.unwrap_or(TOPUP_MAX_SUBSCRIPTIONS);
         let budget = step_budget.unwrap_or(TOPUP_STEP_BUDGET);
         let mut subs: Vec<&BacklogSub> = self.backlog.subs.values().filter(|s| s.active).collect();

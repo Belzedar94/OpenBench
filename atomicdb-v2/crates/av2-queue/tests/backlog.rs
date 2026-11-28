@@ -97,7 +97,12 @@ impl B {
         self.h.status(Input::BacklogSubscribe { now: self.h.now, account: user.into(), backlog: backlog.into(), size })
     }
     fn top_up_with(&mut self, max: Option<usize>, steps: Option<usize>) -> (TopUpSummary, Applied) {
-        let a = self.h.apply(Input::BacklogTopUp { now: self.h.now, active_accounts: self.active.clone(), max_subscriptions: max, step_budget: steps });
+        let a = self.h.apply(Input::BacklogTopUp {
+            now: self.h.now,
+            active_accounts: self.active.clone(),
+            max_subscriptions: max,
+            step_budget: steps,
+        });
         match &a.output {
             Output::TopUp(s) => (s.clone(), a),
             o => panic!("{o:?}"),

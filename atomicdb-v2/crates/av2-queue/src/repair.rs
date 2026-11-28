@@ -10,10 +10,10 @@
 //! `lease.rs`.
 
 use crate::arm_state::WalkArm;
-use crate::history_walk::WalkStep;
 use crate::budget::*;
 use crate::consts::*;
 use crate::env::QueueEnv;
+use crate::history_walk::WalkStep;
 use crate::model::*;
 use crate::showcase::{current_lines, info_field, py_int, quiet_top};
 use crate::state::QueueState;

@@ -12,8 +12,8 @@ mod common;
 
 use av2_model::Status;
 use av2_queue::arm_state::WalkArm;
-use av2_queue::history_walk::{WalkStep, HistoryRow};
 use av2_queue::consts::*;
+use av2_queue::history_walk::{HistoryRow, WalkStep};
 use av2_queue::repair::*;
 use av2_queue::*;
 use common::*;
@@ -352,13 +352,25 @@ fn another_arms_search_of_the_link_is_enough() {
     c.h.config(|cfg| {
         cfg.arm_rates.insert(ARM_QUALITY.into(), 120);
     });
-    let root = c.root;
-    c.h.apply(Input::Quality {
-        now: c.h.now,
-        purchase: quality::QualityPurchase::Convergence {
-            discrepancies: vec![quality::QualityPick { parent: root, mv: "e2e4".into(), quality: SEARCHED }],
-        },
-    });
+    // The ascent's convergence purchase on the link (`av2_rules::purchase`
+    // prices it at the 128M floor), through the queue's quality buyer.
+    use av2_rules::purchase::{Purchase, PurchaseKind, TaskSink};
+    let link = c.link;
+    let before = c.h.q.clone();
+    let deltas = {
+        let mut buyer = c.h.q.quality_buyer(c.h.now);
+        assert!(buyer.quality_room() > 0);
+        assert!(buyer.buy(&Purchase {
+            kind: PurchaseKind::QualityConvergence,
+            child: av2_model::PosId(link),
+            generation: 0,
+            budget: B128
+        }));
+        buyer.finish().0
+    };
+    let mut rebuilt = before;
+    rebuilt.apply_deltas(&deltas);
+    assert_eq!(rebuilt.digest(), c.h.q.digest());
     land(&mut c.h, c.below, 24);
     let tasks: Vec<&Task> = c.h.q.tasks().filter(|t| t.pos == c.link).collect();
     assert_eq!(tasks.len(), 1);

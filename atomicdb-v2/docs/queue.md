@@ -136,7 +136,7 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | Q-5 lanes and fairness | ported (5.1-5.8, 5.10, 5.11); 5.9 queue table: projection |
 | Q-6 requests | ported 6.1-6.22 (breadth swap and `request_subtree` wired in, §8), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors, 6.42-6.45 backlog adoption and subscriptions (§8); **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.41 lists |
 | Q-7 frontier/subtree/breadth swap/uncertainty/witness arms | ported 7.1-7.12 (`frontier.rs`, §8) |
-| Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 fires from BKD-11 through `Input::Quality` (§9) |
+| Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 in `quality.rs`: the queue's `QualityBuyer` answers the backed ascent's `av2_rules::purchase::TaskSink`, `Input::Purchases` logs it (§9) |
 | Q-10 sweep16, idle repair | ported 10.1-10.11, 10.20-10.28 (§9) |
 | SOL-4 autosolve | ported 4.1-4.8 (§9) |
 | Q-11 campaigns | lease side ported (worker campaign band); ownership/rotation: graph + people facts, not here |
@@ -331,10 +331,11 @@ snapshot restores with them empty / default (tested).
 Modules: `sweep.rs` (Q-10.1..10.11), `repair.rs` (Q-10.20..10.27; Q-10.28
 `fits_slot` was already in `lease.rs`), `autosolve.rs` (SOL-4.1..4.8),
 `history_walk.rs` (the walk down the completed searches both arms share,
-v1 `drip_backlog`), `quality.rs` (Q-8.15),
+v1 `drip_backlog`), `quality.rs` (Q-8.15, upstream `QualityBuyer`),
 `showcase.rs` (reading `last_analysis`: current lines, `info_fields`),
 `arm_state.rs` (their writer state). Tests: `tests/sweep.rs`,
-`tests/repair.rs`, `tests/autosolve.rs`, `tests/quality.rs` (53 Rust tests,
+`tests/repair.rs`, `tests/autosolve.rs`, `tests/quality.rs` (the rules' purchases over
+`QualityBuyer`; 53 Rust tests,
 about 165 v1 tests by name).
 
 ### What the writer sends
@@ -346,7 +347,7 @@ about 165 v1 tests by name).
 | `Sweep16 { sweep: Forget / WithdrawPending / Rewind }` | operator (`--stop`, `--withdraw` = Forget + WithdrawPending, `--rewind`) | Q-10.11 |
 | `LandingArms { pos, parents }` | each landing, after its `Cascade` (and after the Q-7.11/7.12 inputs): idle repair, then autosolve | Q-8.23, Q-10.26, SOL-4.7 |
 | `HistoryWalk { step }` | selector pass, steps `autosolve95` then `repair-backlog`; `WalkStep::new(q, arm, history)` with the history rows of `q.walk_window(arm, 2000)` | Q-10.27, SOL-4.8 |
-| `Quality { purchase }` | from the backed ascent: one input per buyer per level, convergence before cycle disambiguation (`av2-rules` `LevelDecision.discrepancies` / `cycle_picks`, move as UCI) | Q-8.15 |
+| `Purchases` (`QualityBuyer::finish_fact`) | the batch's backed ascent, through `q.quality_buyer(now)` as its `TaskSink` | Q-8.15 |
 
 `QueueEnv::analysis(pos)` (shared with §8) reads the showcase; `GraphEnv`
 unwraps the blob (a list, or `{"lines": [...]}`: `env::analysis_blob_lines`).
@@ -414,10 +415,8 @@ visibility (projection), `ArbitrationTests` (EXP-2, landing pipeline).
 
 ### Open points
 
-- Q-8.15 has two copies of the purchase arithmetic: `av2-rules::purchase`
-  (a `TaskSink` the ascent calls) and `av2-queue::quality` (this input).
-  Pick one at integration; this crate's input reproduces v1 exactly when the
-  writer sends one input per buyer per level.
+- Q-8.15: one copy of the purchase arithmetic (`av2-rules::purchase`); the
+  queue's `QualityBuyer` keeps v1's hourly count on a raise (`rearm_log`).
 - Migration must seed: `import_arm_searched` (§8: repair and deep25 rows
   COMPLETED with nodes among the rows not imported), `import_sweep` (plan + cursor),
   `import_walk_cursor` (both walks), `import_arm_created` (rows created in

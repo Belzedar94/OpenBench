@@ -7,9 +7,9 @@
 //! down the completed searches (`Input::HistoryWalk` with `WalkArm::Autosolve`).
 
 use crate::arm_state::WalkArm;
-use crate::history_walk::WalkStep;
 use crate::consts::*;
 use crate::env::QueueEnv;
+use crate::history_walk::WalkStep;
 use crate::model::*;
 use crate::showcase::{current_lines, py_int, py_int_not_bool};
 use crate::state::QueueState;
@@ -190,8 +190,7 @@ impl QueueState {
         }
         let pairs: Vec<(u64, String)> = moves.iter().map(|(m, _)| (pos, m.clone())).collect();
         let children = children_of(&pairs, env);
-        let alive: BTreeSet<u64> =
-            std::iter::once(pos).chain(children.values().copied()).filter(|&k| self.open_alive(k, env)).collect();
+        let alive: BTreeSet<u64> = std::iter::once(pos).chain(children.values().copied()).filter(|&k| self.open_alive(k, env)).collect();
         let mut targets = targets_of(pos, own, &moves, &children, &alive);
         if targets.is_empty() {
             return 0;
