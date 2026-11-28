@@ -302,6 +302,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-shadow"
+version = "0.1.0"
+dependencies = [
+ "av2-compat",
+ "av2-facts",
+ "av2-model",
+ "av2-rules",
+ "av2-shim",
+ "av2-store",
+ "av2-view",
+ "flate2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "av2-shim"
 version = "0.1.0"
 dependencies = [
