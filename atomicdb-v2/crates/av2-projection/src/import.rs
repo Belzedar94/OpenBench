@@ -556,8 +556,8 @@ pub fn import_dir(conn: &mut Connection, dir: &Path, seq: u64, mut progress: imp
          INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds)
              SELECT machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds) FROM task
              WHERE state = 'COMPLETED' GROUP BY machine, delivered_by;
-         INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds)
-             SELECT completed / 86400000, machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds) FROM task
+         INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+             SELECT completed / 86400000, machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds), MIN(completed) FROM task
              WHERE state = 'COMPLETED' AND completed IS NOT NULL GROUP BY completed / 86400000, machine, delivered_by;
          UPDATE task SET backers = json_array_length(also_requested_by) WHERE json_valid(also_requested_by);",
     )?;

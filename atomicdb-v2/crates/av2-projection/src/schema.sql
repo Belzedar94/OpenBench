@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS contrib_day (
     nodes        INTEGER NOT NULL DEFAULT 0,
     tasks        INTEGER NOT NULL DEFAULT 0,
     seconds      REAL NOT NULL DEFAULT 0,
+    -- The first completion seen in the cell (a minimum: only absorbed rows,
+    -- machine '', are ever revived, and nobody reads their first stamp).
+    first_completed INTEGER,
     PRIMARY KEY (day, machine, delivered_by)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS contrib_day_machine ON contrib_day(machine, day);
@@ -166,7 +169,8 @@ CREATE TABLE IF NOT EXISTS db_event (
     payload TEXT NOT NULL DEFAULT '{}',
     seq     INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS event_kind_ts ON db_event(kind, ts);
+-- Covering for the attribution counts (kind, window, source).
+CREATE INDEX IF NOT EXISTS event_kind_ts ON db_event(kind, ts, source);
 CREATE INDEX IF NOT EXISTS event_ts ON db_event(ts);
 CREATE INDEX IF NOT EXISTS event_key ON db_event(key) WHERE key IS NOT NULL;
 
@@ -256,7 +260,8 @@ CREATE TABLE IF NOT EXISTS notification (
     seen     INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS notification_per_task ON notification(task_id, username) WHERE task_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS notification_unseen ON notification(username, seen);
+-- The bell: unseen first, newest first (no sort), and the unseen count.
+CREATE INDEX IF NOT EXISTS notification_unseen ON notification(username, seen, created DESC, id DESC);
 CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
 
 -- OpeningNameSuggestion, OpeningRoute, OpeningNameVote, OpeningNameFlag.

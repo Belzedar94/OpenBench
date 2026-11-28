@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
@@ -35,6 +35,8 @@ pub const LEADERBOARD_ROWS: usize = 10;
 pub const HOME_LEADERBOARD_ROWS: usize = 5;
 pub const FULL_LEADERBOARD_ROWS: usize = 500;
 pub const WORKER_ROWS: usize = 10;
+/// `contributors.FLEET_CACHE_SECONDS`.
+pub const FLEET_CACHE_SECONDS: i64 = 60;
 /// `contributors.MILESTONES`, highest first.
 pub const CLUBS: [(u64, &str); 6] = [
     (100_000_000_000_000, "100T club"),
@@ -679,11 +681,14 @@ pub struct Extreme {
 pub struct MetaReader {
     path: PathBuf,
     pool: Mutex<Vec<Connection>>,
+    /// The shared fleet snapshot (`contributors.fleet`: fresh for
+    /// `FLEET_CACHE_SECONDS`).
+    fleet_cache: Mutex<Option<Arc<Fleet>>>,
 }
 
 impl MetaReader {
     pub fn open(path: &Path) -> Result<MetaReader> {
-        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()) };
+        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None) };
         let c = r.connect()?;
         r.pool.lock().unwrap().push(c);
         Ok(r)
@@ -725,9 +730,32 @@ impl MetaReader {
 
     // ------------------------------------------------------------ fleet
 
-    /// `contributors.measure_fleet(now)`.
-    pub fn fleet(&self, now_ms: i64) -> Result<Fleet> {
+    /// `contributors.fleet(now)`: the shared snapshot, measured again when
+    /// it is `FLEET_CACHE_SECONDS` old (or from the future of `now_ms`).
+    pub fn fleet(&self, now_ms: i64) -> Result<Arc<Fleet>> {
+        self.with(|c| self.fleet_snapshot(c, now_ms))
+    }
+
+    /// `contributors.measure_fleet(now)`, uncached.
+    pub fn measure_fleet(&self, now_ms: i64) -> Result<Fleet> {
         self.with(|c| fleet(c, now_ms))
+    }
+
+    fn fleet_snapshot(&self, c: &Connection, now_ms: i64) -> Result<Arc<Fleet>> {
+        if let Some(f) = self.fleet_cache.lock().unwrap().as_ref()
+            && now_ms >= f.measured_at
+            && now_ms < f.measured_at + FLEET_CACHE_SECONDS * 1000
+        {
+            return Ok(f.clone());
+        }
+        let f = Arc::new(fleet(c, now_ms)?);
+        *self.fleet_cache.lock().unwrap() = Some(f.clone());
+        Ok(f)
+    }
+
+    /// Forget the fleet snapshot (tests, after an import).
+    pub fn reset_fleet(&self) {
+        *self.fleet_cache.lock().unwrap() = None;
     }
 
     /// `contributors.leaderboard(now, limit, all_time_limit, with_today)`:
@@ -736,13 +764,13 @@ impl MetaReader {
     /// `FULL_LEADERBOARD_ROWS`, with today).
     pub fn leaderboard(&self, now_ms: i64, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Result<Vec<Board>> {
         let f = self.fleet(now_ms)?;
-        Ok(leaderboard_of(&f, limit, all_time_limit, with_today))
+        Ok(leaderboard_of(&f, now_ms, limit, all_time_limit, with_today))
     }
 
     /// `contributors.clubs` (each account in its highest club only).
     pub fn clubs(&self, now_ms: i64) -> Result<Vec<Club>> {
         self.with(|c| {
-            let f = fleet(c, now_ms)?;
+            let f = self.fleet_snapshot(c, now_ms)?;
             let totals = account_totals_by_pings(c, &f)?;
             Ok(clubs_of(&totals))
         })
@@ -766,7 +794,7 @@ impl MetaReader {
     /// `contributors.present(username, now, every_worker)`.
     pub fn contributor(&self, username: &str, now_ms: i64, every_worker: bool) -> Result<Contributor> {
         self.with(|c| {
-            let f = fleet(c, now_ms)?;
+            let f = self.fleet_snapshot(c, now_ms)?;
             let pings: Vec<Ping> = c
                 .prepare_cached(&format!("SELECT {PING_COLS} FROM worker_ping WHERE user = ?1 ORDER BY last_seen DESC, machine"))?
                 .query_map([username], ping_row)?
@@ -861,7 +889,7 @@ impl MetaReader {
     /// `contributors.all_workers` / `my_workers`: every worker of the account.
     pub fn workers_of(&self, username: &str, now_ms: i64) -> Result<Vec<WorkerRow>> {
         self.with(|c| {
-            let f = fleet(c, now_ms)?;
+            let f = self.fleet_snapshot(c, now_ms)?;
             let pings: Vec<Ping> = c
                 .prepare_cached(&format!("SELECT {PING_COLS} FROM worker_ping WHERE user = ?1"))?
                 .query_map([username], ping_row)?
@@ -1571,14 +1599,18 @@ pub fn standings(totals: &HashMap<String, Totals>, fleet_nodes: u64, limit: usiz
 }
 
 /// `contributors.leaderboard` on a measured fleet.
-pub fn leaderboard_of(f: &Fleet, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Vec<Board> {
+pub fn leaderboard_of(f: &Fleet, now_ms: i64, limit: usize, all_time_limit: Option<usize>, with_today: bool) -> Vec<Board> {
     let board = |window, empty, totals: &HashMap<String, Totals>, fleet_nodes, limit| {
         let (rows, more, accounts, unclaimed) = standings(totals, fleet_nodes, limit);
         Board { window, empty, rows, more, accounts, fleet_nodes, unclaimed }
     };
     let mut out = Vec::new();
     if with_today {
-        out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", &f.users_today, f.nodes_today, limit));
+        // A snapshot measured before midnight holds yesterday: the new day
+        // starts empty until it is measured again.
+        let empty = HashMap::new();
+        let (users, nodes) = if f.measured_at < utc_midnight(now_ms) { (&empty, 0) } else { (&f.users_today, f.nodes_today) };
+        out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", users, nodes, limit));
     }
     out.push(board("Last 24 hours", "No worker has searched anything in the last 24 hours.", &f.users_24h, f.nodes_24h, limit));
     out.push(board("All time", "No worker has searched anything yet.", &f.users_all, f.nodes_all, all_time_limit.unwrap_or(limit)));
@@ -1776,33 +1808,22 @@ fn worker_rows(c: &Connection, pings: &[Ping], f: &Fleet, now_ms: i64) -> Result
 fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Result<Option<i64>> {
     let mut stamps = Vec::new();
     if !machines.is_empty() {
-        // The first completed day of any of its machines, then the first
-        // completed task of that day (contrib_day keeps per-day totals).
-        let mut st = c.prepare_cached("SELECT MIN(day) FROM contrib_day WHERE machine = ?1 AND tasks > 0")?;
-        let mut first_day: Option<i64> = None;
+        // contrib_day keeps the first completion of every (day, machine,
+        // account): the first completion of any of the account's machines.
+        let mut st = c.prepare_cached("SELECT MIN(first_completed) FROM contrib_day WHERE machine = ?1 AND tasks > 0")?;
         for m in machines {
-            if let Some(d) = st.query_row([m], |r| r.get::<_, Option<i64>>(0))? {
-                first_day = Some(first_day.map_or(d, |x: i64| x.min(d)));
-            }
-        }
-        if let Some(d) = first_day {
-            let mut st = c.prepare_cached(
-                "SELECT MIN(completed) FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed < ?2 AND machine = ?3",
-            )?;
-            let mut best: Option<i64> = None;
-            for m in machines {
-                if let Some(t) = st.query_row(params![d * DAY_MS, (d + 1) * DAY_MS, m], |r| r.get::<_, Option<i64>>(0))? {
-                    best = Some(best.map_or(t, |x: i64| x.min(t)));
-                }
-            }
-            if let Some(t) = best {
+            if let Some(t) = st.query_row([m], |r| r.get::<_, Option<i64>>(0))? {
                 stamps.push(t);
             }
         }
     }
     if let Some(t) = c
-        .prepare_cached("SELECT MIN(created) FROM task WHERE requested_by = ?1 AND source = 'USER'")?
-        .query_row([username], |r| r.get::<_, Option<i64>>(0))?
+        // Ids are given in creation order, so the first request is the lowest
+        // id: an index-only scan (task_requester carries the rowid) and one
+        // row read, instead of reading `created` from every row.
+        .prepare_cached("SELECT created FROM task WHERE id = (SELECT MIN(id) FROM task WHERE requested_by = ?1 AND source = 'USER')")?
+        .query_row([username], |r| r.get::<_, i64>(0))
+        .optional()?
     {
         stamps.push(t);
     }

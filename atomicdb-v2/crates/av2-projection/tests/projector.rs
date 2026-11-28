@@ -568,6 +568,12 @@ fn queries_port_the_contributor_numbers() {
     let me = r.contributor("bob", now, false).unwrap();
     assert_eq!(me.nodes_all, 3_000_003_500); // box#1 + shared (its pings)
     assert_eq!(me.badges, vec!["1B club"]);
+    // bob made no request: his first contribution is box#1's first completion.
+    assert_eq!(me.first_at, Some(now - 3 * 86_400_000));
+    // alice has no machine: her first request.
+    let alice = r.contributor("alice", now, false).unwrap();
+    assert_eq!(alice.first_at, Some(now - 3 * 86_400_000 - 120_000));
+    assert_eq!(alice.requests_total, 2);
     assert_eq!(me.rank_all.unwrap().rank, 1);
     assert_eq!(me.workers.len(), 2);
     assert_eq!(me.spark.len(), 14);

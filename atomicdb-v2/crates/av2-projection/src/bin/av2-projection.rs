@@ -247,16 +247,16 @@ fn cmd_bench(args: &[String]) -> Res {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         table.push((name, v));
     };
-    time("fleet (snapshot of 3 boards)", &mut |_| {
-        r.fleet(now).unwrap();
+    time("fleet snapshot, measured (every 60 s)", &mut |_| {
+        r.measure_fleet(now).unwrap();
     });
-    time("leaderboard (contributors page)", &mut |_| {
+    time("leaderboard (contributors page, snapshot cached)", &mut |_| {
         r.leaderboard(now, query::LEADERBOARD_ROWS, Some(query::FULL_LEADERBOARD_ROWS), true).unwrap();
     });
     time("clubs", &mut |_| {
         r.clubs(now).unwrap();
     });
-    time("contributor page", &mut |i| {
+    time("contributor page (snapshot cached)", &mut |i| {
         r.contributor(&format!("user{}", i % accounts as usize), now, false).unwrap();
     });
     time("account queue (queue/<user>/)", &mut |i| {
@@ -265,7 +265,7 @@ fn cmd_bench(args: &[String]) -> Res {
     time("anonymous queue", &mut |_| {
         r.anonymous_queue(now).unwrap();
     });
-    time("workers of account", &mut |_| {
+    time("workers of account (snapshot cached)", &mut |_| {
         r.workers_of(&user, now).unwrap();
     });
     time("notices (bell, 10 rows)", &mut |i| {

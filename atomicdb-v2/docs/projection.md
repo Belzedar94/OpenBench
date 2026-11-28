@@ -251,15 +251,56 @@ migrated.
 
 ## 8. Numbers
 
-See the PR. `av2-projection bench` writes a synthetic log with production's
-shape and measures:
+`av2-projection bench` writes a synthetic log with production's shape and
+measures projector throughput, `meta.sqlite` bytes per task, and the latency
+of the page queries on the result. The synthetic log:
 
-- projector throughput;
-- `meta.sqlite` bytes per task;
-- the latency of the page queries on the result.
+- every task goes request, lease, submit, landing;
+- each task has a ping, about 2 events and, for USER tasks, a notice;
+- one closure every 20 tasks and the people ops now and then;
+- 8 inputs per frame, the way group commit batches them.
 
-Production writes about 50k tasks a day, which is about 200k queue facts a
-day.
+Measured on 28-Nov-2026 on this tower (5950X, NVMe), with 1.5M tasks over
+30 days, which is production's 50k tasks a day, plus 200 accounts and 400
+machines:
+
+| | |
+|---|---|
+| Synthetic log | 6.86M facts, 3.76 GB |
+| Projector | 11.5k facts/s, 7.6k task rows/s (19k facts/s on a 0.37 GB file) |
+| Projector peak memory | 465 MB |
+| `meta.sqlite` | 1.86 GB, about 1.24 kB per task with its events and notices |
+
+At 200k queue facts a day, the projector needs about 20 s of work per day.
+Rebuilding a year of log takes about 2 hours. Nothing waits for it.
+
+| Query (1.5M tasks) | p50 ms | p99 ms |
+|---|---:|---:|
+| fleet snapshot, measured once per 60 s (v1 does the same) | 33.9 | 67.5 |
+| leaderboard, with the snapshot cached | 0.06 | 0.15 |
+| clubs | 0.13 | 0.21 |
+| contributor page (*) | 1.3 | 1.7 |
+| account queue | 0.68 | 1.0 |
+| anonymous queue | 0.10 | 0.13 |
+| workers of an account | 1.3 | 2.7 |
+| notices (bell) | 0.04 | 0.20 |
+| milestones | 0.17 | 0.19 |
+| worker metrics | 0.05 | 0.09 |
+| activity | 4.9 | 8.6 |
+| attribution 24 h / 7 d | 4.6 | 5.7 |
+| served by requester | 0.58 | 0.81 |
+| task history of a position | 0.04 | 0.08 |
+
+(*) Measured on a 300k-task run with 40 accounts, so the rows per account
+match the 1.5M run.
+
+For comparison, v1 serves the contributors page in 56 to 102 ms and the
+queue page in 28 to 829 ms (web.md 1.6).
+
+The page queries are measured on the projection file itself, without the
+production box's I/O. The measured fleet snapshot spends almost all of its
+time scanning a day of completed tasks. Hourly buckets (`contrib_hour`)
+would make it constant if it ever matters.
 
 ## 9. Open questions
 

@@ -497,10 +497,12 @@ impl Projector {
         if let Some(c) = completed {
             self.conn
                 .prepare_cached(
-                    "INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(day, machine, delivered_by) DO UPDATE SET nodes = nodes + ?4, tasks = tasks + ?5, seconds = seconds + ?6",
+                    "INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 > 0 THEN ?7 END)
+                     ON CONFLICT(day, machine, delivered_by) DO UPDATE SET nodes = nodes + ?4, tasks = tasks + ?5, seconds = seconds + ?6,
+                         first_completed = CASE WHEN ?5 > 0 THEN MIN(COALESCE(first_completed, ?7), ?7) ELSE first_completed END",
                 )?
-                .execute(params![day_of(c), machine, delivered_by, nodes, tasks, secs])?;
+                .execute(params![day_of(c), machine, delivered_by, nodes, tasks, secs, c])?;
         }
         Ok(())
     }

@@ -16,7 +16,7 @@ pub fn prepare_writer(c: &Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "journal_mode", "WAL")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
     c.pragma_update(None, "temp_store", "MEMORY")?;
-    c.pragma_update(None, "cache_size", -65536)?; // 64 MiB
+    c.pragma_update(None, "cache_size", -262_144)?; // 256 MiB: the random-key indexes (task.key, pos_key) outgrow 64 MiB
     c.pragma_update(None, "wal_autocheckpoint", 4096)?;
     c.busy_timeout(std::time::Duration::from_secs(10))?;
     // Every statement of the projector stays prepared (the default cache
