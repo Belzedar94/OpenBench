@@ -334,6 +334,7 @@ dependencies = [
  "av2-landing",
  "av2-model",
  "av2-prepare",
+ "av2-projection",
  "av2-proof",
  "av2-queue",
  "av2-rules",

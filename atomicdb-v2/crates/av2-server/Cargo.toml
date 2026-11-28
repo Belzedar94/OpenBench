@@ -22,6 +22,8 @@ av2-landing = { path = "../av2-landing" }
 av2-closure = { path = "../av2-closure" }
 av2-prepare = { path = "../av2-prepare" }
 av2-expand = { path = "../av2-expand" }
+# The relational projection (meta.sqlite) and its projector thread.
+av2-projection = { path = "../av2-projection" }
 serde_json.workspace = true
 # The website in the same binary (`--web ADDR`, docs/web.md).
 av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }

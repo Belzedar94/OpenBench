@@ -16,6 +16,10 @@
 //! with v1's loop rules, the queue, the proof numbers after the commit) on
 //! synthetic prepared landings; `stub` (the default) the stub rules.
 //!
+//! `--meta FILE` (with `--rules pipeline` or `landing`) runs the relational
+//! projection beside the writer: `meta.sqlite` follows the log, and its
+//! gauges (`av2_projection_*`) are on `/metrics` (`projection.rs`).
+//!
 //! Built with `--features web`, `--web ADDR` also serves the website from
 //! this process (av2-web over the store's reader, the proof numbers and a
 //! read copy of the queue published after each commit): `--site-root DIR`
@@ -58,6 +62,7 @@ fn main() {
         let root = av2_model::PosId(0);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start(store, PipelineRules::with_defaults(root), scfg).expect("start");
+        let _projection = start_projection(&svc, &db);
         run_landing(svc);
     } else if arg("--rules").as_deref() == Some("pipeline") {
         let root = av2_model::PosId(0);
@@ -66,6 +71,7 @@ fn main() {
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start(store, rules, scfg).expect("start");
+        let _projection = start_projection(&svc, &db);
         #[cfg(feature = "web")]
         web::start(svc.reader(), web);
         // Logical time: a millisecond per input, from a fixed origin.
@@ -76,6 +82,25 @@ fn main() {
         web::start(svc.reader(), (None, None));
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
+}
+
+/// `--meta FILE`: run the relational projection (`meta.sqlite`) beside the
+/// writer, its gauges on `/metrics` (`projection.rs`).
+fn start_projection<I: Send + 'static, O: Send + Clone + 'static>(
+    svc: &Arc<Service<I, O>>,
+    db: &std::path::Path,
+) -> Option<Arc<av2_server::projection::Projection>> {
+    use av2_server::projection::{Projection, ProjectionConfig};
+    let meta = arg("--meta")?;
+    let p = Projection::start(ProjectionConfig::new(meta.clone().into(), db.to_path_buf()), svc.reader()).unwrap_or_else(|e| {
+        eprintln!("error: --meta {meta}: {e}");
+        std::process::exit(2)
+    });
+    let p = Arc::new(p);
+    let weak = Arc::downgrade(&p);
+    svc.add_metrics(Box::new(move || weak.upgrade().map(|p| p.metrics_text()).unwrap_or_default()));
+    eprintln!("av2-server: projection {meta} (applied frame {})", p.status().applied_seq);
+    Some(p)
 }
 
 /// A worker's search of `fen`, made up: up to 5 legal moves with random

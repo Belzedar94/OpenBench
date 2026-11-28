@@ -591,3 +591,50 @@ fn queries_port_the_contributor_numbers() {
     assert_eq!((wm.workers, wm.cores), (4, 12));
     let _ = Path::new("");
 }
+
+#[test]
+fn opaque_kinds_of_the_pipeline_and_the_follower() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let mut frames = lifecycle(1, 10, "alice", "m", "bob", 1_000, T0);
+    // Drop the queue's `landed` input: the pipeline's landing record alone
+    // must notify (and must not become a v1 event).
+    frames[2].pop();
+    let op = |kind: &str, data: serde_json::Value| Fact::Opaque(Opaque { kind: kind.into(), data: RawJson(data.to_string()) });
+    frames.push(vec![op("SEARCH_LANDED", serde_json::json!({"position": key(10), "task": 1, "lines": [1, 2, 3]}))]);
+    frames.push(vec![
+        op(
+            "pending_claim.v1",
+            serde_json::json!({"position_key": key(5), "parent_key": key(4), "task": 1, "account": "x", "engine_sha": "",
+                               "kind": "MATE", "winner": "WHITE", "pv": "e2e4"}),
+        ),
+        op("pending_claim.v1", serde_json::json!({"position_key": key(6), "parent_key": key(4), "account": "x", "kind": "TB", "winner": "BLACK", "pv": "a2a3"})),
+        op("pending_claim_refuted.v1", serde_json::json!({"position_key": key(6), "pv": "a2a3"})),
+        op("disputed_reanalysis.v1", serde_json::json!({"position_key": key(6)})),
+    ]);
+    // The follower's v1 event, twice (a replayed poll): one row, v1's id and time.
+    let v1 = serde_json::json!({"id": 777, "ts": "2026-11-28 08:00:00+00", "kind": "NODE_CLOSED",
+                                "payload": {"key": key(9), "status": "DRAW", "closure": "MINIMAX", "source": "AUTO"}});
+    frames.push(vec![op("v1.dbevent", v1.clone()), op("v1.cursor", serde_json::json!({"edge": 5}))]);
+    frames.push(vec![op("v1.dbevent", v1)]);
+    apply_all(&mut p, &frames);
+    let c = p.conn();
+    assert_eq!(notices(&p), vec![("alice".to_string(), key(10))]);
+    let events: Vec<(i64, i64, String)> = c
+        .prepare("SELECT id, ts, kind FROM db_event ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(events, vec![(777, 1_795_852_800_000, "NODE_CLOSED".to_string())]);
+    let claims: Vec<(String, String)> = c
+        .prepare("SELECT kind, resolution FROM pending_claim ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(claims, vec![("MATE".to_string(), String::new()), ("TB".to_string(), "REFUTED".to_string())]);
+    let skipped: i64 = c.query_row("SELECT COUNT(*) FROM skipped", [], |r| r.get(0)).unwrap();
+    assert_eq!(skipped, 0);
+}

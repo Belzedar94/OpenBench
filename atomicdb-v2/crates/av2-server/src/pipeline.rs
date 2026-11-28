@@ -20,8 +20,10 @@
 //!    log;
 //! 4. or applies a **queue input** (lease, submit, request...) as it is.
 //!
-//! The rules' events (`NODE_CLOSED`, guards, purchases) go into the frame as
-//! `Opaque` facts.  After the frame is durable and applied (the store's epoch
+//! The rules' events (guards, purchases) go into the frame as `Opaque`
+//! facts, every closure as a `Closure` fact (kind 12, `projection.rs`), and
+//! the frame gets its `Clock` (kind 14): what the relational projection
+//! reads.  After the frame is durable and applied (the store's epoch
 //! publishes it to readers), the writer calls [`Rules::after_commit`]: the
 //! batch's proof calls are replayed on the committed view
 //! (`av2_proof::Proofs::after_batch`, PN-8.2), under the write lock of the
@@ -382,8 +384,7 @@ impl PipelineRules {
         {
             let key = key_hex(g);
             for c in &rec.closed {
-                let payload = c.payload(&key);
-                facts.push(Fact::Opaque(av2_facts::Opaque { kind: "NODE_CLOSED".into(), data: av2_facts::RawJson(payload.to_string()) }));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
@@ -451,10 +452,7 @@ impl PipelineRules {
         {
             let key = key_hex(g);
             for c in &rec.closed {
-                facts.push(Fact::Opaque(av2_facts::Opaque {
-                    kind: "NODE_CLOSED".into(),
-                    data: av2_facts::RawJson(c.payload(&key).to_string()),
-                }));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
@@ -520,7 +518,7 @@ impl PipelineRules {
                 facts.push(opaque(e.kind, serde_json::Value::Object(e.payload.clone())));
             }
             for c in &rec_a.closed {
-                facts.push(opaque("NODE_CLOSED", c.payload(&key)));
+                facts.push(crate::projection::closure_fact(c, &key));
             }
             for e in &o.out.events {
                 facts.push(opaque(e.kind, e.payload.clone()));
@@ -669,6 +667,8 @@ impl Rules for PipelineRules {
             };
             out.push(o);
         }
+        // The frame's clock, for the projection's stamps (kind 14).
+        facts.extend(crate::projection::clock_fact(now));
         self.pending.push_back((calls, now));
         Ok(out)
     }
