@@ -6,7 +6,7 @@
 //! mapping of the prefix they knew.  Both mappings show the same pages, so a
 //! write through one is visible through the other.
 
-use crate::layout::{GROW_ALIGN, NAMES, NFILES};
+use crate::layout::{GROW_ALIGN, MAX_GROW_STEP, NAMES, NFILES};
 use memmap2::{MmapOptions, MmapRaw};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -194,10 +194,13 @@ impl Maps {
     }
 
     /// A copy of these maps with file `f` grown to at least `need` bytes
-    /// (by at least half its size, so that growth is amortised).
+    /// (by half its size, so that growth is amortised, but by at most
+    /// `MAX_GROW_STEP`: at full scale a 1.5x step of the FEN column alone is
+    /// 5 GB of disk taken at once).
     pub fn grown(&self, f: u8, need: u64) -> io::Result<Maps> {
         let cur = self.f(f);
-        let target = need.max(cur.len() + cur.len() / 2).max(GROW_ALIGN);
+        let step = (cur.len() / 2).min(MAX_GROW_STEP);
+        let target = need.max(cur.len() + step).max(GROW_ALIGN).next_multiple_of(GROW_ALIGN);
         let new = Mapped::open(&cur.path, target)?;
         let mut m = self.m.clone();
         m[f as usize] = Arc::new(new);
