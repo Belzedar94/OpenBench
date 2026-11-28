@@ -119,7 +119,8 @@ def _model_for_table(table):
 
 # The modules whose UPPER_CASE constants the rules read (the same list the
 # golden-case recorder captures, so entries read both the same way).
-CONSTANT_MODULES = ('ingest', 'propagation_queue', 'ingest_queue', 'proof')
+CONSTANT_MODULES = ('ingest', 'propagation_queue', 'ingest_queue', 'proof', 'backlog', 'idle_repair',
+                    'autosolve', 'sweep', 'views')
 SECRET_WORDS = ('PASSWORD', 'SECRET', 'TOKEN', 'KEY', 'CREDENTIAL')
 
 
@@ -176,7 +177,7 @@ def export_tables(tables, alias=None):
 
 # ---------------------------------------------------------------- values
 
-def encode(value):
+def encode(value, whole=False):
     """A call argument as the Rust side reads it (``registry::Args``)."""
     Position = _models()[0]
     if value is None or isinstance(value, (bool, int, str)):
@@ -185,23 +186,23 @@ def encode(value):
         if value != value or value in (float('inf'), float('-inf')):
             return {'$float': repr(value)}
         return value
-    if isinstance(value, Position):
+    if isinstance(value, Position) and not whole:
         return {'$pos': value.pk}
     if isinstance(value, models.Model):
         fields = {}
         for field in value._meta.concrete_fields:
-            fields[field.attname] = encode(getattr(value, field.attname))
-        return {'$model': value._meta.label, 'pk': encode(value.pk), 'fields': fields}
+            fields[field.attname] = encode(getattr(value, field.attname), whole)
+        return {'$model': value._meta.label, 'pk': encode(value.pk, whole), 'fields': fields}
     if isinstance(value, models.QuerySet):
-        return [encode(v) for v in value]
+        return [encode(v, whole) for v in value]
     if isinstance(value, (set, frozenset)):
-        return {'$set': [encode(v) for v in sorted(value, key=repr)]}
+        return {'$set': [encode(v, whole) for v in sorted(value, key=repr)]}
     if isinstance(value, tuple):
-        return {'$tuple': [encode(v) for v in value]}
+        return {'$tuple': [encode(v, whole) for v in value]}
     if isinstance(value, list):
-        return [encode(v) for v in value]
+        return [encode(v, whole) for v in value]
     if isinstance(value, dict):
-        return {str(k): encode(v) for k, v in value.items()}
+        return {str(k): encode(v, whole) for k, v in value.items()}
     if isinstance(value, (datetime.datetime, datetime.date)):
         return {'$datetime': value.isoformat()}
     if isinstance(value, datetime.timedelta):
@@ -228,6 +229,14 @@ def decode(value, alias=None):
             from .prepare import TASK_IDS
             task_id = TASK_IDS.get(value['$task'], value['$task'])
             return AnalysisTask.objects.using(alias or _alias()).get(id=task_id)
+        if '$task_id' in value and len(value) == 1:
+            from .prepare import TASK_IDS
+            return TASK_IDS.get(value['$task_id'], value['$task_id'])
+        if '$new' in value:
+            # A v1 value object (``backlog.Adoption``): module.Class(**kwargs).
+            module_name, _, cls = value['$new'].rpartition('.')
+            module = importlib.import_module(f'atomicdb.{module_name}')
+            return getattr(module, cls)(**decode(value.get('kwargs') or {}, alias))
         if '$outcome' in value:
             from ..ingest import RequestOutcome
             return RequestOutcome(value['$outcome'], **decode(value.get('detail') or {}, alias))
@@ -368,6 +377,53 @@ def _is_uci(move):
     return bool(_UCI.match(move)) and move[:2] != move[2:4]
 
 
+def _strings(value):
+    """Every comma-separated token of every string in ``value``."""
+    if isinstance(value, str):
+        yield from value.split(',')
+    elif isinstance(value, (list, tuple, set)):
+        for v in value:
+            yield from _strings(v)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+
+
+def _analysis_lines(value):
+    """The engine lines of a ``last_analysis`` value (a list, or
+    ``{"lines": [...]}``)."""
+    if isinstance(value, dict):
+        value = value.get('lines')
+    return [line for line in value if isinstance(line, dict)] if isinstance(value, list) else []
+
+
+def _analysis_moves(value):
+    for line in _analysis_lines(value):
+        if isinstance(line.get('move'), str):
+            yield line['move']
+        for move in line.get('pv') or []:
+            if isinstance(move, str):
+                yield move
+
+
+def _map_analysis(value, table):
+    """``last_analysis`` with its lines' ``move`` and ``pv`` moves mapped."""
+    def line(item):
+        if not isinstance(item, dict):
+            return item
+        item = dict(item)
+        if isinstance(item.get('move'), str):
+            item['move'] = table.get(item['move'], item['move'])
+        if isinstance(item.get('pv'), list):
+            item['pv'] = [table.get(m, m) if isinstance(m, str) else m for m in item['pv']]
+        return item
+    if isinstance(value, dict) and isinstance(value.get('lines'), list):
+        return {**value, 'lines': [line(i) for i in value['lines']]}
+    if isinstance(value, list):
+        return [line(i) for i in value]
+    return value
+
+
 class SyntheticMoves:
     """Test fixtures name moves freely (``'wb'``, ``'x1x1'``); v2 holds a
     move in 16 bits and only takes UCI on 8x8.  For one call, every move
@@ -377,8 +433,10 @@ class SyntheticMoves:
     turned back on the way out.  The per-test report counts the calls that
     needed it (``synthetic_moves``)."""
 
-    def __init__(self, positions, edges):
+    def __init__(self, positions, edges, call=()):
         real, names = set(), set()
+        # UCI moves the call itself names (a route such as 'a1a2') are real.
+        real.update(m for m in _strings(call) if _is_uci(m))
         for e in edges:
             (real if _is_uci(e['move']) else names).add(e['move'])
         for row in positions:
@@ -386,6 +444,8 @@ class SyntheticMoves:
                 value = row.get(col)
                 if value is not None:
                     (real if _is_uci(value) else names).add(value)
+            for value in _analysis_moves(row.get('last_analysis')):
+                (real if _is_uci(value) else names).add(value)
         pool = (f'{a}{b}{c}{d}' for a in 'abcdefgh' for b in '12345678'
                 for c in 'abcdefgh' for d in '12345678' if (a, b) != (c, d))
         self.fwd = {}
@@ -400,12 +460,19 @@ class SyntheticMoves:
                 for col in MOVE_COLUMNS:
                     if row.get(col) is not None:
                         row[col] = self.fwd.get(row[col], row[col])
+                if row.get('last_analysis'):
+                    row['last_analysis'] = _map_analysis(row['last_analysis'], self.fwd)
 
     def _map(self, value, table):
         if not table:
             return value
         if isinstance(value, str):
-            return table.get(value, value)
+            if value in table:
+                return table[value]
+            if ',' in value:
+                # A route: the moves of a path, comma-separated.
+                return ','.join(table.get(part, part) for part in value.split(','))
+            return value
         if isinstance(value, list):
             return [self._map(v, table) for v in value]
         if isinstance(value, tuple):
@@ -436,19 +503,48 @@ class Stats:
         self.v2_seconds = 0.0
         self.unprojected_facts = 0
         self.synthetic_moves = 0
+        self.expansions = 0
+        self.fallbacks = {}
 
     def as_dict(self):
         return {'v2_calls': dict(self.v2_calls), 'v1_calls': dict(self.v1_calls),
                 'v2_errors': list(self.v2_errors),
                 'v2_ms': round(self.v2_seconds * 1000, 3),
                 'unprojected_facts': self.unprojected_facts,
-                'synthetic_moves': self.synthetic_moves}
+                'synthetic_moves': self.synthetic_moves,
+                'expansions': self.expansions,
+                'fallbacks': dict(self.fallbacks)}
 
 
 STATS = Stats()
 
 # Exceptions an entry may ask the adapter to raise (`EntryError::Raise`).
 RAISABLE = {'ValueError': ValueError, 'KeyError': KeyError, 'LookupError': LookupError}
+
+
+EXPAND_ROUNDS = 256
+
+# Entries that read only their arguments (no rows): no database access, so
+# they run in a `SimpleTestCase` as v1's functions do.
+PURE_ENTRIES = {'idle_repair.shallow_showcase', 'idle_repair.repair_budget', 'autosolve.mate_goal',
+                'autosolve.claims', 'sweep.qualifies'}
+
+
+def _expand_and_retry(name, keys, args, kwargs, alias):
+    from .. import ingest
+    from ..models import Position
+    rounds = getattr(_expand_and_retry, 'depth', 0)
+    if rounds >= EXPAND_ROUNDS:
+        raise V2Error(name, 'expand_loop', f'{EXPAND_ROUNDS} expansion rounds', None)
+    expand = getattr(ingest.expand, '__av2_original__', ingest.expand)
+    for position in Position.objects.using(alias).filter(key__in=keys):
+        expand(position)
+    STATS.expansions += len(keys)
+    _expand_and_retry.depth = rounds + 1
+    try:
+        return call_v2(name, args, kwargs, alias)
+    finally:
+        _expand_and_retry.depth = rounds
 
 
 def call_v2(name, args=(), kwargs=None, alias=None):
@@ -460,22 +556,28 @@ def call_v2(name, args=(), kwargs=None, alias=None):
     alias = alias or _alias()
     module = av2()
     started = time.perf_counter()
-    positions, edges = export_graph(alias)
-    moves = SyntheticMoves(positions, edges)
+    pure = name in PURE_ENTRIES
+    positions, edges = ([], []) if pure else export_graph(alias)
+    moves = SyntheticMoves(positions, edges, (args, kwargs))
     args, kwargs = moves.forward(tuple(args)), moves.forward(dict(kwargs))
     STATS.synthetic_moves += len(moves.fwd)
     request = {
         'positions': positions,
         'edges': edges,
-        'tables': export_tables(module.entry_tables(name), alias),
+        'tables': {} if pure else export_tables(module.entry_tables(name), alias),
         'constants': export_constants(),
         'stubbed': export_stubs(),
         'settings': export_settings(),
-        'prepared': _prepared(name, args, kwargs, alias),
-        'args': {'args': [encode(a) for a in args],
-                 'kwargs': {k: encode(v) for k, v in kwargs.items()}},
+        'prepared': {} if pure else _prepared(name, args, kwargs, alias),
+        # A pure entry gets a `Position` whole (it may not be saved).
+        'args': {'args': [encode(a, pure) for a in args],
+                 'kwargs': {k: encode(v, pure) for k, v in kwargs.items()}},
     }
     reply = json.loads(module.call(name, json.dumps(request, default=_json_default)))
+    if os.environ.get('ATOMICDB_V2_DEBUG'):
+        # One line per v2 call on stderr: the name, the result, the writes.
+        print(f'[av2] {name} prepared={json.dumps({k: (v if k in ('legal_counts', 'arm_rates', 'now_ms') else len(v) if hasattr(v, '__len__') else v) for k, v in request["prepared"].items()}, default=_json_default)[:3000]}', file=sys.stderr)
+        print(f'[av2] {name} -> {json.dumps(reply)[:4000]}', file=sys.stderr)
     try:
         if not reply.get('ok'):
             error = V2Error(name, reply.get('error'), reply.get('message'),
@@ -486,8 +588,16 @@ def call_v2(name, args=(), kwargs=None, alias=None):
                                     'message': (error.message or '')[:500]})
             raise error
         reply = moves.back(reply)
+        result = reply.get('result')
+        if isinstance(result, dict) and '$expand' in result:
+            # A walk reached open positions that are not expanded (av2-queue
+            # `Output::Expand`): nothing was written; the writer expands them
+            # (v1's `expand`, EXP-1) and applies the same call again.
+            return _expand_and_retry(name, result['$expand'], original_args,
+                                     original_kwargs, alias)
         args, kwargs = moves.back(args), moves.back(kwargs)
-        STATS.unprojected_facts += len(write_back(name, reply, original_args, original_kwargs, alias))
+        if not pure:
+            STATS.unprojected_facts += len(write_back(name, reply, original_args, original_kwargs, alias))
         return decode(reply.get('result'), alias)
     finally:
         STATS.v2_seconds += time.perf_counter() - started

@@ -44,6 +44,13 @@ _installed = {}         # v1 name -> (original, wrapper)
 _patched = []           # (module, attribute, original)
 
 
+FALLBACK_CODES = ('not_ported', 'unrepresentable')
+# Entries whose argument decoding is still partial: a call v2 cannot decode
+# (`bad_args`, e.g. a job without `position`) runs on v1 and is counted
+# as not ported (`fallbacks['not_ported:bad_args']`).
+FALLBACK_BY_NAME = {'ingest.ingest_analysis': ('bad_args',), 'ingest_queue.apply_job': ('bad_args',)}
+
+
 class NotPorted(RuntimeError):
     pass
 
@@ -124,15 +131,19 @@ def make_wrapper(name, original, routed):
             try:
                 return bridge.call_v2(name, args, kwargs)
             except bridge.V2Error as error:
-                if error.code != 'not_ported':
+                if error.code not in FALLBACK_CODES + FALLBACK_BY_NAME.get(name, ()):
                     raise
                 # The entry ports only part of the function (a branch, a
-                # setting): this call runs on v1 and counts as a v1 call.
+                # setting), or the call's rows hold a value outside what v2
+                # stores (a fixture's `status='WIN'`): this call runs on v1
+                # and counts as a v1 call.
                 stats.v2_calls[name] -= 1
                 if not stats.v2_calls[name]:
                     del stats.v2_calls[name]
                 if stats.v2_errors:
                     stats.v2_errors.pop()
+                code = error.code if error.code in FALLBACK_CODES else f'not_ported:{error.code}'
+                stats.fallbacks[code] = stats.fallbacks.get(code, 0) + 1
         stats.v1_calls[name] = stats.v1_calls.get(name, 0) + 1
         if strict and not is_setup(name):
             raise NotPorted(f'{name} is not ported to v2 (ATOMICDB_V2_STRICT)')
