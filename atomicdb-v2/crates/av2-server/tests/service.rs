@@ -13,8 +13,12 @@ use std::sync::Arc;
 fn group_commit_service_with_metrics() {
     let d = tempfile::tempdir().unwrap();
     let store = Store::create(d.path(), Config { shard_bits: 4, initial_positions: 4096, ..Config::default() }).unwrap();
-    let svc: Arc<Service<StubInput, ()>> =
-        Service::start(store, StubRules, ServiceConfig { max_batch: 64, metrics_addr: Some("127.0.0.1:0".into()) }).unwrap();
+    let svc: Arc<Service<StubInput, ()>> = Service::start(
+        store,
+        StubRules,
+        ServiceConfig { max_batch: 64, metrics_addr: Some("127.0.0.1:0".into()), ..ServiceConfig::default() },
+    )
+    .unwrap();
     let addr = svc.metrics_addr().unwrap();
     let hs: Vec<_> = (0..6u64)
         .map(|c| {

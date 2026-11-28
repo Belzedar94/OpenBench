@@ -1,0 +1,215 @@
+# /etc/nginx/sites-enabled/openbench, prepared for the AtomicDB v2 cut-over.
+#
+# Production's file of 26-Nov-2026 with only these changes (docs/ops.md,
+# "nginx"):
+#   * every /atomicdb/ location proxies to $atomicdb_backend (an upstream
+#     group of conf.d/atomicdb-upstreams.conf, chosen by the mode file
+#     conf.d/atomicdb-mode.conf) instead of 127.0.0.1:8000;
+#   * they answer 503 themselves when the mode blocks the request
+#     ($atomicdb_block: the maint-* modes' drain window), and say which
+#     backend answered (X-AtomicDB-Backend);
+#   * two new locations: the worker protocol (until now it fell through to
+#     `location /`, still without any rate limit) and the rest of /atomicdb/;
+#   * /static/atomicdb/ is served from $atomicdb_static_root (v1's collected
+#     files or v2's assembled site).
+# With the mode file at v1 the site behaves exactly as today.  Rate limits,
+# the crawler and anonymous-tree buckets, the 429 bodies, the static engine
+# path and the timing log (conf.d/atomicdb-timing.conf, http level) are
+# unchanged.  The certbot lines are kept as they are.
+
+# Un rastreador que recorre el arbol de jugadas nunca termina: cada jugada es
+# una URL nueva (?play= crece sin limite) y cada una cuesta medio segundo de
+# CPU. El 30-jul GPTBot solo hizo el 94% de las paginas renderizadas del sitio.
+# robots.txt le dice a los que obedecen por donde no entrar; este limite es
+# para el resto y para los que tardan en releerlo. 429 = "vuelve mas tarde",
+# no un portazo: los rastreadores educados bajan el ritmo solos.
+map $http_user_agent $atomicdb_crawler {
+    default                                     '';
+    # 5-oct-2026: el rastreador de IA de Meta no estaba en la lista y hacia
+    # el 94% de las paginas del arbol (381.000 de 406.000 en 38 h, ~3 por
+    # segundo dia y noche desde 43 direcciones, ignorando el Disallow de
+    # /atomicdb/goto/). Cubo PROPIO para que sus rechazos no dejen sin
+    # turno a los rastreadores que si respetan el Crawl-delay. Las vistas
+    # previas de enlaces (facebookexternalhit) no se tocan.
+    "~*(meta-externalagent|meta-webindexer)"    meta;
+    "~*(GPTBot|ClaudeBot|CCBot|Bytespider|PerplexityBot|Amazonbot|Applebot|SemrushBot|AhrefsBot|DataForSeoBot|MJ12bot|DotBot)"  crawler;
+}
+
+limit_req_zone $atomicdb_crawler zone=crawlers:1m rate=6r/m;
+
+# La API programable, por ORIGEN (IP). Medido el 4/5-oct-2026: un solo
+# cliente hizo el 91% de las 901.000 consultas de 38 h (17 por segundo
+# sostenidos, picos de 52) y otro llego a 247 por segundo; la web entera
+# iba a remolque. 5 por segundo sostenidas con rafaga de 50 no rozan a
+# una persona con el explorador abierto (sondea cada 10-20 s, <1/s).
+limit_req_zone $binary_remote_addr zone=atomicdb_api:10m rate=10r/s;
+
+# Tope GLOBAL para las paginas del arbol pedidas sin sesion. El 29-oct-2026
+# a las 04:01 UTC llegaron 33.000 peticiones en 9 minutos desde 30.000
+# direcciones (3.850 /16 distintos), casi una por direccion y con agentes de
+# navegador variados: un limite por IP o por agente no ve nada. Los cinco
+# gunicorn se quedaron sin descriptores (EMFILE) y la web, los workers y la
+# API dejaron de responder. Todas las peticiones sin cookie de sesion
+# comparten UN cubo; con sesion la clave es vacia y la zona no las cuenta.
+# 4/s con rafaga de 12 deja dos de los cinco workers de gunicorn para el resto.
+map $cookie_sessionid $atomicdb_anon {
+    default  '';
+    ''       anon;
+}
+limit_req_zone $atomicdb_anon zone=tree_anon:1m rate=4r/s;
+
+server {
+    server_name belzedar.duckdns.org 178.104.66.19;
+    client_max_body_size 2g;
+    client_body_timeout 900s;
+    send_timeout 900s;
+
+    # Medido el 30-jul desde un navegador en España: nueve subrecursos, todos
+    # descargados de nuevo en cada jugada, sobre HTTP/1.1. Cada uno pagaba su
+    # vuelta completa a Alemania y competia por seis conexiones.
+    #
+    # gzip: nginx trae `gzip on` pero con los tipos por defecto, que son SOLO
+    # text/html — el css de 45 kB viajaba entero.
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 512;
+    gzip_types text/plain text/css text/javascript application/javascript
+               application/json application/xml image/svg+xml;
+
+    # Los estaticos propios llevan ?v=<mtime> en la plantilla, asi que un
+    # despliegue cambia su URL y el navegador se lo baja igualmente: cachearlos
+    # largo es seguro. Los de terceros (chessground) no cambian nunca.
+    location /static/ {
+        alias /opt/openbench/staticfiles/;
+        expires 30d;
+        add_header Cache-Control "public";
+    }
+    # AtomicDB's own static files follow the active backend (v1: the same
+    # collected files as /static/; v2: the assembled v2 site).
+    location ^~ /static/atomicdb/ {
+        root $atomicdb_static_root;
+        expires 30d;
+        add_header Cache-Control "public";
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+    }
+    location /media/  { alias /opt/openbench/Media/; }
+    location /atomicdb/engines/ { alias /var/www/atomicdb-engines/; }
+    location = /robots.txt { alias /var/www/robots.txt; }
+
+    # El espacio infinito: navegar el arbol. Los humanos no tocan el limite de
+    # rastreadores (su $atomicdb_crawler es la cadena vacia, que la zona
+    # ignora); sin sesion si cuentan para el tope global tree_anon.
+    location ~ ^/atomicdb/(goto|explore|lite|backed-source|proven-line-end)/ {
+        limit_req zone=crawlers burst=12 nodelay;
+        limit_req zone=tree_anon burst=12 nodelay;
+        limit_req_status 429;
+        error_page 429 = @atomicdb_busy;
+        # Sin esto cada rechazo escribe una linea en error.log: con Meta
+        # son ~260.000 al dia. El 429 ya queda en access.log.
+        limit_req_log_level warn;
+        if ($atomicdb_block) { return 503; }
+        error_page 503 = @atomicdb_maintenance;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+        proxy_pass http://$atomicdb_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300;
+    }
+
+    # Los endpoints que un script puede martillear. Los del worker (lease,
+    # heartbeat, submit, solve/*) NO casan aqui y siguen sin limite (ahora en
+    # su propio bloque, abajo): un contribuyente con muchos hilos tras una IP
+    # es legitimo.
+    location ~ ^/atomicdb/api/(query|principal-variations|backed-source|request|request-children|live-request|frontier|my-queue|my-workers|queue-bump|queue-cancel|map|roots)(/|$) {
+        limit_req zone=atomicdb_api burst=100 nodelay;
+        limit_req_status 429;
+        limit_req_log_level warn;
+        error_page 429 = @atomicdb_api_429;
+        if ($atomicdb_block) { return 503; }
+        error_page 503 = @atomicdb_maintenance;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+        proxy_pass http://$atomicdb_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300;
+    }
+    location @atomicdb_api_429 {
+        default_type application/json;
+        add_header Retry-After 2 always;
+        return 429 '{"status":"rate-limited","detail":"Too many requests from this address. The API allows 10 requests/second (bursts up to 100). Wait a moment and retry."}\n';
+    }
+
+    # The worker protocol: no rate limit, as before (it used to reach the
+    # backend through `location /`).
+    location ~ ^/atomicdb/api/(lease|heartbeat|submit|release|solve/) {
+        if ($atomicdb_block) { return 503; }
+        error_page 503 = @atomicdb_maintenance;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+        proxy_pass http://$atomicdb_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300;
+    }
+
+    # Everything else under /atomicdb/ (pages, the rest of the API).
+    location /atomicdb/ {
+        if ($atomicdb_block) { return 503; }
+        error_page 503 = @atomicdb_maintenance;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+        proxy_pass http://$atomicdb_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300;
+    }
+
+    # The drain window of a cut-over or a rollback (maint-* modes): a few
+    # minutes.  Workers retry a 5xx; a 4xx would be definitive for them.
+    location @atomicdb_maintenance {
+        default_type application/json;
+        add_header Retry-After 30 always;
+        add_header Cache-Control "no-store" always;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+        return 503 '{"error":"maintenance","detail":"AtomicDB is switching servers. Reads keep working; writes resume in a few minutes. Workers retry by themselves."}\n';
+    }
+
+    location @atomicdb_busy {
+        default_type text/html;
+        add_header Retry-After 10 always;
+        add_header Cache-Control "no-store" always;
+        return 429 '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AtomicDB is busy</title></head><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em"><h1>AtomicDB is busy</h1><p>The site is receiving more page requests than it can serve right now. Please try again in a few seconds.</p><p>Signed-in users are not affected.</p></body></html>\n';
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300;
+    }
+
+    include /etc/nginx/snippets/arrels-api.conf;
+
+    listen 443 ssl http2; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/belzedar.duckdns.org/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/belzedar.duckdns.org/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+server {
+    if ($host = belzedar.duckdns.org) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    server_name belzedar.duckdns.org 178.104.66.19;
+    return 404; # managed by Certbot
+
+
+}

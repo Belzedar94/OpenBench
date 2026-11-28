@@ -1,0 +1,57 @@
+# /etc/systemd/system/atomicdb-v2-web.service
+#
+# AtomicDB v2's site and public API (crates/av2-web), the upstream
+# `atomicdb_v2` of nginx (127.0.0.1:8090), as a process of its own.  The
+# release's av2-server is built with `--features web` (the site over the store,
+# docs/web.md): once that site is complete, add `--web 127.0.0.1:8090 --site-root ... --origin ...
+# --django-db ... --secret-file ...` to atomicdb-v2.service's ExecStart and
+# drop this unit (plan 3.1: one binary); nginx does not change.
+#
+# It recognises Django sessions read-only: it needs to READ
+# /opt/openbench/db.sqlite3 (and its -wal/-shm, so the directory must be
+# searchable and the -shm readable) and /opt/openbench/Config/secret.key.
+# install.sh grants exactly that to the atomicdb-v2 user with ACLs.
+
+[Unit]
+Description=AtomicDB v2 site and public API
+Documentation=https://github.com/Belzedar94/OpenBench/blob/atomicdb-v2/atomicdb-v2/docs/ops.md
+After=network-online.target atomicdb-v2.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=atomicdb-v2
+Group=atomicdb-v2
+EnvironmentFile=/etc/atomicdb-v2/atomicdb-v2.env
+WorkingDirectory=/opt/atomicdb-v2/current
+ExecStart=/opt/atomicdb-v2/current/bin/av2-web serve \
+    --addr ${AV2_WEB_LISTEN} \
+    --site-root /opt/atomicdb-v2/current/site \
+    --origin ${AV2_PUBLIC_ORIGIN} \
+    --django-db ${AV2_DJANGO_DB} \
+    --secret-file ${AV2_DJANGO_SECRET_FILE}
+Restart=on-failure
+RestartSec=3
+
+MemoryHigh=4G
+MemoryMax=6G
+CPUWeight=500
+LimitNOFILE=65536
+TasksMax=1024
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/openbench/db.sqlite3 /opt/openbench/Config/secret.key
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[package]
+name = "av2-ops"
+description = "AtomicDB v2 operations: rollback export of accepted worker payloads, restore verification, explain on a stopped store, rehearsal injection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+av2-model.workspace = true
+av2-facts.workspace = true
+av2-store.workspace = true
+av2-server = { path = "../av2-server" }
+av2-tools = { path = "../av2-tools" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

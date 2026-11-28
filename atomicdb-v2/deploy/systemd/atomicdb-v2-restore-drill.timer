@@ -1,0 +1,14 @@
+# /etc/systemd/system/atomicdb-v2-restore-drill.timer
+#
+# First Sunday of the month, 09:00 UTC (after the offsite run, far from the
+# pg_dump window).  A backup that was never restored is a hope.
+
+[Unit]
+Description=Monthly AtomicDB v2 restore drill
+
+[Timer]
+OnCalendar=Sun *-*-01..07 09:00:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

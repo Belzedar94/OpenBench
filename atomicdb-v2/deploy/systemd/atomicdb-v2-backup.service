@@ -1,0 +1,25 @@
+# /etc/systemd/system/atomicdb-v2-backup.service
+#
+# AtomicDB v2 backup (docs/ops.md, "Backup"): a graph copy taken while the
+# writer runs (POST /admin/backup), the facts archive and the newest graph
+# copy shipped to the Storage Box with restic (/root/restic_env.sh), local
+# copies pruned.  Run by atomicdb-v2-backup.timer; by hand:
+#
+#     systemctl start atomicdb-v2-backup && journalctl -u atomicdb-v2-backup -n 50
+#
+# Root, because the restic password file and the Storage Box key are root's.
+
+[Unit]
+Description=AtomicDB v2 backup (graph copy + facts archive to restic)
+After=atomicdb-v2.service
+Requires=atomicdb-v2.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/atomicdb-v2/atomicdb-v2.env
+ExecStart=/opt/atomicdb-v2/current/deploy/scripts/backup.sh
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=2G
+TimeoutStartSec=4h

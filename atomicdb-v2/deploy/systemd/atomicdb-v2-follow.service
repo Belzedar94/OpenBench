@@ -1,0 +1,45 @@
+# /etc/systemd/system/atomicdb-v2-follow.service
+#
+# The v1 follower (plan 7.4 / 8.4; crates/av2-server/src/bin/av2-follow.rs):
+# tails v1's append-only tables (edge, ingestjob, dbevent) by primary key,
+# read-only, into the v2 store, its cursor in the same log frames.  It runs
+# BEFORE the cut-over and owns the store then: atomicdb-v2.service and this
+# unit never run together (the store has one writer).  cutover.sh stops it
+# once v1 is drained and its cursor has reached v1's marks, then starts
+# atomicdb-v2 on the same store.  Its listener is the writer's address, so
+# /metrics, /status and POST /admin/backup (backup.sh) work in both phases.
+#
+# AV2_FOLLOW_ARGS carries the follower's own connection flags (today an ssh
+# session running psql: `--host root@127.0.0.1 --ssh-key FILE`), whose shape
+# belongs to the follower's owner.
+
+[Unit]
+Description=AtomicDB v2 follower of v1 (before the cut-over)
+Documentation=https://github.com/Belzedar94/OpenBench/blob/atomicdb-v2/atomicdb-v2/docs/ops.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+Conflicts=atomicdb-v2.service
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/atomicdb-v2/atomicdb-v2.env
+ExecStart=/opt/atomicdb-v2/current/bin/av2-follow \
+    --db ${AV2_DB} \
+    --metrics ${AV2_ADMIN_LISTEN} \
+    --backup-root ${AV2_BACKUP_ROOT} \
+    --json ${AV2_FOLLOW_JSON} \
+    $AV2_FOLLOW_ARGS
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+Nice=5
+IOSchedulingClass=best-effort
+MemoryHigh=24G
+MemoryMax=32G
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

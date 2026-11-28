@@ -1,0 +1,16 @@
+# /etc/systemd/system/atomicdb-v2-backup.timer
+#
+# 03:30 UTC: after the day's quiet hours, before the pg_dump window
+# (04:30-07:15) and the offsite run (07:15), and outside the deploy minutes
+# (:02-:08).  backup.sh refuses to start inside the pg_dump window anyway.
+
+[Unit]
+Description=Daily AtomicDB v2 backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,199 @@
+name: AtomicDB v2 release (static Linux binaries, site, ops checks)
+
+# atomicdb-v2/docs/ops.md, "Release build".  The artifact
+# atomicdb-v2-<sha>-x86_64-linux-musl.tar.gz holds:
+#   bin/    static x86_64-unknown-linux-musl binaries (no glibc, no DLLs):
+#           av2-server (with --web) av2-follow av2-web av2-ops av2-compat
+#           av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
+#   site/   the assembled site (v1's static files + v2's islands)
+#   deploy/ systemd units, nginx modes and site, env file, ops scripts
+#   tests/golden/  the recordings av2-compat's live check replays
+#   docs/ops.md, VERSION, SHA256SUMS
+# deploy/scripts/install.sh installs it on the box without starting anything.
+#
+# The binaries are built in rust-musl-cross (musl gcc/g++ with a static
+# libstdc++), so C (bundled SQLite) and C++ (the Fairy-Stockfish library of
+# av2-chess, which the server links once stage (a) lands) both build; no
+# libclang.
+
+on:
+  push:
+    branches: [atomicdb-v2]
+    tags: ["av2-*"]
+    paths:
+      - ".github/workflows/atomicdb-v2-release.yml"
+      - "atomicdb-v2/**"
+      - "atomicdb/management/commands/atomicdb_v2_replay.py"
+      - "atomicdb/test_v2_rollback_replay.py"
+  pull_request:
+    branches: [atomicdb-v2]
+    paths:
+      - ".github/workflows/atomicdb-v2-release.yml"
+      - "atomicdb-v2/**"
+      - "atomicdb/management/commands/atomicdb_v2_replay.py"
+      - "atomicdb/test_v2_rollback_replay.py"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl
+    defaults:
+      run:
+        working-directory: atomicdb-v2
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup install
+          rustup target add "$TARGET"
+          rustc --version
+          echo "CC_x86_64_unknown_linux_musl=${CC_x86_64_unknown_linux_musl:-unset}"
+          echo "CXX_x86_64_unknown_linux_musl=${CXX_x86_64_unknown_linux_musl:-unset}"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry
+            /root/.cargo/git
+            atomicdb-v2/target
+          key: av2-musl-${{ hashFiles('atomicdb-v2/Cargo.lock') }}
+          restore-keys: av2-musl-
+      - name: Build the static binaries
+        run: |
+          # av2-server with the site in the writer's process (--web ADDR, docs/web.md).
+          cargo build --release --locked --target "$TARGET" \
+            -p av2-server -p av2-ops -p av2-tools -p av2-compat -p av2-web --bins --features av2-server/web
+      - name: C++ readiness (av2-chess links statically against musl)
+        continue-on-error: true
+        run: cargo test --release --locked --target "$TARGET" -p av2-chess --no-run
+      - name: Collect, check static, smoke
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out/bin"
+          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb; do
+            cp "target/$TARGET/release/$b" "$GITHUB_WORKSPACE/out/bin/"
+          done
+          cd "$GITHUB_WORKSPACE/out/bin"
+          for b in *; do
+            if readelf -l "$b" | grep -q 'Requesting program interpreter'; then echo "$b is dynamically linked"; exit 1; fi
+            if readelf -d "$b" 2>/dev/null | grep -q NEEDED; then echo "$b needs shared libraries"; exit 1; fi
+          done
+          ls -l
+          ./av2-ops create --db /tmp/smoke --rehearsal
+          ./av2-server --db /tmp/smoke --listen 127.0.0.1:0 --bench-secs 2 --clients 4
+          ./av2-ops restore-verify --db /tmp/smoke --structure --digest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: av2-bins
+          path: out/bin
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: atomicdb-v2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup install
+          rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-leptos
+            atomicdb-v2/target
+          key: av2-site-${{ runner.os }}-${{ hashFiles('atomicdb-v2/Cargo.lock') }}
+          restore-keys: av2-site-${{ runner.os }}-
+      - name: cargo-leptos
+        run: command -v cargo-leptos || cargo install cargo-leptos --version 0.3.12 --locked
+      - name: Islands (WASM) and the site
+        working-directory: atomicdb-v2/crates/av2-web
+        run: cargo leptos build --release
+      - name: Assemble
+        run: |
+          ./target/release/av2-web assemble --v1-static ../atomicdb/static/atomicdb \
+            --assets crates/av2-web/assets --logo ../OpenBench/static/logo.svg --site-root target/site
+          du -sh target/site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: av2-site
+          path: atomicdb-v2/target/site
+
+  ops-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: nginx
+        run: |
+          command -v nginx || (sudo apt-get update -q && sudo apt-get install -y -q nginx-light)
+          nginx -v
+      - name: nginx routing, blocking and rate limits in every mode
+        run: bash atomicdb-v2/deploy/nginx/test/check.sh
+      - name: shellcheck
+        run: shellcheck -x -e SC1091 atomicdb-v2/deploy/scripts/*.sh atomicdb-v2/deploy/nginx/test/check.sh
+      - name: systemd units
+        run: |
+          for u in atomicdb-v2/deploy/systemd/*.service atomicdb-v2/deploy/systemd/*.timer; do
+            systemd-analyze verify "$u" 2>&1 | grep -v -E "Failed to (resolve|load)|No such file|is not executable|Command .* is not executable|unit configures an IP firewall" || true
+          done
+
+  rollback-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python manage.py migrate --noinput
+      - name: manage.py atomicdb_v2_replay (v1's side of the rollback)
+        run: python manage.py test atomicdb.test_v2_rollback_replay --noinput -v 2
+
+  package:
+    needs: [bins, site, ops-checks, rollback-replay]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: av2-bins
+          path: rel/bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: av2-site
+          path: rel/site
+      - name: Assemble the release
+        run: |
+          name="atomicdb-v2-${GITHUB_SHA::12}-x86_64-linux-musl"
+          mv rel "$name"
+          chmod +x "$name"/bin/*
+          cp -a atomicdb-v2/deploy "$name/deploy"
+          chmod +x "$name"/deploy/scripts/*.sh
+          mkdir -p "$name/tests/golden/v1-20261128" "$name/docs"
+          cp atomicdb-v2/tests/golden/normalize.json "$name/tests/golden/"
+          cp atomicdb-v2/tests/golden/v1-20261128/responses.jsonl.gz "$name/tests/golden/v1-20261128/"
+          cp atomicdb-v2/docs/ops.md "$name/docs/"
+          echo "$GITHUB_SHA $GITHUB_REF" > "$name/VERSION"
+          (cd "$name" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar -czf "$name.tar.gz" "$name"
+          ls -l "$name.tar.gz"
+          echo "RELEASE=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.RELEASE }}
+          path: ${{ env.RELEASE }}.tar.gz
+          retention-days: 30

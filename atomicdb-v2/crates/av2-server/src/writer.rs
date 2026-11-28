@@ -27,7 +27,7 @@ use av2_store::Store;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What a sender gets back once its input's batch is durable and visible.
 #[derive(Debug, Clone)]
@@ -44,6 +44,8 @@ pub(crate) struct Submission<I, O> {
     pub input: I,
     pub enqueued: Instant,
     pub reply: SyncSender<Reply<O>>,
+    /// Counted as a search submit by the perf sink (`perf.rs`).
+    pub search: bool,
 }
 
 /// What the writer's channel carries: inputs, the sync thread's "your frame
@@ -77,6 +79,8 @@ pub struct WriterMetrics {
     /// The rules' post-commit work per batch (`Rules::after_commit`: the
     /// proof numbers).
     pub post_commit: Histogram,
+    /// The v1-compatible perf event sink, when the service has one.
+    pub perf: std::sync::OnceLock<crate::perf::PerfSink>,
 }
 
 impl Default for WriterMetrics {
@@ -94,6 +98,7 @@ impl Default for WriterMetrics {
             last_seq: Gauge::new(),
             fsync_wait: Histogram::new(LATENCY_BUCKETS),
             post_commit: Histogram::new(LATENCY_BUCKETS),
+            perf: std::sync::OnceLock::new(),
         }
     }
 }
@@ -187,7 +192,7 @@ where
         for s in subs {
             m.stage[0].observe((t0 - s.enqueued).as_secs_f64());
             inputs.push(s.input);
-            meta.push((s.enqueued, s.reply));
+            meta.push((s.enqueued, s.reply, s.search));
         }
         m.inputs.inc(inputs.len() as u64);
         // Compute on top of the batch in flight, if any.
@@ -209,10 +214,10 @@ where
         }
         match computed {
             Ok(outs) => match store.commit_start_notify(b, &av2_facts::encode_all(&facts), Some(notify(&wake))) {
-                Ok(inflight) => flight = Some(Flight { inflight, meta, outs, started: t0 }),
+                Ok(inflight) => flight = Some(Flight { inflight, meta, outs, started: t0, compute: t0.elapsed() }),
                 Err(e) => {
                     rules.abandoned();
-                    for (_, reply) in meta {
+                    for (_, reply, _) in meta {
                         m.rejected.inc(1);
                         let _ = reply.send(Err(e.to_string()));
                     }
@@ -225,8 +230,9 @@ where
             Err(_) => {
                 // One bad input must not sink the others: each alone, one commit at a time.
                 drop(b);
-                for (i, (enq, reply)) in meta.into_iter().enumerate() {
+                for (i, (enq, reply, search)) in meta.into_iter().enumerate() {
                     m.retried_alone.inc(1);
+                    let started = Instant::now();
                     let r = batch(&mut store, &mut rules, &inputs[i..i + 1], &m).map(|(seq, mut o)| Ack {
                         seq,
                         output: o.pop().unwrap(),
@@ -236,6 +242,18 @@ where
                         m.rejected.inc(1);
                     } else {
                         m.submit_to_visible.observe(enq.elapsed().as_secs_f64());
+                        if let (Some(p), Ok(a)) = (m.perf.get(), &r) {
+                            let ct = store.last_commit();
+                            p.batch(&crate::perf::BatchTimes {
+                                seq: a.seq,
+                                inputs: &[(wall(enq), search)],
+                                started: wall(started),
+                                acked: SystemTime::now(),
+                                compute: Duration::ZERO,
+                                fsync: ct.fsync,
+                                apply: ct.apply,
+                            });
+                        }
                     }
                     let _ = reply.send(r);
                 }
@@ -262,9 +280,15 @@ fn notify<I: Send + 'static, O: Send + 'static>(wake: &Sender<Msg<I, O>>) -> av2
 
 struct Flight<O> {
     inflight: av2_store::InFlight,
-    meta: Vec<(Instant, SyncSender<Reply<O>>)>,
+    meta: Vec<(Instant, SyncSender<Reply<O>>, bool)>,
     outs: Vec<O>,
     started: Instant,
+    compute: Duration,
+}
+
+/// The wall-clock time of an `Instant` in the past (for the perf sink).
+fn wall(t: Instant) -> SystemTime {
+    SystemTime::now() - t.elapsed()
 }
 
 /// Wait for the commit in flight to be durable, apply it, acknowledge, and
@@ -284,9 +308,22 @@ fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, 
             m.batch_inputs.observe(n as f64);
             m.batches.inc(1);
             m.last_seq.set(seq as f64);
-            for ((enq, reply), output) in f.meta.into_iter().zip(f.outs) {
+            let perf_inputs: Option<Vec<(SystemTime, bool)>> =
+                m.perf.get().map(|_| f.meta.iter().map(|(enq, _, s)| (wall(*enq), *s)).collect());
+            for ((enq, reply, _), output) in f.meta.into_iter().zip(f.outs) {
                 m.submit_to_visible.observe(enq.elapsed().as_secs_f64());
                 let _ = reply.send(Ok(Ack { seq, output, batch_inputs: n }));
+            }
+            if let (Some(p), Some(inputs)) = (m.perf.get(), perf_inputs) {
+                p.batch(&crate::perf::BatchTimes {
+                    seq,
+                    inputs: &inputs,
+                    started: wall(f.started),
+                    acked: SystemTime::now(),
+                    compute: f.compute,
+                    fsync: ct.fsync,
+                    apply: ct.apply,
+                });
             }
             let t = Instant::now();
             store.reader().read(|v| rules.after_commit(v, seq));
@@ -294,7 +331,7 @@ fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, 
         }
         Err(e) => {
             rules.abandoned();
-            for (_, reply) in f.meta {
+            for (_, reply, _) in f.meta {
                 m.rejected.inc(1);
                 let _ = reply.send(Err(e.to_string()));
             }

@@ -243,6 +243,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-ops"
+version = "0.1.0"
+dependencies = [
+ "av2-facts",
+ "av2-model",
+ "av2-server",
+ "av2-store",
+ "av2-tools",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "av2-prepare"
 version = "0.1.0"
 dependencies = [

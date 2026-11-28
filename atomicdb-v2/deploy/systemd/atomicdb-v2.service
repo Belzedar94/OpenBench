@@ -1,0 +1,77 @@
+# /etc/systemd/system/atomicdb-v2.service
+#
+# AtomicDB v2: the writer (single writer, group commit, the store) and its
+# service listener: /metrics (Prometheus), /healthz, /status, /explain, and
+# /admin/backup for loopback peers (docs/ops.md).  NOT ENABLED until the
+# cut-over: install with deploy/scripts/install.sh, which leaves it stopped.
+#
+#     systemctl daemon-reload
+#     systemctl start atomicdb-v2
+#     journalctl -u atomicdb-v2 -f
+#
+# Stopping is safe at any moment: every acknowledged batch is fsynced before
+# the acknowledgement and recovery replays the log (store.md 3; 125 + 200
+# kill -9 trials).  A stop waits for nothing and the next start recovers in
+# well under a second.
+#
+# Flags are the binary's (crates/av2-server/src/main.rs).  The rules flag
+# says `pipeline` because that is the real batch pipeline; the worker
+# protocol and the preparers plug into the same process when they land.
+
+[Unit]
+Description=AtomicDB v2 writer and service listener
+Documentation=https://github.com/Belzedar94/OpenBench/blob/atomicdb-v2/atomicdb-v2/docs/ops.md
+After=network-online.target
+Wants=network-online.target
+# One writer per store: the follower owns it before the cut-over.
+Conflicts=atomicdb-v2-follow.service
+
+[Service]
+Type=simple
+User=atomicdb-v2
+Group=atomicdb-v2
+EnvironmentFile=/etc/atomicdb-v2/atomicdb-v2.env
+WorkingDirectory=/var/lib/atomicdb-v2
+ExecStart=/opt/atomicdb-v2/current/bin/av2-server \
+    --db ${AV2_DB} \
+    --listen ${AV2_ADMIN_LISTEN} \
+    --max-batch ${AV2_MAX_BATCH} \
+    --rules ${AV2_RULES} \
+    --backup-root ${AV2_BACKUP_ROOT} \
+    --perf-dir ${AV2_PERF_DIR}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+KillSignal=SIGTERM
+
+# Resources.  The graph is memory-mapped: its pages are page cache charged to
+# this unit, so MemoryHigh reclaims cold pages instead of killing anything.
+# 200M positions is ~13 GB of graph files (plan 3.2); Postgres's 52 GB of
+# cache goes away with v1.  MemoryMax only stops a runaway.
+MemoryHigh=24G
+MemoryMax=32G
+# Same share as the web (openbench.service 40-cpu-weight.conf): the writer
+# is on the critical path of every submit.
+CPUWeight=500
+IOWeight=500
+LimitNOFILE=65536
+TasksMax=1024
+
+# Hardening: writes only its data directory and the perf directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atomicdb-v2 /var/lib/atomicdb-perf
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

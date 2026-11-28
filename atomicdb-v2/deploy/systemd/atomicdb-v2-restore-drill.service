@@ -1,0 +1,21 @@
+# /etc/systemd/system/atomicdb-v2-restore-drill.service
+#
+# The restore drill (docs/ops.md, "Restore drill"): restore the newest graph
+# copy and facts archive from restic into a scratch directory, open the copy
+# (recovery), scrub and check it, check that the archive and the copy's log
+# meet, compare with the live service, delete the scratch directory.  The
+# verdict is one JSON line in the journal and in
+# /var/lib/atomicdb-v2/drills/drills.jsonl.
+
+[Unit]
+Description=AtomicDB v2 restore drill (restic -> scratch -> verify)
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/atomicdb-v2/atomicdb-v2.env
+ExecStart=/opt/atomicdb-v2/current/deploy/scripts/restore-drill.sh --from restic
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=8G
+TimeoutStartSec=6h
