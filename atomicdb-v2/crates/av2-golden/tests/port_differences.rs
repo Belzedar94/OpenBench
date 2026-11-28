@@ -59,3 +59,25 @@ fn the_witness_move_is_the_child_the_mate_distance_comes_from() {
     assert_eq!(child_mate, Some(mate - 1), "best_move {best} leads to a mate in {child_mate:?}, the node says {mate}");
     assert_eq!(best, "c1e3");
 }
+
+/// Case `belzedar-3628836-1795854247874-4856c4` (fresh sample): 38e14269
+/// (White to move) is a MATE_PV closure whose own line starts b2c1 and gives
+/// 15 plies.  In the batch its child through b2c1 rises from 14 to 16 while
+/// the one through b2b1 stays at 14, so the distance stays 15 (own line,
+/// and 1 + 14).  v1 keeps `best_move` b2c1 (`mate_distance_refresh`: the
+/// distance did not change and the child is not verified, so the stored
+/// move stays; the v1 oracle on the full case, any seed).  Since the DTM-1.1
+/// deviation above, v2 switches to b2b1.  One of 14 climbs of the fresh
+/// sample that the deviation made differ (each confirmed by the oracle).
+#[test]
+#[ignore = "regression of the DTM-1.1 deviation, sent to rules-core"]
+fn a_stored_move_backed_by_the_own_line_stays_when_the_distance_does_not_change() {
+    let (case, mut g) = load("own-witness-4247874.json");
+    let extra = Extra { constants: case["constants"].as_object().cloned().unwrap_or_default(), ..Extra::default() };
+    let args = json!({"args": [case["inputs"]], "kwargs": {"seed_rows": case["seed_rows"]}});
+    registry::call("propagation_queue.drain_batch", &mut g, &args, &extra).unwrap();
+    let key = case["key"].as_str().unwrap();
+    let row = g.row(g.id(key).unwrap());
+    assert_eq!(row["mate_in"].as_i64(), Some(15));
+    assert_eq!(row["best_move"].as_str(), Some("b2c1"));
+}

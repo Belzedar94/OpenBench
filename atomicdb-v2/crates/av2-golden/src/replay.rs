@@ -142,29 +142,7 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
     if w.capture_errors > 0 {
         rep.incomplete.push(format!("commit capture errors={}", w.capture_errors));
     }
-    // Positions that exist before the batch but whose columns the case never
-    // read: both ends of a parent link, rows v1 updated without reading
-    // them, ends of the edges v1 inserted that it did not create.  They load
-    // with no column (every difference on them is `unread_input`).
-    let mut rows = pre.positions();
-    let mut known: BTreeSet<String> = rows.iter().filter_map(|r| r.get("key").and_then(Value::as_str).map(str::to_string)).collect();
-    let existing = pre
-        .parent_links
-        .iter()
-        .flat_map(|(p, c)| [p, c])
-        .chain(w.updated.keys())
-        .chain(w.edges.iter().flat_map(|((p, _), c)| [p, c]))
-        .filter(|k| !w.inserted.contains_key(*k))
-        .cloned()
-        .collect::<Vec<String>>();
-    for k in existing {
-        if known.insert(k.clone()) {
-            let mut r = Row::new();
-            r.insert("key".into(), Value::String(k));
-            rows.push(r);
-        }
-    }
-    let mut g = ShimGraph::load(rows, pre.edges.clone());
+    let mut g = load_graph(&pre, &w);
     rep.load_us = t0.elapsed().as_micros() as u64;
     rep.stubs = (0..av2_model::GraphRead::len(&g)).filter(|&i| g.is_stub(av2_model::PosId(i))).count();
     let issues = std::mem::take(&mut g.issues);
@@ -228,6 +206,9 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
             });
             let mut extra = registry::Extra::from_value(case_v);
             extra.tables = pre.other_tables();
+            for (k, v) in overrides() {
+                extra.settings.insert(k, v);
+            }
             match registry::call(name, &mut g, &args, &extra) {
                 Ok(_) => {}
                 Err(e) => {
@@ -247,6 +228,33 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
         rep.status = "v1_error";
     }
     rep
+}
+
+/// The isolated graph of a case: what it read, plus the positions that
+/// exist before the batch but whose columns it never read: both ends of a
+/// parent link, rows v1 updated without reading them, ends of the edges v1
+/// inserted that it did not create.  They load with no column (every
+/// difference on them is `unread_input`).
+pub fn load_graph(pre: &PreImage, w: &Written) -> ShimGraph {
+    let mut rows = pre.positions();
+    let mut known: BTreeSet<String> = rows.iter().filter_map(|r| r.get("key").and_then(Value::as_str).map(str::to_string)).collect();
+    let existing = pre
+        .parent_links
+        .iter()
+        .flat_map(|(p, c)| [p, c])
+        .chain(w.updated.keys())
+        .chain(w.edges.iter().flat_map(|((p, _), c)| [p, c]))
+        .filter(|k| !w.inserted.contains_key(*k))
+        .cloned()
+        .collect::<Vec<String>>();
+    for k in existing {
+        if known.insert(k.clone()) {
+            let mut r = Row::new();
+            r.insert("key".into(), Value::String(k));
+            rows.push(r);
+        }
+    }
+    ShimGraph::load(rows, pre.edges.clone())
 }
 
 /// Write v1's writes through the v2 graph.
@@ -548,4 +556,20 @@ pub fn run_files(
 /// Helper for callers that want the raw tables of a case (debugging).
 pub fn tables_of(case_v: &Value) -> Map<String, Value> {
     case::pre_image(case_v).other_tables()
+}
+
+/// Settings forced on every replayed case (`--set NAME=JSON`), for
+/// experiments such as `AV2_NOISE_CUT=false`.
+static OVERRIDES: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_override(name: &str, value: Value) {
+    OVERRIDES.lock().unwrap().push((name.to_string(), value));
+}
+
+pub fn current_overrides() -> Vec<(String, Value)> {
+    overrides()
+}
+
+fn overrides() -> Vec<(String, Value)> {
+    OVERRIDES.lock().unwrap().clone()
 }

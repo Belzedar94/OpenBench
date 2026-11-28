@@ -93,6 +93,9 @@ pub enum EntryError {
     Graph(GraphError),
     /// A v1 value the v2 records cannot hold.
     Unrepresentable(Vec<MapError>),
+    /// The v1 function raises this Python exception here (`ValueError`,
+    /// `KeyError`...): the adapter raises it with the message.
+    Raise(&'static str, String),
 }
 
 impl std::fmt::Display for EntryError {
@@ -102,6 +105,7 @@ impl std::fmt::Display for EntryError {
             EntryError::BadArgs(s) => write!(f, "bad arguments: {s}"),
             EntryError::Rules(e) => write!(f, "rules: {e}"),
             EntryError::Graph(e) => write!(f, "graph: {e}"),
+            EntryError::Raise(exc, m) => write!(f, "{exc}: {m}"),
             EntryError::Unrepresentable(e) => {
                 write!(f, "not representable in v2:")?;
                 for x in e {
@@ -123,6 +127,7 @@ impl EntryError {
             EntryError::Rules(_) => "rules",
             EntryError::Graph(_) => "graph",
             EntryError::Unrepresentable(_) => "unrepresentable",
+            EntryError::Raise(..) => "raise",
         }
     }
 }
@@ -173,6 +178,12 @@ pub static ENTRIES: &[Entry] = &[
     // ---- ported v1 functions (one line each) ----
     entry!("ingest.backup_cascade", crate::adapters::backup_cascade),
     entry!("ingest.backup_backed_evals", crate::adapters::backup_backed_evals, tables = ["atomicdb_analysistask"]),
+    entry!(
+        "proof.refresh_proof_numbers",
+        crate::adapters::refresh_proof_numbers,
+        tables = ["atomicdb_proofcampaign", "atomicdb_proofnode"]
+    ),
+    entry!("ingest.request_analysis", crate::adapters::request_analysis),
     entry!("propagation_queue.drain_batch", crate::adapters::drain_batch, tables = ["atomicdb_propagationseed", "atomicdb_analysistask"]),
 ];
 

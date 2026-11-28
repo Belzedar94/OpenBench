@@ -44,7 +44,12 @@ pub fn outcome_json(o: Outcome, issues: &[LoadIssue]) -> Value {
 }
 
 pub fn error_json(e: &EntryError, issues: &[LoadIssue]) -> Value {
-    json!({"ok": false, "error": e.code(), "message": e.to_string(), "issues": issues})
+    let mut v = json!({"ok": false, "error": e.code(), "message": e.to_string(), "issues": issues});
+    if let EntryError::Raise(exc, m) = e {
+        v["exception"] = json!(exc);
+        v["message"] = json!(m);
+    }
+    v
 }
 
 /// One call: `{"positions": [row...], "edges": [edge...], "tables": {...},

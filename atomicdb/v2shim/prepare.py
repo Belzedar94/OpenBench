@@ -61,3 +61,78 @@ def arm_rate_receipt(arm, rate, made):
     """The receipt a full arm leaves (``ingest._arm_rate_receipt``)."""
     from .. import ingest
     ingest._arm_rate_receipt(arm, rate, made)
+
+
+def write_proof_nodes(writes, alias):
+    """The ``ProofNode`` rows ``proof.refresh_proof_numbers`` created or changed,
+    keyed by (campaign, position) as v1 keeps them."""
+    from ..models import ProofNode
+    for row in writes.get('atomicdb_proofnode', []):
+        ProofNode.objects.using(alias).update_or_create(
+            campaign_id=row['campaign_id'], position_id=row['position_id'],
+            defaults={'pn': row['pn'], 'dn': row['dn'],
+                      'expanded_in_proof': row['expanded_in_proof'],
+                      'selected_child': row['selected_child']})
+
+
+# Per-entry write-back of ``writes`` (rows outside the graph).
+WRITEBACK = {
+    'proof.refresh_proof_numbers': write_proof_nodes,
+}
+
+
+TIME_FIELDS = ('created', 'requested_at', 'leased_at', 'lease_heartbeat_at', 'completed')
+
+
+def _ms(value):
+    return None if value is None else int(value.timestamp() * 1000)
+
+
+def _from_ms(value):
+    import datetime
+    if value is None:
+        return None
+    return datetime.datetime.fromtimestamp(value / 1000, tz=datetime.timezone.utc)
+
+
+def _queue(args, kwargs, alias):
+    """What a queue input reads (``av2-queue``): every ``AnalysisTask`` with
+    its times in epoch ms, the stored priorities (the queue orders by them,
+    D5 off for the exact port), and the call's ``now``."""
+    from ..models import AnalysisTask, Position
+    tasks = []
+    for row in AnalysisTask.objects.using(alias).order_by('id').values():
+        for name in TIME_FIELDS:
+            row[name] = _ms(row[name])
+        tasks.append(row)
+    priority = dict(Position.objects.using(alias).values_list('key', 'priority'))
+    return {'now_ms': _ms(timezone.now()), 'tasks': tasks, 'priority': priority}
+
+
+PREPARE['ingest.request_analysis'] = _queue
+
+
+def write_tasks(writes, alias):
+    """Task rows a queue input changed (``av2-queue`` deltas): an id v1 has is
+    updated, a new one is created (Django assigns the id), a dropped one is
+    deleted."""
+    from ..models import AnalysisTask
+    out = writes.get('$tasks') or {}
+    existing = set(AnalysisTask.objects.using(alias).values_list('id', flat=True))
+    new_ids = {}
+    for row in out.get('tasks', []):
+        row = dict(row)
+        task_id = row.pop('id')
+        for name in TIME_FIELDS:
+            row[name] = _from_ms(row[name])
+        if task_id in existing:
+            AnalysisTask.objects.using(alias).filter(id=task_id).update(**row)
+        elif task_id in new_ids:
+            AnalysisTask.objects.using(alias).filter(id=new_ids[task_id]).update(**row)
+        else:
+            new_ids[task_id] = AnalysisTask.objects.using(alias).create(**row).id
+    for task_id in out.get('dropped', []):
+        AnalysisTask.objects.using(alias).filter(id=new_ids.get(task_id, task_id)).delete()
+
+
+WRITEBACK['ingest.request_analysis'] = write_tasks
