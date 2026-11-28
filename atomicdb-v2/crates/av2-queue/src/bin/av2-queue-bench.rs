@@ -22,68 +22,6 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
-/// A stand-in for the df-pn / value descent of `av2-proof` (rules-pn): walk
-/// from the root along the child that is best for the side to move
-/// (`backed ?? eval`, unknown children first, ties by edge order) until an
-/// open position that is not expanded, skipping positions already picked.
-/// Same read pattern (depth x branching core reads) as a real descent.
-struct GreedyDescent<'a, G: GraphRead + ?Sized> {
-    g: &'a G,
-    root: PosId,
-    max_plies: usize,
-}
-
-impl<G: GraphRead + ?Sized> Descent for GreedyDescent<'_, G> {
-    fn active_campaigns(&self) -> Vec<u64> {
-        vec![1]
-    }
-    fn campaign_roots(&self) -> Vec<(u64, f64)> {
-        Vec::new()
-    }
-    fn descend(&self, _c: u64, counter: u64, avoid: &BTreeSet<u64>, _start: Option<u64>) -> Option<u64> {
-        let mut at = self.root;
-        let mut kids = Vec::new();
-        for ply in 0..self.max_plies {
-            let core = self.g.core(at);
-            if core.status() != Status::Unknown {
-                return None;
-            }
-            kids.clear();
-            self.g.children(at, &mut kids);
-            // Not expanded, or expanded beyond the slice: a leaf.
-            if !core.expanded() || kids.is_empty() {
-                return (!avoid.contains(&at.0)).then_some(at.0);
-            }
-            let white = !core.black_to_move();
-            let mut best: Option<(i32, usize, PosId)> = None;
-            for (i, e) in kids.iter().enumerate() {
-                let c = self.g.core(e.child);
-                if c.status() != Status::Unknown || avoid.contains(&e.child.0) && !c.expanded() {
-                    continue;
-                }
-                // Rotate the tie-break with the counter so descents spread.
-                let v = c.backed().or(c.eval()).map(i32::from).unwrap_or(0);
-                let score = if white { v } else { -v };
-                let rank = (i + counter as usize + ply) % kids.len();
-                if best.map(|(s, r, _)| (score, std::cmp::Reverse(rank)) > (s, std::cmp::Reverse(r))).unwrap_or(true) {
-                    best = Some((score, rank, e.child));
-                }
-            }
-            match best {
-                Some((_, _, c)) => at = c,
-                None => return None,
-            }
-        }
-        None
-    }
-    fn descend_value(&self, c: u64, counter: u64, avoid: &BTreeSet<u64>, start: Option<u64>) -> Option<ValueTarget> {
-        self.descend(c, counter, avoid, start).map(|pos| ValueTarget { pos, arm: av2_queue::budget::ValueArm::Spine, floor_nodes: None })
-    }
-    fn proved_or_clamp(&self, _pos: u64, _c: &[u64]) -> Option<(u64, u32)> {
-        None
-    }
-}
-
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
@@ -162,37 +100,64 @@ fn main() {
         }
         let prio: &dyn StoredPriority = if stored.is_empty() { &file } else { &stored };
         let env = GraphEnv { graph: view, priority: Some(prio) };
-        let descent = GreedyDescent { g: view, root, max_plies: 64 };
+        // The real descents (av2-proof PN-6.5 / PN-9.11 through ProofDescent):
+        // the campaign's table rebuilt from scratch (stored numbers are
+        // gate-off), the children ranked gate-on (owner, 28-Nov).
+        let campaign = av2_proof::Campaign::default_for(1, root);
+        let t = Instant::now();
+        let (table, rep) = av2_proof::rebuild::rebuild(
+            view,
+            &campaign,
+            av2_proof::gate::GateConfig { enabled: false },
+            av2_proof::rebuild::Scope::All,
+            0,
+        );
+        let mut proofs = av2_proof::Proofs::new(vec![campaign], av2_proof::RefreshConfig::default());
+        proofs.set_table(1, table);
+        println!("{{\"stage\":\"proof_rebuild\",\"rows\":{},\"secs\":{:.3}}}", rep.rows, t.elapsed().as_secs_f64());
+        let descent = ProofDescent::new(view, &proofs, &[]);
         let avoid = BTreeSet::new();
-        let t = Instant::now();
-        let mut found = 0;
-        let rounds = 20_000u64;
-        for c in 0..rounds {
-            if descent.descend(1, c, &avoid, None).is_some() {
-                found += 1;
+        let no_live = |_: u64| false;
+        for (kind, rounds) in [("pn", 20_000u64), ("value", 20_000u64)] {
+            let t = Instant::now();
+            let mut found = 0;
+            for c in 0..rounds {
+                let hit = if kind == "pn" {
+                    descent.descend(1, c, &avoid, None)
+                } else {
+                    descent.descend_value(1, c, &avoid, None, &no_live).map(|v| v.pos)
+                };
+                if hit.is_some() {
+                    found += 1;
+                }
             }
+            let secs = t.elapsed().as_secs_f64();
+            println!(
+                "{{\"stage\":\"descents\",\"kind\":\"{kind}\",\"descents\":{rounds},\"found\":{found},\"per_s\":{:.0},\"us_each\":{:.2}}}",
+                rounds as f64 / secs,
+                secs * 1e6 / rounds as f64
+            );
         }
-        let secs = t.elapsed().as_secs_f64();
-        println!(
-            "{{\"stage\":\"descents\",\"descents\":{rounds},\"found\":{found},\"per_s\":{:.0},\"us_each\":{:.2}}}",
-            rounds as f64 / secs,
-            secs * 1e6 / rounds as f64
-        );
+        for value in [false, true] {
+            let q = QueueState::new(QueueConfig { descent_value: value, ..QueueConfig::production_known() });
+            let mut pn = PnSelector { descent: &descent };
+            let t = Instant::now();
+            let plans = 500;
+            let mut tasks = 0;
+            for i in 0..plans {
+                let plan = pn.next_tasks(&q, &env, TASK_REFILL_COUNT, T0 + i);
+                tasks += plan.tasks.len();
+            }
+            let secs = t.elapsed().as_secs_f64();
+            println!(
+                "{{\"stage\":\"refill_plans\",\"descent\":\"{}\",\"plans\":{plans},\"n\":{TASK_REFILL_COUNT},\"tasks\":{tasks},\"per_s\":{:.0},\"us_each\":{:.1}}}",
+                if value { "value" } else { "proof" },
+                plans as f64 / secs,
+                secs * 1e6 / plans as f64
+            );
+        }
         let q = QueueState::new(QueueConfig::production_known());
-        let mut pn = PnSelector { descent: &descent };
-        let t = Instant::now();
-        let plans = 2000;
-        let mut tasks = 0;
-        for i in 0..plans {
-            let plan = pn.next_tasks(&q, &env, TASK_REFILL_COUNT, T0 + i);
-            tasks += plan.tasks.len();
-        }
-        let secs = t.elapsed().as_secs_f64();
-        println!(
-            "{{\"stage\":\"refill_plans\",\"plans\":{plans},\"n\":{TASK_REFILL_COUNT},\"tasks\":{tasks},\"per_s\":{:.0},\"us_each\":{:.1}}}",
-            plans as f64 / secs,
-            secs * 1e6 / plans as f64
-        );
+        let plans = 500;
         let mut regret_sel = sel.clone();
         let t = Instant::now();
         for i in 0..plans {
