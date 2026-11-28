@@ -6,8 +6,9 @@ does not link, kept showing only the moves somebody had clicked until its
 first search landed, even with the other children in the tree through a
 transposition, and the only way to see them was the "Request" button (MoKy,
 24-Nov).  Now the explorer links the node it shows, on demand: no sweep, no
-node created, the node stays unexpanded, and a link to a solved child climbs
-the way every other discovery of one climbs.
+node created, the node stays unexpanded while a legal move has no edge (and
+is marked expanded once every one has, 28-Nov), and a link to a solved child
+climbs the way every other discovery of one climbs.
 """
 
 from unittest import mock
@@ -148,7 +149,10 @@ class RelinkOnViewTests(TestCase):
         _view(self.node)
         self.assertEqual(_edges(self.node)['c7c5'], late.key)
 
-    def test_a_node_with_every_edge_costs_one_read(self):
+    def test_a_node_with_every_edge_is_marked_expanded_once(self):
+        """28-Nov: a node with an edge on every legal move is complete, so the
+        view marks it expanded (§ ingest.mark_expanded_if_complete) instead
+        of reading its edges again on every view."""
         legal = logic.legal_moves(self.node.fen)
         ingest.expand(self.node)
         Position.objects.filter(key=self.node.key).update(expanded=False)
@@ -156,12 +160,29 @@ class RelinkOnViewTests(TestCase):
         self.assertEqual(Edge.objects.filter(parent=node).count(), len(legal))
         alias = settings.ATOMICDB_DATABASE_ALIAS
 
-        with mock.patch.object(ingest, 'link_existing_children') as link, \
-                CaptureQueriesContext(connections[alias]) as queries:
-            views._relink_on_view(node, legal)
+        with mock.patch.object(ingest, 'link_existing_children') as link:
+            node = views._relink_on_view(node, legal)
 
         link.assert_not_called()
-        self.assertEqual(len(queries.captured_queries), 1)
+        self.assertTrue(Position.objects.get(key=self.node.key).expanded)
+        self.assertEqual(Edge.objects.filter(parent=node).count(), len(legal))
+        cache.clear()
+        with CaptureQueriesContext(connections[alias]) as queries:
+            views._relink_on_view(node, legal)
+        self.assertEqual(len(queries.captured_queries), 0)
+
+    def test_linking_the_last_missing_children_marks_the_node_expanded(self):
+        for uci in logic.legal_moves(self.node.fen):
+            ingest.get_or_create_position(_after(self.node.fen, uci))
+        positions_before = Position.objects.count()
+
+        _view(self.node)
+
+        node = Position.objects.get(key=self.node.key)
+        self.assertTrue(node.expanded)
+        self.assertEqual(set(_edges(node)),
+                         set(logic.legal_moves(self.node.fen)))
+        self.assertEqual(Position.objects.count(), positions_before)
 
     def test_the_view_pays_no_extra_move_generation(self):
         legal = logic.legal_moves(self.node.fen)
