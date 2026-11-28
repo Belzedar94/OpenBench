@@ -631,10 +631,11 @@ ported together with the rule it changes.
   contribution from `eval_cp` with `nodes_invested == 0`, new flag
   `_ChildValue.claim`), except the claim on the own `best_move` (same
   exemption as BKD-5.2); `_decide_level` reads `last_analysis` for rows with
-  such a child as it does for floors; `refuses_floor` (VIEW-2) judges claims
-  too.  The set-aside claim buys its search like a floor (BKD-11.1, at the click
+  such a child as it does for floors.  `refuses_floor` (BKD-3.4, VIEW-2.1)
+  stays floors-only: the explorer row of an unsearched number already says
+  so and keeps its `borrowed` link, and the arrow follows the header's
+  move.  The set-aside claim buys its search like a floor (BKD-11.1, at the click
   rung).  Tests: `atomicdb/test_backprop_claim_certificate.py` (9).
 - **Port impact if accepted.** BKD-1 (child contribution carries `claim`),
-  BKD-3.3, the gap-row read of BKD-7.2 (`_decide_level`), BKD-12.1 through it,
-  VIEW-2.1 and VIEW-2.2.  The rest
-  of BKD-5 is unchanged.
+  BKD-3.3, the gap-row read of BKD-7.2 (`_decide_level`), BKD-12.1 through it.
+  The rest of BKD-5 and the explorer are unchanged.
