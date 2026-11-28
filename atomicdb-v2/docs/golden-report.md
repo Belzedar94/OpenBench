@@ -96,7 +96,19 @@ difference is when the parent is refreshed relative to its two children
 (FIFO pops, D3). The same shape as the three move ties above. Reported
 with the first one.
 
-**Regression of the #366 deviation (sent to rules-core).** With #364-#366
+**DEV-DTM-1 (#376).** rules-core narrowed the deviation: the fresh sample
+is **1,001 / 1,065 clean** (`own-witness-4247874` passes, no longer
+ignored). The 2 cases left by the deviation (`…5027665`, `…5868353`) are
+rows v1 itself leaves contradictory (`mate_in` 27 with a `best_move` whose
+child is a mate in 30, and 13 with 14): v2 writes the move the distance
+comes from (`docs/rules-port-status.md`, DTM-1.1). `av2-golden --classify`
+names them `DEV-DTM-1` when every failing value is a move or distance
+column of a row v1 leaves with a `best_move` child that does not give
+`mate_in - 1`. Classes of the 64 that differ: concurrent read 32, CAS-6
+recheck 15, D3 tie order 6, loop 5, D2 carried cut 2, DEV-DTM-1 2,
+concurrent write 1, unexplained 1 (`…7991718`: 14 values on a 3,344-field batch, not investigated yet).
+
+**Regression of the #366 deviation (fixed by #376).** With #364-#366
 the fresh sample goes from 1,003 to 989 clean climbs: 14 new cases, all
 `best_move` moves v2 now rewrites where v1 keeps them; the oracle confirms
 5 of 5 checked (v1-isolated keeps the stored move under every seed). Shape:
@@ -107,7 +119,7 @@ not verified), v2's "the stored move stays only while its child gives the
 distance" switches it. Repro, 7 positions:
 `tests/fixtures/own-witness-4247874.json`, test
 `port_differences::a_stored_move_backed_by_the_own_line_stays_when_the_distance_does_not_change`
-(`#[ignore]`d until fixed).
+(passes since #376).
 
 ## How to reproduce
 

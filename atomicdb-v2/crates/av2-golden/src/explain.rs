@@ -9,6 +9,7 @@
 use crate::case::{self, POSITION};
 use crate::replay::{self, Mode};
 use av2_model::{Edge, GraphRead, PosId};
+use av2_shim::ShimGraph;
 use av2_shim::registry;
 use av2_shim::v1::Row;
 use serde_json::{Value, json};
@@ -366,7 +367,22 @@ pub fn classify(case_v: &Value) -> (String, Vec<String>) {
             w.commits
         ));
     }
-    let class = if carried {
+    // DEV-DTM-1 (`docs/rules-port-status.md`, DTM-1.1): v1 itself ends with
+    // a row whose `best_move` child does not give its `mate_in`; v2 writes
+    // the move the distance comes from.  Only when every failing value is a
+    // move or distance column of such a row.
+    let contradictory: BTreeSet<String> = diff_keys.iter().filter(|k| v1_contradicts(&g, &w, k)).cloned().collect();
+    let dev_dtm = !failing.is_empty()
+        && failing.iter().all(|d| contradictory.contains(&d.key) && ["best_move", "backed_move", "mate_in"].contains(&d.column.as_str()));
+    if !contradictory.is_empty() {
+        ev.push(format!(
+            "{} differing positions end in v1 with a best_move whose child does not give mate_in - 1 (DEV-DTM-1)",
+            contradictory.len()
+        ));
+    }
+    let class = if dev_dtm {
+        "DEV-DTM-1: v1 row contradicts itself"
+    } else if carried {
         "D2: carried cut"
     } else if rechecked {
         "CAS-6: recheck after commit"
@@ -532,4 +548,30 @@ pub fn export(case_v: &Value) -> Value {
         "v2_updated": v2_updated,
         "v2_error": v2_error,
     })
+}
+
+/// A column of `key` as v1 left it: what the batch wrote, else the pre image.
+fn v1_final(g: &ShimGraph, w: &case::Written, key: &str, col: &str) -> Value {
+    if let Some(v) = w.updated.get(key).and_then(|r| r.get(col)) {
+        return v.clone();
+    }
+    if let Some(v) = w.inserted.get(key).and_then(|r| r.get(col)) {
+        return v.clone();
+    }
+    g.id(key).map(|id| g.row(id).get(col).cloned().unwrap_or(Value::Null)).unwrap_or(Value::Null)
+}
+
+/// Whether v1 left `key` with a `mate_in` its `best_move` child does not
+/// give (the child's own `mate_in` is not `mate_in - 1`).
+fn v1_contradicts(g: &ShimGraph, w: &case::Written, key: &str) -> bool {
+    let (Some(mate), Some(best)) = (v1_final(g, w, key, "mate_in").as_i64(), v1_final(g, w, key, "best_move").as_str().map(str::to_string))
+    else {
+        return false;
+    };
+    let child = w.edges.get(&(key.to_string(), best.clone())).cloned().or_else(|| g.edge_child(key, &best));
+    let Some(child) = child else { return false };
+    match v1_final(g, w, &child, "mate_in").as_i64() {
+        Some(cm) => cm != mate - 1,
+        None => false,
+    }
 }
