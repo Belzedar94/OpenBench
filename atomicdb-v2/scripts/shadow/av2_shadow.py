@@ -7,9 +7,12 @@
     python av2_shadow.py ensure   start only if not running (for a scheduled relaunch)
     python av2_shadow.py run      the supervisor loop itself (what `start` launches)
 
-The supervisor runs `bin/av2-follow.exe` on `store/` with a lifetime cap
-(LIFETIME_S); when the follower exits it rotates the logs and starts it again
-(after a growing pause if it failed).  A stop file (`stop`) ends the follower
+The supervisor runs `bin/av2-follow.exe` (built with `--features shadow`) on
+`store/` with the shadow differ's pass writing to `shadow/`, and a lifetime
+cap (LIFETIME_S); when the follower exits it rotates the logs and starts it
+again (after a growing pause if it failed).  Once per UTC day, after
+NIGHTLY_AT, it runs `nightly.ps1 -Out shadow` (yesterday's report and the
+days-clean gate; never `-Post`), logging to `logs/nightly.log`.  A stop file (`stop`) ends the follower
 after its current poll, then the supervisor.  One supervisor (pid file and a
 live-process check) and one follower (the store's lock file) at a time.
 
@@ -30,13 +33,19 @@ STORE = HOME / "store"
 LOGS = HOME / "logs"
 STOP = HOME / "stop"
 PIDFILE = HOME / "supervisor.pid"
+SHADOW_OUT = HOME / "shadow"
+SHADOW_EXE = HOME / "bin" / "av2-shadow.exe"
+NIGHTLY = HOME / "nightly.ps1"
+NIGHTLY_AT = (0, 30)  # UTC
+NIGHTLY_DONE = HOME / "nightly.last"
 FPIDFILE = HOME / "follower.pid"
 HOST = "root@94.130.239.23"
 KEY = pathlib.Path.home() / ".ssh" / "spellbench_key"
 LIFETIME_S = 6 * 3600
 LOG_MAX = 32 << 20
 LOG_KEEP = 5
-FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "1000", "--events", "5000", "--report-secs", "300"]
+FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "1000", "--events", "5000", "--report-secs", "300",
+               "--shadow-out", str(SHADOW_OUT), "--shadow-api", "https://belzedar.duckdns.org", "--shadow-api-rate", "2"]
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -92,7 +101,7 @@ def log(msg):
 
 
 def rotate():
-    for name in ["follow.jsonl", "follow.out.log", "follow.err.log", "supervisor.log"]:
+    for name in ["follow.jsonl", "follow.out.log", "follow.err.log", "supervisor.log", "nightly.log"]:
         p = LOGS / name
         if p.exists() and p.stat().st_size > LOG_MAX:
             for i in range(LOG_KEEP - 1, 0, -1):
@@ -100,6 +109,39 @@ def rotate():
                 if a.exists():
                     a.replace(b)
             p.replace(LOGS / f"{name}.1")
+
+
+def nightly_due():
+    """The UTC date whose report is due, or None."""
+    now = time.gmtime()
+    if (now.tm_hour, now.tm_min) < NIGHTLY_AT:
+        return None
+    today = time.strftime("%Y-%m-%d", now)
+    try:
+        if NIGHTLY_DONE.read_text().strip() == today:
+            return None
+    except OSError:
+        pass
+    return today
+
+
+def nightly(today):
+    """Yesterday's shadow report (nightly.ps1 without -Post), hidden."""
+    NIGHTLY_DONE.write_text(today)
+    if not NIGHTLY.exists():
+        log("nightly: nightly.ps1 missing, skipped")
+        return
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(NIGHTLY),
+           "-Out", str(SHADOW_OUT), "-Exe", str(SHADOW_EXE)]
+    with open(LOGS / "nightly.log", "ab") as out:
+        out.write(f"\n===== {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
+        out.flush()
+        try:
+            code = subprocess.run(cmd, cwd=str(HOME), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                  creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, timeout=3600).returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+    log(f"nightly report for the day before {today}: exit {code}")
 
 
 def run():
@@ -125,7 +167,14 @@ def run():
                                      creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
                 FPIDFILE.write_text(str(p.pid))
                 log(f"follower {p.pid} started")
-                code = p.wait()
+                while True:
+                    try:
+                        code = p.wait(timeout=60)
+                        break
+                    except subprocess.TimeoutExpired:
+                        due = nightly_due()
+                        if due:
+                            nightly(due)
             ran = time.time() - t0
             log(f"follower {p.pid} exited {code} after {ran:.0f} s")
             if STOP.exists():
@@ -156,6 +205,7 @@ def start():
         return 1
     STOP.unlink(missing_ok=True)
     LOGS.mkdir(exist_ok=True)
+    SHADOW_OUT.mkdir(exist_ok=True)
     py = pathlib.Path(sys.executable)
     pyw = py.with_name("pythonw.exe")
     cmd = [str(pyw if pyw.exists() else py), str(pathlib.Path(__file__).resolve()), "run"]
@@ -220,6 +270,9 @@ def status():
     free = ctypes.c_ulonglong()
     ctypes.windll.kernel32.GetDiskFreeSpaceExW(str(HOME), None, None, ctypes.byref(free))
     print(f"store {size / 2**30:.2f} GiB on disk; {free.value / 2**30:.1f} GiB free on the volume")
+    gate = SHADOW_OUT / "gate.json"
+    if gate.exists():
+        print(f"shadow gate: {gate.read_text(encoding='utf-8').strip()[:300]}")
     tail = LOGS / "supervisor.log"
     if tail.exists():
         print("supervisor.log:", *tail.read_text(encoding="utf-8").splitlines()[-3:], sep="\n  ")

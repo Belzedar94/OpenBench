@@ -205,9 +205,14 @@ checkout does not touch it), `logs/` and `av2_shadow.py`
   life: a second follower on the store cannot start, whatever launched it.
 - `ensure` (start if not running) is what a scheduled relaunch would call; no
   scheduled task exists (creating one is the owner's call).
-- Other passes of the shadow (the differ) run as threads inside
-  `av2-follow`: `main` has a `passes` list joined at shutdown and a `stop`
-  flag set by the stop file; give a pass `svc.reader()` and `stop.clone()`.
+- The shadow differ runs inside the follower (`bin/av2-follow.exe` is built
+  with `--features shadow`) with `--shadow-out shadow/` and served-answer
+  comparisons against `https://belzedar.duckdns.org` at 2 requests/s
+  (docs/shadow.md).  Once per UTC day after 00:30 the supervisor runs
+  `nightly.ps1 -Out shadow -Exe bin/av2-shadow.exe` (yesterday's report and
+  the days-clean gate, never `-Post`), logged to `logs/nightly.log`; no
+  scheduled task is needed.  The days stay dirty until the follower lands
+  searches through the real pipeline (mode b).
 
 **Upgrades.**  `Store::open` brings an older graph format up to date (3 -> 4:
 the ext record grew to 72 bytes): it replays the log under the old format,
