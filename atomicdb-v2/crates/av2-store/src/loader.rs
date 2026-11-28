@@ -28,6 +28,7 @@ pub struct BulkLoader {
     inx_tail: u64,
     blob_tail: u64,
     fps: Vec<(Fingerprint, u64)>,
+    records: u64,
     pub blob_fens: u64,
 }
 
@@ -64,7 +65,8 @@ impl BulkLoader {
             out_tail: 0,
             inx_tail: 1,
             blob_tail: 8,
-            fps: Vec::with_capacity(positions as usize),
+            fps: Vec::new(),
+            records: 0,
             blob_fens: 0,
         })
     }
@@ -88,6 +90,30 @@ impl BulkLoader {
 
     /// Write position `id` (any order, each id once).
     pub fn set_position(&mut self, id: u64, fp: Fingerprint, core: Core, ext: Option<Ext>, fen: Option<&str>) -> Result<()> {
+        let p = match fen {
+            Some(s) => Some(self.pack_fen(s)?),
+            None => None,
+        };
+        self.set_record(id, core, ext, p)?;
+        self.fps.push((fp, id));
+        Ok(())
+    }
+
+    /// The FEN column entry for `fen`: packed, or a blob when it does not
+    /// pack exactly.
+    pub fn pack_fen(&mut self, fen: &str) -> Result<PackedFen> {
+        Ok(match PackedFen::pack(fen) {
+            Some(p) => p,
+            None => {
+                self.blob_fens += 1;
+                PackedFen::blob(self.put_blob(fen.as_bytes())?)
+            }
+        })
+    }
+
+    /// Write the record of position `id` without its key; for loads that
+    /// hand the keys over at the end (`finish_with_keys`).
+    pub fn set_record(&mut self, id: u64, core: Core, ext: Option<Ext>, fen: Option<PackedFen>) -> Result<()> {
         if id >= self.n {
             return Err(StoreError::Corrupt(format!("position id {id} beyond the declared {}", self.n)));
         }
@@ -100,17 +126,19 @@ impl BulkLoader {
             c.ext = idx + 1;
         }
         self.maps.f(F_CORE).put(id * CORE_SIZE as u64, &c.to_bytes());
-        if let Some(s) = fen {
-            let p = match PackedFen::pack(s) {
-                Some(p) => p,
-                None => {
-                    self.blob_fens += 1;
-                    PackedFen::blob(self.put_blob(s.as_bytes())?)
-                }
-            };
+        if let Some(p) = fen {
             self.maps.f(F_FEN).put(id * FEN_SIZE as u64, &p.0);
         }
-        self.fps.push((fp, id));
+        self.records += 1;
+        Ok(())
+    }
+
+    /// Write the mapped pages out now (bounds the dirty pages a long load
+    /// leaves for the end).
+    pub fn flush(&self) -> Result<()> {
+        for m in self.maps.m.iter() {
+            m.flush()?;
+        }
         Ok(())
     }
 
@@ -178,11 +206,32 @@ impl BulkLoader {
         if self.fps.len() as u64 != self.n {
             return Err(StoreError::Corrupt(format!("{} positions written, {} declared", self.fps.len(), self.n)));
         }
+        let mut fps = std::mem::take(&mut self.fps);
+        fps.sort_unstable_by_key(|(fp, _)| *fp);
+        self.finish_sorted(fps.len(), |i| fps[i], facts)
+    }
+
+    /// `finish` for loads that wrote records with `set_record`: `keys` holds
+    /// every `(fingerprint, id)` pair, sorted by fingerprint.  32-bit ids
+    /// keep the pairs at 16 bytes, which matters at 200M positions.
+    pub fn finish_with_keys(self, keys: &[(Fingerprint, u32)], facts: &[u8]) -> Result<Store> {
+        if keys.len() as u64 != self.n || self.records != self.n {
+            return Err(StoreError::Corrupt(format!("{} keys and {} records for {} positions", keys.len(), self.records, self.n)));
+        }
+        if let Some(w) = keys.windows(2).find(|w| w[0].0 > w[1].0) {
+            return Err(StoreError::Corrupt(format!("keys not sorted at {:?}", w[1].0)));
+        }
+        self.finish_sorted(keys.len(), |i| (keys[i].0, keys[i].1 as u64), facts)
+    }
+
+    fn finish_sorted(mut self, len: usize, key: impl Fn(usize) -> (Fingerprint, u64), facts: &[u8]) -> Result<Store> {
         let bits = self.cfg.shard_bits;
         // Duplicate fingerprints would make two ids share a key.
-        self.fps.sort_unstable_by_key(|(fp, _)| *fp);
-        if let Some(w) = self.fps.windows(2).find(|w| w[0].0 == w[1].0) {
-            return Err(StoreError::Corrupt(format!("duplicate fingerprint {:?} (ids {} and {})", w[0].0, w[0].1, w[1].1)));
+        for i in 1..len {
+            let (a, b) = (key(i - 1), key(i));
+            if a.0 == b.0 {
+                return Err(StoreError::Corrupt(format!("duplicate fingerprint {:?} (ids {} and {})", a.0, a.1, b.1)));
+            }
         }
         // Group by shard (fingerprint order is shard order), insert by id.
         let mut km_tail = 0u64;
@@ -190,8 +239,8 @@ impl BulkLoader {
         let mut group: Vec<(Fingerprint, u64)> = Vec::new();
         for s in 0..(1u64 << bits) {
             group.clear();
-            while i < self.fps.len() && shard_of(&self.fps[i].0, bits) == s {
-                group.push(self.fps[i]);
+            while i < len && shard_of(&key(i).0, bits) == s {
+                group.push(key(i));
                 i += 1;
             }
             if group.is_empty() {
@@ -206,7 +255,6 @@ impl BulkLoader {
             self.maps.f(F_KM_DIR).put(s * DIR_ENTRY as u64, &sh.encode());
             km_tail += region.len() as u64;
         }
-        self.fps = Vec::new();
         let mut ctl = [0u8; C_COUNTERS_LEN];
         for (k, v) in [self.n, self.ext_tail, self.out_tail, self.inx_tail, self.blob_tail, km_tail, km_tail].iter().enumerate() {
             ctl[k * 8..k * 8 + 8].copy_from_slice(&v.to_le_bytes());

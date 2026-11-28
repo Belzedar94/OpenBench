@@ -1,0 +1,701 @@
+//! av2-follow: tail v1's append-only tables into a v2 store (plan 7.4/8.4).
+//!
+//! ```text
+//! av2-follow --db DIR --host root@HOST --ssh-key KEY
+//!            [--start-dump FILE | --start-edge N --start-job N --start-event N]
+//!            [--poll-ms 2000] [--catchup-ms 250] [--edges 5000] [--jobs 1000] [--events 5000]
+//!            [--secs S] [--report-secs 60] [--json OUT] [--metrics 127.0.0.1:9188] [--create]
+//! ```
+//!
+//! One `ssh HOST psql` session serves every poll (reopened after a failure);
+//! each poll is a read-only, repeatable-read
+//! transaction with `statement_timeout`, three range scans on primary keys
+//! (`atomicdb_edge` joined to the child's `atomicdb_position` row by key,
+//! `atomicdb_ingestjob`, `atomicdb_dbevent`, each `id > cursor ORDER BY id
+//! LIMIT n`) plus `max(id)` of each table.  Nothing is written to v1.
+//!
+//! The poll becomes one `MirrorInput` for av2-server's writer
+//! (`av2_server::mirror`): edges and positions into the graph, jobs as
+//! `SearchLanded` facts, events as opaque facts, and the cursor, all in one
+//! log frame.  On restart the cursor comes from the log, so a poll is
+//! applied exactly once whatever happens to this process.
+//!
+//! Ids are handed out by sequences, so a row can commit after a higher id
+//! was already read.  Gaps seen in a poll are kept as holes (in the cursor)
+//! and asked for again by id (the newest 2,000 per poll) until they appear or
+//! `--hole-secs` (120) pass.
+
+use av2_facts::{RawJson, SearchLanded};
+use av2_model::{Fingerprint, GraphRead, Move};
+use av2_server::mirror::{self, MirrorInput, MirrorOutput, MirrorRules, PosData, PosRef, V1Edge, V1Event};
+use av2_server::{Service, ServiceConfig};
+use av2_store::{Config, Store};
+use av2_tools::export::{self, Cols};
+use av2_tools::pgdump::{self, Archive};
+use av2_tools::{Args, Lat, die, emit};
+use csv::StringRecord;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const POS_COLS: &[&str] = &[
+    "key",
+    "fen",
+    "eval_cp",
+    "status",
+    "closure",
+    "best_move",
+    "expanded",
+    "depth_invested",
+    "nodes_invested",
+    "visits",
+    "campaign_id",
+    "won_line",
+    "last_analysis",
+    "time_invested",
+    "mate_in",
+    "proof",
+    "backed_eval",
+    "backed_move",
+    "backed_nodes",
+    "backed_plies",
+    "clock_slack",
+    "reachable",
+    "analysis_passes",
+];
+const MARK: &str = "__AV2_SECTION__";
+/// Gaps wider than this are a sequence jump, not rows in flight.
+const MAX_GAP: u64 = 10_000;
+const MAX_HOLES: usize = 50_000;
+/// Holes asked for again in one poll (the newest).
+const HOLES_PER_POLL: usize = 2_000;
+
+fn now_s() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The read position in one v1 table.
+#[derive(Clone, Debug, Default)]
+struct Tail {
+    last: u64,
+    /// `(id, unix second first missed)`.
+    holes: Vec<(u64, u64)>,
+}
+
+impl Tail {
+    fn json(&self) -> Value {
+        json!({"last": self.last, "holes": self.holes})
+    }
+    fn from_json(v: &Value) -> Tail {
+        Tail {
+            last: v["last"].as_u64().unwrap_or(0),
+            holes: v["holes"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|h| Some((h.get(0)?.as_u64()?, h.get(1)?.as_u64()?))).collect())
+                .unwrap_or_default(),
+        }
+    }
+    /// SQL condition selecting the next rows (plus the holes, by id).
+    fn hole_list(&self) -> Option<String> {
+        // The newest holes only: most never fill (v1's `ON CONFLICT DO NOTHING`
+        // inserts take ids too) and a long list slows the scan.
+        let k = self.holes.len().saturating_sub(HOLES_PER_POLL);
+        (!self.holes.is_empty()).then(|| self.holes[k..].iter().map(|h| h.0.to_string()).collect::<Vec<_>>().join(","))
+    }
+    /// Take note of the ids a poll returned (sorted); returns how many filled holes.
+    fn observe(&mut self, ids: &[u64], now: u64, ttl: u64) -> u64 {
+        let got: HashSet<u64> = ids.iter().copied().collect();
+        let before = self.holes.len();
+        self.holes.retain(|h| !got.contains(&h.0));
+        let filled = (before - self.holes.len()) as u64;
+        let mut prev = self.last;
+        for &id in ids.iter().filter(|&&id| id > self.last) {
+            if id > prev + 1 && id - prev - 1 <= MAX_GAP {
+                self.holes.extend((prev + 1..id).map(|h| (h, now)));
+            }
+            prev = prev.max(id);
+        }
+        self.last = prev;
+        self.holes.retain(|h| now.saturating_sub(h.1) <= ttl);
+        if self.holes.len() > MAX_HOLES {
+            let cut = self.holes.len() - MAX_HOLES;
+            self.holes.drain(..cut);
+        }
+        filled
+    }
+}
+
+struct Cursor {
+    edge: Tail,
+    job: Tail,
+    event: Tail,
+    polls: u64,
+}
+
+impl Cursor {
+    fn json(&self) -> String {
+        json!({"edge": self.edge.json(), "job": self.job.json(), "event": self.event.json(), "polls": self.polls, "at_unix": now_s()})
+            .to_string()
+    }
+    fn parse(s: &str) -> Result<Cursor, String> {
+        let v: Value = serde_json::from_str(s).map_err(|e| format!("cursor: {e}"))?;
+        Ok(Cursor {
+            edge: Tail::from_json(&v["edge"]),
+            job: Tail::from_json(&v["job"]),
+            event: Tail::from_json(&v["event"]),
+            polls: v["polls"].as_u64().unwrap_or(0),
+        })
+    }
+}
+
+/// One `ssh HOST psql` session, kept open across polls (one ssh login and
+/// one backend instead of one per poll); reopened after any failure.
+struct V1 {
+    host: String,
+    key: String,
+    timeout: Duration,
+    s: Option<Session>,
+    pub sessions: u64,
+}
+
+struct Session {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    stderr: Arc<std::sync::Mutex<String>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl V1 {
+    fn open(&self) -> Result<Session, String> {
+        let remote = "sudo -u postgres psql -d atomicdb -X -q -v ON_ERROR_STOP=1 -f -";
+        let mut child = Command::new("ssh")
+            .args(["-i", &self.key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", &self.host, remote])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("ssh: {e}"))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut errp = child.stderr.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::with_capacity(1 << 20, stdout);
+            let mut l = String::new();
+            loop {
+                l.clear();
+                match r.read_line(&mut l) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {
+                        if tx.send(l.trim_end_matches(['\n', '\r']).to_string()).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        let stderr = Arc::new(std::sync::Mutex::new(String::new()));
+        let e2 = stderr.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = errp.read(&mut buf) {
+                if n == 0 {
+                    return;
+                }
+                let mut s = e2.lock().unwrap();
+                s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if s.len() > 8192 {
+                    let cut = s.len() - 8192;
+                    s.drain(..cut);
+                }
+            }
+        });
+        let init = "SET statement_timeout = '5s';\nSET lock_timeout = '1s';\nSET idle_in_transaction_session_timeout = '30s';\nSET default_transaction_read_only = on;\nSET application_name = 'av2-follow';\n";
+        stdin.write_all(init.as_bytes()).map_err(|e| format!("ssh stdin: {e}"))?;
+        Ok(Session { child, stdin, lines, stderr })
+    }
+
+    /// Run `sql` (sections each ending with [`mark`]) in one read-only
+    /// transaction; returns the text of each section.
+    fn run(&mut self, sql: &str) -> Result<Vec<String>, String> {
+        let r = self.run_once(sql);
+        if r.is_err() {
+            self.s = None;
+        }
+        r
+    }
+
+    fn run_once(&mut self, sql: &str) -> Result<Vec<String>, String> {
+        if self.s.is_none() {
+            self.s = Some(self.open()?);
+            self.sessions += 1;
+        }
+        let s = self.s.as_mut().unwrap();
+        let want = sql.matches(MARK).count();
+        let script = format!("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n{sql}COMMIT;\n");
+        s.stdin.write_all(script.as_bytes()).and_then(|_| s.stdin.flush()).map_err(|e| format!("ssh stdin: {e}"))?;
+        let deadline = Instant::now() + self.timeout;
+        let mut parts = Vec::with_capacity(want);
+        let mut cur = String::new();
+        while parts.len() < want {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match s.lines.recv_timeout(left) {
+                Ok(l) if l == MARK => parts.push(std::mem::take(&mut cur)),
+                Ok(l) => {
+                    cur.push_str(&l);
+                    cur.push('\n');
+                }
+                Err(e) => {
+                    let err = s.stderr.lock().unwrap().trim().to_string();
+                    return Err(format!("psql session lost ({e:?}): {err}"));
+                }
+            }
+        }
+        Ok(parts)
+    }
+}
+
+/// End of a section: a one-row `COPY`, so that psql flushes what came before.
+fn mark() -> String {
+    format!("COPY (SELECT '{MARK}') TO STDOUT;\n")
+}
+fn sql_quote_keys(keys: &[String]) -> String {
+    // Keys are 64 hex characters (checked before use), so no quoting issue.
+    keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",")
+}
+
+fn is_hex_key(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
+    let pcols: Vec<String> = POS_COLS.iter().map(|c| format!("p.{c}")).collect();
+    let pcols = pcols.join(", ");
+    let union = |base: &str, t: &Tail, lim: u64| -> String {
+        let mut q = format!("(SELECT {base} > {} ORDER BY 1 LIMIT {lim})", t.last);
+        if let Some(h) = t.hole_list() {
+            let b = base.rsplit_once(" WHERE ").map(|x| x.0).unwrap_or(base);
+            let col = base.rsplit_once(" WHERE ").map(|x| x.1).unwrap_or("id");
+            q.push_str(&format!(" UNION ALL (SELECT {b} WHERE {col} = ANY('{{{h}}}'::bigint[]))"));
+        }
+        q
+    };
+    let mut s = String::new();
+    let e = format!(
+        "e.id AS e_id, e.move_uci AS e_move, e.child_id AS e_child, e.parent_id AS e_parent, {pcols} FROM atomicdb_edge e LEFT JOIN atomicdb_position p ON p.key = e.child_id WHERE e.id"
+    );
+    s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(&e, &c.edge, edges), mark()));
+    let j = "id, payload, created, position_id, task_id FROM atomicdb_ingestjob WHERE id";
+    s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(j, &c.job, jobs), mark()));
+    let ev = "id, ts, kind, payload FROM atomicdb_dbevent WHERE id";
+    s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(ev, &c.event, events), mark()));
+    s.push_str(&format!(
+        "COPY (SELECT (SELECT max(id) FROM atomicdb_edge), (SELECT max(id) FROM atomicdb_ingestjob), (SELECT max(id) FROM atomicdb_dbevent)) TO STDOUT;\n{}",
+        mark()
+    ));
+    s
+}
+
+/// `2026-11-28 10:55:54.683705+00` (or `+01:00`) to unix milliseconds.
+fn pg_ts_ms(s: &str) -> Option<i64> {
+    let (date, rest) = s.split_once(' ')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let split = rest.rfind(['+', '-'])?;
+    let (time, off) = rest.split_at(split);
+    let mut t = time.split(':');
+    let (hh, mm) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let sec: f64 = t.next()?.parse().ok()?;
+    let sign = if off.starts_with('-') { -1 } else { 1 };
+    let mut o = off[1..].split(':');
+    let oh: i64 = o.next()?.parse().ok()?;
+    let om: i64 = o.next().map(|x| x.parse().ok()).unwrap_or(Some(0))?;
+    // Days from civil (Howard Hinnant).
+    let (yy, mo) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * mo + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3600 + mm * 60 - sign * (oh * 3600 + om * 60);
+    Some(secs * 1000 + (sec * 1000.0).round() as i64)
+}
+
+fn pos_data(cols: &Cols, rec: &StringRecord) -> Option<Box<PosData>> {
+    let p = export::parse_position(cols, rec).ok()?;
+    let ext = p.needs_ext().then_some(p.ext);
+    Some(Box::new(PosData {
+        fen: p.fen,
+        core: p.core,
+        ext,
+        blobs: [p.analysis.map(String::into_bytes), p.passes.map(String::into_bytes), p.won_line.map(String::into_bytes)],
+    }))
+}
+
+/// Max ids of the three tables in a dump (the follower's starting point).
+fn dump_max_ids(path: &std::path::Path) -> (u64, u64, u64) {
+    let mut ar = Archive::open(path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
+    ar.locate().unwrap_or_else(|e| die(&e.to_string()));
+    let max = |t: &str| -> u64 {
+        let mut rows = ar.rows(t).unwrap_or_else(|e| die(&e.to_string()));
+        let mut m = 0u64;
+        while let Some(l) = rows.next_line().unwrap_or_else(|e| die(&e.to_string())) {
+            let id = std::str::from_utf8(pgdump::first_field(l)).ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            m = m.max(id);
+        }
+        m
+    };
+    (max("atomicdb_edge"), max("atomicdb_ingestjob"), max("atomicdb_dbevent"))
+}
+
+#[derive(Default)]
+struct Totals {
+    polls: u64,
+    failed_polls: u64,
+    edge_rows: u64,
+    dangling: u64,
+    job_rows: u64,
+    event_rows: u64,
+    holes_filled: u64,
+    out: MirrorOutput,
+    bytes: u64,
+    sessions: u64,
+}
+
+fn main() {
+    let a = Args::parse();
+    let db = a.path("db");
+    let out = a.get("json").map(std::path::PathBuf::from);
+    let mut v1 =
+        V1 { host: a.s("host", ""), key: a.s("ssh-key", ""), timeout: Duration::from_secs(a.n("timeout-secs", 60)), s: None, sessions: 0 };
+    if v1.host.is_empty() || v1.key.is_empty() {
+        die("--host and --ssh-key are required");
+    }
+    let (lim_e, lim_j, lim_v) = (a.n("edges", 5000), a.n("jobs", 1000), a.n("events", 5000));
+    let poll = Duration::from_millis(a.n("poll-ms", 2000));
+    let catchup = Duration::from_millis(a.n("catchup-ms", 250));
+    let hole_ttl = a.n("hole-secs", 120);
+    let secs = a.get("secs").map(|_| a.n("secs", 0));
+    let report = Duration::from_secs(a.n("report-secs", 60));
+
+    let mut cur = match mirror::last_cursor(&db).unwrap_or_else(|e| die(&e)) {
+        Some(c) => Cursor::parse(&c).unwrap_or_else(|e| die(&e)),
+        None => {
+            let (e, j, v) = match a.get("start-dump") {
+                Some(p) => {
+                    let (e, j, v) = dump_max_ids(std::path::Path::new(p));
+                    // Edges are idempotent: start a little before the dump's last
+                    // edge to pick up rows that committed after the snapshot.
+                    (e.saturating_sub(a.n("edge-margin", 20_000)), j, v)
+                }
+                None => (a.n("start-edge", u64::MAX), a.n("start-job", u64::MAX), a.n("start-event", u64::MAX)),
+            };
+            if e == u64::MAX || j == u64::MAX || v == u64::MAX {
+                die("no cursor in the store: give --start-dump FILE or --start-edge/--start-job/--start-event");
+            }
+            Cursor {
+                edge: Tail { last: e, holes: vec![] },
+                job: Tail { last: j, holes: vec![] },
+                event: Tail { last: v, holes: vec![] },
+                polls: 0,
+            }
+        }
+    };
+    eprintln!("follow from edge {} job {} event {} (poll {})", cur.edge.last, cur.job.last, cur.event.last, cur.polls);
+
+    let cfg = Config { durable: true, ..Config::default() };
+    let store = if a.flag("create") && !db.join("graph").join("ctl").exists() { Store::create(&db, cfg) } else { Store::open(&db, cfg) }
+        .unwrap_or_else(|e| die(&e.to_string()));
+    let svc: Arc<Service<MirrorInput, MirrorOutput>> =
+        Service::start(store, MirrorRules, ServiceConfig { max_batch: 4, metrics_addr: a.get("metrics").map(str::to_string) })
+            .unwrap_or_else(|e| die(&e.to_string()));
+    let reader = svc.reader();
+
+    let ecols: Vec<String> = ["e_id", "e_move", "e_child", "e_parent"].iter().chain(POS_COLS).map(|s| s.to_string()).collect();
+    let ecols = Cols::new(&StringRecord::from(ecols));
+    let pcols = Cols::new(&StringRecord::from(POS_COLS.to_vec()));
+    let t0 = Instant::now();
+    let mut last_report = Instant::now();
+    let mut tot = Totals::default();
+    let (mut lat_ssh, mut lat_apply) = (Lat::new(), Lat::new());
+    let mut backlog = (0u64, 0u64, 0u64);
+    let mut lag_ms: (i64, i64) = (0, 0);
+    let mut rec = StringRecord::new();
+    let mut scratch = Vec::new();
+    loop {
+        if secs.is_some_and(|s| t0.elapsed().as_secs() >= s) {
+            break;
+        }
+        let ts = Instant::now();
+        let parts = match v1.run(&poll_sql(&cur, lim_e, lim_j, lim_v)) {
+            Ok(p) if p.len() == 4 => p,
+            Ok(p) => {
+                tot.failed_polls += 1;
+                eprintln!("poll: {} sections instead of 4", p.len());
+                std::thread::sleep(poll * 5);
+                continue;
+            }
+            Err(e) => {
+                tot.failed_polls += 1;
+                eprintln!("poll: {e}");
+                std::thread::sleep(poll * 5);
+                continue;
+            }
+        };
+        lat_ssh.add(ts.elapsed().as_secs_f64() * 1e3);
+        tot.bytes += parts.iter().map(|p| p.len() as u64).sum::<u64>();
+        let now = now_s();
+        let mut input = MirrorInput::default();
+
+        // Edges, each carrying the rows of whichever end is not in the graph
+        // (the child's comes with the edge; missing parents are fetched
+        // below), so that every edge kept can be applied on its own.
+        let mut eids = Vec::new();
+        let mut want_parents: HashSet<String> = HashSet::new();
+        for line in parts[0].lines() {
+            pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+            let id: u64 = ecols.get(&rec, "e_id").and_then(|s| s.parse().ok()).unwrap_or_else(|| die("edge id"));
+            eids.push(id);
+            tot.edge_rows += 1;
+            let (Some(mv), Some(ck), Some(pk)) = (
+                ecols.get(&rec, "e_move").and_then(|m| Move::parse(m).ok()),
+                ecols.get(&rec, "e_child").filter(|k| is_hex_key(k)),
+                ecols.get(&rec, "e_parent").filter(|k| is_hex_key(k)),
+            ) else {
+                tot.dangling += 1;
+                continue;
+            };
+            let (cf, pf) = (Fingerprint::from_hex(ck).unwrap(), Fingerprint::from_hex(pk).unwrap());
+            let (c_in, p_in) = reader.read(|v| (v.lookup(&cf).is_some(), v.lookup(&pf).is_some()));
+            let child_data = if c_in { None } else { pos_data(&ecols, &rec) };
+            if !c_in && child_data.is_none() {
+                // The child row is gone from v1 (or unreadable): skip the edge.
+                tot.dangling += 1;
+                continue;
+            }
+            if !p_in {
+                want_parents.insert(pk.to_string());
+            }
+            input.edges.push(V1Edge {
+                v1_id: id,
+                parent: PosRef { fp: pf, key: pk.to_string(), data: None },
+                mv,
+                child: PosRef { fp: cf, key: ck.to_string(), data: child_data },
+            });
+        }
+        // Missing parents: most are children of earlier edges of this poll;
+        // the others (rare) are fetched by key.
+        let mut will_exist: HashSet<Fingerprint> = HashSet::new();
+        let mut fetch: Vec<String> = Vec::new();
+        for e in &input.edges {
+            if want_parents.contains(&e.parent.key)
+                && !will_exist.contains(&e.parent.fp)
+                && !reader.read(|v| v.lookup(&e.parent.fp).is_some())
+            {
+                fetch.push(e.parent.key.clone());
+            }
+            will_exist.insert(e.child.fp);
+        }
+        fetch.sort();
+        fetch.dedup();
+        let mut got = std::collections::HashMap::new();
+        if !fetch.is_empty() {
+            let sql = format!(
+                "COPY (SELECT {} FROM atomicdb_position WHERE key = ANY(ARRAY[{}])) TO STDOUT;\n{}",
+                POS_COLS.join(", "),
+                sql_quote_keys(&fetch),
+                mark()
+            );
+            match v1.run(&sql) {
+                Ok(p) if p.len() == 1 => {
+                    for line in p[0].lines() {
+                        pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+                        if let (Some(k), Some(d)) = (pcols.get(&rec, "key").map(str::to_string), pos_data(&pcols, &rec)) {
+                            got.insert(k, d);
+                        }
+                    }
+                }
+                _ => {
+                    tot.failed_polls += 1;
+                    eprintln!("poll: fetching {} parents failed", fetch.len());
+                    std::thread::sleep(poll * 5);
+                    continue;
+                }
+            }
+        }
+        // Keep, in id order, the edges whose parent will exist when they apply.
+        let before = input.edges.len();
+        let mut exists: HashSet<Fingerprint> = HashSet::new();
+        input.edges.retain_mut(|e| {
+            let ok = exists.contains(&e.parent.fp) || reader.read(|v| v.lookup(&e.parent.fp).is_some()) || {
+                e.parent.data = got.get(&e.parent.key).cloned();
+                e.parent.data.is_some()
+            };
+            if ok {
+                exists.insert(e.parent.fp);
+                exists.insert(e.child.fp);
+            }
+            ok
+        });
+        tot.dangling += (before - input.edges.len()) as u64; // Jobs.
+        let mut jids = Vec::new();
+        for line in parts[1].lines() {
+            pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+            let f: Vec<&str> = rec.iter().collect();
+            let id: u64 = f[0].parse().unwrap_or_else(|_| die("job id"));
+            jids.push(id);
+            tot.job_rows += 1;
+            input.landings.push(SearchLanded {
+                task: f[4].parse().unwrap_or(0),
+                position: f[3].to_string(),
+                received_unix_ms: pg_ts_ms(f[2]).unwrap_or(0),
+                payload: RawJson(f[1].to_string()),
+                ..Default::default()
+            });
+            if let Some(ms) = pg_ts_ms(f[2]) {
+                lag_ms.0 = now as i64 * 1000 - ms;
+            }
+        }
+        // Events.
+        let mut vids = Vec::new();
+        for line in parts[2].lines() {
+            pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+            let f: Vec<&str> = rec.iter().collect();
+            let id: u64 = f[0].parse().unwrap_or_else(|_| die("event id"));
+            vids.push(id);
+            tot.event_rows += 1;
+            let payload = if f[3].is_empty() { "null" } else { f[3] };
+            input.events.push(V1Event {
+                id,
+                json: format!("{{\"id\":{id},\"ts\":{},\"kind\":{},\"payload\":{payload}}}", json!(f[1]), json!(f[2])),
+            });
+            if let Some(ms) = pg_ts_ms(f[1]) {
+                lag_ms.1 = now as i64 * 1000 - ms;
+            }
+        }
+        if let Some(l) = parts[3].lines().next() {
+            let m: Vec<u64> = l.split('\t').map(|x| x.parse().unwrap_or(0)).collect();
+            if m.len() == 3 {
+                backlog = (m[0], m[1], m[2]);
+            }
+        }
+        let full = eids.iter().filter(|&&i| i > cur.edge.last).count() as u64 >= lim_e
+            || jids.iter().filter(|&&i| i > cur.job.last).count() as u64 >= lim_j
+            || vids.iter().filter(|&&i| i > cur.event.last).count() as u64 >= lim_v;
+        let mut next = Cursor { edge: cur.edge.clone(), job: cur.job.clone(), event: cur.event.clone(), polls: cur.polls + 1 };
+        eids.sort_unstable();
+        jids.sort_unstable();
+        vids.sort_unstable();
+        tot.holes_filled +=
+            next.edge.observe(&eids, now, hole_ttl) + next.job.observe(&jids, now, hole_ttl) + next.event.observe(&vids, now, hole_ttl);
+        input.cursor = next.json();
+        let ta = Instant::now();
+        match svc.submit_wait(input) {
+            Ok(ack) => {
+                lat_apply.add(ta.elapsed().as_secs_f64() * 1e3);
+                let o = ack.output;
+                tot.out.positions_created += o.positions_created;
+                tot.out.edges_added += o.edges_added;
+                tot.out.edges_present += o.edges_present;
+                tot.out.duplicate_moves += o.duplicate_moves;
+                tot.polls += 1;
+                cur = next;
+            }
+            Err(e) => {
+                tot.failed_polls += 1;
+                eprintln!("apply: {e}");
+                std::thread::sleep(poll * 5);
+                continue;
+            }
+        }
+        if last_report.elapsed() >= report {
+            last_report = Instant::now();
+            tot.sessions = v1.sessions;
+            emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+        }
+        std::thread::sleep(if full { catchup } else { poll });
+    }
+    tot.sessions = v1.sessions;
+    emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+    if let Some(store) = svc.shutdown() {
+        drop(store);
+    }
+}
+
+fn status_line(
+    c: &Cursor,
+    t: &Totals,
+    backlog: (u64, u64, u64),
+    lag_ms: (i64, i64),
+    ssh: &mut Lat,
+    apply: &mut Lat,
+    t0: Instant,
+) -> String {
+    format!(
+        "{{\"stage\":\"follow\",\"secs\":{:.0},\"polls\":{},\"failed_polls\":{},\"edge_rows\":{},\"job_rows\":{},\"event_rows\":{},\"dangling\":{},\"positions_created\":{},\"edges_added\":{},\"edges_present\":{},\"duplicate_moves\":{},\"holes\":[{},{},{}],\"holes_filled\":{},\"cursor\":[{},{},{}],\"behind_ids\":[{},{},{}],\"lag_ms_job\":{},\"lag_ms_event\":{},\"mb_read\":{:.1},\"ssh_sessions\":{},\"poll_ms\":{},\"apply_ms\":{}}}",
+        t0.elapsed().as_secs_f64(),
+        t.polls,
+        t.failed_polls,
+        t.edge_rows,
+        t.job_rows,
+        t.event_rows,
+        t.dangling,
+        t.out.positions_created,
+        t.out.edges_added,
+        t.out.edges_present,
+        t.out.duplicate_moves,
+        c.edge.holes.len(),
+        c.job.holes.len(),
+        c.event.holes.len(),
+        t.holes_filled,
+        c.edge.last,
+        c.job.last,
+        c.event.last,
+        backlog.0.saturating_sub(c.edge.last),
+        backlog.1.saturating_sub(c.job.last),
+        backlog.2.saturating_sub(c.event.last),
+        lag_ms.0,
+        lag_ms.1,
+        t.bytes as f64 / 1e6,
+        t.sessions,
+        ssh.json(),
+        apply.json()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_postgres_timestamps() {
+        assert_eq!(pg_ts_ms("1970-01-01 00:00:01+00"), Some(1000));
+        assert_eq!(pg_ts_ms("2026-11-28 10:55:54.683705+00"), Some(1_795_863_354_684));
+        assert_eq!(pg_ts_ms("2026-11-28 11:55:54.683705+01:00"), Some(1_795_863_354_684));
+    }
+
+    #[test]
+    fn tracks_holes() {
+        let mut t = Tail { last: 10, holes: vec![] };
+        t.observe(&[11, 14, 15], 100, 600);
+        assert_eq!((t.last, t.holes.iter().map(|h| h.0).collect::<Vec<_>>()), (15, vec![12, 13]));
+        assert_eq!(t.observe(&[13, 16], 200, 600), 1);
+        assert_eq!(t.holes, vec![(12, 100)]);
+        t.observe(&[], 800, 600);
+        assert!(t.holes.is_empty(), "expired");
+        t.observe(&[100_000], 900, 600);
+        assert!(t.holes.is_empty(), "a sequence jump is not a hole");
+    }
+}
