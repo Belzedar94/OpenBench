@@ -11,6 +11,7 @@
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
 use av2_model::{Closure, Core, Edge, Ext, GraphRead, GraphWrite, Key, Move, PosId, Proof, Status};
 use av2_rules::ascent::{AscentOpts, stale_backed_rows};
+use av2_rules::backed::{Backed, Row, Showcase, backed_for};
 use av2_rules::config::RulesConfig;
 use av2_rules::effects::Event;
 use av2_rules::loops::NoLoops;
@@ -87,6 +88,17 @@ fn backed_cols(f: &Fixture) -> Vec<(i16, Move, u16, u64)> {
         .collect()
 }
 
+/// What `id` decides when the child it now stands on is weightless again:
+/// the row's decision as it was before that child's quality changed.
+fn lifted_veto(f: &Fixture, id: PosId, decided: &Backed) -> Backed {
+    let mut buf = Vec::new();
+    let mut kids = av2_rules::backed::children_of(&f.g, id, &mut buf);
+    let Some(k) = kids.iter_mut().find(|k| k.mv == decided.mv && k.quality > 0) else { return *decided };
+    k.quality = 0;
+    let row = Row { id, core: f.g.core(id), nodes_invested: f.g.ext(id).map(|e| e.nodes_invested).unwrap_or(0) };
+    backed_for(&row, &mut kids, None, &Showcase::default(), None)
+}
+
 fn no_cut() -> RulesConfig {
     RulesConfig { noise_cut: false, ..RulesConfig::default() }
 }
@@ -141,15 +153,31 @@ proptest! {
     /// v1's noise cut leaves rows stale (the sweep's work); its documented
     /// bound: what a stale row would be rewritten to is within the epsilon of
     /// what it stores, or differs only in plies/quality/pointer.
+    ///
+    /// One v1 exception has no bound, and the port keeps it: the
+    /// weightless-child veto (BKD-5.1).  A row with its own eval and
+    /// partial coverage ignores a better child whose quality is 0.  When
+    /// that child later gains weight with the same value and move (for
+    /// example, it becomes complete and keeps a proven quality),
+    /// `_backed_worth_propagating` calls the change noise.  The parent
+    /// stands on its own eval (or on a sibling), not on that edge, so it is
+    /// never woken, and it keeps a value its now-weighted child contradicts
+    /// by any amount, a mate included (seed cc ca7fa581).  Only
+    /// `recascade_backed` closes that.  So a large drift is accepted only
+    /// when it is exactly that lifted veto: zeroing the decided child's
+    /// quality gives back what the row stores.
     #[test]
     fn the_noise_cut_leaves_only_small_drift(spec in graph_spec()) {
         let mut f = build(&spec);
         let all: Vec<PosId> = (0..f.g.len()).map(PosId).collect();
         let (_, rec, _) = f.ascent(&all);
         prop_assume!(!guarded(&rec.events));
-        for (_, stored, decided) in stale_backed_rows(&f.g, &all, &mut NoLoops) {
+        for (id, stored, decided) in stale_backed_rows(&f.g, &all, &mut NoLoops) {
             if let (Some(a), Some(b)) = (stored.value, decided.value) {
-                prop_assert!((a - b).abs() < av2_rules::config::BACKED_EPSILON_CP * 64, "{stored:?} -> {decided:?}");
+                if (a - b).abs() < av2_rules::config::BACKED_EPSILON_CP * 64 {
+                    continue;
+                }
+                prop_assert!(lifted_veto(&f, id, &decided) == stored, "{stored:?} -> {decided:?}");
             }
         }
     }
