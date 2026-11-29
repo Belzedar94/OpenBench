@@ -62,6 +62,9 @@ pub struct V1Event {
 /// Everything one poll brought, applied atomically.
 #[derive(Clone, Debug, Default)]
 pub struct MirrorInput {
+    /// Positions v1 has without an edge to them yet (API seeds and requests),
+    /// created as they are.
+    pub positions: Vec<PosRef>,
     pub edges: Vec<V1Edge>,
     pub landings: Vec<SearchLanded>,
     pub events: Vec<V1Event>,
@@ -113,6 +116,9 @@ impl Rules for MirrorRules {
         let mut es: Vec<Edge> = Vec::new();
         for inp in inputs {
             let mut o = MirrorOutput::default();
+            for p in &inp.positions {
+                ensure(g, p, &mut o, facts)?;
+            }
             for e in &inp.edges {
                 let p = ensure(g, &e.parent, &mut o, facts)?;
                 let c = ensure(g, &e.child, &mut o, facts)?;
@@ -142,7 +148,10 @@ impl Rules for MirrorRules {
             for ev in &inp.events {
                 facts.push(Fact::Opaque(Opaque { kind: EVENT_KIND.into(), data: RawJson(ev.json.clone()) }));
             }
-            facts.push(Fact::Opaque(Opaque { kind: CURSOR_KIND.into(), data: RawJson(inp.cursor.clone()) }));
+            // Hybrid mode logs its cursor after the landings, in a later input.
+            if !inp.cursor.is_empty() {
+                facts.push(Fact::Opaque(Opaque { kind: CURSOR_KIND.into(), data: RawJson(inp.cursor.clone()) }));
+            }
             outs.push(o);
         }
         Ok(outs)
@@ -243,6 +252,7 @@ mod tests {
         let svc: std::sync::Arc<Service<MirrorInput, MirrorOutput>> = Service::start(store, MirrorRules, ServiceConfig::default()).unwrap();
         let mv = Move::parse("e2e4").unwrap();
         let poll = MirrorInput {
+            positions: vec![],
             edges: vec![
                 V1Edge { v1_id: 1, parent: pos(1, true), mv, child: pos(2, true) },
                 V1Edge { v1_id: 2, parent: pos(2, false), mv: Move::parse("e7e5").unwrap(), child: pos(3, true) },

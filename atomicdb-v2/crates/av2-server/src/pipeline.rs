@@ -119,6 +119,9 @@ pub enum PipelineInput {
         pos: PosId,
         error: String,
     },
+    /// v1's structure as the follower copies it in hybrid mode (positions and
+    /// edges, `mirror::MirrorRules`): values come from the landings.
+    Mirror(Box<crate::mirror::MirrorInput>),
     /// Facts to log as they are, changing nothing (the v1 follower: the jobs
     /// it read, v1's events, its cursor; `av2-follow`).
     Facts(Vec<Fact>),
@@ -152,6 +155,8 @@ pub enum PipelineOutput {
     },
     /// `LandingFailed` or `Facts` logged.
     Done,
+    /// What a hybrid-mode structure copy did.
+    Mirrored(crate::mirror::MirrorOutput),
 }
 
 /// A solver submission as the submit door hands it to the writer.
@@ -950,6 +955,10 @@ impl Rules for PipelineRules {
                 PipelineInput::Solve(s) => {
                     now = now.max(s.req.now);
                     self.solve(g, s, facts, &mut calls)?
+                }
+                PipelineInput::Mirror(m) => {
+                    let mut o = crate::mirror::MirrorRules.apply(g, std::slice::from_ref(&**m), facts)?;
+                    PipelineOutput::Mirrored(o.pop().unwrap_or_default())
                 }
                 PipelineInput::Facts(fs) => {
                     facts.extend(fs.iter().cloned());
