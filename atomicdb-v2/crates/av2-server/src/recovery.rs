@@ -16,11 +16,12 @@
 //! rebuild it, as the queue does; without a snapshot the whole log (archive
 //! and live segments) is read.
 //!
-//! The claim book (CLM-4.1) is rebuilt the same way from its change facts
+//! The claim book (CLM-4.1) is rebuilt from the projection's claim ops and
+//! the closures' `NODE_CLOSED` events
 //! ([`replay_claim_book`]).
 
-use crate::pipeline::{LANDING_ACCEPTED_FACT, LANDING_FAILED_FACT, Ms, PENDING_CLAIM_FACT};
-use av2_closure::claims::{ClaimBook, ClaimChange};
+use crate::pipeline::{LANDING_ACCEPTED_FACT, LANDING_FAILED_FACT, Ms};
+use av2_closure::claims::ClaimBook;
 use av2_facts::Fact;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -118,25 +119,67 @@ pub fn for_each_fact_frame(dir: &Path, after: u64, mut f: impl FnMut(u64, &[Fact
     Ok(())
 }
 
-/// Replay the claim book's change facts onto `book` (a snapshot or a new
-/// book): created claims are inserted, resolutions applied, the index rebuilt.
-pub fn replay_claim_book<'a>(book: ClaimBook, facts: impl IntoIterator<Item = &'a Fact>) -> ClaimBook {
-    let mut book = book;
+/// Rebuild the claim book (CLM-4.1) from the log: the projection's own
+/// `claim_stored` / `claim_refuted` ops the writer logs, and the closures'
+/// `NODE_CLOSED` events (`CONFIRMED` / `CONTRADICTED`, CAS-7.1).  `lookup`
+/// maps a position key to its id.  Resolution times of closures are 0 (the
+/// event does not carry the frame's clock; the projection keeps the real
+/// one).
+pub fn replay_claim_book<'a>(
+    book: ClaimBook,
+    facts: impl IntoIterator<Item = &'a Fact>,
+    lookup: impl Fn(&str) -> Option<av2_model::PosId>,
+) -> ClaimBook {
+    use av2_closure::claims::{ClaimKind, PendingClaim, Winner};
+    use av2_facts::meta::{Meta, MetaOp};
+    let mut book = book.restore();
     for f in facts {
-        let Some(v) = opaque(f, PENDING_CLAIM_FACT) else { continue };
-        match serde_json::from_value::<ClaimChange>(v) {
-            Ok(ClaimChange::Created(c)) => {
-                book.next_id = book.next_id.max(c.id + 1);
-                book.claims.insert(c.id, c);
-            }
-            Ok(ClaimChange::Resolved { id, resolved, resolution }) => {
-                if let Some(c) = book.claims.get_mut(&id) {
-                    c.resolved = Some(resolved);
-                    c.resolution = Some(resolution);
+        match f {
+            Fact::Meta(raw) => match Meta::parse(raw).map(|m| (m.at, m.op)) {
+                Ok((at, MetaOp::ClaimStored { id, position_key, parent_key, task, account, engine_sha, kind, winner, pv })) => {
+                    let (Some(position), Some(parent)) = (lookup(&position_key), lookup(&parent_key)) else { continue };
+                    let id = id.unwrap_or(book.next_id);
+                    book.next_id = book.next_id.max(id + 1);
+                    book.claims.insert(
+                        id,
+                        PendingClaim {
+                            id,
+                            position,
+                            parent,
+                            task,
+                            account,
+                            engine_sha,
+                            kind: if kind == "TB" { ClaimKind::Tb } else { ClaimKind::Mate },
+                            winner: if winner == "BLACK" { Winner::Black } else { Winner::White },
+                            pv,
+                            created: at,
+                            resolved: None,
+                            resolution: None,
+                        },
+                    );
+                    book = book.restore();
                 }
+                Ok((at, MetaOp::ClaimRefuted { position_key, pv, .. })) => {
+                    if let Some(pos) = lookup(&position_key) {
+                        let rest: Vec<&str> = pv.split_whitespace().collect();
+                        book.refute(pos, &rest, at);
+                    }
+                }
+                _ => {}
+            },
+            Fact::Opaque(o) if o.kind == "NODE_CLOSED" => {
+                let Ok(v) = serde_json::from_str::<Value>(&o.data.0) else { continue };
+                let (Some(pos), Some(status)) = (
+                    v.get("key").and_then(Value::as_str).and_then(&lookup),
+                    v.get("status").and_then(Value::as_str).and_then(av2_model::Status::from_v1),
+                ) else {
+                    continue;
+                };
+                book.resolve(pos, status, 0);
             }
-            Err(_) => {}
+            _ => {}
         }
     }
-    book.restore()
+    book.take_changes();
+    book
 }

@@ -346,8 +346,10 @@ its own `DisputedReanalysis` right after it) followed by its
 through `revoke::settle_revocation_event` (the helper writes the last event,
 so the writer hands it the events up to the k-th). Every closure of a door
 or a climb absorbs its position's tasks and `ClaimBook::resolve`s its
-claims; the book's changes are `pending_claim_change.v1` facts
-(`recovery::replay_claim_book` rebuilds it). Solver submissions:
+claims; a claim recorded is logged as the projection's `claim_stored` op and a
+refuted line as `claim_refuted` (one source for `PendingClaim`; `CONFIRMED` /
+`CONTRADICTED` come from the closure's `NODE_CLOSED` event, as in v1), and
+`recovery::replay_claim_book` rebuilds the book from those. Solver submissions:
 `PipelineInput::Solve` applies the queue's `SolveSubmit` and, for a COMPLETED
 one only, `apply_solve_result` under the `SOLVE` attribution with
 `TrustSet::trusted_submitter` built from the people tables (`PeopleState::trust_set`:
