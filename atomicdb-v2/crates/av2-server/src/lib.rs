@@ -9,10 +9,12 @@
 //! (`av2-web`).  They plug in as producers of inputs and as readers.  The
 //! relational projection runs beside the writer (`projection.rs`).
 
+pub mod explain;
 pub mod http;
 pub mod landing;
 pub mod metrics;
 pub mod mirror;
+pub mod perf;
 pub mod pipeline;
 pub mod projection;
 pub mod stub;
@@ -22,6 +24,7 @@ use av2_rules::Rules;
 use av2_store::{Reader, Store};
 use metrics::Family;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -35,13 +38,19 @@ pub use writer::Ack;
 pub struct ServiceConfig {
     /// Most inputs in one batch.
     pub max_batch: usize,
-    /// Where to serve `/metrics` (e.g. `127.0.0.1:9187`), if anywhere.
+    /// Where to serve `/metrics` (e.g. `127.0.0.1:9187`), if anywhere.  The
+    /// same listener answers `/status` and `/explain`, and `/admin/*` to
+    /// loopback peers only (docs/ops.md).
     pub metrics_addr: Option<String>,
+    /// Where `POST /admin/backup` writes its copies (none = backups refused).
+    pub backup_root: Option<PathBuf>,
+    /// v1-compatible perf events (`perf.rs`) go here, if the directory exists.
+    pub perf_dir: Option<PathBuf>,
 }
 
 impl Default for ServiceConfig {
     fn default() -> Self {
-        ServiceConfig { max_batch: 256, metrics_addr: None }
+        ServiceConfig { max_batch: 256, metrics_addr: None, backup_root: None, perf_dir: None }
     }
 }
 
@@ -55,6 +64,12 @@ pub struct Service<I, O> {
     metrics_addr: Mutex<Option<SocketAddr>>,
     /// More Prometheus text appended to `/metrics` (the projector's).
     extra_metrics: Mutex<Vec<ExtraMetrics>>,
+    /// Which inputs the perf sink counts as search submits.
+    classify: fn(&I) -> bool,
+    backup: av2_store::store::BackupHandle,
+    backup_root: Option<PathBuf>,
+    backup_lock: Mutex<()>,
+    store_dir: PathBuf,
 }
 
 /// A producer of Prometheus text for `/metrics`.
@@ -66,8 +81,23 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
     where
         R: Rules<Input = I, Output = O> + Send + 'static,
     {
+        Self::start_classified(store, rules, cfg, |_| true)
+    }
+
+    /// `start`, with `classify` saying which inputs are search submits (the
+    /// `job` events of the perf sink; leases and other queue inputs are not).
+    pub fn start_classified<R>(store: Store, rules: R, cfg: ServiceConfig, classify: fn(&I) -> bool) -> std::io::Result<Arc<Service<I, O>>>
+    where
+        R: Rules<Input = I, Output = O> + Send + 'static,
+    {
+        let backup = store.backup_handle();
+        let last_seq = store.last_seq();
+        let store_dir = store.dir().to_path_buf();
         let reader = store.reader();
         let metrics = Arc::new(WriterMetrics::default());
+        // `/status` and `av2_last_seq` say where the store is from the start,
+        // not from the first batch of this process.
+        metrics.last_seq.set(last_seq as f64);
         let gauges = Arc::new(Mutex::new(StoreGauges::default()));
         let (tx, rx) = mpsc::channel::<Msg<I, O>>();
         let (m2, g2) = (metrics.clone(), gauges.clone());
@@ -84,16 +114,24 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             started: Instant::now(),
             metrics_addr: Mutex::new(None),
             extra_metrics: Mutex::new(Vec::new()),
+            classify,
+            backup,
+            backup_root: cfg.backup_root.clone(),
+            backup_lock: Mutex::new(()),
+            store_dir,
         });
+        if let Some(sink) = cfg.perf_dir.as_deref().and_then(perf::PerfSink::open) {
+            let _ = svc.metrics.perf.set(sink);
+            let weak = Arc::downgrade(&svc);
+            std::thread::Builder::new().name("av2-perf-sample".into()).spawn(move || perf_samples(weak))?;
+        }
         if let Some(addr) = &cfg.metrics_addr {
             let weak = Arc::downgrade(&svc);
             let (local, _h) = http::serve(
                 addr,
-                Arc::new(move |path: &str| match (path, weak.upgrade()) {
-                    ("/metrics", Some(s)) => (200, "text/plain; version=0.0.4", s.metrics_text()),
-                    ("/healthz", Some(_)) => (200, "text/plain", "ok\n".into()),
-                    (_, None) => (503, "text/plain", "stopping\n".into()),
-                    _ => (404, "text/plain", "not found\n".into()),
+                Arc::new(move |req: &http::Request<'_>| match weak.upgrade() {
+                    Some(s) => s.route(req),
+                    None => (503, "text/plain", "stopping\n".into()),
                 }),
             )?;
             *svc.metrics_addr.lock().unwrap() = Some(local);
@@ -104,10 +142,13 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
     /// Queue an input; the receiver yields once its batch is durable and visible.
     pub fn submit(&self, input: I) -> Receiver<Reply<O>> {
         let (reply, rx) = mpsc::sync_channel(1);
+        let search = (self.classify)(&input);
         self.metrics.queue_depth.fetch_add(1, Ordering::Relaxed);
         match &self.tx {
             Some(tx) => {
-                if let Err(mpsc::SendError(Msg::Input(s))) = tx.send(Msg::Input(Submission { input, enqueued: Instant::now(), reply })) {
+                if let Err(mpsc::SendError(Msg::Input(s))) =
+                    tx.send(Msg::Input(Submission { input, enqueued: Instant::now(), reply, search }))
+                {
                     self.metrics.queue_depth.fetch_sub(1, Ordering::Relaxed);
                     let _ = s.reply.send(Err("writer stopped".into()));
                 }
@@ -241,5 +282,134 @@ impl<I, O> Drop for Service<I, O> {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
+    /// The service listener's routes (docs/ops.md, "Endpoints").
+    pub fn route(&self, req: &http::Request<'_>) -> (u16, &'static str, String) {
+        const JSON: &str = "application/json";
+        match (req.method, req.path) {
+            ("GET", "/metrics") => (200, "text/plain; version=0.0.4", self.metrics_text()),
+            ("GET", "/healthz") => (200, "text/plain", "ok\n".into()),
+            ("GET", "/status") => (200, JSON, self.status_json()),
+            ("GET", "/explain") => match explain::Request::from_query(req.query) {
+                Ok(q) => match self.explain(&q) {
+                    Ok(v) => (200, JSON, format!("{v}\n")),
+                    Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
+                },
+                Err(e) => (400, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
+            },
+            (_, p) if p.starts_with("/admin/") && !req.loopback => (403, "text/plain", "admin routes answer loopback peers only\n".into()),
+            ("POST", "/admin/backup") => match self.admin_backup(req.query) {
+                Ok(v) => (200, JSON, format!("{v}\n")),
+                Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
+            },
+            (_, "/metrics" | "/healthz" | "/status" | "/explain" | "/admin/backup") => (405, "text/plain", "wrong method\n".into()),
+            _ => (404, "text/plain", "not found\n".into()),
+        }
+    }
+
+    /// `explain` on the committed graph: the values are read in one
+    /// consistent snapshot, the facts are read from the segments after it.
+    pub fn explain(&self, q: &explain::Request) -> Result<serde_json::Value, (u16, String)> {
+        let snap = self.reader.read(|v| explain::position_part(v, q))?;
+        explain::facts_part(snap, &self.store_dir, q)
+    }
+
+    /// What `/status` answers: where the writer is, for scripts (cut-over,
+    /// backup, restore drill).  `follow` is the v1 follower's position once
+    /// it exists (plan 7.4); `null` until then.
+    pub fn status_json(&self) -> String {
+        let g = self.gauges.lock().unwrap().clone();
+        serde_json::json!({
+            "last_seq": self.metrics.last_seq.get() as u64,
+            "applied_seq": self.reader.applied_seq(),
+            "positions": g.positions,
+            "queue_depth": self.metrics.queue_depth.load(Ordering::Relaxed),
+            "inputs_total": self.metrics.inputs.get(),
+            "batches_total": self.metrics.batches.get(),
+            "rejected_total": self.metrics.rejected.get(),
+            "uptime_seconds": self.started.elapsed().as_secs_f64(),
+            "log_bytes": g.log_bytes,
+            "archive_bytes": g.stats.archive_bytes,
+            "checkpoints": g.stats.checkpoints,
+            "store_dir": self.store_dir.display().to_string(),
+            "backup_root": self.backup_root.as_ref().map(|p| p.display().to_string()),
+            "perf_dir": self.metrics.perf.get().map(|p| p.dir().display().to_string()),
+            "version": env!("CARGO_PKG_VERSION"),
+            "follow": serde_json::Value::Null,
+        })
+        .to_string()
+            + "\n"
+    }
+
+    /// `POST /admin/backup?name=NAME`: a consistent, recoverable copy of the
+    /// store under `backup_root/NAME` while the writer runs (store.md 6).
+    fn admin_backup(&self, query: &str) -> Result<serde_json::Value, (u16, String)> {
+        let root = self.backup_root.as_ref().ok_or((403, "this service has no backup root (--backup-root)".to_string()))?;
+        let name = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "name")
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_else(|| format!("graph-{}", utc_stamp(std::time::SystemTime::now())));
+        if name.is_empty()
+            || name.len() > 64
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            || name.starts_with('.')
+        {
+            return Err((400, format!("name {name:?}: letters, digits, '.', '_' and '-' only")));
+        }
+        let dest = root.join(&name);
+        if dest.exists() {
+            return Err((409, format!("{} exists", dest.display())));
+        }
+        let _guard = self.backup_lock.try_lock().map_err(|_| (409, "a backup is already running".to_string()))?;
+        let r = self.backup.backup(&dest).map_err(|e| (500, e.to_string()))?;
+        Ok(serde_json::json!({
+            "dest": dest.display().to_string(),
+            "checkpoint_seq": r.checkpoint_seq,
+            "graph_bytes": r.graph_bytes,
+            "log_bytes": r.log_bytes,
+            "segments": r.segments,
+            "seconds": r.micros as f64 / 1e6,
+        }))
+    }
+}
+
+/// `YYYYMMDDTHHMMSSZ`.
+pub fn utc_stamp(t: std::time::SystemTime) -> String {
+    let s = perf::epoch(t) as i64;
+    let (y, m, d) = perf::ymd(s.div_euclid(86_400));
+    let r = s.rem_euclid(86_400);
+    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", r / 3600, r / 60 % 60, r % 60)
+}
+
+/// One `av2_sample` perf line a minute while the service lives.
+fn perf_samples<I: Send + 'static, O: Send + Clone + 'static>(weak: std::sync::Weak<Service<I, O>>) {
+    loop {
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if weak.strong_count() == 0 {
+                return;
+            }
+        }
+        let Some(s) = weak.upgrade() else { return };
+        let Some(p) = s.metrics.perf.get() else { return };
+        let g = s.gauges.lock().unwrap().clone();
+        let graph: u64 = g.live_bytes.iter().map(|(_, b)| *b).sum();
+        let body = format!(
+            "\"positions\":{},\"graph_bytes\":{graph},\"log_bytes\":{},\"archive_bytes\":{},\"bytes_per_position\":{:.1},\"queue_depth\":{},\"last_seq\":{},\"inputs_total\":{},\"batches_total\":{}",
+            g.positions,
+            g.log_bytes,
+            g.stats.archive_bytes,
+            graph as f64 / g.positions.max(1) as f64,
+            s.metrics.queue_depth.load(Ordering::Relaxed),
+            s.metrics.last_seq.get() as u64,
+            s.metrics.inputs.get(),
+            s.metrics.batches.get()
+        );
+        p.event(perf::epoch(std::time::SystemTime::now()), "av2_sample", &body);
     }
 }

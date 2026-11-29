@@ -10,6 +10,7 @@
 //!             [--shadow-touched 2000] [--shadow-parents 500] [--shadow-random 1000]
 //!             [--shadow-roots KEY,KEY] [--shadow-plies 40] [--shadow-settle-secs 600]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
+//!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
 //! ```
 //!
 //! With `--shadow-out` (build with `--features shadow`) the shadow differ
@@ -456,9 +457,18 @@ fn main() {
     let cfg = Config { durable: true, ..Config::default() };
     let store = if a.flag("create") && !db.join("graph").join("ctl").exists() { Store::create(&db, cfg) } else { Store::open(&db, cfg) }
         .unwrap_or_else(|e| die(&e.to_string()));
-    let svc: Arc<Service<MirrorInput, MirrorOutput>> =
-        Service::start(store, MirrorRules, ServiceConfig { max_batch: 4, metrics_addr: a.get("metrics").map(str::to_string) })
-            .unwrap_or_else(|e| die(&e.to_string()));
+    let svc: Arc<Service<MirrorInput, MirrorOutput>> = Service::start(
+        store,
+        MirrorRules,
+        ServiceConfig {
+            max_batch: 4,
+            metrics_addr: a.get("metrics").map(str::to_string),
+            // POST /admin/backup on the same listener (docs/ops.md 6).
+            backup_root: a.get("backup-root").map(std::path::PathBuf::from),
+            ..ServiceConfig::default()
+        },
+    )
+    .unwrap_or_else(|e| die(&e.to_string()));
     let reader = svc.reader();
     let shadow = shadow::start(&a, &v1.host, &v1.key, &svc);
 

@@ -3,6 +3,7 @@
 //! ```text
 //! av2-server --db DIR [--create] [--listen 127.0.0.1:9187] [--max-batch 256]
 //!            [--bench-secs S --clients C [--rate R]] [--fsync-delay-ms D] [--serve] [--rules stub|pipeline]
+//!            [--backup-root DIR] [--perf-dir DIR]
 //! ```
 //!
 //! Without `--bench-secs` it serves `/metrics` until killed.  With it, `C`
@@ -57,11 +58,14 @@ fn main() {
     let scfg = ServiceConfig {
         max_batch: arg("--max-batch").and_then(|v| v.parse().ok()).unwrap_or(256),
         metrics_addr: Some(arg("--listen").unwrap_or_else(|| "127.0.0.1:9187".into())),
+        backup_root: arg("--backup-root").map(std::path::PathBuf::from),
+        perf_dir: arg("--perf-dir").map(std::path::PathBuf::from),
     };
     if arg("--rules").as_deref() == Some("landing") {
         let root = av2_model::PosId(0);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
-            Service::start(store, PipelineRules::with_defaults(root), scfg).expect("start");
+            Service::start_classified(store, PipelineRules::with_defaults(root), scfg, |i| !matches!(i, PipelineInput::Queue(_)))
+                .expect("start");
         let _projection = start_projection(&svc, &db);
         run_landing(svc);
     } else if arg("--rules").as_deref() == Some("pipeline") {
@@ -70,14 +74,16 @@ fn main() {
         let mut rules = PipelineRules::with_defaults(root);
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
-        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start(store, rules, scfg).expect("start");
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
+            Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         let _projection = start_projection(&svc, &db);
         #[cfg(feature = "web")]
         web::start(svc.reader(), web);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
-        let svc: Arc<Service<StubInput, ()>> = Service::start(store, StubRules, scfg).expect("start");
+        let svc: Arc<Service<StubInput, ()>> =
+            Service::start_classified(store, StubRules, scfg, |i| matches!(i, StubInput::Landing { .. })).expect("start");
         #[cfg(feature = "web")]
         web::start(svc.reader(), (None, None));
         run(svc, |seed| StubInput::Landing { seed }, "stub");

@@ -17,6 +17,7 @@ The Rust workspace of AtomicDB v2 (plan: `docs/atomicdb/v2-plan.md`).
 | `crates/av2-compat` | The outside contract (`docs/api-contract.md`): replays v1's golden answers (`tests/golden/`) against a base URL and diffs them field by field; runs the worker protocol scenarios against a test instance | api-golden |
 | `crates/av2-server` | The writer service skeleton: single writer, group commit, stub rules, Prometheus `/metrics` | core |
 | `crates/av2-web` | The website: Leptos pages rendered on the server (same URLs and look as v1), WASM islands for the board and the request row, page cache keyed on page versions, precompressed static files, Django session bridge. `SiteRead` is the trait the store implements for it; a fixture implements it today. Build and design: `docs/web.md` | web |
+| `crates/av2-ops` | Operations: the rollback export of accepted worker payloads, restore verification, `explain` on a stopped store, rehearsal injection; deployment files in `deploy/`, runbooks in `docs/ops.md` | ops |
 | `bench` | The storage race behind the plan (`docs/atomicdb/v2-storage-benchmark.md`), kept as the regression benchmark | |
 
 ```

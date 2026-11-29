@@ -32,6 +32,10 @@ A rejected batch of several inputs is retried input by input.
 
 ## Metrics (`GET /metrics`, `GET /healthz`)
 
+The same listener answers `GET /status`, `GET /explain` and, to loopback
+peers, `POST /admin/backup`; `--perf-dir` adds v1-format perf events.
+See `docs/ops.md` (sections 3 and 9).
+
 | Metric | What |
 |---|---|
 | `av2_writer_stage_seconds{stage=...}` | histogram per stage: `queue_wait` (per input), `compute` (rules), `finalize`, `write` (frame write and file growth), `fsync`, `apply`, `batch` (start to acknowledged) |

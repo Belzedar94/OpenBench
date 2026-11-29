@@ -1,0 +1,486 @@
+# AtomicDB v2 operations
+
+How v2 is built, laid out on the production box, backed up, restored,
+watched, cut over to and rolled back from (plan `docs/atomicdb/v2-plan.md`,
+sections 3.5, 3.6 and 8). Everything here is prepared and rehearsed
+locally; nothing in this document has been applied to production.
+
+| What | Where |
+|---|---|
+| Release build (CI) | `.github/workflows/atomicdb-v2-release.yml` |
+| systemd units (writer, follower, site, backup, drill), env file, users, directories | `atomicdb-v2/deploy/{systemd,etc,sysusers,tmpfiles}/` |
+| nginx: upstreams, modes, proposed site file, test | `atomicdb-v2/deploy/nginx/` |
+| Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `cutover`, `rollback`) |
+| Operator's tools | `crates/av2-ops` (`rollback-export`, `restore-verify`, `explain`, `follow-cursor`, `inject`, `create`) |
+| Service listener: `/status`, `/explain`, `/admin/backup`, perf sink | `crates/av2-server` (`lib.rs`, `explain.rs`, `perf.rs`, `http.rs`) |
+| v1's side of the rollback | `atomicdb/management/commands/atomicdb_v2_replay.py`, test `atomicdb/test_v2_rollback_replay.py` |
+| Perf report over v1 and v2 events | `atomicdb-v2/deploy/perf/av2_perf_report.py` |
+| Local rehearsal | `atomicdb-v2/deploy/rehearsal/` (`rehearse.ps1`, `v1_side.py`) |
+
+## 1. Release build
+
+The workflow builds, on every push or PR touching `atomicdb-v2/` (and on
+tags `av2-*`), the artifact `atomicdb-v2-<sha12>-x86_64-linux-musl.tar.gz`:
+
+```
+bin/            static x86_64-unknown-linux-musl binaries (no interpreter, no NEEDED):
+                av2-server (built with --features web) av2-follow av2-web av2-ops
+                av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
+site/           the assembled site (av2-web assemble: v1's static files + v2's islands)
+deploy/         this directory's units, nginx files, env file and scripts
+tests/golden/   normalize.json + v1-20261128/responses.jsonl.gz (av2-compat's live check)
+docs/ops.md     this file
+VERSION         commit and ref
+SHA256SUMS      every file
+```
+
+- **Binaries** are built in `ghcr.io/rust-cross/rust-musl-cross:x86_64-musl`
+  (musl gcc/g++ with a static libstdc++). C (SQLite bundled by `av2-web`)
+  and C++ (the Fairy-Stockfish library of `av2-chess`, which the server will
+  link once stage (a) lands) both build there; no libclang. A separate step
+  links `av2-chess`'s tests against musl to keep that path proven
+  (`continue-on-error` until a release binary needs it).
+- Every binary is checked to be static (`readelf`: no program interpreter,
+  no `NEEDED`), and a smoke run creates a store, runs the writer service
+  for 2 s and verifies the store.
+- **Site**: `cargo leptos build --release` (the islands' WASM) then
+  `av2-web assemble`, as the `web` job of `atomicdb-v2.yml` does.
+- Pure-Rust binaries also cross-compile on the Windows tower without any C
+  toolchain (how the phase-0 binaries were built):
+  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target x86_64-unknown-linux-musl -p av2-server -p av2-ops -p av2-tools`
+  (3 min with `-j 6`; `av2-server` 23.9 MB, `av2-ops` 10.8 MB, tools 7-12 MB,
+  with the release profile's line tables). `av2-web` (bundled SQLite) and
+  `av2-compat` (ring) need a musl C compiler: CI.
+
+The same workflow also runs the ops checks (section 5's nginx test,
+`shellcheck` on every script, `systemd-analyze verify` on the units) and
+v1's replay command test on SQLite, and packages only when all pass.
+
+## 2. Layout on the production box
+
+| Item | Value |
+|---|---|
+| User | `atomicdb-v2` (system user, `sysusers.d`), no shell |
+| Releases | `/opt/atomicdb-v2/releases/<artifact name>/`, `/opt/atomicdb-v2/current` -> the active one |
+| Config | `/etc/atomicdb-v2/atomicdb-v2.env` (no secrets; read by units and scripts) |
+| Store | `/var/lib/atomicdb-v2/db` (`graph/`, `log/`, blobs, `archive/`) |
+| Graph copies | `/var/lib/atomicdb-v2/backup/graph-<UTC stamp>/` (+ `backup.json`) |
+| Cut-over records | `/var/lib/atomicdb-v2/cutover/` (`cutover-*.json`, `latest.json`, `rollback-*/`) |
+| Drill verdicts | `/var/lib/atomicdb-v2/drills/drills.jsonl`, scratch `/var/lib/atomicdb-v2/drill/` |
+| Perf events | `/var/lib/atomicdb-perf/events-YYYYMMDD.jsonl` (v1's directory, shared) |
+| Logs | journald (`journalctl -u atomicdb-v2`); `/var/log/atomicdb-v2/` for script output |
+| Service listener | `127.0.0.1:9187` (never proxied) |
+| Site and API | `127.0.0.1:8090` (`atomicdb-v2-web.service`, nginx upstream `atomicdb_v2`) |
+
+Units (`deploy/systemd/`), installed stopped and disabled:
+
+| Unit | What | Resources |
+|---|---|---|
+| `atomicdb-v2.service` | the writer and its listener (`av2-server --db --listen --max-batch --rules --backup-root --perf-dir`) | `MemoryHigh=24G`, `MemoryMax=32G` (the graph is mmapped: its pages are page cache charged to the unit, reclaimed under `MemoryHigh`), `CPUWeight=500`, `IOWeight=500`, `LimitNOFILE=65536`; writes only `/var/lib/atomicdb-v2` and the perf directory (`ProtectSystem=strict`) |
+| `atomicdb-v2-web.service` | the site and public API (`av2-web serve`) as its own process; the release's `av2-server` is built with `--features web` (the site over the store, docs/web.md); when that site is complete the same flags go on `atomicdb-v2.service` (`--web 127.0.0.1:8090 ...`) and this unit goes (plan 3.1); reads Django's SQLite and secret key for sessions (ACLs set by `install.sh`) | `MemoryMax=6G`, `CPUWeight=500` |
+| `atomicdb-v2-follow.service` | the v1 follower (`av2-follow`, plan 7.4) before the cut-over: it owns the store then (`Conflicts=atomicdb-v2.service`: one writer per store), with the writer's listener address and `--backup-root`, so `/metrics`, `/status` and backups work in both phases; its status lines go to `AV2_FOLLOW_JSON`; its connection flags (`AV2_FOLLOW_ARGS`, ssh + psql today) are its owner's | `MemoryHigh=24G`, `MemoryMax=32G`, nice 5 |
+| `atomicdb-v2-backup.service` + `.timer` | section 6, daily 03:30 UTC | idle I/O, nice 10 |
+| `atomicdb-v2-restore-drill.service` + `.timer` | section 7, first Sunday of the month, 09:00 UTC | idle I/O, nice 15, `MemoryMax=8G` |
+
+Stopping the writer is safe at any moment: every acknowledged batch is
+fsynced before it is acknowledged and recovery replays the log (store.md:
+125 + 200 `kill -9` trials). There is no drain to wait for on stop.
+
+The unit name matches v1's sampler glob (`system.slice/atomicdb-*.service`),
+so v2's CPU and memory appear in the same baseline tables without a change.
+
+## 3. The service listener
+
+`av2-server --listen 127.0.0.1:9187` answers (one short thread per
+connection, at most 16 at once):
+
+| Route | What |
+|---|---|
+| `GET /metrics` | Prometheus text: per-stage histograms (`queue_wait`, `compute`, `finalize`, `write`, `fsync`, `apply`, `batch`), submit-to-visible, batch and frame sizes, counters, queue depth, positions, live bytes per graph file, log and archive bytes, checkpoints (docs/server.md has the list) |
+| `GET /healthz` | `ok` |
+| `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is `null` (the follower's cursor is read from the log: `av2-ops follow-cursor`) |
+| `GET /explain?key=HEX` or `?id=N` [`&history=1&limit=200&edges=64`] | section 9 |
+| `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
+
+## 4. Install
+
+```
+# on the box, as root, outside :02-:08
+tar -xzf atomicdb-v2-<sha>-x86_64-linux-musl.tar.gz -C /root/
+/root/atomicdb-v2-<sha>-x86_64-linux-musl/deploy/scripts/install.sh \
+    --release /root/atomicdb-v2-<sha>-x86_64-linux-musl --bak /root/deployNNN/bak [--site]
+```
+
+It checks `SHA256SUMS`, copies the release under `/opt/atomicdb-v2/releases`
+and points `current` at it, creates the user and directories, sets the read
+ACLs on `/opt/openbench/db.sqlite3` (+ `-wal`/`-shm`) and
+`Config/secret.key` for the site's session bridge, installs the env file
+only if absent (a diff with the release's goes to the backup directory),
+installs the units (daemon-reload; nothing enabled or started), the nginx
+mode files, the upstreams and the mode link at `v1`, and with `--site` the
+proposed site file (section 5). `nginx -t` must pass or everything is
+undone. Every replaced file is saved first and `rollback.sh` is written next
+to the backup directory, the production convention.
+
+Before the first start the store must exist: it is loaded from a restored
+backup (plan 8.1-8.3, `av2-load` and `av2-check`, never from the live
+database), then follows v1 (plan 7.4).
+
+## 5. nginx
+
+Today every `/atomicdb/` request goes to gunicorn (`127.0.0.1:8000`)
+through three locations (`goto|explore|lite|backed-source|proven-line-end`
+with the crawler and anonymous-tree buckets, the rate-limited API, and
+`location /` for the rest, the worker protocol included). The prepared
+files keep all of that and add one level of indirection:
+
+- `conf.d/atomicdb-upstreams.conf`: `upstream atomicdb_v1 { 127.0.0.1:8000 }`
+  and `upstream atomicdb_v2 { 127.0.0.1:8090 }`. A group of one server is
+  never marked down, so `proxy_pass http://$atomicdb_backend` behaves like
+  today's `proxy_pass http://127.0.0.1:8000`.
+- `conf.d/atomicdb-mode.conf` is a symlink to one of four mode files in
+  `/etc/atomicdb-v2/nginx/modes/` (http-level `map`s):
+
+| Mode | `/atomicdb/` goes to | Answered 503 by nginx | `/static/atomicdb/` from |
+|---|---|---|---|
+| `v1` | gunicorn | nothing | Django's collected files (as today) |
+| `v2` | v2 | nothing | the v2 site |
+| `maint-v1` | gunicorn | every non-GET/HEAD under `/atomicdb/`, the worker protocol (`api/lease` answers a GET too), `goto` (it creates positions) | Django's |
+| `maint-v2` | v2 | same | the v2 site |
+
+- The site file (`deploy/nginx/sites/openbench`) is production's of 26-Nov
+  with: the three `/atomicdb/` locations proxying to `$atomicdb_backend`;
+  `if ($atomicdb_block) { return 503; }` in each (a JSON body
+  `{"error":"maintenance",...}`, `Retry-After: 30`; workers retry 5xx);
+  `X-AtomicDB-Backend: <mode>` on every answer; two new locations, the
+  worker protocol (still without a rate limit) and the rest of `/atomicdb/`;
+  `/static/atomicdb/` served from `$atomicdb_static_root`. Rate limits,
+  buckets, 429 bodies, the engines alias, `robots.txt`, OpenBench's routes
+  and the timing log (`conf.d/atomicdb-timing.conf`) are untouched. With the
+  mode at `v1` the site answers as today, plus the header.
+- `deploy/scripts/switch-nginx.sh MODE`: replace the symlink atomically,
+  `nginx -t` (on failure the previous link is put back and nothing is
+  reloaded), reload, then check through nginx that `api/roots` carries
+  `X-AtomicDB-Backend: MODE`. Back = the same script with the other mode.
+- `deploy/nginx/test/check.sh` (CI, `ops-checks`): every mode passes
+  `nginx -t`; a running nginx in front of two stand-in backends is switched
+  through the four modes by symlink and reload, and 44 checks assert the
+  routing of every location class, the blocking (status, JSON body,
+  `Retry-After`), that OpenBench and `/static/` stay on gunicorn, that
+  `/static/atomicdb/` follows the mode, the engines alias, and the API's
+  429 with its JSON body after 100 requests.
+
+## 6. Backup
+
+Plan 3.5: the archive of facts plus a periodic graph copy taken while the
+service runs. `backup.sh` (daily, `atomicdb-v2-backup.timer`, 03:30 UTC;
+refuses to start inside `AV2_QUIET_WINDOWS`, default 04:30-07:15):
+
+1. `POST /admin/backup?name=graph-<stamp>`: the service pins the log,
+   checkpoints, copies the live prefix of every graph file and every log
+   segment from the checkpoint on into `backup/graph-<stamp>/`
+   (`Store::backup`, store.md 6), and answers `{dest, checkpoint_seq,
+   graph_bytes, log_bytes, segments, seconds}`, kept as `backup.json`.
+   Opening the copy replays its log: restore is recovery. The writer keeps
+   committing during the copy.
+2. `restic backup --tag av2-archive $AV2_DB/archive` every day: closed log
+   segments, facts only, zstd, append-only. It is the system of record and
+   it only grows, so each snapshot holds all of it and restic deduplicates
+   it to the day's new segments.
+3. `restic backup --tag av2-graph backup/graph-<stamp>` every
+   `AV2_RESTIC_GRAPH_EVERY_DAYS` days (7), or with `--ship-graph`.
+4. Local copies beyond `AV2_BACKUP_KEEP` (2) are deleted, oldest first.
+
+restic is production's: `/root/restic_env.sh` (repository on the Storage
+Box over SFTP port 23, password file in `/root/.config/restic`, the same
+`--limit-upload 60000` as `offsite_backup.sh`). Retention needs nothing new:
+`offsite_backup.sh` runs `forget --prune --keep-daily 7 --keep-weekly 4`
+over the whole repository every day, grouped by host and paths, so the v2
+snapshots get 7 daily + 4 weekly. Add `/etc/atomicdb-v2` to
+`offsite_backup.sh`'s path list at install time (it already ships
+`/etc/systemd/system` and `/etc/nginx`).
+
+Sizes at today's shape (plan 3.2): graph files ~63 B a position, ~13 GB at
+200M positions, so a local copy is ~13 GB plus up to 256 MB of log; the
+archive grows by the facts only (searches ~1.3 kB raw each, zstd).
+
+**Disaster with no graph copy** (plan 3.5): rebuild by replaying the facts
+of `archive/` + `log/` through the rules (`av2-replay facts --log DIR --out
+NEW`). Today that tool feeds the facts through the `LogOnly` placeholder;
+it becomes the real rebuild when the batch pipeline replays facts (the
+recascade path of the plan). Until then a graph copy is the restore path.
+
+## 7. Restore and the restore drill
+
+Restore, by hand:
+
+```
+systemctl stop atomicdb-v2
+mv /var/lib/atomicdb-v2/db /var/lib/atomicdb-v2/db.broken
+cp -a /var/lib/atomicdb-v2/backup/graph-<stamp> /var/lib/atomicdb-v2/db   # or restic restore
+# keep the facts: the archive of the broken store is the system of record
+cp -an /var/lib/atomicdb-v2/db.broken/archive/. /var/lib/atomicdb-v2/db/archive/ 2>/dev/null || true
+/opt/atomicdb-v2/current/bin/av2-ops restore-verify --db /var/lib/atomicdb-v2/db --structure
+chown -R atomicdb-v2: /var/lib/atomicdb-v2/db
+systemctl start atomicdb-v2
+```
+
+What the copy does not hold (batches after its log) is lost from the
+graph; those batches' facts are in the broken store's `log/` if it is
+readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
+
+`restore-drill.sh --from restic` (monthly timer) or `--from DIR`:
+
+1. restores the newest `av2-graph` and `av2-archive` snapshots into a
+   scratch directory (refuses without 1.2x the restore size free);
+2. `av2-ops restore-verify --db COPY --expect-seq <backup.json
+   checkpoint_seq> --structure [--digest]`: opens the copy (recovery
+   replays its log), scrubs the page checksums against the manifest, walks
+   every edge and parent, checks `last_seq` against the checkpoint the
+   backup recorded;
+3. checks that the archive and the copy's log meet (archive starts at the
+   first frame, no gap before the copy's first log frame): the facts alone
+   would rebuild everything;
+4. checks the live service is not behind the copy (`/status`);
+5. appends one JSON verdict to `drills/drills.jsonl`, deletes the scratch.
+
+`av2-ops restore-verify` exits 1 on any problem; its report gives the
+recovery numbers (`frames_replayed`, `torn_tail_bytes`, `recovery_ms`), the
+scrub counts and, with `--digest`, a hash of the whole logical content
+(equal digests = equal graphs; tested: a copy taken after the last commit
+has the original's digest).
+
+## 8. Cut-over
+
+Plan 8.5. Preconditions (all checked by `cutover.sh`'s preflight, which is
+also its dry run):
+
+- the store loaded from a restored backup and checked (plan 8.1-8.3);
+- v2 following v1 and seconds behind: `atomicdb-v2-follow` active (plan 7.4,`av2-follow`), its cursor in the store's log (`av2-ops follow-cursor --store`); the script refuses without a cursor unless `--no-follow-check` (rehearsals only);
+- `atomicdb-v2` NOT running (the follower owns the store), `atomicdb-v2-web` active, the listener answering, av2-web answering `/atomicdb/`;
+- nginx mode `v1`, `nginx -t` clean, a graph copy younger than 26 h, 50 GB
+  free;
+- not in the pg_dump window (04:30-07:15 UTC) nor in minutes :02-:08;
+- the owner's go (plan 9, phase 6), and the API changes announced on
+  Discord (decisions listed in api-contract.md 10).
+
+```
+deploy/scripts/cutover.sh                 # preflight only
+deploy/scripts/cutover.sh --execute       # asks "yes"; --yes for unattended
+```
+
+| Step | What | Expected time |
+|---|---|---|
+| 1 | nginx -> `maint-v1`: reads on v1, writes 503 | seconds |
+| 2 | v1's other writers stop (`V1_OTHER_WRITERS`: selector, planner, the timers that write), then v1 drains: open `IngestJob`s and `PropagationSeed`s to 0, its ingest units and drainer still running | the queue's tail: the baseline's p99 is ~30 s |
+| 3 | the ingest units and the drainer stop (`V1_INGEST_UNITS`); which units were active is recorded | seconds |
+| 4 | v1's marks: max ids of `ingestjob`, `analysistask`, `edge`, `dbevent` (primary-key reads) | ms |
+| 5 | the follower's cursor (`av2-ops follow-cursor`: `edge`, `job`, `event`) reaches the marks | seconds (it polls every 2 s) |
+| 6 | the follower stops, `atomicdb-v2` starts on the same store (recovery: well under a second), then the record `cutover/cutover-<stamp>.json` (+ `latest.json`): v2's `last_seq` (the rollback's starting point: the follower's frames, whose `SearchLanded` facts carry v1's job payloads, are all before it), the marks, the units | seconds |
+| 7 | nginx -> `v2`, checked through nginx | seconds |
+| 8 | `av2-compat replay --mode live --rate 2 --limit 60` against the public host; first worker inputs on v2 within 10 min | minutes |
+
+A failure in steps 2-6 aborts by itself: nginx back to `v1`, the stopped
+units started again (and, if the writer had started, the writer stopped and
+the follower started again). After step 7 the way back is the rollback. Gunicorn
+keeps running throughout: it serves OpenBench and accounts.
+
+## 9. Observability
+
+- **Prometheus**: `/metrics` (section 3). Confirmed served and scraped in
+  the tests (`crates/av2-server/tests/service.rs`, `ops.rs`).
+- **Perf sink, v1-compatible** (`--perf-dir`, `perf.rs`): v1's baseline
+  writes `job` and `drain` lines into `/var/lib/atomicdb-perf/events-*.jsonl`
+  and its report computes the tables of docs/atomicdb/v2-baseline.md from
+  them. v2 appends the same kinds to the same files, `"src":"v2"`:
+  - `job` per search submit (inputs the service's classifier counts:
+    `Service::start_classified`; queue inputs such as leases are not jobs):
+    `ms` submit to visible, `created_t`, `visible_t`, a negative `job` id
+    (`-(seq*65536+index)`, never a v1 `IngestJob` id);
+  - `drain` per batch: `ms` (batch start to acknowledgement), `climb_ms`
+    (the rules' compute: in v2 landing and climb are one batch), `settled`,
+    `commit_t`, `jobs`, plus `inputs`, `fsync_ms`, `apply_ms`, `seq`;
+  - `av2_sample` once a minute: positions, graph/log/archive bytes, bytes per
+    position, queue depth, last seq.
+  `deploy/perf/av2_perf_report.py` runs v1's own `atomicdb_perf_report.py`
+  over any window: v1 jobs get their times from Postgres as before, v2 jobs
+  from their events, so "searches applied per second", "submit to own
+  result visible", "submit to climbed", "climb batch latency" and "landings
+  per batch" are the same numbers computed by the same code; CPU/RAM by
+  unit and HTTP latency by route class come unchanged from v1's sampler and
+  the nginx timing log. A last table gives v2's store numbers.
+- **explain** (plan 3.6; `explain.rs`): `GET /explain?key=<64 hex>` (or a
+  24-hex fingerprint, or `id=N`) returns the position's current values
+  (v1 column names: status, closure, proof, eval, backed value and move,
+  best move, plies, mate distance, slack, flags, version; the ext record;
+  edges and parents) and **the batch that produced them**: the record's
+  `version` is the sequence number of the last batch that wrote its core,
+  so the frame is found by reading one segment (`log/` or `archive/`,
+  named by first sequence number); every fact of that batch is listed with
+  `mentions: true` on those that name the position. `history=1` walks the
+  whole log and archive for every fact naming it (bounded by `limit`). The
+  values are read in one consistent snapshot, the segments after it, so a
+  long history walk never blocks or repeats under the writer. On a stopped
+  store or a backup copy: `av2-ops explain --db DIR --key HEX [--history]`.
+  Limit: a batch that wrote only the ext record (no core write) does not
+  move `version`; `history` shows it. Cost: one segment read for the batch
+  (up to 64 MB; 2.2 s cold on the tower), the whole log and archive for
+  `history` (section 12).
+
+## 10. Rollback
+
+Plan 8.6: v2's log holds every raw payload it accepted; switching nginx
+back and feeding those payloads into v1's `IngestJob` queue brings v1 up to
+date with its own code.
+
+```
+deploy/scripts/rollback.sh --record /var/lib/atomicdb-v2/cutover/latest.json            # checks
+deploy/scripts/rollback.sh --record /var/lib/atomicdb-v2/cutover/latest.json --execute  # [--inline]
+```
+
+1. nginx -> `maint-v2` (reads on v2, writes 503).
+2. v2 finishes its queue (`/status.queue_depth` 0) and stops.
+3. `av2-ops rollback-export --store $AV2_DB --after-seq <record v2_seq> --out
+   payloads.jsonl --others not-replayed.jsonl`: every `SearchLanded` after
+   the cut-over, in commit order, with the submit body, account, machine,
+   task, position key and FEN (from the graph), and the task's
+   `RequestQueued` fact when v2 created the task.
+4. v1's ingest units start.
+5. `manage.py atomicdb_v2_replay payloads.jsonl --v1-max-task-id <record
+   v1_marks.analysistask>`: per line, in one transaction, what
+   `views.api_submit` writes for the same form: the task claimed
+   (`COMPLETED`, machine, completion time = v2's receipt time, nodes,
+   elapsed, account, engine, net), the `IngestJob` with `api_submit`'s exact
+   payload (same parsing and clamps, imported constants), the machine's
+   `WorkerPing` counters. The ingest units apply the jobs in id order = v2's
+   order, with v1's code (`--inline` applies each one in the command).
+   - A task id up to the cut-over's max is v1's row, claimed. A larger id
+     is v2's: never looked up (v1's sequence reuses those numbers), a new
+     row is created of the kind its `RequestQueued` says (source, arm,
+     requester, route, budget, MultiPV), at the position's next generation.
+   - A position only v2 had appears in v1 when the job expanding its parent
+     is applied: the command waits for v1's queue to drain and looks again;
+     still missing, it is created from its FEN by
+     `ingest.get_or_create_position`.
+   - Idempotent: a state file records every line done; a `COMPLETED` v1 task
+     is a duplicate (as `api_submit` answers `dup`); a v2 task whose row
+     already exists (same position, account, machine, nodes, completion
+     time) is a duplicate. Rerunning the same command retries what failed.
+   - A form `api_submit` would have refused (malformed lines, bad `tb_wdl`)
+     is reported `malformed` and skipped.
+6. v1 drains; 7. nginx -> `v1`, checked; 8. v1's other units start,
+   `atomicdb-v2-web` stops; `rollback-<stamp>/rollback.json` sums it up.
+
+**Contract with v2's submit handler** (not written yet; phase 4): for the
+rollback to work, the `SearchLanded` fact must carry in `payload` the
+submit's form fields as a JSON object of strings (`task_id`, `lines`,
+`nodes`, `elapsed`, `machine`, `engine_sha`, `net_sha`, `tb_wdl`, `tb_dtz`,
+`searchmoves`), **without** `password` and `lease_token`, and fill
+`account` with the authenticated user and `received_unix_ms` with the
+receipt time. A payload whose `lines` is already a list is not handled
+(it would be v1's job format, not a form); the export of such a fact would
+be reported `malformed`.
+
+**What the rollback does not carry back** (counted in `export.json`, kept
+verbatim in `not-replayed.jsonl`): requests and queue actions made on v2
+(`request_queued` for tasks that never landed, `request_changed`), lease
+events, explorer clicks that created positions (`edges_added` with origin
+`click`), proofs v2 accepted from SOLVE submits, opaque facts (votes,
+names...). Leases held when v2 stops are lost as at any restart: the
+workers' submits for them get `stale-lease`/`not-leased` from v1 and the
+tasks are leased again. Searches and the closures they cause are the bulk
+of the work and are replayed; the rest is listed for the owner.
+
+**Found while writing it**: `pipeline.rs` logs no `SearchLanded` fact for a
+landing on a position that was already closed (EXP-2.7: only the queue
+record of the absorption). v1 still enqueues and applies such a submit
+(task COMPLETED, credit, nodes). For the facts to be the system of record
+and for the rollback to replay every accepted payload, the landing's fact
+should be logged in that branch too (owner of `av2-server/pipeline.rs`).
+
+## 11. Rehearsal
+
+Local, on the tower (`deploy/rehearsal/rehearse.ps1 -Work <scratch>
+-V1Report <spell-runner Scripts/atomicdb_perf_report.py>`): a local v1
+(fresh SQLite, `manage.py runserver`, v1's `process_ingest_queue`) and a
+small v2 store, ten steps, a JSON report. What is real and what is
+simulated is in the script's header: the worker submits v2 accepted after
+the cut-over are written into the store with `av2-ops inject` because v2's
+worker protocol does not exist yet; nginx is tested by `check.sh` in CI.
+Results of the run of 28-Nov are in section 12.
+
+On production, before the real cut-over (owner's go for each):
+
+1. `install.sh` (no `--site`), then `install.sh --site` at a quiet hour:
+   mode `v1` must change nothing but the `X-AtomicDB-Backend` header
+   (check: `av2-compat replay --mode live --rate 2` against the public host
+   before and after, identical verdicts).
+2. Load a store from a restored backup into a scratch directory, start the
+   writer on it with another `--listen` port, run `backup.sh --no-restic`
+   and `restore-drill.sh --from <copy>`.
+3. `switch-nginx.sh maint-v1` for a minute and back to `v1` (workers see
+   503 and retry; measure their recovery in the perf events).
+4. `cutover.sh` dry run until clean (needs the follower).
+5. The rollback drill: after a real cut-over, `rollback.sh --execute` in
+   the first hours, while v1 is warm; or on a staging copy.
+
+## 12. Results
+
+**Rehearsal of 28-Nov-2026 on the tower** (`rehearse.ps1`, all ten steps
+passed):
+
+- v1: fresh SQLite, root expanded, two AUTO tasks, leased by two worker
+  machines through v1's own `api/lease`.
+- v2: store with the same three positions; `av2-server` with
+  `--backup-root --perf-dir`; `POST /admin/backup` while running (0.14 s);
+  `/status` reported `last_seq 3` from the start; `explain` of A pointed at
+  batch 2 with the one fact naming it.
+- Cut-over record: v2 seq 3, v1 max task id 2. After it, v2 "accepted"
+  (`av2-ops inject`) the searches of both v1 tasks, a USER request + search
+  on A1 (a child of A that v1 only creates when it applies A's search; not
+  in the v2 store, so exported without FEN), a v2 task on X (a position
+  only v2 had) and a lease event.
+- Restore drill on the backup copy: `ok`, recovery 46 ms.
+- Rollback: export 4 searches (2 with their request), 4 facts reported as
+  not replayed (2 `request_queued`, 1 `position_created`, 1 `lease_event`);
+  replay into v1 with v1's `process_ingest_queue` running: 4 `replayed`,
+  exit 0, 39 s (it waited for A's job to be applied before A1's line, as
+  designed). v1 afterwards: tasks 1-4 `COMPLETED` (3 and 4 new rows, 3 with
+  `source USER`), jobs 1-4 `DONE` with 0 failed attempts, A, B, A1 and X
+  searched and expanded (visits 1, nodes 900k/800k/7M/500k), and v1's
+  public `api/query` answering them (A: 20 moves, A1: 19, X: 6).
+- Rerun of the replay: `already-done 4`, nothing written.
+- Perf: a 5 s `av2-server` bench (16 clients, 16 ms simulated fsync)
+  wrote v1-format events; v1's own `atomicdb_perf_report.py` (through
+  `av2_perf_report.py`) produced its tables from them: 2,096 searches,
+  34.9 a second over the busy minute, submit to visible p50 38 ms / p99
+  46 ms, 262 batches of up to 15.
+
+**Online backup under load** (tower, `av2-server` bench, 64 clients, 16 ms
+simulated fsync, stub landings, 870k positions at the end): a backup taken
+10 s into a 20 s run took 1.24 s (85 MB of graph, one 64 MB log segment)
+and the run's throughput was 1,507 inputs/s against 1,523 without it (-1%),
+submit-to-visible mean 42.4 ms against 42.0 ms. `restore-verify` on the
+copy: checkpoint 465, recovered to seq 518 (53 frames, 10.7 MB replayed)
+in 0.53 s, 479,603 positions, structure clean. Note that a copy holds the
+log segments whole (64 MB preallocated each).
+
+**explain** on that store: 2.2 s for the first call (it reads one 64 MB
+log segment cold); a `history=1` walk over all 944 frames (128 MB of log,
+warm) 0.29 s. `/status` ~1 ms.
+
+**Release build**: pure-Rust binaries cross-compiled to musl on the tower
+with `rust-lld` in 3 min (`-j 6`): `av2-server` 23.9 MB, `av2-ops` 10.8 MB,
+`av2-replay` 8.7 MB, `av2-load` 8.1 MB (release profile with line tables).
+The full artifact (with `av2-web` and `av2-compat`, which need a musl C
+compiler) is built by CI.
+
+**Tests**: `cargo test -p av2-server -p av2-ops` (perf lines, civil
+dates, status/explain/backup/perf end to end with a backup taken while 120
+landings commit, admin refusals, `/status` from the start, rollback export
+order and bounds, verify of a backup copy with equal digests); `manage.py
+test atomicdb.test_v2_rollback_replay` (7 tests: the replayed job equals
+the job `api_submit` writes for the same form; odd values parsed like the
+view; idempotence; v2 tasks; positions from FEN; `--inline` applies with
+v1's code; the required max task id). CI adds the nginx test, shellcheck
+and `systemd-analyze verify`.
