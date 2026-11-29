@@ -101,6 +101,9 @@ fn restored_rules(
     });
     eprintln!("av2-server: people tables restored ({} frames replayed after the projection)", frames);
     *rules.people.write().unwrap() = people;
+    // v1 `name_votes.min_votes()`: the review threshold of the name votes.
+    rules.people.write().unwrap().names.min_votes =
+        av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
@@ -770,16 +773,18 @@ mod web {
         match text.and_then(|t| av2_view::openings::Catalog::parse(&t)) {
             Ok(cat) => {
                 #[cfg(feature = "api")]
-                let names: av2_web::store_site::Names = {
+                {
                     let o = Arc::new(av2_server::api::openings::Openings::new(cat, meta.clone()));
-                    Arc::new(move || o.current())
-                };
+                    let e = o.clone();
+                    // A name decision rebuilds the pages that show names
+                    // (v1 `invalidate_names`).
+                    site = site.with_names(Arc::new(move || o.current())).with_names_epoch(Arc::new(move || e.epoch()));
+                }
                 #[cfg(not(feature = "api"))]
-                let names: av2_web::store_site::Names = {
+                {
                     let cat = Arc::new(cat);
-                    Arc::new(move || cat.clone())
-                };
-                site = site.with_names(names);
+                    site = site.with_names(Arc::new(move || cat.clone()));
+                }
             }
             Err(e) => eprintln!("av2-server: website without opening names ({catalogue}: {e})"),
         }
@@ -788,6 +793,8 @@ mod web {
         if let Some(meta) = meta {
             site = site.with_meta(meta);
         }
+        let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
+        site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
         let site = Arc::new(site);
         let state = av2_web::server::state_with_writer(site, sessions, writer, &site_root, &origin);
         let _ = SHELL.set(state.clone());

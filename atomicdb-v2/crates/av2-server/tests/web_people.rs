@@ -146,3 +146,25 @@ fn a_campaign_is_labelled_by_its_line() {
     let id = a.data.unwrap()["id"].as_u64().unwrap();
     assert_eq!(people.read().unwrap().campaigns[&id].name, label, "no title: the name is the line");
 }
+
+/// The clicks and the route are one writer step (v1's transaction): one
+/// input per declaration, and a line whose decision no longer holds inside
+/// the step makes nothing.
+#[test]
+fn a_declared_line_is_one_writer_step() {
+    use av2_server::people::{PeopleInput, PreparedLine};
+    let (svc, people, _dir) = service();
+    let before = svc.writer_metrics().inputs.get();
+    assert_eq!(declare(&svc, &people, "", "1. Nf3 f6"), "unnamed", "1. Nf3 f6 has no name");
+    assert_eq!(declare(&svc, &people, "", "1. Nf3"), "set");
+    assert_eq!(svc.writer_metrics().inputs.get() - before, 2, "one input each, clicks included");
+    assert!(has_edge(&svc, &key_of(&[]), "g1f3"));
+    // A prepared line sent with a decision that will not declare it (the
+    // position is unnamed): the writer re-checks and clicks nothing.
+    let ucis = vec!["e2e4".to_string()];
+    let then = PeopleInput::DeclareLine { now: NOW, approver: "boss".into(), position: String::new(), line: "e2e4".into(), clear: false };
+    let input = PeopleInput::WithLine { line: Box::new(PreparedLine::prepare(&ucis).unwrap()), then: Box::new(then) };
+    let ack = svc.submit_wait(PipelineInput::People(Box::new(input))).unwrap();
+    assert!(matches!(&ack.output, PipelineOutput::People(o) if o.status == "unnamed"));
+    assert!(id_of(&svc, &key_of(&["e2e4"])).is_none());
+}

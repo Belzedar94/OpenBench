@@ -72,12 +72,10 @@ const REACH_COUNT_BATCH: usize = 5000;
 const REACH_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// v1 `roots.PAGE_CACHE_SECONDS`.
 const ROOTS_FRESH: Duration = Duration::from_secs(30);
-/// v1 `roots.MAIN_LINE_MAX_PLIES`, `PLAY_LINK_MAX_PLIES`, `HISTORY_DAYS`,
-/// `name_votes.DEFAULT_MIN_VOTES`.
+/// v1 `roots.MAIN_LINE_MAX_PLIES`, `PLAY_LINK_MAX_PLIES`, `HISTORY_DAYS`.
 const MAIN_LINE_MAX_PLIES: u32 = 120;
 const PLAY_LINK_MAX_PLIES: usize = 64;
 const HISTORY_DAYS: u32 = 30;
-const NAME_MIN_VOTES: u32 = 4;
 /// v1 `roots._UNNAMED`.
 const UNNAMED: &str = "Unnamed position";
 /// Positions per `Reader::read` of the census.
@@ -892,6 +890,7 @@ impl StoreSite {
             meta: self.meta.clone(),
             names: self.names.as_ref().map(|n| n()),
             catalogue: self.catalogue.clone(),
+            min_votes: self.min_votes,
         };
         self.live.roots.get(ROOTS_FRESH, true, self.background, move || site.build()).map(|r| (*r).clone()).unwrap_or_default()
     }
@@ -911,6 +910,7 @@ struct RootsInputs {
     meta: Option<Arc<av2_projection::MetaReader>>,
     names: Option<Arc<av2_view::openings::Catalog>>,
     catalogue: Arc<Vec<CatalogueEntry>>,
+    min_votes: u32,
 }
 
 /// `roots._records` of one watched key.
@@ -1065,7 +1065,7 @@ impl RootsInputs {
             openings,
             main_line: m.main_line_latest().ok().flatten().map(|s| main_line(&s)),
             max_plies: MAIN_LINE_MAX_PLIES,
-            name_min_votes: NAME_MIN_VOTES,
+            name_min_votes: self.min_votes,
         }
     }
 

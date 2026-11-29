@@ -80,11 +80,95 @@ pub enum PeopleInput {
     /// The Alice Atomic game API (`alice.rs`): `data` is the serialized
     /// `av2_alice::Answer` (`alice::answer_of`).
     Alice(Box<av2_alice::Request>),
+    /// `then` (a `DeclareLine` or a `Moderate` approval) with the positions
+    /// of the line it will declare made first, in the same writer step: v1
+    /// `opening_routes.set_route` clicks every ply in the transaction that
+    /// writes the route.  The writer clicks only when `then` will declare
+    /// exactly `line.ucis` (`line_to_declare`, read inside the step).
+    WithLine { line: Box<PreparedLine>, then: Box<PeopleInput> },
+}
+
+/// A declared line's walk prepared off the writer (`set_route`: the start
+/// position, then `_materialise_child` for every ply).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedLine {
+    pub ucis: Vec<String>,
+    pub start: av2_expand::NewPosition,
+    pub start_moves: av2_landing::link::Moves,
+    pub plies: Vec<PreparedPly>,
+}
+
+/// One ply of a [`PreparedLine`]: the `Door::Click` from the previous
+/// position (`parent_moves`: `complete_parent=True`, the default).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedPly {
+    pub mv: av2_model::Move,
+    pub child: av2_expand::NewPosition,
+    pub child_moves: av2_landing::link::Moves,
+    pub parent_moves: av2_landing::link::Moves,
+}
+
+impl PreparedLine {
+    /// The movegen of every position along `ucis` (a line already replayed).
+    pub fn prepare(ucis: &[String]) -> Result<PreparedLine, String> {
+        let unreadable = |what: &str| format!("line: {what} could not be prepared");
+        let prepare = |fen: &str| av2_landing::link::prepare_moves(fen).map_err(|_| unreadable(fen));
+        let position = |fen: &str| av2_expand::NewPosition::from_fen(fen).map_err(|_| unreadable(fen));
+        let start = position(&av2_chess::start_fen())?;
+        let start_moves = prepare(&start.fen)?;
+        let (mut fen, mut parent_moves) = (start.fen.clone(), start_moves.clone());
+        let mut plies = Vec::with_capacity(ucis.len());
+        for uci in ucis {
+            let mv = av2_model::Move::parse(uci).map_err(|_| unreadable(uci))?;
+            let child = position(&av2_chess::apply_move(&fen, uci).map_err(|_| unreadable(uci))?)?;
+            let child_moves = prepare(&child.fen)?;
+            fen = child.fen.clone();
+            let next_parent = child_moves.clone();
+            plies.push(PreparedPly { mv, child, child_moves, parent_moves });
+            parent_moves = next_parent;
+        }
+        Ok(PreparedLine { ucis: ucis.to_vec(), start, start_moves, plies })
+    }
+}
+
+/// The line `input` will declare when decided against `s`: a `DeclareLine`
+/// that sets one (`name_votes.declare_line`: it reads, replays, ends on the
+/// position given, and that position has a name), or the approval of a
+/// PENDING NEW or EDIT row carrying a line that still reaches its position
+/// and is not turned into a rejection (`resolve_suggestion`).
+pub fn line_to_declare(s: &PeopleState, input: &PeopleInput) -> Option<Vec<String>> {
+    match input {
+        PeopleInput::DeclareLine { position, line, clear: false, .. } => {
+            let ucis = av2_view::routes::parse(line).ok().filter(|u| !u.is_empty())?;
+            let (_fens, keys) = av2_view::routes::validate(&ucis, None).ok()?;
+            let last = keys.last()?;
+            let key = crate::moderation::position_key_in(position);
+            if !key.is_empty() && &key != last {
+                return None;
+            }
+            s.names.current_name(last).0?;
+            Some(ucis)
+        }
+        PeopleInput::Moderate { suggestion, action, .. } if action == "approve" => {
+            let row = s.names.suggestions.get(&(*suggestion)?)?;
+            if row.status != "PENDING" || row.line.is_empty() || !matches!(row.kind.as_str(), "NEW" | "EDIT") {
+                return None;
+            }
+            if row.kind == "NEW" && s.names.catalog_name(&row.key).is_some() && !s.names.is_hidden(&row.key) {
+                return None;
+            }
+            let ucis: Vec<String> = row.line.split(',').map(str::to_string).collect();
+            av2_view::routes::validate(&ucis, Some(&row.key)).ok()?;
+            Some(ucis)
+        }
+        _ => None,
+    }
 }
 
 impl PeopleInput {
     pub fn now(&self) -> Ms {
         match self {
+            PeopleInput::WithLine { then, .. } => then.now(),
             PeopleInput::Meta { now, .. }
             | PeopleInput::ProposeCampaign { now, .. }
             | PeopleInput::VoteCampaign { now, .. }
@@ -366,6 +450,10 @@ impl PeopleState {
     /// position exist) and campaign activation writes (it tags the subtree);
     /// without it those doors answer as for a missing position.
     pub fn apply_in(&mut self, g: Option<&mut dyn av2_model::GraphWrite>, input: &PeopleInput) -> (PeopleOutput, Vec<Fact>) {
+        // The clicks of a `WithLine` are the pipeline's (`people_step`).
+        if let PeopleInput::WithLine { then, .. } = input {
+            return self.apply_in(g, then);
+        }
         let exists = |key: &str| g.as_deref().is_some_and(|g| position_exists(g, key));
         let words = |d: crate::moderation::Decision| (PeopleOutput { status: d.status, campaign: None, data: d.data }, d.facts);
         match input {
@@ -423,6 +511,7 @@ impl PeopleState {
             }
             PeopleInput::CampaignAction { now, campaign, action, staff } => self.campaign_action(g, *now, *campaign, action, *staff),
             PeopleInput::Alice(r) => crate::alice::decide(&mut self.alice, r),
+            PeopleInput::WithLine { .. } => unreachable!("handled above"),
         }
     }
 
@@ -630,6 +719,64 @@ impl crate::pipeline::PipelineRules {
         let (out, fs) = self.people.write().unwrap().apply_in(Some(g), input);
         facts.extend(fs);
         out
+    }
+
+    /// `PipelineInput::People` with the clicks of a declared line
+    /// (`PeopleInput::WithLine`): one writer step, so the positions and the
+    /// route are written together or not at all, as in v1's transaction.
+    pub(crate) fn people_step(
+        &mut self,
+        g: &mut dyn av2_model::GraphWrite,
+        input: &PeopleInput,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<av2_model::PosId>>,
+    ) -> Result<PeopleOutput, av2_rules::RulesError> {
+        let PeopleInput::WithLine { line, then } = input else { return Ok(self.people_door(g, input, facts)) };
+        let due = line_to_declare(&self.people.read().unwrap(), then);
+        if due.as_deref() == Some(&line.ucis[..]) {
+            self.make_line(g, then.now(), line, facts, calls)?;
+        }
+        Ok(self.people_door(g, then, facts))
+    }
+
+    /// `set_route`'s walk: the start position (created if missing), then a
+    /// `Door::Click` for every ply.
+    fn make_line(
+        &mut self,
+        g: &mut dyn av2_model::GraphWrite,
+        now: Ms,
+        line: &PreparedLine,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<av2_model::PosId>>,
+    ) -> Result<(), av2_rules::RulesError> {
+        use crate::landing::Door;
+        use crate::pipeline::PipelineOutput;
+        use av2_rules::RulesError;
+        let pos_of = |o: PipelineOutput| match o {
+            PipelineOutput::Door(s) => s.pos,
+            _ => None,
+        };
+        let found = av2_expand::find(g, &line.start.key).map_err(|e| RulesError::Rejected(format!("line: {e}")))?;
+        let mut node = match found {
+            Some(id) => id,
+            None => {
+                let create = Door::Create { now, new: line.start.clone(), campaign: None, moves: line.start_moves.clone() };
+                pos_of(self.door(g, &create, facts, calls)?)
+                    .ok_or_else(|| RulesError::Rejected("line: the start position was not made".into()))?
+            }
+        };
+        for (uci, p) in line.ucis.iter().zip(&line.plies) {
+            let click = Door::Click {
+                now,
+                parent: node,
+                mv: p.mv,
+                child: p.child.clone(),
+                child_moves: p.child_moves.clone(),
+                parent_moves: Some(p.parent_moves.clone()),
+            };
+            node = pos_of(self.door(g, &click, facts, calls)?).ok_or_else(|| RulesError::Rejected(format!("line: {uci} was not made")))?;
+        }
+        Ok(())
     }
 }
 

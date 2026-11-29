@@ -198,9 +198,11 @@ session, as in v1. The caller also does two things:
 
 - **Campaign label.** It computes `line_san`, the root's lineage label,
   where the labels are read.
-- **Positions along a declared line.** It creates them first, with one
-  `Door::Click` per ply. v1's `set_route` clicks them in the same
-  transaction.
+- **Positions along a declared line.** It sends the decision as
+  `PeopleInput::WithLine` with the line's movegen prepared
+  (`PreparedLine`). The writer checks again inside the step
+  (`line_to_declare`) and makes every ply with a `Door::Click` in the same
+  step as the route, as v1's `set_route` does in one transaction.
 
 v1's last-resort campaign name ends in a random suffix. Here the suffix is
 derived from `now`, so a replay gives the same name.
@@ -296,7 +298,7 @@ supplies:
 | `community_names()` | `community_names._load` (names in force, hidden; latest approval wins) |
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
-| `moderation_suggestions(pending, history)`, `open_flag_rows()`, `name_votes_of(voter)` | the moderation page's rows (`views.suggestions`, `flags_context`): suggestions with their address, open flags with their poll and post fields, one voter's votes (`names/votes/`) |
+| `moderation_suggestions(pending, history)`, `open_flag_rows()`, `name_votes_of(voter)`, `names_epoch()` | the moderation page's rows (`views.suggestions`, `flags_context`): suggestions with their address, open flags with their poll and post fields, one voter's votes (`names/votes/`), the epoch of the names in force (the page versions, v1 `invalidate_names`) |
 | `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
 | `alice_games()` | every `AliceGame` row, for `PeopleState::load` |
 | `progress_latest()`, `progress_since(ms)`, `main_line_latest()`, `main_line_by_day(days)`, `root_extremes()`, `root_records(key)`, `watched_keys()` | roots page, home counters, root chart |
