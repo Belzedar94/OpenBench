@@ -212,7 +212,7 @@ impl QueueState {
     }
 
     /// `idle_repair.queue_from_landing(pos, parent_keys)` (Q-10.26).
-    pub(crate) fn repair_from_landing(&mut self, pos: u64, parents: &[u64], now: Ms, env: &dyn QueueEnv) -> usize {
+    pub(crate) fn repair_from_landing(&mut self, pos: u64, parents: &[u64], interior: Option<bool>, now: Ms, env: &dyn QueueEnv) -> usize {
         if self.repair_rate().is_none() {
             return 0;
         }
@@ -220,7 +220,7 @@ impl QueueState {
         let mut targets: Vec<Target> = Vec::new();
         let analysis = env.analysis(pos);
         if let Some(searched) = shallow_showcase(analysis.as_ref())
-            && let Some(budget) = repair_budget(searched, p.backed_move, self.config.interior_deep_rungs)
+            && let Some(budget) = repair_budget(searched, interior.unwrap_or(p.backed_move), self.config.interior_deep_rungs)
         {
             targets.push((pos, Kind::Shallow, budget, REPAIR_MULTIPV));
         }

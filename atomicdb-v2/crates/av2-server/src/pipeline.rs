@@ -585,6 +585,9 @@ impl PipelineRules {
         self.closures(g, &rec_a, now, facts);
         let (mut cascade_writes, mut backed_writes, mut bought, mut closed) = (0, 0, 0, rec_a.closed.len());
         let open_before = g.core(p.pos).is_open();
+        // The landed row as stage (a) left it, for the idle repair's interior
+        // cap (v1 passes that row to `queue_from_landing`).
+        let interior_a = !g.core(p.pos).backed_move.is_none();
         if let Some(l) = &o.landing {
             let (c, b, p2, n) =
                 self.climb_from(g, &l.cascade_seeds(), &l.backed_seeds(), &p.attribution, Some(p.pos), now, facts, calls)?;
@@ -614,7 +617,7 @@ impl PipelineRules {
             self.queue_apply(g, &av2_queue::Input::UncertaintyExpand { now, keys }, facts);
             self.queue_apply(g, &av2_queue::Input::WitnessRefuted { now, pos, parents: parents.clone() }, facts);
             self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
-            self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents }, facts);
+            self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior_a) }, facts);
         }
         Ok(PipelineOutput::Searched(SearchSummary {
             pos: p.pos,
