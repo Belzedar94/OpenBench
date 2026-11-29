@@ -376,6 +376,7 @@ impl SiteRead for FixtureSite {
                 san: m.san.clone(),
                 end_text: m.end_text.clone(),
                 end_key: m.end_key.clone(),
+                end_play: String::new(),
                 at: m.at.clone(),
             }),
             chart: self.roots_extra.chart.clone(),

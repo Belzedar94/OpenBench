@@ -721,10 +721,11 @@ feed) instead of showing the fixture's rows. What now has a real source:
 | open campaigns | PROPOSED and PAUSED, most voted then newest (v1 `WAITING_CAMPAIGN_STATES`); the home shows six and counts the rest |
 | opening names | `--openings` (the catalogue) plus, with the `api` feature, the projection's community layer (`api::openings::Openings::current`): the explorer's opening, the opening of a waiting request's line |
 
-Still empty in production until ported: the roots page, the workers page,
+Still empty in production after step 7: the roots page, the workers page,
 the home's "Now analyzing" / "Up next", progress, proof health,
 attribution and active campaign cards, the moderation page's rows, and a
-proposed campaign's reach and proof numbers.
+proposed campaign's reach and proof numbers.  Section 2.16 gives all of
+them except the moderation rows their real sources.
 
 **The backlog doors** (v1 `backlog.api_adopt`, `api_subscribe`), with the
 other queue doors (`--web-writes`): CSRF, then a session (`format=json`:
@@ -858,6 +859,66 @@ server binary does not call it yet (true for every people table): wire the
 startup reload before sending these URLs to v2, or every open game answers
 "No such game." after a restart.
 
+### 2.16 The live pages from their real sources (web4)
+
+The pages and sections that rendered empty after step 7 now read the
+queue copy, the projection, the graph and v1's stored priority
+(`store_site/live.rs`).  The moderation rows are another agent's.
+
+| Page or section | v1 | v2 source |
+|---|---|---|
+| `workers/` | `active_workers.present` | live pings (heartbeat in the last 180 s) and the quiet slots of the same accounts (the last day) from the queue copy; each ping's task: its heartbeat's `current_task` among the current leases, else its machine's tokenless lease; the speeds from the projection (`MetaReader::speeds`, the searches finished in the last hour); lines from `av2_view::lineage` |
+| home "Now analyzing" | `views.home` | the same current leases (a token lease heartbeated, else leased, within `LEASE_MINUTES`; a tokenless one leased in the last hour), the live pings by machine, then the other tokenless leases; five shown |
+| home "Up next" | `Position.priority`, top 12 open, leased skipped, 5 shown | v1's stored priority (`v1prio.col`, `--db`), as the lease reads it: a tombstone at `DEAD`, a revived position at 0; the open ones (graph status) by priority then id; the source and route of each one's first PENDING row |
+| home counters | `metrics.tree_totals` | the latest `ProgressSnapshot` while younger than 135 minutes, else a census of the graph, with the time it was taken |
+| home progress | first moves solved, `closed/total`, `activity_totals` | the start position's children, the counters above, `MetaReader::activity` |
+| home proof health | `_proof_health` | the latest `ProgressSnapshot` (`frontier_*`, `human_close_*`) |
+| home attribution | `metrics.attribution_windows` | `MetaReader::attribution` (shown when the week has a labelled closure) |
+| home campaign cards | `_campaign_context` | ACTIVE campaigns, most voted then id, two shown; their counts (positions, explored, solved) from the census of the positions carrying the campaign label |
+| `roots/` | `roots.page_context`, `root_chart.measure` | watch list, records, community names, declared routes, votes, open flags, main-line snapshots and root records from the projection; current values from the graph; the catalogue in its order (`--openings`) |
+| `campaigns/` reach | `proposed_campaigns` (daily timer, `MAX_NODES` 300,000) | the same capped walk of the subtree (it does not go below a solved position), a batch of parents per store read, measured off the request once a day |
+| `campaigns/` proof | `_campaign_proof_numbers` | `Proofs::numbers_for` of each root (only where the table has a row) |
+
+**What is measured off the request.** v1 keeps its expensive aggregates in a
+shared cache (`metrics.shared_snapshot`) refreshed by a timer or the
+selector's cycle.  `live::Snap` is that cache: fresh for a while, an outdated
+copy served while one background thread rebuilds it, and the first value
+measured inline where v1 measures it inline (`required=True`):
+
+| Snapshot | Fresh for | First value |
+|---|---|---|
+| census of the graph (totals when the hourly capture is old, campaign counts) | 90 s (`PUBLIC_FRESH_SECONDS`) | inline |
+| activity (`activity_totals`) | 90 s | inline |
+| attribution | 90 s | background (the block is hidden until then, as in v1) |
+| roots page rows | 30 s (`PAGE_CACHE_SECONDS`) | inline |
+| reach of the proposed lines | 24 h (the timer is daily) | background (no reach shown until then) |
+| top 8,192 stored priorities | the process (`v1prio.col` never changes; rescanned with twice as many when their open rows run out) | inline |
+
+The census and the reach walk read the store in short slices: each
+`Reader::read` is a seqlock that re-runs when a batch lands, so a long read
+would starve.
+
+**Page versions.** The global pages were keyed on the commit epoch, which
+changes every few milliseconds, so they were never served from the cache.
+The home and the workers page are now versioned on a 15-second clock and the
+roots page on a 30-second clock, v1's own cache periods.
+
+**Wording fixed on the way** (compared with production v1 on 29-Nov):
+`positions / min` with one decimal below 100; the proof-health block only
+with a measured frontier, and the visitor-close sentence only with samples;
+`_human` for the campaign counts and the frontier counts; `∞` for an infinite
+proof number; the proposed campaign's line hidden when it is its title and
+"anonymous" for an unsigned one; the history preview's no-break space; the
+roots table's sorting, links and arrows as `roots._sorted`; the main line's
+last-position link with its `?play=`.
+
+**Not ported yet:** the roots page's "suggested for review" hint
+(`name_review.suggested`: needs every account's username) and the "Discord
+poll" link of a name under review.
+
+**Found on the way:** `api/roots` printed the projection's millisecond times
+as microseconds (`best_at` of 1970); fixed in the same PR.
+
 ## 3. Build, run, test
 
 ```
@@ -985,6 +1046,7 @@ and the inline request script) is about 15 KB brotli. See decision W3.
   and subscriptions, milestones, the queue table, the home meters, opening
   names, the approvers' "Suggestions (N)" link, and no sample data in
   production.
-- **`StoreSite`, still empty in production:** the roots and workers pages,
-  the home's feeds, progress, health, attribution and active campaign cards,
-  the moderation rows (section 2.13).
+- **Done in section 2.16:** the roots and workers pages, the home's feeds,
+  counters, progress, health, attribution and active campaign cards, the
+  campaigns' reach and proof numbers.
+- **`StoreSite`, still empty in production:** the moderation rows.

@@ -3,7 +3,7 @@
 //! proposed campaign).  Their POSTs (mark all read, vote) stay on Django.
 
 use super::{Page, html};
-use crate::format::thousands;
+use crate::format::{human, proof_number};
 use crate::pages::shell::Meta;
 use crate::read::*;
 use crate::time::civil;
@@ -99,15 +99,15 @@ pub const HOME_LIMIT: usize = 6;
 fn reach_view(r: &Reach) -> impl IntoView + use<> {
     let spans: Vec<String> = if r.capped {
         vec![
-            format!("{}+ positions", thousands(r.total)),
-            format!("{}+ explored", thousands(r.explored)),
-            format!("{}+ solved", thousands(r.resolved)),
+            format!("{}+ positions", human(r.total)),
+            format!("{}+ explored", human(r.explored)),
+            format!("{}+ solved", human(r.resolved)),
             format!("{:.1}% of the positions counted solved", r.solved_pct),
         ]
     } else {
         vec![
-            format!("{} of {} positions explored", thousands(r.explored), thousands(r.total)),
-            format!("{} solved", thousands(r.resolved)),
+            format!("{} of {} positions explored", human(r.explored), human(r.total)),
+            format!("{} solved", human(r.resolved)),
             format!("{:.1}% of the line solved", r.solved_pct),
         ]
     };
@@ -127,8 +127,8 @@ fn proof_view(p: &CampaignProof) -> impl IntoView + use<> {
         view! { <span>"Shown White cannot win"</span> }.into_any()
     } else {
         view! {
-            <span title="The fewest unsolved positions whose solving would prove a White win, along the cheapest lines">{format!("{} positions to prove a White win", p.pn.map(thousands).unwrap_or_default())}</span>" "
-            <span title="The fewest unsolved positions whose solving would show White cannot win">{format!("{} to show it is not", p.dn.map(thousands).unwrap_or_default())}</span>
+            <span title="The fewest unsolved positions whose solving would prove a White win, along the cheapest lines">{format!("{} positions to prove a White win", proof_number(p.pn))}</span>" "
+            <span title="The fewest unsolved positions whose solving would show White cannot win">{format!("{} to show it is not", proof_number(p.dn))}</span>
         }
         .into_any()
     };

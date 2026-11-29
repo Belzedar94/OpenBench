@@ -898,6 +898,13 @@ impl MetaReader {
         })
     }
 
+    /// `contributors.speeds(pings, now)`: `{(account, machine): (nps,
+    /// searches)}` over the searches finished in the last `SPEED_MINUTES` on
+    /// `machines` (the workers page).
+    pub fn speeds(&self, machines: &[String], now_ms: i64) -> Result<HashMap<(String, String), (f64, u64)>> {
+        self.with(|c| speeds(c, machines, now_ms))
+    }
+
     /// Live workers (seen within `seconds`), most recently seen first.
     pub fn live_pings(&self, now_ms: i64, seconds: i64) -> Result<Vec<Ping>> {
         self.with(|c| {

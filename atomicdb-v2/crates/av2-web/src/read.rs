@@ -318,6 +318,9 @@ pub struct MainLine {
     pub san: String,
     pub end_text: Option<String>,
     pub end_key: Option<String>,
+    /// The line's UCI moves joined by commas when it is short enough to be
+    /// a `?play=` (v1 `PLAY_LINK_MAX_PLIES`), else empty.
+    pub end_play: String,
     pub at: String,
 }
 
@@ -826,7 +829,8 @@ pub struct Progress {
 /// v1 `_proof_health`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ProofHealth {
-    pub dn_median: u64,
+    /// `None` when the snapshot did not measure it (shown `-`).
+    pub dn_median: Option<u64>,
     pub and_nodes: u64,
     pub thin: u64,
     pub thin_pct: f64,
@@ -870,7 +874,8 @@ pub struct HomeView {
     pub workers: Option<u64>,
     pub cores: Option<u64>,
     pub nps: Option<u64>,
-    pub positions_pm: Option<u64>,
+    /// Completed analyses per minute (v1 prints one decimal below 100).
+    pub positions_pm: Option<f64>,
     pub root_pn: Option<u64>,
     pub root_dn: Option<u64>,
     #[serde(default)]

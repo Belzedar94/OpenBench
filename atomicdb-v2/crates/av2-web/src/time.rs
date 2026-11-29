@@ -73,6 +73,13 @@ pub fn iso_minutes(secs: i64) -> String {
 /// number and the unit joined by a no-break space (`3\u{a0}minutes`);
 /// `0\u{a0}minutes` when less than a minute passed or `then` is ahead.
 pub fn timesince(then: i64, now: i64) -> String {
+    timesince_depth(then, now, 1)
+}
+
+/// Django `timesince(then, now, depth)`: up to `depth` adjacent units from
+/// the largest non-zero one, stopping at a zero, joined by `", "` (the
+/// template filter's default is 2: `4\u{a0}hours, 14\u{a0}minutes`).
+pub fn timesince_depth(then: i64, now: i64, depth: usize) -> String {
     if now <= then {
         return "0\u{a0}minutes".into();
     }
@@ -97,10 +104,14 @@ pub fn timesince(then: i64, now: i64) -> String {
     const NAMES: [(&str, &str); 6] =
         [("year", "years"), ("month", "months"), ("week", "weeks"), ("day", "days"), ("hour", "hours"), ("minute", "minutes")];
     match parts.iter().position(|&v| v != 0) {
-        Some(i) => {
-            let v = parts[i];
-            format!("{v}\u{a0}{}", if v == 1 { NAMES[i].0 } else { NAMES[i].1 })
-        }
+        Some(first) => parts[first..]
+            .iter()
+            .zip(&NAMES[first..])
+            .take(depth.max(1))
+            .take_while(|(v, _)| **v != 0)
+            .map(|(&v, name)| format!("{v}\u{a0}{}", if v == 1 { name.0 } else { name.1 }))
+            .collect::<Vec<_>>()
+            .join(", "),
         None => "0\u{a0}minutes".into(),
     }
 }
@@ -150,6 +161,10 @@ mod tests {
         assert_eq!(iso_minutes(t), "2026-11-28T06:44+00:00");
         assert_eq!(md_y(t), "Nov 28, 2026");
         assert_eq!(bd(t - 23 * 86_400), "Nov 05");
+        // The template filter's depth 2: adjacent units, a zero stops it.
+        assert_eq!(timesince_depth(t, t + 4 * 3600 + 14 * 60 + 5, 2), "4\u{a0}hours, 14\u{a0}minutes");
+        assert_eq!(timesince_depth(t, t + 86_400 + 30, 2), "1\u{a0}day");
+        assert_eq!(timesince_depth(t, t + 30, 2), "0\u{a0}minutes");
     }
 
     #[test]

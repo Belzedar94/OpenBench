@@ -323,6 +323,11 @@ impl QueueState {
     pub fn leased_count(&self) -> usize {
         self.idx.leased.len()
     }
+    /// The LEASED rows, lowest id first (the website's workers page and "Now
+    /// analyzing": v1's LEASED band of `state`, a few rows).
+    pub fn leased_tasks(&self) -> impl Iterator<Item = &Task> {
+        self.idx.leased.iter().filter_map(|id| self.tasks.get(id))
+    }
     pub fn retained_count(&self) -> usize {
         self.tasks.len()
     }

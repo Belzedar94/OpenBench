@@ -465,6 +465,43 @@ mod web {
     /// per commit would cost the writer; pages accept a second of lag).
     const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
+    /// The website's state once `start` built it: the request doors of the
+    /// API (built first) render their HTML pages in its shell.
+    static SHELL: std::sync::OnceLock<av2_web::server::Shared> = std::sync::OnceLock::new();
+
+    /// `api::site::SitePages` over the website's shell (v1 `missing.html`
+    /// and `opening_search.html` inside `base.html`); a plain page until the
+    /// website is up.
+    #[cfg(feature = "api")]
+    pub struct ShellPages;
+
+    #[cfg(feature = "api")]
+    impl av2_server::api::site::SitePages for ShellPages {
+        fn render(
+            &self,
+            req: &av2_server::api::http::Req,
+            page: &av2_server::api::site::SitePage,
+            status: u16,
+        ) -> av2_server::api::http::Resp {
+            use av2_server::api::site::{page_content, plain_page};
+            let Some(state) = SHELL.get() else { return plain_page(page, status) };
+            let (title, body) = page_content(page);
+            let html = av2_web::server::shell_page(state, &title, body, req.header("cookie"), &req.path);
+            av2_server::api::http::Resp {
+                status,
+                content_type: "text/html; charset=utf-8".into(),
+                headers: vec![("Cache-Control".into(), "private, no-store".into())],
+                body: html.into_bytes(),
+            }
+        }
+    }
+
+    /// The shell for the API's doors, when this process serves the website.
+    #[cfg(feature = "api")]
+    pub fn pages() -> Option<Arc<dyn av2_server::api::site::SitePages>> {
+        arg("--web").map(|_| Arc::new(ShellPages) as Arc<dyn av2_server::api::site::SitePages>)
+    }
+
     /// Before the service starts: keep the proof numbers and install the
     /// queue publisher.
     pub fn prepare(rules: &mut PipelineRules) -> (Option<av2_proof::SharedProofs>, Option<SharedQueue>) {
@@ -667,7 +704,17 @@ mod web {
         // Opening names: the committed catalogue (--openings), plus the
         // projection's community layer when the API's refresher is built in.
         let catalogue = arg("--openings").unwrap_or_else(|| "/opt/openbench/atomicdb/data/atomic_openings_v1.json".into());
-        match std::fs::read_to_string(&catalogue).map_err(|e| e.to_string()).and_then(|t| av2_view::openings::Catalog::parse(&t)) {
+        let text = std::fs::read_to_string(&catalogue).map_err(|e| e.to_string());
+        // The roots page lists the catalogue in its own order.
+        if let Ok(entries) = text.clone().and_then(|t| av2_web::store_site::catalogue_entries(&t)) {
+            site = site.with_catalogue(entries);
+        }
+        // "Up next": v1's stored priority, the order the lease reads.
+        match av2_queue::env::V1Priority::open(std::path::Path::new(&arg("--db").unwrap_or_default())) {
+            Ok(p) => site = site.with_priority(Arc::new(p)),
+            Err(e) => eprintln!("av2-server: website without stored priorities (v1prio.col: {e})"),
+        }
+        match text.and_then(|t| av2_view::openings::Catalog::parse(&t)) {
             Ok(cat) => {
                 #[cfg(feature = "api")]
                 let names: av2_web::store_site::Names = {
@@ -690,6 +737,7 @@ mod web {
         }
         let site = Arc::new(site);
         let state = av2_web::server::state_with_writer(site, sessions, writer, &site_root, &origin);
+        let _ = SHELL.set(state.clone());
         std::thread::Builder::new()
             .name("av2-web".into())
             .spawn(move || {
@@ -792,6 +840,11 @@ mod api_main {
             Err(e) => eprintln!("av2-server: no opening catalogue ({catalogue}: {e}): query?opening=1 names nothing"),
         }
         st.meta = meta;
+        // The doors' HTML pages in the website's shell (same process).
+        #[cfg(feature = "web")]
+        {
+            st.pages = super::web::pages();
+        }
         // Django's CSRF check of the site doors compares Origin/Referer with this.
         st.origin = arg("--origin").unwrap_or_default();
         // api/map/v1: the published move-tree snapshot (v1's

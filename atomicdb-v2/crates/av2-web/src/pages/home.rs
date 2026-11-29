@@ -8,7 +8,7 @@
 //! or on the campaigns page).
 
 use super::Page;
-use crate::format::{human, thousands};
+use crate::format::{human, proof_number, thousands};
 use crate::islands::board::{Board, BoardData};
 use crate::pages::contributors::rows_table;
 use crate::pages::explore::move_css;
@@ -26,6 +26,12 @@ fn title_case(s: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
+}
+
+/// v1 `positions_pm_h`: one decimal below 100 a minute, else `_human` of the
+/// rounded rate.
+pub fn positions_per_minute(v: f64) -> String {
+    if v < 100.0 { format!("{v:.1}") } else { human(v.round_ties_even().max(0.0) as u64) }
 }
 
 fn play_query(play: &str) -> String {
@@ -124,10 +130,10 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
                 {metric(h.workers.map(|w| w.to_string()), "active workers", Some("Workers with a heartbeat in the last 3 minutes".into()), Some("/atomicdb/workers/"))}
                 {metric(h.cores.map(|c| c.to_string()), "active cores", Some("Threads reported by active AtomicDB workers".into()), None)}
                 {metric(h.nps.map(human), "nodes / sec", Some("Nodes searched in the analyses completed over the last 10 minutes, per second".into()), None)}
-                {metric(h.positions_pm.map(|v| v.to_string()), "positions / min", Some("Completed AtomicDB analyses per minute, averaged over 10 minutes".into()), None)}
-                {h.root_pn.zip(h.root_dn).map(|(pn, dn)| view! {
-                    {metric(Some(thousands(pn)), "proof number", Some("Proof number of the campaign root: the estimated remaining effort to PROVE the conjecture. Not a probability, and not a percentage.".into()), None)}
-                    {metric(Some(thousands(dn)), "disproof number", Some("Disproof number of the campaign root: the estimated effort to REFUTE it. A pn that climbs while this one stalls is the earliest honest sign the conjecture may be false.".into()), None)}
+                {metric(h.positions_pm.map(positions_per_minute), "positions / min", Some("Completed AtomicDB analyses per minute, averaged over 10 minutes".into()), None)}
+                {h.root_pn.map(|pn| view! {
+                    {metric(Some(proof_number(Some(pn))), "proof number", Some("Proof number of the campaign root: the estimated remaining effort to PROVE the conjecture. Not a probability, and not a percentage.".into()), None)}
+                    {metric(Some(proof_number(h.root_dn)), "disproof number", Some("Disproof number of the campaign root: the estimated effort to REFUTE it. A pn that climbs while this one stalls is the earliest honest sign the conjecture may be false.".into()), None)}
                 })}
             </div>
         };
@@ -143,8 +149,8 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
                         {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
                         <div class="campaign-stats dim">
                             <span>{format!("{} vote{}", c.votes, if c.votes == 1 { "" } else { "s" })}</span>" "
-                            <span>{format!("{} of {} positions explored", thousands(c.explored), thousands(c.total))}</span>" "
-                            <span>{format!("{} solved", thousands(c.resolved))}</span>" "
+                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>" "
+                            <span>{format!("{} solved", human(c.resolved))}</span>" "
                             <span>{format!("{pct}% of the line solved")}</span>
                         </div>
                         <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
@@ -165,15 +171,22 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
                 </div></div>
             }
         });
-        let health = (h.health.is_some() || h.attribution.is_some()).then(|| {
-            let hl = h.health.as_ref().map(|x| {
+        // v1 `has_frontier` (the snapshot measured the AND frontier),
+        // `has_human_close` and `has_attribution` (some closure labelled).
+        let has_frontier = h.health.as_ref().is_some_and(|x| x.and_nodes > 0);
+        let has_close = h.health.as_ref().is_some_and(|x| x.human_close.is_some());
+        let health = (has_frontier || h.attribution.is_some()).then(|| {
+            let hl = h.health.as_ref().filter(|_| has_frontier || has_close).map(|x| {
                 let close = x.human_close.as_ref().map(|c| view! { " \u{b7} positions a visitor asked for close in "<b>{c.clone()}</b>{format!(" (median of {})", x.human_close_samples)} });
+                let frontier = has_frontier.then(|| view! {
+                    " \u{b7} median disproof number on the AND frontier: "<b>{proof_number(x.dn_median)}</b>
+                    {format!(" over {} open obligations, of which {} ({:.1}%) sit at or below dn {}, one unanswered question from falling over \u{b7} ", human(x.and_nodes), human(x.thin), x.thin_pct, x.dn_floor)}
+                    <b>{x.saturated}</b>{format!(" open node{} ", if x.saturated == 1 { "" } else { "s" })}
+                    <span title="UNSOLVED positions with an impossible pair of proof numbers: a saturated disproof number next to a finite proof number. Sane recurrences cannot produce it (a saturated dn means proved, and proved means pn = 0), so it is the fingerprint of a value that fed back through a repetition cycle. Zero is the healthy reading. Saturation on its own is NOT counted here: it is usually a proved node still owed its closure, or a line honestly refuted.">"on impossible numbers"</span>
+                });
                 view! {
                     <div class="pkpis dim">
-                        "Proof health \u{b7} median disproof number on the AND frontier: "<b>{x.dn_median}</b>
-                        {format!(" over {} open obligations, of which {} ({:.1}%) sit at or below dn {}, one unanswered question from falling over \u{b7} ", x.and_nodes, x.thin, x.thin_pct, x.dn_floor)}
-                        <b>{x.saturated}</b>{format!(" open node{} ", if x.saturated == 1 { "" } else { "s" })}
-                        <span title="UNSOLVED positions with an impossible pair of proof numbers: a saturated disproof number next to a finite proof number. Sane recurrences cannot produce it (a saturated dn means proved, and proved means pn = 0), so it is the fingerprint of a value that fed back through a repetition cycle. Zero is the healthy reading. Saturation on its own is NOT counted here: it is usually a proved node still owed its closure, or a line honestly refuted.">"on impossible numbers"</span>
+                        "Proof health"{frontier}
                         {close}
                         {format!(" \u{b7} measured at {} UTC", x.at)}
                     </div>

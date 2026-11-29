@@ -30,6 +30,14 @@ pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
 use std::sync::{Arc, RwLock};
 
+/// The workers page, the home's live sections, the roots page and the
+/// campaigns' reach from their real sources.
+mod live;
+pub use live::{CatalogueEntry, Census, PriorityTop, ReachRow, catalogue_entries, measure_census, measure_reach, top_priorities};
+
+/// v1's stored priority (`v1prio.col`), as the home's "Up next" reads it.
+pub type Priority = Arc<dyn av2_queue::StoredPriority + Send + Sync>;
+
 /// v1 `ingest.REQUEST_LADDER`.
 const LADDER: [u64; 4] = [128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
 /// v1 `ingest.SUBTREE_TASK_CAP`.
@@ -81,6 +89,14 @@ pub struct StoreSite {
     rest: Option<FixtureSite>,
     claims: Option<OpenClaims>,
     names: Option<Names>,
+    /// v1's stored priority (`Position.priority`): "Up next".
+    priority: Option<Priority>,
+    /// The opening catalogue in its own order (the roots page).
+    catalogue: Arc<Vec<CatalogueEntry>>,
+    /// The aggregates v1 keeps in its shared cache (`live::Snap`).
+    live: live::Live,
+    /// Rebuild outdated snapshots on a background thread (tests: inline).
+    background: bool,
 }
 
 /// The opening names in force (catalogue + approved community names -
@@ -124,7 +140,33 @@ struct Raw {
 
 impl StoreSite {
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
-        StoreSite { reader, proofs, queue, meta: None, rest: None, claims: None, names: None }
+        StoreSite {
+            reader,
+            proofs,
+            queue,
+            meta: None,
+            rest: None,
+            claims: None,
+            names: None,
+            priority: None,
+            catalogue: Arc::new(Vec::new()),
+            live: live::Live::default(),
+            background: true,
+        }
+    }
+
+    /// Read v1's stored priority (`av2_queue::V1Priority` of the store) for
+    /// the home's "Up next".
+    pub fn with_priority(mut self, priority: Priority) -> StoreSite {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// The opening catalogue's entries in order (`catalogue_entries` of
+    /// `atomic_openings_v1.json`), for the roots page's openings table.
+    pub fn with_catalogue(mut self, entries: Vec<CatalogueEntry>) -> StoreSite {
+        self.catalogue = Arc::new(entries);
+        self
     }
 
     /// Answer what has no source yet from sample data (development, tests).
@@ -545,8 +587,16 @@ impl SiteRead for StoreSite {
 
     fn page_version(&self, kind: PageKind, key: Option<&str>) -> u64 {
         let qgen = self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.generation)).unwrap_or(0);
+        // The pages v1 rebuilds on a clock (the graph commits every few
+        // milliseconds, so the epoch would never let them be cached): the
+        // home and the workers page every 15 s (`stale_while_revalidate`,
+        // `cache_page(15)`), the roots page every 30 s.
+        let every = |secs: i64| (now_ms() / 1000).div_euclid(secs) as u64;
         match (kind, key) {
-            (PageKind::Explorer | PageKind::Home, Some(k)) => {
+            (PageKind::Home, _) => every(15),
+            (PageKind::Workers, _) => every(15),
+            (PageKind::Roots, _) => every(30),
+            (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;
                     let mut edges = Vec::new();
@@ -706,9 +756,11 @@ impl SiteRead for StoreSite {
         })
     }
 
-    /// Projection (D7) pages: from the fixture until `meta.sqlite` exists.
+    /// Projection (watch list, records, snapshots, names, votes) and the
+    /// graph's current values (`live::roots_view`); the fixture without a
+    /// projection.
     fn roots(&self) -> RootsView {
-        self.rest(|f| f.roots())
+        self.roots_view()
     }
 
     /// The queue table needs the lanes aggregate (av2-queue Q-5.9, marked
@@ -785,8 +837,13 @@ impl SiteRead for StoreSite {
         }
     }
 
+    /// The queue copy's pings and leases, the projection's speeds
+    /// (`live::workers_view`); the fixture's in development.
     fn workers(&self) -> WorkersView {
-        self.rest(|f| f.workers())
+        if self.queue.is_none() && self.rest.is_some() {
+            return self.rest(|f| f.workers());
+        }
+        self.workers_view()
     }
 
     fn totals(&self) -> TreeTotals {
@@ -797,7 +854,41 @@ impl SiteRead for StoreSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.rest(|f| f.home());
-        h.total = Some(self.reader.read(|v| v.len()));
+        // v1 `metrics.tree_totals`: the hourly capture while recent, else
+        // the census of the graph, with the time it was taken.
+        let totals = self.tree_totals();
+        if let Some((total, closed, nodes, at)) = totals {
+            h.total = Some(total);
+            h.closed = Some(closed);
+            h.nodes = Some(nodes);
+            h.counters_at = Some(crate::time::ymd_hm(at.div_euclid(1000)));
+        }
+        // v1 "Root conquest": the start position's moves solved, the share
+        // of the tree solved, the last day's closures and nodes.
+        let (n_first, solved_first) = self.reader.read(|v| {
+            let Some(root) = Self::lookup(v, &self.root_key()) else { return (0, 0) };
+            let mut edges = Vec::new();
+            v.children(root, &mut edges);
+            (edges.len(), edges.iter().filter(|e| v.core(e.child).status() != av2_model::Status::Unknown).count())
+        });
+        if n_first > 0 {
+            let activity = self.activity();
+            let (total, closed) = totals.map(|t| (t.0, t.1)).unwrap_or((0, 0));
+            h.progress = Some(Progress {
+                solved_first: solved_first as u32,
+                n_first: n_first as u32,
+                solved_pct: if total > 0 { (1000.0 * closed as f64 / total as f64).round_ties_even() / 10.0 } else { 0.0 },
+                closed_24h: activity.closed_24h,
+                nodes_24h: activity.nodes_24h,
+            });
+        }
+        if self.meta.is_some() {
+            (h.health, h.attribution) = self.proof_health();
+            h.campaign_cards = self.campaign_cards();
+        }
+        if self.queue.is_some() {
+            (h.analyzing, h.upnext) = self.home_feeds();
+        }
         if let Some(p) = &self.proofs
             && let Ok(p) = p.read()
         {
@@ -808,14 +899,12 @@ impl SiteRead for StoreSite {
         // The live meters (v1 `metrics._compute`) and the open campaigns
         // (`_campaign_context`: six shown, the rest counted).
         if let Some(m) = &self.meta {
-            if let Ok(a) = m.activity(now_ms()) {
-                h.analyses = Some(a.analyses);
-            }
+            h.analyses = Some(self.activity().analyses);
             if let Ok(w) = m.worker_metrics(now_ms()) {
                 h.workers = Some(w.workers);
                 h.cores = Some(w.cores);
                 h.nps = Some(w.nps);
-                h.positions_pm = Some(w.positions_per_minute.round() as u64);
+                h.positions_pm = Some(w.positions_per_minute);
             }
             let waiting = self.campaigns();
             h.campaigns_proposed_total = waiting.len();
@@ -853,29 +942,11 @@ impl SiteRead for StoreSite {
     }
 
     /// Projection: the open campaigns (proposed or paused), most voted first,
-    /// then the newest (v1 `views.campaigns`).
-    /// The reach and the root's proof numbers (v1 `proposed_campaigns.stored`)
-    /// are a walk of the campaign's subtree: not measured here yet, so the
-    /// rows render without them.
+    /// then the newest (v1 `views.campaigns`), with the reach of each line (a
+    /// capped walk of its subtree, measured off the request once a day: v1
+    /// `proposed_campaigns`) and the proof numbers of its root.
     fn campaigns(&self) -> Vec<CampaignRow> {
-        let Some(m) = &self.meta else { return self.rest(|f| f.campaigns()) };
-        // v1 `WAITING_CAMPAIGN_STATES`, `order_by('-votes', '-created')`.
-        let mut waiting: Vec<av2_projection::query::Campaign> =
-            ["PROPOSED", "PAUSED"].iter().filter_map(|s| m.campaigns(s).ok()).flatten().collect();
-        waiting.sort_by(|a, b| b.votes.cmp(&a.votes).then(b.created.cmp(&a.created)).then(b.id.cmp(&a.id)));
-        waiting
-            .into_iter()
-            .map(|c| CampaignRow {
-                id: c.id,
-                root_key: c.root_key,
-                title: c.name,
-                line_shown: c.line_san,
-                proposed_by: c.proposed_by,
-                votes: c.votes,
-                reach: None,
-                proof: None,
-            })
-            .collect()
+        self.campaign_rows()
     }
 
     /// Projection (`MetaReader::notices`), each row labelled from its route
@@ -1207,6 +1278,7 @@ impl SiteRead for StoreSite {
 mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
+    use std::collections::HashMap;
 
     /// A store with the start position and its children, two of them valued.
     fn store() -> (av2_store::Store, std::path::PathBuf) {
@@ -1337,6 +1409,275 @@ mod tests {
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// The start position's id and its children `(uci, id)`.
+    fn kids(r: &av2_store::Reader) -> (PosId, Vec<(String, PosId)>) {
+        r.read(|v| {
+            let root = StoreSite::lookup(v, &av2_chess::root_key().to_hex()).unwrap();
+            let mut e = Vec::new();
+            v.children(root, &mut e);
+            (root, e.iter().map(|e| (e.mv.to_uci(), e.child)).collect())
+        })
+    }
+
+    fn kid(k: &[(String, PosId)], uci: &str) -> PosId {
+        k.iter().find(|(u, _)| u == uci).unwrap().1
+    }
+
+    fn key_hex(r: &av2_store::Reader, id: PosId) -> String {
+        r.read(|v| Key::of_canonical_fen(&v.fen(id).unwrap()).to_hex())
+    }
+
+    /// An empty projection to fill with SQL.
+    fn meta_db(dir: &std::path::Path) -> (std::path::PathBuf, rusqlite::Connection) {
+        let db = dir.join("meta.sqlite");
+        drop(av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap());
+        let c = rusqlite::Connection::open(&db).unwrap();
+        (db, c)
+    }
+
+    /// The workers page and the home's feeds from the queue copy: v1's
+    /// ordering, the exact task before the tokenless fallback, stale leases
+    /// left out, quiet slots, the requester words, the stored priority.
+    #[test]
+    fn workers_and_feeds_from_the_queue_copy() {
+        use av2_queue::{Ping, Source, Task};
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let now = now_ms();
+        let mut q = QueueState::default();
+        let ping = |threads: u32, ago: i64, task: Option<u64>| Ping {
+            threads,
+            hash_mb: 512,
+            os: "Linux".into(),
+            last_seen: now - ago,
+            current_task: task,
+            worker_build: Some(2026112501),
+            ..Default::default()
+        };
+        q.import_ping("box#2", "eve", ping(1, 1000, Some(10)));
+        q.import_ping("box#10", "eve", ping(1, 2000, None));
+        q.import_ping("box#3", "eve", ping(1, 3_600_000, None));
+        q.import_ping("old", "Bob", ping(2000, 5000, None));
+        q.import_ping("gone", "zed", ping(1, 3 * 86_400_000, None));
+        let leased = |id: u64, pos: PosId, machine: &str, token: &str, beat: Option<i64>| {
+            let mut t = Task::new(id, pos.0, 0, 512_000_000, now - 600_000);
+            t.state = TState::Leased;
+            t.machine = machine.into();
+            t.leased_at = Some(now - 120_000);
+            t.heartbeat_at = beat;
+            t.token = token.into();
+            t
+        };
+        let mut t = leased(10, kid(&k, "g1f3"), "box#2", "tok", Some(now - 5000));
+        t.source = Source::User;
+        t.requested_by = "eve".into();
+        t.also = vec!["amy".into()];
+        t.route = "g1f3".into();
+        q.import_task(t);
+        let mut t = leased(11, kid(&k, "e2e3"), "old", "", None);
+        t.arm = "repair".into();
+        t.budget = 128_000_000;
+        q.import_task(t);
+        // A token lease silent for ten minutes is not current.
+        q.import_task(leased(12, kid(&k, "d2d4"), "box#10", "x", Some(now - 600_000)));
+        // A visitor's request waiting on a position of high priority.
+        let mut t = Task::new(13, kid(&k, "b1c3").0, 0, 1, now);
+        t.source = Source::User;
+        q.import_task(t);
+        q.import_dead(kid(&k, "a2a3").0);
+        let prio: HashMap<u64, f64> = [
+            (kid(&k, "g1f3").0, 50.0),
+            (kid(&k, "e2e3").0, 40.0),
+            (kid(&k, "b1c3").0, 30.0),
+            (kid(&k, "a2a3").0, 25.0),
+            (kid(&k, "h2h4").0, 20.0),
+        ]
+        .into();
+        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let site = StoreSite::new(reader.clone(), None, Some(queue)).with_priority(Arc::new(prio)).inline_snapshots();
+        let w = site.workers();
+        let rows: Vec<(&str, &str)> = w.workers.iter().map(|w| (w.owner.as_str(), w.machine.as_str())).collect();
+        assert_eq!(rows, [("Bob", "old"), ("eve", "box#2"), ("eve", "box#10")]);
+        assert_eq!(w.workers[0].threads, 1024, "capped like the home's cores");
+        let t = w.workers[0].task.as_ref().expect("the tokenless lease of its machine");
+        assert_eq!((t.requester.as_str(), t.reason.as_str(), t.source.as_str(), t.play.as_str()), ("server", "repair", "AUTO", ""));
+        let t = w.workers[1].task.as_ref().expect("the exact task");
+        assert_eq!((t.requester.as_str(), t.requested_by.as_str(), t.more), ("account", "eve", 1));
+        assert_eq!((t.play.as_str(), t.san.as_str(), t.budget), ("g1f3", "1. Nf3", 512_000_000));
+        assert_eq!(t.since, "2\u{a0}minutes ago");
+        assert!(w.workers[2].task.is_none(), "a stale lease is not searching");
+        assert_eq!(w.quiet, [QuietPing { owner: "eve".into(), machine: "box#3".into(), seen: (now - 3_600_000) / 1000 }]);
+        let page = crate::pages::workers::render(w);
+        assert!(page.body.contains("3 workers from 2 accounts"), "{}", page.body);
+        // Now analyzing: the live pings by machine, the exact task, then the
+        // machine's tokenless lease.
+        let (analyzing, upnext) = site.home_feeds();
+        let got: Vec<(&str, &str)> = analyzing.iter().map(|f| (f.machine.as_deref().unwrap(), f.source.as_deref().unwrap())).collect();
+        assert_eq!(got, [("box#2", "USER"), ("old", "AUTO")]);
+        assert_eq!((analyzing[0].san.as_str(), analyzing[0].budget), ("1. Nf3", Some(512_000_000)));
+        // Up next: the stored priority, open, not a tombstone, not leased;
+        // the rest at 0 by id.
+        let keys: Vec<String> = upnext.iter().map(|f| f.key.clone()).collect();
+        assert_eq!(keys.len(), 5);
+        assert_eq!(keys[0], key_hex(&reader, kid(&k, "b1c3")));
+        assert_eq!(upnext[0].source.as_deref(), Some("USER"), "its PENDING row's source");
+        assert_eq!(keys[1], key_hex(&reader, kid(&k, "h2h4")));
+        assert_eq!(keys[2], key_hex(&reader, root), "priority 0, the lowest id");
+        assert!(upnext[1].source.is_none());
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The roots page from the projection and the graph.
+    #[test]
+    fn roots_from_the_projection() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let (start, nf3, e3) = (av2_chess::root_key().to_hex(), key_hex(&reader, kid(&k, "g1f3")), key_hex(&reader, kid(&k, "e2e3")));
+        let (db, c) = meta_db(&dir);
+        let now = now_ms();
+        let hour = now - now.rem_euclid(3_600_000);
+        for (key, source) in [(start.as_str(), "ROOT"), (nf3.as_str(), "ROOT"), (e3.as_str(), "OPENING"), ("cc", "COMMUNITY")] {
+            c.execute("INSERT INTO watched_key (key, source, added) VALUES (?1, ?2, 1)", [key, source]).unwrap();
+        }
+        c.execute(
+            "INSERT INTO root_extreme VALUES (?1, 40, 'UNKNOWN', 1795852360000, -12, 'UNKNOWN', 1795852000000, 30, 'UNKNOWN', 0, 7, 1795800000000)",
+            [&start],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO main_line_snapshot (bucket_start, captured_at, value, status, plies, moves, san, end_key, end_reason)
+             VALUES (?1, ?1, 545, 'UNKNOWN', 1, 'g1f3', 'Nf3', ?2, 'NO_MOVE'), (?3, ?3, 500, 'UNKNOWN', 0, '', '', '', 'NO_MOVE')",
+            rusqlite::params![hour, nf3, hour - 40 * 86_400_000],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO root_record (key, value, status, at) VALUES (?1, 30, 'UNKNOWN', ?2), (?1, 40, 'UNKNOWN', ?3)",
+            rusqlite::params![start, hour - 7_200_000, hour - 3_600_000],
+        )
+        .unwrap();
+        for (i, n) in [(2, 100_i64), (1, 150)] {
+            let row = format!(r#"{{"bucket_start": {}, "engine_nodes_total": {n}}}"#, hour - i * 3_600_000);
+            c.execute("INSERT INTO progress_snapshot (bucket_start, row) VALUES (?1, ?2)", rusqlite::params![hour - i * 3_600_000, row])
+                .unwrap();
+        }
+        c.execute(
+            "INSERT INTO name_vote (key, voter, name, value) VALUES (?1, 'a', 'Zed Opening', 1), (?1, 'b', 'Zed Opening', -1)",
+            [&e3],
+        )
+        .unwrap();
+        c.execute("INSERT INTO opening_route (key, line) VALUES (?1, 'e2e3')", [&e3]).unwrap();
+        drop(c);
+        let site = StoreSite::new(reader.clone(), None, None)
+            .with_meta(Arc::new(MetaReader::open(&db).unwrap()))
+            .with_catalogue(vec![CatalogueEntry {
+                key: e3.clone(),
+                name: "Zed Opening".into(),
+                line: vec!["e2e3".into()],
+                line_san: "1. e3".into(),
+            }])
+            .inline_snapshots();
+        let r = site.roots();
+        assert_eq!(r.positions.len(), 24);
+        let first = &r.positions[0];
+        assert_eq!((first.kind.as_str(), first.value, first.best_value, first.changes), ("start", Some(545), Some(40), Some(7)));
+        assert_eq!(first.best_at.as_deref(), Some("2026-11-28T07:52:40+00:00"));
+        assert_eq!(r.positions[1].label, "1. Nf3", "best first move first");
+        let replies: Vec<&str> = r.positions[2..5].iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(replies, ["1... f6", "1... e5", "1... d6"]);
+        assert!(r.since.as_deref().unwrap().starts_with("2026-11-27T"));
+        let openings: Vec<(&str, bool, Option<u32>)> = r.openings.iter().map(|o| (o.label.as_str(), o.present, o.votes_up)).collect();
+        assert_eq!(openings, [("Unnamed position", false, None), ("Zed Opening", true, Some(1))]);
+        let zed = &r.openings[1];
+        assert_eq!((zed.route.as_slice(), zed.route_san.as_deref(), zed.votes_down), (&["e2e3".to_string()][..], Some("1. e3"), Some(1)));
+        let line = r.main_line.as_ref().unwrap();
+        assert_eq!((line.san.as_str(), line.end_play.as_str(), line.value), ("1. Nf3", "g1f3", Some(545)));
+        assert_eq!(line.end_text.as_deref(), Some("ends at a position not analysed yet"));
+        assert_eq!(r.history.len(), 1, "the day 40 days ago is outside the window");
+        let chart = r.chart.as_ref().unwrap();
+        assert_eq!((chart.records.len(), chart.nodes.len()), (2, 2), "the captures from the first record on");
+        let page = crate::pages::roots::render(r, "");
+        assert!(page.body.contains("Zed Opening</a><div class=\"dim contrib-spec\">1. e3</div>"), "{}", page.body);
+        assert!(page.body.contains("<a href=\"/atomicdb/explore/cc/\">Unnamed position</a>"), "{}", page.body);
+        assert!(page.body.contains("?play=g1f3\">Open the last position of the line"), "{}", page.body);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The home's counters, progress, proof health, attribution and running
+    /// campaign card; the census and a campaign's reach.
+    #[test]
+    fn home_sections_and_reach() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let nf3 = kid(&k, "g1f3");
+        let mut b = s.batch();
+        b.put_ext(nf3, av2_model::Ext { campaign: 3, nodes_invested: 10, ..Default::default() }).unwrap();
+        s.commit(b, &[]).unwrap();
+        let (db, c) = meta_db(&dir);
+        let now = now_ms();
+        let bucket = now - 600_000;
+        let row = format!(
+            r#"{{"bucket_start": {bucket}, "positions_total": 1000, "positions_closed": 250, "engine_nodes_total": 5000000000,
+                "frontier_and_nodes": 227, "frontier_dn_median": 76, "frontier_dn_thin": 48, "frontier_saturated": 0,
+                "human_close_median_seconds": 3198, "human_close_samples": 501}}"#
+        );
+        c.execute("INSERT INTO progress_snapshot (bucket_start, row) VALUES (?1, ?2)", rusqlite::params![bucket, row]).unwrap();
+        for source in ["USER", "USER", "NONE"] {
+            c.execute("INSERT INTO db_event (ts, kind, source) VALUES (?1, 'NODE_CLOSED', ?2)", rusqlite::params![now - 3_600_000, source])
+                .unwrap();
+        }
+        c.execute(
+            "INSERT INTO campaign (id, name, root_key, line_san, state, votes) VALUES (3, 'Nf3 line', ?1, '1. Nf3', 'ACTIVE', 5),
+                 (4, 'e3', ?2, 'e3', 'PROPOSED', 1)",
+            [key_hex(&reader, nf3), key_hex(&reader, kid(&k, "e2e3"))],
+        )
+        .unwrap();
+        drop(c);
+        let site = StoreSite::new(reader.clone(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap())).inline_snapshots();
+        let h = site.home();
+        assert_eq!((h.total, h.closed, h.nodes), (Some(1000), Some(250), Some(5_000_000_000)), "the recent hourly capture");
+        assert_eq!(h.counters_at, Some(crate::time::ymd_hm(bucket / 1000)));
+        let p = h.progress.clone().unwrap();
+        assert_eq!((p.solved_first, p.n_first, p.solved_pct, p.closed_24h), (1, 20, 25.0, 3));
+        let x = h.health.clone().unwrap();
+        assert_eq!((x.dn_median, x.and_nodes, x.thin_pct, x.human_close.as_deref()), (Some(76), 227, 21.1, Some("53.3m")));
+        let a = h.attribution.clone().unwrap();
+        let shares: Vec<(&str, f64, u64)> = a.rows_24h.iter().map(|r| (r.source.as_str(), r.pct, r.count)).collect();
+        assert_eq!(shares[0], ("USER", 66.7, 2));
+        assert_eq!(shares[4], ("NONE", 33.3, 1));
+        assert_eq!(h.campaign_cards.len(), 1);
+        let card = &h.campaign_cards[0];
+        assert_eq!(
+            (card.total, card.explored, card.resolved, card.line_shown.as_str(), card.proposed_by.as_str()),
+            (1, 1, 0, "1. Nf3", "anonymous")
+        );
+        // The proposed one: its line is its title, so no subtitle.
+        assert_eq!(h.campaigns_proposed[0].line_shown, "");
+        let e = site.explorer(&site.root_key(), &[]).unwrap();
+        let page = crate::pages::home::render(e, h, Leaderboard::default(), None);
+        assert!(page.body.contains("Root conquest: 1/20 first moves solved \u{b7} 25.0% of tree positions solved"), "{}", page.body);
+        assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
+        assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
+        // The census and the reach walk.
+        let census = measure_census(&reader);
+        assert_eq!((census.total, census.closed, census.campaigns.get(&3).copied()), (21, 1, Some((1, 1, 0))));
+        let r = measure_reach(&reader, root, REACH_CAP_TEST);
+        assert_eq!((r.total, r.explored, r.resolved, r.capped), (21, 1, 1, false));
+        let r = measure_reach(&reader, root, 5);
+        assert_eq!((r.total, r.capped), (5, true));
+        let rows = site.campaigns();
+        let reach = rows[0].reach.as_ref().expect("measured inline in tests");
+        assert_eq!((reach.total, reach.capped, reach.measured_ago.as_deref()), (1, false, Some("0\u{a0}minutes")));
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const REACH_CAP_TEST: usize = 300_000;
 
     /// Campaign rows come from the projection, most voted first.
     #[test]
