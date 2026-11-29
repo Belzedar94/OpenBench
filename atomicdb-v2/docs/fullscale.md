@@ -329,6 +329,11 @@ and the climbs' throughput then depend on the disk.  To decide (owner):
   `--snapshot-secs` (600) and once at exit and writes the snapshot.  `av2-server`
   (`--rules landing` and `pipeline`) uses the same restart sequence and
   re-lands the pending claims from it.
+- **People tables** (trust, campaigns, moderation, watched keys, Alice games)
+  come back at every start (`restart::restore_people`): `av2-server` starts the
+  projection (`--meta`) on the store before the writer, waits until it has
+  caught up, loads `PeopleState` from it and replays the frames after its
+  applied frame; the follower (no projection) replays every frame from empty.
 - Claims stay on children (`ClaimMode::Child`, the default of format 6).
 
 ## 10. Hybrid mode and where a landing's time goes (29-Nov-2026)
@@ -342,7 +347,7 @@ in v2 yet goes back into the cursor (`job.retry`) and is read again by id
 until it lands (an hour at most).  The shadow then tests values.
 
 **Cause 2 of the first mode (b) run** (parent present, children missing):
-not a different expansion.  In the example, v1 expanded `333725f9â€¦` at
+not a different expansion.  In the example, v1 expanded `333725f9Ã¢â‚¬Â¦` at
 11:57 (18 edges, `f7g5` and `f7h8` among them) through a door or an API
 request (the only ingest job on it came at 12:11), so mode (b), which only
 lands jobs, never saw that expansion.  Hybrid compares every v2 expansion

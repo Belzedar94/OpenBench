@@ -594,6 +594,12 @@ fn main() {
         );
         let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
         st.install(&mut rules);
+        // The people tables (trust, campaigns, moderation, Alice games): no
+        // projection here, so every frame from empty.
+        let t = Instant::now();
+        let (people, frames) = av2_server::restart::restore_people(&db, None).unwrap_or_else(|e| die(&format!("people tables: {e}")));
+        eprintln!("people tables restored from {frames} frames in {:.1} s", t.elapsed().as_secs_f64());
+        *rules.people.write().unwrap() = people;
         let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, scfg).unwrap_or_else(|e| die(&e.to_string()));
         // The snapshot thread rebuilds its own copy from the log (it never touches the writer).
         let snap_every = Duration::from_secs(a.n("snapshot-secs", 600));
