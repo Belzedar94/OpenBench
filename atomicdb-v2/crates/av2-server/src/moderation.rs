@@ -44,6 +44,13 @@ pub const COMMENT_MAX_CHARS: usize = 280;
 pub const SUGGESTIONS_PER_IP_DAY: usize = 10;
 /// `name_votes.DEFAULT_MIN_VOTES`.
 pub const DEFAULT_MIN_VOTES: i64 = 4;
+
+/// `name_votes.min_votes()`: the `ATOMICDB_NAME_REVIEW_MIN_VOTES` setting as
+/// Python's `int` reads it, `DEFAULT_MIN_VOTES` when it is unset or does not
+/// read, and at least 1.
+pub fn min_votes_setting(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(DEFAULT_MIN_VOTES).max(1)
+}
 /// `name_votes.ANON_VOTES_PER_IP_POSITION`, `MINTED_VOTES_PER_IP_DAY`.
 pub const ANON_VOTES_PER_IP_POSITION: usize = 3;
 pub const MINTED_VOTES_PER_IP_DAY: usize = 20;
@@ -977,6 +984,18 @@ pub fn campaign_name_for(key: &str, line_san: &str, taken: &dyn Fn(&str) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `test_name_votes.test_the_minimum_is_a_setting`: the setting as
+    /// `int()` reads it, 4 without it, never below 1.
+    #[test]
+    fn the_minimum_is_a_setting() {
+        assert_eq!(min_votes_setting(None), 4);
+        assert_eq!(min_votes_setting(Some(" 2 ")), 2);
+        assert_eq!(min_votes_setting(Some("+99")), 99);
+        assert_eq!(min_votes_setting(Some("two")), 4);
+        assert_eq!(min_votes_setting(Some("0")), 1);
+        assert_eq!(min_votes_setting(Some("-3")), 1);
+    }
 
     #[test]
     fn helpers_read_like_v1() {

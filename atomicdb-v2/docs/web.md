@@ -970,18 +970,23 @@ its caller.
 
 - **Campaign label.** `line_san` is v1 `_campaign_line_san`: the
   24-ply preview of `av2_view::lineage::line_labels`, or `start position`.
-- **Positions along a declared line.** Before `DeclareLine`, and before an
-  `approve` whose row carries a line, the same checks as the decision are
-  read from the people state: the line parses and replays, it ends on the
-  position given, that position has a name. For an approval, the row is
-  PENDING, a NEW or EDIT, not a NEW over a visible catalogue name, and its
-  line still reaches the position. Then the start position is created if
-  missing, and one `Door::Click` per ply is sent (`parent_moves` set,
-  `_materialise_child`'s default). The people input follows. A refusal
-  clicks nothing. v1 runs these in one transaction; here they are separate
-  writer steps, so a decision taken in between can leave the positions made
-  without the route.
+- **Positions along a declared line, in one writer step.** v1's
+  `set_route` makes every ply of the line in the transaction that writes the
+  route. Here a `DeclareLine`, or an `approve` whose row carries a line,
+  travels as `PeopleInput::WithLine`. It carries the decision and the line's
+  movegen, prepared off the writer (`PreparedLine`: the start position, then
+  every ply's child and both move lists). Inside the step the writer runs
+  the decision's own checks again (`people::line_to_declare`):
+  - for a declaration: the line parses and replays, it ends on the position
+    given, and that position has a name;
+  - for an approval: the row is PENDING, a NEW or EDIT, not a NEW over a
+    visible catalogue name, and its line still reaches the position.
 
+  When the checks still hold for that exact line, the writer creates the
+  start position if it is missing and runs one `Door::Click` per ply
+  (`parent_moves` set, `_materialise_child`'s default). Then it decides, all
+  in the same batch (`PipelineRules::people_step`). Otherwise it only
+  decides, so a refusal makes nothing.
 `--web-writes` also loads the opening catalogue (`--openings`) into the
 people state. Without it, `resolve_suggestion` cannot tell a NEW name over a
 catalogue name.
@@ -1024,16 +1029,24 @@ A position's name is computed as v1's `current_name`. The catalogue comes
 from `with_names`. The community layer and the hides come from
 `community_names()`, read at that moment. The labels use the same lineage
 reading as the other pages. Without `--meta`, the page reads the fixture in
-development and is empty in production. The flag threshold shown is v1's
-default (4). The `ATOMICDB_NAME_REVIEW_MIN_VOTES` setting is not read.
+development and is empty in production.
 
-**Not done.**
+**The review threshold** is v1's `ATOMICDB_NAME_REVIEW_MIN_VOTES`, read from
+the environment (`deploy/etc/atomicdb-v2.env`, default 4, at least 1,
+`moderation::min_votes_setting`). The writer uses it where the review flag
+is born, and the pages show it (`StoreSite::with_min_votes`: the moderation
+page, the Openings page, `names/votes/`).
 
-- After a name decision, a cached explorer or Openings page keeps its old
-  name until its page version moves. The version follows the graph records,
-  and a name is a `Meta` fact. v1 calls `invalidate_names()` instead.
-
-
+**Names in cached pages** (v1 `name_votes.invalidate_names`). The
+projection's `names_epoch()` changes with every approved name, hide or
+removal, and with every declared line set or cleared. `api::openings::Openings`
+checks it at most once a second (`CHECK`) and reads the community layer
+again when it moves, instead of once a minute. The website folds
+`Openings::epoch` into the version of the explorer, home and roots pages
+(`StoreSite::with_names_epoch`), and so into their ETag. A cached page is
+therefore rebuilt within a second or so of the decision reaching the
+projection. The roots page's rows have their own 30-second snapshot, the
+same period as v1's page cache, so they can lag by that much, as in v1.
 **nginx.** With `--web --web-writes --meta`, nginx can send to v2 every GET of
 section 1.1 and these POSTs:
 

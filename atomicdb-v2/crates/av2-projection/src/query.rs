@@ -1455,6 +1455,29 @@ impl MetaReader {
         })
     }
 
+    /// A number that changes whenever the names in force or the declared
+    /// lines change: the approved suggestions (an approval is how a name,
+    /// a hide or a removal lands) and the routes, counted and dated.  The
+    /// pages that show names fold it into their version (v1
+    /// `name_votes.invalidate_names`).
+    pub fn names_epoch(&self) -> Result<u64> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT (SELECT COUNT(*) FROM name_suggestion WHERE status = 'APPROVED'),
+                        (SELECT COALESCE(MAX(resolved_at), 0) FROM name_suggestion WHERE status = 'APPROVED'),
+                        (SELECT COUNT(*) FROM opening_route),
+                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route)",
+            )?
+            .query_row([], |r| {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for i in 0..4 {
+                    h = (h ^ r.get::<_, i64>(i)? as u64).wrapping_mul(0x0100_0000_01b3);
+                }
+                Ok(h)
+            })
+        })
+    }
+
     /// One voter's votes: `(key, name, value)` (v1 `name_votes.votes_of`).
     pub fn name_votes_of(&self, voter: &str) -> Result<Vec<(String, String, i64)>> {
         self.with(|c| {

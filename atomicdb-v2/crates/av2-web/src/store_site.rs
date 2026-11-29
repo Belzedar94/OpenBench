@@ -128,6 +128,11 @@ pub struct StoreSite {
     rest: Option<FixtureSite>,
     claims: Option<OpenClaims>,
     names: Option<Names>,
+    /// Changes whenever a name decision changes the names in force (see
+    /// [`StoreSite::with_names_epoch`]).
+    names_epoch: Option<NamesEpoch>,
+    /// v1 `name_votes.min_votes()` (`ATOMICDB_NAME_REVIEW_MIN_VOTES`, default 4).
+    min_votes: u32,
     /// v1's stored priority (`Position.priority`): "Up next".
     priority: Option<Priority>,
     /// The opening catalogue in its own order (the roots page).
@@ -141,6 +146,11 @@ pub struct StoreSite {
 /// The opening names in force (catalogue + approved community names -
 /// hides), as av2-server's `api::openings::Openings::current` hands them.
 pub type Names = Arc<dyn Fn() -> Arc<av2_view::openings::Catalog> + Send + Sync>;
+
+/// The epoch of the names in force (av2-server: `api::openings::Openings::epoch`):
+/// it changes with every approved name, hide or declared line, and the pages
+/// that show names fold it into their version.
+pub type NamesEpoch = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Where the explorer reads open `PendingClaim`s (v1 `_open_claims`): the
 /// writer's claim book (av2-closure `ClaimBook::open_on`, D4), wired by the
@@ -187,11 +197,26 @@ impl StoreSite {
             rest: None,
             claims: None,
             names: None,
+            names_epoch: None,
+            min_votes: NAME_REVIEW_MIN_VOTES,
             priority: None,
             catalogue: Arc::new(Vec::new()),
             live: live::Live::default(),
             background: true,
         }
+    }
+
+    /// The names epoch (`NamesEpoch`): explorer, home and roots pages are
+    /// rebuilt when a name decision lands, v1's `invalidate_names`.
+    pub fn with_names_epoch(mut self, epoch: NamesEpoch) -> StoreSite {
+        self.names_epoch = Some(epoch);
+        self
+    }
+
+    /// v1 `name_votes.min_votes()`: `ATOMICDB_NAME_REVIEW_MIN_VOTES`, at least 1.
+    pub fn with_min_votes(mut self, min_votes: u32) -> StoreSite {
+        self.min_votes = min_votes.max(1);
+        self
     }
 
     /// Read v1's stored priority (`av2_queue::V1Priority` of the store) for
@@ -285,7 +310,7 @@ impl StoreSite {
             .filter(|f| shown(&f.key, &f.name))
             .map(|f| (f.key, poll_url(&f.discord_message_id)))
             .collect();
-        Some(NameVotes { votes, mine, under_review, min_votes: NAME_REVIEW_MIN_VOTES })
+        Some(NameVotes { votes, mine, under_review, min_votes: self.min_votes })
     }
 
     /// The moderation page from the projection (`SiteRead::suggestions`).
@@ -420,7 +445,7 @@ impl StoreSite {
                 history: resolved.iter().map(|r| item(r, false)).collect(),
                 flags_total: flags_all.len() as u64,
                 flags,
-                flag_min_votes: NAME_REVIEW_MIN_VOTES,
+                flag_min_votes: self.min_votes,
                 hidden_total: community.hidden.len() as u64,
                 hidden: hidden_items,
                 routes_total: routes.len() as u64,
@@ -828,10 +853,13 @@ impl SiteRead for StoreSite {
         // home and the workers page every 15 s (`stale_while_revalidate`,
         // `cache_page(15)`), the roots page every 30 s.
         let every = |secs: i64| (now_ms() / 1000).div_euclid(secs) as u64;
+        // The pages that show opening names also move when a name decision
+        // lands (v1 `name_votes.invalidate_names`): the names epoch.
+        let names = self.names_epoch.as_ref().map_or(0, |e| e()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         match (kind, key) {
-            (PageKind::Home, _) => every(15),
+            (PageKind::Home, _) => every(15) ^ names,
             (PageKind::Workers, _) => every(15),
-            (PageKind::Roots, _) => every(30),
+            (PageKind::Roots, _) => every(30) ^ names,
             (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;
@@ -840,7 +868,7 @@ impl SiteRead for StoreSite {
                     Some(edges.iter().map(|e| v.core(e.child).version).fold(v.core(id).version, u64::max))
                 });
                 // Shift the record versions up so the queue generation still counts.
-                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen
+                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names
             }
             (PageKind::Static, _) => 0,
             _ => self.epoch() ^ (qgen << 40),
@@ -1518,7 +1546,7 @@ impl SiteRead for StoreSite {
         self.meta
             .as_ref()
             .and_then(|m| self.name_votes_from(m, voter))
-            .unwrap_or(NameVotes { min_votes: NAME_REVIEW_MIN_VOTES, ..NameVotes::default() })
+            .unwrap_or(NameVotes { min_votes: self.min_votes, ..NameVotes::default() })
     }
 
     fn validated_play(&self, key: &str, raw: &str) -> Option<Vec<String>> {
@@ -2096,6 +2124,32 @@ mod tests {
         assert_eq!(nv.under_review.get(&e3).map(String::as_str), Some(""));
         assert!(site.name_votes(None).mine.is_empty());
         assert_eq!(nv.min_votes, 4);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A name decision moves the version of the pages that show names (v1
+    /// `invalidate_names`): explorer, home, roots; not the workers page.
+    #[test]
+    fn the_names_epoch_moves_the_name_pages() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let (s, dir) = store();
+        let epoch = Arc::new(AtomicU64::new(1));
+        let e = epoch.clone();
+        let site = StoreSite::new(s.reader(), None, None).with_names_epoch(Arc::new(move || e.load(Ordering::Relaxed))).with_min_votes(0);
+        let root = site.root_key();
+        let before: Vec<u64> = [PageKind::Explorer, PageKind::Home, PageKind::Roots, PageKind::Workers]
+            .iter()
+            .map(|k| site.page_version(*k, Some(&root)))
+            .collect();
+        epoch.store(2, Ordering::Relaxed);
+        let after: Vec<u64> = [PageKind::Explorer, PageKind::Home, PageKind::Roots, PageKind::Workers]
+            .iter()
+            .map(|k| site.page_version(*k, Some(&root)))
+            .collect();
+        assert!(before[0] != after[0] && before[1] != after[1] && before[2] != after[2], "{before:?} {after:?}");
+        assert_eq!(before[3], after[3]);
+        assert_eq!(site.name_votes(None).min_votes, 1, "at least 1");
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
