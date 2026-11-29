@@ -10,6 +10,13 @@
 //!
 //! v1 serves this from a two-minute cache (`_lines_to_root`), so a line can
 //! be up to that much older than the graph there; here it is computed fresh.
+//!
+//! The labels every list prints (contributor and account queues, notices,
+//! milestones, campaigns, workers, name votes) come from the same walk:
+//! [`format_san_line`] (`_format_san_line`), [`line_reading`] /
+//! [`line_labels`] (`_line_readings_many`, `_line_labels`), [`san_line`]
+//! (`_san_line`) and, for a request's declared route, [`route_reading`]
+//! (`_walk_route_labels` over `_validated_play_route`).
 
 use av2_model::key::Key;
 use av2_model::{Edge, GraphRead, Move, PosId, Status};
@@ -20,6 +27,28 @@ pub const LINEAGE_SEARCH_MAX_PLIES: usize = 96;
 pub const LINEAGE_SEARCH_MAX_NODES: usize = 1024;
 pub const LINEAGE_SEARCH_MAX_FRONTIER: usize = 64;
 pub const LINEAGE_SEARCH_MAX_PARENTS_PER_CHILD: usize = 16;
+pub const LINEAGE_SEARCH_MAX_EDGE_ROWS: usize = 4096;
+
+/// The ceilings of one walk (v1's module constants; tests lower them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_nodes: usize,
+    pub max_frontier: usize,
+    pub max_parents_per_child: usize,
+    /// Edge rows read per ply over the whole frontier (the SQL `LIMIT`).
+    pub max_edge_rows: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_nodes: LINEAGE_SEARCH_MAX_NODES,
+            max_frontier: LINEAGE_SEARCH_MAX_FRONTIER,
+            max_parents_per_child: LINEAGE_SEARCH_MAX_PARENTS_PER_CHILD,
+            max_edge_rows: LINEAGE_SEARCH_MAX_EDGE_ROWS,
+        }
+    }
+}
 /// `_line_to_root`'s budget (the explorer's breadcrumb).
 pub const EXPLORER_LINE_PLIES: usize = 64;
 
@@ -65,6 +94,11 @@ struct Node {
 /// `_walk_lines_to_root([id], max_plies)` for one position; `None` when the
 /// position has no FEN (unknown).
 pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
+    line_to_root_with(g, id, max_plies, &Limits::default())
+}
+
+/// [`line_to_root`] under explicit ceilings.
+pub fn line_to_root_with(g: &dyn GraphRead, id: PosId, max_plies: usize, lim: &Limits) -> Option<Lineage> {
     let start_fen = av2_chess::start_fen();
     let start_key = Key::of_canonical_fen(&start_fen).to_hex();
     let mut nodes: HashMap<PosId, Node> = HashMap::new();
@@ -112,8 +146,26 @@ pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Li
                     }
                 }
                 rows.sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
-                rows.truncate(LINEAGE_SEARCH_MAX_PARENTS_PER_CHILD);
+                rows.truncate(lim.max_parents_per_child);
                 parents_by_child.insert(child, rows.into_iter().map(|r| (r.4, r.5)).collect());
+            }
+            // The SQL reads at most `max_edge_rows` rows per ply, ordered by
+            // (rank, child, parent, move): every child gets its best parent
+            // before any child gets a second one.
+            let total: usize = parents_by_child.values().map(Vec::len).sum();
+            if total > lim.max_edge_rows {
+                let mut all: Vec<(usize, String, String, String, PosId, PosId, Move)> = Vec::new();
+                for (&child, ps) in &parents_by_child {
+                    for (rank, &(p, mv)) in ps.iter().enumerate() {
+                        all.push((rank, nodes[&child].key.clone(), nodes[&p].key.clone(), mv.to_uci(), child, p, mv));
+                    }
+                }
+                all.sort_by(|a, b| (a.0, &a.1, &a.2, &a.3).cmp(&(b.0, &b.1, &b.2, &b.3)));
+                all.truncate(lim.max_edge_rows);
+                parents_by_child.clear();
+                for r in all {
+                    parents_by_child.entry(r.4).or_default().push((r.5, r.6));
+                }
             }
             let mut order = frontier.clone();
             order.sort_by(|a, b| (nodes[a].solved, &nodes[a].key).cmp(&(nodes[b].solved, &nodes[b].key)));
@@ -128,7 +180,7 @@ pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Li
                         continue;
                     }
                     let is_start = nodes[&p].key == start_key;
-                    if !is_start && (seen.len() >= LINEAGE_SEARCH_MAX_NODES || next.len() >= LINEAGE_SEARCH_MAX_FRONTIER) {
+                    if !is_start && (seen.len() >= lim.max_nodes || next.len() >= lim.max_frontier) {
                         continue;
                     }
                     seen.insert(p);
@@ -172,4 +224,215 @@ pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Li
     }
     let keys = steps.iter().map(|(_, p)| key_of(&nodes, *p)).collect();
     Some(Lineage { top_key: key_of(&nodes, top), top_fen: g.fen(top).unwrap_or_default(), top, capped, steps, keys })
+}
+
+// ---------------------------------------------------------------- labels
+
+/// `views.SAN_HEAD_PLIES`: a truncated breadcrumb keeps at most this many
+/// plies of its head (the opening), and the ellipsis goes in the middle.
+pub const SAN_HEAD_PLIES: usize = 6;
+/// The full label's budget (`_format_san_line(..., max_plies=512,
+/// keep_head=True)`).
+pub const FULL_LINE_PLIES: usize = 512;
+/// `_line_labels_many`'s default preview budget.
+pub const PREVIEW_PLIES: usize = 10;
+/// `views.PLAY_ROUTE_MAX_PLIES`, `PLAY_ROUTE_MAX_CHARS`.
+pub const PLAY_ROUTE_MAX_PLIES: usize = 64;
+pub const PLAY_ROUTE_MAX_CHARS: usize = PLAY_ROUTE_MAX_PLIES * 6;
+
+/// One ply of a breadcrumb (v1's `{'uci', 'san', 'key', 'white'}`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub uci: String,
+    pub san: String,
+    pub key: String,
+    /// White made this move.
+    pub white: bool,
+}
+
+impl Lineage {
+    /// The steps with their SAN (pyffish's, as `pf.get_san_moves` writes it
+    /// from the top position) and who moved: v1's breadcrumb records.  A
+    /// move SAN cannot name keeps its UCI.
+    pub fn named_steps(&self, g: &dyn GraphRead) -> Vec<Step> {
+        let mut white = self.top_fen.split_whitespace().nth(1) == Some("w");
+        let mut fen = self.top_fen.clone();
+        let mut out = Vec::with_capacity(self.steps.len());
+        for ((mv, child), key) in self.steps.iter().zip(&self.keys) {
+            let uci = mv.to_uci();
+            let san = av2_chess::san(&fen, &uci).unwrap_or_else(|_| uci.clone());
+            out.push(Step { uci, san, key: key.clone(), white });
+            white = !white;
+            fen = g.fen(*child).unwrap_or_default();
+        }
+        out
+    }
+}
+
+/// `views._format_san_line(top, line, max_plies, keep_head)`: the numbered
+/// SAN breadcrumb from the start position, the ellipsis in the middle when
+/// too long; a line the walk could not root says why: `deep line, ply ≥N ·
+/// … tail` when it ran out of budget (`capped`, or `LINEAGE_SEARCH_MAX_PLIES`
+/// plies), `… fragment` when it ran out of ancestors.
+pub fn format_san_line(from_start: bool, capped: bool, line: &[Step], max_plies: usize, keep_head: bool) -> String {
+    if line.is_empty() {
+        return if from_start { String::new() } else { "\u{2026}".into() };
+    }
+    if !from_start {
+        if line.len() >= LINEAGE_SEARCH_MAX_PLIES || capped {
+            let tail: Vec<&str> = line[line.len().saturating_sub(4)..].iter().map(|s| s.san.as_str()).collect();
+            return format!("deep line, ply \u{2265}{} \u{b7} \u{2026} {}", line.len(), tail.join(" "));
+        }
+        let all: Vec<&str> = line.iter().map(|s| s.san.as_str()).collect();
+        return format!("\u{2026} {}", all.join(" "));
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(line.len());
+    let mut n = 1;
+    for (i, st) in line.iter().enumerate() {
+        if st.white {
+            parts.push(format!("{n}. {}", st.san));
+        } else {
+            parts.push(if i == 0 { format!("{n}... {}", st.san) } else { st.san.clone() });
+            n += 1;
+        }
+    }
+    if parts.len() <= max_plies {
+        return parts.join(" ");
+    }
+    if keep_head {
+        return format!("{} \u{2026}", parts[..max_plies].join(" "));
+    }
+    let head = SAN_HEAD_PLIES.min(2.max(max_plies.saturating_sub(1) / 2));
+    let tail = 1.max(max_plies as i64 - head as i64 - 1) as usize;
+    format!("{} \u{2026} {}", parts[..head].join(" "), parts[parts.len() - tail..].join(" "))
+}
+
+/// A position's labels (v1 `_line_readings_many`): `preview` and `full`
+/// from ONE walk, and the opening named from the same line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineReading {
+    pub preview: String,
+    pub full: String,
+    /// `""` when the line crosses no named position (or no names given).
+    pub opening: String,
+    /// Who proposed it when it is a community name.
+    pub named_by: Option<String>,
+}
+
+fn reading(
+    from_start: bool,
+    capped: bool,
+    line: &[Step],
+    keys: &[&str],
+    preview_plies: usize,
+    names: Option<&dyn crate::openings::OpeningNames>,
+) -> LineReading {
+    let (opening, named_by) = names.map(|n| crate::openings::opening_and_credit_for_keys(n, keys)).unwrap_or((String::new(), None));
+    LineReading {
+        preview: format_san_line(from_start, capped, line, preview_plies, false),
+        full: format_san_line(from_start, capped, line, FULL_LINE_PLIES, true),
+        opening,
+        named_by,
+    }
+}
+
+/// `views._line_readings_many([key], preview_plies, credit=True)` for one
+/// position: its canonical line (96 plies) told three ways.  `None` when
+/// the position has no FEN.  `names`: the opening catalogue and community
+/// names (`None`: no opening, v1's `opening=False`).
+pub fn line_reading(
+    g: &dyn GraphRead,
+    id: PosId,
+    preview_plies: usize,
+    names: Option<&dyn crate::openings::OpeningNames>,
+) -> Option<LineReading> {
+    let l = line_to_root(g, id, LINEAGE_SEARCH_MAX_PLIES)?;
+    let steps = l.named_steps(g);
+    Some(reading(l.from_root(), l.capped, &steps, &l.line_keys(), preview_plies, names))
+}
+
+/// `views._line_labels(key, preview_plies)`: `(preview, full)` of the
+/// canonical line; `("", "")` for an unknown position.
+pub fn line_labels(g: &dyn GraphRead, id: PosId, preview_plies: usize) -> (String, String) {
+    line_reading(g, id, preview_plies, None).map(|r| (r.preview, r.full)).unwrap_or_default()
+}
+
+/// `views._san_line(key, max_plies, keep_head)`: one label of the canonical
+/// line walked `max(64, max_plies)` plies.
+pub fn san_line(g: &dyn GraphRead, id: PosId, max_plies: usize, keep_head: bool) -> String {
+    let Some(l) = line_to_root(g, id, max_plies.max(EXPLORER_LINE_PLIES)) else { return String::new() };
+    format_san_line(l.from_root(), l.capped, &l.named_steps(g), max_plies, keep_head)
+}
+
+/// `views._validated_play_route(route, target_key)` for a label: the route
+/// (comma-separated UCI from the start position) replayed under the Atomic
+/// rules, every prefix present in the tree, no position twice, ending on
+/// `target_key`.  `None` wherever v1 raises `PlayRouteError` (or a subclass).
+pub fn validated_route(g: &dyn GraphRead, raw: &str, target_key: &str) -> Option<(Vec<Step>, Vec<String>)> {
+    if raw.len() > PLAY_ROUTE_MAX_CHARS {
+        return None;
+    }
+    let ucis: Vec<String> = if raw.is_empty() { vec![] } else { raw.split(',').map(str::to_string).collect() };
+    if ucis.len() > PLAY_ROUTE_MAX_PLIES || !ucis.iter().all(|u| is_play_uci(u)) {
+        return None;
+    }
+    let mut fen = av2_chess::start_fen();
+    let mut keys = vec![Key::of_canonical_fen(&av2_chess::canonical_fen(&fen)).to_hex()];
+    let mut seen: HashSet<String> = keys.iter().cloned().collect();
+    let mut white = true;
+    let mut line = Vec::with_capacity(ucis.len());
+    for uci in &ucis {
+        if !av2_chess::legal_moves(&fen).ok()?.iter().any(|m| m == uci) {
+            return None;
+        }
+        let san = av2_chess::san(&fen, uci).ok()?;
+        fen = av2_chess::apply_move(&fen, uci).ok()?;
+        let key = av2_chess::key_of(&fen).to_hex();
+        if !seen.insert(key.clone()) {
+            return None; // PlayRouteLoop
+        }
+        keys.push(key.clone());
+        line.push(Step { uci: uci.clone(), san, key, white });
+        white = !white;
+    }
+    if keys.last().map(String::as_str) != Some(target_key) {
+        return None;
+    }
+    let present = |k: &str| Key::from_hex(k).ok().and_then(|k| g.lookup(&k.fingerprint())).is_some();
+    if !keys.iter().all(|k| present(k)) {
+        return None;
+    }
+    Some((line, keys))
+}
+
+/// `views.PLAY_UCI_RE`: `^[a-h][1-8][a-h][1-8][qrbn]?$`.
+fn is_play_uci(u: &str) -> bool {
+    let b = u.as_bytes();
+    (b.len() == 4 || b.len() == 5)
+        && (b'a'..=b'h').contains(&b[0])
+        && (b'1'..=b'8').contains(&b[1])
+        && (b'a'..=b'h').contains(&b[2])
+        && (b'1'..=b'8').contains(&b[3])
+        && (b.len() == 4 || b"qrbn".contains(&b[4]))
+}
+
+/// `views._walk_route_labels(route, target_key, preview_plies)`: the labels
+/// of a request's declared route, with the opening named from it
+/// (`_opening_name_for_keys`: no credit); `None` when the route no longer
+/// validates (callers then fall back to [`line_reading`]).
+pub fn route_reading(
+    g: &dyn GraphRead,
+    route: &str,
+    target_key: &str,
+    preview_plies: usize,
+    names: Option<&dyn crate::openings::OpeningNames>,
+) -> Option<LineReading> {
+    if route.is_empty() || target_key.is_empty() {
+        return None;
+    }
+    let (line, keys) = validated_route(g, route, target_key)?;
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let mut r = reading(true, false, &line, &keys, preview_plies, names);
+    r.named_by = None;
+    Some(r)
 }
