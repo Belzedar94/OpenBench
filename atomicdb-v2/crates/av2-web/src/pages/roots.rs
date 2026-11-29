@@ -27,7 +27,8 @@ fn minute(iso: &str) -> String {
 }
 
 /// v1 `roots._daily_history` preview: the first 12 plies, numbered, then
-/// ` …` when the line goes on.
+/// a no-break space and `…` when the line goes on (the ellipsis never wraps
+/// alone).
 pub fn preview(san: &str) -> String {
     const PLIES: usize = 12;
     let mut out = Vec::new();
@@ -49,17 +50,20 @@ pub fn preview(san: &str) -> String {
     }
     let mut s = out.join(" ");
     if more {
-        s.push_str(" \u{2026}");
+        s.push_str("\u{a0}\u{2026}");
     }
     s
 }
+
+/// v1 `roots.PLAY_LINK_MAX_PLIES`: a longer line links without `?play=`.
+pub const PLAY_LINK_MAX_PLIES: usize = 64;
 
 fn day(iso: &str) -> String {
     iso.get(..10).unwrap_or_default().to_string()
 }
 
 fn url(r: &RootRow) -> String {
-    if r.route.is_empty() {
+    if r.route.is_empty() || r.route.len() > PLAY_LINK_MAX_PLIES {
         format!("/atomicdb/explore/{}/", r.key)
     } else {
         format!("/atomicdb/explore/{}/?play={}", r.key, r.route.join(","))
@@ -75,44 +79,77 @@ fn changes(c: Option<u64>) -> String {
     c.map(|c| c.to_string()).unwrap_or_else(|| "\u{2014}".into())
 }
 
-/// Sort keys of the openings table (v1 `?sort=`): a name, `-` for descending.
-const SORTS: [&str; 6] = ["name", "disputed", "now", "best", "worst", "changes"];
+/// Columns of the openings table (v1 `roots.SORTS`): the name and whether a
+/// click sorts it highest first.  In the header's order.
+const SORTS: [(&str, bool); 6] = [("name", false), ("disputed", true), ("now", true), ("best", true), ("worst", false), ("changes", true)];
 
-fn sort_openings(rows: &mut [RootRow], sort: &str) {
-    let (desc, key) = match sort.strip_prefix('-') {
-        Some(k) => (true, k),
-        None => (false, sort),
+/// v1 `_attach_votes` `dispute`: `(down, -share of thumbs up)` of a name
+/// with a vote, `None` otherwise.
+fn dispute(r: &RootRow) -> Option<(u32, f64)> {
+    let (up, down) = (r.votes_up?, r.votes_down.unwrap_or(0));
+    let total = up + down;
+    (total > 0).then(|| (down, -(f64::from(up) / f64::from(total))))
+}
+
+/// v1 `roots._sorted`: `(rows, column, descending)`.  Rows are ordered by
+/// name first; the rows without the sorted value go last either way; ties
+/// keep name order.  An unknown sort, or more than one `-`, sorts by name.
+fn sort_openings(mut rows: Vec<RootRow>, sort: &str) -> (Vec<RootRow>, &'static str, bool) {
+    let column = sort.trim_start_matches('-');
+    let (column, sort) = match SORTS.iter().find(|(name, _)| *name == column) {
+        Some(&(name, _)) if sort.matches('-').count() <= 1 => (name, sort),
+        _ => ("name", "name"),
     };
-    let num = |v: Option<i32>| v.map(i64::from).unwrap_or(i64::MIN);
-    match key {
-        "disputed" => rows.sort_by_key(|r| std::cmp::Reverse(r.votes_down.unwrap_or(0))),
-        "now" => rows.sort_by_key(|r| std::cmp::Reverse(num(r.value))),
-        "best" => rows.sort_by_key(|r| std::cmp::Reverse(num(r.best_value))),
-        "worst" => rows.sort_by_key(|r| num(r.worst_value)),
-        "changes" => rows.sort_by_key(|r| std::cmp::Reverse(r.changes.unwrap_or(0))),
-        _ => rows.sort_by_key(|r| r.label.to_lowercase()),
+    let mut descending = SORTS.iter().find(|(name, _)| *name == column).map(|c| c.1).unwrap_or(false);
+    if sort.starts_with('-') {
+        descending = !descending;
     }
-    if desc {
-        rows.reverse();
+    rows.sort_by_cached_key(|r| (r.label.to_lowercase(), r.line_san.clone()));
+    if column == "name" {
+        if descending {
+            rows.reverse();
+        }
+        return (rows, column, descending);
     }
+    let key = |r: &RootRow| -> Option<(f64, f64)> {
+        match column {
+            "now" => r.value.map(|v| (f64::from(v), 0.0)),
+            "best" => r.best_value.map(|v| (f64::from(v), 0.0)),
+            "worst" => r.worst_value.map(|v| (f64::from(v), 0.0)),
+            "changes" => r.changes.map(|v| (v as f64, 0.0)),
+            _ => dispute(r).map(|(d, s)| (f64::from(d), s)),
+        }
+    };
+    let (mut known, unknown): (Vec<RootRow>, Vec<RootRow>) = rows.into_iter().partition(|r| key(r).is_some());
+    known.sort_by(|a, b| {
+        let o = key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal);
+        if descending { o.reverse() } else { o }
+    });
+    known.extend(unknown);
+    (known, column, descending)
 }
 
 pub fn render(v: RootsView, sort: &str) -> Page {
-    let sort = if SORTS.iter().any(|s| *s == sort.trim_start_matches('-')) { sort.to_string() } else { "name".to_string() };
-    let mut openings = v.openings.clone();
-    sort_openings(&mut openings, &sort);
+    let (openings, column, descending) = sort_openings(v.openings.clone(), sort);
+    // What the vote buttons send back (v1 `context['sort']`).
+    let sort = if SORTS.iter().any(|(k, _)| *k == sort.trim_start_matches('-')) { sort.to_string() } else { "name".to_string() };
     let since = v.since.as_deref().map(day);
-    let link = |k: &str| if sort == k { format!("-{k}") } else { k.to_string() };
-    let arrow = |k: &str| {
-        if sort == k {
-            " \u{25b4}"
-        } else if sort == format!("-{k}") {
-            " \u{25be}"
+    // v1: each header sorts by its column; the column in force flips.
+    let link = |k: &str, default_descending: bool| {
+        if k != column {
+            k.to_string()
+        } else if descending == default_descending {
+            format!("-{k}")
         } else {
-            ""
+            k.to_string()
         }
     };
-    let head = SORTS.map(|k| (link(k), arrow(k)));
+    let arrow = |k: &str| match (k == column, descending) {
+        (false, _) => "",
+        (true, true) => " \u{25be}",
+        (true, false) => " \u{25b4}",
+    };
+    let head = SORTS.map(|(k, d)| (link(k, d), arrow(k)));
     let n_openings = openings.len();
     let body = html(move || {
         let rows = v
@@ -142,8 +179,9 @@ pub fn render(v: RootsView, sort: &str) -> Page {
                     " "<span class="dim">{format!("\u{b7} recorded {} UTC", minute(&l.at))}</span>
                 </p>
                 {(!l.san.is_empty()).then(|| view! { <p style="margin-top:.5rem">{l.san.clone()}</p> })}
-                {l.end_key.clone().map(|k| view! {
-                    <p class="dim lb-foot"><a href=format!("/atomicdb/explore/{k}/")>"Open the last position of the line"</a></p>
+                {l.end_key.clone().map(|k| {
+                    let play = if l.end_play.is_empty() { String::new() } else { format!("?play={}", l.end_play) };
+                    view! { <p class="dim lb-foot"><a href=format!("/atomicdb/explore/{k}/{play}")>"Open the last position of the line"</a></p> }
                 })}
             }
             .into_any(),

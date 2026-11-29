@@ -213,8 +213,14 @@ pub enum Policy {
 
 fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    identity_of(state, h.get(header::COOKIE).and_then(|v| v.to_str().ok()), path)
+}
+
+/// The visitor's identity zone from its `Cookie` header (`path`: the page's
+/// path and query, which the sign-in links carry).
+fn identity_of(state: &AppState, cookies: Option<&str>, path: &str) -> Identity {
     let mut id = Identity::anonymous(path);
-    if let Some(c) = h.get(header::COOKIE).and_then(|v| v.to_str().ok())
+    if let Some(c) = cookies
         && let Some(s) = cookie(c, "sessionid")
     {
         id.user = state.sessions.user(s);
@@ -223,6 +229,16 @@ fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
         id.suggestions_pending = id.user.as_ref().filter(|u| u.approver).map(|_| state.site.suggestions_pending());
     }
     id
+}
+
+/// A page whose `<main>` content was rendered elsewhere, in the site's shell
+/// (header, nav, identity zone, settings panel, footer, scripts) for the
+/// visitor of `cookies` at `path`.  av2-server's request doors answer v1's
+/// `missing.html` (FEN error, note) and `opening_search.html` with it
+/// (`api::site::SitePages`).  `body` is trusted HTML (already escaped).
+pub fn shell_page(state: &AppState, title: &str, body: String, cookies: Option<&str>, path: &str) -> String {
+    let page = Page { meta: pages::shell::Meta { title: title.to_string(), ..Default::default() }, main_class: "", body, scripts: vec![] };
+    pages::finish(page, &state.assets).with_identity(&identity_of(state, cookies, path))
 }
 
 #[derive(serde::Serialize)]
@@ -1483,6 +1499,19 @@ mod tests {
     }
 
     const ROOT: &str = "b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879";
+
+    /// A body rendered elsewhere (the API's request doors) in the shell.
+    #[test]
+    fn shell_page_wraps_a_body() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let st = state(site, Arc::new(NoSessions), FsPath::new("does-not-exist"), "https://example.org");
+        let body =
+            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the map</a></p>".to_string();
+        let html = shell_page(&st, "AtomicDB", body.clone(), None, "/atomicdb/fen/");
+        assert!(html.starts_with("<!DOCTYPE html>") || html.starts_with("<!doctype html>"), "{}", &html[..80.min(html.len())]);
+        assert!(html.contains(&body) && html.contains("<title>AtomicDB"));
+        assert!(html.contains("/login/?next=/atomicdb/fen/"), "the sign-in links carry the path");
+    }
 
     #[tokio::test]
     async fn explorer_renders_like_v1() {

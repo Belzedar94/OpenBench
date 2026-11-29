@@ -73,8 +73,10 @@ fn status_word(s: Status) -> &'static str {
     }
 }
 
-fn iso(us: i64) -> Json {
-    if us == 0 { Json::Null } else { Json::str(av2_landing::time::isoformat(us)) }
+/// The projection keeps times in Unix milliseconds (`RootExtreme` columns
+/// included: `docs/projection.md`); `isoformat` takes microseconds.
+fn iso(ms: i64) -> Json {
+    if ms == 0 { Json::Null } else { Json::str(av2_landing::time::isoformat(ms.saturating_mul(1000))) }
 }
 
 /// One row of the API (`_row` then `_api_row`, keys in `API_FIELDS` order).

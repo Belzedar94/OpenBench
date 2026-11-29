@@ -17,6 +17,11 @@ name = "av2-web"
 path = "src/main.rs"
 required-features = ["ssr"]
 
+# Timings of the store-backed live pages (docs/web.md 2.14).
+[[example]]
+name = "live_bench"
+required-features = ["store"]
+
 [features]
 default = ["ssr"]
 # The server: pages, fixture store, HTTP, Django session bridge.
