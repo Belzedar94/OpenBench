@@ -74,6 +74,7 @@ fn restored_rules(
     db: &std::path::Path,
     store: &Store,
     root: av2_model::PosId,
+    projection: Option<&av2_server::projection::Projection>,
 ) -> (PipelineRules, av2_server::recovery::PendingLandings, std::thread::JoinHandle<()>) {
     let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
     let reader = store.reader();
@@ -89,6 +90,15 @@ fn restored_rules(
     let pending = st.pending.clone();
     let mut rules = PipelineRules::with_defaults(root);
     st.install(&mut rules);
+    // The people tables (trust, campaigns, moderation, watched keys, Alice
+    // games): the projection's copy plus the frames after it.
+    let meta = projection.map(|p| (p.reader(), p.status().applied_seq));
+    let (people, frames) = av2_server::restart::restore_people(db, meta.as_ref().map(|(r, s)| (&**r, *s))).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(2)
+    });
+    eprintln!("av2-server: people tables restored ({} frames replayed after the projection)", frames);
+    *rules.people.write().unwrap() = people;
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
@@ -150,10 +160,11 @@ fn main() {
         let root = av2_model::PosId(0);
         // Restart sequence (`av2_server::restart`): the writer's state outside
         // the graph from the newest snapshot plus the frames after it.
-        let (rules, pending, _snapshots) = restored_rules(&db, &store, root);
+        let _projection = open_projection(&store, &db);
+        let (rules, pending, _snapshots) = restored_rules(&db, &store, root, _projection.as_deref());
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
-        let _projection = start_projection(&svc, &db);
+        register_projection(&svc, _projection.as_ref());
         // Restart safety: what the queue accepted and did not land.
         if !pending.pending.is_empty() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -164,7 +175,8 @@ fn main() {
     } else if arg("--rules").as_deref() == Some("pipeline") || arg("--api").is_some() {
         let root = av2_model::PosId(0);
         #[allow(unused_mut)]
-        let (mut rules, _pending, _snapshots) = restored_rules(&db, &store, root);
+        let _projection = open_projection(&store, &db);
+        let (mut rules, _pending, _snapshots) = restored_rules(&db, &store, root, _projection.as_deref());
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
         #[cfg(feature = "web")]
@@ -177,7 +189,7 @@ fn main() {
         let api = api_main::prepare(&mut rules);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
-        let _projection = start_projection(&svc, &db);
+        register_projection(&svc, _projection.as_ref());
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
         #[cfg(feature = "web")]
@@ -197,25 +209,35 @@ fn main() {
     }
 }
 
-/// `--meta FILE`: run the relational projection (`meta.sqlite`) beside the
-/// writer, its gauges on `/metrics` (`projection.rs`).
-fn start_projection<I: Send + 'static, O: Send + Clone + 'static>(
-    svc: &Arc<Service<I, O>>,
-    db: &std::path::Path,
-) -> Option<Arc<av2_server::projection::Projection>> {
+/// `--meta FILE`: the relational projection (`meta.sqlite`), started on the
+/// store before the writer and caught up with the log, so that the people
+/// tables can be restored from it (`restart::restore_people`).
+fn open_projection(store: &Store, db: &std::path::Path) -> Option<Arc<av2_server::projection::Projection>> {
     use av2_server::projection::{Projection, ProjectionConfig};
     let meta = arg("--meta")?;
-    let p = Projection::start(ProjectionConfig::new(meta.clone().into(), db.to_path_buf()), svc.reader()).unwrap_or_else(|e| {
+    let p = Projection::start(ProjectionConfig::new(meta.clone().into(), db.to_path_buf()), store.reader()).unwrap_or_else(|e| {
         eprintln!("error: --meta {meta}: {e}");
         std::process::exit(2)
     });
-    let p = Arc::new(p);
-    let weak = Arc::downgrade(&p);
-    svc.add_metrics(Box::new(move || weak.upgrade().map(|p| p.metrics_text()).unwrap_or_default()));
-    eprintln!("av2-server: projection {meta} (applied frame {})", p.status().applied_seq);
-    Some(p)
+    let upto = store.reader().applied_seq();
+    if !p.wait_for(upto, Duration::from_secs(1800)) {
+        eprintln!("error: --meta {meta}: the projection did not catch up with frame {upto}");
+        std::process::exit(2)
+    }
+    eprintln!("av2-server: projection {meta} caught up (applied frame {})", p.status().applied_seq);
+    Some(Arc::new(p))
 }
 
+/// The projection's gauges on `/metrics` (`projection.rs`).
+fn register_projection<I: Send + 'static, O: Send + Clone + 'static>(
+    svc: &Arc<Service<I, O>>,
+    p: Option<&Arc<av2_server::projection::Projection>>,
+) {
+    if let Some(p) = p {
+        let weak = Arc::downgrade(p);
+        svc.add_metrics(Box::new(move || weak.upgrade().map(|p| p.metrics_text()).unwrap_or_default()));
+    }
+}
 /// A worker's search of `fen`, made up: up to 5 legal moves with random
 /// evals, each with a legal PV of up to 12 plies.
 fn fake_search(fen: &str, rng: &mut av2_model::Rng) -> Vec<serde_json::Value> {

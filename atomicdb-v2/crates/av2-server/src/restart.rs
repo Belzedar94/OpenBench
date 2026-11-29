@@ -16,10 +16,15 @@
 //! every few minutes (and once more when it stops).  It never touches the
 //! writer, and what it writes is exactly the state after frame `seq`.
 //!
+//! The people tables (trust, campaigns, moderation, watched keys, Alice
+//! games: `people::PeopleState`) come back with [`restore_people`]: the
+//! projection's copy, once it has caught up with the log, plus the frames
+//! after it; without a projection (the follower), every frame from empty.
+//!
 //! Restart sequence (`RestartState::install`): open the store (recovery),
-//! load the newest snapshot, replay the frames after it, install the state
-//! in the rules, start the writer, re-land the pending claims
-//! (`Lander::recover`).
+//! catch the projection up, restore the people tables, load the newest
+//! snapshot, replay the frames after it, install the state in the rules,
+//! start the writer, re-land the pending claims (`Lander::recover`).
 
 use crate::pipeline::PipelineRules;
 use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book};
@@ -170,6 +175,29 @@ impl RestartState {
     }
 }
 
+/// The people tables at the writer's start: `projection` (its reader and the
+/// last frame it applied, after catching up) loaded with
+/// `PeopleState::load`, then every frame after that frame replayed; with no
+/// projection, every frame onto an empty state.  Returns the state and how
+/// many frames were replayed.
+pub fn restore_people(
+    store: &Path,
+    projection: Option<(&av2_projection::MetaReader, u64)>,
+) -> Result<(crate::people::PeopleState, u64), String> {
+    let (mut s, from) = match projection {
+        Some((meta, seq)) => (crate::people::PeopleState::load(meta).map_err(|e| format!("people tables from the projection: {e}"))?, seq),
+        None => (crate::people::PeopleState::default(), 0),
+    };
+    let mut n = 0u64;
+    for_each_fact_frame(store, from, |_, facts| {
+        n += 1;
+        for f in facts {
+            s.replay(f);
+        }
+    })?;
+    Ok((s, n))
+}
+
 /// Keep `<store>/snapshots/` current: every `every`, replay the new frames
 /// onto the state and write it; once more when `stop` is set.  `state` is
 /// what the writer started from (`RestartState::load`).
@@ -234,6 +262,39 @@ mod tests {
     fn lookup(k: &str) -> Option<av2_model::PosId> {
         k.strip_prefix("pos").and_then(|n| n.parse().ok()).map(av2_model::PosId)
     }
+    #[test]
+    fn the_people_tables_come_back_after_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            durable: false,
+            background_checkpoint: false,
+            prealloc: false,
+            shard_bits: 2,
+            initial_positions: 1024,
+            ..Config::default()
+        };
+        let store = Store::create(d.path(), cfg.clone()).unwrap();
+        let svc: Arc<Service<_, _>> =
+            Service::start(store, PipelineRules::with_defaults(av2_model::PosId(0)), ServiceConfig::default()).unwrap();
+        let meta = |op| crate::pipeline::PipelineInput::People(Box::new(crate::people::PeopleInput::Meta { now: 1, op }));
+        svc.submit_wait(meta(av2_facts::meta::MetaOp::TrustAdd { username: "alice".into(), note: String::new() })).unwrap();
+        svc.submit_wait(meta(av2_facts::meta::MetaOp::TrustAdd { username: "bob".into(), note: String::new() })).unwrap();
+        svc.submit_wait(meta(av2_facts::meta::MetaOp::TrustRemove { username: "bob".into() })).unwrap();
+        drop(svc.shutdown());
+        // A restart without a projection replays every frame.
+        let (people, frames) = restore_people(d.path(), None).unwrap();
+        assert!(frames >= 3);
+        assert!(people.trusted.contains("alice") && !people.trusted.contains("bob"));
+        // The writer started with them answers from them.
+        let store = Store::open(d.path(), cfg).unwrap();
+        let rules = PipelineRules::with_defaults(av2_model::PosId(0));
+        *rules.people.write().unwrap() = people;
+        let svc: Arc<Service<_, _>> = Service::start(store, rules, ServiceConfig::default()).unwrap();
+        let o = svc.submit_wait(meta(av2_facts::meta::MetaOp::TrustRemove { username: "alice".into() })).unwrap().output;
+        assert!(matches!(o, crate::pipeline::PipelineOutput::People(ref p) if p.logged()), "{o:?}");
+        drop(svc.shutdown());
+    }
+
     #[test]
     fn a_snapshot_plus_the_frames_after_it_rebuild_the_state() {
         let d = tempfile::tempdir().unwrap();
