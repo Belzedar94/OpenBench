@@ -260,7 +260,8 @@ fn roots_from_the_projection() {
         let start = av2_model::Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
         c.execute("INSERT INTO watched_key (key, source, added) VALUES (?1, 'ROOT', 1)", [&start]).unwrap();
         c.execute(
-            "INSERT INTO root_extreme VALUES (?1, 40, 'UNKNOWN', 1795852360000000, -12, 'UNKNOWN', 1795852000000000, 30, 'UNKNOWN', 0, 7, 1795800000000000)",
+            // Times in Unix ms, as the importer and the projector write them.
+            "INSERT INTO root_extreme VALUES (?1, 40, 'UNKNOWN', 1795852360000, -12, 'UNKNOWN', 1795852000000, 30, 'UNKNOWN', 0, 7, 1795800000000)",
             [&start],
         )
         .unwrap();
