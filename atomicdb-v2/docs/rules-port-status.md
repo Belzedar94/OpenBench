@@ -487,7 +487,7 @@ Ported view tests (`crates/av2-view/tests/`): `arrow_tie_order.rs` (8/8 of
 `test_explorer_repetition_rows.py`; the markup/tooltip and query-count tests
 are v1-specific), `floor_rows.rs` (the 6 view tests of
 `test_backprop_floor.py`), `headline_value.rs` (5 of 7; the two map-snapshot
-tests wait for the map port), `main_line.rs` (5 walk tests of
+tests are in `av2-map/tests/projection.rs`), `main_line.rs` (5 walk tests of
 `test_root_extremes.py::MainLineTests`), unit tests for `ValueTests` (3 of
 4; the migration one is v1-specific), `explorer.rs`, `lines.rs`.
 

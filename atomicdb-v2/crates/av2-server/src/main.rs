@@ -41,6 +41,7 @@
 //!   [--gate-policy FILE --engines-dir DIR] [--api-threads 4] [--tb-trusted a,b]
 //!   [--land-threads 2 | --no-land]         (accepted searches land through stage (a), or are only logged)
 //!   [--meta meta.sqlite] [--openings atomicdb/data/atomic_openings_v1.json]   (roots, opening names)
+//!   [--map-snapshot /opt/openbench/Media/atomicdb/conquest-map-v1.json.gz [--map-build-at 05:30]]   (api/map/v1)
 //!   [--tb-paths "/opt/openbench/atomic-syzygy-345/;/opt/openbench/atomic-syzygy-6wdl/" --tb-server-max-men 6]
 //!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
@@ -590,6 +591,38 @@ mod api_main {
         Some(api::install_publisher(rules))
     }
 
+    /// `build_conquest_map` on a daily timer: at `at` (`HH:MM`, UTC) build a
+    /// bounded snapshot of the store and publish it over `--map-snapshot`.
+    fn start_map_builder(svc: Arc<api::Svc>, queue: SharedQueue, service: Arc<api::map::MapService>, at: &str) {
+        let Some((h, m)) = at.split_once(':').and_then(|(h, m)| Some((h.parse::<i64>().ok()?, m.parse::<i64>().ok()?))) else {
+            eprintln!("av2-server: --map-build-at wants HH:MM (UTC), got {at}");
+            return;
+        };
+        let store_dir = std::path::PathBuf::from(arg("--db").unwrap_or_default());
+        let _ = std::thread::Builder::new().name("av2-map-build".into()).spawn(move || {
+            loop {
+                let now = api::time::now_ms() / 1000;
+                let target = (h * 3600 + m * 60).rem_euclid(86_400);
+                let wait = (target - now.rem_euclid(86_400)).rem_euclid(86_400).max(1);
+                std::thread::sleep(std::time::Duration::from_secs(wait as u64));
+                let priority = match av2_queue::env::V1Priority::open(&store_dir) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("av2-server: map build: v1prio.col: {e}");
+                        continue;
+                    }
+                };
+                let generated_at = av2_map::build::format_generated_at(api::time::now_ms() * 1000);
+                let started = std::time::Instant::now();
+                let result = svc.reader().read(|g| service.build_and_publish(g, &queue, &priority, &generated_at, None));
+                match result {
+                    Ok(receipt) => eprintln!("av2-server: map snapshot published in {:.1} s: {receipt}", started.elapsed().as_secs_f64()),
+                    Err(e) => eprintln!("av2-server: map build failed (the published snapshot stays): {e}"),
+                }
+            }
+        });
+    }
+
     /// Start the API; with the same address as `--web` it is not bound here and
     /// its router is returned for the website's listener.
     pub fn start(svc: Arc<api::Svc>, prepared: Prepared, meta: Option<Arc<av2_projection::MetaReader>>) -> Option<axum::Router> {
@@ -609,6 +642,21 @@ mod api_main {
             Err(e) => eprintln!("av2-server: no opening catalogue ({catalogue}: {e}): query?opening=1 names nothing"),
         }
         st.meta = meta;
+        // api/map/v1: the published move-tree snapshot (v1's
+        // ATOMICDB_MAP_SNAPSHOT_PATH); `--map-build-at HH:MM` rebuilds it
+        // from the store every day at that UTC time (v1's timer: 05:30).
+        if let Some(path) = arg("--map-snapshot") {
+            let sha = std::fs::read_to_string(&catalogue)
+                .ok()
+                .and_then(|t| av2_map::render::MapCatalog::parse(&t).ok())
+                .map(|c| c.sha256)
+                .unwrap_or_default();
+            let service = Arc::new(api::map::MapService::new(path.into(), sha));
+            st.map = Some(service.clone());
+            if let Some(at) = arg("--map-build-at") {
+                start_map_builder(svc.clone(), st.queue.clone(), service, &at);
+            }
+        }
         match (arg("--django-db"), arg("--secret-file"), arg("--test-accounts")) {
             (Some(db), Some(secret), _) => {
                 let key = std::fs::read_to_string(&secret).expect("--secret-file").trim_end_matches(['\r', '\n']).to_string();

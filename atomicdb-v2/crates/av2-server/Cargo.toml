@@ -35,6 +35,8 @@ tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] 
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 # The HTTP layer (`--api ADDR`, docs/api.md): worker protocol and public JSON API.
 av2-view = { path = "../av2-view", optional = true }
+# api/map/v1: the move-tree snapshot (av2-map, docs/api-contract.md 3.7).
+av2-map = { path = "../av2-map", optional = true }
 av2-shim = { path = "../av2-shim", optional = true }
 rusqlite = { version = "0.43.0", optional = true, features = ["bundled"] }
 hmac = { version = "0.12", optional = true }
@@ -55,6 +57,7 @@ web = ["dep:av2-web", "dep:tokio", "dep:axum"]
 shadow = ["dep:av2-shadow"]
 api = [
     "dep:av2-view",
+    "dep:av2-map",
     "dep:av2-shim",
     "dep:tokio",
     "dep:axum",
