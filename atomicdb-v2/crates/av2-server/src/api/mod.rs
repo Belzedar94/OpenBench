@@ -24,6 +24,7 @@ pub mod openings;
 pub mod public;
 pub mod pyfmt;
 pub mod roots;
+pub mod site;
 pub mod time;
 pub mod worker;
 
@@ -141,7 +142,7 @@ pub struct ApiMetrics {
 
 const LATENCY_BOUNDS: &[f64] = &[0.0005, 0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128, 0.256, 0.512, 1.0, 2.0, 4.0, 8.0];
 
-const FAMILIES: &[&str] = &["lease", "heartbeat", "submit", "release", "solve", "request", "queue", "read", "other"];
+const FAMILIES: &[&str] = &["lease", "heartbeat", "submit", "release", "solve", "request", "queue", "site", "read", "other"];
 
 impl Default for ApiMetrics {
     fn default() -> Self {
@@ -210,6 +211,16 @@ pub struct ApiState {
     pub metrics: ApiMetrics,
     /// The wall clock in milliseconds (tests pin it).
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// The site's origin for Django's CSRF check of the site doors (`--origin`);
+    /// empty: the request's own scheme and `Host`.
+    pub origin: String,
+    /// Django's `SECRET_KEY` (`--secret-file`): the explorer's signed opening
+    /// anchors (`site.rs`).  Empty: no anchor is signed or accepted.
+    pub secret: String,
+    /// The opening catalogue as the position box searches it (`--openings`).
+    pub opening_index: Option<Arc<site::OpeningIndex>>,
+    /// The site's shell for the doors' HTML pages (the website, same process).
+    pub pages: Option<Arc<dyn site::SitePages>>,
 }
 
 impl ApiState {
@@ -231,6 +242,10 @@ impl ApiState {
             roots_cache: Default::default(),
             metrics: ApiMetrics::default(),
             clock: Arc::new(time::now_ms),
+            origin: String::new(),
+            secret: String::new(),
+            opening_index: None,
+            pages: None,
         }
     }
 
@@ -270,20 +285,22 @@ fn family_of(path: &str) -> &'static str {
         _ if p.starts_with("solve/") => "solve",
         _ if p.starts_with("request") => "request",
         _ if p.starts_with("queue-") || p.starts_with("my-") => "queue",
+        _ if site::is_site_door(path) => "site",
         _ => "read",
     }
 }
 
-/// Is this a path of the API (`/atomicdb/api/...`)?
+/// Is this a path of the API (`/atomicdb/api/...`) or one of the site's
+/// request doors (`site.rs`), which the same handler answers?
 pub fn is_api_path(path: &str) -> bool {
-    path.starts_with("/atomicdb/api/")
+    path.starts_with("/atomicdb/api/") || site::is_site_door(path)
 }
 
 /// Answer one request (blocking: auth, the writer).  `None` when no API URL
 /// matches (the caller answers 404 or hands it to the website).
 pub fn handle(st: &ApiState, req: &Req) -> Option<Resp> {
     let t = Instant::now();
-    let resp = worker::route(st, req).or_else(|| public::route(st, req))?;
+    let resp = worker::route(st, req).or_else(|| public::route(st, req)).or_else(|| site::route(st, req))?;
     st.metrics.observe(family_of(&req.path), t.elapsed().as_secs_f64());
     Some(resp)
 }

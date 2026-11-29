@@ -25,6 +25,7 @@ pub mod pipeline;
 pub mod projection;
 pub mod recovery;
 pub mod restart;
+pub mod site_door;
 pub mod stub;
 pub mod writer;
 

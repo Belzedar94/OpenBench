@@ -146,6 +146,18 @@ impl QueueState {
                 let (task, created) = self.disputed_reanalysis(*pos, *now, env);
                 Output::Reanalysis { task, created }
             }
+            Input::AccountCap { now, account } => {
+                let full = self.account_queue_full(account, env);
+                if full {
+                    self.lane_cap_receipt(account, *now);
+                }
+                Output::Status { status: if full { "queue-full-account" } else { "ok" }.into() }
+            }
+            Input::RequestReceipt { now, ip, pos } => {
+                self.log_request(ip, *pos, *now);
+                Output::Ok
+            }
+            Input::LabelRoute { task, route, .. } => Output::Status { status: self.label_route(*task, route).into() },
             Input::DescendFrontier { now, pos, account, route, background } => {
                 match self.descend_frontier(*pos, account, route, *background, *now, env) {
                     crate::request::Outcome::NeedsExpansion(positions) => Output::Expand { positions },

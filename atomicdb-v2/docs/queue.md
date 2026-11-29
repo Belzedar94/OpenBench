@@ -625,6 +625,21 @@ the writer sends it.
 | idle-repair / autosolve backlog walks (Q-10.27, SOL-4.8) | `Input::HistoryWalk { now, step }` |
 | `enqueue_dn_repair` (Q-8.11) | `Input::Arm { now, step: ArmStep::DnRepair { frontier } }` |
 
+**Inputs of the site's request doors** (docs/web.md 2.14, added with the
+port of `request-unexplored/`, `request-moves/`, `pv-verify/` and the line
+label of `api/request`):
+
+| v1 | v2 | Output |
+|---|---|---|
+| `_account_queue_full(account)` then `_queue_full_response(account)` (the doors that check the cap before anything else) | `Input::AccountCap { now, account }`: the cap of Q-5.10, and when it is reached the `LANE_CAP_HIT` receipt of Q-5.11 (one per account and minute, the same receipt key as `Request`) | `Status { "queue-full-account" \| "ok" }` |
+| `RequestLog.objects.create(ip, position)` written by a door outside `_queue_request` (`api_request_unexplored`) | `Input::RequestReceipt { now, ip, pos }`: Q-6.25's hour receipt | `Ok` |
+| `_api_moves_outcome`'s `UPDATE ... SET route WHERE pk AND route = ''` | `Input::LabelRoute { now, task, route }`: a PENDING or LEASED task with an empty `route` takes it; nothing else changes | `Status { "labelled" \| "kept" \| "not-live" }` |
+
+The writer also honours the `Output::Expand` contract of section 8 for every
+person's request (`site_door::request_expanding`: expand, revive, apply the
+same input again, at most `EXPAND_ROUNDS` = 256 rounds); before this port
+`api/request` and `api/request-children` refused such a request.
+
 ## 14. Exact searched budgets after retirement
 
 v1 shows `searched_nodes` as the exact `budget_nodes` of the deepest searched

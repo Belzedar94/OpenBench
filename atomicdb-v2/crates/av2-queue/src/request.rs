@@ -627,10 +627,25 @@ impl QueueState {
         self.receipts.get(&format!("req:{ip}:{pos}")).map(|&at| at >= now - HOUR).unwrap_or(false)
     }
 
-    fn log_request(&mut self, ip: &str, pos: u64, now: Ms) {
+    pub(crate) fn log_request(&mut self, ip: &str, pos: u64, now: Ms) {
         let key = format!("req:{ip}:{pos}");
         self.receipts.insert(key.clone(), now);
         self.tx.receipts.insert(key);
+    }
+
+    /// `_api_moves_outcome`'s write: `UPDATE ... SET route = %s WHERE pk = %s
+    /// AND route = ''` on a live request.
+    pub(crate) fn label_route(&mut self, id: u64, route: &str) -> &'static str {
+        let Some(t) = self.tasks.get(&id) else { return "not-live" };
+        if !matches!(t.state, TState::Pending | TState::Leased) {
+            return "not-live";
+        }
+        if !t.route.is_empty() || route.is_empty() {
+            return "kept";
+        }
+        let route = route.to_string();
+        self.update_task(id, |t| t.route = route);
+        "labelled"
     }
 
     fn live_user_task_on(&self, pos: u64) -> bool {

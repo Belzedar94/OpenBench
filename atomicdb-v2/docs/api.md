@@ -168,12 +168,14 @@ byte-identical.
 - `line` of a lease is always `""` (v1 fills it from label caches when they
   are warm; "" is a valid v1 answer).  Needs SAN labels (`av2_chess::san`,
   PR #372).
-- `_api_moves_outcome` does not write a line onto an existing request that
-  has none (the queue has no input for it); the answer is computed as v1's
-  for every other case.
 - `map/v1` body (the map port, another agent): 503 `snapshot_unavailable`.
-- `request-children`: the line label of an existing request without one is
-  not written (same as `request`); the lane-cap receipt of a full queue is
-  not written by this door.
+
+Closed by the site-doors port (docs/web.md 2.14): `_api_moves_outcome`
+writes the line onto a live request that has none (`Input::LabelRoute`, for
+`request` and each row of `request-children`), a subtree answer with no live
+task says `moves`, `request-children` writes the lane-cap receipt of a full
+queue (`Input::AccountCap`), and a request whose walk reaches unexpanded
+positions is expanded and applied again on the writer (docs/queue.md 8)
+instead of failing.
 - A heartbeat with an unparsable `nps` refreshes nothing in v2; v1 refreshed
   the WorkerPing before refusing (telemetry only).

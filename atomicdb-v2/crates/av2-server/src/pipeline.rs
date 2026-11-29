@@ -472,7 +472,7 @@ impl PipelineRules {
     /// turned into facts and queue inputs.  Returns (cascade writes, backed
     /// writes, purchases, closures).
     #[allow(clippy::too_many_arguments)]
-    fn climb_from(
+    pub(crate) fn climb_from(
         &mut self,
         g: &mut dyn GraphWrite,
         cascade: &[PosId],
@@ -691,7 +691,7 @@ impl PipelineRules {
     /// Every closure of a door or a climb (CAS-7.1): the queue absorbs the
     /// position's tasks, the pending claims on it are resolved (CLM-4.1).
     /// Returns how many tasks were absorbed.
-    fn closures(&mut self, g: &mut dyn GraphWrite, rec: &Recorder, now: Ms, facts: &mut Vec<Fact>) -> usize {
+    pub(crate) fn closures(&mut self, g: &mut dyn GraphWrite, rec: &Recorder, now: Ms, facts: &mut Vec<Fact>) -> usize {
         let mut absorbed = 0;
         for c in &rec.closed {
             if let av2_queue::Output::Absorbed { count } =
@@ -761,7 +761,7 @@ impl PipelineRules {
     /// (and its own `DisputedReanalysis` right after it) followed by its
     /// `CLOSURE_REVOKED` event: the k-th revocation's numbers go into the k-th
     /// event (`revoke::settle_revocation_event` on the events up to it).
-    fn apply_intents(
+    pub(crate) fn apply_intents(
         &mut self,
         g: &mut dyn GraphWrite,
         out: &mut av2_closure::Out,

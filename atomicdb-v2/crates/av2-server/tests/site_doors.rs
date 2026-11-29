@@ -1,0 +1,549 @@
+//! The website's request doors (`api/site.rs`), ported from v1's view tests:
+//! `test_public_fen.py`, `test_opening_lookup.py`, `test_explorer_header.py`
+//! (the position box), `test_depth_slider.py`, `test_then_verify.py`,
+//! `test_frontier.py` (`request/`), `test_explorer_proof_ui.py`
+//! (`request-unexplored/`), `test_multi_request.py` (`request-moves/`),
+//! `test_pv_verify.py`, `test_explorer_openings.py`, `test_repetition_ui.py`
+//! (`goto/`), `test_backed_source.py`, `test_explorer_queue_and_jump.py`
+//! (the jumps).  A real store and writer; the handlers are driven without a
+//! socket.
+
+#![cfg(feature = "api")]
+
+use av2_server::api::http::{Req, Resp};
+use av2_server::api::{self, ApiState, django};
+use av2_server::pipeline::PipelineRules;
+use av2_server::{Service, ServiceConfig};
+use std::sync::Arc;
+
+const CSRF: &str = "abcdefghijklmnopqrstuvwxyzABCDEF";
+const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+struct Sessions;
+impl django::Sessions for Sessions {
+    fn user(&self, key: &str) -> Option<django::Account> {
+        match key {
+            "ana-session" => Some(django::Account { id: 1, username: "ana".into(), is_staff: false }),
+            "boss-session" => Some(django::Account { id: 2, username: "boss".into(), is_staff: true }),
+            _ => None,
+        }
+    }
+}
+
+struct T {
+    st: ApiState,
+    _dir: tempfile::TempDir,
+}
+
+fn server() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
+    let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
+    let (queue, stale) = api::install_publisher(&mut rules);
+    let svc: Arc<api::Svc> =
+        Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
+    api::start_flusher(svc.clone(), stale);
+    let mut st = ApiState::new(svc, queue);
+    st.sessions = Arc::new(Sessions);
+    st.origin = "https://atomicdb.test".into();
+    st.secret = "test-secret".into();
+    T { st, _dir: dir }
+}
+
+fn urlencode(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut s = form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        s.append_pair(k, v);
+    }
+    s.finish().into_bytes()
+}
+
+fn cookies(session: Option<&str>) -> String {
+    match session {
+        Some(s) => format!("csrftoken={CSRF}; sessionid={s}"),
+        None => format!("csrftoken={CSRF}"),
+    }
+}
+
+/// A POST from a page of the site: the cookie's token in `X-CSRFToken`.
+fn post(path: &str, form: &[(&str, &str)], session: Option<&str>) -> Req {
+    Req {
+        method: "POST".into(),
+        path: path.into(),
+        query: Vec::new(),
+        headers: vec![
+            ("content-type".into(), "application/x-www-form-urlencoded".into()),
+            ("cookie".into(), cookies(session)),
+            ("x-csrftoken".into(), CSRF.into()),
+            ("referer".into(), "https://atomicdb.test/atomicdb/".into()),
+            ("x-forwarded-for".into(), "203.0.113.9".into()),
+        ],
+        body: urlencode(form),
+        remote: "127.0.0.1".into(),
+    }
+}
+
+fn get(path: &str, query: &[(&str, &str)]) -> Req {
+    Req {
+        method: "GET".into(),
+        path: path.into(),
+        query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        remote: "127.0.0.1".into(),
+    }
+}
+
+impl T {
+    fn send(&self, r: &Req) -> Resp {
+        api::handle(&self.st, r).expect("a site door")
+    }
+    fn key_of(fen: &str) -> String {
+        av2_chess::key_of(fen).to_hex()
+    }
+    /// The live tasks of a position as the queue copy shows them, once the
+    /// copy has caught up (it is published at most every second).
+    fn live_tasks(&self, key: &str) -> Vec<av2_queue::Task> {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        let id = self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint())).unwrap();
+        for _ in 0..40 {
+            let tasks: Vec<av2_queue::Task> = self.st.queue.read().unwrap().state.live_tasks_of(id.0).into_iter().cloned().collect();
+            if !tasks.is_empty() {
+                return tasks;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Vec::new()
+    }
+    fn exists(&self, key: &str) -> bool {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint()).is_some())
+    }
+    fn edge(&self, key: &str, uci: &str) -> Option<String> {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        self.st.reader.read(|g| {
+            let id = av2_model::GraphRead::lookup(g, &k.fingerprint())?;
+            let mut es = Vec::new();
+            av2_model::GraphRead::children(g, id, &mut es);
+            let e = es.into_iter().find(|e| e.mv.to_uci() == uci)?;
+            Some(av2_model::Key::of_canonical_fen(&av2_model::GraphRead::fen(g, e.child)?).to_hex())
+        })
+    }
+    /// Seed the start position through the position box.
+    fn start(&self) -> String {
+        let r = self.send(&post("/atomicdb/fen/", &[("fen", START)], None));
+        assert_eq!(r.status, 302);
+        T::key_of(START)
+    }
+    /// Follow `ucis` from the start position with `goto/`, carrying the route.
+    fn walk(&self, ucis: &[&str]) -> String {
+        let mut key = self.start();
+        let mut played: Vec<&str> = Vec::new();
+        for uci in ucis {
+            let q = played.join(",");
+            let r = self.send(&get(&format!("/atomicdb/goto/{key}/{uci}/"), &[("play", q.as_str())]));
+            assert_eq!(r.status, 302, "{}", text(&r));
+            played.push(uci);
+            key = self.edge(&key, uci).expect("the edge goto made");
+        }
+        key
+    }
+}
+
+fn text(r: &Resp) -> String {
+    String::from_utf8_lossy(&r.body).into_owned()
+}
+
+fn location(r: &Resp) -> String {
+    r.headers.iter().find(|(k, _)| k == "Location").map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+fn header<'a>(r: &'a Resp, name: &str) -> Option<&'a str> {
+    r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn body(r: &Resp) -> serde_json::Value {
+    serde_json::from_slice(&r.body).unwrap_or_else(|e| panic!("{e}: {}", text(r)))
+}
+
+// ------------------------------------------------------------ CSRF, methods
+
+/// None of these views is `csrf_exempt` (v1's docstrings): a POST without
+/// the page's token is Django's 403 before the view runs; a GET of a POST
+/// door is the view's own 405.
+#[test]
+fn csrf_and_methods() {
+    let t = server();
+    let key = t.start();
+    for door in ["request", "request-unexplored", "request-moves", "pv-verify"] {
+        let path = format!("/atomicdb/{door}/{key}/");
+        let mut r = post(&path, &[], Some("ana-session"));
+        r.headers.retain(|(k, _)| k != "x-csrftoken");
+        let a = t.send(&r);
+        assert_eq!(a.status, 403, "{door}");
+        assert!(a.content_type.starts_with("text/html"));
+        // A token from another site's cookie does not pass either.
+        let mut r = post(&path, &[], None);
+        r.headers.retain(|(k, _)| k != "referer");
+        r.headers.push(("origin".into(), "https://evil.example".into()));
+        assert_eq!(t.send(&r).status, 403, "{door}: cross-site");
+        let a = t.send(&get(&path, &[]));
+        assert_eq!((a.status, text(&a)), (405, r#"{"error": "POST only"}"#.to_string()), "{door}");
+    }
+    // The position box and goto are not exempt either.
+    let mut r = post("/atomicdb/fen/", &[("fen", START)], None);
+    r.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&r).status, 403);
+    // A masked token (what a page's {% csrf_token %} carries) passes.
+    let mask = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef";
+    let chars = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let pos = |c: u8| chars.iter().position(|&x| x == c).unwrap();
+    let cipher: String = CSRF.bytes().zip(mask.bytes()).map(|(s, m)| chars[(pos(s) + pos(m)) % 62] as char).collect();
+    let mut r = post("/atomicdb/fen/", &[("fen", START), ("csrfmiddlewaretoken", &format!("{mask}{cipher}"))], None);
+    r.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&r).status, 302);
+    // Paths that are not doors are not answered here.
+    assert!(api::handle(&t.st, &get("/atomicdb/explore/abc/", &[])).is_none());
+    assert!(api::handle(&t.st, &get("/atomicdb/request/", &[])).is_none());
+}
+
+// ------------------------------------------------------------ fen/
+
+/// `test_public_fen.py`, `test_opening_lookup.py`, `test_explorer_header.py`:
+/// the box takes a FEN, a PGN or a name; refusals say which.
+#[test]
+fn the_position_box() {
+    let t = server();
+    // GET goes home; an empty box goes to the start position.
+    assert_eq!(location(&t.send(&get("/atomicdb/fen/", &[]))), "/atomicdb/");
+    let start = T::key_of(START);
+    assert_eq!(location(&t.send(&post("/atomicdb/fen/", &[("fen", "  ")], None))), format!("/atomicdb/explore/{start}/"));
+    // A FEN without counters, underscores for spaces: seeded, then the explorer.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-")], None));
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{start}/")));
+    assert!(t.exists(&start));
+    // Two kings per side is not a position, and the page says why.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "rnbqqbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -")], None));
+    assert_eq!(r.status, 400);
+    assert!(text(&r).contains("That FEN was not accepted:\n<strong>an atomic position needs exactly one king per side</strong>"), "{}", text(&r));
+    // A word that is no opening, no FEN and no PGN.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "Zzyzx Gambit")], None));
+    assert_eq!(r.status, 400);
+    assert!(text(&r).contains("No opening is called &quot;Zzyzx Gambit&quot; yet, and it is not a FEN or a PGN either."), "{}", text(&r));
+    // A PGN lands on the end of its line (seeded).
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. e4 e5 2. Nf3")], None));
+    let after = av2_chess::apply_move(&av2_chess::apply_move(&av2_chess::apply_move(START, "e2e4").unwrap(), "e7e5").unwrap(), "g1f3").unwrap();
+    let k = T::key_of(&after);
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{k}/")));
+    assert!(t.exists(&k));
+    // An illegal SAN in the line names the move and the side.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. e4 e5 2. Ke3")], None));
+    assert_eq!(r.status, 400);
+    assert!(text(&r).contains("move 2 for White (&quot;Ke3&quot;) is not a legal atomic move at that point of the line"), "{}", text(&r));
+    // A FEN header starts the line elsewhere.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", &format!("[FEN \"{START}\"]\n1. d4"))], None));
+    let d4 = T::key_of(&av2_chess::apply_move(START, "d2d4").unwrap());
+    assert_eq!(location(&r), format!("/atomicdb/explore/{d4}/"));
+}
+
+/// `test_opening_lookup.py`: a name the catalogue knows; several matches list them.
+#[test]
+fn opening_names_in_the_box() {
+    let mut t = server();
+    let e4 = av2_chess::apply_move(START, "e2e4").unwrap();
+    let nf3 = av2_chess::apply_move(START, "g1f3").unwrap();
+    let catalogue = format!(
+        r#"{{"entries": [
+            {{"position_key": "{}", "fen": "{e4}", "name": "King's Pawn Opening", "names": [], "aliases": ["Open Game"], "reference_line_uci": ["e2e4"], "reference_line_san": "1. e4", "ply": 1}},
+            {{"position_key": "{}", "fen": "{nf3}", "name": "Zukertort Opening", "names": [], "aliases": [], "reference_line_uci": ["g1f3"], "reference_line_san": "1. Nf3", "ply": 1}}
+        ]}}"#,
+        T::key_of(&e4),
+        T::key_of(&nf3)
+    );
+    t.st.opening_index = Some(Arc::new(api::site::OpeningIndex::parse(&catalogue).unwrap()));
+    let cat = av2_view::openings::Catalog::parse(&catalogue).unwrap();
+    t.st.openings = Some(Arc::new(api::openings::Openings::new(cat, None)));
+    t.start();
+    // One match: seeded and opened through its line (every prefix in the tree).
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "king's pawn")], None));
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{}/?play=e2e4", T::key_of(&e4))));
+    assert!(t.exists(&T::key_of(&e4)));
+    // An alias matches too; an exact name beats the partial ones.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "open game")], None));
+    assert_eq!(r.status, 302);
+    // Two matches: the list, with the lines.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "opening")], None));
+    assert_eq!(r.status, 200);
+    let html = text(&r);
+    assert!(html.contains("Openings matching &ldquo;opening&rdquo;"), "{html}");
+    let (a, b) = (html.find("King&#x27;s Pawn Opening").unwrap(), html.find("Zukertort Opening").unwrap());
+    assert!(b < a, "shortest name first");
+    assert!(html.contains("&middot; 1. Nf3"));
+    // A bare position link where the line is not in the tree.
+    assert!(html.contains(&format!("href=\"/atomicdb/explore/{}/\"", T::key_of(&nf3))), "{html}");
+}
+
+// ------------------------------------------------------------ request/
+
+/// `test_depth_slider.py`, `test_then_verify.py`, `test_queue_fairness.py`:
+/// the explorer's button.
+#[test]
+fn the_request_button() {
+    let t = server();
+    let start = t.start();
+    let r = t.send(&post("/atomicdb/request/0000/", &[], None));
+    assert_eq!((r.status, text(&r)), (404, r#"{"status": "unknown-position"}"#.to_string()));
+    // A rung that is not on the ladder is refused whole.
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[("budget", "999")], None));
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "bad-budget"}"#.to_string()));
+    // The anonymous click: queued, its place, nothing of the API's fields.
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[("then_verify", "1")], None));
+    assert_eq!((r.status, text(&r)), (200, r#"{"status": "queued", "ahead": 0, "then_verify": true}"#.to_string()));
+    // The same address again while it waits.
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[], None));
+    assert_eq!(text(&r), r#"{"status": "already-requested"}"#);
+    // A signed-in visitor joins it (a chooser's budget is dropped for ana).
+    let mut from_ana = post(&format!("/atomicdb/request/{start}/"), &[("budget", "2000000000")], Some("ana-session"));
+    from_ana.headers.retain(|(k, _)| k != "x-forwarded-for");
+    from_ana.headers.push(("x-forwarded-for".into(), "198.51.100.4".into()));
+    let r = t.send(&from_ana);
+    let v = body(&r);
+    assert_eq!(v["status"], "already-queued", "{v}");
+    // The last stop needs `confirm=1` from someone who may choose it.
+    let e4 = t.walk(&["e2e4"]);
+    let r = t.send(&post(&format!("/atomicdb/request/{e4}/"), &[("budget", "10000000000")], Some("boss-session")));
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "confirm-10b"}"#.to_string()));
+    // The page's `expect` holds a click back once a search reached it: none ran here.
+    let r = t.send(&post(&format!("/atomicdb/request/{e4}/"), &[("expect", "128000000"), ("route", "e2e4")], Some("boss-session")));
+    assert_eq!(body(&r)["status"], "queued");
+    // The route the page sent is the request's line.
+    let task = t.live_tasks(&e4)[0].clone();
+    assert_eq!(task.route, "e2e4");
+    assert_eq!(task.requested_by, "boss");
+}
+
+// ------------------------------------------------------------ request-unexplored/
+
+/// `test_explorer_proof_ui.py` (`UnexploredButtonTests`).
+#[test]
+fn the_unexplored_button() {
+    let t = server();
+    t.walk(&["e2e4"]);
+    let start = T::key_of(START);
+    t.walk(&["d2d4"]);
+    let r = t.send(&post("/atomicdb/request-unexplored/ffff/", &[], None));
+    assert_eq!((r.status, text(&r)), (404, r#"{"status": "unknown-position"}"#.to_string()));
+    let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[("route", "")], Some("ana-session")));
+    assert_eq!(text(&r), r#"{"status": "queued", "queued": 2, "candidates": 2}"#);
+    // Both children now wait under ana's name.
+    let e4 = t.edge(&start, "e2e4").unwrap();
+    assert_eq!(t.live_tasks(&e4)[0].requested_by, "ana");
+    // The click left the address's receipt: its next click here is a repeat
+    // only while a request of the position itself is live (none is).
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[], None));
+    assert_eq!(body(&r)["status"], "queued");
+}
+
+// ------------------------------------------------------------ request-moves/
+
+/// `test_multi_request.py`.
+#[test]
+fn the_multi_select() {
+    let t = server();
+    let start = t.start();
+    let path = format!("/atomicdb/request-moves/{start}/");
+    let r = t.send(&post(&path, &[("moves", "e2e4")], None));
+    assert_eq!((r.status, text(&r)), (403, r#"{"status": "login-required"}"#.to_string()));
+    let r = t.send(&post(&path, &[("moves", "zz,e9e9")], Some("ana-session")));
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "no-moves", "ignored": ["zz", "e9e9"]}"#.to_string()));
+    let r = t.send(&post(&path, &[("moves", "e2e4"), ("budget", "10000000000")], Some("boss-session")));
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "top-rung-single"}"#.to_string()));
+    // Legal moves deduplicated in order; the rest ignored and counted.
+    let r = t.send(&post(&path, &[("moves", "e2e4,zz,g1f3,e2e4")], Some("ana-session")));
+    assert_eq!(r.status, 200, "{}", text(&r));
+    assert_eq!(
+        text(&r),
+        r#"{"status": "done", "counts": {"queued": 2, "illegal": 1}, "moves": [{"uci": "e2e4", "status": "queued"}, {"uci": "g1f3", "status": "queued"}], "ignored": ["zz"], "left_out": 0}"#
+    );
+    // Each move is a node with its edge now, requested under ana's name.
+    assert!(t.edge(&start, "e2e4").is_some() && t.edge(&start, "g1f3").is_some());
+    // A chosen depth is a target: the same moves at 128M are already waiting.
+    let r = t.send(&post(&path, &[("moves", "e2e4"), ("budget", "128000000")], Some("boss-session")));
+    assert_eq!(body(&r)["moves"][0]["status"], "already-queued");
+    // A move back into the page's line is blocked (the knights' dance).
+    let back = t.walk(&["g1f3", "g8f6", "f3g1"]);
+    let r = t.send(&post(&format!("/atomicdb/request-moves/{back}/"), &[("moves", "f6g8"), ("route", "g1f3,g8f6,f3g1")], Some("ana-session")));
+    assert_eq!(body(&r)["moves"][0]["status"], "blocked", "{}", text(&r));
+}
+
+// ------------------------------------------------------------ pv-verify/
+
+/// `test_pv_verify.py` (the view's answers without stored lines).
+#[test]
+fn the_verify_button() {
+    let t = server();
+    let start = t.start();
+    let path = format!("/atomicdb/pv-verify/{start}/");
+    let r = t.send(&post(&path, &[], Some("ana-session")));
+    assert_eq!(r.status, 200);
+    let v = body(&r);
+    assert_eq!(v["status"], "nothing-to-do");
+    assert_eq!(v["message"], "No engine line is stored here yet, so there is nothing to verify.");
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys.len(), 7);
+    // An unreadable line is refused, not rounded to the fall-through.
+    let r = t.send(&post(&path, &[("line", "abc")], Some("ana-session")));
+    assert_eq!(r.status, 400);
+    let v = body(&r);
+    assert_eq!(v["status"], "unknown-line");
+    assert_eq!(
+        v["message"],
+        "That line is not one of the lines stored here right now, so nothing was queued. Reload the page to see the current list."
+    );
+    let r = t.send(&post(&path, &[("line", "3")], Some("ana-session")));
+    let v = body(&r);
+    assert_eq!((r.status, v["line"].as_i64()), (400, Some(3)));
+    assert!(v["message"].as_str().unwrap().starts_with("Line 3 is not one of the lines stored here"));
+}
+
+// ------------------------------------------------------------ goto/
+
+/// `test_explorer_openings.py`, `test_repetition_ui.py`, `test_san.py`.
+#[test]
+fn following_a_move() {
+    let t = server();
+    assert_eq!(location(&t.send(&get("/atomicdb/goto/0000/e2e4/", &[]))), "/atomicdb/");
+    let start = t.start();
+    // An illegal move stays on the page, with its line.
+    let r = t.send(&get(&format!("/atomicdb/goto/{start}/e2e5/"), &[]));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{start}/"));
+    assert!(t.edge(&start, "e2e5").is_none());
+    // A legal one makes the node and its edge and carries the route.
+    let r = t.send(&get(&format!("/atomicdb/goto/{start}/e2e4/"), &[]));
+    let e4 = t.edge(&start, "e2e4").expect("goto makes the edge");
+    assert_eq!(location(&r), format!("/atomicdb/explore/{e4}/?play=e2e4"));
+    let r = t.send(&get(&format!("/atomicdb/goto/{e4}/e7e5/"), &[("play", "e2e4")]));
+    let e5 = t.edge(&e4, "e7e5").unwrap();
+    assert_eq!(location(&r), format!("/atomicdb/explore/{e5}/?play=e2e4,e7e5"));
+    // A malformed route is the view's 400, in plain text, not cached.
+    let r = t.send(&get(&format!("/atomicdb/goto/{e4}/e7e5/"), &[("play", "zz")]));
+    assert_eq!((r.status, text(&r)), (400, "move path contains an invalid UCI token at ply 1".to_string()));
+    assert_eq!(header(&r, "cache-control"), Some("no-store"));
+    // A route that does not reach the page: 409.
+    let r = t.send(&get(&format!("/atomicdb/goto/{e4}/e7e5/"), &[("play", "d2d4")]));
+    assert_eq!((r.status, text(&r)), (409, "move path does not reach the requested position".to_string()));
+    // A route that crosses itself lands before the crossing, truncated.
+    let r = t.send(&get(&format!("/atomicdb/goto/{start}/e2e4/"), &[("play", "g1f3,g8f6,f3g1,f6g8")]));
+    assert_eq!(r.status, 302);
+    let back = t.walk(&["g1f3", "g8f6", "f3g1"]);
+    assert_eq!(location(&r), format!("/atomicdb/explore/{back}/?play=g1f3,g8f6,f3g1"));
+    // A move back into the line rewinds to it (the edge itself was linked when
+    // the position was born: its child, the start position, existed).
+    let r = t.send(&get(&format!("/atomicdb/goto/{back}/f6g8/"), &[("play", "g1f3,g8f6,f3g1")]));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{start}/"));
+    assert_eq!(header(&r, "cache-control"), Some("no-store"));
+}
+
+/// Django's signing, as `_signed_opening_anchor` writes it and
+/// `_validated_opening_anchor` reads it.
+#[test]
+fn signed_anchors_round_trip() {
+    use api::site::signing;
+    let json = r#"{"v":1,"target":"ab","opening":"cd","matched_ply":3,"route_ply":70}"#;
+    let token = signing::dumps(json, api::site::OPENING_ANCHOR_SALT, "s3cret", 1_795_000_000);
+    assert_eq!(signing::loads(&token, api::site::OPENING_ANCHOR_SALT, "s3cret").as_deref(), Some(json));
+    assert_eq!(signing::loads(&token, api::site::OPENING_ANCHOR_SALT, "other"), None);
+    assert_eq!(signing::loads(&token, "another.salt", "s3cret"), None);
+    let mut bad = token.clone();
+    bad.insert(2, 'x');
+    assert_eq!(signing::loads(&bad, api::site::OPENING_ANCHOR_SALT, "s3cret"), None);
+}
+
+// ------------------------------------------------------------ the jumps
+
+/// `test_backed_source.py`, `test_explorer_queue_and_jump.py`: pure GETs
+/// that redirect, never cached; unknown positions are the missing page.
+#[test]
+fn the_jumps() {
+    let t = server();
+    let r = t.send(&get("/atomicdb/backed-source/0000/", &[]));
+    assert_eq!(r.status, 404);
+    assert!(text(&r).contains("Position not in the tree (yet)."));
+    t.walk(&["e2e4"]);
+    let start = T::key_of(START);
+    let e4 = t.edge(&start, "e2e4").unwrap();
+    // No backing: the position is its own origin; an empty route travels.
+    let r = t.send(&get(&format!("/atomicdb/backed-source/{start}/"), &[("play", "")]));
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{start}/")));
+    assert_eq!(header(&r, "cache-control"), Some("no-store"));
+    // An open position proves nothing: the proven line ends where it starts.
+    let r = t.send(&get(&format!("/atomicdb/proven-line-end/{e4}/"), &[("play", "e2e4")]));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{e4}/?play=e2e4"));
+    // A borrowed row whose number nobody wrote: the child, labelled.
+    let r = t.send(&get(&format!("/atomicdb/borrowed-source/{start}/e2e4/"), &[("play", "")]));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{e4}/?play=e2e4&incomplete=1"));
+    let r = t.send(&get(&format!("/atomicdb/borrowed-source/{start}/d2d4/"), &[]));
+    assert_eq!(r.status, 404);
+    let r = t.send(&post(&format!("/atomicdb/borrowed-source/{start}/e2e4/"), &[], None));
+    assert_eq!((r.status, header(&r, "allow")), (405, Some("GET, HEAD")));
+}
+
+/// Timings of the doors through the handler (no socket), each one a writer
+/// round trip with fsync: `cargo test -p av2-server --test site_doors
+/// door_timings -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn door_timings() {
+    let t = server();
+    let start = t.start();
+    let mut key = start.clone();
+    let mut played: Vec<String> = Vec::new();
+    let mut goto = Vec::new();
+    let line = ["g1f3", "g8f6", "b1c3", "b8c6", "e2e4", "e7e5", "d2d4", "d7d5"];
+    for uci in line {
+        let q = played.join(",");
+        let s = std::time::Instant::now();
+        let r = t.send(&get(&format!("/atomicdb/goto/{key}/{uci}/"), &[("play", q.as_str())]));
+        goto.push(s.elapsed().as_secs_f64() * 1e3);
+        assert_eq!(r.status, 302);
+        played.push(uci.to_string());
+        key = t.edge(&key, uci).unwrap();
+    }
+    let mut req = Vec::new();
+    let mut fen = av2_chess::start_fen();
+    for (i, uci) in line.iter().enumerate() {
+        fen = av2_chess::apply_move(&fen, uci).unwrap();
+        let k = T::key_of(&fen);
+        let route = line[..=i].join(",");
+        let s = std::time::Instant::now();
+        let r = t.send(&post(&format!("/atomicdb/request/{k}/"), &[("route", route.as_str())], Some("ana-session")));
+        req.push(s.elapsed().as_secs_f64() * 1e3);
+        assert_eq!(r.status, 200, "{}", text(&r));
+    }
+    let s = std::time::Instant::now();
+    let r = t.send(&post(&format!("/atomicdb/request-moves/{start}/"), &[("moves", "a2a3,b2b3,c2c3,h2h3,a2a4,b2b4,c2c4,h2h4")], Some("ana-session")));
+    let moves = s.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(r.status, 200);
+    let s = std::time::Instant::now();
+    let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[], Some("ana-session")));
+    let unexplored = s.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(r.status, 200);
+    let mut jumps = Vec::new();
+    for _ in 0..50 {
+        let s = std::time::Instant::now();
+        t.send(&get(&format!("/atomicdb/backed-source/{key}/"), &[("play", played.join(",").as_str())]));
+        jumps.push(s.elapsed().as_secs_f64() * 1e3);
+    }
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (v[v.len() / 2], v[v.len() - 1])
+    };
+    let (g50, gmax) = med(&mut goto);
+    let (r50, rmax) = med(&mut req);
+    let (j50, jmax) = med(&mut jumps);
+    eprintln!("goto: p50 {g50:.2} ms, max {gmax:.2} ms ({} clicks)", line.len());
+    eprintln!("request: p50 {r50:.2} ms, max {rmax:.2} ms ({} clicks, with a route)", line.len());
+    eprintln!("request-moves (8 moves, each a new node): {moves:.2} ms");
+    eprintln!("request-unexplored (8 children): {unexplored:.2} ms");
+    eprintln!("backed-source (8-ply route revalidated): p50 {j50:.3} ms, max {jmax:.3} ms");
+}
