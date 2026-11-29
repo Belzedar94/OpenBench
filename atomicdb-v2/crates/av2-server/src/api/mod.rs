@@ -378,8 +378,10 @@ pub fn router(state: Arc<ApiState>) -> axum::Router {
 }
 
 fn register_metrics(state: &Arc<ApiState>) {
-    let m = state.clone();
-    state.svc.add_metrics(Box::new(move || m.metrics.text()));
+    // Weak: the service keeps the closure, and the state keeps the service;
+    // a strong reference made a cycle that never dropped the store.
+    let m = Arc::downgrade(state);
+    state.svc.add_metrics(Box::new(move || m.upgrade().map(|s| s.metrics.text()).unwrap_or_default()));
 }
 
 /// The API's router for another listener (the website's, same process):
@@ -389,14 +391,44 @@ pub fn shared_router(state: Arc<ApiState>) -> axum::Router {
     router(state)
 }
 
-/// Serve the API on `addr` from a tokio runtime on its own thread.  Returns
-/// the bound address.
+/// Serve the API on `addr` from a tokio runtime on its own thread, for the
+/// life of the process.  Returns the bound address.
 pub fn start(state: Arc<ApiState>, addr: &str, workers: usize) -> std::io::Result<std::net::SocketAddr> {
+    let running = start_stoppable(state, addr, workers)?;
+    let local = running.addr;
+    // Never stopped: dropping the handle would stop the server.
+    std::mem::forget(running);
+    Ok(local)
+}
+
+/// A running API server; dropping it stops the server and joins its thread,
+/// so the state (and the service and store it holds) is released.  Tests
+/// use it to delete their store directory afterwards.
+pub struct Running {
+    pub addr: std::net::SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// [`start`] with a handle that stops the server when dropped.
+pub fn start_stoppable(state: Arc<ApiState>, addr: &str, workers: usize) -> std::io::Result<Running> {
     let std_listener = std::net::TcpListener::bind(addr)?;
     std_listener.set_nonblocking(true)?;
     let local = std_listener.local_addr()?;
     register_metrics(&state);
-    std::thread::Builder::new().name("av2-api".into()).spawn(move || {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::Builder::new().name("av2-api".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers.max(1))
             .max_blocking_threads(256)
@@ -406,10 +438,16 @@ pub fn start(state: Arc<ApiState>, addr: &str, workers: usize) -> std::io::Resul
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(std_listener).expect("listener");
             let app = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
-            if let Err(e) = axum::serve(listener, app).await {
-                eprintln!("av2-api: server stopped: {e}");
-            }
+            let server = tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, app).await {
+                    eprintln!("av2-api: server stopped: {e}");
+                }
+            });
+            let _ = stopped.await;
+            server.abort();
         });
+        // Drops the connections' tasks (and the state they hold).
+        rt.shutdown_timeout(Duration::from_secs(5));
     })?;
-    Ok(local)
+    Ok(Running { addr: local, stop: Some(stop), thread: Some(thread) })
 }

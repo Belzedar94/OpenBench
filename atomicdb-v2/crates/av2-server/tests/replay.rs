@@ -41,7 +41,11 @@ fn subject(r: &Record) -> Option<String> {
 #[test]
 fn golden_replay_on_the_fixture() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
+    let mut store = av2_store::Store::create(
+        &dir.path().join("db"),
+        av2_store::Config { seg_bytes: 1 << 20, prealloc: false, ..av2_store::Config::default() },
+    )
+    .unwrap();
     let loaded = api::fixture::load_store(&mut store, &golden().join("v1-20261128")).unwrap();
     let consistent: HashMap<String, bool> = loaded.fixture_keys.iter().cloned().collect();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
@@ -55,7 +59,9 @@ fn golden_replay_on_the_fixture() {
     if let Ok(o) = api::openings::Openings::load(&catalogue, None) {
         st.openings = Some(Arc::new(o));
     }
-    let addr = api::start(Arc::new(st), "127.0.0.1:0", 2).unwrap();
+    // Stopped when the test ends, before `dir` goes (nothing may map the store).
+    let running = api::start_stoppable(Arc::new(st), "127.0.0.1:0", 2).unwrap();
+    let addr = running.addr;
     let mut transport = HttpTransport::new(&format!("http://{addr}"), 0.0, Duration::from_secs(30));
     let normalize = Rules::load(&golden().join("normalize.json")).unwrap();
     let records = read_records(&golden().join("v1-20261128/responses.jsonl.gz")).unwrap();

@@ -51,7 +51,11 @@ fn multipart(fields: &[(&str, &str)], file: &[u8]) -> Req {
 #[test]
 fn a_verified_certificate_closes_the_position() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
+    let mut store = av2_store::Store::create(
+        &dir.path().join("db"),
+        av2_store::Config { seg_bytes: 1 << 20, prealloc: false, initial_positions: 4096, shard_bits: 4, ..av2_store::Config::default() },
+    )
+    .unwrap();
     let new = av2_expand::NewPosition::from_fen(FEN).unwrap();
     let mut batch = store.batch();
     let (pos, created) = av2_expand::get_or_create_position(&mut batch, &new, None).unwrap();
@@ -95,5 +99,9 @@ fn a_verified_certificate_closes_the_position() {
     let r = api::handle(&st, &multipart(&submit, &blob)).unwrap();
     assert_eq!(String::from_utf8_lossy(&r.body), r#"{"ok": true, "dup": true}"#);
 
-    let _ = (svc, dir);
+    // The state (which holds the service and the accounts file) before the
+    // directory: Windows cannot delete files still open or mapped.
+    drop(st);
+    drop(svc);
+    drop(dir);
 }

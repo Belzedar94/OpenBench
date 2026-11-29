@@ -20,8 +20,18 @@ const REFERENCE: &[u8] = b"a reference engine";
 struct Server {
     db: std::path::PathBuf,
     base: String,
-    _dir: tempfile::TempDir,
+    /// Dropped first: stops the server, which holds the service.
+    _api: api::Running,
     svc: Arc<api::Svc>,
+    /// Dropped last, once nothing maps the store (Windows cannot delete a
+    /// mapped file: a leftover store used to stay in %TEMP%).
+    _dir: tempfile::TempDir,
+}
+
+/// A small store: no preallocated segments, room for a few thousand
+/// positions (the default reserves about 340 MB per test).
+fn small_store() -> av2_store::Config {
+    av2_store::Config { seg_bytes: 1 << 20, prealloc: false, initial_positions: 4096, shard_bits: 4, ..av2_store::Config::default() }
 }
 
 fn server(gate: bool) -> Server {
@@ -30,7 +40,7 @@ fn server(gate: bool) -> Server {
 
 fn server_with(gate: bool, customize: impl FnOnce(&mut ApiState, &std::path::Path)) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    let store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
+    let store = av2_store::Store::create(&dir.path().join("db"), small_store()).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     let (queue, stale) = api::install_publisher(&mut rules);
     let svc: Arc<api::Svc> =
@@ -47,8 +57,8 @@ fn server_with(gate: bool, customize: impl FnOnce(&mut ApiState, &std::path::Pat
     st.gate = av2_queue::gate::GateFiles::new(&policy, &engines);
     customize(&mut st, dir.path());
     api::start_flusher(svc.clone(), stale);
-    let addr = api::start(Arc::new(st), "127.0.0.1:0", 2).unwrap();
-    Server { base: format!("http://{addr}"), db: dir.path().join("db"), _dir: dir, svc }
+    let api = api::start_stoppable(Arc::new(st), "127.0.0.1:0", 2).unwrap();
+    Server { base: format!("http://{}", api.addr), db: dir.path().join("db"), _api: api, svc, _dir: dir }
 }
 
 fn settings(gate: bool) -> Settings {
