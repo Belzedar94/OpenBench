@@ -349,7 +349,14 @@ impl PipelineRules {
             return Err(RulesError::Rejected(format!("no position {}", l.pos)));
         }
         if !g.core(l.pos).is_open() {
-            // EXP-2.7: nothing is written; the requests it covers are still absorbed.
+            // EXP-2.7: nothing is written to the graph; the requests it covers are
+            // still absorbed.  The search is still logged: the facts are the record
+            // of every payload v2 accepted (v1 enqueues and applies this submit too:
+            // task COMPLETED, credit, nodes), and the rollback replays them
+            // (docs/ops.md 10).
+            if let Some(f) = &l.fact {
+                facts.push(Fact::SearchLanded((**f).clone()));
+            }
             self.queue_apply(g, &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter }, facts);
             return Ok(PipelineOutput::AlreadyClosed);
         }
@@ -864,11 +871,14 @@ mod tests {
             arbiter: 1,
             now: 3_000,
             analysis: None,
-            fact: None,
+            fact: Some(Box::new(av2_facts::SearchLanded { task: 77, position: "k".into(), ..Default::default() })),
         };
+        facts.clear();
         let out = rules.apply(&mut g, &[PipelineInput::Landing(Box::new(l))], &mut facts).unwrap();
         assert_eq!(out[0], PipelineOutput::AlreadyClosed);
         assert_eq!(g.core(PosId(1)), before);
         assert!(g.ext(PosId(1)).is_none());
+        // The accepted payload is still on record (the rollback replays it).
+        assert!(facts.iter().any(|f| matches!(f, Fact::SearchLanded(s) if s.task == 77)));
     }
 }

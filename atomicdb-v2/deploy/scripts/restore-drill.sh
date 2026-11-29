@@ -81,6 +81,21 @@ if [ -n "$archive" ] && [ -d "$archive" ]; then
   fi
 fi
 
+# The projection: the copy restored with the graph (or the newest av2-meta
+# snapshot) opens and passes SQLite's quick_check.
+meta=""
+if [ -f "$copy/meta.sqlite" ]; then
+  meta="$copy/meta.sqlite"
+elif [ "$from" = restic ]; then
+  R restore latest --tag av2-meta --target "$work/m" --quiet 2>/dev/null || true
+  meta=$(find "$work/m" -name meta.sqlite -print -quit 2>/dev/null || true)
+fi
+meta_check="absent"
+if [ -n "$meta" ]; then
+  meta_check=$(python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("PRAGMA quick_check").fetchone()[0])' "$meta" 2>&1 | tail -n 1)
+  [ "$meta_check" = ok ] || problems+=("meta.sqlite fails quick_check: $meta_check")
+fi
+
 # The live service is ahead of (or equal to) the copy.
 live_last=$(admin GET /status 2>/dev/null | json_get last_seq || true)
 if [ -n "$live_last" ] && [ "$live_last" -lt "$copy_last" ]; then
@@ -88,14 +103,15 @@ if [ -n "$live_last" ] && [ "$live_last" -lt "$copy_last" ]; then
 fi
 
 ok=true; [ ${#problems[@]} -eq 0 ] || ok=false
-verdict=$(python3 - "$work/verify.json" "$ok" "$from" "$ckpt" "$copylog_first" "$arch_first" "$arch_last" "$live_last" "$(( $(date +%s) - t0 ))" "${problems[@]+"${problems[@]}"}" <<'EOF'
-import json, sys
+verdict=$(AV2_META_CHECK="$meta_check" python3 - "$work/verify.json" "$ok" "$from" "$ckpt" "$copylog_first" "$arch_first" "$arch_last" "$live_last" "$(( $(date +%s) - t0 ))" "${problems[@]+"${problems[@]}"}" <<'EOF'
+import json, os, sys
 v = json.load(open(sys.argv[1]))
 a = sys.argv
 print(json.dumps({"stage": "restore_drill", "ok": a[2] == "true", "from": a[3],
                   "backup_checkpoint_seq": int(a[4] or 0), "copy_log_first_seq": a[5] or None,
                   "archive_first_seq": a[6] or None, "archive_last_seq": a[7] or None,
                   "live_last_seq": a[8] or None, "seconds": int(a[9]),
+                  "meta_sqlite": os.environ.get("AV2_META_CHECK"),
                   "problems": a[10:], "verify": v}, sort_keys=True))
 EOF
 )

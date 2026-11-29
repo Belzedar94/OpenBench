@@ -189,14 +189,27 @@ refuses to start inside `AV2_QUIET_WINDOWS`, default 04:30-07:15):
    it to the day's new segments.
 3. `restic backup --tag av2-graph backup/graph-<stamp>` every
    `AV2_RESTIC_GRAPH_EVERY_DAYS` days (7), or with `--ship-graph`.
-4. Local copies beyond `AV2_BACKUP_KEEP` (2) are deleted, oldest first.
+4. `meta.sqlite` (the projection: task history, events, notices, names,
+   leaderboards; projection.md) copied next to the graph copy with SQLite's
+   online backup (consistent while the projector writes, `quick_check`ed)
+   and shipped every day, tag `av2-meta`. It can be rebuilt from the v1
+   export + the archive, but that takes hours; the copy is the fast path.
+5. The one-time v1 CSV export the projection was imported from
+   (`AV2_V1_EXPORT`, projection.md 7) shipped once, tags `av2-v1-export` and
+   `av2-keep` (again only if its listing changes), so the history v1 kept
+   survives after v1's own backups age out. Keep it on disk until v1 is
+   retired.
+6. Local copies beyond `AV2_BACKUP_KEEP` (2) are deleted, oldest first.
 
 restic is production's: `/root/restic_env.sh` (repository on the Storage
 Box over SFTP port 23, password file in `/root/.config/restic`, the same
 `--limit-upload 60000` as `offsite_backup.sh`). Retention needs nothing new:
 `offsite_backup.sh` runs `forget --prune --keep-daily 7 --keep-weekly 4`
 over the whole repository every day, grouped by host and paths, so the v2
-snapshots get 7 daily + 4 weekly. Add `/etc/atomicdb-v2` to
+snapshots get 7 daily + 4 weekly. `keep-daily` keeps the newest snapshot of each
+group, so the single v1-export snapshot is never forgotten; to make that explicit,
+add `--keep-tag av2-keep` to that `forget` line (a change to production's
+script, not made here). Add `/etc/atomicdb-v2` to
 `offsite_backup.sh`'s path list at install time (it already ships
 `/etc/systemd/system` and `/etc/nginx`).
 
@@ -242,7 +255,9 @@ readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
    first frame, no gap before the copy's first log frame): the facts alone
    would rebuild everything;
 4. checks the live service is not behind the copy (`/status`);
-5. appends one JSON verdict to `drills/drills.jsonl`, deletes the scratch.
+5. checks the `meta.sqlite` copy (restored with the graph copy, or the newest
+   `av2-meta` snapshot) with SQLite's `quick_check`;
+6. appends one JSON verdict to `drills/drills.jsonl`, deletes the scratch.
 
 `av2-ops restore-verify` exits 1 on any problem; its report gives the
 recovery numbers (`frames_replayed`, `torn_tail_bytes`, `recovery_ms`), the
@@ -258,8 +273,17 @@ also its dry run):
 - the store loaded from a restored backup and checked (plan 8.1-8.3);
 - v2 following v1 and seconds behind: `atomicdb-v2-follow` active (plan 7.4,`av2-follow`), its cursor in the store's log (`av2-ops follow-cursor --store`); the script refuses without a cursor unless `--no-follow-check` (rehearsals only);
 - `atomicdb-v2` NOT running (the follower owns the store), `atomicdb-v2-web` active, the listener answering, av2-web answering `/atomicdb/`;
-- nginx mode `v1`, `nginx -t` clean, a graph copy younger than 26 h, 50 GB
-  free;
+- nginx mode `v1`, `nginx -t` clean, a graph copy younger than 26 h;
+- **disk**: free space of at least twice the graph plus 10 GB. A checkpoint
+  keeps every log segment written since the previous one (up to
+  `ckpt_bytes`, 256 MB) and writes the archive; a key-map compaction writes a
+  new arena beside the old one; graph files grow in 1 GiB steps; a backup
+  copies the whole graph (`/status.graph_bytes`);
+- **memory**: the writer's budget is `MemoryHigh=24G` (`AV2_MEM_CAP_GB`),
+  with ~14 GB taken from the start and ~0.5 GB more a day as measured on the
+  box; the preflight reads the follower's `MemoryCurrent` and refuses with
+  less than `AV2_MEM_MIN_DAYS` (30) days of headroom at that rate (raise the
+  cap, or plan the next box, first);
 - not in the pg_dump window (04:30-07:15 UTC) nor in minutes :02-:08;
 - the owner's go (plan 9, phase 6), and the API changes announced on
   Discord (decisions listed in api-contract.md 10).
@@ -391,12 +415,11 @@ workers' submits for them get `stale-lease`/`not-leased` from v1 and the
 tasks are leased again. Searches and the closures they cause are the bulk
 of the work and are replayed; the rest is listed for the owner.
 
-**Found while writing it**: `pipeline.rs` logs no `SearchLanded` fact for a
-landing on a position that was already closed (EXP-2.7: only the queue
-record of the absorption). v1 still enqueues and applies such a submit
-(task COMPLETED, credit, nodes). For the facts to be the system of record
-and for the rollback to replay every accepted payload, the landing's fact
-should be logged in that branch too (owner of `av2-server/pipeline.rs`).
+**Searches on positions already closed** (EXP-2.7): the writer logs their
+`SearchLanded` fact too (nothing is written to the graph), so the rollback
+replays them; v1 applies such a job as it applies a submit on a closed
+position (task COMPLETED, job DONE, credit; test
+`test_a_search_on_an_already_closed_position_is_replayed`).
 
 ## 11. Rehearsal
 
@@ -484,3 +507,52 @@ the job `api_submit` writes for the same form; odd values parsed like the
 view; idempotence; v2 tasks; positions from FEN; `--inline` applies with
 v1's code; the required max task id). CI adds the nginx test, shellcheck
 and `systemd-analyze verify`.
+
+## 13. Production's nightly dump (proposal, not applied)
+
+Read-only findings of 29-Nov-2026 (`/root/backup_dbs.sh`,
+`/root/pgdump_to_restic.sh`, their logs):
+
+- The streamed `pg_dump --format=custom atomicdb | restic backup --stdin`
+  ran 04:40:33 to 08:18:01: **38.2 GB in 3 h 37 min, 2.9 MB/s**, past the
+  07:15 off-site run (which waits for it up to 3 h). The database is 255 GB.
+- `--format=custom` compresses with zlib at its default level on **one
+  core**; restic then tries to compress already-compressed data. The box has
+  12 threads, the restic repository is format **version 2** (compression
+  supported), and `zstd` is installed; `pg_dump` is 16.15 (zstd support in
+  the custom format).
+- **Today's off-site backup failed**: `offsite_backup.log` ends with
+  "repository is already locked by PID 1244007 ... lock was created at
+  2026-11-29 08:18:13". 08:18 is the dump's verification step
+  (`R dump SNAP /atomicdb-pg.dump | head -c 256MiB | pg_restore --list`):
+  `head` closes the pipe after 256 MiB and the `restic dump` still holding its
+  lock outlived the check, so the 07:15 run (started at 08:18 when the flock
+  freed) found the repository locked.
+
+Proposal, in order (each needs the owner's go; measure 1 first):
+
+1. **Measure** at a quiet hour, idle I/O, read-only:
+   `pg_dump -Fc -Z0 atomicdb | pv -a > /dev/null` (how fast Postgres can
+   stream when nothing compresses) and the same with `-Z zstd:1`. This says
+   whether the night is CPU-bound (zlib on one core, likely) or bound by
+   md2, which is 85% busy on average.
+2. **`pg_dump -Fc -Z0` + restic's compression** (`restic backup --stdin
+   --compression auto`): zstd on several cores inside restic, and, because
+   the stream is no longer compressed, restic's content-defined chunking
+   deduplicates it against last night's dump, so only changed chunks go to
+   the Storage Box (today every night uploads all 38 GB). The TOC check, the
+   size guard (restore size becomes the raw size: the first night passes the
+   90% guard trivially, later nights compare like with like) and `restic dump |
+   pg_restore` restores keep working unchanged. Drop-in change: one argument
+   in `backup_dbs.sh` (`--format=custom` -> `--format=custom --compress=0`)
+   and `--compression auto` in `pgdump_to_restic.sh`.
+   Smaller step if 2 is not wanted: `--compress=zstd:1` (several times faster
+   than zlib-6 on one core, no cross-night deduplication).
+3. **The lock**: two small changes. In `pgdump_to_restic.sh`, read the first
+   256 MiB of the archive into a file (`timeout 600 R dump SNAP FILE | head
+   -c 268435456 > "$work/head.dump"`, then `pg_restore --list` on that file)
+   so the check cannot leave a `restic dump` behind holding the lock. In
+   `offsite_backup.sh`, run `R unlock` first (it removes only stale locks:
+   those of processes that no longer exist on this host) and retry the
+   `restic backup` once after 10 minutes on "repository is already locked".4. Not proposed: `--format=directory -j N` (parallel, but needs the local
+   dump space that disk1128 freed).

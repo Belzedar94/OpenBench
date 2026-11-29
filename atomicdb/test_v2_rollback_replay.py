@@ -208,6 +208,25 @@ class ReplayTests(TestCase):
         self.a.refresh_from_db()
         self.assertEqual(self.a.visits, 1)
 
+    def test_a_search_on_an_already_closed_position_is_replayed(self):
+        # v2 logs it (EXP-2.7: nothing written to the graph); v1 enqueues and
+        # applies it as api_submit would: task COMPLETED, job DONE, credit.
+        Position.objects.filter(key=self.a.key).update(
+            status='WHITE_WIN', closure='MINIMAX')
+        task = AnalysisTask.objects.create(
+            position=self.a, generation=0, budget_nodes=1_000_000,
+            state='LEASED', machine='m1')
+        entry = self._entry(16, task.id, self.a, self._form(self.a, task.id))
+        rows = self._run([entry], '--v1-max-task-id', str(task.id),
+                         '--inline')
+        self.assertEqual(rows[0]['result'], 'replayed', rows)
+        self.assertTrue(rows[0]['applied'], rows)
+        self.assertEqual(IngestJob.objects.get(task=task).state, 'DONE')
+        task.refresh_from_db()
+        self.assertEqual((task.state, task.delivered_by), ('COMPLETED', 'w'))
+        self.a.refresh_from_db()
+        self.assertEqual(self.a.status, 'WHITE_WIN')
+
     def test_a_missing_max_task_id_is_refused(self):
         from django.core.management.base import CommandError
         path = os.path.join(self.tmp.name, 'x.jsonl')

@@ -38,7 +38,8 @@ ExecStart=/opt/atomicdb-v2/current/bin/av2-server \
     --max-batch ${AV2_MAX_BATCH} \
     --rules ${AV2_RULES} \
     --backup-root ${AV2_BACKUP_ROOT} \
-    --perf-dir ${AV2_PERF_DIR}
+    --perf-dir ${AV2_PERF_DIR} \
+    --meta ${AV2_META}
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60
