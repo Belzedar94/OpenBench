@@ -79,3 +79,73 @@ fn the_projection_follows_the_writer_and_restarts() {
     drop(projection);
     svc.shutdown();
 }
+
+/// The people door: page and tool writes through the writer, reflected by
+/// the projection; the writer's state reloads from the projection.
+#[test]
+fn people_writes_reach_the_projection() {
+    use av2_facts::meta::MetaOp;
+    use av2_server::people::{PeopleInput, PeopleState};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store");
+    let meta = dir.path().join("meta.sqlite");
+    let store = av2_store::Store::create(&db, cfg()).unwrap();
+    let rules = PipelineRules::with_defaults(PosId(0));
+    let people = rules.people.clone();
+    let svc: Arc<Service<PipelineInput, PipelineOutput>> =
+        Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None, ..Default::default() }).unwrap();
+    let mut pcfg = ProjectionConfig::new(meta.clone(), db.clone());
+    pcfg.poll = Duration::from_millis(5);
+    let projection = Projection::start(pcfg, svc.reader()).unwrap();
+    let k = |c: char| c.to_string().repeat(64);
+    let send = |i: PeopleInput| match svc.submit_wait(PipelineInput::People(Box::new(i))).unwrap() {
+        av2_server::Ack { output: PipelineOutput::People(o), seq, .. } => (o, seq),
+        a => panic!("{:?}", a.output),
+    };
+    let m = |op: MetaOp| PeopleInput::Meta { now: NOW, op };
+    let (o, _) = send(PeopleInput::ProposeCampaign {
+        now: NOW,
+        name: "Nf3 line".into(),
+        root: k('a'),
+        line_san: "1.Nf3".into(),
+        proposed_by: "eve".into(),
+        token: "tok".into(),
+        ip: String::new(),
+    });
+    let id = o.campaign.unwrap();
+    for t in ["v1", "v2", "v1"] {
+        send(m(MetaOp::CampaignVote { campaign: id, token: t.into(), name: String::new() }));
+    }
+    send(m(MetaOp::CampaignState { id, state: "ACTIVE".into() }));
+    send(m(MetaOp::TrustAdd { username: "math_god".into(), note: String::new() }));
+    send(m(MetaOp::WatchKey { key: k('a'), source: "community".into(), added: None }));
+    send(m(MetaOp::NotifyPref { account: "alice".into(), notify_ready: false }));
+    send(m(MetaOp::NameSuggest {
+        id: Some(1),
+        key: k('b'),
+        proposed_name: "The Wolf".into(),
+        kind: "NEW".into(),
+        previous_name: String::new(),
+        comment: String::new(),
+        suggested_by: "alice".into(),
+        ip: "1.2.3.4".into(),
+        line: String::new(),
+    }));
+    send(m(MetaOp::NameResolve { id: 1, status: "APPROVED".into(), resolved_by: "mod".into() }));
+    let (o, seq) = send(PeopleInput::notices_seen(NOW, "alice", Some(&k('b'))));
+    assert!(o.logged());
+
+    assert!(projection.wait_for(seq, Duration::from_secs(10)), "{:?}", projection.status());
+    let r = projection.reader();
+    let c = r.campaign(id).unwrap().unwrap();
+    assert_eq!((c.state.as_str(), c.votes), ("ACTIVE", 2));
+    assert_eq!(r.trusted().unwrap(), vec!["math_god".to_string()]);
+    assert_eq!(r.watched_keys().unwrap()[0].0, k('a'));
+    assert!(!r.notify_ready("alice").unwrap());
+    assert_eq!(r.community_names().unwrap().names[&k('b')].name, "The Wolf");
+    assert!(r.skipped().unwrap().is_empty());
+    // A restarted writer would load the same state from the projection.
+    assert_eq!(PeopleState::load(&r).unwrap(), *people.read().unwrap());
+    drop(projection);
+    svc.shutdown();
+}

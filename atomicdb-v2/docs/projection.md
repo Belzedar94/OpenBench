@@ -129,12 +129,48 @@ stamps.
    - the hourly `progress` and `main_line`;
    - `root_extreme` and `root_record`.
 
-   Today the writer has no state for any of them: the trust set is an input
-   of the preparers, campaign votes are not loaded, and there are no
-   extremes, snapshots or watched keys. Whoever adds that state logs it
-   through `meta_fact`. Until then those tables keep their imported rows.
+   These go through the people door (below). The writer keeps campaigns,
+   trust and watched keys in `PeopleState`. The hourly snapshots and the
+   extremes are measured outside the writer, because a snapshot scans the
+   graph, and the measurer hands them in as rows.
 4. For every landing, the queue's `landed` input or the pipeline's
    `SEARCH_LANDED` record: either one triggers the notifications. Done.
+
+**The people door** (`av2-server/src/people.rs`, `PipelineInput::People`).
+Every page or tool write of the people side is one writer input, and the
+writer logs it as one `Meta` fact:
+
+```rust
+use av2_server::people::PeopleInput;
+use av2_facts::meta::MetaOp;
+svc.submit_wait(PipelineInput::People(Box::new(PeopleInput::notices_seen(now, user, Some(key)))));  // explorer visit; None = the button
+svc.submit_wait(PipelineInput::People(Box::new(PeopleInput::Meta { now, op: MetaOp::NotifyPref { account, notify_ready } })));
+svc.submit_wait(PipelineInput::People(Box::new(PeopleInput::ProposeCampaign { now, name, root, line_san, proposed_by, token, ip })));
+// -> PipelineOutput::People(PeopleOutput { status, campaign })
+```
+
+Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
+`PipelineRules::people`). They are logged only when they change something:
+
+| Op | Logged when | Otherwise `status` |
+|---|---|---|
+| `ProposeCampaign` | the name is new and no open campaign has the root; the writer assigns the id | `duplicate-name`, or `exists` with the open campaign's id |
+| `campaign_state` | the campaign exists and the state is one of the four | `unknown-campaign`, `bad-state` |
+| `campaign_vote` | the token has not voted for it | `already-voted`, `unknown-campaign` |
+| `campaign_unvote` | the token had voted for it | `not-voted`, `unknown-campaign` |
+| `watch_key` | the key is not watched yet | `exists` |
+| `trust_add`, `trust_remove` | always | |
+
+Every other op is logged as given: `notices_seen`, `notify_pref`, the
+`name_*` and `route_*` ops, flags and hides (`name_flag`,
+`name_flag_update`, and `name_suggest` with kind `HIDE` or `DEL`),
+`progress`, `main_line`, `root_extreme`, `root_record` and the claims. The
+HTTP layer has already validated those, as v1's views do. An op this build
+does not know answers `unsupported`.
+
+At startup, once the projection has caught up with the log, the writer
+reloads its state with `PeopleState::load(&meta_reader)`. Facts logged after
+that are applied with `PeopleState::replay`.
 
 **Other `Opaque` kinds the projector reads:**
 
