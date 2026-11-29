@@ -20,6 +20,8 @@
 //! `--meta FILE` (with `--rules pipeline` or `landing`) runs the relational
 //! projection beside the writer: `meta.sqlite` follows the log, and its
 //! gauges (`av2_projection_*`) are on `/metrics` (`projection.rs`).
+//! `--measure` (with `--meta`, after the cut-over) also runs v1's hourly
+//! capture and keeps the root extremes (`measure.rs`).
 //! `--claims edge` switches the store to claims on edges (owner decision D4,
 //! `docs/landing.md` section 5; one flag in the store's control block that
 //! the writer and every reader follow), `--claims child` back to v1's.
@@ -187,9 +189,11 @@ fn main() {
         }
         #[cfg(feature = "api")]
         let api = api_main::prepare(&mut rules);
+        let (proofs, people_state) = (rules.proofs.clone(), rules.people.clone());
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         register_projection(&svc, _projection.as_ref());
+        let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
         #[cfg(feature = "web")]
@@ -226,6 +230,35 @@ fn open_projection(store: &Store, db: &std::path::Path) -> Option<Arc<av2_server
     }
     eprintln!("av2-server: projection {meta} caught up (applied frame {})", p.status().applied_seq);
     Some(Arc::new(p))
+}
+
+/// `--measure`: v1's hourly capture and the root extremes (`measure.rs`),
+/// handed to the writer as people-door ops.  Needs `--meta`.  Only after the
+/// cut-over: while the v1 follower mirrors v1's own rows, nothing else may
+/// write them.
+fn start_measurer(
+    svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
+    projection: Option<&Arc<av2_server::projection::Projection>>,
+    proofs: av2_proof::SharedProofs,
+    people: av2_server::people::SharedPeople,
+) -> std::thread::JoinHandle<()> {
+    use av2_server::measure::{Measurer, spawn};
+    use av2_server::pipeline::PipelineOutput;
+    let Some(p) = projection else {
+        eprintln!("error: --measure needs --meta");
+        std::process::exit(2)
+    };
+    let weak = Arc::downgrade(svc);
+    let submit = Box::new(move |i: av2_server::people::PeopleInput| -> Result<av2_server::people::PeopleOutput, String> {
+        let s = weak.upgrade().ok_or("service stopped")?;
+        match s.submit_wait(PipelineInput::People(Box::new(i)))?.output {
+            PipelineOutput::People(o) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    });
+    let m = Arc::new(Measurer::new(svc.reader(), p.reader(), proofs, people, submit));
+    eprintln!("av2-server: measuring the hourly capture and the root extremes");
+    spawn(m, Arc::new(AtomicBool::new(false))).expect("measure thread")
 }
 
 /// The projection's gauges on `/metrics` (`projection.rs`).

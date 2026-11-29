@@ -17,6 +17,7 @@ pub mod explain;
 pub mod follow;
 pub mod http;
 pub mod landing;
+pub mod measure;
 pub mod metrics;
 pub mod mirror;
 pub mod moderation;

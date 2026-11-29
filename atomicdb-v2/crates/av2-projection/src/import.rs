@@ -468,6 +468,7 @@ const SPECS: &[Spec] = &[
         ],
         optional_cols: &["status"],
     },
+    Spec { file: "requestfirst.csv", table: "request_first", cols: &[("key", "key", Text), ("first", "first", Ts0)], optional_cols: &[] },
     Spec {
         file: "watchedkey.csv",
         table: "watched_key",

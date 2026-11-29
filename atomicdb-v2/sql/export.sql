@@ -89,11 +89,13 @@ SET extra_float_digits = 3;  -- time_invested round-trips exactly
 \copy (SELECT * FROM atomicdb_mainlinesnapshot ORDER BY bucket_start) TO 'mainlinesnapshot.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_rootextreme) TO 'rootextreme.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_rootrecord ORDER BY id) TO 'rootrecord.csv' WITH (FORMAT csv, HEADER true)
+-- RequestLog reduced to the first request of each position (request_first).
+\copy (SELECT position_id AS key, MIN(created) AS first FROM atomicdb_requestlog GROUP BY position_id) TO 'requestfirst.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_watchedkey) TO 'watchedkey.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_alicegame ORDER BY id) TO 'alicegame.csv' WITH (FORMAT csv, HEADER true)
 -- Not exported (docs/projection.md, "dropped"): ingestjob (below, replay
 -- only), propagationseed, proofnode, plannershadowcycle, plannershadowpick,
--- requestlog, apirequestlog.
+-- apirequestlog (requestlog only as requestfirst.csv above).
 
 -- The raw search payloads are the facts of the whole-history replay (plan
 -- section 7.3); 6.2M rows, ~8 GB: export separately when needed.

@@ -398,6 +398,13 @@ CREATE TABLE IF NOT EXISTS root_record (
     captured_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS root_record_key_at ON root_record(key, at);
+-- RequestLog, reduced to what any reader asks of it: the first request of
+-- each position (`metrics.human_close_latency`).  From the queue's
+-- `req:<ip>:<pos>` receipts, and imported as `MIN(created)` per position.
+CREATE TABLE IF NOT EXISTS request_first (
+    key   TEXT PRIMARY KEY,
+    first INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS watched_key (
     key    TEXT PRIMARY KEY,
     source TEXT NOT NULL,

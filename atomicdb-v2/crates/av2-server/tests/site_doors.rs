@@ -225,14 +225,19 @@ fn the_position_box() {
     // Two kings per side is not a position, and the page says why.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "rnbqqbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -")], None));
     assert_eq!(r.status, 400);
-    assert!(text(&r).contains("That FEN was not accepted:\n<strong>an atomic position needs exactly one king per side</strong>"), "{}", text(&r));
+    assert!(
+        text(&r).contains("That FEN was not accepted:\n<strong>an atomic position needs exactly one king per side</strong>"),
+        "{}",
+        text(&r)
+    );
     // A word that is no opening, no FEN and no PGN.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "Zzyzx Gambit")], None));
     assert_eq!(r.status, 400);
     assert!(text(&r).contains("No opening is called &quot;Zzyzx Gambit&quot; yet, and it is not a FEN or a PGN either."), "{}", text(&r));
     // A PGN lands on the end of its line (seeded).
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. e4 e5 2. Nf3")], None));
-    let after = av2_chess::apply_move(&av2_chess::apply_move(&av2_chess::apply_move(START, "e2e4").unwrap(), "e7e5").unwrap(), "g1f3").unwrap();
+    let after =
+        av2_chess::apply_move(&av2_chess::apply_move(&av2_chess::apply_move(START, "e2e4").unwrap(), "e7e5").unwrap(), "g1f3").unwrap();
     let k = T::key_of(&after);
     assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{k}/")));
     assert!(t.exists(&k));
@@ -372,7 +377,8 @@ fn the_multi_select() {
     assert_eq!(body(&r)["moves"][0]["status"], "already-queued");
     // A move back into the page's line is blocked (the knights' dance).
     let back = t.walk(&["g1f3", "g8f6", "f3g1"]);
-    let r = t.send(&post(&format!("/atomicdb/request-moves/{back}/"), &[("moves", "f6g8"), ("route", "g1f3,g8f6,f3g1")], Some("ana-session")));
+    let r =
+        t.send(&post(&format!("/atomicdb/request-moves/{back}/"), &[("moves", "f6g8"), ("route", "g1f3,g8f6,f3g1")], Some("ana-session")));
     assert_eq!(body(&r)["moves"][0]["status"], "blocked", "{}", text(&r));
 }
 
@@ -521,7 +527,11 @@ fn door_timings() {
         assert_eq!(r.status, 200, "{}", text(&r));
     }
     let s = std::time::Instant::now();
-    let r = t.send(&post(&format!("/atomicdb/request-moves/{start}/"), &[("moves", "a2a3,b2b3,c2c3,h2h3,a2a4,b2b4,c2c4,h2h4")], Some("ana-session")));
+    let r = t.send(&post(
+        &format!("/atomicdb/request-moves/{start}/"),
+        &[("moves", "a2a3,b2b3,c2c3,h2h3,a2a4,b2b4,c2c4,h2h4")],
+        Some("ana-session"),
+    ));
     let moves = s.elapsed().as_secs_f64() * 1e3;
     assert_eq!(r.status, 200);
     let s = std::time::Instant::now();
