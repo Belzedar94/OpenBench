@@ -33,11 +33,12 @@ use crate::pages::{
     shell::{Assets, Identity, Rendered, User},
 };
 use crate::read::{PageKind, SiteRead};
+use crate::write::{MetaWrite, QueueAnswer, QueueWrite, SiteWrite, WriteError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri, header};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -110,6 +111,8 @@ pub struct StaticFile {
 pub struct AppState {
     pub site: Arc<dyn SiteRead>,
     pub sessions: Arc<dyn Sessions>,
+    /// The site's own write doors (`write.rs`), when the writer is here.
+    pub writer: Option<Arc<dyn SiteWrite>>,
     pub assets: Assets,
     pub cache: PageCache,
     pub statics: HashMap<String, StaticFile>,
@@ -382,9 +385,43 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let k = r.param(0);
     let route = route_of(&r.query);
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
-        Some(e) => (pages::explore::render(e, &route), StatusCode::OK),
+        Some(e) => match &r.user {
+            // A signed-in visitor's own parts (`pages::viewer`).
+            Some(u) => {
+                let viewer = pages::explore::Viewer {
+                    v: s.site.viewer(k, &u.username, u.is_staff),
+                    receipt: pages::contributor::queue_receipt(&r.query, true),
+                };
+                (pages::explore::render_for(e, &route, Some(&viewer)), StatusCode::OK)
+            }
+            None => (pages::explore::render(e, &route), StatusCode::OK),
+        },
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
+}
+
+/// v1 `notifications.mark_position_seen`: a signed-in visit to a position
+/// marks its notices seen.  A writer input (a `notices_seen` meta op), only
+/// when the account has an unseen notice there, so an ordinary page view
+/// writes nothing.
+fn mark_visit(s: &AppState, user: &User, key: &str) {
+    let Some(w) = &s.writer else { return };
+    if s.site.notices(user.id).rows.iter().any(|n| n.key == key && !n.seen) {
+        let _ = w.meta(MetaWrite::NoticesSeen { username: user.username.clone(), key: Some(key.to_string()) });
+    }
+}
+
+/// The explorer route for this visitor: signed in, a page of its own (one
+/// cache entry per account and URL, the anonymous copy stays shared).
+fn explore_req(s: &AppState, h: &HeaderMap, uri: &Uri, q: HashMap<String, String>, key: String, output: Output) -> (Route, Req) {
+    let user = identity(s, h, uri).user;
+    if let Some(u) = &user {
+        mark_visit(s, u, &key);
+    }
+    let policy = if user.is_some() { Policy::PerAccount } else { Policy::Fresh };
+    let mut r = req(uri, q, vec![key]);
+    r.user = user;
+    (Route { kind: PageKind::Explorer, render: render_explore, output, policy }, r)
 }
 
 async fn explore(
@@ -394,8 +431,8 @@ async fn explore(
     h: HeaderMap,
     uri: Uri,
 ) -> Response<Body> {
-    let route = Route { kind: PageKind::Explorer, render: render_explore, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, q, vec![key]))
+    let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
+    serve(&s, &h, &uri, route, r)
 }
 
 /// `nav/explore/<key>/`: the explorer page as JSON, for explore-nav.js.
@@ -406,10 +443,174 @@ async fn nav_explore(
     h: HeaderMap,
     uri: Uri,
 ) -> Response<Body> {
-    let mut r = req(&uri, q, vec![key]);
+    let (route, mut r) = explore_req(&s, &h, &uri, q, key, Output::Nav);
     r.path = r.path.replacen("/atomicdb/nav/", "/atomicdb/", 1);
-    let route = Route { kind: PageKind::Explorer, render: render_explore, output: Output::Nav, policy: Policy::Fresh };
     serve(&s, &h, &uri, route, r)
+}
+
+// ---------------------------------------------------------------- write doors
+
+/// A POST form body (`application/x-www-form-urlencoded`).
+fn form(body: &Bytes) -> HashMap<String, String> {
+    url_decode_pairs(body)
+}
+
+fn url_decode_pairs(body: &[u8]) -> HashMap<String, String> {
+    let s = String::from_utf8_lossy(body);
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let dec = |v: &str| {
+        let b = v.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                    (Some(h1), Some(h2)) => {
+                        out.push(h1 * 16 + h2);
+                        i += 3;
+                        continue;
+                    }
+                    _ => out.push(b'%'),
+                },
+                c => out.push(c),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    s.split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| kv.split_once('=').map(|(k, v)| (dec(k), dec(v))).unwrap_or((dec(kv), String::new())))
+        .collect()
+}
+
+fn json_response(status: StatusCode, v: serde_json::Value) -> Response<Body> {
+    let mut r = (status, Json(v)).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn busy(e: WriteError) -> Response<Body> {
+    let mut r = json_response(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"status": "busy", "error": format!("{e:?}")}));
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    r
+}
+
+/// What every queue door checks first (v1): a session (else to the login,
+/// or 401 JSON for the settings switch) and Django's CSRF.
+enum Gate {
+    Ok(User, HashMap<String, String>),
+    Answer(Response<Body>),
+}
+
+fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) -> Gate {
+    let f = form(body);
+    let hv = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let cookie_hdr = hv(header::COOKIE).unwrap_or_default();
+    let token = f.get("csrfmiddlewaretoken").cloned().or_else(|| h.get("x-csrftoken").and_then(|v| v.to_str().ok()).map(str::to_string));
+    if !crate::write::csrf_ok(
+        cookie(&cookie_hdr, "csrftoken"),
+        token.as_deref(),
+        hv(header::ORIGIN).as_deref(),
+        hv(header::REFERER).as_deref(),
+        &s.assets.origin,
+    ) {
+        return Gate::Answer(
+            Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default(),
+        );
+    }
+    match identity(s, h, uri).user {
+        Some(u) => Gate::Ok(u, f),
+        None if json_401 => Gate::Answer(json_response(StatusCode::UNAUTHORIZED, serde_json::json!({"error": "login required"}))),
+        None => Gate::Answer(redirect(StatusCode::FOUND, "/login/?next=%2Fatomicdb%2Fme%2F")),
+    }
+}
+
+fn status_word(a: &QueueAnswer) -> String {
+    match a {
+        QueueAnswer::Status(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// v1 `api_queue_bump`: `back` (a path of this site) or the account's page,
+/// else JSON `{status, moved}`.
+async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let status = match w.queue(&u.username, QueueWrite::Bump(id)) {
+        Ok(a) => status_word(&a),
+        Err(e) => return busy(e),
+    };
+    match f.get("back").filter(|b| !b.is_empty()) {
+        Some(b) => redirect(StatusCode::FOUND, &crate::write::own_queue_page(Some(b), &u.username, "")),
+        None => json_response(StatusCode::OK, serde_json::json!({"status": status, "moved": status == "moved"})),
+    }
+}
+
+/// v1 `api_queue_cancel` (and its undo): back with `?<status>=<id>`.
+async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let input = if f.get("undo").is_some_and(|v| v == "1") { QueueWrite::Undo(id) } else { QueueWrite::Withdraw(id) };
+    let status = match w.queue(&u.username, input) {
+        Ok(a) => status_word(&a),
+        Err(e) => return busy(e),
+    };
+    match f.get("back").filter(|b| !b.is_empty()) {
+        Some(b) => redirect(StatusCode::FOUND, &crate::write::own_queue_page(Some(b), &u.username, &format!("?{status}={id}"))),
+        None => json_response(StatusCode::OK, serde_json::json!({"status": status, "task": id})),
+    }
+}
+
+/// v1 `api_queue_clear`: needs `confirm=1`; back with `?cleared=N&handed=M`.
+async fn queue_clear(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    if f.get("confirm").is_none_or(|v| v != "1") {
+        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "confirm-required", "cancelled": 0, "handed_over": 0}));
+    }
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let (cancelled, handed) = match w.queue(&u.username, QueueWrite::Clear) {
+        Ok(QueueAnswer::Cleared { withdrawn, handed }) => (withdrawn, handed),
+        Ok(_) => (0, 0),
+        Err(e) => return busy(e),
+    };
+    match f.get("back").filter(|b| !b.is_empty()) {
+        Some(b) => redirect(
+            StatusCode::FOUND,
+            &crate::write::own_queue_page(Some(b), &u.username, &format!("?cleared={cancelled}&handed={handed}")),
+        ),
+        None => json_response(StatusCode::OK, serde_json::json!({"status": "cleared", "cancelled": cancelled, "handed_over": handed})),
+    }
+}
+
+/// v1 `api_pref_lifo`: the settings menu's "newest first" switch.
+async fn queue_lifo(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &uri, &body, true) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    if let Err(e) = w.queue(&u.username, QueueWrite::Lifo(f.get("lifo").is_some_and(|v| v == "1"))) {
+        return busy(e);
+    }
+    let back = f.get("back").filter(|b| b.starts_with("/atomicdb/")).cloned();
+    redirect(StatusCode::FOUND, &back.unwrap_or_else(|| crate::write::own_queue_page(None, &u.username, "")))
+}
+
+/// Any other method on a write door (v1: `{"error": "POST only"}`, 405).
+async fn post_only() -> Response<Body> {
+    json_response(StatusCode::METHOD_NOT_ALLOWED, serde_json::json!({"error": "POST only"}))
 }
 
 async fn roots(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -784,7 +985,7 @@ async fn static_file(State(s): State<Shared>, Path(path): Path<String>, h: Heade
 }
 
 pub fn router(state: Shared) -> Router {
-    Router::new()
+    let router: Router<Shared> = Router::new()
         .route("/atomicdb/", get(home))
         .route("/atomicdb/explore/{key}/", get(explore))
         .route("/atomicdb/nav/explore/{key}/", get(nav_explore))
@@ -815,9 +1016,19 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/docs/", get(docs))
         .route("/atomicdb/docs/{slug}/", get(docs))
         .route("/atomicdb/api/live-request/{key}/", get(live_request))
-        .route("/static/{*path}", get(static_file))
-        .fallback(not_ported)
-        .with_state(state)
+        .route("/static/{*path}", get(static_file));
+    // The site's own write doors, only with a writer: without one nginx keeps
+    // sending these POSTs to Django.
+    let router = if state.writer.is_some() {
+        router
+            .route("/atomicdb/queue/bump/{id}/", post(queue_bump).get(post_only))
+            .route("/atomicdb/queue/cancel/{id}/", post(queue_cancel).get(post_only))
+            .route("/atomicdb/queue/clear/", post(queue_clear).get(post_only))
+            .route("/atomicdb/queue/lifo/", post(queue_lifo).get(post_only))
+    } else {
+        router
+    };
+    router.fallback(not_ported).with_state(state)
 }
 
 // ---------------------------------------------------------------- statics
@@ -928,11 +1139,25 @@ pub fn assemble(v1_static: &FsPath, v2_assets: &FsPath, site_root: &FsPath, logo
 
 /// Build the app state from a site and the built site root.
 pub fn state(site: Arc<dyn SiteRead>, sessions: Arc<dyn Sessions>, site_root: &FsPath, origin: &str) -> Shared {
+    state_with_writer(site, sessions, None, site_root, origin)
+}
+
+/// The same, with the writer behind the site's own write doors (the queue
+/// buttons, notices seen on visit); without one those routes are not
+/// mounted and their POSTs stay on Django.
+pub fn state_with_writer(
+    site: Arc<dyn SiteRead>,
+    sessions: Arc<dyn Sessions>,
+    writer: Option<Arc<dyn SiteWrite>>,
+    site_root: &FsPath,
+    origin: &str,
+) -> Shared {
     let (statics, version) = load_statics(site_root);
     let hydration = hydration_scripts();
     Arc::new(AppState {
         site,
         sessions,
+        writer,
         assets: Assets { version, hydration, origin: origin.to_string() },
         cache: PageCache::default(),
         statics,
@@ -1153,6 +1378,144 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
+    }
+
+    #[tokio::test]
+    async fn signed_in_explorer() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let app = router(state(site, Arc::new(Approver), FsPath::new("does-not-exist"), "https://example.org"));
+        let page = format!("/atomicdb/explore/{ROOT}/?cancelled=12");
+        // belzedar (staff): own request, slider, bar, pending name, receipt.
+        let mine = text(get(&app, &page, &[("cookie", "sessionid=mod")]).await).await;
+        for needle in [
+            "Your request here is ",
+            "#3",
+            "action=\"/atomicdb/queue/bump/4242/\"",
+            "action=\"/atomicdb/queue/cancel/4242/\"",
+            "Other people asked for the same position",
+            "class=\"depthrow\"",
+            ">78\u{d7}128M<",
+            "already searched to 128.0M",
+            "id=\"msbar\"",
+            "class=\"ms-box",
+            "id=\"msdepth\"",
+            "/static/atomicdb/v2/multiselect.js",
+            "Edit your pending suggestion",
+            "value=\"Starting position\"",
+            "Update suggestion",
+            "Request withdrawn.",
+            "action=\"/atomicdb/queue/cancel/12/\"",
+        ] {
+            assert!(mine.contains(needle), "signed in: {needle}");
+        }
+        // Another account: the bar, no slider (not staff, no worker), none of belzedar's parts.
+        let plain = text(get(&app, &page, &[("cookie", "sessionid=plain")]).await).await;
+        assert!(plain.contains("id=\"msbar\"") && !plain.contains("id=\"msdepth\"") && !plain.contains("class=\"depthrow\""));
+        assert!(!plain.contains("queue/bump/4242") && !plain.contains("Edit your pending suggestion"));
+        // Anonymous: the shared page, none of it, and the receipt is not shown.
+        let anon = text(get(&app, &page, &[]).await).await;
+        for needle in ["msbar", "ms-box", "depthrow", "queue/bump", "Request withdrawn.", "multiselect.js"] {
+            assert!(!anon.contains(needle), "anonymous: {needle}");
+        }
+        // The in-place navigation JSON is the account's page too.
+        let nav = text(get(&app, &format!("/atomicdb/nav/explore/{ROOT}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(nav.contains("msbar") && nav.contains("queue/bump/4242"));
+    }
+
+    #[derive(Default)]
+    struct FakeWriter {
+        log: Mutex<Vec<String>>,
+    }
+    impl SiteWrite for FakeWriter {
+        fn queue(&self, account: &str, w: QueueWrite) -> Result<QueueAnswer, WriteError> {
+            self.log.lock().unwrap().push(format!("{account} {w:?}"));
+            Ok(match w {
+                QueueWrite::Bump(_) => QueueAnswer::Status("moved".into()),
+                QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
+                QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
+                QueueWrite::Clear => QueueAnswer::Cleared { withdrawn: 3, handed: 1 },
+                QueueWrite::Lifo(_) => QueueAnswer::Ok,
+            })
+        }
+        fn meta(&self, w: MetaWrite) -> Result<(), WriteError> {
+            self.log.lock().unwrap().push(format!("{w:?}"));
+            Ok(())
+        }
+    }
+
+    async fn post_form(app: &Router, uri: &str, body: &str, headers: &[(&str, &str)]) -> Response<Body> {
+        let mut r = Request::builder().method("POST").uri(uri).header("content-type", "application/x-www-form-urlencoded");
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        app.clone().oneshot(r.body(Body::from(body.to_string())).unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn write_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let back = format!("/atomicdb/explore/{ROOT}/");
+        // Withdraw from the position: back there with the receipt.
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/cancel/4242/",
+            &format!("csrfmiddlewaretoken={tok}&back={}", crate::format::query_value(&back)),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::FOUND);
+        assert_eq!(r.headers()[header::LOCATION], format!("{back}?cancelled=4242"));
+        // Undo.
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/cancel/4242/",
+            &format!("csrfmiddlewaretoken={tok}&undo=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?restored=4242");
+        // A foreign `back` falls back to the account's page.
+        let r = post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}&back=https%3A%2F%2Fevil%2F"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/");
+        // Clear needs the confirmation.
+        let r = post_form(&app, "/atomicdb/queue/clear/", &format!("csrfmiddlewaretoken={tok}"), &ok).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/clear/",
+            &format!("csrfmiddlewaretoken={tok}&confirm=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"),
+            &ok,
+        )
+        .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?cleared=3&handed=1");
+        // No token, a foreign origin, no session: refused before the writer.
+        let n = w.log.lock().unwrap().len();
+        assert_eq!(post_form(&app, "/atomicdb/queue/bump/7/", "", &ok).await.status(), StatusCode::FORBIDDEN);
+        let evil = [("cookie", cookie.as_str()), ("origin", "https://evil.example")];
+        assert_eq!(
+            post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}"), &evil).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}"), &anon).await;
+        assert_eq!(r.status(), StatusCode::FOUND);
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        assert_eq!(w.log.lock().unwrap().len(), n, "nothing reached the writer");
+        assert_eq!(get(&app, "/atomicdb/queue/clear/", &[]).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+        // Without a writer the doors are not mounted (their POSTs stay on Django).
+        let (plain, _) = app_pair();
+        assert_eq!(post_form(&plain, "/atomicdb/queue/clear/", "", &ok).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    fn app_pair() -> (Router, Arc<FixtureSite>) {
+        app()
     }
 
     struct TheOwner;

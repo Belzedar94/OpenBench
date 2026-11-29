@@ -158,8 +158,25 @@ fn line_chip(r: &ChildRow) -> Option<AnyView> {
     Some(view! { " "<span class="backed-mark line-returns" title=title>"returns"{words}</span> }.into_any())
 }
 
-fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> impl IntoView + use<> {
+/// The chip cell; with the multi-select, a row that can be requested is its
+/// checkbox, coloured like its chip, inside the chip's span (v1).
+fn chip_cell(css: &'static str, pick: Option<(&str, &str, bool)>) -> AnyView {
+    match pick {
+        Some((uci, san, unexplored)) => view! {
+            <td><span class=format!("chip {css} ms-host")><label class="ms-pick">
+                <input type="checkbox" class=format!("ms-box {css}") data-ms=uci.to_string() data-unanalysed=unexplored.then_some("")
+                    aria-label=format!("Select {san}") autocomplete="off"/>
+            </label></span></td>
+        }
+        .into_any(),
+        None => view! { <td><span class=format!("chip {css}")></span></td> }.into_any(),
+    }
+}
+
+fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi: bool) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
+    let chip =
+        chip_cell(css, (multi && !r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
@@ -192,7 +209,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> im
     };
     view! {
         <tr>
-            <td><span class=format!("chip {css}")></span></td>
+            {chip}
             <td>
                 {move_link}
                 {enters.map(|o| view! { " "<span class="opening-enters">{o}</span> })}
@@ -205,12 +222,14 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> im
     }
 }
 
-fn offtree_row(m: LegalMove, key: &str, play: &str) -> impl IntoView + use<> {
+fn offtree_row(m: LegalMove, key: &str, play: &str, multi: bool) -> impl IntoView + use<> {
     let url = crate::islands::board::goto_url(key, &m.uci, play);
     let san_title = (m.san != m.uci).then(|| m.uci.clone());
+    // A reply not in the tree counts as unanalysed (v1 `data-unanalysed`).
+    let chip = chip_cell("cold", multi.then_some((m.uci.as_str(), m.san.as_str(), true)));
     view! {
         <tr>
-            <td><span class="chip cold"></span></td>
+            {chip}
             <td><a href=url><strong data-uci=m.uci.clone() title=san_title>{m.san}</strong></a></td>
             <td><span class="dim">"not in tree"</span></td>
             <td><span class="dim" data-fold="">"-"</span></td>
@@ -282,7 +301,7 @@ fn opening_line(e: &ExplorerView) -> Option<AnyView> {
     }
 }
 
-fn pos_tools(e: &ExplorerView, play: &str) -> impl IntoView + use<> {
+fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, String)>) -> impl IntoView + use<> {
     let p = &e.pos;
     let white = p.white_to_move();
     let stm_char = if white { "w" } else { "b" };
@@ -342,11 +361,25 @@ fn pos_tools(e: &ExplorerView, play: &str) -> impl IntoView + use<> {
     });
     let current = e.opening.as_ref().map(|o| o.name.clone());
     let has_name = current.is_some();
+    // v1 `suggest_pending`: the account's own pending suggestion prefills
+    // the form, and sending again replaces it.
+    let (p_name, p_comment, p_line) = match &pending {
+        Some((n, c, l)) => (Some(n.clone()), Some(c.clone()), Some(l.clone())),
+        None => (None, None, None),
+    };
+    let is_pending = pending.is_some();
     let suggest = view! {
         <details class="suggest-name">
-            <summary title=if has_name { "Suggest a correction to this name" } else { "Suggest a name for this position" }>
-                {if has_name { "Suggest correction" } else { "Suggest name" }}
-            </summary>
+            {if is_pending {
+                view! { <summary title="Edit your pending suggestion for this position">"Edit your pending suggestion"</summary> }.into_any()
+            } else {
+                view! {
+                    <summary title=if has_name { "Suggest a correction to this name" } else { "Suggest a name for this position" }>
+                        {if has_name { "Suggest correction" } else { "Suggest name" }}
+                    </summary>
+                }.into_any()
+            }}
+            {is_pending.then(|| view! { <p class="suggest-current dim">"Your suggestion is still waiting for review. Sending again replaces it."</p> })}
             {current.clone().map(|c| view! {
                 <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". An approver sees your correction next to it before deciding. To propose that this position have no name, empty the name and say why."</p>
             })}
@@ -354,14 +387,14 @@ fn pos_tools(e: &ExplorerView, play: &str) -> impl IntoView + use<> {
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                 <input type="hidden" name="play" value=play.to_string()/>
                 <input type="hidden" name="opening" value=""/>
-                <label>"Name"<input name="name" maxlength=SUGGEST_NAME_MAX.to_string() required=!has_name value=current.clone().unwrap_or_default()
+                <label>"Name"<input name="name" maxlength=SUGGEST_NAME_MAX.to_string() required=!has_name value=p_name.or_else(|| current.clone()).unwrap_or_default()
                     placeholder=if has_name { "empty: this position should have no name" } else { "e.g. Belfast Gambit" } spellcheck="false" autocomplete="off"/></label>
                 <label>"Reference or comment "<span class="dim">{if has_name { "(required for an empty name)" } else { "(optional)" }}</span>
-                    <input name="comment" maxlength=SUGGEST_COMMENT_MAX.to_string()
+                    <input name="comment" maxlength=SUGGEST_COMMENT_MAX.to_string() value=p_comment
                         placeholder=if has_name { "where the name comes from, or why it should go" } else { "where the name comes from" } autocomplete="off"/></label>
                 <label>"Move order "<span class="dim">"(optional: the moves from the start position, SAN or UCI)"</span>
-                    <input name="line" maxlength="2000" placeholder="e.g. 1. Nf3 f6 2. Nc3" spellcheck="false" autocomplete="off"/></label>
-                <button class="reqbtn">"Send for review"</button>
+                    <input name="line" maxlength="2000" placeholder="e.g. 1. Nf3 f6 2. Nc3" value=p_line spellcheck="false" autocomplete="off"/></label>
+                <button class="reqbtn">{if is_pending { "Update suggestion" } else { "Send for review" }}</button>
                 <span class="dim">"Public, no account. An approver reviews it before it shows up."</span>
             </form>
         </details>
@@ -468,12 +501,27 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
     }
 }
 
-/// Render the explorer of one position reached by `route`.
-pub fn render(e: ExplorerView, route: &[String]) -> Page {
-    Owner::new().with(|| render_inner(e, route))
+/// The signed-in visitor's part of an explorer page.
+#[derive(Clone, Debug, Default)]
+pub struct Viewer {
+    pub v: ViewerExplorer,
+    /// The receipt of a queue button (`views._queue_receipt`) and the task
+    /// its Undo puts back.
+    pub receipt: Option<(String, Option<String>)>,
 }
 
-fn render_inner(e: ExplorerView, route: &[String]) -> Page {
+/// Render the explorer of one position reached by `route`, as an anonymous
+/// visitor sees it.
+pub fn render(e: ExplorerView, route: &[String]) -> Page {
+    Owner::new().with(|| render_inner(e, route, None))
+}
+
+/// The same page for a signed-in visitor.
+pub fn render_for(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> Page {
+    Owner::new().with(|| render_inner(e, route, viewer))
+}
+
+fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> Page {
     let p = e.pos.clone();
     let white = p.white_to_move();
     let stm: &'static str = if white { "w" } else { "b" };
@@ -535,9 +583,17 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
             pv_verify: !e.request.pv_verify_lines.is_empty(),
             pv_lines: e.request.pv_verify_lines.clone(),
             live: e.live.as_ref().map(|l| (l.text.clone(), l.chip.clone())),
+            depth: viewer.and_then(|v| super::viewer::depth_props(&v.v, open, e.request.subtree_cap)),
         };
         view! { <RequestRow props=props/> }
     });
+    // Where a queue button comes back to: this page, with its route.
+    let back = if play.is_empty() { format!("/atomicdb/explore/{}/", p.key) } else { format!("/atomicdb/explore/{}/?play={play}", p.key) };
+    let own_row = viewer.filter(|_| open).and_then(|v| v.v.own.as_ref()).map(|own| super::viewer::own_request_row(own, &back));
+    let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
+    // v1 `multi_request`: a signed-in visitor on an open position.
+    let multi = viewer.is_some() && open;
+    let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose)));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -561,8 +617,8 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
     let rows_view = if terminal {
         view! { <tr><td colspan="6" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
-        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route)).collect_view();
-        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str)).collect_view();
+        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, multi)).collect_view();
+        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, multi)).collect_view();
         view! { {tree}{off} }.into_any()
     };
 
@@ -577,12 +633,14 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
     let body = view! {
         {(!e.line.is_empty()).then(|| line_box(&e))}
         {opening_line(&e)}
-        {pos_tools(&e, &play)}
+        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()))}
         <div class="cols" style="column-gap:1.1rem">
             <div class="board-col">
                 <Board props=board_props/>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 {request}
+                {own_row}
+                {receipt}
                 {open.then(|| view! { <p class="dim" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
                 {verdict(&e)}
                 {won_line(&e, &play)}
@@ -610,7 +668,7 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
                     <table aria-labelledby="moves-heading">
                         <tbody>
                             <tr>
-                                <th></th>
+                                <th style=multi.then_some("min-width:3rem;box-sizing:content-box")></th>
                                 <th>"move"</th>
                                 {col_head("state", "state", None)}
                                 {col_head("eval", "eval", None)}
@@ -621,6 +679,7 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
                         </tbody>
                     </table>
                 </div>
+                {multi_bar}
             </div>
         </div>
     };
@@ -634,7 +693,7 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
         },
         main_class: "",
         body: body.to_html(),
-        scripts: vec!["explore.js", "explore-nav.js"],
+        scripts: if multi { vec!["explore.js", "explore-nav.js", "multiselect.js"] } else { vec!["explore.js", "explore-nav.js"] },
     }
 }
 
@@ -665,7 +724,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[]).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -674,7 +733,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A blocked repetition that is the arrow: no link, `repeat = draw`.
         let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[]).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }

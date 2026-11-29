@@ -136,6 +136,18 @@ impl StoreSite {
         self
     }
 
+    /// v1 `_suggest_pending_context` for an account: its newest PENDING
+    /// suggestion on `key`, `(name, comment, move order)`.  The move order is
+    /// given as v1's fallback, the UCI moves joined by spaces (the SAN form,
+    /// `opening_routes.san_text`, is not ported yet).
+    fn pending_suggestion(&self, key: &str, user: &str) -> Option<(String, String, String)> {
+        let rows = self.meta.as_ref()?.suggestions("PENDING", 1000, false).ok()?;
+        rows.into_iter()
+            .filter(|r| r.key == key && r.suggested_by == user)
+            .max_by_key(|r| (r.created, r.id))
+            .map(|r| (r.proposed_name, r.comment, r.line.split(',').filter(|m| !m.is_empty()).collect::<Vec<_>>().join(" ")))
+    }
+
     fn lookup(v: &dyn GraphRead, key: &str) -> Option<PosId> {
         let k = Key::from_hex(key).ok()?;
         let id = v.lookup(&k.fingerprint())?;
@@ -586,6 +598,49 @@ impl SiteRead for StoreSite {
     /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`).
     fn account_settings(&self, user: &str) -> AccountSettings {
         self.rest.account_settings(user)
+    }
+
+    /// The signed-in parts of the explorer, from the queue copy, read in one
+    /// store snapshot (the place in the queue reads the positions' status).
+    fn viewer(&self, key: &str, user: &str, is_staff: bool) -> ViewerExplorer {
+        let Some(queue) = self.queue.as_ref() else { return ViewerExplorer { may_choose: is_staff, ..Default::default() } };
+        let now = now_ms();
+        self.reader
+            .read(|v| {
+                let id = Self::lookup(v, key)?;
+                let ext = av2_rules::read::ext_of(v, id);
+                let q = queue.read().ok()?;
+                let q = &q.state;
+                let completed_max = q.completed_max_budget(id.0, &ExtLadder(&ext));
+                // v1 `request_ladder_state`: the first rung above what this
+                // position completed.
+                let due = LADDER[..3].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[2]);
+                let live = q.live_tasks_of(id.0);
+                let first = live.first().map(|t| (t.id, t.state));
+                let own = live
+                    .iter()
+                    .find(|t| t.state == TState::Pending && t.source == av2_queue::Source::User && t.requested_by == user)
+                    .map(|t| {
+                        let said = first == Some((t.id, TState::Pending));
+                        let env = av2_queue::GraphEnv::new(v);
+                        let place = if said { None } else { q.queue_ahead(t.id, now, &env).map(|(ahead, _)| ahead as u32 + 1) };
+                        OwnRequest { task_id: t.id, can_move: q.front_of_own_queue(t.id).is_some(), place, backers: t.also.len() as u32 }
+                    });
+                Some(ViewerExplorer {
+                    // `Profile.enabled` is the accounts' half of v1 `may_choose`
+                    // (`depth.may_choose`): not checked here yet.
+                    may_choose: is_staff || q.ran_a_worker(user, now),
+                    due,
+                    completed_max,
+                    own,
+                    suggestion: None,
+                })
+            })
+            .map(|mut out| {
+                out.suggestion = self.pending_suggestion(key, user);
+                out
+            })
+            .unwrap_or_default()
     }
 
     /// Projection (D7: suggestions, flags, hidden names, routes).

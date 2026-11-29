@@ -6,11 +6,49 @@
 //! `pv-verify/`) with v1's texts for every answer, the retry on a busy
 //! server, the watch on `api/query` that reloads when the analysis lands,
 //! the live line polled from `api/live-request/` and the cascade line from
-//! `api/frontier/`.  The depth slider (signed-in contributors only) is not
-//! ported yet: without it the POST is v1's default click.
+//! `api/frontier/`, and the depth slider of the accounts that may choose a
+//! rung (v1 `depth.context`): its stop goes out as `budget`, the last stop
+//! (the searches below the position) after a confirmation, with
+//! `confirm=1`; index 0 sends nothing, so the POST is v1's default click.
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
+
+/// One stop of the depth slider (v1 `depth_rungs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rung {
+    pub nodes: u64,
+    pub label: String,
+    pub unit: String,
+    pub subtree: bool,
+    #[serde(default)]
+    pub confirm: String,
+}
+
+/// The depth slider (v1 `depth_rungs`, `depth_default_label`,
+/// `depth_spent_label`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepthProps {
+    pub rungs: Vec<Rung>,
+    pub default_label: String,
+    pub spent_label: String,
+}
+
+impl DepthProps {
+    /// The slider's tooltip for stop `i` (v1: label, unit, and what this
+    /// position was already searched to).
+    pub fn title(&self, i: usize) -> String {
+        let (label, unit) = match (i, self.rungs.get(i)) {
+            (0, _) | (_, None) => (self.default_label.clone(), "nodes".to_string()),
+            (_, Some(r)) => (r.label.clone(), r.unit.clone()),
+        };
+        if self.spent_label.is_empty() {
+            format!("{label} {unit}")
+        } else {
+            format!("{label} {unit} \u{b7} already searched to {}", self.spent_label)
+        }
+    }
+}
 
 /// What the row shows and sends (v1 explore context).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -33,6 +71,9 @@ pub struct RequestProps {
     pub pv_lines: Vec<(u32, String)>,
     /// The live line as the server rendered it: `(text, chip)`.
     pub live: Option<(String, String)>,
+    /// The depth slider, for an account that may choose a rung.
+    #[serde(default)]
+    pub depth: Option<DepthProps>,
 }
 
 pub fn idle_label(p: &RequestProps) -> String {
@@ -57,6 +98,9 @@ pub fn request_text(status: &str, adopted: bool, ahead: Option<i64>, completed_b
         "queue-full-account" => "You have too many requests waiting".into(),
         "already-analyzed" => format!("Already searched to {}", human_nodes(completed_budget)),
         "already-solved" => "Already solved".into(),
+        // Only a slider sends a rung (v1 `{% if depth_rungs %}`).
+        "bad-budget" => "That depth is gone, reload the page".into(),
+        "confirm-10b" => "That option needs the confirmation dialog".into(),
         "expanded" => "Queued below, waiting for a worker...".into(),
         "saturated" => idle.to_string(),
         _ => "Something went wrong".into(),
@@ -117,6 +161,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let live_chip = RwSignal::new(live_chip0);
     let pv_line = RwSignal::new("0".to_string());
     let then_verify = RwSignal::new(false);
+    let depth_index = RwSignal::new(0usize);
 
     #[cfg(feature = "hydrate")]
     let ctl = client::Controls {
@@ -135,6 +180,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         live_chip,
         pv_line,
         then_verify,
+        depth_index,
         state: Default::default(),
     };
     #[cfg(feature = "hydrate")]
@@ -154,6 +200,19 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     };
     #[cfg(not(feature = "hydrate"))]
     let (on_req, on_all, on_pv, on_verify) = (|_| {}, |_| {}, |_| {}, |_: leptos::ev::Event| {});
+    // v1's slider handler: the tooltip and the button name the chosen stop.
+    let on_depth = {
+        let rungs = props.depth.as_ref().map(|d| d.rungs.clone()).unwrap_or_default();
+        move |ev: leptos::ev::Event| {
+            let i: usize = event_target_value(&ev).parse().unwrap_or(0);
+            depth_index.set(i);
+            if let Some(r) = rungs.get(i)
+                && !req_disabled.get_untracked()
+            {
+                req_text.set(format!("Request {}", r.label));
+            }
+        }
+    };
 
     let exhausted = props.exhausted;
     let req_title = exhausted.then(|| {
@@ -162,6 +221,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let show_all = props.unexplored > 0;
     let show_pv = props.pv_verify;
     let lines = props.pv_lines.clone();
+    let depth = props.depth.clone();
     let show_lines = lines.len() > 1;
     view! {
         <p class="reqrow">
@@ -195,6 +255,29 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             " "
             <span class="reqnote" id="reqnote" class:spent=move || note_spent.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
         </p>
+        {depth.map(|d| {
+            let max = d.rungs.len().saturating_sub(1).to_string();
+            let spent = d.spent_label.clone();
+            let ticks = d.rungs.iter().map(|r| view! { <span title=format!("{} {}", r.label, r.unit)>{r.label.clone()}</span> }).collect_view();
+            let (d1, d2) = (d.clone(), d.clone());
+            view! {
+                <div class="depthrow">
+                    <label class="depthlab" for="depth">"Depth"</label>
+                    <span class="depthscale">
+                        <input type="range" id="depth" min="0" max=max step="1" value="0"
+                            aria-valuetext=move || {
+                                let i = depth_index.get();
+                                match (i, d1.rungs.get(i)) {
+                                    (0, _) | (_, None) => format!("{} nodes", d1.default_label),
+                                    (_, Some(r)) => format!("{} {}", r.label, r.unit),
+                                }
+                            }
+                            title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
+                        <span class="depthticks" aria-hidden="true">{ticks}</span>
+                    </span>
+                </div>
+            }
+        })}
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
             <span class=move || format!("chip {}", live_chip.get()) id="livereq-chip"></span>
             <span id="livereq-text">{move || live_text.get()}</span>
@@ -244,6 +327,8 @@ mod client {
         pub live_chip: RwSignal<String>,
         pub pv_line: RwSignal<String>,
         pub then_verify: RwSignal<bool>,
+        /// The depth slider's stop (0: the default rung, nothing sent).
+        pub depth_index: RwSignal<usize>,
         pub state: Rc<State>,
     }
 
@@ -507,6 +592,20 @@ mod client {
             }
             if !self.p.exhausted {
                 body.push(("expect", self.p.due_nodes.to_string()));
+            }
+            // The slider's stop (v1: index 0 sends nothing).  The searches
+            // below the position ask first, once per click: a retry after a
+            // busy server does not ask again, and "no" leaves the button ready.
+            let i = self.depth_index.get_untracked();
+            if let Some(r) = self.p.depth.as_ref().and_then(|d| d.rungs.get(i)).filter(|_| i > 0) {
+                body.push(("budget", r.nodes.to_string()));
+                if r.subtree {
+                    if attempt == 0 && !window().confirm_with_message(&r.confirm).unwrap_or(false) {
+                        self.req_disabled.set(false);
+                        return;
+                    }
+                    body.push(("confirm", "1".into()));
+                }
             }
             let body = form_body(&body);
             let c = self.clone();

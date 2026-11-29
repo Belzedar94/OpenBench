@@ -1011,6 +1011,39 @@ pub struct SuggestionsView {
     pub name_max: u32,
 }
 
+// ---------------------------------------------------------------- viewer
+
+/// The visitor's own PENDING request on a position (v1
+/// `live_request._own_pending`, with `bump_control` / `withdraw_control`).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct OwnRequest {
+    pub task_id: u64,
+    /// It can move to the front of the account's queue
+    /// (`ingest.front_of_own_queue` is not `None`).
+    pub can_move: bool,
+    /// Its place in the visitor queue; `None` when the live line above
+    /// already says it, or the task is outside the band the workers serve.
+    pub place: Option<u32>,
+    /// Other people waiting for the same request.
+    pub backers: u32,
+}
+
+/// What the explorer shows a signed-in visitor on top of the shared page.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct ViewerExplorer {
+    /// v1 `depth.may_choose`: staff, or an enabled account that ran a worker
+    /// in the last seven days.
+    pub may_choose: bool,
+    /// The rung the button buys by default and the deepest completed search
+    /// (`ingest.request_ladder_state`).
+    pub due: u64,
+    pub completed_max: Option<u64>,
+    pub own: Option<OwnRequest>,
+    /// v1 `_suggest_pending_context`: the account's own pending suggestion
+    /// here, `(name, comment, move order in SAN)`.
+    pub suggestion: Option<(String, String, String)>,
+}
+
 /// What a page depends on, for [`SiteRead::page_version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageKind {
@@ -1083,4 +1116,9 @@ pub trait SiteRead: Send + Sync {
     fn account_settings(&self, user: &str) -> AccountSettings;
     /// The approvers' moderation page.
     fn suggestions(&self) -> SuggestionsView;
+    /// What the explorer of `key` shows the signed-in account `user` on top
+    /// of the shared page (`is_staff` is the visitor's).  Default: nothing.
+    fn viewer(&self, _key: &str, _user: &str, _is_staff: bool) -> ViewerExplorer {
+        ViewerExplorer::default()
+    }
 }
