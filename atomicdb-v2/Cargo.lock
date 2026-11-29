@@ -236,6 +236,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "av2-map"
+version = "0.1.0"
+dependencies = [
+ "av2-chess",
+ "av2-model",
+ "av2-store",
+ "av2-view",
+ "flate2",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "av2-model"
 version = "0.1.0"
 dependencies = [
@@ -347,6 +362,7 @@ dependencies = [
  "av2-expand",
  "av2-facts",
  "av2-landing",
+ "av2-map",
  "av2-model",
  "av2-prepare",
  "av2-projection",

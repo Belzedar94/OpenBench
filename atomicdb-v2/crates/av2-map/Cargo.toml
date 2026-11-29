@@ -1,0 +1,21 @@
+[package]
+name = "av2-map"
+description = "AtomicDB v2: the move-tree map (v1 conquest_map): the bounded display-tree snapshot built from the store, its artifact, and api/map/v1 byte for byte"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+av2-model.workspace = true
+av2-chess.workspace = true
+av2-view = { path = "../av2-view" }
+flate2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+av2-store.workspace = true
