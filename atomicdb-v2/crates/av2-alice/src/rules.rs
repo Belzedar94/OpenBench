@@ -45,7 +45,7 @@
 //! a piece its FEN letter.
 
 pub const START_AFEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1";
-pub const BOARD_LETTERS: [u8; 2] = [b'A', b'B'];
+pub const BOARD_LETTERS: [u8; 2] = *b"AB";
 const FILES: &[u8; 8] = b"abcdefgh";
 
 const KNIGHT_STEPS: [(i32, i32); 8] = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)];
@@ -288,11 +288,9 @@ pub fn attacked(board: &Board, sq: usize, by: u8) -> bool {
 
 pub fn king_location(state: &State, color: u8) -> Option<(usize, usize)> {
     let king = if color == b'w' { b'K' } else { b'k' };
-    for b in 0..2 {
-        for sq in 0..64 {
-            if state.boards[b][sq] == king {
-                return Some((b, sq));
-            }
+    for (b, board) in state.boards.iter().enumerate() {
+        if let Some(sq) = board.iter().position(|&p| p == king) {
+            return Some((b, sq));
         }
     }
     None
@@ -455,7 +453,9 @@ fn castling_moves(state: &State, b: usize, sq: usize) -> Vec<Move> {
     let color = state.turn;
     let rook = if white { b'R' } else { b'r' };
     let mut out = Vec::new();
-    let sides: [(char, usize, &[usize], usize, usize, [usize; 3]); 2] =
+    // (right, rook file, files between, king to, rook to, files not in check)
+    type Side = (char, usize, &'static [usize], usize, usize, [usize; 3]);
+    let sides: [Side; 2] =
         [(if white { 'K' } else { 'k' }, 7, &[5, 6], 6, 5, [4, 5, 6]), (if white { 'Q' } else { 'q' }, 0, &[1, 2, 3], 2, 3, [4, 3, 2])];
     for (right, rook_file, between, king_to, rook_to, safe) in sides {
         if !state.castling.contains(right) {
@@ -583,10 +583,13 @@ pub fn play(state: &State, text: &str) -> Result<State, IllegalMove> {
 
 // -- game end ----------------------------------------------------------------
 
+/// `(result, reason)` when a game is over.
+pub type Outcome = Option<(&'static str, &'static str)>;
+
 /// `(result, reason)` when the game is over in `state`, else `None`.
 /// `repetitions` is how many times this position has stood on the board with
 /// the same side to move, this time included.
-pub fn outcome(state: &State, repetitions: usize) -> Option<(&'static str, &'static str)> {
+pub fn outcome(state: &State, repetitions: usize) -> Outcome {
     if king_location(state, b'w').is_none() {
         return Some(("0-1", "explosion"));
     }
@@ -610,7 +613,7 @@ pub fn outcome(state: &State, repetitions: usize) -> Option<(&'static str, &'sta
 
 /// Play `moves` from `afen`: the position and its outcome; `IllegalMove` on
 /// the first illegal one or on a move after the end.
-pub fn replay(moves: &[&str], afen: &str) -> Result<(State, Option<(&'static str, &'static str)>), IllegalMove> {
+pub fn replay(moves: &[&str], afen: &str) -> Result<(State, Outcome), IllegalMove> {
     let mut state = parse(afen).map_err(|e| IllegalMove(e.0))?;
     let mut seen: std::collections::HashMap<String, usize> = [(position_hash(&state), 1)].into_iter().collect();
     for text in moves {

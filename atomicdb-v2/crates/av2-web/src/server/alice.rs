@@ -104,11 +104,11 @@ fn not_allowed(allow: &'static str) -> Response<Body> {
 
 /// POST only, then Django's CSRF check (the middleware runs before the
 /// view: a GET gets the 405, a POST without the token the 403).
-fn post_form(s: &AppState, method: &Method, h: &HeaderMap, body: &Bytes) -> Result<HashMap<String, String>, Response<Body>> {
+fn post_form(s: &AppState, method: &Method, h: &HeaderMap, body: &Bytes) -> Result<HashMap<String, String>, Box<Response<Body>>> {
     if method != Method::POST {
-        return Err(not_allowed("POST"));
+        return Err(Box::new(not_allowed("POST")));
     }
-    csrf_form(s, h, body).map_err(|r| *r)
+    csrf_form(s, h, body)
 }
 
 fn ask(s: &AppState, r: av2_alice::Request, vary_cookie: bool) -> Response<Body> {
@@ -123,7 +123,7 @@ fn ask(s: &AppState, r: av2_alice::Request, vary_cookie: bool) -> Response<Body>
 async fn create(State(s): State<Shared>, method: Method, h: HeaderMap, body: Bytes) -> Response<Body> {
     let f = match post_form(&s, &method, &h, &body) {
         Ok(f) => f,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(w) = &s.writer else { return busy(crate::write::WriteError::Unsupported) };
     let mut color = f.get("color").cloned().unwrap_or_else(|| "white".into());
@@ -156,7 +156,7 @@ async fn create(State(s): State<Shared>, method: Method, h: HeaderMap, body: Byt
 /// `api/<token>/join`.
 async fn join(State(s): State<Shared>, Path(token): Path<String>, method: Method, h: HeaderMap, body: Bytes) -> Response<Body> {
     if let Err(r) = post_form(&s, &method, &h, &body) {
-        return r;
+        return *r;
     }
     let name = username(&s, &h);
     ask(&s, av2_alice::Request::Join { now: now_ms(), token, name }, true)
@@ -208,7 +208,7 @@ async fn state(
 async fn play_move(State(s): State<Shared>, Path(token): Path<String>, method: Method, h: HeaderMap, body: Bytes) -> Response<Body> {
     let f = match post_form(&s, &method, &h, &body) {
         Ok(f) => f,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let text = f.get("move").cloned().unwrap_or_default();
     let ply = f.get("ply").cloned();
@@ -218,7 +218,7 @@ async fn play_move(State(s): State<Shared>, Path(token): Path<String>, method: M
 /// `api/<token>/resign`.
 async fn resign(State(s): State<Shared>, Path(token): Path<String>, method: Method, h: HeaderMap, body: Bytes) -> Response<Body> {
     if let Err(r) = post_form(&s, &method, &h, &body) {
-        return r;
+        return *r;
     }
     ask(&s, av2_alice::Request::Resign { now: now_ms(), token }, false)
 }
@@ -227,7 +227,7 @@ async fn resign(State(s): State<Shared>, Path(token): Path<String>, method: Meth
 async fn draw(State(s): State<Shared>, Path(token): Path<String>, method: Method, h: HeaderMap, body: Bytes) -> Response<Body> {
     let f = match post_form(&s, &method, &h, &body) {
         Ok(f) => f,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let action = f.get("action").cloned().unwrap_or_default();
     ask(&s, av2_alice::Request::Draw { now: now_ms(), token, action }, false)

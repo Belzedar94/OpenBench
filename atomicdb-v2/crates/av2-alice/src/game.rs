@@ -189,7 +189,9 @@ impl Request {
     }
 }
 
-/// What the API answers.
+/// What the API answers.  (The game variant is large; answers are built once
+/// per request and moved, never stored.)
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
     /// `api/create`: 201 `{color, your_url, invite_url}`.
@@ -250,7 +252,9 @@ impl Answer {
 }
 
 /// `api/<token>/state` on a game already found (and expired by the writer
-/// if it had to be): v1's answer to `since` and `If-None-Match`.
+/// if it had to be): v1's answer to `since` and `If-None-Match`.  (Built per
+/// poll and consumed at once: the large variant is not boxed.)
+#[allow(clippy::large_enum_variant)]
 pub enum StateReply {
     /// 304 with the ETag.
     NotModified { etag: String },
