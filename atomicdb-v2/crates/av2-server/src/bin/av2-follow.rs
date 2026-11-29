@@ -35,8 +35,15 @@
 //!
 //! Ids are handed out by sequences, so a row can commit after a higher id
 //! was already read.  Gaps seen in a poll are kept as holes (in the cursor)
-//! and asked for again by id (the newest 2,000 per poll) until they appear or
-//! `--hole-secs` (120) pass.
+//! and asked for again by id in every poll until they appear or Postgres says
+//! they never will: each poll records its snapshot's `xmin` and `xmax`
+//! (`pg_current_snapshot()`, read-only).  A hole first seen under a snapshot
+//! whose `xmax` was X is given up only by a poll that asked for it and whose
+//! snapshot's `xmin` is at least X, so every transaction that could have
+//! taken that id had ended before that poll's snapshot, plus a short grace
+//! for the instant between `nextval` and the inserting transaction getting
+//! its id.  A long transaction keeps its holes open for as long as it runs
+//! (up to `--hole-max-secs`, 6 h, a guard against a stuck horizon).
 
 use av2_facts::{RawJson, SearchLanded};
 use av2_model::{Fingerprint, GraphRead, Move};
@@ -84,8 +91,11 @@ const MARK: &str = "__AV2_SECTION__";
 /// Gaps wider than this are a sequence jump, not rows in flight.
 const MAX_GAP: u64 = 10_000;
 const MAX_HOLES: usize = 50_000;
-/// Holes asked for again in one poll (the newest).
-const HOLES_PER_POLL: usize = 2_000;
+/// Holes asked for again in one poll (the oldest first: they are the ones
+/// a poll may give up).
+const HOLES_PER_POLL: usize = 5_000;
+/// Between `nextval` and the inserting transaction's xid (see the module doc).
+const HOLE_GRACE_S: u64 = 10;
 
 fn now_s() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -95,9 +105,13 @@ fn now_s() -> u64 {
 #[derive(Clone, Debug, Default)]
 struct Tail {
     last: u64,
-    /// `(id, unix second first missed)`.
-    holes: Vec<(u64, u64)>,
+    /// `(id, unix second first missed, snapshot xmax then)`, oldest first;
+    /// xmax 0 = unknown (a cursor from before the horizon rule).
+    holes: Vec<(u64, u64, u64)>,
 }
+
+/// The poll's snapshot: `(xmin, xmax)` as 64-bit transaction ids.
+type Snap = (u64, u64);
 
 impl Tail {
     fn json(&self) -> Value {
@@ -108,32 +122,54 @@ impl Tail {
             last: v["last"].as_u64().unwrap_or(0),
             holes: v["holes"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|h| Some((h.get(0)?.as_u64()?, h.get(1)?.as_u64()?))).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|h| Some((h.get(0)?.as_u64()?, h.get(1)?.as_u64()?, h.get(2).and_then(Value::as_u64).unwrap_or(0))))
+                        .collect()
+                })
                 .unwrap_or_default(),
         }
     }
-    /// SQL condition selecting the next rows (plus the holes, by id).
+    /// The holes this poll asks for (the oldest `HOLES_PER_POLL`).
     fn hole_list(&self) -> Option<String> {
-        // The newest holes only: most never fill (v1's `ON CONFLICT DO NOTHING`
-        // inserts take ids too) and a long list slows the scan.
-        let k = self.holes.len().saturating_sub(HOLES_PER_POLL);
-        (!self.holes.is_empty()).then(|| self.holes[k..].iter().map(|h| h.0.to_string()).collect::<Vec<_>>().join(","))
+        let k = self.holes.len().min(HOLES_PER_POLL);
+        (k > 0).then(|| self.holes[..k].iter().map(|h| h.0.to_string()).collect::<Vec<_>>().join(","))
     }
-    /// Take note of the ids a poll returned (sorted); returns how many filled holes.
-    fn observe(&mut self, ids: &[u64], now: u64, ttl: u64) -> u64 {
+    /// Take note of the ids a poll returned (sorted), under snapshot `snap`
+    /// (`None`: unknown); returns how many holes filled.  `max_age` bounds a
+    /// hole's life; `legacy_ttl` applies to holes without a recorded xmax.
+    fn observe(&mut self, ids: &[u64], now: u64, snap: Option<Snap>, max_age: u64, legacy_ttl: u64) -> u64 {
+        let asked = self.holes.len().min(HOLES_PER_POLL);
         let got: HashSet<u64> = ids.iter().copied().collect();
-        let before = self.holes.len();
-        self.holes.retain(|h| !got.contains(&h.0));
-        let filled = (before - self.holes.len()) as u64;
+        // Give up the holes this poll asked for and that no running
+        // transaction can still fill (see the module doc).
+        let (mut i, mut filled) = (0usize, 0u64);
+        self.holes.retain(|h| {
+            let was_asked = i < asked;
+            i += 1;
+            if got.contains(&h.0) {
+                filled += 1;
+                return false;
+            }
+            let age = now.saturating_sub(h.1);
+            if age > max_age {
+                return false;
+            }
+            if h.2 == 0 {
+                return age <= legacy_ttl;
+            }
+            !(was_asked && age >= HOLE_GRACE_S && snap.is_some_and(|(xmin, _)| xmin >= h.2))
+        });
+
+        let xmax = snap.map(|s| s.1).unwrap_or(0);
         let mut prev = self.last;
         for &id in ids.iter().filter(|&&id| id > self.last) {
             if id > prev + 1 && id - prev - 1 <= MAX_GAP {
-                self.holes.extend((prev + 1..id).map(|h| (h, now)));
+                self.holes.extend((prev + 1..id).map(|h| (h, now, xmax)));
             }
             prev = prev.max(id);
         }
         self.last = prev;
-        self.holes.retain(|h| now.saturating_sub(h.1) <= ttl);
         if self.holes.len() > MAX_HOLES {
             let cut = self.holes.len() - MAX_HOLES;
             self.holes.drain(..cut);
@@ -319,6 +355,12 @@ fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
         "COPY (SELECT (SELECT max(id) FROM atomicdb_edge), (SELECT max(id) FROM atomicdb_ingestjob), (SELECT max(id) FROM atomicdb_dbevent)) TO STDOUT;\n{}",
         mark()
     ));
+    // The transaction's snapshot (repeatable read: the one every query above
+    // read through), for the holes.
+    s.push_str(&format!(
+        "COPY (SELECT pg_snapshot_xmin(pg_current_snapshot()), pg_snapshot_xmax(pg_current_snapshot())) TO STDOUT;\n{}",
+        mark()
+    ));
     s
 }
 
@@ -397,10 +439,12 @@ fn main() {
     if v1.host.is_empty() || v1.key.is_empty() {
         die("--host and --ssh-key are required");
     }
-    let (lim_e, lim_j, lim_v) = (a.n("edges", 5000), a.n("jobs", 1000), a.n("events", 5000));
+    let (mut lim_e, mut lim_j, mut lim_v) = (a.n("edges", 5000), a.n("jobs", 1000), a.n("events", 5000));
     let poll = Duration::from_millis(a.n("poll-ms", 2000));
     let catchup = Duration::from_millis(a.n("catchup-ms", 250));
+    // Holes from a cursor written before the horizon rule keep the old timeout.
     let hole_ttl = a.n("hole-secs", 120);
+    let hole_max = a.n("hole-max-secs", 6 * 3600);
     let secs = a.get("secs").map(|_| a.n("secs", 0));
     let report = Duration::from_secs(a.n("report-secs", 60));
     let stop_file = a.get("stop-file").map(std::path::PathBuf::from);
@@ -495,10 +539,10 @@ fn main() {
         }
         let ts = Instant::now();
         let parts = match v1.run(&poll_sql(&cur, lim_e, lim_j, lim_v)) {
-            Ok(p) if p.len() == 4 => p,
+            Ok(p) if p.len() == 5 => p,
             Ok(p) => {
                 tot.failed_polls += 1;
-                eprintln!("poll: {} sections instead of 4", p.len());
+                eprintln!("poll: {} sections instead of 5", p.len());
                 nap(poll * 5);
                 continue;
             }
@@ -653,8 +697,13 @@ fn main() {
         eids.sort_unstable();
         jids.sort_unstable();
         vids.sort_unstable();
-        tot.holes_filled +=
-            next.edge.observe(&eids, now, hole_ttl) + next.job.observe(&jids, now, hole_ttl) + next.event.observe(&vids, now, hole_ttl);
+        let snap: Option<Snap> = parts[4].lines().next().and_then(|l| {
+            let mut it = l.split('\t').map(|x| x.trim().parse::<u64>().ok());
+            Some((it.next()??, it.next()??))
+        });
+        tot.holes_filled += next.edge.observe(&eids, now, snap, hole_max, hole_ttl)
+            + next.job.observe(&jids, now, snap, hole_max, hole_ttl)
+            + next.event.observe(&vids, now, snap, hole_max, hole_ttl);
         input.cursor = next.json();
         let touched = shadow::touched(&shadow, &input);
         let ta = Instant::now();
@@ -673,6 +722,19 @@ fn main() {
             Err(e) => {
                 tot.failed_polls += 1;
                 eprintln!("apply: {e}");
+                if let Some(why) = svc.failure() {
+                    // The writer stopped after a failed commit: exit so that the
+                    // supervisor restarts us (recovery decides from the disk).
+                    eprintln!("writer stopped ({why}): exiting for a restart");
+                    exit = "writer-failed";
+                    break;
+                }
+                if e.contains("frame too large") {
+                    // One poll's frame over the log's limit: smaller polls.
+                    (lim_e, lim_j, lim_v) = ((lim_e / 2).max(100), (lim_j / 2).max(20), (lim_v / 2).max(100));
+                    eprintln!("poll too large for one frame: limits now {lim_e}/{lim_j}/{lim_v}");
+                    continue;
+                }
                 nap(poll * 5);
                 continue;
             }
@@ -691,6 +753,9 @@ fn main() {
     eprintln!("stopping ({exit}) after poll {}", cur.polls);
     if let Some(store) = svc.shutdown() {
         drop(store);
+    }
+    if exit == "writer-failed" {
+        std::process::exit(3);
     }
 }
 
@@ -807,7 +872,7 @@ mod shadow {
         #[test]
         fn applied_stops_at_the_first_hole() {
             assert_eq!(applied_upto(&Tail { last: 10, holes: vec![] }), 10);
-            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0), (9, 0)] }), 6);
+            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0, 0), (9, 0, 0)] }), 6);
         }
     }
 }
@@ -884,14 +949,48 @@ mod tests {
 
     #[test]
     fn tracks_holes() {
+        const MAX: u64 = 6 * 3600;
         let mut t = Tail { last: 10, holes: vec![] };
-        t.observe(&[11, 14, 15], 100, 600);
+        // Seen under a snapshot whose xmax is 500.
+        t.observe(&[11, 14, 15], 100, Some((480, 500)), MAX, 120);
         assert_eq!((t.last, t.holes.iter().map(|h| h.0).collect::<Vec<_>>()), (15, vec![12, 13]));
-        assert_eq!(t.observe(&[13, 16], 200, 600), 1);
-        assert_eq!(t.holes, vec![(12, 100)]);
-        t.observe(&[], 800, 600);
-        assert!(t.holes.is_empty(), "expired");
-        t.observe(&[100_000], 900, 600);
+        assert_eq!(t.observe(&[13, 16], 200, Some((490, 510)), MAX, 120), 1, "13 committed late");
+        assert_eq!(t.holes, vec![(12, 100, 500)]);
+        // A transaction older than 500 is still running (xmin 499): 12 stays,
+        // however long that takes.
+        t.observe(&[], 4000, Some((499, 600)), MAX, 120);
+        assert_eq!(t.holes.len(), 1);
+        // Every transaction older than 500 has ended and this poll asked for
+        // 12 without getting it: it never will.
+        t.observe(&[], 4001, Some((500, 600)), MAX, 120);
+        assert!(t.holes.is_empty());
+        // The grace after a hole is first seen (nextval before the xid).
+        t.observe(&[17, 19], 5000, Some((600, 700)), MAX, 120);
+        t.observe(&[], 5005, Some((800, 900)), MAX, 120);
+        assert_eq!(t.holes.len(), 1);
+        t.observe(&[], 5011, Some((800, 900)), MAX, 120);
+        assert!(t.holes.is_empty());
+        // A hole from an old cursor (no xmax) keeps the old timeout.
+        let mut old = Tail { last: 30, holes: vec![(29, 100, 0)] };
+        old.observe(&[], 200, Some((1000, 1001)), MAX, 120);
+        assert_eq!(old.holes.len(), 1);
+        old.observe(&[], 300, Some((1000, 1001)), MAX, 120);
+        assert!(old.holes.is_empty());
+        // A stuck horizon cannot keep a hole past the ceiling.
+        let mut stuck = Tail { last: 40, holes: vec![(39, 0, 50)] };
+        stuck.observe(&[], MAX + 1, Some((10, 60)), MAX, 120);
+        assert!(stuck.holes.is_empty());
+        t.observe(&[100_000], 9000, Some((900, 950)), MAX, 120);
         assert!(t.holes.is_empty(), "a sequence jump is not a hole");
+    }
+
+    #[test]
+    fn asks_for_the_oldest_holes_and_gives_up_only_those() {
+        let mut t = Tail { last: 0, holes: (1..=HOLES_PER_POLL as u64 + 10).map(|h| (h, 0, 5)).collect() };
+        t.last = HOLES_PER_POLL as u64 + 20;
+        let asked = t.hole_list().unwrap();
+        assert!(asked.starts_with("1,") && asked.split(',').count() == HOLES_PER_POLL);
+        t.observe(&[], 100, Some((10, 20)), 6 * 3600, 120);
+        assert_eq!(t.holes.len(), 10, "the holes not asked for this time stay");
     }
 }

@@ -117,15 +117,25 @@ limit the next one follows after `--catchup-ms` (250 ms), otherwise after
 
 **Late commits.**  Ids come from sequences, so a row can commit after a
 higher id was read.  Gaps in a poll are kept as holes and asked for again by
-id (`UNION ALL ... WHERE id = ANY(...)`, the newest 2,000 per poll) until
-they appear or `--hole-secs` (120) pass; gaps wider than 10,000 are a
-sequence jump.  Most holes never fill: v1's `ON CONFLICT DO NOTHING` inserts
-take ids too (about 0.5% of edge ids, most of the 13,600 seen in the
-catch-up).  Many do: 452 filled in 7 minutes of steady state, and 120 edges inside the dump's id range were not in
-the dump (committed after its snapshot), which is why the edge cursor starts
-20,000 ids early.  (With a 600 s lifetime and every hole re-asked, the list
-reached 13,600 ids and one poll hit the 5 s statement timeout; the session
-was reopened and the poll retried, hence the per-poll cap and 120 s.)
+id in every poll (`UNION ALL ... WHERE id = ANY(...)`, the oldest 5,000);
+gaps wider than 10,000 are a sequence jump.  A hole is given up only when
+Postgres says nothing can fill it any more: each poll also reads its own
+snapshot's `xmin` and `xmax` (`pg_snapshot_xmin/xmax(pg_current_snapshot())`,
+read-only, the same repeatable-read snapshot as the data).  A hole first seen
+under a snapshot whose `xmax` was X is given up by a poll that asked for it
+and whose `xmin` is at least X: every transaction that could have taken that
+id had ended before that poll's snapshot, so a committed row would have been
+returned.  A 10 s grace covers the instant between `nextval` and the
+inserting transaction getting its xid; a 6 h ceiling (`--hole-max-secs`)
+guards against a stuck horizon (an idle transaction left open on
+production).  A long transaction keeps its holes open for as long as it runs,
+where the earlier 120 s timeout would have lost its rows.  Most holes are
+given up within seconds: v1's `ON CONFLICT DO NOTHING` inserts take ids too
+(about 0.5% of edge ids) and their transactions are short.  Some fill: 452 in
+7 minutes of steady state on 28-Nov, and 120 edges inside the dump's id range
+were not in the dump (committed after its snapshot), which is why the edge
+cursor starts 20,000 ids early.  Cursors written before the horizon rule keep
+the 120 s timeout for their holes (`--hole-secs`).
 
 **Input path.**  A poll becomes one `av2_server::mirror::MirrorInput`, and
 `MirrorRules` (an `av2_rules::Rules`) applies it in the writer:
@@ -230,3 +240,60 @@ positions a day, about 1.0 GB/day of graph and 0.8 GB/day of facts, so
 of it allocated ahead) with 40 GiB free on C:, which is about 25 days if
 nothing else grows on C:.  The facts archive (`store/archive/`) is the part
 that grows without bound and can move to another disk.
+
+## 7. Text in the store (measured 29-Nov-2026)
+
+`av2-text --db DIR` reads `graph/ctl` and the blob arena straight from the
+files, sequentially and read-only, so it runs beside the live follower
+(38 s for the 17.7 GB arena of the shadow store at 218.4M positions):
+
+| | blobs | bytes | |
+|---|---:|---:|---|
+| Analysis JSON (`last_analysis` lists and `analysis_passes`) | 11.27M | 14.91 GB | 1.32 KB each; the `raw` engine lines are **6.95 GB (47%)** of it and repeat the `pv` arrays, score and depth; deflate on one blob in 1,000: **0.348** |
+| Witness lines (`won_line`) | 47.95M | 2.60 GB | 54 B, 11 moves on average; **15.3M are exact duplicates**, and **43.4M (91%) are one move plus a line also stored** (the same mate line at every position along it): storing those as a move and a reference would save **1.96 GB (75%)** |
+| FENs kept as blobs | 1,097 | 61 KB | |
+
+Text is 17.5 GB of the 47.6 GB of live data (37%), FENs not counted
+(36 bytes per position in the FEN column, 7.9 GB).
+
+Proposals, largest first; none is in this PR because each changes a contract
+other crates read:
+1. **Compress analysis blobs** (a flag bit in the blob length, deflate or
+   zstd, decompressed in `View::blob`): about 9.7 GB saved at the measured
+   ratio, more with a shared zstd dictionary; costs microseconds per blob
+   read.  Contained in `av2-store` plus a format bump (blobs written before
+   stay readable); `av2-text` and `av2-replay` read the arena raw and would
+   learn the flag.
+2. **Do not keep `raw`** in v2's copy of the analysis (stage (a) decides what
+   a landing stores; the facts keep the payload byte for byte anyway):
+   6.95 GB, and it composes with 1.
+3. **Witness lines by reference** (`won_line` = first move + blob reference
+   + ply offset into a stored line): 1.96 GB; touches the rules that write
+   and read witness lines (closures, mate-line materialisation), so it
+   belongs with the rules port.
+
+## 8. Memory for the cut-over (measured 29-Nov-2026)
+
+The store maps its files; their pages are the OS's file cache, not the
+process's private memory.  The follower process holds **0.14 GB private**
+(working set 0.6 GB: the pages it touches while it writes).
+
+What the explorer, the climbs and the queue touch (the hot set), per
+position: core 32 B, key map 29.5, ext 22.7 (28% of positions have one,
+80 bytes since format 5), edges 7.9, out 5, parents 5, parent lists 1.1:
+**103 B per position, 22.5 GB at 218.4M positions**.  Cold (read per page
+shown or per landing): FEN 36 B (7.9 GB), blobs 81 B (17.7 GB).
+
+Growth: v1 created 6.5M positions a day on 28-Nov and 12.6M a day on
+29-Nov (3.15M in one 6 h follower run), so the hot set grows **0.7 to
+1.3 GB a day**, not 0.5.
+
+Against a 24 GB cap with about 14 GB of everything else, 10 GB is left for
+the cache: under half of today's hot set.  The store keeps working with less
+(a page fault is an NVMe read, about 0.1 ms), but the explorer's tail latency
+and the climbs' throughput then depend on the disk.  To decide (owner):
+- whether the cap counts the file cache (a Linux cgroup's `memory.max` does;
+  a Windows job memory limit counts committed private memory only);
+- the options that fit: shrink the hot set (the key map's 29.5 B per position
+  could drop to about 20 with a load factor of 0.85 instead of 0.6), lift the
+  cap, or accept disk reads for cold subtrees.

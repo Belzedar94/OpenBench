@@ -134,7 +134,28 @@ number above the checkpoint, checking that sequence numbers are consecutive;
 overwrite a torn frame at the end of the last segment with zeros and make
 that durable (only the last segment may end badly: anywhere else it is
 corruption and opening fails); resume writing in the last segment after its
-last valid frame.
+last valid frame.  Before replaying anything, recovery fsyncs every log
+segment (and the directory): a frame read back may have reached only the OS
+cache (the process died between its write and its fsync), and replaying it
+into the maps, which a checkpoint then flushes, must not get ahead of the
+log's durability (`RecoveryReport::segments_synced`).
+
+**Failures** (`StoreError::Poisoned`): a failed log write, fsync or apply
+stops the store for good.  `Store` refuses every further commit: the
+sequence number of the failed frame is never reused, and the batch computed
+on top of it (pipelined commits) is refused too, since that frame may or may
+not be on disk.  A frame that failed half-applied also blocks every
+checkpoint (the maps would be ahead of the applied sequence number).  The
+writer service stops with the store (`Service::failure`, metric
+`av2_writer_failed`); whoever runs it restarts it, and recovery decides from
+what is on disk (a torn frame is dropped, a whole one is replayed even if its
+fsync was reported failed).  Tests: `tests/robust.rs` with simulated write
+and fsync failures (`log::Faults`).
+
+**Frame size**: a batch whose frame would exceed 16 MiB is refused before
+anything is written (`StoreError::FrameTooLarge`, the store goes on); the
+writer splits such a group in halves until one input is alone, and rejects an
+input too large by itself.
 
 Why a page written early by the OS is harmless: nothing is applied to a map
 before its frame is durable, so any page on disk holds only committed bytes;
@@ -239,6 +260,10 @@ repeats it if a batch was applied meanwhile (an epoch counter, odd during an
 apply: a seqlock over the whole batch). Every read is bounds-checked against
 the mapping it uses, so a racing read can see stale bytes but never fault.
 The closure must have no side effects other than building its result.
+A reader that finds a batch being applied spins briefly (128 times), then
+yields (16 times), then sleeps on a condition variable the writer signals at
+the end of the apply (`Stats::reader_parks`): a 100k-position batch applies
+in about 0.1 s, and the site's readers run in the same process.
 
 ## 6. Page checksums, scrubber, backup
 

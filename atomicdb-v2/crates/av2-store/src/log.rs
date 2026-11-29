@@ -93,11 +93,41 @@ pub struct Appended {
 pub struct PendingSync {
     file: File,
     full: bool,
+    faults: Option<std::sync::Arc<Faults>>,
 }
 
 impl PendingSync {
     pub fn run(&self) -> io::Result<()> {
+        if let Some(f) = &self.faults
+            && Faults::hit(&f.syncs, &f.fail_sync_at)
+        {
+            return Err(io::Error::other("simulated fsync failure"));
+        }
         if self.full { self.file.sync_all() } else { self.file.sync_data() }
+    }
+}
+
+/// Fault injection for tests (simulated I/O failures); `None` in production
+/// (`Config::faults`).
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct Faults {
+    /// Fail the n-th frame write (1-based, 0 = never) after writing half of it.
+    pub fail_write_at: std::sync::atomic::AtomicU64,
+    /// Fail the n-th frame fsync (1-based, 0 = never).
+    pub fail_sync_at: std::sync::atomic::AtomicU64,
+    /// Sleep this many milliseconds inside every apply, between the epoch bumps.
+    pub apply_pause_ms: std::sync::atomic::AtomicU64,
+    pub writes: std::sync::atomic::AtomicU64,
+    pub syncs: std::sync::atomic::AtomicU64,
+}
+
+impl Faults {
+    pub(crate) fn hit(count: &std::sync::atomic::AtomicU64, at: &std::sync::atomic::AtomicU64) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = count.fetch_add(1, SeqCst) + 1;
+        let a = at.load(SeqCst);
+        a != 0 && n == a
     }
 }
 
@@ -283,6 +313,8 @@ pub struct LogWriter {
     seg_bytes: u64,
     pool: Option<SegPool>,
     buf: Vec<u8>,
+    /// Tests only (`Config::faults`).
+    pub faults: Option<std::sync::Arc<Faults>>,
 }
 
 impl LogWriter {
@@ -303,14 +335,14 @@ impl LogWriter {
                 (f, 0)
             }
         };
-        Ok(LogWriter { dir: dir.to_path_buf(), file, cur_first: first, pos: 0, cap, seg_bytes, pool, buf: Vec::new() })
+        Ok(LogWriter { dir: dir.to_path_buf(), file, cur_first: first, pos: 0, cap, seg_bytes, pool, buf: Vec::new(), faults: None })
     }
 
     /// Continue writing segment `path` (named for `first`) at byte `pos`.
     pub fn resume(dir: &Path, path: &Path, first: u64, pos: u64, seg_bytes: u64, pool: Option<SegPool>) -> io::Result<LogWriter> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let cap = file.metadata()?.len();
-        Ok(LogWriter { dir: dir.to_path_buf(), file, cur_first: first, pos, cap, seg_bytes, pool, buf: Vec::new() })
+        Ok(LogWriter { dir: dir.to_path_buf(), file, cur_first: first, pos, cap, seg_bytes, pool, buf: Vec::new(), faults: None })
     }
 
     pub fn path(&self) -> PathBuf {
@@ -341,7 +373,9 @@ impl LogWriter {
         let limit = if self.pool.is_some() { self.cap.max(self.seg_bytes) } else { self.seg_bytes };
         if self.pos > 0 && self.pos + len > limit {
             self.file.sync_all()?;
+            let faults = self.faults.take();
             *self = LogWriter::create(&self.dir, seq, self.seg_bytes, self.pool.take())?;
+            self.faults = faults;
             rolled = Some(Seg { first: seq, path: self.path() });
         }
         self.buf.clear();
@@ -362,9 +396,16 @@ impl LogWriter {
             grew = true;
         }
         self.file.seek(SeekFrom::Start(self.pos))?;
+        if let Some(f) = &self.faults
+            && Faults::hit(&f.writes, &f.fail_write_at)
+        {
+            // A torn write: half the frame reaches the file.
+            self.file.write_all(&self.buf[..self.buf.len() / 2])?;
+            return Err(io::Error::other("simulated write failure"));
+        }
         self.file.write_all(&self.buf)?;
         self.pos += len;
-        let pending = PendingSync { file: self.file.try_clone()?, full: grew };
+        let pending = PendingSync { file: self.file.try_clone()?, full: grew, faults: self.faults.clone() };
         Ok((Appended { rolled, write: t0.elapsed(), sync: std::time::Duration::ZERO, grew }, pending))
     }
 

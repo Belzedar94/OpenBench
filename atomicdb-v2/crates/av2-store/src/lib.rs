@@ -40,6 +40,13 @@ pub enum StoreError {
     Graph(av2_model::graph::GraphError),
     /// A previous background checkpoint failed; the store refuses to go on.
     Checkpoint(String),
+    /// A log write, fsync or apply failed: the store refuses every further
+    /// commit (no sequence number is reused, nothing builds on the failed
+    /// frame).  Reopen it: recovery decides from what is on disk.
+    Poisoned(String),
+    /// The batch's frame would exceed the log's largest frame; nothing was
+    /// written and the store goes on (split the batch).
+    FrameTooLarge(usize),
 }
 
 impl std::fmt::Display for StoreError {
@@ -49,6 +56,8 @@ impl std::fmt::Display for StoreError {
             StoreError::Corrupt(s) => write!(f, "corrupt store: {s}"),
             StoreError::Graph(e) => write!(f, "{e}"),
             StoreError::Checkpoint(s) => write!(f, "checkpoint failed earlier: {s}"),
+            StoreError::Poisoned(s) => write!(f, "store stopped after a failed commit: {s}"),
+            StoreError::FrameTooLarge(n) => write!(f, "frame too large: {n} bytes, more than {}", crate::log::MAX_FRAME),
         }
     }
 }
