@@ -175,7 +175,8 @@ fn chip_cell(css: &'static str, pick: Option<(&str, &str, bool)>) -> AnyView {
 
 fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi: bool) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
-    let chip = chip_cell(css, (multi && !r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
+    let chip =
+        chip_cell(css, (multi && !r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
@@ -589,9 +590,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> P
     // Where a queue button comes back to: this page, with its route.
     let back = if play.is_empty() { format!("/atomicdb/explore/{}/", p.key) } else { format!("/atomicdb/explore/{}/?play={play}", p.key) };
     let own_row = viewer.filter(|_| open).and_then(|v| v.v.own.as_ref()).map(|own| super::viewer::own_request_row(own, &back));
-    let receipt = viewer
-        .and_then(|v| v.receipt.as_ref())
-        .map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
+    let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
     // v1 `multi_request`: a signed-in visitor on an open position.
     let multi = viewer.is_some() && open;
     let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose)));

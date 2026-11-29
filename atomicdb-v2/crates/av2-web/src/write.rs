@@ -35,7 +35,10 @@ pub enum QueueAnswer {
     /// `cancelled`, `handed-over`, `not-yours` (withdraw); `restored`,
     /// `cannot-restore`, `nothing-to-undo` (undo).
     Status(String),
-    Cleared { withdrawn: u64, handed: u64 },
+    Cleared {
+        withdrawn: u64,
+        handed: u64,
+    },
     Ok,
 }
 
@@ -138,7 +141,10 @@ mod tests {
 
     #[test]
     fn back_like_v1() {
-        assert_eq!(own_queue_page(Some("/atomicdb/explore/k/?play=e2e4"), "a b", "?cancelled=4"), "/atomicdb/explore/k/?play=e2e4&cancelled=4");
+        assert_eq!(
+            own_queue_page(Some("/atomicdb/explore/k/?play=e2e4"), "a b", "?cancelled=4"),
+            "/atomicdb/explore/k/?play=e2e4&cancelled=4"
+        );
         assert_eq!(own_queue_page(Some("https://evil/"), "a b", "?cancelled=4"), "/atomicdb/user/a%20b/?cancelled=4");
         assert_eq!(own_queue_page(None, "me", ""), "/atomicdb/user/me/");
     }

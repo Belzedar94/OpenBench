@@ -479,7 +479,10 @@ fn url_decode_pairs(body: &[u8]) -> HashMap<String, String> {
         }
         String::from_utf8_lossy(&out).into_owned()
     };
-    s.split('&').filter(|kv| !kv.is_empty()).map(|kv| kv.split_once('=').map(|(k, v)| (dec(k), dec(v))).unwrap_or((dec(kv), String::new()))).collect()
+    s.split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| kv.split_once('=').map(|(k, v)| (dec(k), dec(v))).unwrap_or((dec(kv), String::new())))
+        .collect()
 }
 
 fn json_response(status: StatusCode, v: serde_json::Value) -> Response<Body> {
@@ -506,9 +509,16 @@ fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) ->
     let hv = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cookie_hdr = hv(header::COOKIE).unwrap_or_default();
     let token = f.get("csrfmiddlewaretoken").cloned().or_else(|| h.get("x-csrftoken").and_then(|v| v.to_str().ok()).map(str::to_string));
-    if !crate::write::csrf_ok(cookie(&cookie_hdr, "csrftoken"), token.as_deref(), hv(header::ORIGIN).as_deref(), hv(header::REFERER).as_deref(), &s.assets.origin)
-    {
-        return Gate::Answer(Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default());
+    if !crate::write::csrf_ok(
+        cookie(&cookie_hdr, "csrftoken"),
+        token.as_deref(),
+        hv(header::ORIGIN).as_deref(),
+        hv(header::REFERER).as_deref(),
+        &s.assets.origin,
+    ) {
+        return Gate::Answer(
+            Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default(),
+        );
     }
     match identity(s, h, uri).user {
         Some(u) => Gate::Ok(u, f),
@@ -567,10 +577,7 @@ async fn queue_clear(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Byte
         Gate::Answer(r) => return r,
     };
     if f.get("confirm").is_none_or(|v| v != "1") {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({"status": "confirm-required", "cancelled": 0, "handed_over": 0}),
-        );
+        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "confirm-required", "cancelled": 0, "handed_over": 0}));
     }
     let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
     let (cancelled, handed) = match w.queue(&u.username, QueueWrite::Clear) {
@@ -1448,17 +1455,30 @@ mod tests {
     async fn write_doors() {
         let site = Arc::new(FixtureSite::load().unwrap());
         let w = Arc::new(FakeWriter::default());
-        let app = router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
         let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
         let cookie = format!("sessionid=mod; csrftoken={tok}");
         let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
         let back = format!("/atomicdb/explore/{ROOT}/");
         // Withdraw from the position: back there with the receipt.
-        let r = post_form(&app, "/atomicdb/queue/cancel/4242/", &format!("csrfmiddlewaretoken={tok}&back={}", crate::format::query_value(&back)), &ok).await;
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/cancel/4242/",
+            &format!("csrfmiddlewaretoken={tok}&back={}", crate::format::query_value(&back)),
+            &ok,
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::FOUND);
         assert_eq!(r.headers()[header::LOCATION], format!("{back}?cancelled=4242"));
         // Undo.
-        let r = post_form(&app, "/atomicdb/queue/cancel/4242/", &format!("csrfmiddlewaretoken={tok}&undo=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"), &ok).await;
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/cancel/4242/",
+            &format!("csrfmiddlewaretoken={tok}&undo=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"),
+            &ok,
+        )
+        .await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?restored=4242");
         // A foreign `back` falls back to the account's page.
         let r = post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}&back=https%3A%2F%2Fevil%2F"), &ok).await;
@@ -1466,13 +1486,22 @@ mod tests {
         // Clear needs the confirmation.
         let r = post_form(&app, "/atomicdb/queue/clear/", &format!("csrfmiddlewaretoken={tok}"), &ok).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-        let r = post_form(&app, "/atomicdb/queue/clear/", &format!("csrfmiddlewaretoken={tok}&confirm=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"), &ok).await;
+        let r = post_form(
+            &app,
+            "/atomicdb/queue/clear/",
+            &format!("csrfmiddlewaretoken={tok}&confirm=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F"),
+            &ok,
+        )
+        .await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?cleared=3&handed=1");
         // No token, a foreign origin, no session: refused before the writer.
         let n = w.log.lock().unwrap().len();
         assert_eq!(post_form(&app, "/atomicdb/queue/bump/7/", "", &ok).await.status(), StatusCode::FORBIDDEN);
         let evil = [("cookie", cookie.as_str()), ("origin", "https://evil.example")];
-        assert_eq!(post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}"), &evil).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}"), &evil).await.status(),
+            StatusCode::FORBIDDEN
+        );
         let anon_cookie = format!("csrftoken={tok}");
         let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
         let r = post_form(&app, "/atomicdb/queue/bump/7/", &format!("csrfmiddlewaretoken={tok}"), &anon).await;

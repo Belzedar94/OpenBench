@@ -428,7 +428,10 @@ mod web {
                     Input::SetPref { now, account, pref }
                 }
             };
-            let ack = self.svc.submit_wait(av2_server::pipeline::PipelineInput::Queue(Box::new(input))).map_err(|e| WriteError::Busy(e.to_string()))?;
+            let ack = self
+                .svc
+                .submit_wait(av2_server::pipeline::PipelineInput::Queue(Box::new(input)))
+                .map_err(|e| WriteError::Busy(e.to_string()))?;
             Ok(match ack.output {
                 av2_server::pipeline::PipelineOutput::Queue(Output::Status { status }) => QueueAnswer::Status(status),
                 av2_server::pipeline::PipelineOutput::Queue(Output::Cleared { withdrawn, handed }) => {
