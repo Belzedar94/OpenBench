@@ -99,6 +99,70 @@ pub fn en_passant_right_exists(prefix: &str) -> bool {
     }
 }
 
+/// `logic.en_passant_square(fen)`: the declared en-passant square, if any.
+pub fn en_passant_square(fen: &str) -> Option<String> {
+    let parts: Vec<&str> = py_split(fen).collect();
+    if parts.len() < 4 || parts[3] == "-" {
+        return None;
+    }
+    Some(parts[3].to_string())
+}
+
+/// `logic._piece_at(fen, square)`: the piece letter on `square`, if any.
+fn piece_at(fen: &str, square: &str) -> Option<char> {
+    let b = square.as_bytes();
+    if b.len() != 2 || !(b'a'..=b'h').contains(&b[0]) || !(b'1'..=b'8').contains(&b[1]) {
+        return None;
+    }
+    let (file, rank) = ((b[0] - b'a') as usize, (b[1] - b'1') as usize);
+    let board = py_split(fen).next()?;
+    let row = board.split('/').nth(7 - rank)?;
+    let mut f = 0;
+    for c in row.chars() {
+        if let Some(d) = c.to_digit(10) {
+            f += d as usize;
+        } else {
+            if f == file {
+                return Some(c);
+            }
+            f += 1;
+        }
+        if f > file {
+            return None;
+        }
+    }
+    None
+}
+
+/// `logic.legal_en_passant_moves(fen)`: the legal moves that really are an
+/// en-passant capture (a pawn moving diagonally onto the declared square).
+pub fn legal_en_passant_moves(fen: &str) -> Result<Vec<String>> {
+    let Some(target) = en_passant_square(fen) else { return Ok(Vec::new()) };
+    let pawn = if py_split(fen).nth(1) == Some("w") { 'P' } else { 'p' };
+    Ok(legal_moves(fen)?
+        .into_iter()
+        .filter(|u| u.len() >= 4 && u[2..4] == target && piece_at(fen, &u[0..2]) == Some(pawn) && u.as_bytes()[0] != u.as_bytes()[2])
+        .collect())
+}
+
+/// What `logic.audit_en_passant` says of a position that declares a square.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnPassantAudit {
+    pub square: String,
+    pub legal_moves: Vec<String>,
+    /// The FEN declares a square no legal move can use: the key would tell
+    /// apart positions the game does not.
+    pub phantom: bool,
+}
+
+/// `logic.audit_en_passant(fen)`: `None` when no square is declared.
+pub fn audit_en_passant(fen: &str) -> Result<Option<EnPassantAudit>> {
+    let Some(square) = en_passant_square(fen) else { return Ok(None) };
+    let moves = legal_en_passant_moves(fen)?;
+    let phantom = moves.is_empty();
+    Ok(Some(EnPassantAudit { square, legal_moves: moves, phantom }))
+}
+
 /// `logic.canonical_fen`: board, side to move, castling, the en-passant
 /// square only when the capture is executable, counters `0 1` (POS-1.1).
 pub fn canonical_fen(fen: &str) -> String {

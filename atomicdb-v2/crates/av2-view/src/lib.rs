@@ -33,6 +33,7 @@ pub mod moves;
 pub mod openings;
 pub mod query;
 pub mod roots;
+pub mod routes;
 pub mod san;
 pub mod source;
 pub mod text;
