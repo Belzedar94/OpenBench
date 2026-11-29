@@ -142,6 +142,20 @@ fn people_writes_reach_the_projection() {
         line: String::new(),
     }));
     send(m(MetaOp::NameResolve { id: 1, status: "APPROVED".into(), resolved_by: "mod".into(), kind: None }));
+    // An Alice Atomic game (alice.rs): created, joined, one move; a refused
+    // move logs nothing.
+    use av2_alice::Request as Alice;
+    let alice = |r: Alice| send(PeopleInput::Alice(Box::new(r)));
+    let (w, b) = ("w".repeat(24), "b".repeat(24));
+    let ip = Some("10.0.0.1".to_string());
+    assert!(
+        alice(Alice::Create { now: NOW, color: "white".into(), white_token: w.clone(), black_token: b.clone(), name: "ann".into(), ip })
+            .0
+            .logged()
+    );
+    assert!(alice(Alice::Join { now: NOW, token: b.clone(), name: String::new() }).0.logged());
+    assert!(!alice(Alice::Move { now: NOW, token: b.clone(), text: "Ae7e5".into(), ply: None }).0.logged());
+    assert!(alice(Alice::Move { now: NOW, token: w.clone(), text: "Ae2e4".into(), ply: Some("0".into()) }).0.logged());
     let (o, seq) = send(PeopleInput::notices_seen(NOW, "alice", Some(&k('b'))));
     assert!(o.logged());
 
@@ -153,6 +167,8 @@ fn people_writes_reach_the_projection() {
     assert_eq!(r.watched_keys().unwrap()[0].0, k('a'));
     assert!(!r.notify_ready("alice").unwrap());
     assert_eq!(r.community_names().unwrap().names[&k('b')].name, "The Wolf");
+    let games = r.alice_games().unwrap();
+    assert_eq!((games.len(), games[0]["moves"].as_str(), games[0]["white_name"].as_str()), (1, Some("Ae2e4"), Some("ann")));
     assert!(r.skipped().unwrap().is_empty());
     // A restarted writer would load the same state from the projection.
     assert_eq!(PeopleState::load(&r).unwrap(), *people.read().unwrap());

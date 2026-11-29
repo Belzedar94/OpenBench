@@ -27,6 +27,8 @@ av2-tb = { path = "../av2-tb" }
 av2-expand = { path = "../av2-expand" }
 # The relational projection (meta.sqlite) and its projector thread.
 av2-projection = { path = "../av2-projection" }
+# The Alice Atomic games (Fun side quest): rules and decisions (alice.rs).
+av2-alice = { path = "../av2-alice" }
 serde_json.workspace = true
 serde.workspace = true
 # The website in the same binary (`--web ADDR`, docs/web.md).

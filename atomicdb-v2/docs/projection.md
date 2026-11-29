@@ -62,7 +62,7 @@ may derive it.
 | `RootExtreme` | projection | meta `root_extreme` | The writer sees every value change of a watched key and replaces v1's Postgres trigger. |
 | `RootRecord` | projection | meta `root_record` | |
 | `WatchedKey` | writer state + mirror | meta `watch_key` | The extremes need the list. |
-| `AliceGame` | projection | meta `alice_game` (whole-row upsert) | W5: the fun pages come last. |
+| `AliceGame` | writer state (people door, `alice.rs`) + mirror | meta `alice_game` (whole-row upsert) | Each game request is decided against the rows (v1 locks the row); a change logs the whole row. |
 | `BacklogItem` | writer state (queue, Q-6.42) + mirror | queue `Delta::BacklogItem` | The queue names the position by id; the projection stores the key. |
 | `BacklogSubscription` | writer state (queue, Q-6.45) + mirror | queue `Delta::BacklogSub` | |
 
@@ -162,6 +162,7 @@ Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
 | `watch_key` | the key is not watched yet | `exists` |
 | `trust_add`, `trust_remove` | always | |
 | `trust_gate`, `tb_trusted`, `staff_flag` | always | |
+| `Alice` (the Alice Atomic game API, `alice.rs`) | the request changed a game: the whole row as `alice_game` | `unchanged`; the answer is in `data` |
 
 Every other op is logged as given: `notices_seen`, `notify_pref`, the
 `name_*` and `route_*` ops, flags and hides (`name_flag`,
@@ -296,6 +297,7 @@ supplies:
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
 | `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
+| `alice_games()` | every `AliceGame` row, for `PeopleState::load` |
 | `progress_latest()`, `progress_since(ms)`, `main_line_latest()`, `main_line_by_day(days)`, `root_extremes()`, `root_records(key)`, `watched_keys()` | roots page, home counters, root chart |
 | `applied_seq()`, `clock_ms()` | the version of the pages built from it (`SiteRead::page_version`) and the projection's lag |
 | `skipped()` | what the projector did not understand |

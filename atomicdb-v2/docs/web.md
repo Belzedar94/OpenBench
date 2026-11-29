@@ -56,7 +56,7 @@ Abbreviations in the cache column:
 | `notifications/` | `notifications_page` l.8077 | notifications.html | login | none | `RequestNotification` (50) | **ported** (step 2), and the bell in every header |
 | `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | **ported** (step 4 GET, step 6 POST) |
 | `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | **ported** (step 4, GET; the forms post to Django) |
-| `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | **ported** (step 4) except `play/<token>/` and the game API (`AliceGame` rows) |
+| `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | **ported** (step 4; `play/<token>/` and the game API in section 2.15) |
 | `method/`, `me/`, `user/<u>/queue/` | redirects | | | | | **ported** (step 3) |
 | `sitemap.xml` | `sitemap` l.10150 | XML | anon | cache_page(3600) | catalogue and community keys present in the tree | **ported** (step 2) |
 
@@ -81,7 +81,7 @@ them until v2 ports them, and the v2 pages post to the same URLs.
 | `notifications/` (POST), `notifications/settings/` | login | marks notifications seen; preferences (**ported**, step 6) |
 | `queue/bump/<id>/`, `queue/cancel/<id>/`, `queue/clear/`, `queue/lifo/` | login | own queue (**ported**, step 5) |
 | `queue/adopt/`, `queue/subscribe/` | login | backlog adoption and subscriptions |
-| `fun/alice-atomic/api/...` | token | game state |
+| `fun/alice-atomic/api/...` | token | game state (**ported**, section 2.15) |
 
 ### 1.3 Public JSON API
 
@@ -565,9 +565,8 @@ computation:
 nginx has to send the POSTs of `notifications/settings/` and `suggestions/`
 to Django while their GETs go to v2 (a `map` on `$request_method`; snippet in
 the step-4 PR; step 6 moves the settings POST to v2, section 2.12).
-`fun/alice-atomic/play/<token>/` and `fun/alice-atomic/api/*`
-read and write `AliceGame` rows, which v2 does not have yet (the projection
-has an `alice_game` op): they stay on Django.
+`fun/alice-atomic/play/<token>/` and `fun/alice-atomic/api/*` read and
+write `AliceGame` rows: section 2.15 ports them.
 
 **Data sources.** Every new method is answered by the fixture for now, in
 the `FixtureSite` and in `StoreSite` (through `rest`). The fixture comes from
@@ -700,8 +699,7 @@ location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo|adopt|subscribe)|no
 The site's request doors went to v2 in section 2.14.  Everything else under
 `/atomicdb/` that writes stays on Django until it is ported: `suggest/`, `names/vote/`,
 `campaign/propose/`, `campaign/<id>/state/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
-`suggestions/hide/`, `suggestions/line/`) and the Alice Atomic game
-(`fun/alice-atomic/play/<token>/`, `fun/alice-atomic/api/*`). The moderation
+`suggestions/hide/`, `suggestions/line/`). The moderation
 decisions (`name_votes.resolve_suggestion`, `apply_flag`, the hide and line
 actions) read the catalogue, the hidden names and the row's current state in
 one transaction, so they belong in the people door (a `PeopleInput` that runs
@@ -797,6 +795,69 @@ location ~ ^/atomicdb/(request|request-unexplored|request-moves|pv-verify|backed
 location ~ ^/atomicdb/(goto|borrowed-source)/[^/]+/[^/]+/$ { proxy_pass http://av2; }
 location = /atomicdb/fen/ { proxy_pass http://av2; }
 ```
+
+### 2.15 The Alice Atomic game between two people
+
+v1 `funquests/views.py`: a game is two private links, one per side.  Same
+URLs, same answers byte for byte, same rules.
+
+| URL | Method | v2 |
+|---|---|---|
+| `fun/alice-atomic/play/<token>/` | GET | the Alice page with `data-token`, the setup cards hidden and `noindex, nofollow`; "Game not found" (404) for an unknown token. Rendered per request, `private, no-store` |
+| `fun/alice-atomic/api/create` | POST (`color`) | 201 `{color, your_url, invite_url}`; 400 bad colour; 429 after 30 games in an hour from one address |
+| `fun/alice-atomic/api/<token>/join` | POST | the game (`_respond`: ETag `"<version>"`, `no-store`) |
+| `fun/alice-atomic/api/<token>/state` | GET (`since`) | the game; `{"version": N, "changed": false}` when `since` is current; 304 on a matching `If-None-Match` |
+| `fun/alice-atomic/api/<token>/move` | POST (`move`, `ply`) | the game, or v1's 400/409 with its `error` sentence |
+| `fun/alice-atomic/api/<token>/resign`, `.../draw` | POST (`action`) | the game, or 409 |
+
+**Rules.** Crate `av2-alice`, `rules.rs`: v1's `alice_atomic.py` ported line
+by line (v1 does not use pyffish or Fairy-Stockfish for this variant: the
+server's rules are its own Python, the browser's `alice_atomic.js`).  Checked
+against v1's shared vectors (`atomicdb/funquests/alice_atomic_vectors.json`:
+legal moves, a digest of every move's resulting position, check and outcome
+for each position), v1's perft counts (20, 400, 9,388, 219,784) and every v1
+rules test.  A further 7,803 positions from random games written with v1's
+Python rules agree too (`AV2_ALICE_VECTORS=<file>`, not committed).
+
+**Games.** `AliceGame` rows are writer state.  Each API request that may
+change a game is one people-door input, `PeopleInput::Alice(av2_alice::Request)`
+(av2-server `alice.rs`), decided by `av2_alice::Games::apply` (the views'
+logic; v1's row lock becomes the writer's serial order).  A changed game is
+logged whole as `MetaOp::AliceGame`; the projection upserts `alice_game`, and
+`PeopleState::load` reads them back with `MetaReader::alice_games()`.  The
+HTTP side supplies what v1 read from the request and the clock: the method,
+Django's CSRF check, the account name, the client address (the last
+`X-Forwarded-For` entry), `now`, and for a new game the two tokens
+(`token_hex(12)` from the system's random source) and the colour drawn for
+`random`.  So the decision is pure and a replay gives the same rows.  The
+state poll and the game page read the writer's shared copy without an input;
+only a game due to be abandoned (`_expire` on a read) is sent to the writer.
+
+**Byte-compatible.** `av2-alice/tests/data/v1_api_golden.json` holds 24
+answers of v1 on production (29-Nov-2026, anonymous, about one request per
+second: one game created, both joins, every refusal, moves, draw offers, a
+resignation, the 304).  The test replays the 22 the decisions answer with v1's tokens (the two 405s are the HTTP test's)
+and compares status, ETag and body byte for byte.  Headers as v1: `Vary:
+Cookie` on create and join (v1 read the session there), `X-Frame-Options:
+DENY`, the 405 with `Allow` and django-htmlmin's empty page.
+
+**Differences.** None in the answers.  New ids continue from the largest
+imported one (v1: the Postgres sequence).  Without an `X-Forwarded-For`
+header no address is recorded and the cap does not apply (v1 falls back to
+`REMOTE_ADDR`, the loopback behind nginx).
+
+**nginx**, with `--web --web-writes`:
+
+```
+location ~ ^/atomicdb/fun/alice-atomic/(play/[^/]+/|api/) { proxy_pass http://av2; }
+```
+
+**Before routing it.** The games live in the writer's memory and come back
+after a restart only through `PeopleState::load` from the projection.  The
+server binary does not call it yet (true for every people table): wire the
+startup reload before sending these URLs to v2, or every open game answers
+"No such game." after a restart.
+
 ## 3. Build, run, test
 
 ```
@@ -909,7 +970,6 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 
 ### Still to port after step 4
 
-- **Pages:** `fun/alice-atomic/play/<token>/` and the game API (`AliceGame`).
 - **Done in step 5 (section 2.11):** the signed-in explorer (depth slider,
   multi-select bar, move to front / withdraw, receipts, the pending name
   suggestion, notices seen on visit) and the queue doors.
@@ -919,8 +979,8 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - **Done in section 2.14:** the request doors, `goto/`, `fen/` and the chain
   redirects, answered by av2-server's API handler.
 - **Still Django** (section 2.12, nginx): name suggestions and votes, campaign propose and
-  state (and so the staff campaign buttons), the moderation POSTs, the
-  Alice Atomic game.
+  state (and so the staff campaign buttons), the moderation POSTs.
+- **Done in section 2.15:** the Alice Atomic game page and API.
 - **Done in step 7 (section 2.13):** the backlog doors with their receipts
   and subscriptions, milestones, the queue table, the home meters, opening
   names, the approvers' "Suggestions (N)" link, and no sample data in

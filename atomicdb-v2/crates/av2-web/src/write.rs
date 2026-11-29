@@ -110,6 +110,17 @@ pub trait SiteWrite: Send + Sync {
     fn campaign_votes(&self, _campaign: u64) -> Option<u64> {
         None
     }
+    /// The Alice Atomic game API (`fun/alice-atomic/api/*`): one writer
+    /// input (av2-server: the people door, `alice.rs`), v1's answer.
+    fn alice(&self, _r: av2_alice::Request) -> Result<av2_alice::Answer, WriteError> {
+        Err(WriteError::Unsupported)
+    }
+    /// The game of `token` and the side it plays, as the writer holds it
+    /// (v1 `_find`): the state poll and the game page read it without a
+    /// writer input.
+    fn alice_game(&self, _token: &str) -> Option<(av2_alice::Game, char)> {
+        None
+    }
 }
 
 /// Django's CSRF check for a form POST (`CsrfViewMiddleware`, 4.2):

@@ -586,6 +586,25 @@ mod web {
         fn campaign_votes(&self, campaign: u64) -> Option<u64> {
             self.people.as_ref()?.read().ok()?.votes().get(&campaign).copied()
         }
+
+        /// The Alice Atomic game API: one people-door input (`alice.rs`).
+        fn alice(&self, r: av2_alice::Request) -> Result<av2_alice::Answer, av2_web::write::WriteError> {
+            use av2_web::write::WriteError;
+            let ack = self
+                .svc
+                .submit_wait(av2_server::pipeline::PipelineInput::People(Box::new(av2_server::people::PeopleInput::Alice(Box::new(r)))))
+                .map_err(|e| WriteError::Busy(e.to_string()))?;
+            match ack.output {
+                av2_server::pipeline::PipelineOutput::People(o) => av2_server::alice::answer_of(&o).ok_or(WriteError::Unsupported),
+                _ => Err(WriteError::Unsupported),
+            }
+        }
+
+        /// A game as the writer holds it (the state poll, the game page).
+        fn alice_game(&self, token: &str) -> Option<(av2_alice::Game, char)> {
+            let people = self.people.as_ref()?.read().ok()?;
+            people.alice.find(token).map(|(g, c)| (g.clone(), c))
+        }
     }
 
     /// The writer behind the site's write doors, with `--web-writes` (off by

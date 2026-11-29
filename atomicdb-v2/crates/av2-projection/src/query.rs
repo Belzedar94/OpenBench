@@ -1548,6 +1548,41 @@ impl MetaReader {
         })
     }
 
+    /// Every `AliceGame` row (the Alice Atomic games, Fun side quests), as the
+    /// `alice_game` meta op carries it (v1 column names, booleans as
+    /// booleans): the writer reloads its games from these at startup.
+    pub fn alice_games(&self) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+        use serde_json::Value;
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, white_token, black_token, white_name, black_name, white_joined, black_joined, state, afen, moves,
+                        ply, seen, result, reason, draw_offer, version, creator_ip, created, updated
+                 FROM alice_game ORDER BY id",
+            )?
+            .query_map([], |r| {
+                let mut m = serde_json::Map::new();
+                m.insert("id".into(), Value::from(r.get::<_, i64>(0)?));
+                for (i, name) in [(1, "white_token"), (2, "black_token"), (3, "white_name"), (4, "black_name")] {
+                    m.insert(name.into(), Value::from(r.get::<_, String>(i)?));
+                }
+                m.insert("white_joined".into(), Value::from(r.get::<_, i64>(5)? != 0));
+                m.insert("black_joined".into(), Value::from(r.get::<_, i64>(6)? != 0));
+                for (i, name) in [(7, "state"), (8, "afen"), (9, "moves")] {
+                    m.insert(name.into(), Value::from(r.get::<_, String>(i)?));
+                }
+                m.insert("ply".into(), Value::from(r.get::<_, i64>(10)?));
+                for (i, name) in [(11, "seen"), (12, "result"), (13, "reason"), (14, "draw_offer")] {
+                    m.insert(name.into(), Value::from(r.get::<_, String>(i)?));
+                }
+                m.insert("version".into(), Value::from(r.get::<_, i64>(15)?));
+                m.insert("creator_ip".into(), r.get::<_, Option<String>>(16)?.map(Value::from).unwrap_or(Value::Null));
+                m.insert("created".into(), Value::from(r.get::<_, i64>(17)?));
+                m.insert("updated".into(), Value::from(r.get::<_, i64>(18)?));
+                Ok(m)
+            })?
+            .collect()
+        })
+    }
     /// What the projector skipped: `(name, count, last seq)`.
     pub fn skipped(&self) -> Result<Vec<(String, u64, u64)>> {
         self.with(|c| {

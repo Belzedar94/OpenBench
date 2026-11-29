@@ -1,0 +1,199 @@
+{
+    "recorded":  "2026-11-29 from https://belzedar.duckdns.org (v1), anonymous, about 1 request per second",
+    "white_token":  "a07638a2ed9b01bc2f4b7d72",
+    "black_token":  "ca6c432d8ed31da7b15f8cc3",
+    "responses":  {
+                      "create_get":  {
+                                         "status":  405,
+                                         "etag":  null,
+                                         "cache_control":  null,
+                                         "content_type":  "text/html; charset=utf-8",
+                                         "vary_cookie":  false,
+                                         "body":  "\u003chtml\u003e\u003chead\u003e\u003c/head\u003e\u003cbody\u003e\u003c/body\u003e\u003c/html\u003e"
+                                     },
+                      "state_unknown":  {
+                                            "status":  404,
+                                            "etag":  null,
+                                            "cache_control":  null,
+                                            "content_type":  "application/json",
+                                            "vary_cookie":  false,
+                                            "body":  "{\"error\": \"No such game.\"}"
+                                        },
+                      "create_green":  {
+                                           "status":  400,
+                                           "etag":  null,
+                                           "cache_control":  null,
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  false,
+                                           "body":  "{\"error\": \"Pick white, black or random.\"}"
+                                       },
+                      "create_white":  {
+                                           "status":  201,
+                                           "etag":  null,
+                                           "cache_control":  null,
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  true,
+                                           "body":  "{\"color\": \"white\", \"your_url\": \"/atomicdb/fun/alice-atomic/play/a07638a2ed9b01bc2f4b7d72/\", \"invite_url\": \"/atomicdb/fun/alice-atomic/play/ca6c432d8ed31da7b15f8cc3/\"}"
+                                       },
+                      "join_white":  {
+                                         "status":  200,
+                                         "etag":  "\"1\"",
+                                         "cache_control":  "no-store",
+                                         "content_type":  "application/json",
+                                         "vary_cookie":  true,
+                                         "body":  "{\"version\": 1, \"state\": \"waiting\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": false}, \"invite_url\": \"/atomicdb/fun/alice-atomic/play/ca6c432d8ed31da7b15f8cc3/\"}"
+                                     },
+                      "move_waiting":  {
+                                           "status":  409,
+                                           "etag":  "\"1\"",
+                                           "cache_control":  "no-store",
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  false,
+                                           "body":  "{\"version\": 1, \"state\": \"waiting\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": false}, \"invite_url\": \"/atomicdb/fun/alice-atomic/play/ca6c432d8ed31da7b15f8cc3/\", \"error\": \"Your opponent has not opened their link yet.\"}"
+                                       },
+                      "state_black_before_join":  {
+                                                      "status":  200,
+                                                      "etag":  "\"1\"",
+                                                      "cache_control":  "no-store",
+                                                      "content_type":  "application/json",
+                                                      "vary_cookie":  false,
+                                                      "body":  "{\"version\": 1, \"state\": \"waiting\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": false}}"
+                                                  },
+                      "join_black":  {
+                                         "status":  200,
+                                         "etag":  "\"2\"",
+                                         "cache_control":  "no-store",
+                                         "content_type":  "application/json",
+                                         "vary_cookie":  true,
+                                         "body":  "{\"version\": 2, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                     },
+                      "state_since_same":  {
+                                               "status":  200,
+                                               "etag":  "\"2\"",
+                                               "cache_control":  "no-store",
+                                               "content_type":  "application/json",
+                                               "vary_cookie":  false,
+                                               "body":  "{\"version\": 2, \"changed\": false}"
+                                           },
+                      "state_if_none_match":  {
+                                                  "status":  304,
+                                                  "etag":  "\"8\"",
+                                                  "cache_control":  null,
+                                                  "content_type":  "text/html; charset=utf-8",
+                                                  "vary_cookie":  false,
+                                                  "body":  ""
+                                              },
+                      "move_not_your_turn":  {
+                                                 "status":  409,
+                                                 "etag":  "\"2\"",
+                                                 "cache_control":  "no-store",
+                                                 "content_type":  "application/json",
+                                                 "vary_cookie":  false,
+                                                 "body":  "{\"version\": 2, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}, \"error\": \"It is not your turn.\"}"
+                                             },
+                      "move_illegal":  {
+                                           "status":  400,
+                                           "etag":  "\"2\"",
+                                           "cache_control":  "no-store",
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  false,
+                                           "body":  "{\"version\": 2, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR|8/8/8/8/8/8/8/8 w KQkq - 0 1\", \"moves\": [], \"ply\": 0, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}, \"error\": \"That move is not legal.\"}"
+                                       },
+                      "move_ok":  {
+                                      "status":  200,
+                                      "etag":  "\"3\"",
+                                      "cache_control":  "no-store",
+                                      "content_type":  "application/json",
+                                      "vary_cookie":  false,
+                                      "body":  "{\"version\": 3, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/8/8/4P3/8/8/8 b KQkq - 0 1\", \"moves\": [\"Ae2e4\"], \"ply\": 1, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                  },
+                      "move_stale":  {
+                                         "status":  409,
+                                         "etag":  "\"3\"",
+                                         "cache_control":  "no-store",
+                                         "content_type":  "application/json",
+                                         "vary_cookie":  false,
+                                         "body":  "{\"version\": 3, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/8/8/4P3/8/8/8 b KQkq - 0 1\", \"moves\": [\"Ae2e4\"], \"ply\": 1, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}, \"error\": \"The game moved on; here it is as it stands.\"}"
+                                     },
+                      "state_since_old":  {
+                                              "status":  200,
+                                              "etag":  "\"3\"",
+                                              "cache_control":  "no-store",
+                                              "content_type":  "application/json",
+                                              "vary_cookie":  false,
+                                              "body":  "{\"version\": 3, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/8/8/4P3/8/8/8 b KQkq - 0 1\", \"moves\": [\"Ae2e4\"], \"ply\": 1, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                          },
+                      "draw_offer":  {
+                                         "status":  200,
+                                         "etag":  "\"4\"",
+                                         "cache_control":  "no-store",
+                                         "content_type":  "application/json",
+                                         "vary_cookie":  false,
+                                         "body":  "{\"version\": 4, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/8/8/4P3/8/8/8 b KQkq - 0 1\", \"moves\": [\"Ae2e4\"], \"ply\": 1, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"w\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                     },
+                      "draw_nonsense":  {
+                                            "status":  409,
+                                            "etag":  "\"4\"",
+                                            "cache_control":  "no-store",
+                                            "content_type":  "application/json",
+                                            "vary_cookie":  false,
+                                            "body":  "{\"version\": 4, \"state\": \"live\", \"afen\": \"rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/8/8/4P3/8/8/8 b KQkq - 0 1\", \"moves\": [\"Ae2e4\"], \"ply\": 1, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"w\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}, \"error\": \"Nothing to do with that.\"}"
+                                        },
+                      "move_answers_offer":  {
+                                                 "status":  200,
+                                                 "etag":  "\"5\"",
+                                                 "cache_control":  "no-store",
+                                                 "content_type":  "application/json",
+                                                 "vary_cookie":  false,
+                                                 "body":  "{\"version\": 5, \"state\": \"live\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                             },
+                      "draw_offer_again":  {
+                                               "status":  200,
+                                               "etag":  "\"6\"",
+                                               "cache_control":  "no-store",
+                                               "content_type":  "application/json",
+                                               "vary_cookie":  false,
+                                               "body":  "{\"version\": 6, \"state\": \"live\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"w\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                           },
+                      "draw_decline":  {
+                                           "status":  200,
+                                           "etag":  "\"7\"",
+                                           "cache_control":  "no-store",
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  false,
+                                           "body":  "{\"version\": 7, \"state\": \"live\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"\", \"reason\": \"\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                       },
+                      "resign_black":  {
+                                           "status":  200,
+                                           "etag":  "\"8\"",
+                                           "cache_control":  "no-store",
+                                           "content_type":  "application/json",
+                                           "vary_cookie":  false,
+                                           "body":  "{\"version\": 8, \"state\": \"finished\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"1-0\", \"reason\": \"resignation\", \"draw_offer\": \"\", \"you\": \"b\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                       },
+                      "move_after_end":  {
+                                             "status":  409,
+                                             "etag":  "\"8\"",
+                                             "cache_control":  "no-store",
+                                             "content_type":  "application/json",
+                                             "vary_cookie":  false,
+                                             "body":  "{\"version\": 8, \"state\": \"finished\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"1-0\", \"reason\": \"resignation\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}, \"error\": \"This game is over.\"}"
+                                         },
+                      "move_get":  {
+                                       "status":  405,
+                                       "etag":  null,
+                                       "cache_control":  null,
+                                       "content_type":  "text/html; charset=utf-8",
+                                       "vary_cookie":  false,
+                                       "body":  "\u003chtml\u003e\u003chead\u003e\u003c/head\u003e\u003cbody\u003e\u003c/body\u003e\u003c/html\u003e"
+                                   },
+                      "state_white_final":  {
+                                                "status":  200,
+                                                "etag":  "\"8\"",
+                                                "cache_control":  "no-store",
+                                                "content_type":  "application/json",
+                                                "vary_cookie":  false,
+                                                "body":  "{\"version\": 8, \"state\": \"finished\", \"afen\": \"rnbqkb1r/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR|8/8/5n2/8/4P3/8/8/8 w KQkq - 1 2\", \"moves\": [\"Ae2e4\", \"Ag8f6\"], \"ply\": 2, \"result\": \"1-0\", \"reason\": \"resignation\", \"draw_offer\": \"\", \"you\": \"w\", \"white\": {\"name\": \"\", \"joined\": true}, \"black\": {\"name\": \"\", \"joined\": true}}"
+                                            }
+                  }
+}

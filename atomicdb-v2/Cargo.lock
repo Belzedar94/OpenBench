@@ -151,6 +151,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "av2-alice"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "av2-chess"
 version = "0.1.0"
 dependencies = [
@@ -359,6 +367,7 @@ dependencies = [
 name = "av2-server"
 version = "0.1.0"
 dependencies = [
+ "av2-alice",
  "av2-chess",
  "av2-closure",
  "av2-compat",
@@ -495,6 +504,7 @@ dependencies = [
 name = "av2-web"
 version = "0.1.0"
 dependencies = [
+ "av2-alice",
  "av2-chess",
  "av2-facts",
  "av2-model",
@@ -509,6 +519,7 @@ dependencies = [
  "brotli",
  "console_error_panic_hook",
  "flate2",
+ "getrandom 0.2.17",
  "hmac 0.12.1",
  "js-sys",
  "leptos",
