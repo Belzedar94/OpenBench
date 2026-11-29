@@ -37,7 +37,7 @@ struct T {
 
 fn server() -> T {
     let dir = tempfile::tempdir().unwrap();
-    let store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
+    let store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config { seg_bytes: 1 << 20, prealloc: false, initial_positions: 4096, shard_bits: 4, ..av2_store::Config::default() }).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     let (queue, stale) = api::install_publisher(&mut rules);
     let svc: Arc<api::Svc> =

@@ -1338,8 +1338,7 @@ mod tests {
         let v1 = site.page_version(PageKind::Explorer, Some(&root));
         assert_eq!(v1, site.page_version(PageKind::Explorer, Some(&root)));
         assert!(site.explorer(&"0".repeat(64), &[]).is_none());
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done(site, s, dir);
     }
 
     #[test]
@@ -1350,8 +1349,7 @@ mod tests {
         let page = crate::pages::explore::render(e, &[]);
         assert!(page.body.contains("<strong data-uci=\"g1f3\" title=\"g1f3\">Nf3</strong>"));
         assert!(site.home().total.unwrap() >= 21);
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done(site, s, dir);
     }
 
     /// Without the fixture (production) a page with no source yet is empty,
@@ -1379,8 +1377,7 @@ mod tests {
         assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer::default());
         assert!(crate::pages::feeds::milestones(site.milestones()).body.contains("No events yet."));
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done(site, s, dir);
     }
 
     #[test]
@@ -1390,7 +1387,7 @@ mod tests {
         // An empty projection: the schema, no rows.
         drop(av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap());
         let meta = Arc::new(MetaReader::open(&db).unwrap());
-        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()).with_meta(meta);
+        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()).with_meta(meta).inline_snapshots();
         // The fixture has boards and club members; the empty projection none.
         let lb = site.leaderboard();
         assert!(lb.today.is_empty() && lb.last_24h.is_empty() && lb.all_time.is_empty());
@@ -1406,8 +1403,18 @@ mod tests {
         assert!(anon.leased.is_empty() && anon.pending.is_empty() && anon.done.is_empty());
         assert_eq!(site.notices(1, "Torom", 10), Notices::default());
         assert!(site.campaigns().is_empty());
+        done(site, s, dir);
+    }
+
+    /// The end of a store test: everything that maps the store (`held`: the
+    /// site, readers) first, then the store, then its directory, which must
+    /// be gone (Windows cannot delete a mapped file, so a leftover reader
+    /// used to leave the directory in %TEMP%).
+    fn done(held: impl Sized, s: av2_store::Store, dir: std::path::PathBuf) {
+        drop(held);
         drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!dir.exists(), "{} left behind", dir.display());
     }
 
     /// The start position's id and its children `(uci, id)`.
@@ -1526,8 +1533,7 @@ mod tests {
         assert_eq!(keys[1], key_hex(&reader, kid(&k, "h2h4")));
         assert_eq!(keys[2], key_hex(&reader, root), "priority 0, the lowest id");
         assert!(upnext[1].source.is_none());
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done((site, reader), s, dir);
     }
 
     /// The roots page from the projection and the graph.
@@ -1603,8 +1609,7 @@ mod tests {
         assert!(page.body.contains("Zed Opening</a><div class=\"dim contrib-spec\">1. e3</div>"), "{}", page.body);
         assert!(page.body.contains("<a href=\"/atomicdb/explore/cc/\">Unnamed position</a>"), "{}", page.body);
         assert!(page.body.contains("?play=g1f3\">Open the last position of the line"), "{}", page.body);
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done((site, reader), s, dir);
     }
 
     /// The home's counters, progress, proof health, attribution and running
@@ -1673,8 +1678,7 @@ mod tests {
         let rows = site.campaigns();
         let reach = rows[0].reach.as_ref().expect("measured inline in tests");
         assert_eq!((reach.total, reach.capped, reach.measured_ago.as_deref()), (1, false, Some("0\u{a0}minutes")));
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done((site, reader), s, dir);
     }
 
     const REACH_CAP_TEST: usize = 300_000;
@@ -1712,11 +1716,11 @@ mod tests {
         drop(p);
         let site = StoreSite::new(s.reader(), None, None)
             .with_fixture(FixtureSite::load().unwrap())
-            .with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+            .with_meta(Arc::new(MetaReader::open(&db).unwrap()))
+            .inline_snapshots();
         let rows = site.campaigns();
         assert_eq!(rows.iter().map(|c| (c.id, c.title.as_str(), c.votes)).collect::<Vec<_>>(), [(8, "Nc3 line", 2), (7, "Nf3 line", 1)]);
         assert_eq!((rows[0].root_key.as_str(), rows[0].line_shown.as_str(), rows[0].proposed_by.as_str()), (root.as_str(), "1.Nf3", "eve"));
-        drop(s);
-        let _ = std::fs::remove_dir_all(dir);
+        done(site, s, dir);
     }
 }
