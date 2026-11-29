@@ -1,0 +1,12 @@
+[package]
+name = "av2-alice"
+description = "AtomicDB v2: the Alice Atomic fun side quest (v1 funquests): the rules, and the games between two people as writer decisions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

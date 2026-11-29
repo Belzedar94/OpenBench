@@ -22,11 +22,13 @@ default = ["ssr"]
 # The server: pages, fixture store, HTTP, Django session bridge.
 ssr = [
     "leptos/ssr",
+    "dep:av2-alice",
     "dep:av2-model",
     "dep:axum",
     "dep:base64",
     "dep:brotli",
     "dep:flate2",
+    "dep:getrandom",
     "dep:hmac",
     "dep:rusqlite",
     "dep:serde_json",
@@ -60,11 +62,15 @@ leptos = { version = "0.8.23", features = ["islands"] }
 serde = { workspace = true }
 
 # ssr
+# The Alice Atomic game API (`server/alice.rs`): decisions and v1's JSON.
+av2-alice = { path = "../av2-alice", optional = true }
 av2-model = { workspace = true, optional = true }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "http2", "tokio", "query", "json"] }
 base64 = { version = "0.22", optional = true }
 brotli = { version = "8", optional = true }
 flate2 = { version = "1", optional = true }
+# The two private links of a new Alice Atomic game (`secrets.token_hex(12)`).
+getrandom = { version = "0.2", optional = true }
 hmac = { version = "0.12", optional = true }
 rusqlite = { version = "0.43.0", optional = true, features = ["bundled"] }
 serde_json = { workspace = true, optional = true }

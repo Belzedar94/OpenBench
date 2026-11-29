@@ -1,8 +1,9 @@
 //! v1 fun side quests (`funquests/views.py`): `fun/`, `fun/alice-atomic/`
 //! and `fun/tictactoedb/`.  All three are static pages that hand out their
 //! scripts (v1 `atomicdb/static/atomicdb/funquests/`, unchanged).  A game's
-//! page (`fun/alice-atomic/play/<token>/`) and the game API stay on Django:
-//! they read and write `AliceGame` rows, which v2 does not have.
+//! page (`fun/alice-atomic/play/<token>/`) is the Alice Atomic page with the
+//! token filled in ([`alice_game`]), or [`alice_missing`] for an unknown one;
+//! its API is `server/alice.rs`.
 
 use super::{Page, html};
 use crate::pages::shell::Meta;
@@ -122,19 +123,43 @@ pub fn tictactoedb(v: &str) -> Page {
 /// game script reads the CSRF token from `data-csrf`, filled in by the
 /// shell's script (decision W2).
 pub fn alice(v: &str) -> Page {
+    alice_page(v, "")
+}
+
+/// `fun/alice-atomic/play/<token>/`: the same page for one side of a game
+/// between two people (v1 `alice_game_page`): the token in `data-token`, the
+/// setup cards hidden, and kept out of search engines.
+pub fn alice_game(v: &str, token: &str) -> Page {
+    alice_page(v, token)
+}
+
+/// `alice_missing.html`: a link that leads to no game (404).
+pub fn alice_missing() -> Page {
+    let body = html(|| {
+        view! {
+            <h2 style="margin-top:0">"Game not found"</h2>
+            <p>"This link does not lead to an Alice Atomic game. Check that it was copied whole, or "<a href="/atomicdb/fun/alice-atomic/">"start a new game"</a>"."</p>
+        }
+    });
+    Page { meta: Meta { title: "Game not found \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+}
+
+fn alice_page(v: &str, token: &str) -> Page {
     let v = v.to_string();
+    let token = token.to_string();
+    let robots = if token.is_empty() { "" } else { "<meta name=\"robots\" content=\"noindex, nofollow\">\n" };
     let head = format!(
-        "{}<script src=\"{STATIC}alice_atomic.js{v}\" defer></script>\n<script src=\"{STATIC}alice_atomic_ui.js{v}\" defer></script>\n",
+        "{robots}{}<script src=\"{STATIC}alice_atomic.js{v}\" defer></script>\n<script src=\"{STATIC}alice_atomic_ui.js{v}\" defer></script>\n",
         css(&v)
     );
     let body = html(move || {
         view! {
             <p class="fq-crumbs"><a href="/atomicdb/fun/">"Fun side quests"</a>" /"</p>
             <h2 style="margin-top:0">"Alice Atomic"</h2>
-            <div id="alice-app" data-token="" data-api="/atomicdb/fun/alice-atomic/api/" data-home="/atomicdb/fun/alice-atomic/" data-csrf=""
+            <div id="alice-app" data-token=token.clone() data-api="/atomicdb/fun/alice-atomic/api/" data-home="/atomicdb/fun/alice-atomic/" data-csrf=""
                 data-pieces="/static/atomicdb/pieces/" data-rules-url=format!("{STATIC}alice_atomic.js{v}") data-ai-url=format!("{STATIC}alice_atomic_ai.js{v}")>
                 <p class="aa-error" id="aa-error" role="alert" hidden></p>
-                <section class="aa-setup" id="aa-setup">
+                <section class="aa-setup" id="aa-setup" hidden=!token.is_empty()>
                     <div class="aa-setup-card">
                         <h3>"Play the computer"</h3>
                         <p class="dim">"It thinks for about a second a move, in your browser."</p>

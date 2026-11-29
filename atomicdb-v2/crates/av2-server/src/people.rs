@@ -77,6 +77,9 @@ pub enum PeopleInput {
     /// `name_votes.voter_for`, `merge_voter` the signed-in visitor's cookie
     /// identity, `toggle` the page's buttons.
     NameVote { now: Ms, key: String, choice: String, voter: String, ip: String, minted: bool, merge_voter: Option<String>, toggle: bool },
+    /// The Alice Atomic game API (`alice.rs`): `data` is the serialized
+    /// `av2_alice::Answer` (`alice::answer_of`).
+    Alice(Box<av2_alice::Request>),
 }
 
 impl PeopleInput {
@@ -92,6 +95,7 @@ impl PeopleInput {
             | PeopleInput::HideName { now, .. }
             | PeopleInput::DeclareLine { now, .. }
             | PeopleInput::NameVote { now, .. } => *now,
+            PeopleInput::Alice(r) => r.now(),
         }
     }
 
@@ -167,6 +171,8 @@ pub struct PeopleState {
     /// The moderation tables (suggestions, flags, name votes, routes) and
     /// the opening catalogue (`moderation.rs`).
     pub names: crate::moderation::NameState,
+    /// The Alice Atomic games (`AliceGame`, `alice.rs`).
+    pub alice: av2_alice::Games,
 }
 
 pub type SharedPeople = Arc<RwLock<PeopleState>>;
@@ -183,6 +189,7 @@ impl Default for PeopleState {
             staff: t.staff,
             watched: BTreeMap::new(),
             names: Default::default(),
+            alice: Default::default(),
         }
     }
 }
@@ -270,6 +277,9 @@ impl PeopleState {
             }
         }
         s.watched = meta.watched_keys()?.into_iter().map(|(k, src, _)| (k, src)).collect();
+        for row in meta.alice_games()? {
+            s.alice.upsert_row(&row);
+        }
         Ok(s)
     }
 
@@ -339,6 +349,7 @@ impl PeopleState {
             MetaOp::WatchKey { key, source, .. } => {
                 self.watched.entry(key.clone()).or_insert_with(|| source.clone());
             }
+            MetaOp::AliceGame { row } => self.alice.upsert_row(row),
             _ => {}
         }
     }
@@ -411,6 +422,7 @@ impl PeopleState {
                 )
             }
             PeopleInput::CampaignAction { now, campaign, action, staff } => self.campaign_action(g, *now, *campaign, action, *staff),
+            PeopleInput::Alice(r) => crate::alice::decide(&mut self.alice, r),
         }
     }
 

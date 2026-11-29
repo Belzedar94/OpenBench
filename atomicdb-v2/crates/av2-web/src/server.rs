@@ -27,6 +27,8 @@
 //! a strong `ETag`; a `?v=` URL is immutable for a year, anything else
 //! revalidates (`no-cache`).
 
+mod alice;
+
 use crate::auth::{Sessions, cookie};
 use crate::pages::{
     self, Page,
@@ -1295,7 +1297,8 @@ pub fn router(state: Shared) -> Router {
     // The site's own write doors, only with a writer: without one nginx keeps
     // sending these POSTs to Django.
     let router = if state.writer.is_some() {
-        router
+        // The Alice Atomic game page and API (`server/alice.rs`).
+        alice::mount(router)
             .route("/atomicdb/queue/bump/{id}/", post(queue_bump).get(post_only))
             .route("/atomicdb/queue/cancel/{id}/", post(queue_cancel).get(post_only))
             .route("/atomicdb/queue/clear/", post(queue_clear).get(post_only))
