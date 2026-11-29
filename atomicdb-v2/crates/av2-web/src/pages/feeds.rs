@@ -152,7 +152,26 @@ pub fn campaign_message(status: &str) -> Option<&'static str> {
     })
 }
 
+/// One of the campaign owner's buttons (v1 home.html and campaigns.html under
+/// `campaign_owner`): `campaign/<id>/state/` with `back=1`.
+pub fn owner_button(id: u64, action: &'static str, label: &'static str, ghost: bool) -> impl IntoView + use<> {
+    view! {
+        <form method="post" action=format!("/atomicdb/campaign/{id}/state/")>
+            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+            <input type="hidden" name="back" value="1"/>
+            <input type="hidden" name="action" value=action/>
+            <button class=if ghost { "reqbtn ghost" } else { "reqbtn" }>{label}</button>
+        </form>
+    }
+}
+
 pub fn campaigns(rows: Vec<CampaignRow>, status: Option<&str>) -> Page {
+    campaigns_as(rows, status, false)
+}
+
+/// The campaigns page; `owner` (the visitor's `is_staff`, v1
+/// `campaign_owner`) adds the Activate and Pause buttons.
+pub fn campaigns_as(rows: Vec<CampaignRow>, status: Option<&str>, owner: bool) -> Page {
     let message = status.and_then(campaign_message);
     let body = html(move || {
         let list = if rows.is_empty() {
@@ -176,6 +195,10 @@ pub fn campaigns(rows: Vec<CampaignRow>, status: Option<&str>) -> Page {
                                     <input type="hidden" name="back" value="campaigns"/>
                                     <button class="reqbtn">"Vote"</button>
                                 </form>
+                                {owner.then(|| view! {
+                                    {owner_button(c.id, "activate", "Activate", false)}
+                                    {owner_button(c.id, "pause", "Pause", true)}
+                                })}
                             </div>
                         </li>
                     }

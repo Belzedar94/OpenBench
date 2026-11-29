@@ -3,9 +3,8 @@
 //! "Up next", the board with the first moves, the top of both contributor
 //! boards, the proposed campaigns and the links to the map and milestones.
 //!
-//! Not ported: the campaign owner's Pause/Close/Activate buttons (staff only;
-//! the page is cached for everybody, so they belong in a per-account island
-//! or on the campaigns page).
+//! The campaign owner's Pause/Close/Activate buttons are drawn for a staff
+//! visitor only ([`render_as`]); the server caches that copy per account.
 
 use super::Page;
 use crate::format::{human, proof_number, thousands};
@@ -107,6 +106,14 @@ fn shares(rows: &[Share]) -> String {
 }
 
 pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&str>) -> Page {
+    render_as(e, h, lb, campaign, false)
+}
+
+/// The home page; `owner` (the visitor's `is_staff`, v1 `campaign_owner`)
+/// adds the campaign owner's buttons: Pause and Close on the running
+/// campaigns, Activate and Pause on the proposed ones.
+pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&str>, owner: bool) -> Page {
+    use super::feeds::owner_button;
     let campaign_msg = campaign.and_then(super::feeds::campaign_message);
     let at = h.counters_at.clone().unwrap_or_default();
     let taken = |what: &str| Some(format!("{what}, taken at {at} UTC"));
@@ -157,6 +164,12 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
                             <span style=format!("width:{pct}%")></span>
                         </div>
                         <div class="campaign-by dim">{format!("Proposed by {}", c.proposed_by)}</div>
+                        {owner.then(|| view! {
+                            <div class="campaign-actions">
+                                {owner_button(c.id, "pause", "Pause", true)}
+                                {owner_button(c.id, "done", "Close", true)}
+                            </div>
+                        })}
                     </section>
                 }
             })
@@ -274,6 +287,10 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
                                     <input type="hidden" name="back" value="1"/>
                                     <button class="reqbtn">"Vote"</button>
                                 </form>
+                                {owner.then(|| view! {
+                                    {owner_button(c.id, "activate", "Activate", false)}
+                                    {owner_button(c.id, "pause", "Pause", true)}
+                                })}
                             </div>
                         </li>
                     }

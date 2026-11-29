@@ -28,6 +28,8 @@ pub mod recovery;
 pub mod restart;
 pub mod site_door;
 pub mod stub;
+#[cfg(feature = "web")]
+pub mod web_people;
 pub mod writer;
 
 use av2_rules::Rules;

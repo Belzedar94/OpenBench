@@ -211,7 +211,7 @@ pub enum Policy {
     PerAccount,
 }
 
-fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
+pub(crate) fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
     identity_of(state, h.get(header::COOKIE).and_then(|v| v.to_str().ok()), path)
 }
@@ -253,7 +253,7 @@ struct NavJson<'a> {
 /// Render `page` into a cache entry.  HTML: the anonymous variant is
 /// assembled for `path` (the sign-in links carry it, and the path is the
 /// cache key, so it is the same for every anonymous visitor of that URL).
-fn build(state: &AppState, page: Page, version: u64, status: StatusCode, path: &str, out: Output) -> Cached {
+pub(crate) fn build(state: &AppState, page: Page, version: u64, status: StatusCode, path: &str, out: Output) -> Cached {
     let (rendered, raw, ctype) = match out {
         Output::Html => {
             let rendered = pages::finish(page, &state.assets);
@@ -287,7 +287,7 @@ fn build(state: &AppState, page: Page, version: u64, status: StatusCode, path: &
     }
 }
 
-fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, started: Instant) -> Response<Body> {
+pub(crate) fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, started: Instant) -> Response<Body> {
     let id = if c.rendered.is_some() { identity(state, h, uri) } else { Identity::default() };
     let enc = negotiate(h);
     let mut b = Response::builder()
@@ -401,13 +401,15 @@ fn route_of(q: &HashMap<String, String>) -> Vec<String> {
     q.get("play").map(|p| p.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
-fn is_key(k: &str) -> bool {
+pub(crate) fn is_key(k: &str) -> bool {
     k.len() == 64 && k.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let k = r.param(0);
     let route = route_of(&r.query);
+    // The suggestion box's answer (`suggest/<key>/` comes back with it).
+    let suggested = r.query.get("suggested").map(String::as_str).unwrap_or("");
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
         Some(e) => match &r.user {
             // A signed-in visitor's own parts (`pages::viewer`).
@@ -416,9 +418,9 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
                     v: s.site.viewer(k, &u.username, u.is_staff),
                     receipt: pages::contributor::queue_receipt(&r.query, true),
                 };
-                (pages::explore::render_for(e, &route, Some(&viewer)), StatusCode::OK)
+                (pages::explore::render_full(e, &route, Some(&viewer), suggested), StatusCode::OK)
             }
-            None => (pages::explore::render(e, &route), StatusCode::OK),
+            None => (pages::explore::render_full(e, &route, None, suggested), StatusCode::OK),
         },
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
@@ -509,13 +511,13 @@ fn url_decode_pairs(body: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
-fn json_response(status: StatusCode, v: serde_json::Value) -> Response<Body> {
+pub(crate) fn json_response(status: StatusCode, v: serde_json::Value) -> Response<Body> {
     let mut r = (status, Json(v)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
-fn busy(e: WriteError) -> Response<Body> {
+pub(crate) fn busy(e: WriteError) -> Response<Body> {
     let mut r = json_response(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"status": "busy", "error": format!("{e:?}")}));
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     r
@@ -529,7 +531,7 @@ enum Gate {
 }
 
 /// Django's CSRF check alone (anonymous doors: the campaign vote).
-fn csrf_form(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<HashMap<String, String>, Box<Response<Body>>> {
+pub(crate) fn csrf_form(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<HashMap<String, String>, Box<Response<Body>>> {
     let f = form(body);
     let hv = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cookie_hdr = hv(header::COOKIE).unwrap_or_default();
@@ -828,12 +830,12 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, 
 }
 
 /// v1 `CAMPAIGN_VOTER_COOKIE`, its shape and lifetime.
-const VOTER_COOKIE: &str = "atomicdb_voter";
-const VOTER_COOKIE_SECONDS: u64 = 400 * 24 * 3600;
+pub(crate) const VOTER_COOKIE: &str = "atomicdb_voter";
+pub(crate) const VOTER_COOKIE_SECONDS: u64 = 400 * 24 * 3600;
 
 /// v1 `_voter_token`: the visitor's voter cookie, or a fresh one
 /// (`token_urlsafe(24)`, 32 characters) when it is missing or malformed.
-fn voter_token(h: &HeaderMap) -> (String, bool) {
+pub(crate) fn voter_token(h: &HeaderMap) -> (String, bool) {
     let raw = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|c| cookie(c, VOTER_COOKIE)).unwrap_or("").trim().to_string();
     let ok = (16..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if ok {
@@ -898,14 +900,15 @@ fn form_multi(body: &[u8]) -> Vec<(String, String)> {
 }
 
 /// Any other method on a write door (v1: `{"error": "POST only"}`, 405).
-async fn post_only() -> Response<Body> {
+pub(crate) async fn post_only() -> Response<Body> {
     json_response(StatusCode::METHOD_NOT_ALLOWED, serde_json::json!({"error": "POST only"}))
 }
 
 async fn roots(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let sort = r.query.get("sort").cloned().unwrap_or_default();
-        (pages::roots::render(s.site.roots(), &sort), StatusCode::OK)
+        let voted = r.query.get("voted").map(String::as_str).unwrap_or("");
+        (pages::roots::render_voted(s.site.roots(), &sort, voted), StatusCode::OK)
     }
     let route = Route { kind: PageKind::Roots, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
     serve(&s, &h, &uri, route, req(&uri, q, vec![]))
@@ -977,16 +980,29 @@ fn render_home(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let root = s.site.root_key();
     match s.site.explorer(&root, &[]) {
         Some(e) => {
-            (pages::home::render(e, s.site.home(), s.site.leaderboard(), r.query.get("campaign").map(String::as_str)), StatusCode::OK)
+            let campaign = r.query.get("campaign").map(String::as_str);
+            let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
+            (pages::home::render_as(e, s.site.home(), s.site.leaderboard(), campaign, owner), StatusCode::OK)
         }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
 }
 
+/// The visitor when it is staff (v1 `campaign_owner`): the pages with the
+/// campaign owner's buttons keep a copy per staff account; everybody else
+/// shares the page.
+fn staff_visitor(s: &AppState, h: &HeaderMap) -> Option<User> {
+    let c = h.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
+    s.sessions.user(cookie(c, "sessionid")?).filter(|u| u.is_staff)
+}
+
 async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let root = s.site.root_key();
-    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy: Policy::StaleWhileRevalidate };
-    serve(&s, &h, &uri, route, req(&uri, q, vec![root]))
+    let mut r = req(&uri, q, vec![root]);
+    r.user = staff_visitor(&s, &h);
+    let policy = if r.user.is_some() { Policy::PerAccount } else { Policy::StaleWhileRevalidate };
+    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy };
+    serve(&s, &h, &uri, route, r)
 }
 
 async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -999,10 +1015,14 @@ async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
 
 async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        (pages::feeds::campaigns(s.site.campaigns(), r.query.get("campaign").map(String::as_str)), StatusCode::OK)
+        let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
+        (pages::feeds::campaigns_as(s.site.campaigns(), r.query.get("campaign").map(String::as_str), owner), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Campaigns, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
+    let mut r = req(&uri, q, vec![]);
+    r.user = staff_visitor(&s, &h);
+    let policy = if r.user.is_some() { Policy::PerAccount } else { Policy::Fresh };
+    let route = Route { kind: PageKind::Campaigns, render, output: Output::Html, policy };
+    serve(&s, &h, &uri, route, r)
 }
 
 /// `notifications/`: one account's page, never cached; anonymous visitors
@@ -1059,7 +1079,7 @@ async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: H
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![user]))
 }
 
-fn redirect(status: StatusCode, to: &str) -> Response<Body> {
+pub(crate) fn redirect(status: StatusCode, to: &str) -> Response<Body> {
     Response::builder().status(status).header(header::LOCATION, to).body(Body::empty()).unwrap_or_default()
 }
 
@@ -1327,6 +1347,9 @@ pub fn router(state: Shared) -> Router {
     } else {
         router
     };
+    // The moderation and campaign doors (`people_doors.rs`).
+    let router = if state.writer.is_some() { crate::people_doors::mount(router) } else { router };
+    let router = crate::people_doors::mount_reads(router);
     router.fallback(not_ported).with_state(state)
 }
 

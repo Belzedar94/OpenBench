@@ -37,7 +37,7 @@ Abbreviations in the cache column:
 
 | URL | View | Template | Auth | v1 cache | Data the page needs | v2 status |
 |---|---|---|---|---|---|---|
-| `` (home) | `home` l.6496 | home.html, _board, _contrib_rows | anon | SWR + VC | `metrics.tree_totals` and `activity_totals`; the start position with `_child_moves`; live `WorkerPing` and leased `AnalysisTask` (up to 5); up-next positions by priority; line labels and openings; `worker_metrics`; root pn/dn; campaign cards; leaderboard | **ported** (step 2): every v1 section except the staff-only campaign buttons |
+| `` (home) | `home` l.6496 | home.html, _board, _contrib_rows | anon | SWR + VC | `metrics.tree_totals` and `activity_totals`; the start position with `_child_moves`; live `WorkerPing` and leased `AnalysisTask` (up to 5); up-next positions by priority; line labels and openings; `worker_metrics`; root pn/dn; campaign cards; leaderboard | **ported** (step 2; the staff-only campaign buttons step 8) |
 | `explore/<key>/` | `explore` l.9586 | explore.html, _board, missing | anon; signed in also marks notifications seen | none | Position (all fields); up to 8 parents; `?play=` route and lineage; `_child_moves` with search depth and pending marks; off-tree legal moves and SAN; opening (catalogue or community); won line / witness; raw analysis lines; provenance; request ladder; PV-verify lines; depth rungs (signed in); live request; queue bump and withdraw (own task); name suggestion; campaign credit | **ported** for anonymous visitors, with in-place navigation (section 2.8); signed-in parts todo |
 | `lite/` | `lite.lite` lite.py:161 | lite.html | anon | cache_page(15) | position by key or FEN; `_child_moves`; arrow move; won line SAN; first engine line | **ported** (step 3) |
 | `map/` | `conquest_map` l.10128 | map.html | anon | cache_page(30) + VC | root key and FEN; `conquest-map.js` fetches `api/map/v1` | **ported** (static shell, v1 JS) |
@@ -51,11 +51,11 @@ Abbreviations in the cache column:
 | `contributors/` | `contributors_page` l.6694 | contributors.html | anon | cache_page(30) + VC | `contributors.leaderboard` (today, 24 h, all time) | **ported** |
 | `clubs/`, `clubs/<slug>/` | `clubs_page` l.6714 | clubs.html | anon | cache_page(30) + VC | `contributors.present_clubs` | **ported** (step 4) |
 | `milestones/` | `milestones_page` l.6731 | milestones.html | anon | cache_page(15) + VC | `DBEvent` feed (12 rows) | **ported** (step 2) |
-| `campaigns/` | `campaigns` l.8959 | campaigns.html | anon (staff buttons) | none | waiting `Campaign`s, reach, root pn/dn | **ported** (step 2; staff buttons todo) |
+| `campaigns/` | `campaigns` l.8959 | campaigns.html | anon (staff buttons) | none | waiting `Campaign`s, reach, root pn/dn | **ported** (step 2; staff buttons step 8) |
 | `docs/`, `docs/<slug>/` | `docs`, `docs_page` l.10094 | docs.html, docs/*.html | anon | cache_page(30) + VC | constants only | **ported** (step 2: v1 bodies extracted by `pages/docs/extract.py`) |
 | `notifications/` | `notifications_page` l.8077 | notifications.html | login | none | `RequestNotification` (50) | **ported** (step 2), and the bell in every header |
 | `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | **ported** (step 4 GET, step 6 POST) |
-| `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | **ported** (step 4, GET; the forms post to Django) |
+| `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | **ported** (step 4, GET; step 8, the forms' POSTs and the rows from the projection) |
 | `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | **ported** (step 4; `play/<token>/` and the game API in section 2.15) |
 | `method/`, `me/`, `user/<u>/queue/` | redirects | | | | | **ported** (step 3) |
 | `sitemap.xml` | `sitemap` l.10150 | XML | anon | cache_page(3600) | catalogue and community keys present in the tree | **ported** (step 2) |
@@ -74,10 +74,10 @@ them until v2 ports them, and the v2 pages post to the same URLs.
 | `goto/<key>/<uci>/` (GET) | anon | materialises the child and redirects |
 | `fen/` | anon | opening search or FEN/PGN jump; may create a Position |
 | `backed-source/`, `proven-line-end/`, `borrowed-source/` (GET) | anon | walk a chain and redirect (read-only except `proven-line-end`) |
-| `suggest/<key>/`, `campaign/propose/`, `campaign/<id>/vote/` | anon (voter cookie) | suggestions, campaigns, votes (the vote **ported**, step 6) |
-| `campaign/<id>/state/` | staff | activate, pause or finish a campaign |
-| `names/vote/<key>/` | anon (voter cookie) | `OpeningNameVote` |
-| `suggestions/`, `suggestions/flags/`, `suggestions/hide/`, `suggestions/line/` | approver | name review |
+| `suggest/<key>/`, `campaign/propose/`, `campaign/<id>/vote/` | anon (voter cookie) | suggestions, campaigns, votes (**ported**: the vote in step 6, the others in step 8) |
+| `campaign/<id>/state/` | staff | activate, pause or finish a campaign (**ported**, step 8) |
+| `names/vote/<key>/` | anon (voter cookie) | `OpeningNameVote` (**ported**, step 8) |
+| `suggestions/`, `suggestions/flags/`, `suggestions/hide/`, `suggestions/line/` | approver | name review (**ported**, step 8) |
 | `notifications/` (POST), `notifications/settings/` | login | marks notifications seen; preferences (**ported**, step 6) |
 | `queue/bump/<id>/`, `queue/cancel/<id>/`, `queue/clear/`, `queue/lifo/` | login | own queue (**ported**, step 5) |
 | `queue/adopt/`, `queue/subscribe/` | login | backlog adoption and subscriptions |
@@ -689,21 +689,8 @@ opening catalogue on the web side), a campaign's reach and its root's proof
 numbers (a walk of its subtree), the unsolved-root filter of
 `_campaign_choices`, and the milestones' wording (still the fixture).
 
-**nginx.** With `--web --web-writes --meta`, nginx can send to v2 every GET
-of section 1.1 and these POSTs (`queue/adopt|subscribe` since step 7):
+**nginx.** See sections 2.14, 2.15 and 2.17 for the routing after step 8.
 
-```
-location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo|adopt|subscribe)|notifications(/settings)?|campaign/\d+/vote)/$ { proxy_pass http://av2; }
-```
-
-The site's request doors went to v2 in section 2.14.  Everything else under
-`/atomicdb/` that writes stays on Django until it is ported: `suggest/`, `names/vote/`,
-`campaign/propose/`, `campaign/<id>/state/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
-`suggestions/hide/`, `suggestions/line/`). The moderation
-decisions (`name_votes.resolve_suggestion`, `apply_flag`, the hide and line
-actions) read the catalogue, the hidden names and the row's current state in
-one transaction, so they belong in the people door (a `PeopleInput` that runs
-them on the writer), not in the web process.
 
 ### 2.13 No sample data in production; the backlog doors (step 7)
 
@@ -725,7 +712,8 @@ Still empty in production after step 7: the roots page, the workers page,
 the home's "Now analyzing" / "Up next", progress, proof health,
 attribution and active campaign cards, the moderation page's rows, and a
 proposed campaign's reach and proof numbers.  Section 2.16 gives all of
-them except the moderation rows their real sources.
+them except the moderation rows their real sources; section 2.17 gives the
+moderation rows theirs.
 
 **The backlog doors** (v1 `backlog.api_adopt`, `api_subscribe`), with the
 other queue doors (`--web-writes`): CSRF, then a session (`format=json`:
@@ -951,6 +939,118 @@ on `site::plain_page`.
 **Found on the way:** `api/roots` printed the projection's millisecond times
 as microseconds (`best_at` of 1970); fixed in the same PR.
 
+### 2.17 The moderation and campaign doors (step 8)
+
+The people door got v1's moderation and campaign decisions in #430
+(`av2-server/src/moderation.rs`, `docs/projection.md` section 2). The web
+side is a thin layer: `av2_web::people_doors`, mounted with the other write
+doors (`--web-writes`). It hands a `PeopleWrite` to `SiteWrite::people`;
+av2-server turns that into a `PeopleInput` in `av2_server::web_people`.
+
+| URL | v1 view | Writer input | Answer |
+|---|---|---|---|
+| `suggest/<key>/` | `suggest_opening_name` | `Suggest` (account, last `X-Forwarded-For` entry) | the explorer, its `play` route revalidated (`SiteRead::validated_play`), `?suggested=<outcome>`; `missing` is v1's 404; a GET goes to the explorer |
+| `suggestions/` (POST) | `suggestions` | `Moderate`, only for `approve`/`reject` with a readable id | `/atomicdb/suggestions/` |
+| `suggestions/flags/` | `flag_action` | `ReviewFlag` when `flag` reads | `?review=<outcome>#review` |
+| `suggestions/hide/` | `hide_action` | `HideName` for `hide`/`show` | `?hide=<outcome>#hidden` |
+| `suggestions/line/` | `line_action` | `DeclareLine` (`clear` = `action == 'clear'`) | `?line=<outcome>#lines` |
+| `names/vote/<key>/` | `name_vote_views.vote` | `NameVote` (voter `u:<account>` or `t:<cookie>`, the cookie merged into a signed-in account) | v1's JSON (404 `unnamed`, 400 `invalid`, 429 `rate-limited`) when the request asks for it (`X-Requested-With: fetch` or `Accept: application/json`), else `/atomicdb/roots/?voted=<status>[&sort=]#op-<key>` |
+| `names/votes/` (GET, mounted without a writer too) | `name_vote_views.votes` | none: `SiteRead::name_votes`, from the projection (`name_tallies`, the new `name_votes_of`, `open_flag_rows`) | `{votes: {key: [up, down]}, mine, under_review, min_votes}` for the names shown now, `no-store`; the visitor is the account, else a well-formed voter cookie (none minted) |
+| `campaign/propose/` | `campaign_propose` | `ProposeCampaign` (`_campaign_credit`) | JSON `{status, id}` (404, 429, 409 as v1), or with `back` the home page (`back=campaigns`: the campaigns page) `?campaign=<status>#campaigns` |
+| `campaign/<id>/state/` | `campaign_state` | `CampaignAction`, staff only | 403 `forbidden` before the writer, 404 `unknown-campaign`, 400 `bad-action` (never redirected), else like the proposal |
+
+Every door checks Django's CSRF first, as the middleware does before the
+view. The three review doors then run v1's `_approver_gate`: `/login/`
+without a session, `/index/` without `Profile.approver`. Their GETs pass the
+same gate and then go to their section of the moderation page. The voter
+cookie is v1's `atomicdb_voter`: read, or minted on the answer.
+
+**Writer side** (`web_people.rs`): the two things the people door leaves to
+its caller.
+
+- **Campaign label.** `line_san` is v1 `_campaign_line_san`: the
+  24-ply preview of `av2_view::lineage::line_labels`, or `start position`.
+- **Positions along a declared line.** Before `DeclareLine`, and before an
+  `approve` whose row carries a line, the same checks as the decision are
+  read from the people state: the line parses and replays, it ends on the
+  position given, that position has a name. For an approval, the row is
+  PENDING, a NEW or EDIT, not a NEW over a visible catalogue name, and its
+  line still reaches the position. Then the start position is created if
+  missing, and one `Door::Click` per ply is sent (`parent_moves` set,
+  `_materialise_child`'s default). The people input follows. A refusal
+  clicks nothing. v1 runs these in one transaction; here they are separate
+  writer steps, so a decision taken in between can leave the positions made
+  without the route.
+
+`--web-writes` also loads the opening catalogue (`--openings`) into the
+people state. Without it, `resolve_suggestion` cannot tell a NEW name over a
+catalogue name.
+
+**Pages.**
+
+- **The explorer** shows the suggestion box's answer (`?suggested=`, v1
+  `SUGGESTION_MESSAGES`). The box opens on a refusal.
+- **The Openings page** shows the answer of a vote sent without the script
+  (`?voted=`, v1 `roots.VOTE_MESSAGES`).
+- **Campaign buttons.** The campaign owner's buttons are on the home page
+  (Pause and Close on a running campaign, Activate and Pause on a proposed
+  one) and on the campaigns page (Activate and Pause). They post to
+  `campaign/<id>/state/` with `back=1`. A staff visitor's copy of these two
+  pages is cached per account (`Policy::PerAccount`). Every other visitor
+  shares the usual copy.
+- **"Suggestions (N)" nav link.** The approvers' link reuses the splice point
+  of section 2.13.
+
+**The moderation page's rows** (`StoreSite::suggestions`, with `--meta`) come
+from the projection's copy of the people door's name tables. Two new
+`MetaReader` queries feed them: `moderation_suggestions(100, 20)` and
+`open_flag_rows()`. They follow v1 `views.suggestions` and
+`name_vote_views.flags_context`, `hidden_context` and `routes_context`:
+
+- **Pending.** At most 100 rows, oldest first, each with its address. A
+  pending EDIT or HIDE whose name has changed since it was filed shows the
+  name now, or `(no name)`.
+- **History.** The 20 most recently resolved rows.
+- **Flags.** At most 100 open flags, the widest margin of thumbs down
+  first. The tallies count the votes on the name shown now
+  (`name_tallies`), not the flag's stored counts. Each flag gets
+  `can_restore`, `can_remove` and `can_hide`, its link (the declared line,
+  else the catalogue's line), and the Discord poll link built from v1's
+  default guild and channel.
+- **Hidden names.** At most 100, newest first.
+- **Declared lines.** At most 200, newest first, each with the name it opens.
+
+A position's name is computed as v1's `current_name`. The catalogue comes
+from `with_names`. The community layer and the hides come from
+`community_names()`, read at that moment. The labels use the same lineage
+reading as the other pages. Without `--meta`, the page reads the fixture in
+development and is empty in production. The flag threshold shown is v1's
+default (4). The `ATOMICDB_NAME_REVIEW_MIN_VOTES` setting is not read.
+
+**Not done.**
+
+- After a name decision, a cached explorer or Openings page keeps its old
+  name until its page version moves. The version follows the graph records,
+  and a name is a `Meta` fact. v1 calls `invalidate_names()` instead.
+
+
+**nginx.** With `--web --web-writes --meta`, nginx can send to v2 every GET of
+section 1.1 and these POSTs:
+
+```
+location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo|adopt|subscribe)|notifications(/settings)?|campaign/(\d+/(vote|state)|propose)|suggest/[0-9a-f]{64}|suggestions(/(flags|hide|line))?|names/votes?(/[^/]+)?)/$ { proxy_pass http://av2; }
+```
+
+The GETs of `suggestions/flags/`, `hide/` and `line/` (v1's gate and
+redirect) and of `suggest/<key>/` are served by v2 as well, so these
+locations need no `$request_method` split any more.
+
+With sections 2.14, 2.15 and this one (2.16 only reads), nothing under
+`/atomicdb/` that writes is left on Django. Once every location above is in
+place, `/atomicdb/` can go to v2 as a whole (section 2.1). `names/votes/`
+also hands the Openings page's script the poll link of each name under
+review (`under_review`), which section 2.16 lists as missing from the page.
+
 ## 3. Build, run, test
 
 ```
@@ -1071,8 +1171,6 @@ and the inline request script) is about 15 KB brotli. See decision W3.
   and settings from the projection.
 - **Done in section 2.14:** the request doors, `goto/`, `fen/` and the chain
   redirects, answered by av2-server's API handler.
-- **Still Django** (section 2.12, nginx): name suggestions and votes, campaign propose and
-  state (and so the staff campaign buttons), the moderation POSTs.
 - **Done in section 2.15:** the Alice Atomic game page and API.
 - **Done in step 7 (section 2.13):** the backlog doors with their receipts
   and subscriptions, milestones, the queue table, the home meters, opening
@@ -1081,4 +1179,7 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - **Done in section 2.16:** the roots and workers pages, the home's feeds,
   counters, progress, health, attribution and active campaign cards, the
   campaigns' reach and proof numbers.
-- **`StoreSite`, still empty in production:** the moderation rows.
+- **Done in step 8 (section 2.17):** the moderation and campaign POSTs, the
+  staff campaign buttons, the moderation page's rows from the projection,
+  and `names/votes/`.
+- **Still Django:** nothing that writes (section 2.17, nginx).

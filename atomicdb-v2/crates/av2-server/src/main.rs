@@ -664,6 +664,11 @@ mod web {
             let people = self.people.as_ref()?.read().ok()?;
             people.alice.find(token).map(|(g, c)| (g.clone(), c))
         }
+
+        /// The moderation and campaign doors (`av2_server::web_people`).
+        fn people(&self, w: av2_web::write::PeopleWrite) -> Result<av2_web::write::PeopleAnswer, av2_web::write::WriteError> {
+            av2_server::web_people::people(&self.svc, self.people.as_ref(), w, now_ms())
+        }
     }
 
     /// The writer behind the site's write doors, with `--web-writes` (off by
@@ -675,6 +680,21 @@ mod web {
     ) -> Option<Arc<dyn av2_web::write::SiteWrite>> {
         if !super::flag("--web-writes") {
             return None;
+        }
+        // The moderation doors decide against the opening catalogue (a NEW
+        // name never covers a catalogue name, `resolve_suggestion`): the same
+        // file the API reads (`--openings`).
+        if let Some(p) = &people {
+            let path = arg("--openings").unwrap_or_else(|| "/opt/openbench/atomicdb/data/atomic_openings_v1.json".into());
+            match std::fs::read_to_string(&path).map(|t| av2_view::openings::Catalog::parse(&t)) {
+                Ok(Ok(c)) => {
+                    if let Ok(mut s) = p.write() {
+                        s.names.catalog = Arc::new(c);
+                    }
+                }
+                Ok(Err(e)) => eprintln!("av2-server: --openings {path}: {e}: the moderation doors see no catalogue"),
+                Err(e) => eprintln!("av2-server: --openings {path}: {e}: the moderation doors see no catalogue"),
+            }
         }
         Some(Arc::new(ServiceWrite { svc: svc.clone(), queue: web.1.clone(), people }))
     }

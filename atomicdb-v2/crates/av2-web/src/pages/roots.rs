@@ -129,7 +129,26 @@ fn sort_openings(mut rows: Vec<RootRow>, sort: &str) -> (Vec<RootRow>, &'static 
     (known, column, descending)
 }
 
+/// v1 `roots.VOTE_MESSAGES`: what a name vote sent without the page's script
+/// did (`?voted=`, from `names/vote/<key>/`).
+pub fn vote_message(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "voted" => "Your vote is in.",
+        "withdrawn" => "Your vote is withdrawn.",
+        "rate-limited" => "Too many votes from your network on this name.",
+        "unnamed" => "That position has no name of its own any more.",
+        "invalid" => "That vote was not understood.",
+        _ => return None,
+    })
+}
+
 pub fn render(v: RootsView, sort: &str) -> Page {
+    render_voted(v, sort, "")
+}
+
+/// The page with the answer of a name vote (`?voted=`).
+pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
+    let vote_message = vote_message(voted);
     let (openings, column, descending) = sort_openings(v.openings.clone(), sort);
     // What the vote buttons send back (v1 `context['sort']`).
     let sort = if SORTS.iter().any(|(k, _)| *k == sort.trim_start_matches('-')) { sort.to_string() } else { "name".to_string() };
@@ -302,6 +321,7 @@ pub fn render(v: RootsView, sort: &str) -> Page {
                 <a href=format!("?sort={}#openings", head[1].0)>"most disputed"</a>
                 " to see the names with the most thumbs down."
             </p>
+            {vote_message.map(|m| view! { <p class="campaign-status" role="status">{m}</p> })}
             <div class="contrib-scroll">
                 <table class="lb-table namevote-table" data-votes-url="/atomicdb/names/votes/"><tbody>
                     <tr>

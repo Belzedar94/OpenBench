@@ -1017,6 +1017,18 @@ pub struct RouteItem {
     pub at: Option<i64>,
 }
 
+/// The live name tallies of the Openings page (v1 `names/votes/`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NameVotes {
+    /// key -> (up, down), votes on the name shown now only.
+    pub votes: std::collections::BTreeMap<String, (u64, u64)>,
+    /// key -> `up` / `down`: the visitor's own votes on names still shown.
+    pub mine: std::collections::BTreeMap<String, String>,
+    /// key -> the Discord poll link (or `''`) of a name under review.
+    pub under_review: std::collections::BTreeMap<String, String>,
+    pub min_votes: u32,
+}
+
 /// The moderation page (v1 `views.suggestions`).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct SuggestionsView {
@@ -1153,5 +1165,18 @@ pub trait SiteRead: Send + Sync {
     /// of the shared page (`is_staff` is the visitor's).  Default: nothing.
     fn viewer(&self, _key: &str, _user: &str, _is_staff: bool) -> ViewerExplorer {
         ViewerExplorer::default()
+    }
+    /// v1 `names/votes/` (`name_vote_views.votes`): every tally of the names
+    /// shown now, and `voter`'s own votes (`u:<account>` or `t:<cookie>`).
+    /// Default: nothing counted.
+    fn name_votes(&self, _voter: Option<&str>) -> NameVotes {
+        NameVotes { min_votes: 4, ..NameVotes::default() }
+    }
+    /// v1 `_validated_play_route(raw, key)` (`av2_view::lineage::validated_route`):
+    /// the UCI moves of a `play` route that replays from the start position
+    /// to `key` through positions of the tree; `None` where v1 raises, and
+    /// for an empty route (v1 reads `''` as no route).  Default: `None`.
+    fn validated_play(&self, _key: &str, _raw: &str) -> Option<Vec<String>> {
+        None
     }
 }
