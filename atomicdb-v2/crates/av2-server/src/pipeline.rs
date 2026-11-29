@@ -212,7 +212,8 @@ pub struct PipelineRules {
     /// The writer-owned people tables (`people.rs`), shared with readers.
     pub people: crate::people::SharedPeople,
     /// CLM-4.1: the pending claims of untrusted accounts (writer state; its
-    /// changes are `pending_claim_change.v1` facts, see `recovery`).
+    /// changes are the projection's `claim_stored` / `claim_refuted` ops, see
+    /// `claim_facts` and `recovery::replay_claim_book`).
     pub claim_book: av2_closure::claims::ClaimBook,
 }
 
@@ -689,20 +690,55 @@ impl PipelineRules {
             }
             self.claim_book.resolve(c.pos, c.status, now);
         }
-        self.claim_facts(g, facts);
+        self.claim_facts(g, now, facts);
         absorbed
     }
 
-    /// The claim book's changes since the last call, as facts of the frame.
-    fn claim_facts(&mut self, g: &dyn GraphRead, facts: &mut Vec<Fact>) {
+    /// The claim book's changes since the last call, as the projection's own
+    /// ops (one source for `PendingClaim`): a claim recorded is `claim_stored`
+    /// (with the book's id), a line refuted is `claim_refuted` (every open
+    /// claim on that position and line, as v1's `_refute_pending_claims`).
+    /// `CONFIRMED` / `CONTRADICTED` are not logged here: the projection
+    /// derives them from the closure's `NODE_CLOSED` event (CAS-7.1), as v1's
+    /// `_emit_closure_events` resolves them.
+    fn claim_facts(&mut self, g: &dyn GraphRead, now: Ms, facts: &mut Vec<Fact>) {
+        use av2_closure::claims::{ClaimChange, ClaimKind, Resolution, Winner};
+        use av2_facts::meta::{Meta, MetaOp};
         let key = key_hex(g);
+        let mut refuted: Vec<(PosId, String)> = Vec::new();
         for ch in self.claim_book.take_changes() {
-            let mut v = serde_json::to_value(&ch).expect("claim change serialises");
-            if let (av2_closure::claims::ClaimChange::Created(c), Some(o)) = (&ch, v.as_object_mut()) {
-                o.insert("position_key".into(), serde_json::json!(key(c.position)));
-                o.insert("parent_key".into(), serde_json::json!(key(c.parent)));
-            }
-            facts.push(Fact::Opaque(av2_facts::Opaque { kind: PENDING_CLAIM_FACT.into(), data: av2_facts::RawJson(v.to_string()) }));
+            let op = match ch {
+                ClaimChange::Created(c) => MetaOp::ClaimStored {
+                    id: Some(c.id),
+                    position_key: key(c.position),
+                    parent_key: key(c.parent),
+                    task: c.task,
+                    account: c.account,
+                    engine_sha: c.engine_sha,
+                    kind: match c.kind {
+                        ClaimKind::Mate => "MATE",
+                        ClaimKind::Tb => "TB",
+                    }
+                    .into(),
+                    winner: match c.winner {
+                        Winner::White => "WHITE",
+                        Winner::Black => "BLACK",
+                    }
+                    .into(),
+                    pv: c.pv,
+                },
+                ClaimChange::Resolved { id, resolution: Resolution::Refuted, .. } => {
+                    let Some(c) = self.claim_book.claims.get(&id) else { continue };
+                    let line = (c.position, c.pv.clone());
+                    if refuted.contains(&line) {
+                        continue;
+                    }
+                    refuted.push(line);
+                    MetaOp::ClaimRefuted { position_key: key(c.position), pv: c.pv.clone(), parent_key: None }
+                }
+                ClaimChange::Resolved { .. } => continue,
+            };
+            facts.push(Meta::new(now, op).to_fact());
         }
     }
 
@@ -752,7 +788,7 @@ impl PipelineRules {
             }
             i += 1;
         }
-        self.claim_facts(g, facts);
+        self.claim_facts(g, now, facts);
         let at: Vec<usize> = out.events.iter().enumerate().filter(|(_, e)| e.kind == "CLOSURE_REVOKED").map(|(k, _)| k).collect();
         for (k, (revived, requeued)) in settled.into_iter().enumerate() {
             let Some(&idx) = at.get(k) else { break };
@@ -853,9 +889,6 @@ impl PipelineRules {
     }
 }
 
-/// The kind of the claim book's change facts (`ClaimChange` JSON plus the
-/// keys of a created claim).
-pub const PENDING_CLAIM_FACT: &str = "pending_claim_change.v1";
 /// The kind of the fact an accepted submit leaves (the `Claim` JSON): with
 /// `SEARCH_LANDED` and `LANDING_FAILED` it rebuilds the claims accepted and
 /// not landed after a restart (`recovery`).
@@ -1149,7 +1182,17 @@ mod tests {
         assert_eq!(out.events[1].payload, serde_json::json!({}));
         assert_eq!(rules.claim_book.open_on(PosId(0)).len(), 1);
         assert_eq!(rules.claim_book.open_on(PosId(0))[0].account, "mallory");
-        assert!(facts.iter().any(|f| matches!(f, Fact::Opaque(o) if o.kind == PENDING_CLAIM_FACT)));
+        // Logged as the projection's own op.
+        let stored: Vec<av2_facts::meta::MetaOp> = facts
+            .iter()
+            .filter_map(|f| if let Fact::Meta(raw) = f { av2_facts::meta::Meta::parse(raw).ok().map(|m| m.op) } else { None })
+            .collect();
+        assert!(
+            matches!(&stored[..], [av2_facts::meta::MetaOp::ClaimStored { account, kind, winner, pv, task: Some(7), .. }]
+                if account == "mallory" && kind == "MATE" && winner == "WHITE" && pv == "e2e4"),
+            "{stored:?}"
+        );
+        let mut log = facts.clone();
         // A closure resolves it (CONFIRMED: the winner is the claim's).
         let mut rec = Recorder::default();
         rec.closed.push(av2_rules::effects::NodeClosed {
@@ -1164,8 +1207,18 @@ mod tests {
         let mut facts = Vec::new();
         rules.closures(&mut g, &rec, 6_000, &mut facts);
         assert!(rules.claim_book.open_on(PosId(0)).is_empty());
-        let book = crate::recovery::replay_claim_book(av2_closure::claims::ClaimBook::new(), &facts);
-        assert!(book.claims.is_empty(), "only the resolution is in these facts");
+        assert!(!facts.iter().any(|f| matches!(f, Fact::Meta(_))), "the resolution is the NODE_CLOSED event's, not a claim op");
+        // Recovery: the claim op plus the closure's NODE_CLOSED rebuild the book.
+        let key = key_hex(&g)(PosId(0));
+        log.push(Fact::Opaque(av2_facts::Opaque {
+            kind: "NODE_CLOSED".into(),
+            data: av2_facts::RawJson(rec.closed[0].payload(&|_| key.clone()).to_string()),
+        }));
+        let book = crate::recovery::replay_claim_book(av2_closure::claims::ClaimBook::new(), &log, |k| (k == key).then_some(PosId(0)));
+        assert_eq!(book.claims.len(), 1);
+        let c = book.claims.values().next().unwrap();
+        assert_eq!((c.account.as_str(), c.resolution), ("mallory", Some(av2_closure::claims::Resolution::Confirmed)));
+        assert!(book.open_on(PosId(0)).is_empty());
     }
     #[test]
     fn a_landing_on_a_closed_position_changes_nothing() {
