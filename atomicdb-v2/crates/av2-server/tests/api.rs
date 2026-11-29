@@ -296,3 +296,37 @@ fn roots_from_the_projection() {
     assert_eq!(openings[0]["under_review"], false);
     assert_eq!(r.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
 }
+
+/// Every FEN from the public goes through `av2_chess::checked_fen` first
+/// (#417): inputs that crashed Fairy-Stockfish's own validator (the fuzz
+/// corpus of `av2-chess/tests/public_fen.rs`) are refused with v1's answers
+/// by `api/query`, `api/request` and `api/request-children`, and the server
+/// keeps answering.
+#[test]
+fn fens_that_crashed_the_library_are_refused_at_every_door() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let long_tail = format!("1Q4r1/r3k2p/p1P1p3/3p1pp1/P3B3/3b4/7P/1RK5 w Q - 0 1{}", "Q".repeat(600));
+    for fen in ["4k3/8/8/8/8/8/PPp5/KQ6", "q/rkrbbnNppppp1pp12n2p2/8/8/2P2P2/PP1PP1PP/QNRKRBB/ w KQkq - 0 1", long_tail.as_str()] {
+        for path in ["/atomicdb/api/query", "/atomicdb/api/principal-variations", "/atomicdb/api/backed-source"] {
+            let q = Request { method: "GET".into(), path: path.into(), query: vec![("fen".into(), fen.into())], ..Request::default() };
+            let r = t.send(&q).unwrap();
+            assert_eq!((r.status, r.text()), (400, r#"{"error": "invalid fen"}"#.to_string()), "{path} {fen:?}");
+        }
+        for path in ["/atomicdb/api/request", "/atomicdb/api/request-children"] {
+            let r = t.send(&Request::post(path, vec![("fen".into(), fen.into())])).unwrap();
+            assert_eq!(r.status, 400, "{path} {fen:?}: {}", r.text());
+            let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+            assert_eq!(v["status"], "refused");
+            assert_eq!(v.as_object().unwrap().len(), 2, "{}", r.text());
+        }
+    }
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let q = Request {
+        method: "GET".into(),
+        path: "/atomicdb/api/query".into(),
+        query: vec![("fen".into(), start.into())],
+        ..Request::default()
+    };
+    assert_eq!(t.send(&q).unwrap().status, 404, "the server still answers");
+}

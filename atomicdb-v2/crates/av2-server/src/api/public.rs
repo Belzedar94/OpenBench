@@ -424,9 +424,9 @@ fn request(st: &ApiState, req: &Req) -> Resp {
     }
     let username = user.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let ip = req.client_ip();
-    let fen = match av2_view::fen::parse_public_fen(f.str("fen")) {
+    let fen = match av2_chess::checked_fen(f.str("fen")) {
         Ok(fen) => fen,
-        Err(e) => return refused(400, e.detail),
+        Err(e) => return refused(400, &e.detail),
     };
     let now = st.now();
     let raw_budget = f.get("budget");
@@ -567,9 +567,9 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
     if bad {
         return refused(403, "bad credentials");
     }
-    let fen = match av2_view::fen::parse_public_fen(f.str("fen")) {
+    let fen = match av2_chess::checked_fen(f.str("fen")) {
         Ok(fen) => fen,
-        Err(e) => return refused(400, e.detail),
+        Err(e) => return refused(400, &e.detail),
     };
     let raw_budget = f.get("budget");
     if asks_for_subtree(raw_budget) {
