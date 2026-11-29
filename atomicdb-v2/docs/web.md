@@ -691,23 +691,72 @@ numbers (a walk of its subtree), the unsolved-root filter of
 `_campaign_choices`, and the milestones' wording (still the fixture).
 
 **nginx.** With `--web --web-writes --meta`, nginx can send to v2 every GET
-of section 1.1 and these POSTs:
+of section 1.1 and these POSTs (`queue/adopt|subscribe` since step 7):
 
 ```
-location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo)|notifications(/settings)?|campaign/\d+/vote)/$ { proxy_pass http://av2; }
+location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo|adopt|subscribe)|notifications(/settings)?|campaign/\d+/vote)/$ { proxy_pass http://av2; }
 ```
 
 Everything else under `/atomicdb/` that writes stays on Django until it is
 ported: `request/`, `request-unexplored/`, `request-moves/`, `pv-verify/`,
 `goto/`, `fen/`, the three chain redirects, `suggest/`, `names/vote/`,
-`campaign/propose/`, `campaign/<id>/state/`, `queue/adopt/`,
-`queue/subscribe/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
+`campaign/propose/`, `campaign/<id>/state/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
 `suggestions/hide/`, `suggestions/line/`) and the Alice Atomic game
 (`fun/alice-atomic/play/<token>/`, `fun/alice-atomic/api/*`). The moderation
 decisions (`name_votes.resolve_suggestion`, `apply_flag`, the hide and line
 actions) read the catalogue, the hidden names and the row's current state in
 one transaction, so they belong in the people door (a `PeopleInput` that runs
 them on the writer), not in the web process.
+
+### 2.13 No sample data in production; the backlog doors (step 7)
+
+**No fixture in av2-server.** `StoreSite::new(reader, proofs, queue)` holds
+no sample data; `with_fixture` adds it for development and tests only. A
+page with no real source yet renders empty (the "No events yet." of each
+feed) instead of showing the fixture's rows. What now has a real source:
+
+| Data | Source |
+|---|---|
+| milestones | `MetaReader::milestones(12)`, worded as v1 `_friendly_events` (`Solved: <status> via <closure>`, `Campaign <n> SOLVED: <status>`, else the kind), lines from `av2_view::lineage` |
+| the queue table | v1 `lanes.measure_queue`: per account the USER rows PENDING or LEASED on open positions (queue copy) and the nodes served in the last hour (`MetaReader::served_by_requester`), busiest first |
+| the backlog box | `QueueState::backlog_counts` (left, held, adopted, adopters), v1's titles and texts (`pages::backlog::BACKLOGS`) |
+| the home meters | `MetaReader::worker_metrics` (workers, cores, nodes/s, positions/min), `activity().analyses`, "in queue" from the queue copy |
+| open campaigns | PROPOSED and PAUSED, most voted then newest (v1 `WAITING_CAMPAIGN_STATES`); the home shows six and counts the rest |
+| opening names | `--openings` (the catalogue) plus, with the `api` feature, the projection's community layer (`api::openings::Openings::current`): the explorer's opening, the opening of a waiting request's line |
+
+Still empty in production until ported: the roots page, the workers page,
+the home's "Now analyzing" / "Up next", progress, proof health,
+attribution and active campaign cards, the moderation page's rows, and a
+proposed campaign's reach and proof numbers.
+
+**The backlog doors** (v1 `backlog.api_adopt`, `api_subscribe`), with the
+other queue doors (`--web-writes`): CSRF, then a session (`format=json`:
+401 `{status: sign-in}`, else the login with `next=/atomicdb/queue/%23backlog`).
+
+| URL | Writer input | Answer |
+|---|---|---|
+| `queue/adopt/` | `Input::BacklogAdopt { backlog, size }` (`size` as Python `int`, 0 when unreadable) | `/atomicdb/queue/?adopt=<status>&backlog=&n=&dropped=#backlog`, or JSON `{status, adopted, dropped}` (400 `bad-request`, 429 `queue-full` with `Retry-After`) |
+| `queue/subscribe/` | `BacklogSubscribe { backlog, size }` (no `size`: the backlog's middle one), or `BacklogUnsubscribe` with `action=unsubscribe` | `?sub=<status>&backlog=#backlog`, or JSON `{status}` |
+
+The box (`pages::backlog`) now shows, to a signed-in visitor:
+- the receipt of the click, with v1's sentences (`backlog.receipt`,
+  `subscription_receipt`);
+- each subscription ("Subscribed, N at a time" and Unsubscribe; "Your
+  subscription ended when this list ran out.");
+- the places its waiting adopted requests take (`adopted_waiting`), from
+  `SiteRead::backlog_viewer`, which reads the queue copy.
+
+**The approvers' "Suggestions (N)" link** (v1 `_suggestions_badge`): a
+third per-visitor piece. A page whose `Meta.suggestions_link` is set (the
+six v1 views that pass it: home, explorer, contributors, contributor,
+clubs, milestones) carries `<!--av2:suggestions-->` in its shared head, on
+v1's own line of the nav. `Rendered::with_identity` replaces it with the
+link for an approver (`Identity.suggestions_pending`, from
+`SiteRead::suggestions_pending`: `MetaReader::pending_suggestions_count`)
+and with nothing for everybody else, so the cached copy stays shared. A
+signed-in visitor's ETag now also carries the unseen notices and that count
+(`-u<id>-n<unseen>-s<pending>`), so a new notice or suggestion is not
+answered 304.
 
 ## 3. Build, run, test
 
@@ -822,9 +871,6 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 ### Still to port after step 4
 
 - **Pages:** `fun/alice-atomic/play/<token>/` and the game API (`AliceGame`).
-  The approvers' "Suggestions (N)" link in the nav (v1 shows it on the home,
-  explorer, contributor and club pages): the nav is part of the shared cached
-  piece, so it needs a third splice point.
 - **Done in step 5 (section 2.11):** the signed-in explorer (depth slider,
   multi-select bar, move to front / withdraw, receipts, the pending name
   suggestion, notices seen on visit) and the queue doors.
@@ -833,8 +879,12 @@ and the inline request script) is about 15 KB brotli. See decision W3.
   and settings from the projection.
 - **Still Django** (section 2.12, nginx): the request doors, `goto/`, `fen/`,
   the chain redirects, name suggestions and votes, campaign propose and
-  state (and so the staff campaign buttons), the backlog box's adopt and
-  subscribe (with its receipts and the account's subscriptions), the
-  moderation POSTs, the Alice Atomic game.
-- **`StoreSite`:** the milestones' wording; the workers list from the
-  pings; the opening of queue rows.
+  state (and so the staff campaign buttons), the moderation POSTs, the
+  Alice Atomic game.
+- **Done in step 7 (section 2.13):** the backlog doors with their receipts
+  and subscriptions, milestones, the queue table, the home meters, opening
+  names, the approvers' "Suggestions (N)" link, and no sample data in
+  production.
+- **`StoreSite`, still empty in production:** the roots and workers pages,
+  the home's feeds, progress, health, attribution and active campaign cards,
+  the moderation rows (section 2.13).

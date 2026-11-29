@@ -40,7 +40,15 @@ pub struct Meta {
     pub extra_scripts: String,
     /// The page has islands: load the WASM bundle.
     pub islands: bool,
+    /// The nav carries the approvers' "Suggestions (N)" link (v1: the views
+    /// that merge `_suggestions_badge`): home, explorer, contributors,
+    /// clubs, milestones.
+    pub suggestions_link: bool,
 }
+
+/// Where the approvers' moderation link goes in the shared head: replaced
+/// per visitor, by the link or by nothing.
+pub const SUGGESTIONS_MARK: &str = "<!--av2:suggestions-->";
 
 /// A signed-in account, as the Django session says (see `auth.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,11 +68,23 @@ pub struct Identity {
     pub notices: Option<crate::read::Notices>,
     /// v1 `identity_next`: the request path, quoted.
     pub next: String,
+    /// v1 `suggestions_pending`: the PENDING suggestions, for an approver
+    /// only (`None` for everybody else).
+    pub suggestions_pending: Option<u64>,
 }
 
 impl Identity {
     pub fn anonymous(path_and_query: &str) -> Identity {
-        Identity { user: None, notices: None, next: quote_path(path_and_query) }
+        Identity { user: None, notices: None, next: quote_path(path_and_query), suggestions_pending: None }
+    }
+}
+
+/// v1 base.html's moderation link: `Suggestions`, with ` (N)` when some wait.
+pub fn suggestions_link(pending: Option<u64>) -> String {
+    match pending {
+        None => String::new(),
+        Some(0) => "<a href=\"/atomicdb/suggestions/\"\n      >Suggestions</a>".into(),
+        Some(n) => format!("<a href=\"/atomicdb/suggestions/\"\n      >Suggestions ({n})</a>"),
     }
 }
 
@@ -109,7 +129,14 @@ impl Rendered {
     pub fn with_identity(&self, identity: &Identity) -> String {
         let zone = identity_zone(identity);
         let mut s = String::with_capacity(self.head.len() + zone.len() + self.tail.len());
-        s.push_str(&self.head);
+        match self.head.split_once(SUGGESTIONS_MARK) {
+            Some((before, after)) => {
+                s.push_str(before);
+                s.push_str(&suggestions_link(identity.suggestions_pending));
+                s.push_str(after);
+            }
+            None => s.push_str(&self.head),
+        }
         s.push_str(&zone);
         s.push_str(&self.tail);
         s
@@ -182,7 +209,10 @@ const HEADER_START: &str = r##"<header>
     <a href="/atomicdb/contributors/">Contributors</a>
     <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API and running a worker">Site Guide</a>
     <a href="/atomicdb/fun/" title="Fun side quests: atomic chess games to play in the browser">Fun</a>
-    </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
+"##;
+
+/// The rest of the header after the approvers' moderation link's line.
+const HEADER_NAV_REST: &str = r##"    </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
     <a class="nav-ext nav-support" href="https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess" rel="noopener" title="AtomicDB runs on one rented server; the fundraiser keeps it online"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.3 3 4.5 6.7 4.5c2.1 0 3.6 1.1 4.6 2.6.3.4.9.4 1.2 0 1-1.5 2.5-2.6 4.6-2.6 3.7 0 5.8 3.8 4.3 7.2C19.5 16.4 12 21 12 21z"/></svg>Donate</a>
     <a class="nav-ext nav-openbench" href="/index/"><img src="/static/logo.svg" alt="" width="14" height="14">OpenBench</a>
     <a class="nav-ext nav-discord" href="https://discord.gg/YK4wZ3Xtpv" rel="noopener"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>Discord</a>
@@ -482,6 +512,15 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
     }
     head.push_str("</head>\n<body>\n");
     head.push_str(HEADER_START);
+    // v1 base.html: the moderation link's line, filled per visitor
+    // (`Rendered::with_identity`) on the pages whose view passes
+    // `_suggestions_badge`.
+    head.push_str("    ");
+    if meta.suggestions_link {
+        head.push_str(SUGGESTIONS_MARK);
+    }
+    head.push('\n');
+    head.push_str(HEADER_NAV_REST);
     let mut tail = String::with_capacity(main_html.len() + 8 * 1024);
     tail.push_str(HEADER_END);
     tail.push_str(&format!("<main class=\"{}\">", esc(main_class)));
@@ -516,9 +555,27 @@ mod tests {
             user: Some(User { id: 1, username: "a<b".into(), is_staff: false, approver: false }),
             notices: None,
             next: "/x/".into(),
+            suggestions_pending: None,
         };
         let z = identity_zone(&user);
         assert!(z.contains("a&lt;b") && z.contains("Account settings") && z.contains("Sign out"));
+    }
+
+    #[test]
+    fn suggestions_link_per_visitor() {
+        let meta = Meta { title: "T".into(), suggestions_link: true, ..Default::default() };
+        let r = document(&meta, &Assets::default(), "", "");
+        let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
+        assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
+        assert!(anon.contains(">Fun</a>\n    \n    </span>"), "v1's empty line");
+        let approver = Identity { suggestions_pending: Some(3), ..Identity::anonymous("/atomicdb/") };
+        let page = r.with_identity(&approver);
+        assert!(page.contains(">Fun</a>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    </span>"));
+        let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
+        assert!(r.with_identity(&none_waiting).contains(">Suggestions</a>"));
+        // A page without the link never shows it.
+        let plain = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
+        assert!(!plain.with_identity(&approver).contains("Suggestions"));
     }
 
     #[test]

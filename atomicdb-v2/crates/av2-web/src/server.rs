@@ -217,6 +217,8 @@ fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
     {
         id.user = state.sessions.user(s);
         id.notices = id.user.as_ref().map(|u| state.site.notices(u.id, &u.username, 10));
+        // v1 `_suggestions_badge`: approvers only.
+        id.suggestions_pending = id.user.as_ref().filter(|u| u.approver).map(|_| state.site.suggestions_pending());
     }
     id
 }
@@ -279,7 +281,11 @@ fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, started: Inst
     let (etag, body, used) = match (&id.user, &c.rendered) {
         (Some(u), Some(rendered)) => {
             let s = rendered.with_identity(&id);
-            let etag = format!("{}-u{}\"", c.etag.trim_end_matches('"'), u.id);
+            // The visitor's own pieces count too: the bell and the
+            // moderation link change the bytes without a new page version.
+            let unseen = id.notices.as_ref().map_or(0, |n| n.unseen);
+            let pending = id.suggestions_pending.map_or(String::new(), |p| format!("-s{p}"));
+            let etag = format!("{}-u{}-n{unseen}{pending}\"", c.etag.trim_end_matches('"'), u.id);
             match enc {
                 Enc::Identity => (etag, Bytes::from(s), Enc::Identity),
                 _ => (etag, Bytes::from(gzip(s.as_bytes(), 1)), Enc::Gz),
@@ -639,6 +645,107 @@ async fn queue_lifo(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes
     redirect(StatusCode::FOUND, &back.unwrap_or_else(|| crate::write::own_queue_page(None, &u.username, "")))
 }
 
+/// Python `int(raw)` for a form field (no underscores): `None` when it
+/// raises.
+fn py_int(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
+}
+
+/// v1 `backlog.QUEUE_PAGE`, where the box lives.
+const BACKLOG_PAGE: &str = "/atomicdb/queue/";
+
+/// The backlog doors' gate (v1 `api_adopt` / `api_subscribe`): CSRF, then a
+/// session; `format=json` asks for JSON (401 `sign-in`), else the login.
+/// A backlog door's caller: the account, the form, and whether it wants JSON.
+type BacklogCaller = (User, HashMap<String, String>, bool);
+
+fn backlog_gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes) -> Result<BacklogCaller, Box<Response<Body>>> {
+    let f = csrf_form(s, h, body)?;
+    let wants_json = f.get("format").is_some_and(|v| v == "json");
+    match identity(s, h, uri).user {
+        Some(u) => Ok((u, f, wants_json)),
+        None if wants_json => Err(Box::new(json_response(StatusCode::UNAUTHORIZED, serde_json::json!({"status": "sign-in"})))),
+        None => Err(Box::new(redirect(StatusCode::FOUND, "/login/?next=/atomicdb/queue/%23backlog"))),
+    }
+}
+
+/// v1 `backlog.api_adopt`: the box's Adopt buttons.  Back to the queue page
+/// with the outcome in the query (`?adopt=&backlog=&n=&dropped=#backlog`),
+/// or JSON with `format=json`.
+async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f, wants_json) = match backlog_gate(&s, &h, &uri, &body) {
+        Ok(g) => g,
+        Err(r) => return *r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let backlog = f.get("backlog").cloned().unwrap_or_default();
+    let size = f.get("size").and_then(|v| py_int(v)).unwrap_or(0);
+    let (status, adopted, dropped) = match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size }) {
+        Ok(QueueAnswer::Adopted { status, adopted, dropped }) => (status, adopted, dropped),
+        Ok(other) => (status_word(&other), 0, 0),
+        Err(e) => return busy(e),
+    };
+    if wants_json {
+        let code = match status.as_str() {
+            "bad-request" => StatusCode::BAD_REQUEST,
+            "queue-full" => StatusCode::TOO_MANY_REQUESTS,
+            _ => StatusCode::OK,
+        };
+        let mut r = json_response(code, serde_json::json!({"status": status, "adopted": adopted, "dropped": dropped}));
+        if code == StatusCode::TOO_MANY_REQUESTS {
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(crate::write::QUEUE_FULL_RETRY_AFTER));
+        }
+        return r;
+    }
+    let q = crate::format::query_value;
+    redirect(
+        StatusCode::FOUND,
+        &format!("{BACKLOG_PAGE}?adopt={}&backlog={}&n={adopted}&dropped={dropped}#backlog", q(&status), q(&backlog)),
+    )
+}
+
+/// v1 `backlog.api_subscribe`: Subscribe (with a batch size, by default the
+/// backlog's middle one) and Unsubscribe; back with `?sub=&backlog=#backlog`.
+async fn queue_subscribe(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f, wants_json) = match backlog_gate(&s, &h, &uri, &body) {
+        Ok(g) => g,
+        Err(r) => return *r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let backlog = f.get("backlog").cloned().unwrap_or_default();
+    let change = if f.get("action").is_some_and(|a| a == "unsubscribe") {
+        QueueWrite::Unsubscribe { backlog: backlog.clone() }
+    } else {
+        let size = match f.get("size") {
+            Some(v) => py_int(v).unwrap_or(0),
+            None => s
+                .site
+                .queue()
+                .backlog
+                .iter()
+                .find(|b| b.name == backlog)
+                .and_then(|b| b.sizes.get(b.sizes.len() / 2).map(|&n| i64::from(n)))
+                .unwrap_or(crate::pages::backlog::SUBSCRIBE_DEFAULT_SIZE),
+        };
+        QueueWrite::Subscribe { backlog: backlog.clone(), size }
+    };
+    let status = match w.queue(&u.username, change) {
+        Ok(a) => status_word(&a),
+        Err(e) => return busy(e),
+    };
+    if wants_json {
+        let code = if status == "bad-request" { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+        return json_response(code, serde_json::json!({"status": status}));
+    }
+    let q = crate::format::query_value;
+    redirect(StatusCode::FOUND, &format!("{BACKLOG_PAGE}?sub={}&backlog={}#backlog", q(&status), q(&backlog)))
+}
+
 /// v1 `notifications_page` POST: "Mark all read".  Back to `back` when it
 /// is a path of this site (else the notifications page); without `back`,
 /// JSON `{ok, seen}`.
@@ -786,12 +893,14 @@ async fn roots(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
     serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
-async fn queue(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        (pages::queue::render(s.site.queue(), r.user.as_ref()), StatusCode::OK)
+        let viewer = r.user.as_ref().map(|u| s.site.backlog_viewer(&u.username)).unwrap_or_default();
+        (pages::queue::render(s.site.queue(), r.user.as_ref(), viewer, r.query.clone()), StatusCode::OK)
     }
-    // The backlog box offers its adopt buttons to an account: one entry per account.
-    let mut r = req(&uri, HashMap::new(), vec![]);
+    // The backlog box offers its adopt buttons, the account's subscriptions
+    // and the receipt of a click: one entry per account (and query).
+    let mut r = req(&uri, q, vec![]);
     r.user = identity(&s, &h, &uri).user;
     let route = Route { kind: PageKind::Queue, render, output: Output::Html, policy: Policy::PerAccount };
     serve(&s, &h, &uri, route, r)
@@ -1191,6 +1300,8 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/cancel/{id}/", post(queue_cancel).get(post_only))
             .route("/atomicdb/queue/clear/", post(queue_clear).get(post_only))
             .route("/atomicdb/queue/lifo/", post(queue_lifo).get(post_only))
+            .route("/atomicdb/queue/adopt/", post(queue_adopt).get(post_only))
+            .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
@@ -1604,6 +1715,10 @@ mod tests {
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
                 QueueWrite::Clear => QueueAnswer::Cleared { withdrawn: 3, handed: 1 },
                 QueueWrite::Lifo(_) | QueueWrite::Prefs(_) | QueueWrite::Serving { .. } => QueueAnswer::Ok,
+                QueueWrite::Adopt { size, .. } if size > 0 => QueueAnswer::Adopted { status: "adopted".into(), adopted: 25, dropped: 2 },
+                QueueWrite::Adopt { .. } => QueueAnswer::Adopted { status: "bad-request".into(), adopted: 0, dropped: 0 },
+                QueueWrite::Subscribe { .. } => QueueAnswer::Status("subscribed".into()),
+                QueueWrite::Unsubscribe { .. } => QueueAnswer::Status("unsubscribed".into()),
             })
         }
         fn meta(&self, w: MetaWrite) -> Result<String, WriteError> {
@@ -1622,6 +1737,50 @@ mod tests {
         fn campaign_votes(&self, _campaign: u64) -> Option<u64> {
             Some(5)
         }
+    }
+
+    #[tokio::test]
+    async fn backlog_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&size=10"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2#backlog");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("belzedar Adopt { backlog: \"deep-wins\", size: 10 }"));
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=x&size=ten&format=json"), &ok).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(text(r).await, r#"{"adopted":0,"dropped":0,"status":"bad-request"}"#);
+        // Subscribe without a size: the backlog's middle size.
+        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("Subscribe { backlog: \"deep-wins\", size: 10 }"));
+        let r =
+            post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&action=unsubscribe"), &ok)
+                .await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=unsubscribed&backlog=deep-wins#backlog");
+        // Anonymous: the login, or 401 JSON.
+        let anon = format!("csrftoken={tok}");
+        let anon = [("cookie", anon.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins&size=10"), &anon).await;
+        assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/queue/%23backlog");
+        let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&format=json"), &anon).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        // The receipt on the queue page, for the account only.
+        let page =
+            text(get(&app, "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("Adopted <strong>25</strong> positions from Deep wins"), "receipt");
+        let page = text(get(&app, "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2", &[]).await).await;
+        assert!(!page.contains("queue-receipt"), "no receipt for anonymous visitors");
+        // The approvers' moderation link: on the home for the approver only,
+        // never on the queue page (v1 passes it on six pages).
+        let link = "<a href=\"/atomicdb/suggestions/\"\n      >Suggestions";
+        assert!(text(get(&app, "/atomicdb/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
+        assert!(!text(get(&app, "/atomicdb/", &[]).await).await.contains(link));
+        assert!(!text(get(&app, "/atomicdb/queue/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
     }
 
     #[tokio::test]

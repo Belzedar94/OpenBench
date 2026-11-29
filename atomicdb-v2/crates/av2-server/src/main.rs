@@ -527,6 +527,9 @@ mod web {
                     };
                     Input::SetServing { now, account, machine, serving: Serving { mode, campaign } }
                 }
+                QueueWrite::Adopt { backlog, size } => Input::BacklogAdopt { now, account, backlog, size },
+                QueueWrite::Subscribe { backlog, size } => Input::BacklogSubscribe { now, account, backlog, size },
+                QueueWrite::Unsubscribe { backlog } => Input::BacklogUnsubscribe { now, account, backlog },
             };
             let ack = self
                 .svc
@@ -536,6 +539,9 @@ mod web {
                 av2_server::pipeline::PipelineOutput::Queue(Output::Status { status }) => QueueAnswer::Status(status),
                 av2_server::pipeline::PipelineOutput::Queue(Output::Cleared { withdrawn, handed }) => {
                     QueueAnswer::Cleared { withdrawn: withdrawn as u64, handed: handed as u64 }
+                }
+                av2_server::pipeline::PipelineOutput::Queue(Output::Adoption(a)) => {
+                    QueueAnswer::Adopted { status: a.status, adopted: a.adopted as u64, dropped: a.dropped as u64 }
                 }
                 _ => QueueAnswer::Ok,
             })
@@ -609,10 +615,30 @@ mod web {
             }
             _ => Arc::new(av2_web::auth::NoSessions),
         };
-        let rest = av2_web::fixture::FixtureSite::load().expect("fixture");
-        let mut site = StoreSite::new(reader, proofs, queue, rest);
-        // The relational projection (--meta FILE): the leaderboards and the
-        // clubs come from it instead of the fixture.
+        // No sample data in this process: what has no source yet renders
+        // empty (`StoreSite::with_fixture` is for development and tests).
+        let mut site = StoreSite::new(reader, proofs, queue);
+        // Opening names: the committed catalogue (--openings), plus the
+        // projection's community layer when the API's refresher is built in.
+        let catalogue = arg("--openings").unwrap_or_else(|| "/opt/openbench/atomicdb/data/atomic_openings_v1.json".into());
+        match std::fs::read_to_string(&catalogue).map_err(|e| e.to_string()).and_then(|t| av2_view::openings::Catalog::parse(&t)) {
+            Ok(cat) => {
+                #[cfg(feature = "api")]
+                let names: av2_web::store_site::Names = {
+                    let o = Arc::new(av2_server::api::openings::Openings::new(cat, meta.clone()));
+                    Arc::new(move || o.current())
+                };
+                #[cfg(not(feature = "api"))]
+                let names: av2_web::store_site::Names = {
+                    let cat = Arc::new(cat);
+                    Arc::new(move || cat.clone())
+                };
+                site = site.with_names(names);
+            }
+            Err(e) => eprintln!("av2-server: website without opening names ({catalogue}: {e})"),
+        }
+        // The relational projection (--meta FILE): the people pages,
+        // leaderboards, clubs, milestones and campaigns.
         if let Some(meta) = meta {
             site = site.with_meta(meta);
         }

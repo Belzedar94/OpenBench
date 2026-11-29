@@ -93,5 +93,5 @@ pub fn render(clubs: Vec<ClubView>, slug: Option<&str>) -> Option<Page> {
             {content}
         }
     });
-    Some(Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts: vec![] })
+    Some(Page { meta: Meta { title, suggestions_link: true, ..Default::default() }, main_class: "", body, scripts: vec![] })
 }

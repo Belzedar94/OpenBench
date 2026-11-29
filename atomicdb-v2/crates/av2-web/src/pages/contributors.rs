@@ -84,5 +84,10 @@ pub fn render(lb: Leaderboard) -> Page {
             }}
         }
     });
-    Page { meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec![],
+    }
 }
