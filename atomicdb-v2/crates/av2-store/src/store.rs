@@ -50,6 +50,9 @@ pub struct Config {
     /// Simulation only: sleep this long after every fsync (to measure the
     /// writer against a slow disk, e.g. production's 16 ms md RAID1).
     pub fsync_delay: Duration,
+    /// Tests only: simulated I/O failures (see `log::Faults`).
+    #[doc(hidden)]
+    pub faults: Option<Arc<log::Faults>>,
 }
 
 impl Default for Config {
@@ -68,6 +71,7 @@ impl Default for Config {
             km_compact_min: 64 << 20,
             archive_zstd_level: 3,
             fsync_delay: Duration::ZERO,
+            faults: None,
         }
     }
 }
@@ -89,6 +93,8 @@ pub struct RecoveryReport {
     pub frames_replayed: u64,
     pub bytes_replayed: u64,
     pub torn_tail_bytes: u64,
+    /// Log segments fsynced before anything was replayed from them.
+    pub segments_synced: u64,
     pub micros: u64,
 }
 
@@ -134,6 +140,8 @@ pub struct Stats {
     /// Facts written to `archive/`, before and after compression.
     pub archive_raw_bytes: u64,
     pub archive_bytes: u64,
+    /// Readers that slept (instead of spinning) while a batch was applied.
+    pub reader_parks: u64,
 }
 
 pub(crate) struct CkptCtl {
@@ -167,6 +175,13 @@ pub(crate) struct Shared {
     bg: std::sync::atomic::AtomicBool,
     /// Spare log segments (with `prealloc`).
     pool: Mutex<Option<log::SegPool>>,
+    /// Readers wait here when a batch takes longer than a short spin.
+    even_mx: Mutex<()>,
+    even_cv: Condvar,
+    waiters: AtomicU64,
+    parks: AtomicU64,
+    /// Set when a frame failed half-applied: nothing may checkpoint the maps.
+    broken: Mutex<Option<String>>,
 }
 
 /// A commit whose frame is written and whose fsync is in flight.
@@ -223,6 +238,8 @@ pub struct Store {
     sync_handle: Option<JoinHandle<()>>,
     pool_handle: Option<JoinHandle<()>>,
     in_flight: bool,
+    /// Set by a failed log write, fsync or apply: no commit after it.
+    poisoned: Option<String>,
     sh: Arc<Shared>,
     log: LogWriter,
     seq: u64,
@@ -312,6 +329,11 @@ impl Shared {
             stats: Mutex::new(Stats::default()),
             bg: std::sync::atomic::AtomicBool::new(false),
             pool: Mutex::new(None),
+            even_mx: Mutex::new(()),
+            even_cv: Condvar::new(),
+            waiters: AtomicU64::new(0),
+            parks: AtomicU64::new(0),
+            broken: Mutex::new(None),
         }
     }
 
@@ -380,8 +402,14 @@ impl Shared {
         }
         self.mark(seq, marks.into_iter());
         let shard_bits = maps.ctl(C_SHARD_BITS) as u32;
-        let e = self.epoch.fetch_add(1, Ordering::AcqRel);
+        let e = self.epoch.fetch_add(1, Ordering::SeqCst);
         debug_assert!(e.is_multiple_of(2));
+        if let Some(f) = &self.cfg.faults {
+            let ms = f.apply_pause_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
         let mut bad = None;
         for (f, off, b) in ops {
             match f {
@@ -451,11 +479,50 @@ impl Shared {
                 }
             }
         }
-        self.applied.store(seq, Ordering::Release);
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        if let Some(s) = &bad {
+            *self.broken.lock().unwrap() = Some(format!("frame {seq} failed to apply: {s}"));
+        } else {
+            self.applied.store(seq, Ordering::Release);
+        }
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        if self.waiters.load(Ordering::SeqCst) > 0 {
+            let _g = self.even_mx.lock().unwrap();
+            self.even_cv.notify_all();
+        }
         match bad {
             Some(s) => Err(StoreError::Corrupt(s)),
             None => Ok(()),
+        }
+    }
+
+    /// An even epoch (no batch being applied).  Spins briefly (an apply is
+    /// usually microseconds), then yields, then sleeps on a condition variable
+    /// that the writer signals at the end of the apply (a 100k-position batch
+    /// applies in about 0.1 s: no reader should burn a core meanwhile).
+    fn wait_even(&self) -> u64 {
+        const SPINS: u32 = 128;
+        const YIELDS: u32 = 16;
+        let mut n = 0u32;
+        loop {
+            let e = self.epoch.load(Ordering::Acquire);
+            if e.is_multiple_of(2) {
+                return e;
+            }
+            n += 1;
+            if n <= SPINS {
+                std::hint::spin_loop();
+            } else if n <= SPINS + YIELDS {
+                std::thread::yield_now();
+            } else {
+                self.waiters.fetch_add(1, Ordering::SeqCst);
+                let g = self.even_mx.lock().unwrap();
+                if !self.epoch.load(Ordering::SeqCst).is_multiple_of(2) {
+                    // The timeout only guards against a missed signal.
+                    let _ = self.even_cv.wait_timeout(g, Duration::from_millis(2)).unwrap();
+                }
+                self.waiters.fetch_sub(1, Ordering::SeqCst);
+                self.parks.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -522,15 +589,14 @@ impl Shared {
     /// A checkpoint; returns its sequence number and key-map generation.
     fn checkpoint_gen(&self) -> Result<(u64, u64)> {
         let _one = self.ckpt_lock.lock().unwrap();
+        if let Some(b) = self.broken.lock().unwrap().clone() {
+            return Err(StoreError::Poisoned(b));
+        }
         let t0 = Instant::now();
         // Sequence number, key-map generation and maps, read together while
         // no batch is being applied (the epoch is even and does not move).
         let (s, km_gen, maps) = loop {
-            let e = self.epoch.load(Ordering::Acquire);
-            if !e.is_multiple_of(2) {
-                std::hint::spin_loop();
-                continue;
-            }
+            let e = self.wait_even();
             let s = self.applied.load(Ordering::Acquire);
             let g = self.km_gen.load(Ordering::Acquire);
             let m = self.maps.load_full();
@@ -790,8 +856,19 @@ impl Store {
         let mut cfg = cfg;
         cfg.shard_bits = maps.ctl(C_SHARD_BITS) as u32;
         let segs = log::scan(&ld)?;
+        // A frame read back may sit only in the OS cache (the process died
+        // between its write and its fsync): make the log durable before
+        // replaying it into the maps, which a checkpoint may then flush.
+        let mut synced = 0u64;
+        for s in &segs {
+            if std::fs::metadata(&s.path).map(|m| m.len() > 0).unwrap_or(false) {
+                std::fs::OpenOptions::new().write(true).open(&s.path)?.sync_all()?;
+                synced += 1;
+            }
+        }
+        log::sync_dir(&ld)?;
         let sh = Arc::new(Shared::new(dir, cfg.clone(), maps, ckpt.seq, Vec::new(), ckpt, manifest));
-        let mut rep = RecoveryReport { checkpoint_seq: ckpt.seq, last_seq: ckpt.seq, ..Default::default() };
+        let mut rep = RecoveryReport { checkpoint_seq: ckpt.seq, last_seq: ckpt.seq, segments_synced: synced, ..Default::default() };
         let mut last = ckpt.seq;
         let mut kept: Vec<Seg> = Vec::new();
         let mut resume: Option<(Seg, u64)> = None;
@@ -878,7 +955,7 @@ impl Store {
             }
             false => (None, None),
         };
-        let log = match resume {
+        let mut log = match resume {
             Some((seg, pos)) => LogWriter::resume(&ld, &seg.path, seg.first, pos, cfg.seg_bytes, pool.clone())?,
             None => {
                 let l = LogWriter::create(&ld, last + 1, cfg.seg_bytes, pool.clone())?;
@@ -886,6 +963,7 @@ impl Store {
                 l
             }
         };
+        log.faults = cfg.faults.clone();
         *sh.segs.lock().unwrap() = kept;
         *sh.pool.lock().unwrap() = pool.clone();
         rep.micros = t0.elapsed().as_micros() as u64;
@@ -904,6 +982,7 @@ impl Store {
             sync_handle,
             pool_handle,
             in_flight: false,
+            poisoned: None,
             sh,
             log,
             seq: last,
@@ -964,6 +1043,9 @@ impl Store {
     /// `commit_start`, and call `notify` (on the sync thread) as soon as the
     /// frame is durable, so that a writer waiting on its own channel can wake.
     pub fn commit_start_notify(&mut self, mut batch: Batch, facts: &[u8], notify: Option<Notify>) -> Result<InFlight> {
+        if let Some(p) = &self.poisoned {
+            return Err(StoreError::Poisoned(p.clone()));
+        }
         if let Some(e) = self.sh.ctl.lock().unwrap().error.clone() {
             return Err(StoreError::Checkpoint(e));
         }
@@ -978,10 +1060,18 @@ impl Store {
         let seq = self.seq + 1;
         let t0 = Instant::now();
         let fin: Finalized = batch.finalize(seq, facts)?;
+        if fin.body.len() > log::MAX_FRAME {
+            return Err(StoreError::FrameTooLarge(fin.body.len()));
+        }
         let t1 = Instant::now();
         self.sh.ensure(&fin.need)?;
         let grow = t1.elapsed();
-        let (app, sync) = self.log.write_frame(seq, &fin.body)?;
+        // From here on a failure leaves the log in an unknown state (a torn
+        // frame, or one the disk may or may not keep): stop for good.
+        let (app, sync) = match self.log.write_frame(seq, &fin.body) {
+            Ok(x) => x,
+            Err(e) => return Err(self.poison(format!("writing frame {seq}: {e}"))),
+        };
         if let Some(seg) = app.rolled {
             self.sh.segs.lock().unwrap().push(seg);
         }
@@ -991,7 +1081,7 @@ impl Store {
                 .as_ref()
                 .expect("sync thread")
                 .send((sync, tx, notify))
-                .map_err(|_| StoreError::Corrupt("sync thread stopped".into()))?;
+                .map_err(|_| StoreError::Poisoned("sync thread stopped".into()))?;
         } else {
             let _ = tx.send(Ok(Duration::ZERO));
             if let Some(n) = notify {
@@ -1000,6 +1090,16 @@ impl Store {
         }
         self.in_flight = true;
         Ok(InFlight { seq, batch: Arc::new(batch), fin, done, result: None, finalize: t1 - t0, grow, write: app.write })
+    }
+
+    /// Why the store refuses commits, if it does (`StoreError::Poisoned`).
+    pub fn poisoned(&self) -> Option<&str> {
+        self.poisoned.as_deref()
+    }
+
+    fn poison(&mut self, why: String) -> StoreError {
+        self.poisoned = Some(why.clone());
+        StoreError::Poisoned(why)
     }
 
     /// An overlay for the next batch while `f` is in flight.
@@ -1015,14 +1115,20 @@ impl Store {
         let InFlight { seq, fin, done, result, finalize, grow, write, .. } = f;
         self.in_flight = false;
         let t_wait = Instant::now();
-        let fsync_own = match result {
-            Some(r) => r?,
-            None => done.recv().map_err(|_| StoreError::Corrupt("sync thread stopped".into()))??,
+        let synced = match result {
+            Some(r) => r.map_err(|e| e.to_string()),
+            None => done.recv().map_err(|_| "sync thread stopped".to_string()).and_then(|r| r.map_err(|e| e.to_string())),
+        };
+        let fsync_own = match synced {
+            Ok(d) => d,
+            Err(e) => return Err(self.poison(format!("fsync of frame {seq}: {e}"))),
         };
         let waited = t_wait.elapsed();
         let t2 = Instant::now();
         let body = &fin.body;
-        self.sh.apply(seq, fin.ops.iter().map(|o| (o.file, o.off, &body[o.at..o.at + o.len])))?;
+        if let Err(e) = self.sh.apply(seq, fin.ops.iter().map(|o| (o.file, o.off, &body[o.at..o.at + o.len]))) {
+            return Err(self.poison(format!("applying frame {seq}: {e}")));
+        }
         let t3 = Instant::now();
         self.seq = seq;
         let frame = (fin.body.len() + log::FRAME_HEADER) as u64;
@@ -1107,6 +1213,7 @@ impl Store {
             st.segments_recycled = ps.recycled;
             st.segment_waits = ps.waited;
         }
+        st.reader_parks = self.sh.parks.load(Ordering::Relaxed);
         st
     }
 
@@ -1317,13 +1424,7 @@ impl Reader {
     /// side effects other than building its result.
     pub fn read<R>(&self, mut f: impl FnMut(&View<'_>) -> R) -> R {
         loop {
-            let e = loop {
-                let e = self.sh.epoch.load(Ordering::Acquire);
-                if e.is_multiple_of(2) {
-                    break e;
-                }
-                std::hint::spin_loop();
-            };
+            let e = self.sh.wait_even();
             let maps = self.sh.maps.load();
             let r = f(&View::new(&maps));
             std::sync::atomic::fence(Ordering::Acquire);

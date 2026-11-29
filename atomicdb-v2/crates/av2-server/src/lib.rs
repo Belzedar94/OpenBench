@@ -183,6 +183,13 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
         self.reader.clone()
     }
 
+    /// Why the writer stopped after a failed commit, if it did.  The service
+    /// then answers every input with an error: restart it (recovery decides
+    /// from the disk).
+    pub fn failure(&self) -> Option<String> {
+        self.metrics.failed.lock().unwrap().clone()
+    }
+
     pub fn writer_metrics(&self) -> &WriterMetrics {
         &self.metrics
     }
@@ -219,6 +226,16 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
                 name: "av2_retried_alone_total",
                 help: "Inputs retried in a batch of their own after a rejected batch.",
                 samples: one(m.retried_alone.get() as f64),
+            },
+            Family::Counter {
+                name: "av2_split_total",
+                help: "Batches split in halves because their frame would have been too large.",
+                samples: one(m.split.get() as f64),
+            },
+            Family::Gauge {
+                name: "av2_writer_failed",
+                help: "1 once the writer stopped after a failed log write, fsync or apply.",
+                samples: one(if m.failed.lock().unwrap().is_some() { 1.0 } else { 0.0 }),
             },
             Family::Gauge {
                 name: "av2_queue_depth",

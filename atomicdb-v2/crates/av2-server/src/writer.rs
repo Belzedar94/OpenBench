@@ -17,13 +17,20 @@
 //! applied before n+1 is logged and readers never see a batch before it is
 //! durable.
 //! If the rules reject a batch of several inputs, each is retried alone so
-//! that one bad input cannot sink the others.
+//! that one bad input cannot sink the others.  A batch whose frame would
+//! exceed the log's largest frame is split in halves (until one input is
+//! alone; an input that is too large by itself is rejected).
+//!
+//! A failed log write, fsync or apply stops the writer for good: the store
+//! refuses further commits (`StoreError::Poisoned`), every waiting sender gets
+//! the error, the thread exits and `Service::failure` says why.  Whoever runs
+//! the service restarts it; recovery decides from what is on disk.
 //!
 //! Every stage is timed into the metrics (plan section 3.6).
 
 use crate::metrics::{COUNT_BUCKETS, Counter, Gauge, Histogram, LATENCY_BUCKETS};
 use av2_rules::Rules;
-use av2_store::Store;
+use av2_store::{Store, StoreError};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -71,6 +78,10 @@ pub struct WriterMetrics {
     pub batches: Counter,
     pub rejected: Counter,
     pub retried_alone: Counter,
+    /// Batches split because their frame would have been too large.
+    pub split: Counter,
+    /// Why the writer stopped after a failed commit (`None` while it runs).
+    pub failed: Mutex<Option<String>>,
     pub queue_depth: AtomicI64,
     pub last_seq: Gauge,
     /// How long the writer waited for an fsync after computing the next
@@ -94,6 +105,8 @@ impl Default for WriterMetrics {
             batches: Counter::new(),
             rejected: Counter::new(),
             retried_alone: Counter::new(),
+            split: Counter::new(),
+            failed: Mutex::new(None),
             queue_depth: AtomicI64::new(0),
             last_seq: Gauge::new(),
             fsync_wait: Histogram::new(LATENCY_BUCKETS),
@@ -179,8 +192,10 @@ where
         // answer its senders before computing the next one.
         if let Some(f) = flight.as_mut()
             && (subs.is_empty() || f.inflight.is_durable())
+            && finish(&mut store, flight.take().unwrap(), &m, &mut rules).is_err()
         {
-            finish(&mut store, flight.take().unwrap(), &m, &mut rules);
+            fail_all(subs, &m);
+            break;
         }
         if subs.is_empty() {
             continue;
@@ -209,17 +224,34 @@ where
             }
         });
         m.stage[1].observe(t0.elapsed().as_secs_f64());
-        if let Some(f) = flight.take() {
-            finish(&mut store, f, &m, &mut rules);
+        if let Some(f) = flight.take()
+            && finish(&mut store, f, &m, &mut rules).is_err()
+        {
+            // The batch just computed was built on the failed frame.
+            drop(b);
+            fail_meta(meta, &m);
+            break;
         }
         match computed {
             Ok(outs) => match store.commit_start_notify(b, &av2_facts::encode_all(&facts), Some(notify(&wake))) {
                 Ok(inflight) => flight = Some(Flight { inflight, meta, outs, started: t0, compute: t0.elapsed() }),
+                Err(StoreError::FrameTooLarge(_)) if inputs.len() > 1 => {
+                    rules.abandoned();
+                    m.split.inc(1);
+                    if commit_split(&mut store, &mut rules, &inputs, meta, &m).is_err() {
+                        break;
+                    }
+                }
                 Err(e) => {
                     rules.abandoned();
+                    let stop = store.poisoned().is_some();
                     for (_, reply, _) in meta {
                         m.rejected.inc(1);
                         let _ = reply.send(Err(e.to_string()));
+                    }
+                    if stop {
+                        *m.failed.lock().unwrap() = Some(e.to_string());
+                        break;
                     }
                 }
             },
@@ -230,14 +262,18 @@ where
             Err(_) => {
                 // One bad input must not sink the others: each alone, one commit at a time.
                 drop(b);
+                let mut stop = false;
                 for (i, (enq, reply, search)) in meta.into_iter().enumerate() {
+                    if stop {
+                        m.rejected.inc(1);
+                        let _ = reply.send(Err("writer stopped after a failed commit".into()));
+                        continue;
+                    }
                     m.retried_alone.inc(1);
                     let started = Instant::now();
-                    let r = batch(&mut store, &mut rules, &inputs[i..i + 1], &m).map(|(seq, mut o)| Ack {
-                        seq,
-                        output: o.pop().unwrap(),
-                        batch_inputs: 1,
-                    });
+                    let r = batch(&mut store, &mut rules, &inputs[i..i + 1], &m)
+                        .map(|(seq, mut o)| Ack { seq, output: o.pop().unwrap(), batch_inputs: 1 })
+                        .map_err(|e| e.text());
                     if r.is_err() {
                         m.rejected.inc(1);
                     } else {
@@ -256,6 +292,13 @@ where
                         }
                     }
                     let _ = reply.send(r);
+                    if let Some(p) = store.poisoned() {
+                        *m.failed.lock().unwrap() = Some(p.to_string());
+                        stop = true;
+                    }
+                }
+                if stop {
+                    break;
                 }
             }
         }
@@ -265,10 +308,84 @@ where
         }
     }
     if let Some(f) = flight.take() {
-        finish(&mut store, f, &m, &mut rules);
+        let _ = finish(&mut store, f, &m, &mut rules);
+    }
+    if let Some(p) = store.poisoned() {
+        m.failed.lock().unwrap().get_or_insert_with(|| p.to_string());
     }
     refresh_gauges(&store, &gauges);
     store
+}
+
+/// Answer inputs that will not be committed because the writer stops.
+fn fail_all<I, O>(subs: Vec<Submission<I, O>>, m: &WriterMetrics) {
+    for s in subs {
+        m.queue_depth.fetch_sub(1, Ordering::Relaxed);
+        m.rejected.inc(1);
+        let _ = s.reply.send(Err("writer stopped after a failed commit".into()));
+    }
+}
+
+fn fail_meta<O>(meta: Vec<(Instant, SyncSender<Reply<O>>, bool)>, m: &WriterMetrics) {
+    for (_, reply, _) in meta {
+        m.rejected.inc(1);
+        let _ = reply.send(Err("writer stopped after a failed commit".into()));
+    }
+}
+
+/// Commit `inputs` (whose single frame would be too large) in halves, one
+/// commit at a time, splitting again as needed.  `Err` when the store stopped.
+fn commit_split<R: Rules>(
+    store: &mut Store,
+    rules: &mut R,
+    inputs: &[R::Input],
+    mut meta: Vec<(Instant, SyncSender<Reply<R::Output>>, bool)>,
+    m: &WriterMetrics,
+) -> Result<(), ()> {
+    match batch(store, rules, inputs, m) {
+        Ok((seq, outs)) => {
+            let n = inputs.len();
+            for ((enq, reply, _), output) in meta.into_iter().zip(outs) {
+                m.submit_to_visible.observe(enq.elapsed().as_secs_f64());
+                let _ = reply.send(Ok(Ack { seq, output, batch_inputs: n }));
+            }
+            Ok(())
+        }
+        Err(BatchError::TooLarge(_)) if inputs.len() > 1 => {
+            m.split.inc(1);
+            let h = inputs.len() / 2;
+            let rest = meta.split_off(h);
+            commit_split(store, rules, &inputs[..h], meta, m)?;
+            commit_split(store, rules, &inputs[h..], rest, m)
+        }
+        Err(e) => {
+            let text = e.text();
+            for (_, reply, _) in meta {
+                m.rejected.inc(1);
+                let _ = reply.send(Err(text.clone()));
+            }
+            match store.poisoned() {
+                Some(p) => {
+                    *m.failed.lock().unwrap() = Some(p.to_string());
+                    Err(())
+                }
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+enum BatchError {
+    TooLarge(String),
+    Failed(String),
+}
+
+impl BatchError {
+    fn text(self) -> String {
+        match self {
+            BatchError::TooLarge(s) | BatchError::Failed(s) => s,
+        }
+    }
 }
 
 fn notify<I: Send + 'static, O: Send + 'static>(wake: &Sender<Msg<I, O>>) -> av2_store::Notify {
@@ -292,8 +409,9 @@ fn wall(t: Instant) -> SystemTime {
 }
 
 /// Wait for the commit in flight to be durable, apply it, acknowledge, and
-/// hand the committed graph to the rules' post-commit work.
-fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, rules: &mut R) {
+/// hand the committed graph to the rules' post-commit work.  `Err` when the
+/// store stopped (the writer must stop too).
+fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, rules: &mut R) -> Result<(), ()> {
     let n = f.meta.len();
     match store.commit_finish(f.inflight) {
         Ok(seq) => {
@@ -328,6 +446,7 @@ fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, 
             let t = Instant::now();
             store.reader().read(|v| rules.after_commit(v, seq));
             m.post_commit.observe(t.elapsed().as_secs_f64());
+            Ok(())
         }
         Err(e) => {
             rules.abandoned();
@@ -335,17 +454,24 @@ fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, 
                 m.rejected.inc(1);
                 let _ = reply.send(Err(e.to_string()));
             }
+            match store.poisoned() {
+                Some(p) => {
+                    *m.failed.lock().unwrap() = Some(p.to_string());
+                    Err(())
+                }
+                None => Ok(()),
+            }
         }
     }
 }
 
-fn batch<R: Rules>(store: &mut Store, rules: &mut R, inputs: &[R::Input], m: &WriterMetrics) -> Result<(u64, Vec<R::Output>), String> {
+fn batch<R: Rules>(store: &mut Store, rules: &mut R, inputs: &[R::Input], m: &WriterMetrics) -> Result<(u64, Vec<R::Output>), BatchError> {
     let t0 = Instant::now();
     let mut b = store.batch();
     let mut facts = Vec::new();
-    let outs = rules.apply(&mut b, inputs, &mut facts).map_err(|e| e.to_string())?;
+    let outs = rules.apply(&mut b, inputs, &mut facts).map_err(|e| BatchError::Failed(e.to_string()))?;
     if outs.len() != inputs.len() {
-        return Err(format!("rules returned {} outputs for {} inputs", outs.len(), inputs.len()));
+        return Err(BatchError::Failed(format!("rules returned {} outputs for {} inputs", outs.len(), inputs.len())));
     }
     let bytes = av2_facts::encode_all(&facts);
     m.stage[1].observe(t0.elapsed().as_secs_f64());
@@ -353,7 +479,10 @@ fn batch<R: Rules>(store: &mut Store, rules: &mut R, inputs: &[R::Input], m: &Wr
         Ok(seq) => seq,
         Err(e) => {
             rules.abandoned();
-            return Err(e.to_string());
+            return Err(match e {
+                StoreError::FrameTooLarge(_) => BatchError::TooLarge(e.to_string()),
+                _ => BatchError::Failed(e.to_string()),
+            });
         }
     };
     store.reader().read(|v| rules.after_commit(v, seq));
@@ -367,4 +496,88 @@ fn batch<R: Rules>(store: &mut Store, rules: &mut R, inputs: &[R::Input], m: &Wr
     m.batches.inc(1);
     m.last_seq.set(seq as f64);
     Ok((seq, outs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use av2_facts::Fact;
+    use av2_model::{Core, Fingerprint, GraphWrite};
+    use av2_rules::RulesError;
+    use av2_store::Config;
+
+    /// Input `n`: create position `n` and store a blob of `n` MiB with it.
+    struct BlobRules;
+
+    impl Rules for BlobRules {
+        type Input = u32;
+        type Output = u32;
+        fn apply(&mut self, g: &mut dyn GraphWrite, inputs: &[u32], _facts: &mut Vec<Fact>) -> Result<Vec<u32>, RulesError> {
+            for &n in inputs {
+                let mut fp = [0u8; 12];
+                fp[..4].copy_from_slice(&n.to_le_bytes());
+                fp[11] = 1;
+                g.create(Fingerprint(fp), None, Core::default())?;
+                if n > 0 {
+                    g.put_blob(&vec![n as u8; (n as usize) << 20])?;
+                }
+            }
+            Ok(inputs.to_vec())
+        }
+    }
+
+    fn cfg() -> Config {
+        Config {
+            durable: false,
+            background_checkpoint: false,
+            prealloc: false,
+            shard_bits: 2,
+            initial_positions: 1024,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn a_group_too_large_for_one_frame_is_split() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::create(d.path(), cfg()).unwrap();
+        let m = WriterMetrics::default();
+        let inputs = vec![5u32, 6, 7, 3];
+        let mut rx = Vec::new();
+        let mut meta = Vec::new();
+        for _ in &inputs {
+            let (tx, r) = std::sync::mpsc::sync_channel(1);
+            meta.push((Instant::now(), tx, false));
+            rx.push(r);
+        }
+        assert!(commit_split(&mut store, &mut BlobRules, &inputs, meta, &m).is_ok());
+        let acks: Vec<Ack<u32>> = rx.iter().map(|r| r.recv().unwrap().unwrap()).collect();
+        assert_eq!(acks.iter().map(|a| a.output).collect::<Vec<_>>(), inputs);
+        assert!(m.split.get() >= 1, "21 MiB of blobs cannot share one 16 MiB frame");
+        assert!(acks.iter().all(|a| a.batch_inputs < 4));
+        // One input too large by itself is rejected, and the store goes on.
+        let (tx, r) = std::sync::mpsc::sync_channel(1);
+        assert!(commit_split(&mut store, &mut BlobRules, &[17], vec![(Instant::now(), tx, false)], &m).is_ok());
+        assert!(r.recv().unwrap().unwrap_err().contains("too large"));
+        assert!(store.poisoned().is_none());
+    }
+
+    #[test]
+    fn the_writer_stops_after_a_failed_log_write() {
+        let d = tempfile::tempdir().unwrap();
+        let faults = std::sync::Arc::new(av2_store::log::Faults::default());
+        let store = Store::create(d.path(), Config { faults: Some(faults.clone()), ..cfg() }).unwrap();
+        let svc: Arc<crate::Service<u32, u32>> = crate::Service::start(store, BlobRules, crate::ServiceConfig::default()).unwrap();
+        assert!(svc.submit_wait(0).is_ok());
+        faults.fail_write_at.store(faults.writes.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+        assert!(svc.submit_wait(1).is_err());
+        assert!(svc.failure().is_some_and(|f| f.contains("simulated write failure")), "{:?}", svc.failure());
+        // Nothing more is committed; the caller restarts the service.
+        assert!(svc.submit_wait(2).is_err());
+        let store = svc.shutdown().unwrap();
+        assert!(store.poisoned().is_some());
+        drop(store);
+        let s = Store::open(d.path(), cfg()).unwrap();
+        assert_eq!(s.recovery.last_seq, 1);
+    }
 }
