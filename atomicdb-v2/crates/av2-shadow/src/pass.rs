@@ -50,7 +50,7 @@ impl ViewSource for LadderSource<'_> {
         self.0
     }
     fn searched_budget(&self, id: av2_model::PosId) -> Option<u64> {
-        self.0.ext(id).and_then(|e| av2_model::Ext::ladder_nodes(e.ladder_searched))
+        self.0.ext(id).and_then(|e| e.searched_nodes())
     }
 }
 

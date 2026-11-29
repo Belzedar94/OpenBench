@@ -616,3 +616,15 @@ the writer sends it.
 | `sweep.drip` and the plan ops (Q-10.5..10.11) | `Input::Sweep16 { now, sweep: SweepOp }` |
 | idle-repair / autosolve backlog walks (Q-10.27, SOL-4.8) | `Input::HistoryWalk { now, step }` |
 | `enqueue_dn_repair` (Q-8.11) | `Input::Arm { now, step: ArmStep::DnRepair { frontier } }` |
+
+## 14. Exact searched budgets after retirement
+
+v1 shows `searched_nodes` as the exact `budget_nodes` of the deepest searched
+task (e.g. 128,897,612).  The ext ladder fields keep 1000-node units (exact
+for every rung comparison), so after retention v2 answered 128,897,000.  The
+ext record now also keeps the exact value (`Ext::searched_exact`, store
+format 5); `Ladder` reads `Ext::searched_nodes()` (exact when set, else the
+units) and writes both, the loader fills it from the export's
+`ladder_searched` column, and `QueueState::searched_budget` (what av2-view
+and av2-web show) and the shadow's `searched_budget` return it.  The bought
+rung stays in units (only compared against rungs).

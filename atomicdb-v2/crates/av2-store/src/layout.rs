@@ -8,7 +8,8 @@ use av2_model::record::{CORE_SIZE, EXT_SIZE};
 pub const MAGIC: u64 = 0x4850_4152_4732_5641;
 /// Format version of the files in `graph/`.  Bump on any layout change.
 /// 4: the ext record grew to 72 bytes (the queue's two ladder fields).
-pub const FORMAT_VERSION: u64 = 4;
+/// 5: 80 bytes (`searched_exact`, the exact searched budget).
+pub const FORMAT_VERSION: u64 = 5;
 
 pub type FileId = u8;
 pub const F_CTL: FileId = 0;

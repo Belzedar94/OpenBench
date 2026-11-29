@@ -45,7 +45,7 @@ pub struct Ladder {
 impl Ladder {
     /// The ladder fields of a position's ext record (`av2_model::Ext`).
     pub fn from_ext(e: &av2_model::Ext) -> Ladder {
-        Ladder { bought: av2_model::Ext::ladder_nodes(e.ladder_bought), searched: av2_model::Ext::ladder_nodes(e.ladder_searched) }
+        Ladder { bought: av2_model::Ext::ladder_nodes(e.ladder_bought), searched: e.searched_nodes() }
     }
 
     /// Write this ladder into an ext record (floored to 1,000 nodes, which
@@ -53,6 +53,7 @@ impl Ladder {
     pub fn store_in(&self, e: &mut av2_model::Ext) {
         e.ladder_bought = self.bought.map(av2_model::Ext::ladder_units).unwrap_or(0);
         e.ladder_searched = self.searched.map(av2_model::Ext::ladder_units).unwrap_or(0);
+        e.searched_exact = self.searched.unwrap_or(0);
     }
 
     fn merge(&mut self, o: &Ladder) {

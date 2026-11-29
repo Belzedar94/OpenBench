@@ -1,4 +1,4 @@
-﻿//! The v1 export (Postgres `COPY ... CSV HEADER`, see `sql/export.sql`) and
+//! The v1 export (Postgres `COPY ... CSV HEADER`, see `sql/export.sql`) and
 //! its mapping onto v2 records.
 //!
 //! Columns are found by name, so the same code reads the full export and
@@ -174,6 +174,7 @@ pub fn parse_position(c: &Cols, r: &StringRecord) -> Result<PosRow, String> {
         // The queue's ladder of the rows it does not import (export.sql).
         ladder_bought: Ext::ladder_units(int(c.get(r, "ladder_bought"), "ladder_bought", 0u64)?),
         ladder_searched: Ext::ladder_units(int(c.get(r, "ladder_searched"), "ladder_searched", 0u64)?),
+        searched_exact: int(c.get(r, "ladder_searched"), "ladder_searched", 0u64)?,
         ..Ext::default()
     };
     Ok(PosRow {
