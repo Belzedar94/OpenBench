@@ -658,7 +658,21 @@ mod web {
                     eprintln!("av2-server: website on http://{addr}/atomicdb/");
                     let site = av2_web::server::router(state);
                     let app = match api {
-                        Some(api) => axum::Router::new().route_service("/atomicdb/api/{*rest}", api).fallback_service(site),
+                        Some(api) => {
+                            #[allow(unused_mut)]
+                            let mut app = axum::Router::new().route_service("/atomicdb/api/{*rest}", api.clone());
+                            // The site's request doors (`api/site.rs`): the
+                            // API's handler answers them on this listener.
+                            #[cfg(feature = "api")]
+                            for door in av2_server::api::site::DOOR_PREFIXES {
+                                app = if door == "fen" {
+                                    app.route_service("/atomicdb/fen/", api.clone())
+                                } else {
+                                    app.route_service(&format!("/atomicdb/{door}/{{*rest}}"), api.clone())
+                                };
+                            }
+                            app.fallback_service(site)
+                        }
                         None => site,
                     };
                     axum::serve(listener, app).await.expect("serve");
@@ -728,6 +742,8 @@ mod api_main {
             Ok(text) => match av2_view::openings::Catalog::parse(&text) {
                 Ok(cat) => {
                     st.catalogue = api::roots::catalogue_rows(&text).unwrap_or_default();
+                    // The position box's opening search (`api/site.rs`).
+                    st.opening_index = api::site::OpeningIndex::parse(&text).ok().map(Arc::new);
                     st.openings = Some(Arc::new(api::openings::Openings::new(cat, meta.clone())));
                 }
                 Err(e) => eprintln!("av2-server: --openings {catalogue}: {e}"),
@@ -735,6 +751,8 @@ mod api_main {
             Err(e) => eprintln!("av2-server: no opening catalogue ({catalogue}: {e}): query?opening=1 names nothing"),
         }
         st.meta = meta;
+        // Django's CSRF check of the site doors compares Origin/Referer with this.
+        st.origin = arg("--origin").unwrap_or_default();
         // api/map/v1: the published move-tree snapshot (v1's
         // ATOMICDB_MAP_SNAPSHOT_PATH); `--map-build-at HH:MM` rebuilds it
         // from the store every day at that UTC time (v1's timer: 05:30).
@@ -754,6 +772,8 @@ mod api_main {
             (Some(db), Some(secret), _) => {
                 let key = std::fs::read_to_string(&secret).expect("--secret-file").trim_end_matches(['\r', '\n']).to_string();
                 st.accounts = Arc::new(django::DjangoAccounts::open(&db, key.clone()).expect("open the Django database read-only"));
+                // The explorer's signed opening anchors (goto/).
+                st.secret = key.clone();
                 st.sessions = Arc::new(django::DjangoSessions::open(&db, key).expect("open the Django database read-only"));
             }
             (_, _, Some(list)) => {

@@ -697,9 +697,8 @@ of section 1.1 and these POSTs (`queue/adopt|subscribe` since step 7):
 location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo|adopt|subscribe)|notifications(/settings)?|campaign/\d+/vote)/$ { proxy_pass http://av2; }
 ```
 
-Everything else under `/atomicdb/` that writes stays on Django until it is
-ported: `request/`, `request-unexplored/`, `request-moves/`, `pv-verify/`,
-`goto/`, `fen/`, the three chain redirects, `suggest/`, `names/vote/`,
+The site's request doors went to v2 in section 2.14.  Everything else under
+`/atomicdb/` that writes stays on Django until it is ported: `suggest/`, `names/vote/`,
 `campaign/propose/`, `campaign/<id>/state/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
 `suggestions/hide/`, `suggestions/line/`) and the Alice Atomic game
 (`fun/alice-atomic/play/<token>/`, `fun/alice-atomic/api/*`). The moderation
@@ -758,6 +757,46 @@ signed-in visitor's ETag now also carries the unseen notices and that count
 (`-u<id>-n<unseen>-s<pending>`), so a new notice or suggestion is not
 answered 304.
 
+### 2.14 The site's request doors (av2-server `api/site.rs`)
+
+Owner decision (29-Nov): v2 takes over only when everything is ported. The
+explorer's request doors are ported from v1's session views into
+av2-server's API module, which answers them with the same handler as
+`/atomicdb/api/` (and on the combined `--web`/`--api` listener the router
+sends these paths to it):
+
+| URL | v1 view | Writer step | Answer |
+|---|---|---|---|
+| `request/<key>/` (POST) | `api_request`, `_api_request_once`, `_queue_request` | `DoorInput::SiteRequest`: the `expect` / chosen-rung target against `completed_max`, then the queue's `Request` (expanding what a walk asks for), `ahead`, `then_verify` | v1's body: `status`, the outcome's own detail (`adopted`, `completed_budget`, the walk counters), `message` of a subtree request, `ahead`, `then_verify`; 404 `unknown-position`, 400 `bad-budget` / `confirm-10b`, 429 `queue-full-account` with `Retry-After: 300`, 503 `busy` with `Retry-After: 2` |
+| `request-unexplored/<key>/` (POST) | `api_request_unexplored` | `DoorInput::SiteUnexplored`: solved check, `AccountCap` (receipt), `unexplored_children`, `BulkChildren`, `RequestReceipt`, `BULK_REQUEST` | `{status, queued, candidates}`, `nothing-to-do`, `already-solved`, 429 |
+| `request-moves/<key>/` (POST, signed in) | `api_request_moves`, `_request_moves` | `DoorInput::SiteMoves`: `AccountCap`, per move `Door::Click` (no completion) and `Request` with `one_search` (a chosen rung as `only_if_missing`), one `Door::Complete`, `BULK_REQUEST` (`via: moves`) | `{status, counts, moves, ignored, left_out}`; 403 `login-required`, 400 `bad-budget` / `top-rung-single` / `no-moves` / `too-many` |
+| `pv-verify/<key>/` (POST) | `api_pv_verify`, `_pv_verify_payload`, `_pv_verify_message` | `DoorInput::SiteVerify`: `AccountCap`, then `Door::VerifyPv` (walk prepared off the writer) | `{status, queued, line, from_tree, plies, covered_plies, message}` with v1's sentences; 400 `unknown-line` |
+| `goto/<key>/<uci>/` | `goto`, `_materialise_child` | `Door::Click` with the parent's moves (completes it, EXP-1.2) | 302 to the child with `?play=` or a signed `opening` anchor; the route's loop and repetition guards; 400/409 text of a bad route |
+| `fen/` (POST) | `fen_jump`, `_opening_jump`, `_parse_public_position` | `DoorInput::SiteSeed` (with `RequestLog` and `SEEDED` from the box; none from the one-result opening jump) | 302 to the explorer, the opening list, or v1's `missing.html` sentences (400) |
+| `backed-source/<key>/`, `borrowed-source/<key>/<uci>/` | `backed_source`, `borrowed_source` | none (reads) | 302 `no-store` with `repetition=1` / `incomplete=1`; 404 missing page |
+| `proven-line-end/<key>/` | `proven_line_end`, `_walk_proven_line(materialise=True)` | `DoorInput::SiteProvenLine` only when the read-only walk stops on a ply it would build (`materialise_won_line`, then the cascade of what it closed) | 302 `no-store` |
+
+Rules kept from v1: none of these views is `csrf_exempt` (Django's check:
+the `csrftoken` cookie against `csrfmiddlewaretoken` or `X-CSRFToken`, masked
+or not, `Origin`/`Referer` against `--origin` over HTTPS), the account is the
+session's (`sessionid`), `may_choose` for a chosen rung, the per-account cap
+with its `LANE_CAP_HIT` receipt (new queue input `AccountCap`), the hour
+receipt of `request-unexplored/` (`RequestReceipt`), the 64-ply route limit,
+`?play=` validated move by move against the tree. The opening anchors are
+Django-signed with `SECRET_KEY` (`--secret-file`), so a v1 link keeps working.
+
+The two HTML answers (`missing.html` with `fen_error` / `missing_note`, and
+`opening_search.html`) render through `ApiState::pages` when a shell is
+plugged in, else as a plain page with v1's markup inside (`site::plain_page`).
+
+**nginx.** These paths go to v2 (they need `--api` on the website's address,
+or a `location` to the API's listener):
+
+```
+location ~ ^/atomicdb/(request|request-unexplored|request-moves|pv-verify|backed-source|proven-line-end)/[^/]+/$ { proxy_pass http://av2; }
+location ~ ^/atomicdb/(goto|borrowed-source)/[^/]+/[^/]+/$ { proxy_pass http://av2; }
+location = /atomicdb/fen/ { proxy_pass http://av2; }
+```
 ## 3. Build, run, test
 
 ```
@@ -877,8 +916,9 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - **Done in step 6 (section 2.12):** notifications and settings POSTs, the
   campaign vote, and notices, account queues, contributor pages, campaigns
   and settings from the projection.
-- **Still Django** (section 2.12, nginx): the request doors, `goto/`, `fen/`,
-  the chain redirects, name suggestions and votes, campaign propose and
+- **Done in section 2.14:** the request doors, `goto/`, `fen/` and the chain
+  redirects, answered by av2-server's API handler.
+- **Still Django** (section 2.12, nginx): name suggestions and votes, campaign propose and
   state (and so the staff campaign buttons), the moderation POSTs, the
   Alice Atomic game.
 - **Done in step 7 (section 2.13):** the backlog doors with their receipts

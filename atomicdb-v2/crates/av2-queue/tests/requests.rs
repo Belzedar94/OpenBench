@@ -659,3 +659,55 @@ fn bulk_children_withdrawn_and_demotion() {
     });
     assert_eq!(h.t(id).source, Source::Auto);
 }
+
+/// The site doors' inputs: `AccountCap` (`_account_queue_full` +
+/// `_queue_full_response` with its receipt, once per account and minute),
+/// `RequestReceipt` (`request-unexplored/` writes `RequestLog` itself, so the
+/// same address clicking the position next is `already-requested`) and
+/// `LabelRoute` (`_api_moves_outcome`: only the empty label of a live
+/// request is written).
+#[test]
+fn site_door_inputs() {
+    let mut h = H::new();
+    let cap = |h: &mut H, account: &str| match h.apply(Input::AccountCap { now: h.now, account: account.into() }) {
+        a @ Applied { output: Output::Status { .. }, .. } => a,
+        a => panic!("{a:?}"),
+    };
+    let a = cap(&mut h, "flood");
+    assert_eq!(a.output, Output::Status { status: "ok".into() });
+    assert!(a.events.is_empty() && a.deltas.is_empty());
+    for _ in 0..REQUEST_QUEUE_MAX {
+        h.user("flood", 1);
+    }
+    let a = cap(&mut h, "flood");
+    assert_eq!(a.output, Output::Status { status: "queue-full-account".into() });
+    assert_eq!(a.events.len(), 1);
+    assert_eq!(a.events[0].kind, "LANE_CAP_HIT");
+    assert_eq!(a.events[0].payload["account"], "flood");
+    h.advance(10 * SECOND);
+    assert!(cap(&mut h, "flood").events.is_empty(), "one receipt per account and minute");
+    assert_eq!(cap(&mut h, "other").output, Output::Status { status: "ok".into() });
+
+    // RequestReceipt: the dedup of the next click from that address.
+    let p = h.pos();
+    assert_eq!(h.request("bob", p, |r| r.ip = "7.7.7.7".into()).status, "queued");
+    assert_eq!(h.request("", p, |r| r.ip = "9.9.9.9".into()).status, "already-queued");
+    let q = h.pos();
+    assert_eq!(h.request("bob", q, |r| r.ip = "7.7.7.7".into()).status, "queued");
+    h.apply(Input::RequestReceipt { now: h.now, ip: "9.9.9.9".into(), pos: q });
+    assert_eq!(h.request("", q, |r| r.ip = "9.9.9.9".into()).status, "already-requested");
+
+    // LabelRoute on the live request of `p` (no line yet).
+    let task = h.q.live_tasks_of(p)[0].id;
+    let label = |h: &mut H, route: &str| match h.apply(Input::LabelRoute { now: h.now, task, route: route.into() }).output {
+        Output::Status { status } => status,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(label(&mut h, "e2e4,e7e5"), "labelled");
+    assert_eq!(h.q.task(task).unwrap().route, "e2e4,e7e5");
+    assert_eq!(label(&mut h, "d2d4"), "kept", "the first line stays");
+    assert_eq!(h.q.task(task).unwrap().route, "e2e4,e7e5");
+    let a = h.apply(Input::Withdraw { now: h.now, account: "bob".into(), task });
+    assert_eq!(a.output, Output::Status { status: "cancelled".into() });
+    assert_eq!(label(&mut h, "d2d4"), "not-live");
+}

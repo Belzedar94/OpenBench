@@ -636,6 +636,30 @@ pub enum Input {
         #[serde(default)]
         background: bool,
     },
+    /// Q-5.10 / Q-5.11 as the site doors that check the cap before anything
+    /// else ask it (`request-unexplored/`, `request-moves/`, `pv-verify/`:
+    /// `_account_queue_full`, then `_queue_full_response`): `queue-full-account`
+    /// with the `LANE_CAP_HIT` receipt (one per account and minute), else `ok`.
+    AccountCap {
+        now: Ms,
+        #[serde(default)]
+        account: String,
+    },
+    /// Q-6.25's receipt written by a door outside `_queue_request`
+    /// (`request-unexplored/` writes `RequestLog(ip, position)` itself).
+    RequestReceipt {
+        now: Ms,
+        ip: String,
+        pos: u64,
+    },
+    /// `views._api_moves_outcome`: a live (PENDING or LEASED) request with no
+    /// line takes `route`; only the empty label is written, nothing else on
+    /// the row.  `labelled`, `kept` (it already shows a line) or `not-live`.
+    LabelRoute {
+        now: Ms,
+        task: u64,
+        route: String,
+    },
 }
 
 impl Input {
@@ -682,7 +706,10 @@ impl Input {
             | Input::BacklogTier { now, .. }
             | Input::ResetBacklogState { now, .. }
             | Input::DisputedReanalysis { now, .. }
-            | Input::DescendFrontier { now, .. } => *now,
+            | Input::DescendFrontier { now, .. }
+            | Input::AccountCap { now, .. }
+            | Input::RequestReceipt { now, .. }
+            | Input::LabelRoute { now, .. } => *now,
         }
     }
 }

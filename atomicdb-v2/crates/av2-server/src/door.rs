@@ -39,6 +39,18 @@ pub enum DoorInput {
     Submit(Box<DoorSubmit>),
     /// `POST /atomicdb/api/request-children`.
     Children(Box<DoorChildren>),
+    /// `POST /atomicdb/request/<key>/` (`site_door.rs`).
+    SiteRequest(Box<crate::site_door::SiteRequest>),
+    /// `POST /atomicdb/request-unexplored/<key>/`.
+    SiteUnexplored(Box<crate::site_door::SiteUnexplored>),
+    /// `POST /atomicdb/request-moves/<key>/`.
+    SiteMoves(Box<crate::site_door::SiteMoves>),
+    /// `POST /atomicdb/pv-verify/<key>/`.
+    SiteVerify(Box<crate::site_door::SiteVerify>),
+    /// `GET /atomicdb/proven-line-end/<key>/` when the walk has a chain to build.
+    SiteProvenLine(Box<crate::site_door::SiteProvenLine>),
+    /// `POST /atomicdb/fen/` for a position the tree does not have.
+    SiteSeed(Box<crate::site_door::SiteSeed>),
 }
 
 impl DoorInput {
@@ -48,6 +60,12 @@ impl DoorInput {
             DoorInput::Solve(s) => s.req.now,
             DoorInput::Submit(s) => s.req.now,
             DoorInput::Children(c) => c.now,
+            DoorInput::SiteRequest(s) => s.req.now,
+            DoorInput::SiteUnexplored(s) => s.now,
+            DoorInput::SiteMoves(s) => s.now,
+            DoorInput::SiteVerify(s) => s.now,
+            DoorInput::SiteProvenLine(s) => s.now,
+            DoorInput::SiteSeed(s) => s.now,
         }
     }
 }
@@ -64,6 +82,9 @@ pub struct DoorRequest {
     pub via: String,
     /// Write the `ApiRequestLog` receipt (`account`, `ip`).
     pub receipt: bool,
+    /// The caller sent a usable line (`moves`): a live request with no line
+    /// yet takes it (`_api_moves_outcome`, `Input::LabelRoute`).
+    pub label: bool,
 }
 
 /// The live USER request of a position (`_api_request_task`, oldest first).
@@ -95,6 +116,13 @@ pub enum DoorOutput {
     Solve(av2_queue::SolveSubmitOut, Option<av2_closure::solve::SolveSummary>),
     Submit(av2_queue::SubmitOut),
     Children(DoorChildrenOut),
+    SiteRequest(DoorRequestOut),
+    SiteUnexplored(crate::site_door::UnexploredOut),
+    SiteMoves(crate::site_door::MovesOut),
+    /// `None`: the account's queue is full.
+    SiteVerify(Option<av2_landing::verify::VerifyOutcome>),
+    SiteProvenLine(crate::site_door::JumpOut),
+    SiteSeed(PosId),
 }
 
 /// A worker's submit with what the rollback needs (docs/ops.md section 10).
@@ -164,6 +192,12 @@ impl PipelineRules {
             DoorInput::Solve(s) => self.api_solve(g, s, facts, calls),
             DoorInput::Submit(s) => Ok(DoorOutput::Submit(self.api_submit(g, s, facts))),
             DoorInput::Children(c) => self.api_children(g, c, facts, calls).map(DoorOutput::Children),
+            DoorInput::SiteRequest(s) => self.site_request(g, s, facts).map(DoorOutput::SiteRequest),
+            DoorInput::SiteUnexplored(s) => Ok(DoorOutput::SiteUnexplored(self.site_unexplored(g, s, facts))),
+            DoorInput::SiteMoves(s) => self.site_moves(g, s, facts, calls).map(DoorOutput::SiteMoves),
+            DoorInput::SiteVerify(s) => self.site_verify(g, s, facts, calls).map(DoorOutput::SiteVerify),
+            DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),
+            DoorInput::SiteSeed(s) => self.site_seed(g, s, facts, calls).map(DoorOutput::SiteSeed),
         }
     }
 
@@ -196,17 +230,17 @@ impl PipelineRules {
         }
         let mut req = r.req.clone();
         req.pos = id.0;
-        let out = match self.queue_apply(g, &Input::Request(req), facts) {
-            Output::Request(out) => out,
-            other => return Err(RulesError::Rejected(format!("request answered {other:?}"))),
-        };
+        let out = self.request_expanding(g, &req, facts)?;
         let ahead = if r.req.with_place && matches!(out.status.as_str(), "queued" | "already-queued") {
             let env = GraphEnv::new(&*g);
             self.queue.user_queue_ahead(id.0, r.req.now, &env)
         } else {
             None
         };
-        let task = live_user_task(&self.queue, id.0, &r.req.account);
+        let mut task = live_user_task(&self.queue, id.0, &r.req.account);
+        if r.label {
+            self.label_live(g, r.req.now, &out.status, task.as_mut().map(|t| (t.id, &mut t.route)), &r.req.route, facts);
+        }
         Ok(DoorRequestOut { pos: id.0, seeded, out, ahead, task })
     }
 
@@ -472,7 +506,7 @@ impl PipelineRules {
             out.status = "already-solved".into();
             return Ok(out);
         }
-        if self.queue.account_queue_full(&c.account, &GraphEnv::new(&*g)) {
+        if self.cap_reached(g, c.now, &c.account, facts) {
             out.status = "queue-full-account".into();
             return Ok(out);
         }
@@ -587,10 +621,7 @@ impl PipelineRules {
                 then_verify: false,
                 with_place: false,
             };
-            let ro = match self.queue_apply(g, &Input::Request(req), facts) {
-                Output::Request(o) => o,
-                other => return Err(RulesError::Rejected(format!("request answered {other:?}"))),
-            };
+            let ro = self.request_expanding(g, &req, facts)?;
             let mut status = ro.status.clone();
             if status == "already-solved" {
                 status = "closed".into();
@@ -602,7 +633,10 @@ impl PipelineRules {
                 left_out = true;
                 break;
             }
-            let task = child_task(&self.queue, child.0, &c.account, status == "queued");
+            let mut task = child_task(&self.queue, child.0, &c.account, status == "queued");
+            if !child_route.is_empty() {
+                self.label_live(g, c.now, &ro.status, task.as_mut().map(|t| (t.id, &mut t.route)), &child_route, facts);
+            }
             let route = task.as_ref().filter(|_| !child_route.is_empty()).map(|t| (child_route.clone(), t.route == child_route));
             if status == "queued" {
                 queued.push(ChildEntry {
@@ -665,6 +699,28 @@ impl PipelineRules {
         out.skipped = skipped;
         out.counts = counts;
         Ok(out)
+    }
+
+    /// `_api_moves_outcome`'s write: a live request with no line yet takes
+    /// `route` when the call was `queued`, `already-queued` or
+    /// `already-requested`; `task` is the reply's copy, updated too.
+    fn label_live(
+        &mut self,
+        g: &dyn GraphWrite,
+        now: av2_queue::Ms,
+        status: &str,
+        task: Option<(u64, &mut String)>,
+        route: &str,
+        facts: &mut Vec<Fact>,
+    ) {
+        let Some((id, shown)) = task else { return };
+        if route.is_empty() || !shown.is_empty() || !matches!(status, "queued" | "already-queued" | "already-requested") {
+            return;
+        }
+        let label = Input::LabelRoute { now, task: id, route: route.to_string() };
+        if matches!(self.queue_apply(g, &label, facts), Output::Status { status } if status == "labelled") {
+            *shown = route.to_string();
+        }
     }
 
     /// `_materialise_child(pos, uci)` without completing the parent.

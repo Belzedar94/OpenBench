@@ -115,7 +115,7 @@ fn read_view(st: &ApiState, req: &Req) -> Resp {
 }
 
 /// Look a stored key up (`Position.objects.filter(key=key)`).
-fn by_key(g: &dyn GraphRead, key: &str) -> Option<PosId> {
+pub(super) fn by_key(g: &dyn GraphRead, key: &str) -> Option<PosId> {
     let k = Key::from_hex(key).ok()?;
     if k.to_hex() != key {
         return None;
@@ -312,7 +312,7 @@ fn request_identity(st: &ApiState, f: &super::http::Form) -> (Option<Account>, b
 
 /// `depth.may_choose(user)`: staff, or an enabled profile that delivered a
 /// search in the last 7 days (`lanes.ran_a_worker`).
-fn may_choose(st: &ApiState, user: Option<&Account>, now: i64) -> bool {
+pub(super) fn may_choose(st: &ApiState, user: Option<&Account>, now: i64) -> bool {
     let Some(u) = user else { return false };
     if u.is_staff {
         return true;
@@ -481,6 +481,7 @@ fn request(st: &ApiState, req: &Req) -> Resp {
         },
         via: "api".into(),
         receipt: true,
+        label: moves_sent && !route.is_empty(),
     };
     let ack = match st.write(PipelineInput::Api(Box::new(DoorInput::Request(Box::new(door))))) {
         Ok(a) => a,
@@ -504,7 +505,8 @@ fn request(st: &ApiState, req: &Req) -> Resp {
     pairs.push(("seeded".into(), Json::Bool(out.seeded)));
     task_fields(&mut pairs, out.task.as_ref());
     if moves_sent {
-        pairs.push(moves_outcome(&status, out.task.as_ref(), &route, &moves_reason));
+        let subtree = out.out.detail.get("subtree").is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false));
+        pairs.push(moves_outcome(subtree, out.task.as_ref(), &route, &moves_reason));
     }
     if let Some(reason) = refusal_sentence(&status) {
         pairs.push(("reason".into(), Json::str(reason)));
@@ -532,16 +534,19 @@ fn task_fields(pairs: &mut Vec<(String, Json)>, task: Option<&LiveTask>) {
     }
 }
 
-/// `_api_moves_outcome` (the label of an existing request with no line is
-/// not written: the queue has no input for it yet; see docs/api.md).
-fn moves_outcome(status: &str, task: Option<&LiveTask>, route: &str, reason: &str) -> (String, Json) {
+/// `_api_moves_outcome`: the label of a live request with no line yet was
+/// written by the writer (`Input::LabelRoute`), and `task` shows it.
+fn moves_outcome(subtree: bool, task: Option<&LiveTask>, route: &str, reason: &str) -> (String, Json) {
     if !reason.is_empty() {
         return ("moves_ignored".into(), Json::str(reason));
     }
     let Some(t) = task else {
+        if subtree {
+            // The searches below carry the line, one move longer each.
+            return ("moves".into(), Json::str(route));
+        }
         return ("moves_ignored".into(), Json::str("no request is waiting on this position, so there is nothing to label"));
     };
-    let _ = status;
     if t.route == route {
         ("moves".into(), Json::str(route))
     } else {

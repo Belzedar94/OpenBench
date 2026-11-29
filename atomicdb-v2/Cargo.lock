@@ -388,6 +388,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "mimalloc",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
