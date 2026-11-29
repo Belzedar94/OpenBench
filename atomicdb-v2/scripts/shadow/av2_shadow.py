@@ -47,6 +47,17 @@ LOG_KEEP = 5
 FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "1000", "--events", "5000", "--report-secs", "300",
                "--shadow-out", str(SHADOW_OUT), "--shadow-api", "https://belzedar.duckdns.org", "--shadow-api-rate", "2"]
 
+
+def follow_mode():
+    """`mode` file next to this script: `a` (copy v1's graph) or `b` (land v1's jobs
+    through the real pipeline, the default)."""
+    try:
+        m = (HOME / "mode").read_text().strip()
+    except OSError:
+        m = "b"
+    return m if m in ("a", "b") else "b"
+
+
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
@@ -160,7 +171,7 @@ def run():
                 continue
             cmd = [str(BIN), "--db", str(STORE), "--host", HOST, "--ssh-key", str(KEY),
                    "--secs", str(LIFETIME_S), "--stop-file", str(STOP),
-                   "--json", str(LOGS / "follow.jsonl")] + FOLLOW_ARGS
+                   "--json", str(LOGS / "follow.jsonl"), "--mode", follow_mode()] + FOLLOW_ARGS
             t0 = time.time()
             with open(LOGS / "follow.out.log", "ab") as out, open(LOGS / "follow.err.log", "ab") as err:
                 p = subprocess.Popen(cmd, cwd=str(HOME), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
