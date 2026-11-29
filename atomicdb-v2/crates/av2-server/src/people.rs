@@ -8,8 +8,10 @@
 //!
 //! - **Writer-owned** (the writer decides, others read): campaigns (their
 //!   ids, states and voters; the selector's `CAMPAIGN_BONUS` reads the vote
-//!   counts), the trusted accounts (the trust gate), the watched keys (the
-//!   extremes).  [`PeopleState`] holds them, shared as [`SharedPeople`]; the
+//!   counts), the trust state (the trusted accounts and the gate, REV-2.1;
+//!   the TB-trusted list and the staff flags, TB-2.2 / SOL-2.6: one source,
+//!   read by the landing's preparers and the solver submissions through
+//!   [`PeopleState::trust_set`]), the watched keys (the extremes).  [`PeopleState`] holds them, shared as [`SharedPeople`]; the
 //!   door validates against it (v1's unique constraints and lookups) and
 //!   logs only what changed something.
 //! - **Logged as given**: notices seen, notification settings, name
@@ -94,18 +96,51 @@ pub struct CampaignRow {
 }
 
 /// The writer-owned people tables.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeopleState {
     pub campaigns: BTreeMap<u64, CampaignRow>,
     pub next_campaign: u64,
+    /// `TrustedAccount` usernames.
     pub trusted: BTreeSet<String>,
+    /// `ATOMICDB_CLOSURE_TRUST_GATE` (default on).
+    pub trust_gate: bool,
+    /// `ATOMICDB_TB_TRUSTED` (default `belzedar`).
+    pub tb_trusted: BTreeSet<String>,
+    /// Accounts with `is_staff`.
+    pub staff: BTreeSet<String>,
     /// key -> source.
     pub watched: BTreeMap<String, String>,
 }
 
 pub type SharedPeople = Arc<RwLock<PeopleState>>;
 
+impl Default for PeopleState {
+    fn default() -> Self {
+        let t = av2_closure::trust::TrustSet::default();
+        PeopleState {
+            campaigns: BTreeMap::new(),
+            next_campaign: 0,
+            trusted: t.accounts,
+            trust_gate: t.gate,
+            tb_trusted: t.tb_trusted,
+            staff: t.staff,
+            watched: BTreeMap::new(),
+        }
+    }
+}
+
 impl PeopleState {
+    /// The trust state as the doors read it (REV-2.1 `account_trusted`,
+    /// SOL-2.6 `trusted_submitter`).
+    pub fn trust_set(&self) -> av2_closure::trust::TrustSet {
+        av2_closure::trust::TrustSet {
+            gate: self.trust_gate,
+            accounts: self.trusted.clone(),
+            tb_trusted: self.tb_trusted.clone(),
+            staff: self.staff.clone(),
+        }
+    }
+
     /// Vote counts per campaign (the selector's `Votes`).
     pub fn votes(&self) -> BTreeMap<u64, u64> {
         self.campaigns.iter().map(|(id, c)| (*id, c.voters.len() as u64)).collect()
@@ -131,6 +166,17 @@ impl PeopleState {
         }
         s.next_campaign = s.campaigns.keys().next_back().map_or(1, |m| m + 1);
         s.trusted = meta.trusted()?.into_iter().collect();
+        for (name, value) in meta.trust_settings()? {
+            match name.as_str() {
+                "gate" => s.trust_gate = value == "1",
+                "tb_trusted" => s.tb_trusted = serde_json::from_str::<Vec<String>>(&value).unwrap_or_default().into_iter().collect(),
+                n => {
+                    if let Some(u) = n.strip_prefix("staff:") {
+                        s.staff.insert(u.to_string());
+                    }
+                }
+            }
+        }
         s.watched = meta.watched_keys()?.into_iter().map(|(k, src, _)| (k, src)).collect();
         Ok(s)
     }
@@ -173,6 +219,18 @@ impl PeopleState {
             }
             MetaOp::TrustRemove { username } => {
                 self.trusted.remove(username);
+            }
+            MetaOp::TrustGate { enabled } => self.trust_gate = *enabled,
+            // `ATOMICDB_TB_TRUSTED`: names stripped, empty ones dropped (v1).
+            MetaOp::TbTrusted { usernames } => {
+                self.tb_trusted = usernames.iter().map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).collect();
+            }
+            MetaOp::StaffFlag { username, staff } => {
+                if *staff {
+                    self.staff.insert(username.clone());
+                } else {
+                    self.staff.remove(username);
+                }
             }
             MetaOp::WatchKey { key, source, .. } => {
                 self.watched.entry(key.clone()).or_insert_with(|| source.clone());
@@ -335,6 +393,38 @@ mod tests {
         ] {
             facts.extend(s.apply(&i).1);
         }
+        let mut r = PeopleState::default();
+        for f in &facts {
+            r.replay(f);
+        }
+        assert_eq!(r, s);
+    }
+
+    /// One source of trust: the accounts, the gate, the TB-trusted list and
+    /// the staff flags are people ops, and `trust_set` answers REV-2.1 and
+    /// SOL-2.6 from them (replay gives the same state).
+    #[test]
+    fn the_trust_state_is_people_state() {
+        let mut s = PeopleState::default();
+        let t = s.trust_set();
+        assert!(t.gate && t.trusted_submitter("belzedar") && !t.account_trusted("mallory") && !t.trusted_submitter("staffer"));
+        let mut facts = Vec::new();
+        for op in [
+            MetaOp::TrustAdd { username: "math_god".into(), note: String::new() },
+            MetaOp::StaffFlag { username: "staffer".into(), staff: true },
+            MetaOp::TbTrusted { usernames: vec![" carol ".into(), String::new()] },
+        ] {
+            let (o, f) = s.apply(&meta(op));
+            assert!(o.logged());
+            facts.extend(f);
+        }
+        let t = s.trust_set();
+        assert!(t.account_trusted("math_god") && !t.account_trusted("mallory"));
+        assert!(t.trusted_submitter("staffer") && t.trusted_submitter("carol") && !t.trusted_submitter("belzedar"));
+        facts.extend(s.apply(&meta(MetaOp::TrustGate { enabled: false })).1);
+        assert!(s.trust_set().account_trusted("mallory"), "with the gate off every account is trusted");
+        facts.extend(s.apply(&meta(MetaOp::StaffFlag { username: "staffer".into(), staff: false })).1);
+        assert!(!s.trust_set().trusted_submitter("staffer"));
         let mut r = PeopleState::default();
         for f in &facts {
             r.replay(f);

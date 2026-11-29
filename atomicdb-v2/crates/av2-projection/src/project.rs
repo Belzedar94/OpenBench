@@ -980,6 +980,25 @@ impl Projector {
             MetaOp::TrustRemove { username } => {
                 c.prepare_cached("DELETE FROM trusted_account WHERE username = ?1")?.execute([username])?;
             }
+            MetaOp::TrustGate { enabled } => {
+                c.prepare_cached("INSERT OR REPLACE INTO trust_setting(name, value) VALUES ('gate', ?1)")?.execute([if enabled {
+                    "1"
+                } else {
+                    "0"
+                }])?;
+            }
+            MetaOp::TbTrusted { usernames } => {
+                let v = serde_json::to_string(&usernames).unwrap_or_else(|_| "[]".into());
+                c.prepare_cached("INSERT OR REPLACE INTO trust_setting(name, value) VALUES ('tb_trusted', ?1)")?.execute([v])?;
+            }
+            MetaOp::StaffFlag { username, staff } => {
+                let name = format!("staff:{username}");
+                if staff {
+                    c.prepare_cached("INSERT OR REPLACE INTO trust_setting(name, value) VALUES (?1, '1')")?.execute([name])?;
+                } else {
+                    c.prepare_cached("DELETE FROM trust_setting WHERE name = ?1")?.execute([name])?;
+                }
+            }
             MetaOp::ClaimStored { id, position_key, parent_key, task, account, engine_sha, kind, winner, pv } => {
                 let id = match id {
                     Some(i) => i as i64,

@@ -118,6 +118,10 @@ fn people_writes_reach_the_projection() {
     }
     send(m(MetaOp::CampaignState { id, state: "ACTIVE".into() }));
     send(m(MetaOp::TrustAdd { username: "math_god".into(), note: String::new() }));
+    // The rest of the trust state (one source with the accounts).
+    send(m(MetaOp::TrustGate { enabled: false }));
+    send(m(MetaOp::TbTrusted { usernames: vec!["carol".into(), "dave".into()] }));
+    send(m(MetaOp::StaffFlag { username: "staffer".into(), staff: true }));
     send(m(MetaOp::WatchKey { key: k('a'), source: "community".into(), added: None }));
     send(m(MetaOp::NotifyPref { account: "alice".into(), notify_ready: false }));
     send(m(MetaOp::NameSuggest {

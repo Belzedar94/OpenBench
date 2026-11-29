@@ -23,7 +23,7 @@ use crate::pipeline::{LANDING_ACCEPTED_FACT, LANDING_FAILED_FACT, Ms, PENDING_CL
 use av2_closure::claims::{ClaimBook, ClaimChange};
 use av2_facts::Fact;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -139,32 +139,4 @@ pub fn replay_claim_book<'a>(book: ClaimBook, facts: impl IntoIterator<Item = &'
         }
     }
     book.restore()
-}
-
-/// A trust change as its fact.
-pub fn trust_json(c: &av2_closure::trust::TrustChange) -> Value {
-    use av2_closure::trust::TrustChange::*;
-    match c {
-        Add { username } => json!({"op": "add", "username": username}),
-        Remove { username } => json!({"op": "remove", "username": username}),
-        Gate { enabled } => json!({"op": "gate", "enabled": enabled}),
-        TbTrusted { usernames } => json!({"op": "tb_trusted", "usernames": usernames}),
-        Staff { username, staff } => json!({"op": "staff", "username": username, "staff": staff}),
-    }
-}
-
-/// The trust change of a `trust_change.v1` fact.
-pub fn trust_of(v: &Value) -> Option<av2_closure::trust::TrustChange> {
-    use av2_closure::trust::TrustChange::*;
-    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    Some(match v.get("op")?.as_str()? {
-        "add" => Add { username: s("username")? },
-        "remove" => Remove { username: s("username")? },
-        "gate" => Gate { enabled: v.get("enabled")?.as_bool()? },
-        "tb_trusted" => {
-            TbTrusted { usernames: v.get("usernames")?.as_array()?.iter().filter_map(|x| x.as_str().map(str::to_string)).collect() }
-        }
-        "staff" => Staff { username: s("username")?, staff: v.get("staff")?.as_bool()? },
-        _ => return None,
-    })
 }

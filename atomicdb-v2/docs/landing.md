@@ -350,8 +350,10 @@ claims; the book's changes are `pending_claim_change.v1` facts
 (`recovery::replay_claim_book` rebuilds it). Solver submissions:
 `PipelineInput::Solve` applies the queue's `SolveSubmit` and, for a COMPLETED
 one only, `apply_solve_result` under the `SOLVE` attribution with
-`TrustSet::trusted_submitter`; `PipelineInput::Trust` changes the writer's
-`TrustSet` (logged). Port note: within one input the claim book sees the
+`TrustSet::trusted_submitter` built from the people tables (`PeopleState::trust_set`:
+the trusted accounts, the gate, the TB-trusted list and the staff flags, changed
+by the `TrustAdd`/`TrustRemove`/`TrustGate`/`TbTrusted`/`StaffFlag` meta ops
+through `PipelineInput::People`: one source). Port note: within one input the claim book sees the
 doors' intents first and the input's closures after them; v1 interleaves
 them per line, which differs only if one landing both records and closes a
 claim on the same position.
