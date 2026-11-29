@@ -295,6 +295,46 @@ mod tests {
         drop(svc.shutdown());
     }
 
+    /// An Alice game opened before a restart is still there after it: the
+    /// writer started with the restored tables answers it ("No such game"
+    /// before #438).
+    #[test]
+    fn an_alice_game_survives_a_restart() {
+        use av2_alice::{Answer, Request};
+        let d = tempfile::tempdir().unwrap();
+        let cfg = Config { durable: false, background_checkpoint: false, prealloc: false, shard_bits: 2, initial_positions: 1024, ..Config::default() };
+        let (w, b) = ("w".repeat(24), "b".repeat(24));
+        let alice = |r: Request| crate::pipeline::PipelineInput::People(Box::new(crate::people::PeopleInput::Alice(Box::new(r))));
+        let answer = |o: crate::pipeline::PipelineOutput| match o {
+            crate::pipeline::PipelineOutput::People(p) => crate::alice::answer_of(&p).expect("an answer"),
+            other => panic!("{other:?}"),
+        };
+        let store = Store::create(d.path(), cfg.clone()).unwrap();
+        let svc: Arc<Service<_, _>> = Service::start(store, PipelineRules::with_defaults(av2_model::PosId(0)), ServiceConfig::default()).unwrap();
+        let create = Request::Create { now: 1, color: "white".into(), white_token: w.clone(), black_token: b.clone(), name: "ann".into(), ip: None };
+        assert!(matches!(answer(svc.submit_wait(alice(create)).unwrap().output), Answer::Created { .. }));
+        let join = Request::Join { now: 2, token: b.clone(), name: "bo".into() };
+        assert!(!matches!(answer(svc.submit_wait(alice(join)).unwrap().output), Answer::Error { .. }));
+        drop(svc.shutdown());
+        // Restart: the game comes back with the people tables.
+        let (people, _) = restore_people(d.path(), None).unwrap();
+        assert_eq!(people.alice.len(), 1);
+        assert!(people.alice.find(&w).is_some() && people.alice.find(&b).is_some());
+        let store = Store::open(d.path(), cfg.clone()).unwrap();
+        let rules = PipelineRules::with_defaults(av2_model::PosId(0));
+        *rules.people.write().unwrap() = people;
+        let svc: Arc<Service<_, _>> = Service::start(store, rules, ServiceConfig::default()).unwrap();
+        let resign = Request::Resign { now: 3, token: w.clone() };
+        let a = answer(svc.submit_wait(alice(resign)).unwrap().output);
+        assert!(!matches!(a, Answer::Error { status: 404, .. }), "the game is known after the restart: {a:?}");
+        drop(svc.shutdown());
+        // Without the restore (the bug), the same request finds no game.
+        let store = Store::open(d.path(), cfg).unwrap();
+        let svc: Arc<Service<_, _>> = Service::start(store, PipelineRules::with_defaults(av2_model::PosId(0)), ServiceConfig::default()).unwrap();
+        let a = answer(svc.submit_wait(alice(Request::Resign { now: 4, token: b })).unwrap().output);
+        assert!(matches!(a, Answer::Error { status: 404, .. }), "{a:?}");
+        drop(svc.shutdown());
+    }
     #[test]
     fn a_snapshot_plus_the_frames_after_it_rebuild_the_state() {
         let d = tempfile::tempdir().unwrap();
