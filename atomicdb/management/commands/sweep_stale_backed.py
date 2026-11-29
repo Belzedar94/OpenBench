@@ -96,10 +96,29 @@ a 15-minute run at the default seven days.
 STATE.  Each run writes one BACKED_SWEEP event: what it found, what it did,
 and the cursors the next run starts from.  ``--dry-run`` writes nothing at
 all.
+
+A RUN NEVER INHERITS MORE THAN AN HOUR (28/29-Nov-2026).  The slice of the
+rotation and the window of the recent feed follow from the time since the
+last event with cursors, and a run that wrote none left the next one more to
+do.  On 28-Nov a ``--keys`` backfill held the lock from 09:36 to 14:07, every
+timer run found it held and wrote nothing, and the first that got the lock
+read 4.5 hours of rotation and recent jobs, ran past systemd's 20 minutes and
+was killed, again writing nothing.  Each run after it inherited more, up to a
+day's slice (1.2 million blocks in one statement), which the 60-second
+statement timeout cancelled every time: 20 hours without a sweep.  Now:
+
+* the backlog a run covers is capped at MAX_RUN_BACKLOG_SECONDS, for the
+  rotation and for the recent feed (the rotation only slows down; recent
+  jobs older than that are left to the rotation);
+* a scheduled run that does not get the lock, or stops on a database error
+  or on SIGTERM (systemd's start timeout), writes an event that carries the
+  last cursors forward with its own time, so the next run starts from now
+  instead of from the last run that finished.
 """
 
 import json
 import math
+import signal
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -117,10 +136,12 @@ GUARD_EVENT = 'BACKED_GUARD'
 # Any constant: one sweep at a time per database (pg_try_advisory_lock).
 ADVISORY_LOCK = 0x5BAC5EED
 # Before the first run the slice is sized as if the last one ran this long
-# ago, and never for more than a day: a sweep that was off for a week starts
-# again with a day's slice, not a week's.
+# ago, and never for more than an hour (see A RUN NEVER INHERITS MORE THAN AN
+# HOUR above): a sweep that was off for a day starts again with an hour's
+# slice of the rotation and an hour of recent jobs.  An hour of rotation at
+# the default seven days is about 50,000 blocks, a few seconds of scan.
 FIRST_INTERVAL_SECONDS = 900
-MAX_INTERVAL_SECONDS = 86_400
+MAX_RUN_BACKLOG_SECONDS = 3_600
 # Keys a run hands to the next one (held back by a valve), at most.
 PENDING_KEYS = 2_000
 EXAMPLES = 5
@@ -130,6 +151,12 @@ ROTATION_MIN_SAMPLE = 200
 # How far the spine walk goes down: past BACKED_ECHO_PLIES a distance is an
 # echo, not a value (see ingest), the same cap as the explorer's walk.
 SPINE_MAX_PLIES = ingest.BACKED_ECHO_PLIES
+
+
+class _Terminated(BaseException):
+    """SIGTERM during a scheduled run.  A BaseException, so that no
+    ``except Exception`` on the way swallows it and an open transaction
+    rolls back as for any error."""
 
 
 def _chunks(items, size):
@@ -332,7 +359,7 @@ class Command(BaseCommand):
         else:
             since = ((timezone.now() - last.ts).total_seconds() if last
                      else FIRST_INTERVAL_SECONDS)
-            since = min(max(since, 60.0), MAX_INTERVAL_SECONDS)
+            since = min(max(since, 60.0), MAX_RUN_BACKLOG_SECONDS)
             days = max(opts['rotation_days'], 1e-3)
             units = math.ceil(total * since / (days * 86_400))
         stop = min(total, start + max(1, units))
@@ -368,7 +395,7 @@ class Command(BaseCommand):
             since = datetime.fromisoformat(cursors['recent_until'])
         if since is None or since > until:
             since = until - timedelta(seconds=FIRST_INTERVAL_SECONDS)
-        since = max(since, until - timedelta(seconds=MAX_INTERVAL_SECONDS))
+        since = max(since, until - timedelta(seconds=MAX_RUN_BACKLOG_SECONDS))
         jobs = list(IngestJob.objects.filter(
             created__gt=since, created__lte=until,
             state=IngestJob.JState.DONE).values_list(
@@ -588,12 +615,22 @@ class Command(BaseCommand):
                 owned = None
             if owned is False:
                 self._restore_session(previous)
+                self._carry_position(opts, 'lock')
                 self.stdout.write('another sweep_stale_backed holds the '
                                   'lock; nothing done')
                 return
+        handler = self._on_sigterm(opts)
         try:
             summary = self._sweep(opts)
+        except (DatabaseError, _Terminated) as error:
+            # The run ends here, but the next one must not inherit its
+            # backlog on top of its own (see A RUN NEVER INHERITS MORE THAN
+            # AN HOUR above).
+            self._carry_position(opts, type(error).__name__)
+            raise
         finally:
+            if handler is not None:
+                signal.signal(signal.SIGTERM, handler)
             if owned:
                 self._advisory('pg_advisory_unlock')
             if previous:
@@ -603,6 +640,49 @@ class Command(BaseCommand):
                                          default=str))
         else:
             self._print(summary)
+
+    @staticmethod
+    def _scheduled(opts):
+        """A run of the timer: no keys given, and allowed to write."""
+        return not (opts['keys'] or opts['keys_file'] or opts['dry_run'])
+
+    def _carry_position(self, opts, reason):
+        """A scheduled run that did no sweep writes the last run's cursors
+        forward, with its own time and the keys handed over.
+
+        The rotation then resumes where the last finished run stopped, at the
+        pace of the time since this event, and nothing the last run handed
+        over is lost.  Before any run has written cursors there is nothing to
+        carry: the first one sizes itself from FIRST_INTERVAL_SECONDS.
+        """
+        if not self._scheduled(opts):
+            return
+        try:
+            last = self._last_run()
+            if last is None:
+                return
+            payload = {'mode': 'scheduled', 'skipped': reason,
+                       'cursors': dict(last.payload.get('cursors') or {}),
+                       'pending': list(last.payload.get('pending') or []),
+                       'seconds': round(self._elapsed(), 1)}
+            DBEvent.objects.create(kind=SWEEP_EVENT, payload=payload)
+        except DatabaseError:
+            pass      # the next run sizes itself from the older event
+
+    def _on_sigterm(self, opts):
+        """For a scheduled run, turn SIGTERM (systemd's start timeout) into
+        ``_Terminated``, so that the run can carry its position before it
+        goes.  Returns the handler to put back, or None."""
+        if not self._scheduled(opts):
+            return None
+
+        def terminate(_signum, _frame):
+            raise _Terminated()
+
+        try:
+            return signal.signal(signal.SIGTERM, terminate)
+        except ValueError:
+            return None       # not the main thread: nothing to install
 
     def _sweep(self, opts):
         summary = {'dry_run': bool(opts['dry_run'])}
