@@ -289,6 +289,8 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
         let mut tasks = av2_rules::purchase::NoPurchases;
         let mut loops = crate::adapters::loops_from(ctx);
         let attribution = p.attribution.clone();
+        // The landed row as stage (a) left it (v1's `propagate_landings`).
+        let interior_a = !av2_model::GraphRead::core(&*ctx.graph, pos).backed_move.is_none();
         let report = {
             let mut env = ClimbEnv {
                 cfg: &cfg,
@@ -302,7 +304,7 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
         };
         // v1's `propagate_landings` summary: the climb's counts, then the
         // producers riding on the landing (Q-8.23) on the queue.
-        let arms = landing_arms(ctx, pos, &l.parents)?;
+        let arms = landing_arms(ctx, pos, &l.parents, Some(interior_a))?;
         if let Some(m) = summary.as_object_mut() {
             m.insert("backed_up".into(), json!(report.cascade.changed.len()));
             m.insert("backed_evals".into(), json!(report.ascent.changed));
@@ -331,7 +333,12 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
 /// solves, stored priorities): `_uncertainty_expand`, `_witness_refuted_revisit`,
 /// `_queue_value_cascade`, idle repair, autosolve, in v1's order.  Rows go
 /// back through `prepare.write_landing`.  Returns the five counts.
-fn landing_arms(ctx: &mut Ctx<'_>, pos: PosId, parents: &[PosId]) -> Result<(usize, usize, usize, usize, usize), EntryError> {
+fn landing_arms(
+    ctx: &mut Ctx<'_>,
+    pos: PosId,
+    parents: &[PosId],
+    interior: Option<bool>,
+) -> Result<(usize, usize, usize, usize, usize), EntryError> {
     use av2_queue::{Input, Output};
     if ctx.extra.prepared.get("tasks").is_none() {
         // A caller with no queue export (golden cases): the arms are not
@@ -357,7 +364,7 @@ fn landing_arms(ctx: &mut Ctx<'_>, pos: PosId, parents: &[PosId]) -> Result<(usi
         Input::UncertaintyExpand { now, keys },
         Input::WitnessRefuted { now, pos: pos.0, parents: p.clone() },
         Input::Cascade { now, pos: pos.0, open_before },
-        Input::LandingArms { now, pos: pos.0, parents: p },
+        Input::LandingArms { now, pos: pos.0, parents: p, interior },
     ];
     let mut all = av2_queue::Applied { output: Output::Ok, deltas: Vec::new(), events: Vec::new(), ladder: Vec::new() };
     let mut counts = [0usize; 5];

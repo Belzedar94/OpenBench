@@ -1274,7 +1274,7 @@ fn landing_arm(ctx: &mut Ctx<'_>, pos: PosId, parents: Vec<u64>, arm: LandingArm
     let now = now_ms(ctx);
     let applied = {
         let env = av2_queue::GraphEnv::new(&*ctx.graph);
-        st.apply(&av2_queue::Input::LandingArms { now, pos: pos.0, parents }, &env, &mut av2_queue::NoRefill)
+        st.apply(&av2_queue::Input::LandingArms { now, pos: pos.0, parents, interior: None }, &env, &mut av2_queue::NoRefill)
     };
     // Autosolve's receipts: its own kinds, and the arm-rate receipt of its arm.
     let autosolve_event = |e: &av2_queue::Event| {

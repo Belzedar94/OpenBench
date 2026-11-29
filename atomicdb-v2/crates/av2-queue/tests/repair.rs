@@ -62,7 +62,7 @@ fn land_with(h: &mut H, pos: u64, analysis: Value, nodes: u64) -> (usize, Vec<Ev
     h.env.analysis.insert(pos, analysis);
     h.apply(Input::Landed { now: h.now, pos, task: None, arbiter: nodes });
     let parents = h.env.parents(pos);
-    let a = h.apply(Input::LandingArms { now: h.now, pos, parents });
+    let a = h.apply(Input::LandingArms { now: h.now, pos, parents, interior: None });
     let Output::LandingArms { repaired, .. } = a.output else { panic!() };
     (repaired, a.events)
 }
@@ -71,6 +71,35 @@ fn land(h: &mut H, pos: u64, depth: u64) -> usize {
     land_with(h, pos, landed(depth, SEARCHED, 30, 5, None, true), SEARCHED).0
 }
 
+/// test_idle_repair.py::ShallowLandingTests::test_a_shallow_512m_buys_the_512m_rung,
+/// as the landing pipeline runs it: the landing's backed ascent gives the
+/// root a `backed_move` before the arms run, but v1's `propagate_landings`
+/// hands `queue_from_landing` the row as stage (a) left it (no backing yet),
+/// so the interior cap does not apply and the 512M rung is bought.  The
+/// writer passes that snapshot in `LandingArms::interior`.
+#[test]
+fn the_512m_repair_reads_the_row_as_stage_a_left_it() {
+    let mut h = H::new();
+    let root = h.pos();
+    h.env.info(root).visits += 1;
+    h.env.info(root).nodes_invested += 512_002_000;
+    h.env.analysis.insert(root, landed(16, 512_002_000, 30, 2, None, true));
+    h.apply(Input::Landed { now: h.now, pos: root, task: None, arbiter: 512_002_000 });
+    // The climb of the same landing set the backing.
+    h.env.info(root).backed_move = true;
+    let a = h.apply(Input::LandingArms { now: h.now, pos: root, parents: vec![], interior: Some(false) });
+    assert!(matches!(a.output, Output::LandingArms { repaired: 1, .. }), "{:?}", a.output);
+    assert_eq!(repairs(&h)[0].budget, 514_560_000);
+    // Reading the graph after the climb (no snapshot) would see an interior
+    // node and buy nothing: the difference the snapshot exists for.
+    let mut h = H::new();
+    let other = h.pos();
+    h.env.info(other).visits += 1;
+    h.env.analysis.insert(other, landed(16, 512_002_000, 30, 2, None, true));
+    h.env.info(other).backed_move = true;
+    let a = h.apply(Input::LandingArms { now: h.now, pos: other, parents: vec![], interior: None });
+    assert!(matches!(a.output, Output::LandingArms { repaired: 0, .. }));
+}
 fn repairs(h: &H) -> Vec<Task> {
     h.q.tasks().filter(|t| t.arm == ARM_REPAIR).cloned().collect()
 }
@@ -81,7 +110,7 @@ fn repairs_of(h: &H, pos: u64) -> Vec<Task> {
 
 /// `idle_repair.queue_from_landing(pos, [])` on a position as it is.
 fn queue_from_landing(h: &mut H, pos: u64) -> usize {
-    match h.apply(Input::LandingArms { now: h.now, pos, parents: vec![] }).output {
+    match h.apply(Input::LandingArms { now: h.now, pos, parents: vec![], interior: None }).output {
         Output::LandingArms { repaired, .. } => repaired,
         o => panic!("{o:?}"),
     }

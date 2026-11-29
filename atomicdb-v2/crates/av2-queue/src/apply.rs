@@ -129,9 +129,9 @@ impl QueueState {
                 Output::TopUp(self.backlog_top_up(active_accounts, *max_subscriptions, *step_budget, *now, env))
             }
             Input::Sweep16 { now, sweep } => self.sweep_op(sweep, *now, env),
-            Input::LandingArms { now, pos, parents } => {
+            Input::LandingArms { now, pos, parents, interior } => {
                 // Q-8.23, v1 order after the value cascade: idle repair, then autosolve.
-                let repaired = self.repair_from_landing(*pos, parents, *now, env);
+                let repaired = self.repair_from_landing(*pos, parents, *interior, *now, env);
                 let autosolved = self.autosolve_from_landing(*pos, *now, env);
                 Output::LandingArms { repaired, autosolved }
             }

@@ -582,6 +582,12 @@ pub enum Input {
         pos: u64,
         #[serde(default)]
         parents: Vec<u64>,
+        /// `is_interior(pos)` of the landed row as stage (a) left it: v1's
+        /// `propagate_landings` passes that row, so the backed ascent of the
+        /// same landing (which may set `backed_move`) is not seen by the idle
+        /// repair's interior cap (Q-10.21).  `None`: read the graph now.
+        #[serde(default)]
+        interior: Option<bool>,
     },
     /// One step of the idle-repair or autosolve walk down the completed
     /// searches (Q-10.27, SOL-4.8; v1 `drip_backlog`).

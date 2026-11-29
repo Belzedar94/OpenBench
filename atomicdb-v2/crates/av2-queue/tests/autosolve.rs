@@ -51,7 +51,7 @@ fn passes_of(h: &H, pos: u64) -> Vec<SolveTask> {
 
 /// `autosolve.queue_from_landing(pos)` on the position as it is.
 fn from_landing(h: &mut H, pos: u64) -> (usize, Vec<Event>) {
-    let a = h.apply(Input::LandingArms { now: h.now, pos, parents: vec![] });
+    let a = h.apply(Input::LandingArms { now: h.now, pos, parents: vec![], interior: None });
     let Output::LandingArms { autosolved, .. } = a.output else { panic!() };
     (autosolved, a.events)
 }
