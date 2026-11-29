@@ -82,7 +82,8 @@ fn refused(status: u16, reason: &str) -> Resp {
 struct StoreSource<'a> {
     g: &'a dyn GraphRead,
     q: &'a QueueState,
-    projection: &'a dyn super::Projection,
+    /// Opening names in force (`query?opening=1`), when configured.
+    names: Option<&'a av2_view::openings::Catalog>,
 }
 
 impl ViewSource for StoreSource<'_> {
@@ -93,9 +94,8 @@ impl ViewSource for StoreSource<'_> {
         let env = GraphEnv::new(self.g);
         self.q.searched_budget(id.0, &env)
     }
-    fn opening(&self, id: PosId) -> Option<(String, Option<String>)> {
-        let fen = self.g.fen(id)?;
-        self.projection.opening(&Key::of_canonical_fen(&fen).to_hex())
+    fn opening_names(&self) -> Option<&dyn av2_view::openings::OpeningNames> {
+        self.names.map(|c| c as &dyn av2_view::openings::OpeningNames)
     }
 }
 
@@ -103,8 +103,9 @@ impl ViewSource for StoreSource<'_> {
 fn read_view(st: &ApiState, req: &Req) -> Resp {
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
+    let names = st.openings.as_ref().map(|o| o.current());
     let answer = st.reader.read(|v| {
-        let src = StoreSource { g: v, q: &q.state, projection: &*st.projection };
+        let src = StoreSource { g: v, q: &q.state, names: names.as_deref() };
         av2_view::api::get(&src, &req.path, &req.query)
     });
     match answer {
@@ -206,6 +207,12 @@ fn live_request(st: &ApiState, req: &Req, key: &str) -> Resp {
 
 /// `GET /atomicdb/api/roots` (3.6): served by the projection (plan D7).
 fn roots(st: &ApiState) -> Resp {
+    if let (Some(meta), Some(openings)) = (&st.meta, &st.openings) {
+        return st.roots_cache.answer(|| {
+            let names = openings.current();
+            st.reader.read(|g| super::roots::build(g, meta, &st.catalogue, &names))
+        });
+    }
     match st.projection.roots() {
         Some(body) => Resp::json_text(200, body).with_header("Cache-Control", "max-age=30"),
         None => Resp::json(503, &obj(vec![("error", Json::str("the roots table is not available yet"))]))
@@ -349,43 +356,50 @@ fn is_uci(s: &str) -> bool {
 /// `target_known`: the request's own position counts as present (it is
 /// seeded by the same call before v1 reads the line).
 pub fn api_moves_route(st: &ApiState, raw: &str, target: &Key) -> (String, String) {
+    let (route, reason, _) = api_moves_route_keys(st, raw, target);
+    (route, reason)
+}
+
+/// `api_moves_route` with the keys of the line (start position first): the
+/// `_route_prefix_keys` of a usable line, empty otherwise.
+pub fn api_moves_route_keys(st: &ApiState, raw: &str, target: &Key) -> (String, String, Vec<Key>) {
     let raw = raw.trim();
     if raw.chars().count() > API_MOVES_MAX_PLIES * 8 {
-        return (String::new(), format!("the line is longer than {API_MOVES_MAX_PLIES} plies"));
+        return (String::new(), format!("the line is longer than {API_MOVES_MAX_PLIES} plies"), Vec::new());
     }
     let ucis: Vec<String> =
         raw.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(|t| t.to_lowercase()).collect();
     if ucis.is_empty() {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), Vec::new());
     }
     if ucis.len() > API_MOVES_MAX_PLIES {
-        return (String::new(), format!("the line is longer than {API_MOVES_MAX_PLIES} plies"));
+        return (String::new(), format!("the line is longer than {API_MOVES_MAX_PLIES} plies"), Vec::new());
     }
     let mut fen = av2_chess::start_fen();
     let mut keys = vec![Key::of_canonical_fen(&fen)];
     for (i, uci) in ucis.iter().enumerate() {
         let ply = i + 1;
         if !is_uci(uci) {
-            return (String::new(), format!("ply {ply} ({uci}) is not a UCI move"));
+            return (String::new(), format!("ply {ply} ({uci}) is not a UCI move"), Vec::new());
         }
         match av2_chess::apply_move(&fen, uci) {
             Ok(next) => fen = next,
-            Err(_) => return (String::new(), format!("ply {ply} ({uci}) is not a legal move in that position")),
+            Err(_) => return (String::new(), format!("ply {ply} ({uci}) is not a legal move in that position"), Vec::new()),
         }
         let key = Key::of_canonical_fen(&fen);
         if keys.contains(&key) {
-            return (String::new(), format!("the line repeats a position at ply {ply}"));
+            return (String::new(), format!("the line repeats a position at ply {ply}"), Vec::new());
         }
         keys.push(key);
     }
     if keys.last() != Some(target) {
-        return (String::new(), "the line does not end at the requested position".into());
+        return (String::new(), "the line does not end at the requested position".into(), Vec::new());
     }
     let known = st.reader.read(|g| keys.iter().all(|k| k == target || g.lookup(&k.fingerprint()).is_some()));
     if !known {
-        return (String::new(), "the line goes through positions AtomicDB does not have yet".into());
+        return (String::new(), "the line goes through positions AtomicDB does not have yet".into(), Vec::new());
     }
-    (ucis.join(","), String::new())
+    (ucis.join(","), String::new(), keys)
 }
 
 /// `_REQUEST_REFUSALS`.
@@ -539,10 +553,11 @@ fn serde_to_json(v: &serde_json::Value) -> Json {
     }
 }
 
-/// `POST /atomicdb/api/request-children` (4.2).  The refusals are v1's; the
-/// batch itself (`_request_children`) is not ported yet: a well-formed call
-/// is answered 503 so that scripts retry later instead of reading a wrong
-/// answer.
+/// `POST /atomicdb/api/request-children` (4.2, `views.api_public_request_children`
+/// and `_request_children`): the refusals here, then one writer step
+/// (`DoorInput::Children`): seed, the button's or the caller's moves, the
+/// off-tree ones made by `Door::Click` without completing the parent, one
+/// `Door::Complete` (EXP-1.2), and a `one_search` request per candidate.
 fn request_children(st: &ApiState, req: &Req) -> Resp {
     if req.method != "POST" {
         return refused(405, "POST only");
@@ -565,13 +580,18 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
             ),
         );
     }
-    let (_chosen, invalid) = QueueState::chosen_rung(raw_budget.unwrap_or(""), may_choose(st, user.as_ref(), st.now()));
+    let now = st.now();
+    let (chosen, invalid) = QueueState::chosen_rung(raw_budget.unwrap_or(""), may_choose(st, user.as_ref(), now));
     if invalid {
         return refused(400, &ladder_reason(false));
     }
-    if let Err(r) = request_priority(&f) {
-        return r;
-    }
+    let background = match request_priority(&f) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let cap = av2_queue::consts::UNEXPLORED_CLICK_CAP;
+    let legal = av2_chess::legal_moves(&fen).unwrap_or_default();
+    let (mut selected, mut illegal, mut given) = (None, Vec::new(), Vec::new());
     if f.has("select") {
         let mut tokens: Vec<String> = Vec::new();
         for v in f.all("select") {
@@ -585,20 +605,15 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
         if tokens.is_empty() {
             return refused(400, "select names no move");
         }
-        let legal = av2_chess::legal_moves(&fen).unwrap_or_default();
-        let selected: Vec<&String> = tokens.iter().filter(|t| legal.contains(t)).collect();
-        if selected.is_empty() {
-            let skipped: Vec<Json> = tokens
+        let cut8 = |t: &String| t.chars().take(8).collect::<String>();
+        let picked: Vec<String> = tokens.iter().filter(|t| legal.contains(t)).cloned().collect();
+        given = tokens.iter().map(|t| if legal.contains(t) { t.clone() } else { cut8(t) }).collect();
+        illegal = tokens.iter().filter(|t| !legal.contains(t)).map(cut8).collect();
+        if picked.is_empty() {
+            let skipped: Vec<Json> = illegal
                 .iter()
-                .filter(|t| !legal.contains(t))
-                .take(av2_queue::consts::UNEXPLORED_CLICK_CAP)
-                .map(|t| {
-                    obj(vec![
-                        ("move", Json::str(t.chars().take(8).collect::<String>())),
-                        ("key", Json::Null),
-                        ("reason", Json::str("illegal")),
-                    ])
-                })
+                .take(cap)
+                .map(|t| obj(vec![("move", Json::str(t.clone())), ("key", Json::Null), ("reason", Json::str("illegal"))]))
                 .collect();
             return Resp::json(
                 400,
@@ -609,14 +624,125 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
                 ]),
             );
         }
-        if selected.len() > av2_queue::consts::UNEXPLORED_CLICK_CAP {
-            return refused(
-                400,
-                &format!("select names more than {} legal moves; send them in several calls", av2_queue::consts::UNEXPLORED_CLICK_CAP),
-            );
+        if picked.len() > cap {
+            return refused(400, &format!("select names more than {cap} legal moves; send them in several calls"));
+        }
+        selected = Some(picked);
+    }
+    let only_if_missing = matches!(f.get("only_if_missing"), Some("1") | Some("true"));
+    // Prepared off the writer: the position, its moves, every child.
+    let Ok(new) = av2_expand::NewPosition::from_fen(&fen) else { return refused(400, "that FEN could not be read") };
+    let Ok(moves) = av2_landing::link::prepare_moves(&new.fen) else { return refused(400, "that FEN could not be read") };
+    let mut prepared = Vec::with_capacity(legal.len());
+    for uci in &legal {
+        let (Ok(mv), Ok(child_fen)) = (av2_model::Move::parse(uci), av2_chess::apply_move(&new.fen, uci)) else { continue };
+        let Ok(child) = av2_expand::NewPosition::from_fen(&child_fen) else { continue };
+        let child_moves = av2_landing::link::prepare_moves(&child.fen).unwrap_or_default();
+        prepared.push(crate::door::PreparedMove { uci: uci.clone(), mv, child, child_moves });
+    }
+    // `moves` (alias `route`): the label, one ply short of the explorer's cap.
+    let raw_moves = f.get("moves").or_else(|| f.get("route")).unwrap_or("");
+    let (mut route, mut moves_reason, mut route_keys) = (String::new(), String::new(), Vec::new());
+    if !raw_moves.trim().is_empty() {
+        (route, moves_reason, route_keys) = api_moves_route_keys(st, raw_moves, &new.key);
+        if !route.is_empty() && route.split(',').count() >= API_MOVES_MAX_PLIES {
+            (route, route_keys) = (String::new(), Vec::new());
+            moves_reason =
+                format!("the line is longer than {} plies, which leaves no room for the move of each request", API_MOVES_MAX_PLIES - 1);
         }
     }
-    refused(503, "server busy, retry").with_header("Retry-After", "60")
+    // The line the request is on (`_route_prefix_keys`): the caller's usable
+    // line, else the tree's canonical one when it reaches the start position.
+    let mut on_line = route_keys;
+    if on_line.is_empty() {
+        on_line = st.reader.read(|g| {
+            let Some(id) = g.lookup(&new.key.fingerprint()) else { return Vec::new() };
+            match av2_view::lineage::line_to_root(g, id, av2_view::lineage::EXPLORER_LINE_PLIES) {
+                Some(l) if l.from_root() => l.line_keys().iter().filter_map(|k| Key::from_hex(k).ok()).collect(),
+                _ => Vec::new(),
+            }
+        });
+    }
+    on_line.push(new.key);
+    let door = crate::door::DoorChildren {
+        now,
+        account: user.as_ref().map(|u| u.username.clone()).unwrap_or_default(),
+        ip: req.client_ip(),
+        new,
+        moves,
+        legal: prepared,
+        selected,
+        illegal,
+        given,
+        route: route.clone(),
+        on_line,
+        chosen,
+        only_if_missing,
+        background,
+    };
+    let ack = match st.write(PipelineInput::Api(Box::new(DoorInput::Children(Box::new(door))))) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let PipelineOutput::Api(d) = ack.output else { return Resp::error(500, "unexpected writer output") };
+    let DoorOutput::Children(out) = *d else { return Resp::error(500, "unexpected writer output") };
+    let mut pairs: Vec<(String, Json)> =
+        vec![("key".into(), Json::str(out.key)), ("fen".into(), Json::str(out.fen)), ("seeded".into(), Json::Bool(out.seeded))];
+    if !route.is_empty() {
+        pairs.push(("moves".into(), Json::str(route)));
+    } else if !moves_reason.is_empty() {
+        pairs.push(("moves_ignored".into(), Json::str(moves_reason)));
+    }
+    if out.status == "queue-full-account" {
+        pairs.push(("status".into(), Json::str(out.status.clone())));
+        pairs.push(("reason".into(), Json::str(refusal_sentence("queue-full-account").unwrap_or_default())));
+        return Resp::json(429, &Json::Obj(pairs))
+            .with_header("Retry-After", av2_queue::consts::QUEUE_FULL_RETRY_AFTER_SECONDS.to_string());
+    }
+    pairs.push(("status".into(), Json::str(out.status)));
+    pairs.push(("queued".into(), Json::Arr(out.queued.iter().map(child_entry).collect())));
+    pairs.push(("skipped".into(), Json::Arr(out.skipped.iter().map(child_entry).collect())));
+    pairs.push(("counts".into(), Json::Obj(out.counts.into_iter().map(|(k, n)| (k, Json::Int(n as i64))).collect())));
+    Resp::json(200, &Json::Obj(pairs))
+}
+
+/// One row of `queued` / `skipped`, keys in v1's order.
+fn child_entry(e: &crate::door::ChildEntry) -> Json {
+    let mut pairs: Vec<(String, Json)> =
+        vec![("move".into(), Json::str(e.uci.clone())), ("key".into(), e.key.clone().map(Json::str).unwrap_or(Json::Null))];
+    if let Some(r) = &e.reason {
+        pairs.push(("reason".into(), Json::str(r.clone())));
+    }
+    if let Some(b) = e.completed_budget {
+        pairs.push(("completed_budget".into(), Json::Int(b as i64)));
+    }
+    if let Some(task) = &e.task {
+        match task {
+            Some(t) => {
+                pairs.push(("task".into(), Json::Int(t.id as i64)));
+                pairs.push(("budget_nodes".into(), Json::Int(t.budget as i64)));
+                pairs.push(("task_state".into(), Json::str(if t.leased { "searching" } else { "waiting" })));
+                pairs.push(("priority".into(), Json::str(if t.background { "low" } else { "normal" })));
+            }
+            None => {
+                for k in ["task", "budget_nodes", "task_state", "priority"] {
+                    pairs.push((k.into(), Json::Null));
+                }
+            }
+        }
+    }
+    if let Some(b) = e.backed {
+        pairs.push(("backed".into(), Json::Bool(b)));
+    }
+    // `_api_moves_outcome(payload, task, child_route, '')`.
+    if let Some((route, shown)) = &e.route {
+        if *shown {
+            pairs.push(("moves".into(), Json::str(route.clone())));
+        } else {
+            pairs.push(("moves_ignored".into(), Json::str("this request already shows another line")));
+        }
+    }
+    Json::Obj(pairs)
 }
 
 // ------------------------------------------------------------ queue controls

@@ -19,8 +19,10 @@ pub mod django;
 pub mod fixture;
 pub mod http;
 pub mod landing;
+pub mod openings;
 pub mod public;
 pub mod pyfmt;
+pub mod roots;
 pub mod time;
 pub mod worker;
 
@@ -115,10 +117,6 @@ pub trait Projection: Send + Sync {
     fn map(&self, _root: Option<&str>, _weight: &str, _limit: u32, _depth: u32) -> Option<MapAnswer> {
         None
     }
-    /// The opening name on the canonical line to a position (`api/query?opening=1`).
-    fn opening(&self, _key: &str) -> Option<(String, Option<String>)> {
-        None
-    }
 }
 
 /// A rendered `api/map/v1` answer.
@@ -199,6 +197,13 @@ pub struct ApiState {
     pub projection: Arc<dyn Projection>,
     /// `ATOMICDB_TB_TRUSTED`: accounts whose solver results are trusted besides staff (SOL-2.6).
     pub tb_trusted: std::collections::BTreeSet<String>,
+    /// The relational projection (plan D7): roots, community names.
+    pub meta: Option<Arc<av2_projection::MetaReader>>,
+    /// Opening names (catalogue + community layer) for `query?opening=1`.
+    pub openings: Option<Arc<openings::Openings>>,
+    /// The catalogue's entries in order (the roots' openings table).
+    pub catalogue: Vec<roots::Watched>,
+    pub roots_cache: roots::RootsCache,
     pub metrics: ApiMetrics,
     /// The wall clock in milliseconds (tests pin it).
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -216,6 +221,10 @@ impl ApiState {
             queue,
             projection: Arc::new(NoProjection),
             tb_trusted: Default::default(),
+            meta: None,
+            openings: None,
+            catalogue: Vec::new(),
+            roots_cache: Default::default(),
             metrics: ApiMetrics::default(),
             clock: Arc::new(time::now_ms),
         }

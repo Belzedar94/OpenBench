@@ -21,6 +21,8 @@ csv.workspace = true
 av2-landing = { path = "../av2-landing" }
 av2-closure = { path = "../av2-closure" }
 av2-prepare = { path = "../av2-prepare" }
+# The server's own tablebases for the landing (`--tb-paths`, memory-mapped).
+av2-tb = { path = "../av2-tb" }
 # The API's write doors (seed + request) run in the writer: `door.rs`.
 av2-expand = { path = "../av2-expand" }
 # The relational projection (meta.sqlite) and its projector thread.

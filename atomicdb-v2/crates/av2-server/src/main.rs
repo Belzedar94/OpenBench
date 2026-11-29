@@ -35,6 +35,8 @@
 //!   --django-db /opt/openbench/db.sqlite3 --secret-file /opt/openbench/Config/secret.key
 //!   [--gate-policy FILE --engines-dir DIR] [--api-threads 4] [--tb-trusted a,b]
 //!   [--land-threads 2 | --no-land]         (accepted searches land through stage (a), or are only logged)
+//!   [--meta meta.sqlite] [--openings atomicdb/data/atomic_openings_v1.json]   (roots, opening names)
+//!   [--tb-paths "/opt/openbench/atomic-syzygy-345/;/opt/openbench/atomic-syzygy-6wdl/" --tb-server-max-men 6]
 //!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
 //! ``
@@ -108,7 +110,7 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         let _projection = start_projection(&svc, &db);
         #[cfg(feature = "api")]
-        let _shared = api_main::start(svc.clone(), api);
+        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
         #[cfg(all(feature = "web", feature = "api"))]
         web::start(svc.reader(), web, _shared);
         #[cfg(all(feature = "web", not(feature = "api")))]
@@ -448,9 +450,23 @@ mod api_main {
 
     /// Start the API; with the same address as `--web` it is not bound here and
     /// its router is returned for the website's listener.
-    pub fn start(svc: Arc<api::Svc>, prepared: Prepared) -> Option<axum::Router> {
+    pub fn start(svc: Arc<api::Svc>, prepared: Prepared, meta: Option<Arc<av2_projection::MetaReader>>) -> Option<axum::Router> {
         let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else { return None };
         let mut st = ApiState::new(svc.clone(), queue);
+        // Opening names (query?opening=1, roots): the committed catalogue plus
+        // the projection's community layer (--meta).
+        let catalogue = arg("--openings").unwrap_or_else(|| "/opt/openbench/atomicdb/data/atomic_openings_v1.json".into());
+        match std::fs::read_to_string(&catalogue) {
+            Ok(text) => match av2_view::openings::Catalog::parse(&text) {
+                Ok(cat) => {
+                    st.catalogue = api::roots::catalogue_rows(&text).unwrap_or_default();
+                    st.openings = Some(Arc::new(api::openings::Openings::new(cat, meta.clone())));
+                }
+                Err(e) => eprintln!("av2-server: --openings {catalogue}: {e}"),
+            },
+            Err(e) => eprintln!("av2-server: no opening catalogue ({catalogue}: {e}): query?opening=1 names nothing"),
+        }
+        st.meta = meta;
         match (arg("--django-db"), arg("--secret-file"), arg("--test-accounts")) {
             (Some(db), Some(secret), _) => {
                 let key = std::fs::read_to_string(&secret).expect("--secret-file").trim_end_matches(['\r', '\n']).to_string();
@@ -482,7 +498,19 @@ mod api_main {
         }
         if !super::flag("--no-land") {
             let threads = arg("--land-threads").and_then(|v| v.parse().ok()).unwrap_or(2);
-            let lander = av2_server::landing::Lander::new(svc.reader());
+            let mut lander = av2_server::landing::Lander::new(svc.reader());
+            // The server's own tables (TB-2.2, TB-2.3), memory-mapped:
+            // v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
+            if let Some(paths) = arg("--tb-paths") {
+                let tb = av2_tb::Tablebases::open_list_with(&paths, av2_tb::Access::Mmap);
+                let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+                eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
+                if tb.is_open() {
+                    lander.tables = Some(Arc::new(av2_prepare::tb::ServerTables::new(tb, max_men)));
+                }
+            }
+            let trusted = st.tb_trusted.clone();
+            lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u));
             st.landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
         }
         api::start_flusher(svc, stale);
