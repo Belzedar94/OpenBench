@@ -463,7 +463,19 @@ writer opens on the day):
 | `cutover` | `cutover.sh --rehearsal`: v1's marks (read-only), follower to the marks, follower stops, store handed to the writer's user, writer starts on it, record `cutover-rehearsal-*.json`, `/status`, writer stops, follower starts again | v1 and nginx untouched |
 | `rollback` | `rollback.sh --dry-run` from a seq before the rehearsal: export from the log files only (`--no-graph`, safe beside the follower), v1's replay `--dry-run` (lookups only); the follower's own landings, already in v1, must all be `duplicate` | read-only |
 
-**v1 comes first.** `onbox.sh guard` (first step of `all`) starts`n`v1_guard.py` as a transient unit (10 h, single instance): every minute it`ncompares the median request time of v1's explorer pages and worker lease`n(nginx's timing log, v1's own route classes) with the median of the hour`nbefore; if either stays above 2x for 5 minutes (at least 20 requests a`nminute) it stops the rehearsal's units (the follower, the load, check and perf`nscopes), writes `PAUSED` with the reason and exits; every step then refuses`nto run until a person removes `PAUSED`.  The heavy steps run in named scopes`nwith `IOWeight=10` and a CPU quota; the follower gets a rehearsal drop-in`n(`MemoryHigh=12G`, `MemoryMax=16G`, `IOWeight=10`, `CPUQuota=400%`,`nnice 10) removed by `onbox.sh cleanup`.`n`nEvery step refuses 04:30-07:15 UTC; `onbox.sh status` shows where things are;
+**v1 comes first.** `onbox.sh guard` (first step of `all`) starts
+`v1_guard.py` as a transient unit (10 h, single instance): every minute it
+compares the median request time of v1's explorer pages and worker lease
+(nginx's timing log, v1's own route classes) with the median of the hour
+before; if either stays above 2x for 5 minutes (at least 20 requests a
+minute) it stops the rehearsal's units (the follower, the load, check and perf
+scopes), writes `PAUSED` with the reason and exits; every step then refuses
+to run until a person removes `PAUSED`.  The heavy steps run in named scopes
+with `IOWeight=10` and a CPU quota; the follower gets a rehearsal drop-in
+(`MemoryHigh=12G`, `MemoryMax=16G`, `IOWeight=10`, `CPUQuota=400%`,
+nice 10) removed by `onbox.sh cleanup`.
+
+Every step refuses 04:30-07:15 UTC; `onbox.sh status` shows where things are;
 `onbox.sh cleanup` deletes the dump file.  The follower then keeps running as
 the on-box shadow until the cut-over.
 
