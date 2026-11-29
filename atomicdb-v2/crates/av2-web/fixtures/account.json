@@ -1,0 +1,160 @@
+{
+ "settings": {
+  "user": "belzedar",
+  "notify_ready": true,
+  "lifo": false,
+  "serve_order": "own",
+  "serve_for": "Torom, anonymous",
+  "serve_campaign": 7,
+  "campaigns": [
+   [
+    7,
+    "King's Knight Opening"
+   ],
+   [
+    9,
+    "1. e3"
+   ]
+  ],
+  "workers": [
+   {
+    "machine": "belzedar-desk-atomicdb",
+    "mode": "",
+    "campaign": "",
+    "seen": "3 minutes ago",
+    "recent": true
+   },
+   {
+    "machine": "belzedar-box-atomicdb",
+    "mode": "personal",
+    "campaign": "0",
+    "seen": "2 days ago",
+    "recent": true
+   },
+   {
+    "machine": "belzedar-old-atomicdb",
+    "mode": "server",
+    "campaign": "9",
+    "seen": "2 months ago",
+    "recent": false
+   }
+  ]
+ },
+ "suggestions": {
+  "pending": [
+   {
+    "id": 41,
+    "kind": "NEW",
+    "proposed_name": "Zukertort Opening",
+    "comment": "the usual name",
+    "suggested_by": "Torom",
+    "ip": "203.0.113.7",
+    "created": 1795870000,
+    "status": "PENDING",
+    "key": "05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61",
+    "san": "1. Nf3",
+    "full": "1. Nf3",
+    "line_san": "1. Nf3"
+   },
+   {
+    "id": 42,
+    "kind": "EDIT",
+    "proposed_name": "Knight's Gambit",
+    "previous_name": "King's Knight Opening",
+    "comment": "",
+    "ip": "198.51.100.4",
+    "created": 1795871000,
+    "status": "PENDING",
+    "key": "05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61",
+    "san": "1. Nf3",
+    "full": "1. Nf3",
+    "drifted": "Reti Opening"
+   },
+   {
+    "id": 43,
+    "kind": "HIDE",
+    "previous_name": "Sodium Attack",
+    "comment": "not a real name",
+    "suggested_by": "rhaxier",
+    "ip": "192.0.2.1",
+    "created": 1795872000,
+    "status": "PENDING",
+    "key": "db78dd638384fd72ee9e53e4caf3559831bf9ec687fa9009f40e6ac2bff0072d",
+    "san": "1. Na3",
+    "full": "1. Na3"
+   }
+  ],
+  "pending_total": 3,
+  "history": [
+   {
+    "id": 30,
+    "kind": "NEW",
+    "proposed_name": "Polish Opening",
+    "created": 1795800000,
+    "status": "APPROVED",
+    "resolved_by": "belzedar",
+    "resolved_at": 1795850000,
+    "key": "49c61ccecca2d33babe787646793a428f36472f025fea63567e37758921c17de",
+    "san": "1. b4",
+    "full": "1. b4"
+   },
+   {
+    "id": 31,
+    "kind": "DEL",
+    "previous_name": "",
+    "created": 1795800000,
+    "status": "REJECTED",
+    "resolved_by": "belzedar",
+    "resolved_at": 1795851000,
+    "key": "5f7e377436a2196b4672f151fd47851ffa217ab5779a5dbfedff399005f4254d",
+    "san": "1. g4",
+    "full": "1. g4"
+   }
+  ],
+  "flags": [
+   {
+    "id": 5,
+    "name": "Sodium Attack",
+    "named_by": "",
+    "community": true,
+    "catalogue": "Durkin Opening",
+    "key": "db78dd638384fd72ee9e53e4caf3559831bf9ec687fa9009f40e6ac2bff0072d",
+    "url": "/atomicdb/explore/db78dd638384fd72ee9e53e4caf3559831bf9ec687fa9009f40e6ac2bff0072d/?play=b1a3",
+    "san": "1. Na3",
+    "full": "1. Na3",
+    "up": 1,
+    "down": 6,
+    "flagged_at": 1795860000,
+    "poll_url": "https://discord.com/channels/1/2/3",
+    "can_restore": true,
+    "can_remove": true,
+    "can_hide": true
+   }
+  ],
+  "flags_total": 1,
+  "flag_min_votes": 4,
+  "hidden": [
+   {
+    "key": "5f7e377436a2196b4672f151fd47851ffa217ab5779a5dbfedff399005f4254d",
+    "name": "Grob",
+    "by": "belzedar",
+    "at": 1795700000,
+    "san": "1. g4",
+    "full": "1. g4"
+   }
+  ],
+  "hidden_total": 1,
+  "routes": [
+   {
+    "key": "05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61",
+    "name": "King's Knight Opening",
+    "line_san": "1. Nf3",
+    "url": "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3",
+    "by": "belzedar",
+    "at": 1795600000
+   }
+  ],
+  "routes_total": 1,
+  "name_max": 80
+ }
+}

@@ -89,6 +89,14 @@ fn bench(site_root: &std::path::Path, n: usize) {
         "/atomicdb/queue/".to_string(),
         "/atomicdb/contributors/".to_string(),
         "/atomicdb/map/".to_string(),
+        "/atomicdb/workers/".to_string(),
+        "/atomicdb/user/Torom/".to_string(),
+        "/atomicdb/user/Torom/workers/".to_string(),
+        "/atomicdb/clubs/".to_string(),
+        "/atomicdb/clubs/1t/".to_string(),
+        "/atomicdb/fun/".to_string(),
+        "/atomicdb/fun/alice-atomic/".to_string(),
+        "/atomicdb/fun/tictactoedb/".to_string(),
     ];
     // A signed-in hit: the cached pieces with the account's identity zone
     // spliced in, gzip level 1 on the fly.
@@ -96,8 +104,11 @@ fn bench(site_root: &std::path::Path, n: usize) {
         use av2_web::pages::shell::{Identity, User};
         let e = av2_web::read::SiteRead::explorer(&FixtureSite::load().unwrap(), &root, &[]).unwrap();
         let rendered = av2_web::pages::finish(av2_web::pages::explore::render(e, &[]), &av2_web::pages::shell::Assets::default());
-        let id =
-            Identity { user: Some(User { id: 7, username: "someone".into(), is_staff: false }), notices: None, next: "/atomicdb/".into() };
+        let id = Identity {
+            user: Some(User { id: 7, username: "someone".into(), is_staff: false, approver: false }),
+            notices: None,
+            next: "/atomicdb/".into(),
+        };
         let mut times: Vec<u64> = (0..2000)
             .map(|_| {
                 let t = Instant::now();

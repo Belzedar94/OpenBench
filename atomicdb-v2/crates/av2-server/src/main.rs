@@ -143,16 +143,16 @@ fn main() {
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
         #[cfg(all(feature = "web", feature = "api"))]
-        web::start(svc.reader(), web, _shared);
+        web::start(svc.reader(), web, _shared, _projection.as_ref().map(|p| p.reader()));
         #[cfg(all(feature = "web", not(feature = "api")))]
-        web::start(svc.reader(), web, None);
+        web::start(svc.reader(), web, None, _projection.as_ref().map(|p| p.reader()));
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
         let svc: Arc<Service<StubInput, ()>> =
             Service::start_classified(store, StubRules, scfg, |i| matches!(i, StubInput::Landing { .. })).expect("start");
         #[cfg(feature = "web")]
-        web::start(svc.reader(), (None, None), None);
+        web::start(svc.reader(), (None, None), None, None);
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
 }
@@ -425,11 +425,14 @@ mod web {
         (Some(rules.proofs.clone()), Some(queue))
     }
 
-    /// `api`: the API's router when it shares this listener (same address).
+    /// `api`: the API's router when it shares this listener (same address);
+    /// `meta`: the projection's reader (`--meta FILE`), for the relational
+    /// pages (without it they read the fixture).
     pub fn start(
         reader: av2_store::Reader,
         (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>),
         api: Option<axum::Router>,
+        meta: Option<Arc<av2_web::store_site::MetaReader>>,
     ) {
         let Some(addr) = arg("--web") else { return };
         let site_root = std::path::PathBuf::from(arg("--site-root").unwrap_or_else(|| "target/site".into()));
@@ -442,7 +445,13 @@ mod web {
             _ => Arc::new(av2_web::auth::NoSessions),
         };
         let rest = av2_web::fixture::FixtureSite::load().expect("fixture");
-        let site = Arc::new(StoreSite::new(reader, proofs, queue, rest));
+        let mut site = StoreSite::new(reader, proofs, queue, rest);
+        // The relational projection (--meta FILE): the leaderboards and the
+        // clubs come from it instead of the fixture.
+        if let Some(meta) = meta {
+            site = site.with_meta(meta);
+        }
+        let site = Arc::new(site);
         let state = av2_web::server::state(site, sessions, &site_root, &origin);
         std::thread::Builder::new()
             .name("av2-web".into())

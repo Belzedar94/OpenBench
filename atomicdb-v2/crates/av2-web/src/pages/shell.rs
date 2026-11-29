@@ -48,6 +48,8 @@ pub struct User {
     pub id: i64,
     pub username: String,
     pub is_staff: bool,
+    /// OpenBench `Profile.approver`: may moderate opening names.
+    pub approver: bool,
 }
 
 /// Who is looking, and where the sign-in links come back to.
@@ -335,6 +337,9 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
         document.cookie = "csrftoken=" + token + "; path=/; max-age=31449600; samesite=lax";
       }
       Array.prototype.forEach.call(document.querySelectorAll("input[name=csrfmiddlewaretoken]"), function (f) { f.value = token; });
+      // Pages whose scripts read the token from a data attribute (v1
+      // `data-csrf="{{ csrf_token }}"`: the Alice Atomic game).
+      Array.prototype.forEach.call(document.querySelectorAll("[data-csrf]"), function (e) { e.setAttribute("data-csrf", token); });
     } catch (_error) {}
   };
   window.atomicdbCsrf();
@@ -507,7 +512,11 @@ mod tests {
         let anon = identity_zone(&Identity::anonymous("/atomicdb/roots/?sort=name"));
         assert!(anon.contains("/login/?next=/atomicdb/roots/%3Fsort%3Dname"));
         assert!(!anon.contains("Account settings"));
-        let user = Identity { user: Some(User { id: 1, username: "a<b".into(), is_staff: false }), notices: None, next: "/x/".into() };
+        let user = Identity {
+            user: Some(User { id: 1, username: "a<b".into(), is_staff: false, approver: false }),
+            notices: None,
+            next: "/x/".into(),
+        };
         let z = identity_zone(&user);
         assert!(z.contains("a&lt;b") && z.contains("Account settings") && z.contains("Sign out"));
     }

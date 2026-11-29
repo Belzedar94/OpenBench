@@ -454,24 +454,231 @@ pub struct Leaderboard {
     pub all_time: Vec<ContributorRow>,
 }
 
-/// One active worker (v1 `active_workers.workers_page`).
+/// What a live worker is searching (v1 `active_workers._task_rows`): the
+/// line already readable, as on the home page's "Now analyzing".
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
-pub struct WorkerRow {
-    pub user: String,
-    pub machine: String,
-    pub threads: u32,
-    pub hash_mb: u32,
-    pub build: String,
-    /// What it searches now: the line label and the key.
-    pub line: Option<String>,
-    pub key: Option<String>,
-    pub budget: Option<u64>,
-    pub nps: Option<u64>,
+pub struct FleetTask {
+    pub key: String,
+    /// The declared route when it still holds (`?play=`), else empty.
+    #[serde(default)]
+    pub play: String,
+    pub san: String,
+    pub full: String,
+    pub budget: u64,
+    /// `USER`, `AUTO`, `FILL` (shown title-cased).
+    pub source: String,
+    /// When it was leased, worded (`3 minutes ago`).
+    #[serde(default)]
+    pub since: String,
+    /// `account`, `anonymous` or `server` (v1 `_requester`).
+    pub requester: String,
+    #[serde(default)]
+    pub requested_by: String,
+    /// Other accounts that joined the request (a count, never names).
+    #[serde(default)]
+    pub more: u32,
+    /// For `server`: `repair`, `sweep` or empty.
+    #[serde(default)]
+    pub reason: String,
 }
 
+/// One live worker (`WorkerPing` heard in the last `LIVE_SECONDS`), in v1
+/// `active_workers.live_pings` order: account (case-folded), then machine in
+/// natural order.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct FleetWorker {
+    pub machine: String,
+    pub owner: String,
+    /// Already capped at `MAX_REPORTED_THREADS`.
+    pub threads: u32,
+    #[serde(default)]
+    pub hash_mb: u64,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub build: Option<i64>,
+    #[serde(default)]
+    pub task: Option<FleetTask>,
+    /// Nodes per second over the searches finished in the last hour
+    /// (`contributors.speeds`), rounded; 0 when none finished.
+    #[serde(default)]
+    pub nps: u64,
+    #[serde(default)]
+    pub searches: u64,
+}
+
+/// A slot of the same accounts heard in the last day but not in the live
+/// window (v1 `active_workers.quiet_pings`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct QuietPing {
+    pub owner: String,
+    pub machine: String,
+    /// Last heartbeat, Unix seconds.
+    pub seen: i64,
+}
+
+/// The raw inputs of the workers page; the grouping by account and server
+/// (`active_workers._groups`, `_servers`) is `pages::workers`'s.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct WorkersView {
-    pub workers: Vec<WorkerRow>,
+    pub workers: Vec<FleetWorker>,
+    pub quiet: Vec<QuietPing>,
+    /// When it was measured (Unix seconds): the "last heard" words.
+    pub now: i64,
+}
+
+// ---------------------------------------------------------------- profile
+
+/// A request on a contributor's page (v1 `contributors._presented` plus the
+/// list's own fields).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ProfileTask {
+    pub key: String,
+    #[serde(default)]
+    pub play: String,
+    pub san: String,
+    pub full: String,
+    /// The opening of the line (waiting rows only).
+    #[serde(default)]
+    pub opening: String,
+    pub budget: u64,
+    // running rows
+    #[serde(default)]
+    pub machine: String,
+    #[serde(default)]
+    pub since: String,
+    #[serde(default)]
+    pub quiet: bool,
+    // waiting rows
+    #[serde(default)]
+    pub place: Option<u32>,
+    #[serde(default)]
+    pub when: String,
+    #[serde(default)]
+    pub task_id: u64,
+    #[serde(default)]
+    pub backers: u32,
+    #[serde(default)]
+    pub background: bool,
+    // served rows
+    #[serde(default)]
+    pub nodes: u64,
+}
+
+/// What a contributor's worker searches now.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Searching {
+    pub key: String,
+    #[serde(default)]
+    pub play: String,
+    pub san: String,
+    pub full: String,
+    pub budget: u64,
+}
+
+/// One row of a contributor's workers table (v1 `contributors._worker_rows`),
+/// in v1's order: online first, then most nodes, then machine.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ProfileWorker {
+    pub machine: String,
+    pub threads: u32,
+    #[serde(default)]
+    pub hash_mb: u64,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub build: Option<i64>,
+    pub online: bool,
+    /// Last heartbeat, worded.
+    pub seen: String,
+    pub nodes_24h: u64,
+    pub tasks_24h: u64,
+    pub nodes_all: u64,
+    pub tasks_all: u64,
+    pub nps: u64,
+    pub searches: u64,
+    #[serde(default)]
+    pub searching: Option<Searching>,
+}
+
+/// An opening name the account proposed.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ProfileSuggestion {
+    pub name: String,
+    #[serde(default)]
+    pub previous: String,
+    #[serde(default)]
+    pub edit: bool,
+    /// `approved`, `rejected`, `pending`.
+    pub status: String,
+    pub key: String,
+    pub san: String,
+    pub full: String,
+    pub when: String,
+}
+
+/// `contributors._rank`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Rank {
+    pub rank: usize,
+    pub of: usize,
+}
+
+/// A contributor's page (v1 `contributors.present`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ContributorView {
+    pub user: String,
+    pub requests_total: u64,
+    #[serde(default)]
+    pub leased: Vec<ProfileTask>,
+    #[serde(default)]
+    pub running_total: u64,
+    #[serde(default)]
+    pub pending: Vec<ProfileTask>,
+    #[serde(default)]
+    pub pending_more: u64,
+    #[serde(default)]
+    pub done: Vec<ProfileTask>,
+    #[serde(default)]
+    pub done_more: u64,
+    #[serde(default)]
+    pub workers: Vec<ProfileWorker>,
+    /// Workers left out of `workers` (the profile shows the ten most
+    /// recently seen; `user/<u>/workers/` loads them all).
+    #[serde(default)]
+    pub workers_more: usize,
+    #[serde(default)]
+    pub workers_total: usize,
+    pub nodes_24h: u64,
+    pub nodes_all: u64,
+    pub tasks_all: u64,
+    pub fleet_nodes_24h: u64,
+    /// Percent of the fleet's last 24 hours, one decimal.
+    pub fleet_share: f64,
+    pub rank_24h: Option<Rank>,
+    pub rank_all: Option<Rank>,
+    #[serde(default)]
+    pub suggestions: Vec<ProfileSuggestion>,
+    #[serde(default)]
+    pub suggestions_more: u64,
+    /// First contribution, Unix seconds.
+    pub first_at: Option<i64>,
+    /// Nodes per UTC day of the last 14 days, oldest first: `(day start in
+    /// Unix seconds, nodes)`; empty when the account has no machine.
+    #[serde(default)]
+    pub spark: Vec<(i64, u64)>,
+}
+
+/// One node club (v1 `contributors._measure_clubs`): the accounts whose
+/// highest club it is.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ClubView {
+    /// `1t`.
+    pub slug: String,
+    /// `1T club`.
+    pub label: String,
+    /// `(nodes, tasks, name)`, most nodes first, then by name.
+    pub members: Vec<(u64, u64, String)>,
 }
 
 /// The tree's headline numbers (v1 `metrics.tree_totals` + `activity_totals`).
@@ -663,6 +870,147 @@ pub struct HomeView {
     pub campaigns_proposed_total: usize,
 }
 
+// ---------------------------------------------------------------- settings
+
+/// One machine of the settings page (v1 `preferences.notification_settings`
+/// `workers`): its slot-free name and its own setting.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SettingsWorker {
+    pub machine: String,
+    /// `''` (as the account), `server` or `personal`.
+    #[serde(default)]
+    pub mode: String,
+    /// `''` follows the account, `0` is none, else a campaign id.
+    #[serde(default)]
+    pub campaign: String,
+    /// Last heartbeat, worded; empty when never seen lately.
+    #[serde(default)]
+    pub seen: String,
+    /// Seen in the last 30 days.
+    #[serde(default)]
+    pub recent: bool,
+}
+
+/// An account's settings (v1 `ContributorPref`, `WorkerServing`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct AccountSettings {
+    pub user: String,
+    pub notify_ready: bool,
+    pub lifo: bool,
+    /// `own`, `queue` or `others`.
+    pub serve_order: String,
+    pub serve_for: String,
+    pub serve_campaign: Option<i64>,
+    /// The campaigns a worker can follow (`_campaign_choices`): `(id, name)`.
+    #[serde(default)]
+    pub campaigns: Vec<(i64, String)>,
+    #[serde(default)]
+    pub workers: Vec<SettingsWorker>,
+}
+
+// ---------------------------------------------------------------- moderation
+
+/// An opening-name suggestion as the moderation page lists it.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SuggestionItem {
+    pub id: u64,
+    /// `NEW`, `EDIT`, `HIDE`, `DEL`.
+    pub kind: String,
+    #[serde(default)]
+    pub proposed_name: String,
+    #[serde(default)]
+    pub previous_name: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub suggested_by: String,
+    #[serde(default)]
+    pub ip: String,
+    /// Unix seconds.
+    pub created: i64,
+    /// `PENDING`, `APPROVED`, `REJECTED`.
+    pub status: String,
+    #[serde(default)]
+    pub resolved_by: String,
+    #[serde(default)]
+    pub resolved_at: Option<i64>,
+    pub key: String,
+    pub san: String,
+    pub full: String,
+    /// The name the position reads now, when it moved since the suggestion.
+    #[serde(default)]
+    pub drifted: String,
+    /// The move order the suggestion carries, in SAN.
+    #[serde(default)]
+    pub line_san: String,
+}
+
+/// A name under review (`OpeningNameFlag` with its tallies).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct FlagItem {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub named_by: String,
+    pub community: bool,
+    #[serde(default)]
+    pub catalogue: String,
+    pub key: String,
+    /// The name's link (its declared line when it has one).
+    pub url: String,
+    pub san: String,
+    pub full: String,
+    pub up: u64,
+    pub down: u64,
+    pub flagged_at: i64,
+    #[serde(default)]
+    pub poll_url: String,
+    #[serde(default)]
+    pub post_error: String,
+    #[serde(default)]
+    pub post_attempts: u32,
+    pub can_restore: bool,
+    pub can_remove: bool,
+    pub can_hide: bool,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct HiddenItem {
+    pub key: String,
+    pub name: String,
+    pub by: String,
+    pub at: Option<i64>,
+    pub san: String,
+    pub full: String,
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct RouteItem {
+    pub key: String,
+    pub name: String,
+    pub line_san: String,
+    pub url: String,
+    pub by: String,
+    pub at: Option<i64>,
+}
+
+/// The moderation page (v1 `views.suggestions`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SuggestionsView {
+    pub pending: Vec<SuggestionItem>,
+    pub pending_total: u64,
+    pub history: Vec<SuggestionItem>,
+    pub flags: Vec<FlagItem>,
+    pub flags_total: u64,
+    pub flag_min_votes: u32,
+    pub hidden: Vec<HiddenItem>,
+    pub hidden_total: u64,
+    pub routes: Vec<RouteItem>,
+    pub routes_total: u64,
+    /// v1 `SUGGESTION_NAME_MAX_CHARS`.
+    pub name_max: u32,
+}
+
 /// What a page depends on, for [`SiteRead::page_version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageKind {
@@ -675,6 +1023,9 @@ pub enum PageKind {
     Milestones,
     Campaigns,
     AccountQueue,
+    Workers,
+    Contributor,
+    Clubs,
     /// Pages that change only with a deploy (docs).
     Static,
 }
@@ -717,4 +1068,19 @@ pub trait SiteRead: Send + Sync {
     fn account_queue(&self, user: &str) -> Option<AccountQueue>;
     /// The live request of a position, as `api/live-request` returns it.
     fn live_request(&self, key: &str) -> Option<LiveRequest>;
+    /// The page of account `user` (v1 `contributors.present`), every worker
+    /// when `every_worker`; `None` when the account has no activity (no
+    /// worker, request or proposed name: v1 `contributors.has_activity`).
+    fn contributor(&self, user: &str, every_worker: bool) -> Option<ContributorView>;
+    /// The one account whose name matches `user` ignoring case, if exactly
+    /// one does (v1 `views._account_named_any_case`).
+    fn account_named_any_case(&self, _user: &str) -> Option<String> {
+        None
+    }
+    /// Every node club, highest first, with its members.
+    fn clubs(&self) -> Vec<ClubView>;
+    /// The settings of account `user` (every default without a row).
+    fn account_settings(&self, user: &str) -> AccountSettings;
+    /// The approvers' moderation page.
+    fn suggestions(&self) -> SuggestionsView;
 }

@@ -1,0 +1,188 @@
+//! v1 `notifications/settings/` (`preferences.notification_settings`,
+//! notification_settings.html, _worker_serving_row.html): the account's
+//! settings.  Signed-in only; the form posts to the same URL, which stays
+//! on Django (or v2's writer) for POST.
+
+use super::{Page, html};
+use crate::pages::shell::Meta;
+use crate::read::{AccountSettings, SettingsWorker};
+use leptos::prelude::*;
+
+/// v1 `preferences.WORKER_RECENT_DAYS`.
+pub const RECENT_DAYS: u32 = 30;
+
+/// v1 `preferences.SERVE_ORDER_NAMES`.
+pub fn serve_order_name(order: &str) -> &'static str {
+    match order {
+        "queue" => "Queue order",
+        "others" => "Others first",
+        _ => "Mine first",
+    }
+}
+
+/// v1 `preferences._worker_label`: `lesha-desk-atomicdb` -> `desk`.
+pub fn worker_label(user: &str, machine: &str) -> String {
+    let mut label = machine;
+    let prefix = format!("{user}-");
+    if label.starts_with(&prefix) && label.len() > prefix.len() {
+        label = &label[prefix.len()..];
+    }
+    if label.ends_with("-atomicdb") && label.len() > "-atomicdb".len() {
+        label = &label[..label.len() - "-atomicdb".len()];
+    }
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let l = squash(label);
+    if !l.is_empty() {
+        return l;
+    }
+    let m = squash(machine);
+    if m.is_empty() { "(no name)".into() } else { m }
+}
+
+fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
+    let label = worker_label(&s.user, &w.machine);
+    let order_name = serve_order_name(&s.serve_order);
+    let account_campaign =
+        s.serve_campaign.and_then(|id| s.campaigns.iter().find(|c| c.0 == id)).map(|c| c.1.clone()).unwrap_or_else(|| "no campaign".into());
+    let seen = if w.seen.is_empty() { "not seen lately".to_string() } else { format!("seen {}", w.seen) };
+    let options = s
+        .campaigns
+        .iter()
+        .map(|(id, name)| {
+            let id_s = id.to_string();
+            view! { <option value=id_s.clone() selected={w.campaign == id_s}>{name.clone()}</option> }
+        })
+        .collect_view();
+    view! {
+        <li>
+            <input type="hidden" name="worker" value=w.machine.clone()/>
+            <div class="worker-serving-head">
+                <span class="worker-serving-name" title=w.machine.clone()>{label.clone()}</span>" "
+                <span class="worker-serving-seen">{seen}</span>
+            </div>
+            <div class="worker-serving-picks">
+                <label class="worker-serving-pick"><span>"Order"</span>" "
+                    <select name=format!("mode:{}", w.machine) aria-label=format!("{label}: order")>
+                        <option value="" selected=w.mode.is_empty()>{format!("Same as account ({order_name})")}</option>
+                        <option value="server" selected={w.mode == "server"}>"Queue order"</option>
+                        <option value="personal" selected={w.mode == "personal"}>"Mine only"</option>
+                    </select></label>" "
+                <label class="worker-serving-pick"><span>"Campaign"</span>" "
+                    <select name=format!("campaign:{}", w.machine) aria-label=format!("{label}: campaign")>
+                        <option value="" selected=w.campaign.is_empty()>{format!("Same as account ({account_campaign})")}</option>
+                        <option value="0" selected={w.campaign == "0"}>"No campaign"</option>
+                        {options}
+                    </select></label>
+            </div>
+        </li>
+    }
+    .into_any()
+}
+
+pub fn render(s: AccountSettings, saved: bool) -> Page {
+    let body = html(move || {
+        let order = s.serve_order.clone();
+        let campaign = s.serve_campaign.map(|c| c.to_string()).unwrap_or_default();
+        let campaign_options = s
+            .campaigns
+            .iter()
+            .map(|(id, name)| {
+                let id_s = id.to_string();
+                view! { <option value=id_s.clone() selected={campaign == id_s}>{name.clone()}</option> }
+            })
+            .collect_view();
+        let recent: Vec<&SettingsWorker> = s.workers.iter().filter(|w| w.recent).collect();
+        let older: Vec<&SettingsWorker> = s.workers.iter().filter(|w| !w.recent).collect();
+        let per_machine = (!s.workers.is_empty()).then(|| {
+            let recent_list = if recent.is_empty() {
+                view! { <p class="acct-hint">{format!("No machine of yours has connected in the last {RECENT_DAYS} days.")}</p> }.into_any()
+            } else {
+                view! { <ul class="worker-serving-list">{recent.iter().map(|w| worker_row(w, &s)).collect_view()}</ul> }.into_any()
+            };
+            let older_list = (!older.is_empty()).then(|| {
+                view! {
+                    <details class="worker-serving-older">
+                        <summary>{format!("Older machines ({})", older.len())}</summary>
+                        <p class="acct-hint">{format!("Not seen in the last {RECENT_DAYS} days. Their settings apply again if they reconnect.")}</p>
+                        <ul class="worker-serving-list">{older.iter().map(|w| worker_row(w, &s)).collect_view()}</ul>
+                    </details>
+                }
+            });
+            view! {
+                <fieldset class="acct-group worker-serving">
+                    <legend>"Per machine"</legend>
+                    <p class="acct-hint acct-intro">"Each machine follows the account settings above unless you change it here."</p>
+                    <dl class="acct-defs">
+                        <dt>"Queue order"</dt><dd>"This machine takes the shared queue with no preference for you or the share list."</dd>
+                        <dt>"Mine only"</dt><dd>"Only your requests and the share list's, then the campaign. It waits idle when there is nothing of those."</dd>
+                    </dl>
+                    {recent_list}
+                    {older_list}
+                </fieldset>
+            }
+        });
+        let tick = saved.then(|| {
+            view! {
+                " "<span class="acct-saved" role="status" aria-label="Saved"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>
+            }
+        });
+        view! {
+            <h2 style="margin-top:0">"Account settings"</h2>
+            <form class="notif-settings acct-settings" method="post" action="/atomicdb/notifications/settings/">
+                <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                <fieldset class="acct-group">
+                    <legend>"My requests"</legend>
+                    <input type="hidden" name="ready" value="0"/>
+                    <label class="acct-check"><input type="checkbox" name="ready" value="1" id="notify-ready" checked=s.notify_ready/>
+                        " Notify me when my analyses are ready"</label>
+                    <p class="acct-hint acct-hint-check">"A notice under the bell each time a position you asked for has been analysed."</p>
+                    <input type="hidden" name="lifo" value="0"/>
+                    <label class="acct-check"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
+                        " Newest first in my queue"</label>
+                    <p class="acct-hint acct-hint-check">"Each new request goes ahead of your older ones. Other people's requests keep their turn."</p>
+                </fieldset>
+                <fieldset class="acct-group serve-order">
+                    <legend>"What my workers take first"</legend>
+                    <p class="acct-hint acct-intro">"Your workers always take people's requests before the server's own exploration work. This sets the order among the requests."</p>
+                    <div class="serve-order-choices">
+                        <label><input type="radio" name="serve_order" value="own" checked={order == "own"}/><span>"Mine first"</span></label>" "
+                        <label><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
+                        <label><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
+                    </div>
+                    <dl class="acct-defs">
+                        <dt>"Mine first"</dt><dd>"Your requests and the accounts you share with, then everyone else's."</dd>
+                        <dt>"Queue order"</dt><dd>"The shared queue as everyone sees it. Yours wait their turn and the share list is not used."</dd>
+                        <dt>"Others first"</dt><dd>"The accounts you share with, then everyone else's, yours last."</dd>
+                    </dl>
+                    <p class="acct-hint">"\"Your requests\" also covers positions you asked for that someone else had requested first, and the same goes for the accounts you share with."</p>
+                    <p class="serve-for"><label for="serve-for">"Share my workers with"</label>" "
+                        <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
+                            autocomplete="off" spellcheck="false" aria-describedby="serve-for-hint"/></p>
+                    <p class="acct-hint" id="serve-for-hint">"Their requests count like yours with Mine first and go before everyone with Others first. Write "<code>"anonymous"</code>" for requests made without an account."</p>
+                    <p class="serve-campaign"><label for="serve-campaign">"With no request to take, explore"</label>" "
+                        <select id="serve-campaign" name="serve_campaign" aria-describedby="serve-campaign-hint">
+                            <option value="0">"No campaign"</option>
+                            {campaign_options}
+                        </select></p>
+                    <p class="acct-hint" id="serve-campaign-hint">"When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work. With no campaign, or once it runs dry, they take the server's work in its usual order."</p>
+                </fieldset>
+                {per_machine}
+                <p class="acct-save"><button type="submit" class="reqbtn">"Save"</button>{tick}</p>
+            </form>
+        }
+    });
+    Page { meta: Meta { title: "Account settings \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_like_v1() {
+        assert_eq!(worker_label("lesha", "lesha-desk-atomicdb"), "desk");
+        assert_eq!(worker_label("lesha", "lesha-atomicdb"), "atomicdb");
+        assert_eq!(worker_label("lesha", "box  two\tthree"), "box two three");
+        assert_eq!(worker_label("lesha", "   "), "(no name)");
+    }
+}

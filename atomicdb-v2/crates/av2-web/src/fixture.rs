@@ -107,6 +107,28 @@ pub const HOME_JSON: &str = include_str!("../fixtures/home.json");
 pub const ROOTS_EXTRA_JSON: &str = include_str!("../fixtures/roots_extra.json");
 pub const MISC_JSON: &str = include_str!("../fixtures/misc.json");
 pub const ACCOUNT_QUEUES_JSON: &str = include_str!("../fixtures/account_queues.json");
+pub const PEOPLE_JSON: &str = include_str!("../fixtures/people.json");
+/// Made-up sample data for the signed-in pages (settings, moderation): no
+/// anonymous copy of them exists to read.
+pub const ACCOUNT_JSON: &str = include_str!("../fixtures/account.json");
+
+#[derive(Deserialize)]
+struct FxAccount {
+    settings: AccountSettings,
+    suggestions: SuggestionsView,
+}
+
+/// The workers page, one contributor page and the node clubs
+/// (`fixtures/build_people_fixture.py`).
+#[derive(Deserialize)]
+struct FxPeople {
+    now: i64,
+    workers: Vec<FleetWorker>,
+    quiet: Vec<QuietPing>,
+    contributors: Vec<ContributorView>,
+    every_worker: HashMap<String, Vec<ProfileWorker>>,
+    clubs: Vec<ClubView>,
+}
 
 #[derive(Deserialize)]
 struct FxQueues {
@@ -151,6 +173,8 @@ pub struct FixtureSite {
     roots_extra: FxRootsExtra,
     misc: FxMisc,
     queues: FxQueues,
+    people: FxPeople,
+    account: FxAccount,
     epoch: AtomicU64,
 }
 
@@ -178,6 +202,8 @@ impl FixtureSite {
             roots_extra: serde_json::from_str(ROOTS_EXTRA_JSON)?,
             misc: serde_json::from_str(MISC_JSON)?,
             queues: serde_json::from_str(ACCOUNT_QUEUES_JSON)?,
+            people: serde_json::from_str(PEOPLE_JSON)?,
+            account: serde_json::from_str(ACCOUNT_JSON)?,
             epoch: AtomicU64::new(1),
         })
     }
@@ -377,7 +403,7 @@ impl SiteRead for FixtureSite {
     }
 
     fn workers(&self) -> WorkersView {
-        WorkersView::default()
+        WorkersView { workers: self.people.workers.clone(), quiet: self.people.quiet.clone(), now: self.people.now }
     }
 
     fn totals(&self) -> TreeTotals {
@@ -428,6 +454,33 @@ impl SiteRead for FixtureSite {
 
     fn live_request(&self, _key: &str) -> Option<LiveRequest> {
         None
+    }
+
+    fn contributor(&self, user: &str, every_worker: bool) -> Option<ContributorView> {
+        let mut c = self.people.contributors.iter().find(|c| c.user == user)?.clone();
+        if every_worker && let Some(all) = self.people.every_worker.get(user) {
+            c.workers = all.clone();
+            c.workers_more = 0;
+        }
+        Some(c)
+    }
+
+    fn account_named_any_case(&self, user: &str) -> Option<String> {
+        let names: Vec<&String> = self.people.contributors.iter().map(|c| &c.user).filter(|u| u.eq_ignore_ascii_case(user)).collect();
+        (names.len() == 1).then(|| names[0].clone())
+    }
+
+    fn clubs(&self) -> Vec<ClubView> {
+        self.people.clubs.clone()
+    }
+
+    /// The sample account's settings, under the asked name.
+    fn account_settings(&self, user: &str) -> AccountSettings {
+        AccountSettings { user: user.to_string(), ..self.account.settings.clone() }
+    }
+
+    fn suggestions(&self) -> SuggestionsView {
+        self.account.suggestions.clone()
     }
 }
 

@@ -39,25 +39,25 @@ Abbreviations in the cache column:
 |---|---|---|---|---|---|---|
 | `` (home) | `home` l.6496 | home.html, _board, _contrib_rows | anon | SWR + VC | `metrics.tree_totals` and `activity_totals`; the start position with `_child_moves`; live `WorkerPing` and leased `AnalysisTask` (up to 5); up-next positions by priority; line labels and openings; `worker_metrics`; root pn/dn; campaign cards; leaderboard | **ported** (step 2): every v1 section except the staff-only campaign buttons |
 | `explore/<key>/` | `explore` l.9586 | explore.html, _board, missing | anon; signed in also marks notifications seen | none | Position (all fields); up to 8 parents; `?play=` route and lineage; `_child_moves` with search depth and pending marks; off-tree legal moves and SAN; opening (catalogue or community); won line / witness; raw analysis lines; provenance; request ladder; PV-verify lines; depth rungs (signed in); live request; queue bump and withdraw (own task); name suggestion; campaign credit | **ported** for anonymous visitors, with in-place navigation (section 2.8); signed-in parts todo |
-| `lite/` | `lite.lite` lite.py:161 | lite.html | anon | cache_page(15) | position by key or FEN; `_child_moves`; arrow move; won line SAN; first engine line | todo (easy: no JS) |
+| `lite/` | `lite.lite` lite.py:161 | lite.html | anon | cache_page(15) | position by key or FEN; `_child_moves`; arrow move; won line SAN; first engine line | **ported** (step 3) |
 | `map/` | `conquest_map` l.10128 | map.html | anon | cache_page(30) + VC | root key and FEN; `conquest-map.js` fetches `api/map/v1` | **ported** (static shell, v1 JS) |
 | `roots/` | `roots.roots_page` roots.py:932 | roots.html, _root_chart | anon | SWR + VC (30 s) | `WatchedKey`, `RootExtreme`, first-move table, named openings, `MainLineSnapshot` and daily history, `root_chart`, vote minimum, `?sort` | **ported** (step 2: chart, main line by day) |
 | `queue/` | `queue_page` l.7908 | queue.html, backlog box | anon | LFM | `lanes.queue_table` (per account: waiting, running, nodes, served, oldest, share); ingest backlog; propagation lag; nodes in the last hour; backlog box | **ported** (step 2: backlog box, adopt buttons for accounts; receipts todo) |
-| `queue/anonymous/` | `queue_anonymous` l.7963 | queue_anonymous.html | anon | LFM | `contributors.present_anonymous` | todo |
-| `queue/<user>/` | `queue_user` l.7972 | queue_user.html | anon (owner controls) | LFM | `contributors.present_queue`, own subscriptions | todo |
-| `user/<user>/` | `contributor` l.8345 | contributor.html | anon (owner controls) | none | worker pings, queue rows, fleet snapshot, suggestions, badges, sparkline | todo |
-| `user/<user>/workers/` (fragment) | `contributor_workers` l.8386 | _contributor_workers.html | anon | cache_page(30) | every `WorkerPing` of the account and the fleet snapshot | todo |
-| `workers/` | `active_workers.workers_page` active_workers.py:378 | workers.html, _workers_rows | anon | cache_page(15) + VC | live `WorkerPing`, current leases, speeds, line labels | todo (232 KB page, 0.4 to 1.9 s in v1) |
+| `queue/anonymous/` | `queue_anonymous` l.7963 | queue_anonymous.html | anon | LFM | `contributors.present_anonymous` | **ported** (step 3) |
+| `queue/<user>/` | `queue_user` l.7972 | queue_user.html | anon (owner controls) | LFM | `contributors.present_queue`, own subscriptions | **ported** (step 3; the subscriptions block todo) |
+| `user/<user>/` | `contributor` l.8345 | contributor.html | anon (owner controls) | none | worker pings, queue rows, fleet snapshot, suggestions, badges, sparkline | **ported** (step 4): owner controls post to v1 URLs |
+| `user/<user>/workers/` (fragment) | `contributor_workers` l.8386 | _contributor_workers.html | anon | cache_page(30) | every `WorkerPing` of the account and the fleet snapshot | **ported** (step 4) |
+| `workers/` | `active_workers.workers_page` active_workers.py:378 | workers.html, _workers_rows | anon | cache_page(15) + VC | live `WorkerPing`, current leases, speeds, line labels | **ported** (step 4) |
 | `contributors/` | `contributors_page` l.6694 | contributors.html | anon | cache_page(30) + VC | `contributors.leaderboard` (today, 24 h, all time) | **ported** |
-| `clubs/`, `clubs/<slug>/` | `clubs_page` l.6714 | clubs.html | anon | cache_page(30) + VC | `contributors.present_clubs` | todo |
+| `clubs/`, `clubs/<slug>/` | `clubs_page` l.6714 | clubs.html | anon | cache_page(30) + VC | `contributors.present_clubs` | **ported** (step 4) |
 | `milestones/` | `milestones_page` l.6731 | milestones.html | anon | cache_page(15) + VC | `DBEvent` feed (12 rows) | **ported** (step 2) |
 | `campaigns/` | `campaigns` l.8959 | campaigns.html | anon (staff buttons) | none | waiting `Campaign`s, reach, root pn/dn | **ported** (step 2; staff buttons todo) |
 | `docs/`, `docs/<slug>/` | `docs`, `docs_page` l.10094 | docs.html, docs/*.html | anon | cache_page(30) + VC | constants only | **ported** (step 2: v1 bodies extracted by `pages/docs/extract.py`) |
 | `notifications/` | `notifications_page` l.8077 | notifications.html | login | none | `RequestNotification` (50) | **ported** (step 2), and the bell in every header |
-| `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | todo |
-| `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | todo |
-| `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | todo (low traffic: last, decision W5) |
-| `method/`, `me/`, `user/<u>/queue/` | redirects | | | | | todo (trivial) |
+| `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | **ported** (step 4, GET; the form posts to Django) |
+| `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | **ported** (step 4, GET; the forms post to Django) |
+| `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | **ported** (step 4) except `play/<token>/` and the game API (`AliceGame` rows) |
+| `method/`, `me/`, `user/<u>/queue/` | redirects | | | | | **ported** (step 3) |
 | `sitemap.xml` | `sitemap` l.10150 | XML | anon | cache_page(3600) | catalogue and community keys present in the tree | **ported** (step 2) |
 
 ### 1.2 Write endpoints
@@ -522,6 +522,73 @@ default build and the pages' tests keep using the fixture. With it,
 directory (the start position and its 20 children, through
 `Store::batch()`/`commit`). It checks the rows, the order, SAN, the route,
 the parents and the page version, and renders the explorer page from it.
+
+### 2.10 The remaining pages (step 4)
+
+Step 4 ports every v1 AtomicDB page that was left, except the Alice Atomic
+game page and its API (below). Each page renders from a new `SiteRead`
+method that returns v1's data with v1's names; the page module does the
+formatting and, where v1 computes something from those rows, the same
+computation:
+
+| URL | `SiteRead` | Page module | Cache | v1 equivalent |
+|---|---|---|---|---|
+| `workers/` | `workers()`: the live pings with their task and speed, and the quiet slots of the same accounts | `pages::workers` (groups by account and server: `active_workers._groups`, `_servers`, `_natural`, `server_of`, ported) | `Fresh` | `cache_page(15)` |
+| `user/<u>/` | `contributor(u, every_worker)`; `account_named_any_case(u)` | `pages::contributor` (`_spark` geometry, `_badges`, `_queue_receipt`) | `PerAccount`: one shared copy per URL, plus one per account looking at its own page | none |
+| `user/<u>/workers/` | `contributor(u, true)` | `contributor::workers_table` (bare fragment) | `Fresh` | `cache_page(30)` |
+| `clubs/`, `clubs/<slug>/` | `clubs()` | `pages::clubs` (shared places on ties) | `Fresh` | `cache_page(30)` |
+| `notifications/settings/` | `account_settings(u)` | `pages::settings` (`_worker_label`, the serve-order names) | never cached (`private, no-store`) | none |
+| `suggestions/` | `suggestions()` | `pages::suggestions` (outcome sentences) | never cached | none |
+| `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` | none | `pages::fun` | `Static` (version 0) | `cache_page(30)` |
+
+**v1 rules kept.**
+
+- `user/<u>/`: a name typed in another case redirects to the account's page
+  when exactly one account matches; a name with no activity is a 404 ("No
+  AtomicDB activity under that name (yet)."), except for the visitor's own
+  account, whose page exists from the first visit; usernames are cut at 64
+  characters. The titles say "Your" only to the account itself, and only
+  there do the withdraw buttons, "Clear my queue" and the receipt of a queue
+  button (`?cancelled=<id>`, `?cleared=N&handed=M`, ...) appear.
+- `clubs/<slug>/`: the slug is lower-cased and cut at 16 characters; an
+  unknown one is a 404 ("There is no club with that name.").
+- `notifications/settings/`: anonymous visitors are sent to
+  `/login/?next=...`.
+- `suggestions/`: anonymous visitors go to `/login/`, accounts that are not
+  approvers to `/index/` (v1 `_approver_gate`). The session bridge now reads
+  `OpenBench_profile.approver` (`User.approver`).
+- The Alice Atomic page reads its CSRF token from `data-csrf`: the shell's
+  token script now fills `[data-csrf]` too (decision W2).
+
+**What stays on Django.** The forms of these pages post to v1's URLs, so
+nginx has to send the POSTs of `notifications/settings/` and `suggestions/`
+to Django while their GETs go to v2 (a `map` on `$request_method`; snippet in
+the step-4 PR). `fun/alice-atomic/play/<token>/` and `fun/alice-atomic/api/*`
+read and write `AliceGame` rows, which v2 does not have yet (the projection
+has an `alice_game` op): they stay on Django.
+
+**Data sources.** Every new method is answered by the fixture for now, in
+the `FixtureSite` and in `StoreSite` (through `rest`). The fixture comes from
+production pages read anonymously on 28-Nov-2026
+(`fixtures/build_people_fixture.py`: the workers page, Torom's page and
+workers fragment, the six clubs), plus `fixtures/account.json`, made up, for
+the two signed-in pages. The real sources, once `av2-projection` is merged:
+
+- `workers()`: `MetaReader::live_pings(now, LIVE_SECONDS)` and the quiet pings
+  of the same accounts (no helper yet: `WorkerPing` heard in the last day,
+  not in the live window), each ping's task from the queue copy
+  (`current_task_id`, else the tokenless lease of its machine) with its line
+  label from the graph, and the speeds (`contributors.speeds`).
+- `contributor()`: `MetaReader::contributor(u, now, every_worker)`; the places
+  of the waiting rows from the queue copy (`queue_ahead`); the line labels from
+  the graph; the "3 minutes ago" words with `time::ago` (Django's `timesince`,
+  ported).
+- `clubs()`: `MetaReader::clubs(now)` as it is.
+- `account_settings()`: `Pref` and `Serving` from the queue copy, the pings,
+  `notify_ready` from the projection, the open campaigns.
+- `suggestions()`: `MetaReader::suggestions`, `open_flags`,
+  `community_names`, `routes`, with line labels from the graph.
+
 ## 3. Build, run, test
 
 ```
@@ -624,11 +691,20 @@ and the inline request script) is about 15 KB brotli. See decision W3.
 - `StoreSite` and the av2-server `web` feature (section 2.9).
 - `av2_chess::san`.
 
-### Still to port after step 3
+### Step 4
 
-- **Pages:** `workers/`, `user/<u>/` and its workers fragment, `clubs/`,
-  `notifications/settings/`, `suggestions/`, `fun/*`. Production pages for
-  the user and fun views are saved for fixtures.
+- Ported: `workers/`, `user/<u>/` and its workers fragment, `clubs/` and
+  `clubs/<slug>/`, `notifications/settings/` (GET), `suggestions/` (GET),
+  `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` (section 2.10).
+- `User.approver` from `OpenBench_profile`; `time::timesince`/`ago` (Django's
+  `timesince` with depth 1).
+
+### Still to port after step 4
+
+- **Pages:** `fun/alice-atomic/play/<token>/` and the game API (`AliceGame`).
+  The approvers' "Suggestions (N)" link in the nav (v1 shows it on the home,
+  explorer, contributor and club pages): the nav is part of the shared cached
+  piece, so it needs a third splice point.
 - **The signed-in explorer:**
   - depth slider;
   - multi-select bar (v1 script #8);
