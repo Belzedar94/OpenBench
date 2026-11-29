@@ -334,7 +334,7 @@ impl Core {
 
 // ---------------------------------------------------------------- ext
 
-pub const EXT_SIZE: usize = 72;
+pub const EXT_SIZE: usize = 80;
 
 /// Unit of the two ladder fields: 1,000 nodes.  A budget is stored floored
 /// to the unit, which keeps every comparison against a ladder rung or a
@@ -364,6 +364,7 @@ pub const V1PRIO_FILE: &str = "v1prio.col";
 /// | 56 | 8 | `won_line` | blob: `won_line` text |
 /// | 64 | 4 | `ladder_bought` | max `budget_nodes` of the COMPLETED `AnalysisTask` rows (absorbed included) folded out of the queue, in `LADDER_UNIT`s, 0 = none (queue file Q-6.2) |
 /// | 68 | 4 | `ladder_searched` | the same over rows with `nodes_searched > 0` |
+/// | 72 | 8 | `searched_exact` | that same budget in exact nodes (`budget_nodes` as v1 stores it, e.g. 128,897,612), 0 = none: what `searched_nodes` shows (`Ext::searched_nodes`) |
 ///
 /// The two ladder fields are written by the writer for the queue
 /// (`av2-queue`, rows that no revive path can reach again) and by the loader
@@ -385,6 +386,8 @@ pub struct Ext {
     pub won_line: crate::graph::BlobRef,
     pub ladder_bought: u32,
     pub ladder_searched: u32,
+    /// The exact budget behind `ladder_searched` (0 = none).
+    pub searched_exact: u64,
 }
 
 impl Ext {
@@ -402,6 +405,7 @@ impl Ext {
         b[56..64].copy_from_slice(&self.won_line.0.to_le_bytes());
         b[64..68].copy_from_slice(&self.ladder_bought.to_le_bytes());
         b[68..72].copy_from_slice(&self.ladder_searched.to_le_bytes());
+        b[72..80].copy_from_slice(&self.searched_exact.to_le_bytes());
     }
 
     pub fn decode(b: &[u8]) -> Ext {
@@ -420,6 +424,7 @@ impl Ext {
             won_line: crate::graph::BlobRef(u64_at(56)),
             ladder_bought: u32_at(64),
             ladder_searched: u32_at(68),
+            searched_exact: u64_at(72),
         }
     }
 
@@ -431,6 +436,13 @@ impl Ext {
     /// A ladder field back in nodes (`None` for 0).
     pub fn ladder_nodes(units: u32) -> Option<u64> {
         (units != 0).then_some(units as u64 * LADDER_UNIT)
+    }
+
+    /// The deepest searched budget folded out of the queue, exact when known
+    /// (`searched_exact`), else from the ladder units (stores loaded before
+    /// the exact field, or written by a caller that only sets the units).
+    pub fn searched_nodes(&self) -> Option<u64> {
+        if self.searched_exact != 0 { Some(self.searched_exact) } else { Ext::ladder_nodes(self.ladder_searched) }
     }
 
     pub fn to_bytes(&self) -> [u8; EXT_SIZE] {
@@ -490,9 +502,12 @@ mod tests {
             passes: crate::graph::BlobRef(0),
             won_line: crate::graph::BlobRef(1 << 40),
             ladder_bought: 2_000_000,
-            ladder_searched: 128_000,
+            ladder_searched: 128_897,
+            searched_exact: 128_897_612,
         };
         assert_eq!(Ext::decode(&e.to_bytes()), e);
+        assert_eq!(e.searched_nodes(), Some(128_897_612));
+        assert_eq!(Ext { searched_exact: 0, ..e }.searched_nodes(), Some(128_897_000), "units only: floored");
         assert!(Ext::default().is_default());
         assert!(!e.is_default());
     }

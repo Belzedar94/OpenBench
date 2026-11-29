@@ -106,6 +106,7 @@ fn values(g: &dyn GraphRead, id: PosId, key: &Option<String>, edges_limit: usize
             "campaign_id": if e.campaign == 0 { Value::Null } else { json!(e.campaign) },
             "ladder_bought": e.ladder_bought,
             "ladder_searched": e.ladder_searched,
+            "searched_exact": e.searched_exact,
             "has_analysis": !e.analysis.is_none(),
             "has_passes": !e.passes.is_none(),
             "has_won_line": !e.won_line.is_none(),
