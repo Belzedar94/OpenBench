@@ -301,7 +301,29 @@ fn opening_line(e: &ExplorerView) -> Option<AnyView> {
     }
 }
 
-fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, String)>) -> impl IntoView + use<> {
+/// v1 `views.SUGGESTION_MESSAGES`: the notice of the suggestion box after
+/// `suggest/<key>/` (`?suggested=`).
+pub fn suggestion_message(outcome: &str) -> Option<&'static str> {
+    Some(match outcome {
+        "ok" => "Thanks: your name is queued for review.",
+        "duplicate" => "You already have a pending suggestion for this position.",
+        "updated" => "Thanks: your pending suggestion is updated.",
+        "rate-limited" => "Daily suggestion limit reached, try again tomorrow.",
+        "invalid" => "A name is 2 to 80 characters of ordinary text.",
+        "unchanged" => "That is already the name this position shows.",
+        "hide-ok" => "Thanks: your request to leave this position unnamed is queued for review.",
+        "hide-why" => "To leave this position unnamed, say why in the comment.",
+        "hide-unnamed" => "This position has no name of its own to hide.",
+        "line-invalid" => "The line has to be the moves from the start position to this one, in SAN or UCI, without repeating a position.",
+        _ => return None,
+    })
+}
+
+fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, String)>, suggested: &str) -> impl IntoView + use<> {
+    // v1 `suggest_message` / `suggest_ok`: the box opens on a refusal.
+    let suggest_message = suggestion_message(suggested);
+    let suggest_ok = matches!(suggested, "ok" | "hide-ok" | "updated");
+    let open_box = suggest_message.is_some() && !suggest_ok;
     let p = &e.pos;
     let white = p.white_to_move();
     let stm_char = if white { "w" } else { "b" };
@@ -369,7 +391,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
     };
     let is_pending = pending.is_some();
     let suggest = view! {
-        <details class="suggest-name">
+        <details class="suggest-name" open=open_box>
             {if is_pending {
                 view! { <summary title="Edit your pending suggestion for this position">"Edit your pending suggestion"</summary> }.into_any()
             } else {
@@ -379,6 +401,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                     </summary>
                 }.into_any()
             }}
+            {suggest_message.map(|m| view! { <p class=if suggest_ok { "suggest-status ok" } else { "suggest-status" }>{m}</p> })}
             {is_pending.then(|| view! { <p class="suggest-current dim">"Your suggestion is still waiting for review. Sending again replaces it."</p> })}
             {current.clone().map(|c| view! {
                 <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". An approver sees your correction next to it before deciding. To propose that this position have no name, empty the name and say why."</p>
@@ -513,15 +536,21 @@ pub struct Viewer {
 /// Render the explorer of one position reached by `route`, as an anonymous
 /// visitor sees it.
 pub fn render(e: ExplorerView, route: &[String]) -> Page {
-    Owner::new().with(|| render_inner(e, route, None))
+    Owner::new().with(|| render_inner(e, route, None, ""))
 }
 
 /// The same page for a signed-in visitor.
 pub fn render_for(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> Page {
-    Owner::new().with(|| render_inner(e, route, viewer))
+    Owner::new().with(|| render_inner(e, route, viewer, ""))
 }
 
-fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> Page {
+/// The page with the suggestion box's answer (`?suggested=<outcome>`, the
+/// redirect of `suggest/<key>/`).
+pub fn render_full(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, suggested: &str) -> Page {
+    Owner::new().with(|| render_inner(e, route, viewer, suggested))
+}
+
+fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, suggested: &str) -> Page {
     let p = e.pos.clone();
     let white = p.white_to_move();
     let stm: &'static str = if white { "w" } else { "b" };
@@ -633,7 +662,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> P
     let body = view! {
         {(!e.line.is_empty()).then(|| line_box(&e))}
         {opening_line(&e)}
-        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()))}
+        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), suggested)}
         <div class="cols" style="column-gap:1.1rem">
             <div class="board-col">
                 <Board props=board_props/>

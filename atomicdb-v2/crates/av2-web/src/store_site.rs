@@ -45,6 +45,45 @@ const SUBTREE_CAP: u32 = 78;
 /// v1 reads at most eight parents for the transpositions toggle.
 const MAX_PARENTS: usize = 8;
 
+/// v1 `name_flags_discord.DEFAULT_GUILD` and `DEFAULT_CHANNEL`
+/// (`#opening-names`): a flag's poll link (`message_url`).
+const DISCORD_GUILD: &str = "1532350146367586304";
+const DISCORD_NAMES_CHANNEL: &str = "1570156441153835039";
+
+/// v1 `name_votes.DEFAULT_MIN_VOTES` (`ATOMICDB_NAME_REVIEW_MIN_VOTES` unset).
+const NAME_REVIEW_MIN_VOTES: u32 = 4;
+
+/// v1 `name_votes.current_name`: the name a position shows, and whether a
+/// community name in force is what it shows.
+fn current_name(cat: &av2_view::openings::Catalog, key: &str) -> (Option<String>, bool) {
+    use av2_view::openings::OpeningNames;
+    if let Some(c) = av2_view::openings::in_force(cat, key) {
+        return (Some(c.name.clone()), true);
+    }
+    if cat.hidden(key) { (None, false) } else { (cat.catalog_name(key).map(str::to_string), false) }
+}
+
+/// v1 `name_votes.poll_url`: a flag's Discord poll, or `''`.
+fn poll_url(message_id: &str) -> String {
+    if message_id.is_empty() {
+        return String::new();
+    }
+    format!("https://discord.com/channels/{DISCORD_GUILD}/{DISCORD_NAMES_CHANNEL}/{message_id}")
+}
+/// v1 `opening_routes.san_text`: a stored line (comma-separated UCI) as
+/// numbered SAN from the start position; `''` when it does not replay.
+fn san_text(line: &str) -> String {
+    let mut fen = av2_chess::start_fen();
+    let mut sans = Vec::new();
+    for u in line.split(',') {
+        let (Ok(s), Ok(next)) = (av2_chess::san(&fen, u), av2_chess::apply_move(&fen, u)) else { return String::new() };
+        sans.push(s);
+        fen = next;
+    }
+    let toks: Vec<&str> = sans.iter().map(String::as_str).collect();
+    av2_view::roots::numbered(&toks)
+}
+
 /// A read copy of the writer's queue, published after each commit (see
 /// `docs/web.md`, "Running inside av2-server"), with its generation.
 #[derive(Default)]
@@ -192,6 +231,203 @@ impl StoreSite {
             return Some(c.name.clone());
         }
         if cat.hidden(key) { None } else { cat.catalog_name(key).map(str::to_string) }
+    }
+
+    /// The names in force now: the catalogue (with its reference lines,
+    /// from `with_names`) and the projection's community layer and hides.
+    fn names_now(&self, m: &MetaReader) -> Option<(av2_view::openings::Catalog, av2_projection::query::CommunityNames)> {
+        use av2_view::openings::{Catalog, CommunityName};
+        let mut cat = self
+            .names
+            .as_ref()
+            .map(|n| {
+                let c = n();
+                Catalog { names: c.names.clone(), lines: c.lines.clone(), ..Catalog::default() }
+            })
+            .unwrap_or_default();
+        let community = m.community_names().ok()?;
+        for (k, e) in &community.names {
+            cat.community.insert(k.clone(), CommunityName::from_v1(&e.name, &e.kind, &e.suggested_by));
+        }
+        cat.hidden = community.hidden.keys().cloned().collect();
+        Some((cat, community))
+    }
+
+    /// v1 `name_vote_views.votes` from the projection.
+    fn name_votes_from(&self, m: &MetaReader, voter: Option<&str>) -> Option<NameVotes> {
+        use av2_view::openings::OpeningNames;
+        let (cat, _) = self.names_now(m)?;
+        // `name_votes.current_names`: the catalogue's names not hidden, and
+        // the community names in force.
+        let mut current: std::collections::BTreeMap<String, String> =
+            cat.names.iter().filter(|(k, _)| !cat.hidden(k)).map(|(k, n)| (k.clone(), n.clone())).collect();
+        for k in cat.community.keys() {
+            if let Some(e) = av2_view::openings::in_force(&cat, k) {
+                current.insert(k.clone(), e.name.clone());
+            }
+        }
+        let shown = |k: &str, n: &str| current.get(k).is_some_and(|c| c == n);
+        let votes = m.name_tallies().ok()?.into_iter().filter(|((k, n), _)| shown(k, n)).map(|((k, _), t)| (k, t)).collect();
+        let mine = match voter {
+            Some(v) => m
+                .name_votes_of(v)
+                .ok()?
+                .into_iter()
+                .filter(|(k, n, _)| shown(k, n))
+                .map(|(k, _, value)| (k, if value > 0 { "up" } else { "down" }.to_string()))
+                .collect(),
+            None => Default::default(),
+        };
+        let under_review = m
+            .open_flag_rows()
+            .ok()?
+            .into_iter()
+            .filter(|f| shown(&f.key, &f.name))
+            .map(|f| (f.key, poll_url(&f.discord_message_id)))
+            .collect();
+        Some(NameVotes { votes, mine, under_review, min_votes: NAME_REVIEW_MIN_VOTES })
+    }
+
+    /// The moderation page from the projection (`SiteRead::suggestions`).
+    fn moderation(&self, m: &MetaReader) -> Option<SuggestionsView> {
+        use av2_view::openings::OpeningNames;
+        // v1 `views.SUGGESTION_MODERATION_PAGE`, the history's 20,
+        // `name_vote_views.FLAGS_SHOWN`, `HIDDEN_SHOWN`, `ROUTES_SHOWN`.
+        const PENDING: usize = 100;
+        const HISTORY: usize = 20;
+        const FLAGS: usize = 100;
+        const HIDDEN: usize = 100;
+        const ROUTES: usize = 200;
+        let (cat, community) = self.names_now(m)?;
+        let current = |key: &str| current_name(&cat, key);
+        let (pending, resolved) = m.moderation_suggestions(PENDING, HISTORY).ok()?;
+        let flags_all = m.open_flag_rows().ok()?;
+        let routes = m.routes().ok()?;
+        let tallies = m.name_tallies().ok()?;
+        let declared: av2_view::routes::Declared =
+            routes.iter().map(|r| (r.key.clone(), r.line.split(',').filter(|u| !u.is_empty()).map(str::to_string).collect())).collect();
+        let names: &dyn OpeningNames = &cat;
+        let labels = |v: &dyn GraphRead, key: &str| -> (String, String) {
+            Self::lookup(v, key)
+                .and_then(|id| av2_view::lineage::line_reading(v, id, av2_view::lineage::PREVIEW_PLIES, Some(names)))
+                .map(|r| (r.preview, r.full))
+                .unwrap_or_default()
+        };
+        let secs = |ms: i64| ms / 1000;
+        Some(self.reader.read(|v| {
+            let item = |(r, ip): &(av2_projection::query::SuggestionRow, String), live: bool| {
+                let (preview, full) = labels(v, &r.key);
+                let mut drifted = String::new();
+                // The "current" of the row is the name when it was proposed:
+                // a pending EDIT or HIDE whose name moved says so.
+                if live && (r.kind == "EDIT" || r.kind == "HIDE") {
+                    let now = current(&r.key).0;
+                    if now.as_deref().unwrap_or("") != r.previous_name {
+                        drifted = now.unwrap_or_else(|| "(no name)".into());
+                    }
+                }
+                SuggestionItem {
+                    id: r.id,
+                    kind: r.kind.clone(),
+                    proposed_name: r.proposed_name.clone(),
+                    previous_name: r.previous_name.clone(),
+                    comment: r.comment.clone(),
+                    suggested_by: r.suggested_by.clone(),
+                    ip: ip.clone(),
+                    created: secs(r.created),
+                    status: r.status.clone(),
+                    resolved_by: r.resolved_by.clone(),
+                    resolved_at: r.resolved_at.map(secs),
+                    key: r.key.clone(),
+                    san: if preview.is_empty() { "start position".into() } else { preview },
+                    full: if full.is_empty() { "start position".into() } else { full },
+                    drifted,
+                    line_san: if r.line.is_empty() { String::new() } else { san_text(&r.line) },
+                }
+            };
+            // `flags_context`: the shown name's tallies, most decided first.
+            let mut flags: Vec<FlagItem> = flags_all
+                .iter()
+                .take(FLAGS)
+                .map(|f| {
+                    let (name, community) = current(&f.key);
+                    let (up, down) = name.as_ref().and_then(|n| tallies.get(&(f.key.clone(), n.clone()))).copied().unwrap_or((0, 0));
+                    let (preview, full) = labels(v, &f.key);
+                    let catalogue = cat.catalog_name(&f.key).unwrap_or("").to_string();
+                    FlagItem {
+                        id: f.id,
+                        name: f.name.clone(),
+                        named_by: f.named_by.clone(),
+                        community,
+                        can_restore: community && !catalogue.is_empty() && Some(&catalogue) != name.as_ref(),
+                        can_remove: community,
+                        can_hide: name.is_some(),
+                        catalogue,
+                        key: f.key.clone(),
+                        url: av2_view::routes::name_url(&f.key, &cat, &declared),
+                        san: if preview.is_empty() { f.key.chars().take(12).collect() } else { preview },
+                        full,
+                        up,
+                        down,
+                        flagged_at: secs(f.flagged_at),
+                        poll_url: if f.discord_message_id.is_empty() { String::new() } else { poll_url(&f.discord_message_id) },
+                        post_error: f.post_error.clone(),
+                        post_attempts: f.post_attempts.max(0) as u32,
+                    }
+                })
+                .collect();
+            flags.sort_by_key(|f| (-(f.down as i64 - f.up as i64), f.flagged_at));
+            // `hidden_context`: newest first, undated last.
+            let mut hidden: Vec<(&String, &av2_projection::query::HiddenEntry)> = community.hidden.iter().collect();
+            hidden
+                .sort_by(|a, b| (b.1.approved_at.is_some(), b.1.approved_at, b.0).cmp(&(a.1.approved_at.is_some(), a.1.approved_at, a.0)));
+            let hidden_items = hidden
+                .iter()
+                .take(HIDDEN)
+                .map(|(k, h)| {
+                    let (preview, full) = labels(v, k);
+                    HiddenItem {
+                        key: (*k).clone(),
+                        name: h.previous.clone(),
+                        by: h.approved_by.clone(),
+                        at: h.approved_at.map(secs),
+                        san: if preview.is_empty() { k.chars().take(12).collect() } else { preview },
+                        full,
+                    }
+                })
+                .collect();
+            // `routes_context`: newest first.
+            let mut by_date: Vec<&av2_projection::query::Route> = routes.iter().collect();
+            by_date.sort_by_key(|r| std::cmp::Reverse(r.set_at));
+            let route_items = by_date
+                .iter()
+                .take(ROUTES)
+                .map(|r| {
+                    let line: Vec<String> = r.line.split(',').map(str::to_string).collect();
+                    RouteItem {
+                        key: r.key.clone(),
+                        name: current(&r.key).0.unwrap_or_default(),
+                        line_san: if r.line_san.is_empty() { r.line.clone() } else { r.line_san.clone() },
+                        url: av2_view::routes::explore_url(&r.key, Some(&line)),
+                        by: r.set_by.clone(),
+                        at: Some(secs(r.set_at)),
+                    }
+                })
+                .collect();
+            SuggestionsView {
+                pending: pending.iter().map(|r| item(r, true)).collect(),
+                pending_total: m.pending_suggestions_count().unwrap_or(pending.len() as u64),
+                history: resolved.iter().map(|r| item(r, false)).collect(),
+                flags_total: flags_all.len() as u64,
+                flags,
+                flag_min_votes: NAME_REVIEW_MIN_VOTES,
+                hidden_total: community.hidden.len() as u64,
+                hidden: hidden_items,
+                routes_total: routes.len() as u64,
+                routes: route_items,
+                name_max: 80,
+            }
+        }))
     }
 
     /// `f` of the fixture, or the empty value without one.
@@ -1268,9 +1504,28 @@ impl SiteRead for StoreSite {
         }
     }
 
-    /// Projection (D7: suggestions, flags, hidden names, routes).
+    /// Projection (the people door's name tables, #430): v1 `views.suggestions`
+    /// with `name_vote_views.flags_context`, `hidden_context` and
+    /// `routes_context`.  Names read through `with_names` (catalogue and
+    /// community layer); line labels from the graph.
     fn suggestions(&self) -> SuggestionsView {
-        self.rest(|f| f.suggestions())
+        let Some(m) = &self.meta else { return self.rest(|f| f.suggestions()) };
+        self.moderation(m).unwrap_or_default()
+    }
+
+    /// Projection (`name_tallies`, `name_votes_of`, `open_flag_rows`).
+    fn name_votes(&self, voter: Option<&str>) -> NameVotes {
+        self.meta
+            .as_ref()
+            .and_then(|m| self.name_votes_from(m, voter))
+            .unwrap_or(NameVotes { min_votes: NAME_REVIEW_MIN_VOTES, ..NameVotes::default() })
+    }
+
+    fn validated_play(&self, key: &str, raw: &str) -> Option<Vec<String>> {
+        if raw.is_empty() {
+            return None;
+        }
+        self.reader.read(|v| av2_view::lineage::validated_route(v, raw, key)).map(|(steps, _)| steps.into_iter().map(|s| s.uci).collect())
     }
 }
 
@@ -1722,5 +1977,126 @@ mod tests {
         assert_eq!(rows.iter().map(|c| (c.id, c.title.as_str(), c.votes)).collect::<Vec<_>>(), [(8, "Nc3 line", 2), (7, "Nf3 line", 1)]);
         assert_eq!((rows[0].root_key.as_str(), rows[0].line_shown.as_str(), rows[0].proposed_by.as_str()), (root.as_str(), "1.Nf3", "eve"));
         done(site, s, dir);
+    }
+
+    /// The moderation page's rows come from the projection (#430's name
+    /// tables): pending oldest first with a drifted name, the history, a
+    /// flag with the shown name's tallies, a hidden name and a declared line.
+    #[test]
+    fn moderation_rows_from_the_projection() {
+        use av2_facts::meta::{Meta, MetaOp};
+        let (s, dir) = store();
+        let db = dir.join("meta.sqlite");
+        let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
+        let key = |u: &str| av2_chess::key_of(&av2_chess::apply_move(&av2_chess::start_fen(), u).unwrap()).to_hex();
+        let (nf3, e3, h3) = (key("g1f3"), key("e2e3"), key("h2h3"));
+        let t0 = 1_795_856_400_000_i64;
+        let suggest = |id: u64, k: &str, name: &str, kind: &str, previous: &str, line: &str| {
+            Meta::new(
+                t0 + id as i64 * 1000,
+                MetaOp::NameSuggest {
+                    id: Some(id),
+                    key: k.into(),
+                    proposed_name: name.into(),
+                    kind: kind.into(),
+                    previous_name: previous.into(),
+                    comment: "why".into(),
+                    suggested_by: String::new(),
+                    ip: "10.0.0.7".into(),
+                    line: line.into(),
+                },
+            )
+            .to_fact()
+        };
+        let resolve = |id: u64| {
+            Meta::new(
+                t0 + 10_000 + id as i64,
+                MetaOp::NameResolve { id, status: "APPROVED".into(), resolved_by: "boss".into(), kind: None },
+            )
+            .to_fact()
+        };
+        p.apply_frame(
+            1,
+            &[
+                suggest(1, &e3, "Test Opening", "NEW", "", ""),
+                suggest(2, &h3, "", "HIDE", "Old Name", ""),
+                suggest(3, &nf3, "Zukertort", "EDIT", "Reti", "g1f3"),
+                suggest(4, &e3, "Newer Name", "NEW", "", ""),
+            ],
+        )
+        .unwrap();
+        p.apply_frame(
+            2,
+            &[
+                resolve(1),
+                resolve(2),
+                Meta::new(
+                    t0 + 20_000,
+                    MetaOp::RouteSet { key: e3.clone(), line: "e2e3".into(), line_san: "1. e3".into(), set_by: "boss".into() },
+                )
+                .to_fact(),
+                Meta::new(
+                    t0 + 21_000,
+                    MetaOp::NameVote {
+                        key: e3.clone(),
+                        voter: "t:x".into(),
+                        name: "Test Opening".into(),
+                        value: -1,
+                        ip: None,
+                        minted: false,
+                    },
+                )
+                .to_fact(),
+                Meta::new(
+                    t0 + 22_000,
+                    MetaOp::NameFlag {
+                        id: Some(9),
+                        key: e3.clone(),
+                        name: "Test Opening".into(),
+                        catalogue_name: String::new(),
+                        named_by: "lesha".into(),
+                        community: true,
+                        up: 0,
+                        down: 1,
+                    },
+                )
+                .to_fact(),
+            ],
+        )
+        .unwrap();
+        p.commit().unwrap();
+        drop(p);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let v = site.suggestions();
+        assert_eq!(v.pending.iter().map(|r| r.id).collect::<Vec<_>>(), [3, 4], "oldest first");
+        assert_eq!(v.pending_total, 2);
+        let z = &v.pending[0];
+        assert_eq!((z.ip.as_str(), z.created, z.line_san.as_str()), ("10.0.0.7", (t0 + 3000) / 1000, "1. Nf3"));
+        assert_eq!(z.drifted, "(no name)", "proposed against Reti, the position shows no name now");
+        assert!(z.san.contains("Nf3"), "{}", z.san);
+        assert_eq!(v.history.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1], "most recently resolved first");
+        assert_eq!(v.flags.len(), 1);
+        let f = &v.flags[0];
+        assert_eq!((f.id, f.down, f.up, f.community, f.can_remove, f.can_hide, f.can_restore), (9, 1, 0, true, true, true, false));
+        assert_eq!((f.named_by.as_str(), f.url.as_str()), ("lesha", format!("/atomicdb/explore/{e3}/?play=e2e3").as_str()));
+        assert_eq!(
+            v.hidden.iter().map(|h| (h.key.as_str(), h.name.as_str(), h.by.as_str())).collect::<Vec<_>>(),
+            [(h3.as_str(), "Old Name", "boss")]
+        );
+        assert_eq!(v.routes.len(), 1);
+        assert_eq!((v.routes[0].name.as_str(), v.routes[0].line_san.as_str()), ("Test Opening", "1. e3"));
+        // The page renders them.
+        let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new());
+        assert!(page.body.contains("Zukertort") && page.body.contains("Test Opening") && page.body.contains("Old Name"));
+        assert_eq!(site.suggestions_pending(), 2);
+        // `names/votes/`: the tally of the name shown, the voter's own vote, the review.
+        let nv = site.name_votes(Some("t:x"));
+        assert_eq!(nv.votes.get(&e3), Some(&(0, 1)));
+        assert_eq!(nv.mine.get(&e3).map(String::as_str), Some("down"));
+        assert_eq!(nv.under_review.get(&e3).map(String::as_str), Some(""));
+        assert!(site.name_votes(None).mine.is_empty());
+        assert_eq!(nv.min_votes, 4);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

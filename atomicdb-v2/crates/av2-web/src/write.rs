@@ -92,6 +92,42 @@ pub enum MetaWrite {
     CampaignVote { campaign: u64, token: String, name: String },
 }
 
+/// A moderation or campaign door (`people_doors.rs`): the raw form fields
+/// and what v1's view read from the request, handed to the writer's people
+/// door (`av2_server::people::PeopleInput` of the same names), which
+/// normalises, validates and answers v1's outcome word.  The writer adds the
+/// time, the campaign root's `line_san` and, for a declared line, the clicks
+/// that make its positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeopleWrite {
+    /// `suggest/<key>/`: `account` is `''` for an anonymous visitor.
+    Suggest { key: String, name: String, comment: String, line: String, account: String, ip: String },
+    /// `suggestions/` POST: `approve` / `reject`.
+    Moderate { approver: String, suggestion: Option<u64>, action: String },
+    /// `suggestions/flags/`.
+    ReviewFlag { approver: String, ip: String, flag: Option<u64>, action: String, name: String },
+    /// `suggestions/hide/` (`hide`, `show`); `position` as typed (a key or
+    /// an explorer link).
+    HideName { approver: String, ip: String, position: String, comment: String, action: String },
+    /// `suggestions/line/`.
+    DeclareLine { approver: String, position: String, line: String, clear: bool },
+    /// `names/vote/<key>/`: `voter` is `name_votes.voter_for`, `merge_voter`
+    /// the signed-in visitor's earlier cookie identity.
+    NameVote { key: String, choice: String, voter: String, ip: String, minted: bool, merge_voter: Option<String>, toggle: bool },
+    /// `campaign/propose/`: `proposed_by` is `_campaign_credit`.
+    ProposeCampaign { key: String, title: String, proposed_by: String, token: String, minted: bool, ip: String },
+    /// `campaign/<id>/state/`: `staff` is the session's `is_staff`.
+    CampaignAction { campaign: u64, action: String, staff: bool },
+}
+
+/// The people door's answer: v1's outcome word, and v1's JSON where the
+/// door has one (name votes, campaigns).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeopleAnswer {
+    pub status: String,
+    pub data: Option<serde_json::Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriteError {
     /// The writer is busy or stopping: 503 with `Retry-After`.
@@ -120,6 +156,10 @@ pub trait SiteWrite: Send + Sync {
     /// writer input.
     fn alice_game(&self, _token: &str) -> Option<(av2_alice::Game, char)> {
         None
+    }
+    /// The moderation and campaign doors (`people_doors.rs`).
+    fn people(&self, _w: PeopleWrite) -> Result<PeopleAnswer, WriteError> {
+        Err(WriteError::Unsupported)
     }
 }
 

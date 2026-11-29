@@ -563,6 +563,23 @@ pub struct Flag {
     pub down: i64,
 }
 
+/// An open `OpeningNameFlag` as the moderation page lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FlagRow {
+    pub id: u64,
+    pub key: String,
+    pub name: String,
+    pub catalogue_name: String,
+    pub named_by: String,
+    pub community: bool,
+    pub up: i64,
+    pub down: i64,
+    pub flagged_at: i64,
+    pub discord_message_id: String,
+    pub post_attempts: i64,
+    pub post_error: String,
+}
+
 /// `OpeningRoute`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Route {
@@ -1412,6 +1429,67 @@ impl MetaReader {
 
     pub fn pending_suggestions_count(&self) -> Result<u64> {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM name_suggestion WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64))
+    }
+
+    /// The moderation page's suggestions (v1 `views.suggestions`): the
+    /// PENDING rows oldest first (at most `pending`), and the resolved ones
+    /// most recently resolved first (at most `history`), each with its
+    /// address.
+    #[allow(clippy::type_complexity)]
+    pub fn moderation_suggestions(
+        &self,
+        pending: usize,
+        history: usize,
+    ) -> Result<(Vec<(SuggestionRow, String)>, Vec<(SuggestionRow, String)>)> {
+        self.with(|c| {
+            let rows = |sql: &str, limit: usize| -> Result<Vec<(SuggestionRow, String)>> {
+                c.prepare_cached(&format!("SELECT {SUGGESTION_COLS}, ip FROM name_suggestion WHERE {sql} LIMIT ?1"))?
+                    .query_map(params![limit as i64], |r| Ok((suggestion_row(r)?, r.get(12)?)))?
+                    .collect()
+            };
+            // Postgres sorts NULLs first in a descending order (v1 `-resolved_at`).
+            Ok((
+                rows("status = 'PENDING' ORDER BY created, id", pending)?,
+                rows("status <> 'PENDING' ORDER BY resolved_at IS NOT NULL, resolved_at DESC, id DESC", history)?,
+            ))
+        })
+    }
+
+    /// One voter's votes: `(key, name, value)` (v1 `name_votes.votes_of`).
+    pub fn name_votes_of(&self, voter: &str) -> Result<Vec<(String, String, i64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, name, value FROM name_vote WHERE voter = ?1 ORDER BY key")?
+                .query_map(params![voter], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
+    }
+
+    /// The open flags with what the moderation page shows of them, oldest
+    /// first (v1 `name_votes.open_flags`).
+    pub fn open_flag_rows(&self) -> Result<Vec<FlagRow>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, key, name, catalogue_name, named_by, community, up, down, flagged_at, discord_message_id, post_attempts, post_error
+                 FROM name_flag WHERE resolved_at IS NULL ORDER BY flagged_at, id",
+            )?
+            .query_map([], |r| {
+                Ok(FlagRow {
+                    id: r.get::<_, i64>(0)? as u64,
+                    key: r.get(1)?,
+                    name: r.get(2)?,
+                    catalogue_name: r.get(3)?,
+                    named_by: r.get(4)?,
+                    community: r.get::<_, i64>(5)? != 0,
+                    up: r.get(6)?,
+                    down: r.get(7)?,
+                    flagged_at: r.get(8)?,
+                    discord_message_id: r.get(9)?,
+                    post_attempts: r.get(10)?,
+                    post_error: r.get(11)?,
+                })
+            })?
+            .collect()
+        })
     }
 
     pub fn routes(&self) -> Result<Vec<Route>> {

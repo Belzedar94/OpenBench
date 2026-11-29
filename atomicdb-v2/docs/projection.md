@@ -296,6 +296,7 @@ supplies:
 | `community_names()` | `community_names._load` (names in force, hidden; latest approval wins) |
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
+| `moderation_suggestions(pending, history)`, `open_flag_rows()`, `name_votes_of(voter)` | the moderation page's rows (`views.suggestions`, `flags_context`): suggestions with their address, open flags with their poll and post fields, one voter's votes (`names/votes/`) |
 | `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
 | `alice_games()` | every `AliceGame` row, for `PeopleState::load` |
 | `progress_latest()`, `progress_since(ms)`, `main_line_latest()`, `main_line_by_day(days)`, `root_extremes()`, `root_records(key)`, `watched_keys()` | roots page, home counters, root chart |
