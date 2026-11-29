@@ -318,7 +318,7 @@ fn people_ops() {
         ip: "1.2.3.4".into(),
         line: String::new(),
     };
-    let resolve = |id: u64, at: i64| meta(at, MetaOp::NameResolve { id, status: "APPROVED".into(), resolved_by: "mod".into() });
+    let resolve = |id: u64, at: i64| meta(at, MetaOp::NameResolve { id, status: "APPROVED".into(), resolved_by: "mod".into(), kind: None });
     let frames = vec![
         vec![meta(
             T0,

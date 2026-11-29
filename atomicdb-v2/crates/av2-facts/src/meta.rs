@@ -98,11 +98,32 @@ pub enum MetaOp {
         #[serde(default)]
         line: String,
     },
+    /// The author re-sent a PENDING suggestion: its text, kind, the name it
+    /// corrects and its line are rewritten (`created`, `ip`, `suggested_by`
+    /// stay; `views.suggest_opening_name`, `suggested=updated`).
+    NameSuggestEdit {
+        id: u64,
+        #[serde(default)]
+        proposed_name: String,
+        #[serde(default = "new_kind")]
+        kind: String,
+        #[serde(default)]
+        previous_name: String,
+        #[serde(default)]
+        comment: String,
+        #[serde(default)]
+        line: String,
+    },
     /// A suggestion approved or rejected (`APPROVED`, `REJECTED`).
     NameResolve {
         id: u64,
         status: String,
         resolved_by: String,
+        /// The kind the approval wrote, when it changed it (a NEW approved
+        /// where the catalogue's name is hidden becomes an EDIT,
+        /// `name_votes.resolve_suggestion`).
+        #[serde(default)]
+        kind: Option<String>,
     },
     /// `OpeningRoute` written (upsert by key).
     RouteSet {

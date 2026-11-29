@@ -52,10 +52,10 @@ may derive it.
 | `RequestLog` | **dropped** from the projection | | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The log keeps every request input with its address. |
 | `ApiRequestLog` | **dropped** | | Write-only since the cap was removed (17-Aug). The log keeps every request input. A cap that comes back will be writer state. |
 | `RequestNotification` | projection | derived on landing; meta `notices_seen` | Section 4. |
-| `OpeningNameSuggestion` | projection | meta `name_suggest`, `name_resolve` | |
-| `OpeningRoute` | projection | meta `route_set`, `route_clear` | |
-| `OpeningNameVote` | projection | meta `name_vote`, `name_unvote` | |
-| `OpeningNameFlag` | projection | meta `name_flag`, `name_flag_update` | |
+| `OpeningNameSuggestion` | writer state (moderation) + mirror | meta `name_suggest`, `name_suggest_edit`, `name_resolve` | The moderation decides from the rows (`moderation.rs`). |
+| `OpeningRoute` | writer state (moderation) + mirror | meta `route_set`, `route_clear` | |
+| `OpeningNameVote` | writer state (moderation) + mirror | meta `name_vote`, `name_unvote` | Tallies, caps and the review flag are decided from the rows. |
+| `OpeningNameFlag` | writer state (moderation) + mirror | meta `name_flag`, `name_flag_update` | The Discord poster's fields stay logged as given. |
 | `WorkerPing` | writer state (queue) + mirror | queue `Delta::Ping` | |
 | `ProgressSnapshot` | projection | meta `progress` (measured by the writer) | Stored as a JSON row with v1's column names. |
 | `MainLineSnapshot` | projection | meta `main_line` | |
@@ -170,9 +170,44 @@ Every other op is logged as given: `notices_seen`, `notify_pref`, the
 HTTP layer has already validated those, as v1's views do. An op this build
 does not know answers `unsupported`.
 
+**v1's moderation and community doors** (`moderation.rs`). v1 decides these
+inside one transaction from the rows' current state: a PENDING suggestion, an
+open flag, the approvals that make the names in force, the votes on a name,
+the routes. So those four tables are writer state too (`PeopleState::names`).
+
+Each input takes the raw form fields, the account, the address and the voter
+token, normalises and validates them as v1's view did, and answers v1's
+outcome word (and v1's JSON where the door has one):
+
+| Input | v1 | Outcomes |
+|---|---|---|
+| `Suggest` | `suggest/<key>/` | `ok`, `hide-ok`, `updated`, `duplicate`, `rate-limited`, `invalid`, `unchanged`, `hide-why`, `hide-unnamed`, `line-invalid`, `missing` (404); words in `moderation::suggestion_message` |
+| `Moderate` | `suggestions/` POST | `APPROVED` / `REJECTED` (a NEW over a visible catalogue name is rejected; over a hidden one it becomes an EDIT), `ignored` |
+| `ReviewFlag` | `suggestions/flags/` | `kept`, `restored`, `removed`, `renamed`, `hidden`, `invalid`, `moved`, `done` |
+| `HideName` | `suggestions/hide/` | `hidden`, `shown`, `unnamed`, `not-hidden`, `invalid` |
+| `DeclareLine` | `suggestions/line/` | `set`, `cleared`, `unchanged`, `invalid`, `elsewhere`, `unnamed`, `missing` |
+| `NameVote` | `names/vote/<key>/` | `data` = `{status, up, down, mine, under_review}`, with status `voted`, `withdrawn`, `unnamed`, `invalid` or `rate-limited`; the review flag is born here |
+| `ProposeCampaign` | `campaign/propose/` | `data` = `{status, id}`, with status `ok`, `exists`, `rate-limited`, `unknown-position` or `name-taken` |
+| `VoteCampaign` | `campaign/<id>/vote/` | `data` = `{status, votes}`, with status `voted`, `already` or `unknown-campaign` |
+| `CampaignAction` | `campaign/<id>/state/` | `data` = v1's JSON, with status `activated` (plus `tagged` and `visited`), `paused`, `done`, `forbidden`, `unknown-campaign` or `bad-action` |
+
+The approver gate (`Profile.approver`) and the campaign owner gate
+(`is_staff`, passed as `staff`) are checked by the handler from the Django
+session, as in v1. The caller also does two things:
+
+- **Campaign label.** It computes `line_san`, the root's lineage label,
+  where the labels are read.
+- **Positions along a declared line.** It creates them first, with one
+  `Door::Click` per ply. v1's `set_route` clicks them in the same
+  transaction.
+
+v1's last-resort campaign name ends in a random suffix. Here the suffix is
+derived from `now`, so a replay gives the same name.
+
 At startup, once the projection has caught up with the log, the writer
-reloads its state with `PeopleState::load(&meta_reader)`. Facts logged after
-that are applied with `PeopleState::replay`.
+reloads its state with `PeopleState::load(&meta_reader)` (the moderation
+tables included). Facts logged after that are applied with
+`PeopleState::replay`.
 
 **Other `Opaque` kinds the projector reads:**
 

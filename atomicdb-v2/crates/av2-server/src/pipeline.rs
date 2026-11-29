@@ -982,7 +982,7 @@ impl Rules for PipelineRules {
                 }
                 PipelineInput::People(p) => {
                     now = now.max(p.now());
-                    PipelineOutput::People(self.people_door(p, facts))
+                    PipelineOutput::People(self.people_door(g, p, facts))
                 }
             };
             out.push(o);

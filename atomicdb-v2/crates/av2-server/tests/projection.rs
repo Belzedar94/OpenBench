@@ -103,13 +103,19 @@ fn people_writes_reach_the_projection() {
         a => panic!("{:?}", a.output),
     };
     let m = |op: MetaOp| PeopleInput::Meta { now: NOW, op };
+    // A campaign needs its root in the tree (v1's `unknown-position`).
+    let start = av2_chess::start_fen();
+    let new = av2_expand::NewPosition::from_fen(&start).unwrap();
+    svc.submit_wait(PipelineInput::Door(Box::new(Door::Create { now: NOW, new, campaign: None, moves: Vec::new() }))).unwrap();
+    let root = svc.reader().read(|v| av2_projection::key_from_graph(v, 0)).unwrap();
     let (o, _) = send(PeopleInput::ProposeCampaign {
         now: NOW,
-        name: "Nf3 line".into(),
-        root: k('a'),
-        line_san: "1.Nf3".into(),
+        key: root.clone(),
+        title: "Nf3 line".into(),
+        line_san: "start position".into(),
         proposed_by: "eve".into(),
         token: "tok".into(),
+        minted: false,
         ip: String::new(),
     });
     let id = o.campaign.unwrap();
@@ -135,7 +141,7 @@ fn people_writes_reach_the_projection() {
         ip: "1.2.3.4".into(),
         line: String::new(),
     }));
-    send(m(MetaOp::NameResolve { id: 1, status: "APPROVED".into(), resolved_by: "mod".into() }));
+    send(m(MetaOp::NameResolve { id: 1, status: "APPROVED".into(), resolved_by: "mod".into(), kind: None }));
     let (o, seq) = send(PeopleInput::notices_seen(NOW, "alice", Some(&k('b'))));
     assert!(o.logged());
 
