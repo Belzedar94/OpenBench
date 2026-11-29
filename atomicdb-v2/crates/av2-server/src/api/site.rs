@@ -41,22 +41,12 @@ pub const OPENING_ANCHOR_SALT: &str = "atomicdb.explorer.opening-anchor.v1";
 pub const OPENING_ANCHOR_MAX_CHARS: usize = 1024;
 pub const OPENING_ANCHOR_PLAY_PREFIX: &str = "signed-opening.";
 /// `views.PLAY_ROUTE_TOO_LONG`.
-pub const PLAY_ROUTE_TOO_LONG: &str =
-    "move path is too long: a link carries at most 64 plies. Open the position without ?play= instead";
+pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at most 64 plies. Open the position without ?play= instead";
 
 /// The paths of the site doors (under `/atomicdb/`), for the listener that
 /// routes them here.
-pub const DOOR_PREFIXES: [&str; 9] = [
-    "request",
-    "request-unexplored",
-    "request-moves",
-    "pv-verify",
-    "goto",
-    "fen",
-    "backed-source",
-    "proven-line-end",
-    "borrowed-source",
-];
+pub const DOOR_PREFIXES: [&str; 9] =
+    ["request", "request-unexplored", "request-moves", "pv-verify", "goto", "fen", "backed-source", "proven-line-end", "borrowed-source"];
 
 /// Is this one of the site doors' paths?
 pub fn is_site_door(path: &str) -> bool {
@@ -585,11 +575,8 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         return json(400, vec![("status", Json::str("too-many")), ("cap", Json::Int(MULTI_REQUEST_CAP as i64))]);
     }
     let raw_route = f.str("route").trim().to_string();
-    let explicit = if raw_route.is_empty() {
-        None
-    } else {
-        st.reader.read(|g| validated_play_route(g, Some(&raw_route), key)).ok().flatten()
-    };
+    let explicit =
+        if raw_route.is_empty() { None } else { st.reader.read(|g| validated_play_route(g, Some(&raw_route), key)).ok().flatten() };
     let route = if explicit.is_some() { raw_route } else { String::new() };
     let line = explicit.or_else(|| st.reader.read(|g| canonical_route(g, pos)));
     let on_line: Vec<Key> = line.map(|l| l.keys.iter().filter_map(|k| Key::from_hex(k).ok()).collect()).unwrap_or_default();
@@ -874,7 +861,8 @@ fn lookup_key(st: &ApiState, key: &str) -> Option<OpeningAt> {
     if names.hidden.contains(key) || !names.names.contains_key(key) {
         return None;
     }
-    let ply = st.opening_index.as_ref().and_then(|i| i.ply(key)).unwrap_or_else(|| names.lines.get(key).map(|l| l.len() as i64).unwrap_or(0));
+    let ply =
+        st.opening_index.as_ref().and_then(|i| i.ply(key)).unwrap_or_else(|| names.lines.get(key).map(|l| l.len() as i64).unwrap_or(0));
     Some(OpeningAt { key: key.to_string(), matched_ply: ply })
 }
 
@@ -917,7 +905,8 @@ fn validated_anchor(st: &ApiState, raw: Option<&str>, target: &str) -> Option<(O
     let o = v.as_object()?;
     let mut keys: Vec<&str> = o.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    if keys != ["matched_ply", "opening", "route_ply", "target", "v"] || o["v"].as_i64() != Some(1) || o["target"].as_str() != Some(target) {
+    if keys != ["matched_ply", "opening", "route_ply", "target", "v"] || o["v"].as_i64() != Some(1) || o["target"].as_str() != Some(target)
+    {
         return None;
     }
     let opening = o["opening"].as_str()?;
@@ -1116,10 +1105,8 @@ fn borrowed_writer(g: &dyn GraphRead, parent: PosId, e: &av2_model::Edge) -> (Po
         g.children(p, &mut edges);
         let pp = av2_view::source::Pos::load(g, p);
         let values = av2_view::moves::own_line_values(av2_view::moves::last_analysis(g, &pp).as_ref());
-        let hit = edges
-            .iter()
-            .filter(|x| x.child == e.child)
-            .any(|x| values.get(&x.mv.to_uci()).is_some_and(|vs| vs.contains(&(value as f64))));
+        let hit =
+            edges.iter().filter(|x| x.child == e.child).any(|x| values.get(&x.mv.to_uci()).is_some_and(|vs| vs.contains(&(value as f64))));
         if hit {
             writers.push((-(pp.ext.nodes_invested as i64), pp.key.clone(), p));
         }
@@ -1133,7 +1120,12 @@ fn borrowed_writer(g: &dyn GraphRead, parent: PosId, e: &av2_model::Edge) -> (Po
 /// `GET|HEAD /atomicdb/borrowed-source/<key>/<uci>/` (`views.borrowed_source`).
 fn borrowed_source(st: &ApiState, req: &Req, key: &str, uci: &str) -> Resp {
     if req.method != "GET" && req.method != "HEAD" {
-        return Resp { status: 405, content_type: "text/html; charset=utf-8".into(), headers: vec![("Allow".into(), "GET, HEAD".into())], body: Vec::new() };
+        return Resp {
+            status: 405,
+            content_type: "text/html; charset=utf-8".into(),
+            headers: vec![("Allow".into(), "GET, HEAD".into())],
+            body: Vec::new(),
+        };
     }
     let found = st.reader.read(|g| {
         let id = by_key(g, key)?;
@@ -1160,9 +1152,7 @@ pub struct PositionError {
 
 fn movetext_re() -> &'static regex::Regex {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| {
-        regex::Regex::new(r"^\[|(^|\s)\d+\.|(^|\s)[O0]-[O0]|^[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?[+#]?(\s|$)").unwrap()
-    })
+    R.get_or_init(|| regex::Regex::new(r"^\[|(^|\s)\d+\.|(^|\s)[O0]-[O0]|^[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?[+#]?(\s|$)").unwrap())
 }
 
 /// `_looks_like_movetext(raw)`.
@@ -1192,7 +1182,8 @@ fn public_pgn(raw: &str) -> Result<String, PositionError> {
         Some(h) => {
             let fen = public_fen(h).map_err(|e| err(&e.reason, format!("FEN header: {}", e.detail)))?;
             let fields: Vec<&str> = h.split_whitespace().collect();
-            let n = fields.get(5).filter(|f| f.bytes().all(|b| b.is_ascii_digit()) && !f.is_empty()).and_then(|f| f.parse().ok()).unwrap_or(1);
+            let n =
+                fields.get(5).filter(|f| f.bytes().all(|b| b.is_ascii_digit()) && !f.is_empty()).and_then(|f| f.parse().ok()).unwrap_or(1);
             (fen, n.max(1))
         }
     };
@@ -1210,7 +1201,10 @@ fn public_pgn(raw: &str) -> Result<String, PositionError> {
         let black = fen.split_whitespace().nth(1) == Some("b");
         let Some(uci) = av2_view::routes::uci_for_san(&fen, token) else {
             let side = if black { "Black" } else { "White" };
-            return Err(err("pgn-move", format!("move {number} for {side} (\"{token}\") is not a legal atomic move at that point of the line")));
+            return Err(err(
+                "pgn-move",
+                format!("move {number} for {side} (\"{token}\") is not a legal atomic move at that point of the line"),
+            ));
         };
         if black {
             number += 1;
@@ -1367,7 +1361,8 @@ fn declared_routes(st: &ApiState) -> HashMap<String, (Vec<String>, String)> {
         .map(|rows| {
             rows.into_iter()
                 .map(|r| {
-                    let moves = r.line.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).map(str::to_string).collect();
+                    let moves =
+                        r.line.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).map(str::to_string).collect();
                     (r.key, (moves, r.line_san))
                 })
                 .collect()

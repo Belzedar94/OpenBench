@@ -638,3 +638,104 @@ fn opaque_kinds_of_the_pipeline_and_the_follower() {
     let skipped: i64 = c.query_row("SELECT COUNT(*) FROM skipped", [], |r| r.get(0)).unwrap();
     assert_eq!(skipped, 0);
 }
+
+/// What the hourly capture reads of the projection (`capture_atomicdb_progress`
+/// and `metrics`): the task aggregate over the whole history (a PENDING row
+/// the queue withdraws is deleted, as v1 deletes it), the event counts, the
+/// closures by source, and the visitor close latency from the first request
+/// (the queue's `req:` receipts) to the closure.
+#[test]
+fn the_hourly_capture_reads_v1s_numbers() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let now = T0 + 10 * 86_400_000;
+    let mut frames = lifecycle(1, 1, "alice", "m", "bob", 3_000, now - 3_600_000);
+    // A PENDING row retried twice, a LEASED one retried once.
+    let mut a = Task::new(2, 2, 0, 1_000, now - 600_000);
+    a.attempts = 3;
+    let mut b = Task::new(3, 3, 0, 1_000, now - 600_000);
+    b.state = TState::Leased;
+    b.attempts = 2;
+    // Two rows the queue drops: a PENDING one (v1 deletes it) and a
+    // COMPLETED one out of its window (history: it stays).
+    let w = Task::new(4, 4, 0, 1_000, now - 600_000);
+    let mut old = Task::new(5, 5, 0, 1_000, now - 9 * 86_400_000);
+    old.state = TState::Completed;
+    old.nodes_searched = 700;
+    old.elapsed = 1.5;
+    old.completed = Some(now - 9 * 86_400_000);
+    frames.push(vec![queue(now - 600_000, "request", vec![task_delta(&a), task_delta(&b), task_delta(&w), task_delta(&old)])]);
+    frames.push(vec![queue(now - 500_000, "sweep", vec![Delta::DropTask { id: 4 }, Delta::DropTask { id: 5 }])]);
+    // First requests: position 10 twice (the earlier one counts, an IPv6
+    // address too), 11 after its closure, 12 never.
+    let receipt = |ip: &str, pos: u64, at: i64| Delta::Receipt { key: format!("req:{ip}:{pos}"), at };
+    frames.push(vec![queue(
+        now - 400_000,
+        "request",
+        vec![
+            receipt("1.2.3.4", 10, now - 300_000),
+            receipt("::1", 10, now - 360_500),
+            receipt("1.2.3.4", 11, now - 1_000),
+            receipt("1.2.3.4", 13, now - 30_000),
+            Delta::Receipt { key: "cap:alice".into(), at: now },
+        ],
+    )]);
+    let closed = |at: i64, k: u64, source: &str| {
+        vec![
+            Fact::Clock(Clock { ms: at }),
+            Fact::Closure(Closure {
+                key: key(k),
+                status: "WHITE_WIN".into(),
+                closure: "MINIMAX".into(),
+                proof: String::new(),
+                source: source.into(),
+                task: None,
+                account: String::new(),
+                engine_sha: String::new(),
+                extra: vec![],
+            }),
+        ]
+    };
+    frames.push(closed(now - 60_000, 10, "USER"));
+    frames.push(closed(now - 30_000, 11, "AUTO"));
+    frames.push(closed(now - 20_000, 12, "USER"));
+    frames.push(closed(now - 10_000, 13, "NONE"));
+    // A closure older than the window, and a second (re-)closure of 10.
+    frames.push(closed(now - 8 * 86_400_000, 14, "USER"));
+    frames.push(closed(now - 5_000, 10, "USER"));
+    frames.push(vec![Fact::Opaque(Opaque { kind: "TB_REJECTED".into(), data: RawJson(r#"{"key":"k"}"#.into()) })]);
+    frames.push(vec![
+        meta(
+            now,
+            MetaOp::Progress {
+                row: serde_json::from_value(serde_json::json!({"bucket_start": now - 7_200_000, "positions_expanded": 9})).unwrap(),
+            },
+        ),
+        meta(
+            now,
+            MetaOp::Progress {
+                row: serde_json::from_value(serde_json::json!({"bucket_start": now - 3_600_000, "positions_expanded": null})).unwrap(),
+            },
+        ),
+    ]);
+    apply_all(&mut p, &frames);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("m.sqlite");
+    p.conn().execute("VACUUM INTO ?1", [db.to_str().unwrap()]).unwrap();
+    let r = MetaReader::open(&db).unwrap();
+    let t = r.task_totals().unwrap();
+    assert_eq!((t.engine_nodes_total, t.engine_seconds_total, t.analyses_completed), (3_700, 51.5, 2));
+    assert_eq!((t.tasks_pending, t.tasks_leased, t.tasks_retried, t.lease_retries_total), (1, 1, 2, 3));
+    assert_eq!(r.event_count("TB_REJECTED").unwrap(), 1);
+    let by = r.closures_by_source().unwrap();
+    assert_eq!((by[&Some("USER".to_string())], by[&Some("AUTO".to_string())], by[&Some("NONE".to_string())]), (4, 1, 1));
+    // 10: first requested 300.5 s before the closure that counts (its
+    // oldest in the window), truncated to 300; 13: 20 s; 11 was requested
+    // after it closed, 12 never.
+    assert_eq!(r.human_close_latency(now).unwrap(), ((300 + 20) / 2, 2));
+    assert_eq!(r.human_close_latency(now + 8 * 86_400_000).unwrap(), (0, 0)); // the window has no closure
+    // The breakdown was measured 2 h ago, not 1 h ago.
+    assert!(r.progress_breakdown_between(now - 3 * 3_600_000, now).unwrap());
+    assert!(!r.progress_breakdown_between(now - 7_200_000, now).unwrap());
+    assert!(r.progress_at(now - 3_600_000).unwrap() && !r.progress_at(now).unwrap());
+    assert!(!r.main_line_at(now).unwrap());
+}

@@ -37,7 +37,7 @@ may derive it.
 | `CampaignVote` | projection; the writer keeps the count | meta `campaign_vote`, `campaign_unvote` | `Campaign.votes` is recounted, never incremented (v1 docstring). |
 | `ContributorPref` | writer state (queue `Pref`) + mirror | queue `Delta::Pref`; meta `notify_pref` | `notify_ready` is not in the queue's `Pref`: only notifications read it, so it is a meta op. `serve_others_first` is kept equal to `serve_order == "others"`. |
 | `WorkerServing` | writer state (queue) + mirror | queue `Delta::Serving` | `mode` `account` is written `''` as in v1. |
-| `AnalysisTask` | writer (live rows) + projection (**whole history**) | queue `Delta::Task` | The queue forgets old rows (`DropTask`). The projection keeps every row; that history is what contributors, queues and served lists read. No lease token or session is projected. |
+| `AnalysisTask` | writer (live rows) + projection (**whole history**) | queue `Delta::Task` | The queue forgets old rows (`DropTask`). The projection keeps every row except a PENDING row the queue drops, which v1 deletes (`sweep.withdraw_pending`) and the projection deletes too; that history is what contributors, queues and served lists read. No lease token or session is projected. |
 | `ProofCampaign` | writer configuration (av2-proof) + mirror | meta `proof_campaign` | |
 | `ProofNode` | **dropped** | | D5: proof numbers are computed in memory. |
 | `IngestJob` | **dropped** | | The raw payload is the queue `submit` input / `SearchLanded` fact, in the log and the archive. The "write backlog" of the queue page becomes the writer's input-queue depth, a metric. |
@@ -49,7 +49,7 @@ may derive it.
 | `PendingClaim` | projection | meta `claim_stored`, `claim_refuted`; `Closure` facts | `CONFIRMED`/`CONTRADICTED` are derived from the closure (v1 `_resolve_pending_claims`). |
 | `ClosureProvenance` | projection | `Closure` facts | One row per key; the latest closure wins (v1 `_record_provenance`). |
 | `PlannerShadowCycle`, `PlannerShadowPick` | **dropped** | | v1's planner shadow tooling. Nothing reads them, and v2 has no shadow planner. |
-| `RequestLog` | **dropped** from the projection | | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The log keeps every request input with its address. |
+| `RequestLog` | projection, **reduced** to `request_first(key, first)` | queue `Delta::Receipt` `req:<ip>:<pos>` | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The only reader of the table, `metrics.human_close_latency`, asks for the first request of a position: the projection keeps that (`MIN`), imported as `MIN(created)` per position. The log keeps every request input with its address. |
 | `ApiRequestLog` | **dropped** | | Write-only since the cap was removed (17-Aug). The log keeps every request input. A cap that comes back will be writer state. |
 | `RequestNotification` | projection | derived on landing; meta `notices_seen` | Section 4. |
 | `OpeningNameSuggestion` | writer state (moderation) + mirror | meta `name_suggest`, `name_suggest_edit`, `name_resolve` | The moderation decides from the rows (`moderation.rs`). |
@@ -57,10 +57,10 @@ may derive it.
 | `OpeningNameVote` | writer state (moderation) + mirror | meta `name_vote`, `name_unvote` | Tallies, caps and the review flag are decided from the rows. |
 | `OpeningNameFlag` | writer state (moderation) + mirror | meta `name_flag`, `name_flag_update` | The Discord poster's fields stay logged as given. |
 | `WorkerPing` | writer state (queue) + mirror | queue `Delta::Ping` | |
-| `ProgressSnapshot` | projection | meta `progress` (measured by the writer) | Stored as a JSON row with v1's column names. |
-| `MainLineSnapshot` | projection | meta `main_line` | |
-| `RootExtreme` | projection | meta `root_extreme` | The writer sees every value change of a watched key and replaces v1's Postgres trigger. |
-| `RootRecord` | projection | meta `root_record` | |
+| `ProgressSnapshot` | projection | meta `progress` (measured beside the writer, section 6.1) | Stored as a JSON row with v1's column names. |
+| `MainLineSnapshot` | projection | meta `main_line` (section 6.1) | |
+| `RootExtreme` | projection | meta `root_extreme` (section 6.1) | v1's Postgres trigger sees every change; the measurer folds the values in every 10 s instead (v1's `fold_extremes`). |
+| `RootRecord` | projection | meta `root_record` (section 6.1) | |
 | `WatchedKey` | writer state + mirror | meta `watch_key` | The extremes need the list. |
 | `AliceGame` | writer state (people door, `alice.rs`) + mirror | meta `alice_game` (whole-row upsert) | Each game request is decided against the rows (v1 locks the row); a change logs the whole row. |
 | `BacklogItem` | writer state (queue, Q-6.42) + mirror | queue `Delta::BacklogItem` | The queue names the position by id; the projection stores the key. |
@@ -344,11 +344,54 @@ the tail then reports `Gap`.
 **Schema changes.** Bump `SCHEMA_VERSION` and rebuild. A view is not
 migrated.
 
+## 6.1 The hourly capture (`av2_server::measure`)
+
+v1 has one hourly job, `capture_atomicdb_progress` (systemd
+`openbench-atomicdb-progress.timer`, `*:03:00`), and a Postgres trigger on
+`Position`. Before the cut-over the v1 follower mirrors their rows. After
+it, `av2-server --rules pipeline --meta FILE --measure` runs the measurer:
+a thread that reads the committed graph in short slices
+(`Reader::read`, 65,536 positions a read), the projection and the proof
+tables, and hands its rows to the writer as people-door `Meta` ops
+(`progress`, `main_line`, `watch_key`, `root_extreme`, `root_record`).
+Never run it while the follower writes the same rows.
+
+Every hour, from minute 3 (and at start-up if the hour is not captured
+yet, like the timer's `Persistent=true`), in v1's order:
+
+1. `ProgressSnapshot`, once per UTC hour.
+   - **Positions.** Total, unknown and closed in every row. The breakdown
+     (expanded, closures, trust) only when no capture of the 24 hours
+     before measured it; NULL otherwise.
+   - **Tasks.** The `task` aggregate over the whole history.
+   - **Workers.** `worker_metrics`; `active_nps` is the reported sum.
+   - **Proof.** The headline campaign's root pn/dn and its frontier
+     statistics, read under the proofs' read lock.
+   - **Events.** `TB_REJECTED` count; `NODE_CLOSED` by source.
+   - **Visitor close.** `human_close_latency`, from `request_first`.
+2. `MainLineSnapshot`: `walk_main_line` from the start position.
+3. The watch list (`sync_watched_keys`) and the extremes (`fold_extremes`).
+4. `RootRecord`: the start position's best, when it differs from the newest
+   record.
+
+Checked against production on 29-Nov, inside one repeatable-read snapshot:
+the task aggregate and the visitor close median and samples equal v1's
+`_other_values`. Only the float sum of `engine_seconds_total` differs, in
+the last digits (summation order).
+
+**Where it differs from v1:**
+- **Extremes.** v1's trigger sees every change. The measurer looks every
+  10 s (v1's own path for a database without the trigger), so a value that
+  comes and goes between two looks is missed, and a change is stamped with
+  the look that saw it.
+- **Watch list.** v1 watches an approved name's position inside the
+  approval (`watch_approved`). Here it joins at the next look (10 s), with
+  its extremes row started then.
 ## 7. Migration import
 
 1. On a **restored backup** (never the live box), run
    `psql -d atomicdb -f atomicdb-v2/sql/export.sql`. This PR adds every
-   AnalysisTask (without lease tokens), DBEvent, RequestNotification, the
+   AnalysisTask (without lease tokens), DBEvent, the first request of each position (RequestLog), RequestNotification, the
    name tables, backlog, snapshots, root tables and AliceGame.
 2. `av2-projection import --csv DIR --db meta.sqlite --seq N`, where `N` is
    the sequence number of the v2 log's genesis frame. The import:

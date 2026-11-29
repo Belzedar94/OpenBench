@@ -53,6 +53,10 @@ pub const LEASE_MINUTES: i64 = av2_queue::consts::LEASE_MINUTES / MINUTE_MS;
 // v1 `metrics.py`.
 pub const LIVE_SECONDS: i64 = 180;
 pub const RATE_MINUTES: i64 = 10;
+/// `metrics.HUMAN_CLOSE_WINDOW_DAYS`.
+pub const HUMAN_CLOSE_WINDOW_DAYS: i64 = 7;
+/// `metrics.HUMAN_CLOSE_MAX_EVENTS`.
+pub const HUMAN_CLOSE_MAX_EVENTS: i64 = 5_000;
 // v1 `notifications.py`.
 pub const DROPDOWN_ROWS: usize = 10;
 pub const PAGE_ROWS: usize = 50;
@@ -656,6 +660,18 @@ fn main_line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MainLineRow> {
         end_status: r.get(9)?,
         end_reason: r.get(10)?,
     })
+}
+
+/// The `AnalysisTask` columns of `ProgressSnapshot` ([`MetaReader::task_totals`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TaskTotals {
+    pub engine_nodes_total: i64,
+    pub engine_seconds_total: f64,
+    pub analyses_completed: i64,
+    pub tasks_pending: i64,
+    pub tasks_leased: i64,
+    pub tasks_retried: i64,
+    pub lease_retries_total: i64,
 }
 
 /// `RootExtreme`.
@@ -1488,6 +1504,120 @@ impl MetaReader {
                 .query_map([ms], |r| r.get(0))?
                 .collect::<Result<_>>()?;
             Ok(rows.iter().filter_map(|s| serde_json::from_str(s).ok()).collect())
+        })
+    }
+
+    /// Is there a `ProgressSnapshot` for `bucket` (the hourly capture's
+    /// "an hour already captured is not rewritten")?
+    pub fn progress_at(&self, bucket: i64) -> Result<bool> {
+        self.with(|c| c.prepare_cached("SELECT 1 FROM progress_snapshot WHERE bucket_start = ?1")?.exists([bucket]))
+    }
+
+    /// `capture_atomicdb_progress.needs_full_breakdown`'s question: did a
+    /// capture strictly between `after` and `before` measure the breakdown
+    /// (`positions_expanded` not NULL)?
+    pub fn progress_breakdown_between(&self, after: i64, before: i64) -> Result<bool> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT 1 FROM progress_snapshot WHERE bucket_start > ?1 AND bucket_start < ?2
+                     AND json_extract(row, '$.positions_expanded') IS NOT NULL",
+            )?
+            .exists([after, before])
+        })
+    }
+
+    /// Is there a `MainLineSnapshot` for `bucket`?
+    pub fn main_line_at(&self, bucket: i64) -> Result<bool> {
+        self.with(|c| c.prepare_cached("SELECT 1 FROM main_line_snapshot WHERE bucket_start = ?1")?.exists([bucket]))
+    }
+
+    /// The `AnalysisTask` aggregate of the hourly capture
+    /// (`capture_atomicdb_progress._other_values`), over the whole history.
+    pub fn task_totals(&self) -> Result<TaskTotals> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN nodes_searched END), 0),
+                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN elapsed_seconds END), 0.0),
+                        COUNT(CASE WHEN state = 'COMPLETED' THEN 1 END),
+                        COUNT(CASE WHEN state = 'PENDING' THEN 1 END),
+                        COUNT(CASE WHEN state = 'LEASED' THEN 1 END),
+                        COUNT(CASE WHEN attempts > 1 THEN 1 END),
+                        COALESCE(SUM(CASE WHEN attempts > 1 THEN attempts - 1 ELSE 0 END), 0)
+                 FROM task",
+                [],
+                |r| {
+                    Ok(TaskTotals {
+                        engine_nodes_total: r.get(0)?,
+                        engine_seconds_total: r.get(1)?,
+                        analyses_completed: r.get(2)?,
+                        tasks_pending: r.get(3)?,
+                        tasks_leased: r.get(4)?,
+                        tasks_retried: r.get(5)?,
+                        lease_retries_total: r.get(6)?,
+                    })
+                },
+            )
+        })
+    }
+
+    /// `DBEvent.objects.filter(kind=kind).count()`.
+    pub fn event_count(&self, kind: &str) -> Result<u64> {
+        self.with(|c| {
+            Ok(c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get::<_, i64>(0))? as u64)
+        })
+    }
+
+    /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
+    /// `payload.source` (`None`: no source), all time.
+    pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT source, COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' GROUP BY source")?
+                .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .collect()
+        })
+    }
+
+    /// `metrics.human_close_latency(now)`: the median of the seconds from the
+    /// first request of a position to its closure, over the closures of the
+    /// last [`HUMAN_CLOSE_WINDOW_DAYS`] (the newest
+    /// [`HUMAN_CLOSE_MAX_EVENTS`], each position at its oldest closure among
+    /// them); a position first requested after it closed does not count.
+    /// `(median_seconds, samples)`, `(0, 0)` without a sample.
+    pub fn human_close_latency(&self, now_ms: i64) -> Result<(i64, u64)> {
+        self.with(|c| {
+            let mut closed: HashMap<String, i64> = HashMap::new();
+            {
+                let mut st = c.prepare_cached(
+                    "SELECT key, ts FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+                )?;
+                let rows = st.query_map(params![now_ms - HUMAN_CLOSE_WINDOW_DAYS * DAY_MS, HUMAN_CLOSE_MAX_EVENTS], |r| {
+                    Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
+                })?;
+                for row in rows {
+                    let (key, ts) = row?;
+                    // Newest first: the last one seen is the oldest closure.
+                    if let Some(k) = key.filter(|k| !k.is_empty()) {
+                        closed.insert(k, ts);
+                    }
+                }
+            }
+            let mut deltas: Vec<i64> = Vec::new();
+            let mut st = c.prepare_cached("SELECT first FROM request_first WHERE key = ?1")?;
+            for (key, ts) in &closed {
+                if let Some(first) = st.query_row([key], |r| r.get::<_, i64>(0)).optional()?
+                    && *ts >= first
+                {
+                    // `int(timedelta.total_seconds())`: truncated.
+                    deltas.push((ts - first) / 1000);
+                }
+            }
+            if deltas.is_empty() {
+                return Ok((0, 0));
+            }
+            deltas.sort_unstable();
+            let m = deltas.len() / 2;
+            let median = if deltas.len() % 2 == 1 { deltas[m] } else { (deltas[m - 1] + deltas[m]).div_euclid(2) };
+            Ok((median, deltas.len() as u64))
         })
     }
 

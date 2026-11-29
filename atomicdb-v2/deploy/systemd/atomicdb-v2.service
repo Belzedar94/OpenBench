@@ -39,7 +39,8 @@ ExecStart=/opt/atomicdb-v2/current/bin/av2-server \
     --rules ${AV2_RULES} \
     --backup-root ${AV2_BACKUP_ROOT} \
     --perf-dir ${AV2_PERF_DIR} \
-    --meta ${AV2_META}
+    --meta ${AV2_META} \
+    --measure
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60

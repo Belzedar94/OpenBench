@@ -264,7 +264,13 @@ impl PipelineRules {
 
     /// EXP-1 on the positions a walk reached, then the revivals of every
     /// child it reached (as a landing's expansion).
-    fn expand_for_walk(&mut self, g: &mut dyn GraphWrite, now: av2_queue::Ms, positions: &[u64], facts: &mut Vec<Fact>) -> Result<(), RulesError> {
+    fn expand_for_walk(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        now: av2_queue::Ms,
+        positions: &[u64],
+        facts: &mut Vec<Fact>,
+    ) -> Result<(), RulesError> {
         let mut revive: Vec<u64> = Vec::new();
         for &p in positions {
             let Some(fen) = g.fen(PosId(p)) else { continue };
@@ -289,7 +295,12 @@ impl PipelineRules {
     }
 
     /// `request/<key>/`.
-    pub(crate) fn site_request(&mut self, g: &mut dyn GraphWrite, s: &SiteRequest, facts: &mut Vec<Fact>) -> Result<DoorRequestOut, RulesError> {
+    pub(crate) fn site_request(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        s: &SiteRequest,
+        facts: &mut Vec<Fact>,
+    ) -> Result<DoorRequestOut, RulesError> {
         let pos = s.req.pos;
         if let Some(target) = s.target {
             let env = GraphEnv::new(&*g);

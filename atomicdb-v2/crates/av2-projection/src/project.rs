@@ -441,12 +441,34 @@ impl Projector {
                             sub.adopted_total as i64,
                         ])?;
                 }
-                // Queue-internal state: tombstones, rate logs, dedup receipts,
-                // counters, configuration, arm cursors and memories.  A
-                // dropped task is forgotten by the queue, not deleted: its
-                // history stays here.
-                Delta::DropTask { .. }
-                | Delta::Dead { .. }
+                // A task the queue drops while it is still PENDING is one v1
+                // deletes (`sweep.withdraw_pending`): the history loses it
+                // too, or every count of PENDING rows would keep it forever.
+                // Any other dropped task is only forgotten by the queue (a
+                // COMPLETED row out of its served window): its history stays.
+                Delta::DropTask { id } => {
+                    self.conn.prepare_cached("DELETE FROM task WHERE id = ?1 AND state = 'PENDING'")?.execute([*id as i64])?;
+                }
+                // `RequestLog(ip, position)` (Q-6.25, receipt `req:<ip>:<pos>`):
+                // the first request of each position, which is all
+                // `metrics.human_close_latency` reads of that table.
+                Delta::Receipt { key, at } if key.starts_with("req:") => {
+                    let pos = key.rsplit(':').next().and_then(|p| p.parse::<u64>().ok());
+                    if let Some(k) = match pos {
+                        Some(id) => self.key_of(id)?,
+                        None => None,
+                    } {
+                        self.conn
+                            .prepare_cached(
+                                "INSERT INTO request_first(key, first) VALUES (?1, ?2)
+                                 ON CONFLICT(key) DO UPDATE SET first = MIN(first, excluded.first)",
+                            )?
+                            .execute(params![k, at])?;
+                    }
+                }
+                // Queue-internal state: tombstones, rate logs, the other dedup
+                // receipts, counters, configuration, arm cursors and memories.
+                Delta::Dead { .. }
                 | Delta::ArmLog { .. }
                 | Delta::Receipt { .. }
                 | Delta::Counters { .. }
