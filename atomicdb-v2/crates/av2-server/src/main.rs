@@ -441,11 +441,18 @@ mod web {
             })
         }
 
-        /// No writer door for the people-side ops yet (`Fact::Meta`, owned by
-        /// the projection's writer side): the notices stay unseen until it
-        /// exists, and Django keeps marking them on its own explorer.
-        fn meta(&self, _w: av2_web::write::MetaWrite) -> Result<(), av2_web::write::WriteError> {
-            Err(av2_web::write::WriteError::Unsupported)
+        /// The people door (`PipelineInput::People`, #411): a `notices_seen`
+        /// meta op, logged by the writer, reflected by the projection.  Not
+        /// waited for: the page being served does not depend on it (v1 marks
+        /// before rendering, but the bell reads the projection, which lags
+        /// the commit anyway).
+        fn meta(&self, w: av2_web::write::MetaWrite) -> Result<(), av2_web::write::WriteError> {
+            use av2_server::people::PeopleInput;
+            let input = match w {
+                av2_web::write::MetaWrite::NoticesSeen { username, key } => PeopleInput::notices_seen(now_ms(), &username, key.as_deref()),
+            };
+            drop(self.svc.submit(av2_server::pipeline::PipelineInput::People(Box::new(input))));
+            Ok(())
         }
     }
 

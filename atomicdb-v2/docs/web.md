@@ -616,7 +616,8 @@ and `pages::viewer`:
 - the account's pending name suggestion prefills the form ("Edit your pending
   suggestion", "Update suggestion"). The anonymous variant of v1 (the pending
   row of the visitor's IP address) is not ported: it would make the shared
-  anonymous page differ per visitor (decision W7 below).
+  anonymous page differ per visitor (owner decision W7, 29-Nov: dropped;
+signed-in prefill only).
 
 These parts differ by account, so a signed-in visitor's explorer (page and
 navigation JSON) is cached per account and URL (`Policy::PerAccount`); the
@@ -625,7 +626,8 @@ anonymous copy is untouched (test `signed_in_explorer`).
 **Notices seen on visit** (v1 `notifications.mark_position_seen`): a
 signed-in visit hands `MetaWrite::NoticesSeen { username, key }` to the
 writer when the account has an unseen notice on that position. av2-server
-answers `Unsupported` until a door for people-side ops (`Fact::Meta`) exists.
+hands it to the people door (`PipelineInput::People`, `PeopleInput::notices_seen`,
+#411) without waiting for the commit.
 
 **The write doors** (`write.rs`, `server.rs`): `queue/bump/<id>/`,
 `queue/cancel/<id>/` (and `undo=1`), `queue/clear/` (`confirm=1`) and
