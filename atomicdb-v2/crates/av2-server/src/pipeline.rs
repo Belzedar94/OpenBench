@@ -104,6 +104,9 @@ pub enum PipelineInput {
     Queue(Box<av2_queue::Input>),
     /// A write door of the public API (`door.rs`): seed + request, ...
     Api(Box<crate::door::DoorInput>),
+    /// A people-side change (`people.rs`): notices seen, settings, names,
+    /// votes, flags, campaigns, trust, watched keys, snapshots.
+    People(Box<crate::people::PeopleInput>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -126,6 +129,7 @@ pub enum PipelineOutput {
     AlreadyClosed,
     Queue(av2_queue::Output),
     Api(Box<crate::door::DoorOutput>),
+    People(crate::people::PeopleOutput),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +181,8 @@ pub struct PipelineRules {
     pub claims: av2_landing::ClaimMode,
     /// The server's tables (TB-2.4 re-checks, MPV-5.4 ends of TB lines).
     pub tables: Option<Arc<av2_prepare::tb::ServerTables>>,
+    /// The writer-owned people tables (`people.rs`), shared with readers.
+    pub people: crate::people::SharedPeople,
 }
 
 /// See `PipelineRules::publish`.
@@ -193,6 +199,7 @@ impl PipelineRules {
             publish: None,
             claims: av2_landing::ClaimMode::Child,
             tables: None,
+            people: Default::default(),
         }
     }
 
@@ -687,6 +694,10 @@ impl Rules for PipelineRules {
                 PipelineInput::Api(d) => {
                     now = now.max(d.now());
                     PipelineOutput::Api(Box::new(self.api_door(g, d, facts, &mut calls)?))
+                }
+                PipelineInput::People(p) => {
+                    now = now.max(p.now());
+                    PipelineOutput::People(self.people_door(p, facts))
                 }
             };
             out.push(o);

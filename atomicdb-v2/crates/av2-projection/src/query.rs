@@ -1182,6 +1182,16 @@ impl MetaReader {
         })
     }
 
+    /// Every `(campaign, voter token)` pair (the writer's campaign state at
+    /// startup, `av2_server::people::PeopleState::load`).
+    pub fn campaign_tokens(&self) -> Result<Vec<(u64, String)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT campaign_id, token FROM campaign_vote ORDER BY campaign_id, id")?
+                .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
+                .collect()
+        })
+    }
+
     /// The campaigns this voter token voted for.
     pub fn votes_of(&self, token: &str) -> Result<HashSet<u64>> {
         self.with(|c| {
