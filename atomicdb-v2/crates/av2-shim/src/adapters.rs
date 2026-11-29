@@ -684,8 +684,21 @@ fn queue_back_parts(ctx: &mut Ctx<'_>, deltas: &[&av2_queue::Delta], events: &[&
     for e in events {
         // The queue names positions by id in these payload fields (v1: the key).
         let mut payload = e.payload.clone();
+        // `AUTOSOLVE95_ENQUEUED`: `child` is a count (v1: own / child targets) and
+        // `keys` the list of targets.
+        let autosolve = e.kind.starts_with("AUTOSOLVE");
         if let Some(m) = payload.as_object_mut() {
+            if autosolve && let Some(Value::Array(ids)) = m.get_mut("keys") {
+                for v in ids.iter_mut() {
+                    if let Some(id) = v.as_u64().filter(|&id| id < av2_model::GraphRead::len(&*ctx.graph)) {
+                        *v = json!(ctx.graph.key(PosId(id)));
+                    }
+                }
+            }
             for field in ["key", "descent_key", "parent", "child", "position"] {
+                if autosolve && field == "child" {
+                    continue;
+                }
                 if let Some(id) = m.get(field).and_then(Value::as_u64)
                     && id < av2_model::GraphRead::len(&*ctx.graph)
                 {

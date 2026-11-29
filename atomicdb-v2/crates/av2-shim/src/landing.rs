@@ -32,9 +32,22 @@ fn prepared<'a>(ctx: &'a Ctx<'_>, key: &str) -> Option<&'a Value> {
     ctx.extra.prepared.get(key).filter(|v| !v.is_null())
 }
 
+/// `{"$tuple": [...]}` (the bridge's encoding of a Python tuple) as a plain
+/// array, at any depth.
+fn untuple(v: &Value) -> Value {
+    match v {
+        Value::Object(m) if m.len() == 1 && m.contains_key("$tuple") => untuple(&m["$tuple"]),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), untuple(x))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(untuple).collect()),
+        other => other.clone(),
+    }
+}
+
 fn prepare_ctx(ctx: &Ctx<'_>, trusted_default: bool, mate_proofs: Option<&Value>) -> Result<PrepareCtx<'static>, EntryError> {
     let trusted = prepared(ctx, "trusted").and_then(Value::as_bool).unwrap_or(trusted_default);
-    let budget = match mate_proofs {
+    // A caller's own dict arrives with Python's tuples as `{"$tuple": [...]}`.
+    let mate_proofs = mate_proofs.map(untuple);
+    let budget = match mate_proofs.as_ref() {
         Some(v) => ProofBudget::Recorded(proofs_from_v1(v)),
         None => ProofBudget::Default,
     };
@@ -82,7 +95,25 @@ fn races(ctx: &Ctx<'_>) -> std::collections::BTreeSet<av2_model::Key> {
 /// `NODE_CLOSED` as v1's `_emit_closure_events` follow-up calls (as the climb
 /// adapters do), events as `DBEvent` facts, intents as facts of their own.
 fn effects_to_v1(ctx: &mut Ctx<'_>, rec: &Recorder, out: &Out, prepare_events: &[av2_prepare::Event]) -> Vec<Value> {
+    // The intents whose rows are v1's (`PendingClaim`, the reanalysis task)
+    // go back as v1's own helpers, in the doors' order, before the closures'
+    // events (which resolve the claims on a closed position, CLM-4.1).
     let mut calls = Vec::new();
+    for i in &out.intents {
+        match i {
+            Intent::RecordPendingClaim { child, parent, winner_white, pv, tb_line } => calls.push(json!({
+                "name": "ingest._record_pending_claim",
+                "args": [ctx.graph.key(*child), ctx.graph.key(*parent), winner_white, pv, tb_line],
+            })),
+            Intent::RefutePendingClaims { child, pv } => {
+                calls.push(json!({"name": "ingest._refute_pending_claims", "args": [ctx.graph.key(*child), pv]}))
+            }
+            Intent::DisputedReanalysis { pos } => {
+                calls.push(json!({"name": "ingest._queue_disputed_reanalysis", "args": [{"$pos": ctx.graph.key(*pos)}]}))
+            }
+            Intent::Revive { .. } => {}
+        }
+    }
     for c in &rec.closed {
         let mut kwargs = Map::new();
         for (k, v) in &c.extra {
@@ -119,7 +150,18 @@ fn effects_to_v1(ctx: &mut Ctx<'_>, rec: &Recorder, out: &Out, prepare_events: &
     for (kind, data) in facts {
         ctx.facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque { kind, data: av2_facts::RawJson(data.to_string()) }));
     }
+    proof_refresh_calls(ctx, rec, &mut calls);
     calls
+}
+
+/// The proof-number refreshes a climb asked for (v1's `backup_cascade` hook),
+/// as follow-up calls of `proof.refresh_proof_numbers` (rules-pn's port), as
+/// the climb adapters do.
+fn proof_refresh_calls(ctx: &Ctx<'_>, rec: &Recorder, calls: &mut Vec<Value>) {
+    for seeds in &rec.proof_refreshes {
+        let keys: Vec<String> = seeds.iter().map(|&s| ctx.graph.key(s).to_string()).collect();
+        calls.push(json!({"name": "proof.refresh_proof_numbers", "args": [keys]}));
+    }
 }
 
 fn keys(ctx: &Ctx<'_>, v: &[PosId]) -> Vec<String> {
@@ -275,6 +317,7 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
         for c in &rec.closed {
             calls.push(json!({"name": "ingest._emit_closure_events", "args": [{"$pos": ctx.graph.key(c.pos)}]}));
         }
+        proof_refresh_calls(ctx, &rec, &mut calls);
         let key = |id: PosId| ctx.graph.key(id).to_string();
         for e in &rec.events {
             ctx.facts.push(e.to_fact(&key));
