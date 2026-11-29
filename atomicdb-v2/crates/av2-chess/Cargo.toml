@@ -10,6 +10,11 @@ links = "av2fsf"
 
 [dependencies]
 av2-model.workspace = true
+# Only for the scaling example (`examples/proof_threads.rs`): the same run on mimalloc.
+mimalloc = { version = "0.1", optional = true, default-features = false }
+
+[features]
+mimalloc = ["dep:mimalloc"]
 
 [build-dependencies]
 cc = { version = "1.2", features = ["parallel"] }

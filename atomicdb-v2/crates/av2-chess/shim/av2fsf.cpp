@@ -11,10 +11,15 @@
   variant definitions) are written once, in av2fsf_init, under std::call_once,
   and only read afterwards.  Each call builds its own Position and StateInfo
   on the calling thread's stack.  The only shared object a call touches is
-  Threads.main(): Position::set stores the pointer, do_move bumps its atomic
-  node counter (relaxed) and prefetches its material table; none of that
-  changes an answer.  Results are returned in a thread_local buffer that stays
+  Threads.main(), whose pointer Position::set stores; with NO_THREADS defined
+  (build.rs) do_move no longer bumps its node counter or prefetches its
+  material table.  Results are returned in a thread_local buffer that stays
   valid until the next call on the same thread.
+
+  Scaling.  Nothing on a call's path takes a lock or writes memory another
+  thread writes: no iostreams (their locale lock: see ../fsf/VENDOR.md), the
+  FEN handed in and the FENs written are kept in thread_local buffers so that
+  the shared heap is not asked on every call (examples/proof_threads.rs).
 */
 
 #include <cstring>
@@ -38,6 +43,7 @@
 #include "variant.h"
 #include "apiutil.h"
 #include "psqt.h"
+#include "av2_fenio.h"
 
 using namespace Stockfish;
 
@@ -46,6 +52,9 @@ namespace {
 std::once_flag initFlag;
 const Variant* atomicVariant = nullptr;
 thread_local std::string outBuf;
+// The FEN handed to Position::set, kept per thread so that its buffer is
+// reused instead of allocated on every call (the process heap is shared).
+thread_local std::string inBuf;
 
 void init_once() {
     // PyInit_pyffish, in the same order.
@@ -64,9 +73,11 @@ void init_once() {
     UCI::init_variant(atomicVariant);
 }
 
-// buildPosition with an empty move list.
+// buildPosition with an empty move list.  Position::set copies what it needs
+// and keeps no reference to the string.
 inline void set_position(Position& pos, StateInfo& st, const char* fen) {
-    pos.set(atomicVariant, std::string(fen), false, &st, Threads.main());
+    inBuf.assign(fen);
+    pos.set(atomicVariant, inBuf, false, &st, Threads.main());
 }
 
 inline const char* hand_out(size_t* len) {
@@ -135,6 +146,19 @@ int av2fsf_legal_moves(const char* fen, const char** out, size_t* len) {
     }
 }
 
+// len(pf.legal_moves('atomic', fen, [])): the same movegen, without the
+// move strings.  Returns the number of moves, or -1 on an exception.
+int av2fsf_legal_move_count(const char* fen) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        return int(MoveList<LEGAL>(pos).size());
+    } catch (...) {
+        return -1;
+    }
+}
+
 // pf.get_fen('atomic', fen, moves): moves separated by single spaces (may be
 // empty).  Returns 0, or k > 0 when the k-th move (1-based) is not legal
 // (pyffish raises ValueError there), or -1 on an exception.
@@ -180,7 +204,9 @@ int av2fsf_children(const char* fen, const char** out, size_t* len) {
             outBuf += UCI::move(pos, m);
             outBuf.push_back(' ');
             child.do_move(m, st1);
-            outBuf += child.fen(false, false, 0);
+            std::string f = child.fen(false, false, 0);
+            outBuf += f;
+            fenout_spare() = std::move(f);  // av2_fenio.h: no allocation per child
             outBuf.push_back('\n');
             ++n;
         }

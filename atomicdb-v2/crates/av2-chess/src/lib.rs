@@ -174,15 +174,30 @@ pub fn audit_en_passant(fen: &str) -> Result<Option<EnPassantAudit>> {
 /// `logic.canonical_fen`: board, side to move, castling, the en-passant
 /// square only when the capture is executable, counters `0 1` (POS-1.1).
 pub fn canonical_fen(fen: &str) -> String {
-    let mut parts: Vec<&str> = py_split(fen).collect();
-    if parts.len() >= 4 && parts[3] != "-" && !en_passant_right_exists(&parts[..4].join(" ")) {
-        parts.truncate(3);
-        parts.push("-");
+    let mut out = String::with_capacity(fen.len() + 4);
+    canonical_fen_to(fen, &mut out);
+    out
+}
+
+/// [`canonical_fen`] into a buffer (cleared first).
+pub(crate) fn canonical_fen_to(fen: &str, out: &mut String) {
+    // `parts = fen.split()`; only the first four fields are ever kept.
+    let mut parts = [""; 4];
+    let mut n = 0;
+    for p in py_split(fen).take(4) {
+        parts[n] = p;
+        n += 1;
     }
-    parts.truncate(4);
-    parts.push("0");
-    parts.push("1");
-    parts.join(" ")
+    if n == 4 && parts[3] != "-" && !en_passant_right_exists(&parts.join(" ")) {
+        parts[3] = "-";
+    }
+    // `" ".join(parts[:4] + ["0", "1"])`.
+    out.clear();
+    for p in &parts[..n] {
+        out.push_str(p);
+        out.push(' ');
+    }
+    out.push_str("0 1");
 }
 
 /// `logic.key_of`: sha256 of the canonical FEN.
@@ -252,7 +267,7 @@ pub fn immediate_end(fen: &str) -> Result<bool> {
 /// result (`WhiteWin`, `BlackWin`, `Draw`; the reason is always `terminal`).
 /// The halfmove clock is ignored: mate and explosion precede the claim.
 pub fn terminal_status(fen: &str) -> Result<Option<Status>> {
-    if !pf::legal_moves(fen)?.is_empty() && !immediate_end(fen)? {
+    if pf::legal_move_count(fen)? != 0 && !immediate_end(fen)? {
         return Ok(None);
     }
     let res = pf::game_result(fen)?;

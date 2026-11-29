@@ -22,6 +22,27 @@ fn cstr(s: &str) -> Result<CString> {
     CString::new(s).map_err(|_| ChessError::Nul)
 }
 
+thread_local! {
+    /// The NUL-terminated copy of the FEN handed to the shim, reused per
+    /// thread (one allocation less per call: the heap is shared by every
+    /// thread of the process).
+    static CBUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `f` with `s` as a C string; `f` must not call back into this module.
+fn with_cstr<T>(s: &str, f: impl FnOnce(*const c_char) -> T) -> Result<T> {
+    if s.as_bytes().contains(&0) {
+        return Err(ChessError::Nul);
+    }
+    CBUF.with(|b| {
+        let mut b = b.borrow_mut();
+        b.clear();
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+        Ok(f(b.as_ptr() as *const c_char))
+    })
+}
+
 /// Copy the shim's thread-local output.  The movegen only writes ASCII.
 fn take(ptr: *const c_char, len: usize) -> String {
     if len == 0 {
@@ -81,10 +102,9 @@ pub fn validate_fen_unchecked(fen: &str) -> i32 {
 /// `pyffish.legal_moves('atomic', fen, [])`, movegen order.
 pub fn legal_moves(fen: &str) -> Result<Vec<String>> {
     init();
-    let c = cstr(fen)?;
     let mut p: *const c_char = std::ptr::null();
     let mut len = 0usize;
-    let n = unsafe { ffi::av2fsf_legal_moves(c.as_ptr(), &mut p, &mut len) };
+    let n = with_cstr(fen, |c| unsafe { ffi::av2fsf_legal_moves(c, &mut p, &mut len) })?;
     if n < 0 {
         return Err(ChessError::Engine("legal_moves"));
     }
@@ -92,6 +112,17 @@ pub fn legal_moves(fen: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     Ok(take(p, len).split(' ').map(str::to_string).collect())
+}
+
+/// `len(pyffish.legal_moves('atomic', fen, []))`: the same movegen, without
+/// building the move strings.
+pub fn legal_move_count(fen: &str) -> Result<usize> {
+    init();
+    let n = with_cstr(fen, |c| unsafe { ffi::av2fsf_legal_move_count(c) })?;
+    if n < 0 {
+        return Err(ChessError::Engine("legal_moves"));
+    }
+    Ok(n as usize)
 }
 
 /// `pyffish.get_fen('atomic', fen, moves)`.
@@ -120,30 +151,43 @@ pub fn get_fen(fen: &str, moves: &[&str]) -> Result<String> {
 /// Every legal move with `get_fen(fen, [move])`, movegen order: one call for
 /// what v1 asks with `1 + n` calls.
 pub fn children(fen: &str) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    children_with(fen, |uci, after| out.push((uci.to_string(), after.to_string())))?;
+    Ok(out)
+}
+
+/// [`children`] without copying: `f(uci, fen_after)` for every legal move,
+/// movegen order, borrowing the shim's buffer.  `f` must not call this
+/// module (the buffer is the thread's, valid until its next call).
+pub fn children_with(fen: &str, mut f: impl FnMut(&str, &str)) -> Result<usize> {
     init();
-    let c = cstr(fen)?;
     let mut p: *const c_char = std::ptr::null();
     let mut len = 0usize;
-    let n = unsafe { ffi::av2fsf_children(c.as_ptr(), &mut p, &mut len) };
+    let n = with_cstr(fen, |c| unsafe { ffi::av2fsf_children(c, &mut p, &mut len) })?;
     if n < 0 {
         return Err(ChessError::Engine("children"));
     }
-    let text = take(p, len);
-    let mut out = Vec::with_capacity(n as usize);
-    for line in text.lines() {
-        let (uci, fen) = line.split_once(' ').ok_or(ChessError::Engine("children"))?;
-        out.push((uci.to_string(), fen.to_string()));
+    if len == 0 {
+        return Ok(0);
     }
-    debug_assert_eq!(out.len(), n as usize);
-    Ok(out)
+    // The movegen only writes ASCII.
+    let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
+    let text = std::str::from_utf8(bytes).map_err(|_| ChessError::Engine("children"))?;
+    let mut count = 0;
+    for line in text.lines() {
+        let (uci, after) = line.split_once(' ').ok_or(ChessError::Engine("children"))?;
+        f(uci, after);
+        count += 1;
+    }
+    debug_assert_eq!(count, n as usize);
+    Ok(count)
 }
 
 /// `pyffish.is_immediate_game_end('atomic', fen, [])`: `(ended, result)`.
 pub fn is_immediate_game_end(fen: &str) -> Result<(bool, i32)> {
     init();
-    let c = cstr(fen)?;
     let mut res: c_int = 0;
-    let r = unsafe { ffi::av2fsf_is_immediate_game_end(c.as_ptr(), &mut res) };
+    let r = with_cstr(fen, |c| unsafe { ffi::av2fsf_is_immediate_game_end(c, &mut res) })?;
     if r < 0 {
         return Err(ChessError::Engine("is_immediate_game_end"));
     }
@@ -154,9 +198,8 @@ pub fn is_immediate_game_end(fen: &str) -> Result<(bool, i32)> {
 /// positions without a legal move, as in pyffish.
 pub fn game_result(fen: &str) -> Result<i32> {
     init();
-    let c = cstr(fen)?;
     let mut res: c_int = 0;
-    let r = unsafe { ffi::av2fsf_game_result(c.as_ptr(), &mut res) };
+    let r = with_cstr(fen, |c| unsafe { ffi::av2fsf_game_result(c, &mut res) })?;
     if r < 0 {
         return Err(ChessError::Engine("game_result"));
     }

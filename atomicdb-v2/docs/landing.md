@@ -279,6 +279,11 @@ check, normalisation, the expansion's movegen):
   allocates from, the `std::locale` of the string streams `Position::set` and
   `fen()` use), not the hardware.
 
+(29-Nov, later: the shared state was the iostreams' locale lock of the
+Microsoft C++ library, taken by every `Position::set` and `Position::fen`;
+removed, with 0 differences against v1: `docs/proofs-perf.md`.  The proof
+search now runs 3.5x faster on 4 threads than on 1, peaks at 6.)
+
 So: run the preparers as a **bounded pool of about 4 threads per process**
 (3,900 landings/s, eight times what the writer lands), not one per client;
 past that, more processes. Removing the contention needs work in the
