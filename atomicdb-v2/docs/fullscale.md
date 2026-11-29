@@ -376,3 +376,8 @@ that run at an effective 2.9 cores (the chess library's lock).  Ways out
    when the proof finishes (a semantic change from v1's synchronous pass);
 3. a lock-free or per-thread chess context for the proof search, so more
    than 4 threads help.
+
+Done since (`docs/proofs-perf.md`): 3 (the lock was the iostreams' locale
+lock in the vendored library; a proof step costs a third of what it did and
+the pool scales to 6 threads) and 1 (exact, but v1's stream almost never asks
+the same proof twice, so it is not what speeds landings up).

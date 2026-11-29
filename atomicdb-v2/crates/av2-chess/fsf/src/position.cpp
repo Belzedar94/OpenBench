@@ -31,6 +31,7 @@
 #include "tt.h"
 #include "uci.h"
 #include "syzygy/tbprobe.h"
+#include "av2_fenio.h" // AtomicDB v2: see VENDOR.md
 
 using std::string;
 
@@ -268,7 +269,7 @@ Position& Position::set(const Variant* v, const string& fenStr, bool isChess960,
 
   unsigned char col, row, token;
   size_t idx;
-  std::istringstream ss(fenStr);
+  FenIn ss(fenStr); // AtomicDB v2: was std::istringstream (VENDOR.md)
 
   std::memset(this, 0, sizeof(Position));
   std::memset(si, 0, sizeof(StateInfo));
@@ -698,7 +699,7 @@ Position& Position::set(const string& code, Color c, StateInfo* si) {
 string Position::fen(bool sfen, bool showPromoted, int countStarted, std::string holdings, Bitboard fogArea) const {
 
   int emptyCnt;
-  std::ostringstream ss;
+  FenOut ss; // AtomicDB v2: was std::ostringstream (VENDOR.md)
 
   for (Rank r = max_rank(); r >= RANK_1; --r)
   {

@@ -36,6 +36,12 @@ fn main() {
         .define("NNUE_EMBEDDING_OFF", None)
         .define("IS_64BIT", None)
         .define("NDEBUG", None)
+        // Upstream's own switch (used by its JavaScript build), read in two
+        // places only, both in `Position::do_move`: the bump of the thread's
+        // node counter and the prefetch of its material table.  Neither
+        // changes an answer; the counter is one cache line every thread of
+        // the process wrote on every move (`examples/proof_threads.rs`).
+        .define("NO_THREADS", None)
         .opt_level(2)
         .debug(false)
         .warnings(false);

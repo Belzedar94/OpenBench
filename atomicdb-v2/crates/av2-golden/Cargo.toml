@@ -18,3 +18,5 @@ regex = "1"
 
 [dev-dependencies]
 av2-landing = { path = "../av2-landing" }
+av2-prepare = { path = "../av2-prepare" }
+av2-chess.workspace = true

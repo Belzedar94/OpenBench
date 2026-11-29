@@ -2,10 +2,49 @@
 //! wall-clock allowance (owner decision D1).
 
 use crate::{Event, line, tb::ServerTables};
-use av2_chess::mate::{PROOF_BUDGET_POSITIONS, Steps, Verdict, prove_forced_mate, verify_mate_pv};
+use av2_chess::mate::{PROOF_BUDGET_POSITIONS, ProofCache, Steps, Verdict, prove_forced_mate, verify_mate_pv};
 use av2_chess::{self as chess};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Once, RwLock};
+
+/// The proof outcomes the preparers of this process remember
+/// (`av2_chess::mate::ProofCache`).  A remembered proof returns exactly what
+/// a new one would and spends the same steps, so nothing a landing prepares
+/// depends on what the process proved before: only the time does.
+static PROOF_CACHE: RwLock<Option<Arc<ProofCache>>> = RwLock::new(None);
+static PROOF_CACHE_INIT: Once = Once::new();
+
+/// Default size of the remembered outcomes (`AV2_PROOF_CACHE_MB`; 0 = off).
+/// An outcome takes about 200 bytes: 32 MB hold some 150,000 proofs.  v1's
+/// own stream almost never asks the same proof twice (`docs/proofs-perf.md`);
+/// what repeats is the same input prepared again (a replay, a re-search that
+/// returns the same line), where a hit saves the whole proof.
+pub const PROOF_CACHE_MB: usize = 32;
+
+fn env_mb(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+/// The process's proof cache: set by [`set_proof_cache`], else on first use
+/// from `AV2_PROOF_CACHE_MB` (default [`PROOF_CACHE_MB`]), searching up to
+/// [`ONLINE_MATE_PROOF_STEPS`] on a miss.  `None` when it is 0.
+pub fn proof_cache() -> Option<Arc<ProofCache>> {
+    PROOF_CACHE_INIT.call_once(|| {
+        let outcomes = env_mb("AV2_PROOF_CACHE_MB", PROOF_CACHE_MB);
+        if outcomes > 0 {
+            let c = ProofCache::new(outcomes << 20, ONLINE_MATE_PROOF_STEPS);
+            *PROOF_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(c));
+        }
+    });
+    PROOF_CACHE.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Replace the process's proof cache (`None`: every proof searches).
+pub fn set_proof_cache(cache: Option<Arc<ProofCache>>) {
+    PROOF_CACHE_INIT.call_once(|| {});
+    *PROOF_CACHE.write().unwrap_or_else(|e| e.into_inner()) = cache;
+}
 
 /// The steps one landing's mate checks may spend, shared by the line
 /// verifications, the AND/OR proofs and the TB lines (D1).  v1 shares one
@@ -98,12 +137,17 @@ pub fn prepare_mate_proofs(
         candidates.push((pv_rest.len(), index, child, winner_white, pv_rest));
     }
     candidates.sort_by_key(|c| (c.0, c.1));
+    let cache = if candidates.is_empty() { None } else { proof_cache() };
     for (_, index, child, winner_white, pv_rest) in candidates {
         let (verdict, worst_run) = if budget.exhausted() {
             (Verdict::Inconclusive, None)
         } else {
             let refs: Vec<&str> = pv_rest.iter().map(String::as_str).collect();
-            let p = prove_forced_mate(&child, winner_white, pv_rest.len() as u32 + 2, budget_positions, &refs, true, &mut budget)?;
+            let plies = pv_rest.len() as u32 + 2;
+            let p = match &cache {
+                Some(c) => c.prove(&child, winner_white, plies, budget_positions, &refs, true, &mut budget)?,
+                None => prove_forced_mate(&child, winner_white, plies, budget_positions, &refs, true, &mut budget)?,
+            };
             (p.verdict, p.worst_run)
         };
         out.lines.insert(index, PreparedLine::Mate { winner_white, pv_rest, verdict, worst_run });
