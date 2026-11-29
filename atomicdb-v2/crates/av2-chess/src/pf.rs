@@ -47,8 +47,30 @@ pub fn start_fen() -> String {
     take(p, len)
 }
 
-/// `pyffish.validate_fen(fen, 'atomic')`: 1 (`FEN_OK`) or a negative code.
+/// Returned by [`validate_fen`] for a FEN refused by the Rust pre-check.
+pub const FEN_UNSAFE: i32 = -101;
+
+/// The gate for FENs that did not come from the movegen: 1 (`FEN_OK`) when
+/// the FEN is safe to hand to every function of this crate, else
+/// [`FEN_UNSAFE`].
+///
+/// It is **not** pyffish's `validate_fen` any more: fuzzing (29-Nov) showed
+/// Fairy-Stockfish's own validator corrupts the heap and faults on malformed
+/// boards, and still corrupts it on well-formed boards with odd castling
+/// rights or king counts (16 seeds of 25,000 inputs: 12 crashed), so it is
+/// never called.  The check is [`crate::public::structurally_safe`], in
+/// Rust; the movegen itself (Fairy-Stockfish's position parser) was fuzzed
+/// on everything that passes it without a fault.  v1 never called pyffish's
+/// validator, so no v1 behaviour changes.  For FENs from the public, use
+/// [`crate::checked_fen`] (v1's gate, which also canonicalises).
 pub fn validate_fen(fen: &str) -> i32 {
+    if crate::public::structurally_safe(fen) { 1 } else { FEN_UNSAFE }
+}
+
+/// Fairy-Stockfish's validator without the pre-check, for the fuzzer's
+/// evidence only (`examples/fuzz_fen.rs --raw-validate`).  Not safe.
+#[doc(hidden)]
+pub fn validate_fen_unchecked(fen: &str) -> i32 {
     init();
     match cstr(fen) {
         Ok(c) => unsafe { ffi::av2fsf_validate_fen(c.as_ptr()) },
