@@ -482,6 +482,20 @@ impl SiteRead for FixtureSite {
     fn suggestions(&self) -> SuggestionsView {
         self.account.suggestions.clone()
     }
+
+    /// Sample signed-in parts: staff may choose a rung; the sample account
+    /// `belzedar` has a waiting request and a pending name on the start
+    /// position.
+    fn viewer(&self, key: &str, user: &str, is_staff: bool) -> ViewerExplorer {
+        let mine = user == "belzedar" && key == self.root;
+        ViewerExplorer {
+            may_choose: is_staff,
+            due: 512_000_000,
+            completed_max: Some(128_000_000),
+            own: mine.then_some(OwnRequest { task_id: 4242, can_move: true, place: Some(3), backers: 1 }),
+            suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
+        }
+    }
 }
 
 #[cfg(test)]

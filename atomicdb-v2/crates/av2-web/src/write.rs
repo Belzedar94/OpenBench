@@ -1,0 +1,145 @@
+//! The site's own write doors: what a signed-in visitor's buttons change.
+//!
+//! v1 serves these as Django POST views (`queue/bump/<id>/`,
+//! `queue/cancel/<id>/`, `queue/clear/`, `queue/lifo/`).  In v2 a page that
+//! writes hands an input to the writer (owner decision: "page views that
+//! write -> log inputs"), through [`SiteWrite`], which av2-server implements
+//! over its service (`PipelineInput::Queue`).  The HTTP side here ports v1's
+//! checks and answers line by line: POST only, a session, the CSRF token,
+//! `back` accepted only when it is a path of this site, the receipt in the
+//! query of the page the click came from.
+//!
+//! Without a writer (fixture mode, or av2-server started without one) the
+//! routes are not mounted, and nginx keeps sending these POSTs to Django.
+
+/// A change to the visitor's own queue (v1 views of the same names).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueWrite {
+    /// `queue/bump/<id>/`: to the front of the account's own queue
+    /// (`ingest.front_of_own_queue`, queue input `Bump`).
+    Bump(u64),
+    /// `queue/cancel/<id>/`: withdraw a PENDING request (`Withdraw`).
+    Withdraw(u64),
+    /// `queue/cancel/<id>/` with `undo=1`: put it back (`Undo`).
+    Undo(u64),
+    /// `queue/clear/` with `confirm=1` (`ClearQueue`).
+    Clear,
+    /// `queue/lifo/`: newest first in the account's queue (`SetPref`).
+    Lifo(bool),
+}
+
+/// The writer's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueAnswer {
+    /// v1's status word: `moved`, `already-first`, `not-yours` (bump);
+    /// `cancelled`, `handed-over`, `not-yours` (withdraw); `restored`,
+    /// `cannot-restore`, `nothing-to-undo` (undo).
+    Status(String),
+    Cleared { withdrawn: u64, handed: u64 },
+    Ok,
+}
+
+/// A people-side change the writer logs unchanged (`Fact::Meta`, see
+/// `av2_facts::meta`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetaWrite {
+    /// v1 `notifications.mark_position_seen` (a signed-in visit to `key`) or
+    /// `mark_seen` (every notice, `key` = `None`).
+    NoticesSeen { username: String, key: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// The writer is busy or stopping: 503 with `Retry-After`.
+    Busy(String),
+    /// This writer has no door for it yet.
+    Unsupported,
+}
+
+/// What a signed-in visitor's buttons hand to the writer.
+pub trait SiteWrite: Send + Sync {
+    fn queue(&self, account: &str, w: QueueWrite) -> Result<QueueAnswer, WriteError>;
+    fn meta(&self, w: MetaWrite) -> Result<(), WriteError>;
+}
+
+/// Django's CSRF check for a form POST (`CsrfViewMiddleware`, 4.2):
+/// the `csrftoken` cookie and the form's `csrfmiddlewaretoken` (or the
+/// `X-CSRFToken` header) must carry the same secret, masked or not, and an
+/// HTTPS request must come from this site (`Origin`, else `Referer`).
+pub fn csrf_ok(cookie: Option<&str>, token: Option<&str>, origin: Option<&str>, referer: Option<&str>, site: &str) -> bool {
+    let same_site = match (origin, referer) {
+        (Some(o), _) => o.trim_end_matches('/') == site.trim_end_matches('/'),
+        (None, Some(r)) => r == site || r.starts_with(&format!("{}/", site.trim_end_matches('/'))),
+        // Django requires a Referer on HTTPS; plain-HTTP development servers
+        // (no Origin, no Referer) are let through as Django lets them.
+        (None, None) => !site.starts_with("https://"),
+    };
+    if !same_site {
+        return false;
+    }
+    match (cookie.and_then(unmask), token.and_then(unmask)) {
+        (Some(a), Some(b)) => a.len() == 32 && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 && a.len() == b.len(),
+        _ => false,
+    }
+}
+
+const CSRF_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/// Django `_unmask_cipher_token`: a 64-character token is a mask and a
+/// cipher; a 32-character one is the secret itself.
+fn unmask(t: &str) -> Option<String> {
+    let pos = |c: u8| CSRF_CHARS.iter().position(|&x| x == c);
+    match t.len() {
+        32 if t.bytes().all(|c| pos(c).is_some()) => Some(t.to_string()),
+        64 => {
+            let (mask, cipher) = t.as_bytes().split_at(32);
+            let mut out = String::with_capacity(32);
+            for (m, c) in mask.iter().zip(cipher) {
+                let (m, c) = (pos(*m)?, pos(*c)?);
+                out.push(CSRF_CHARS[(c + 62 - m) % 62] as char);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// v1 `_own_queue_page`: `back` when it is a path of this site, else the
+/// account's own page, with the receipt query appended.
+pub fn own_queue_page(back: Option<&str>, username: &str, query: &str) -> String {
+    let own = format!("/atomicdb/user/{}/", crate::format::query_value(username));
+    let back = back.filter(|b| b.starts_with("/atomicdb/")).map(str::to_string).unwrap_or(own);
+    if query.is_empty() {
+        back
+    } else {
+        let joiner = if back.contains('?') { '&' } else { '?' };
+        format!("{back}{joiner}{}", query.trim_start_matches('?'))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csrf_like_django() {
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let site = "https://belzedar.duckdns.org";
+        assert!(csrf_ok(Some(secret), Some(secret), Some(site), None, site));
+        // A masked token: mask "a"*32 (index 0) leaves the cipher equal to the secret.
+        let masked = format!("{}{}", "a".repeat(32), secret);
+        assert!(csrf_ok(Some(secret), Some(&masked), None, Some("https://belzedar.duckdns.org/atomicdb/"), site));
+        assert!(!csrf_ok(Some(secret), Some("x".repeat(32).as_str()), Some(site), None, site));
+        assert!(!csrf_ok(Some(secret), Some(secret), Some("https://evil.example"), None, site));
+        assert!(!csrf_ok(Some(secret), Some(secret), None, None, site), "HTTPS needs a Referer");
+        assert!(!csrf_ok(None, Some(secret), Some(site), None, site));
+        assert!(!csrf_ok(Some(secret), Some(secret), None, Some("https://belzedar.duckdns.org.evil/"), site));
+    }
+
+    #[test]
+    fn back_like_v1() {
+        assert_eq!(own_queue_page(Some("/atomicdb/explore/k/?play=e2e4"), "a b", "?cancelled=4"), "/atomicdb/explore/k/?play=e2e4&cancelled=4");
+        assert_eq!(own_queue_page(Some("https://evil/"), "a b", "?cancelled=4"), "/atomicdb/user/a%20b/?cancelled=4");
+        assert_eq!(own_queue_page(None, "me", ""), "/atomicdb/user/me/");
+    }
+}

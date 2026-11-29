@@ -111,17 +111,19 @@ fn main() {
         let _projection = start_projection(&svc, &db);
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
+        #[cfg(feature = "web")]
+        let writer = web::writer(&svc, &web);
         #[cfg(all(feature = "web", feature = "api"))]
-        web::start(svc.reader(), web, _shared, _projection.as_ref().map(|p| p.reader()));
+        web::start(svc.reader(), web, _shared, _projection.as_ref().map(|p| p.reader()), writer);
         #[cfg(all(feature = "web", not(feature = "api")))]
-        web::start(svc.reader(), web, None, _projection.as_ref().map(|p| p.reader()));
+        web::start(svc.reader(), web, None, _projection.as_ref().map(|p| p.reader()), writer);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
         let svc: Arc<Service<StubInput, ()>> =
             Service::start_classified(store, StubRules, scfg, |i| matches!(i, StubInput::Landing { .. })).expect("start");
         #[cfg(feature = "web")]
-        web::start(svc.reader(), (None, None), None, None);
+        web::start(svc.reader(), (None, None), None, None, None);
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
 }
@@ -394,6 +396,65 @@ mod web {
         (Some(rules.proofs.clone()), Some(queue))
     }
 
+    type Svc = Arc<av2_server::Service<av2_server::pipeline::PipelineInput, av2_server::pipeline::PipelineOutput>>;
+
+    /// The website's own write doors as writer inputs (owner decision: page
+    /// views that write are log inputs): the queue buttons of the account
+    /// page and the explorer.
+    pub struct ServiceWrite {
+        svc: Svc,
+        /// The queue copy, for the account's current `Pref` (`SetPref`
+        /// replaces the whole row; the switch changes one field of it).
+        queue: Option<SharedQueue>,
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    }
+
+    impl av2_web::write::SiteWrite for ServiceWrite {
+        fn queue(&self, account: &str, w: av2_web::write::QueueWrite) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
+            use av2_queue::{Input, Output};
+            use av2_web::write::{QueueAnswer, QueueWrite, WriteError};
+            let (now, account) = (now_ms(), account.to_string());
+            let input = match w {
+                QueueWrite::Bump(task) => Input::Bump { now, account, task },
+                QueueWrite::Withdraw(task) => Input::Withdraw { now, account, task },
+                QueueWrite::Undo(task) => Input::Undo { now, account, task },
+                QueueWrite::Clear => Input::ClearQueue { now, account },
+                QueueWrite::Lifo(on) => {
+                    let mut pref = self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.state.pref(&account))).unwrap_or_default();
+                    pref.lifo_queue = on;
+                    Input::SetPref { now, account, pref }
+                }
+            };
+            let ack = self.svc.submit_wait(av2_server::pipeline::PipelineInput::Queue(Box::new(input))).map_err(|e| WriteError::Busy(e.to_string()))?;
+            Ok(match ack.output {
+                av2_server::pipeline::PipelineOutput::Queue(Output::Status { status }) => QueueAnswer::Status(status),
+                av2_server::pipeline::PipelineOutput::Queue(Output::Cleared { withdrawn, handed }) => {
+                    QueueAnswer::Cleared { withdrawn: withdrawn as u64, handed: handed as u64 }
+                }
+                _ => QueueAnswer::Ok,
+            })
+        }
+
+        /// No writer door for the people-side ops yet (`Fact::Meta`, owned by
+        /// the projection's writer side): the notices stay unseen until it
+        /// exists, and Django keeps marking them on its own explorer.
+        fn meta(&self, _w: av2_web::write::MetaWrite) -> Result<(), av2_web::write::WriteError> {
+            Err(av2_web::write::WriteError::Unsupported)
+        }
+    }
+
+    /// The writer behind the site's write doors, with `--web-writes` (off by
+    /// default: until nginx routes those POSTs to v2, Django serves them).
+    pub fn writer(svc: &Svc, web: &(Option<av2_proof::SharedProofs>, Option<SharedQueue>)) -> Option<Arc<dyn av2_web::write::SiteWrite>> {
+        if !super::flag("--web-writes") {
+            return None;
+        }
+        Some(Arc::new(ServiceWrite { svc: svc.clone(), queue: web.1.clone() }))
+    }
+
     /// `api`: the API's router when it shares this listener (same address);
     /// `meta`: the projection's reader (`--meta FILE`), for the relational
     /// pages (without it they read the fixture).
@@ -402,6 +463,7 @@ mod web {
         (proofs, queue): (Option<av2_proof::SharedProofs>, Option<SharedQueue>),
         api: Option<axum::Router>,
         meta: Option<Arc<av2_web::store_site::MetaReader>>,
+        writer: Option<Arc<dyn av2_web::write::SiteWrite>>,
     ) {
         let Some(addr) = arg("--web") else { return };
         let site_root = std::path::PathBuf::from(arg("--site-root").unwrap_or_else(|| "target/site".into()));
@@ -421,7 +483,7 @@ mod web {
             site = site.with_meta(meta);
         }
         let site = Arc::new(site);
-        let state = av2_web::server::state(site, sessions, &site_root, &origin);
+        let state = av2_web::server::state_with_writer(site, sessions, writer, &site_root, &origin);
         std::thread::Builder::new()
             .name("av2-web".into())
             .spawn(move || {

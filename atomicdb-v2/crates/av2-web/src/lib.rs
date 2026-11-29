@@ -35,6 +35,8 @@ pub mod server;
 pub mod store_site;
 #[cfg(feature = "ssr")]
 pub mod time;
+#[cfg(feature = "ssr")]
+pub mod write;
 
 /// Entry point of the WASM bundle: hydrate the islands of the page.
 #[cfg(feature = "hydrate")]

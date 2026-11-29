@@ -589,6 +589,65 @@ the two signed-in pages. The real sources, once `av2-projection` is merged:
 - `suggestions()`: `MetaReader::suggestions`, `open_flags`,
   `community_names`, `routes`, with line labels from the graph.
 
+### 2.11 The signed-in explorer and the site's write doors (step 5)
+
+**What a signed-in visitor gets on the explorer** (v1 explore.html under
+`viewer`), from `SiteRead::viewer(key, user, is_staff) -> ViewerExplorer`
+and `pages::viewer`:
+
+- the depth slider of the request button (`depth.context`), for staff and
+  for accounts that ran a worker in the last seven days (`may_choose`). It is
+  part of the `RequestRow` island: the stop goes out as `budget`, the last
+  stop (the searches below the position) after `window.confirm` with
+  `confirm=1`, index 0 sends nothing; the tooltip and the button follow the
+  slider as in v1;
+- "Your request here is #N in the visitor queue", "Move to front" and
+  "Withdraw" for the account's own PENDING request (`bump_control`,
+  `withdraw_control`: the place is not repeated when the live line already
+  narrates that request);
+- the receipt of a queue button and its Undo (`_queue_receipt`, the same
+  function as the account page);
+- the multi-select: a checkbox in the chip cell of every row that can be
+  requested (open, not blocked; off-tree replies count as unanalysed), the
+  bar under the table and its depth choice (`depth.bar_context`). v1's script
+  is `assets/multiselect.js`, verbatim apart from reading the cap, key and FEN
+  from the bar's data attributes and stopping its poll after an in-place
+  navigation;
+- the account's pending name suggestion prefills the form ("Edit your pending
+  suggestion", "Update suggestion"). The anonymous variant of v1 (the pending
+  row of the visitor's IP address) is not ported: it would make the shared
+  anonymous page differ per visitor (decision W7 below).
+
+These parts differ by account, so a signed-in visitor's explorer (page and
+navigation JSON) is cached per account and URL (`Policy::PerAccount`); the
+anonymous copy is untouched (test `signed_in_explorer`).
+
+**Notices seen on visit** (v1 `notifications.mark_position_seen`): a
+signed-in visit hands `MetaWrite::NoticesSeen { username, key }` to the
+writer when the account has an unseen notice on that position. av2-server
+answers `Unsupported` until a door for people-side ops (`Fact::Meta`) exists.
+
+**The write doors** (`write.rs`, `server.rs`): `queue/bump/<id>/`,
+`queue/cancel/<id>/` (and `undo=1`), `queue/clear/` (`confirm=1`) and
+`queue/lifo/`, ported from v1's views line by line: POST only, a session
+(else the login, or 401 JSON for the switch), Django's CSRF (cookie secret
+against the form token or `X-CSRFToken`, masked or not, plus `Origin`, else
+`Referer`, for HTTPS), `back` only when it is a path of this site, the
+receipt in the query of the page the click came back to. They call
+`SiteWrite::queue`, which av2-server implements over its service as
+`PipelineInput::Queue(Input::Bump | Withdraw | Undo | ClearQueue | SetPref)`
+(the switch reads the account's current `Pref` from the queue copy and
+changes one field). They are mounted only with a writer: `av2-server --web
+ADDR --web-writes`. Without the flag, and until nginx sends these POSTs to
+v2, Django serves them.
+
+**Store side** (`StoreSite::viewer`): one `Reader::read` snapshot with the
+queue copy: `completed_max_budget`, the first rung above it, the account's
+PENDING USER task on the position, `front_of_own_queue`, `queue_ahead`
+(over `GraphEnv`), `ran_a_worker`; the pending suggestion from the
+projection (`MetaReader::suggestions`). Not checked yet: v1's
+`Profile.enabled` half of `may_choose` (the accounts' table).
+
 ## 3. Build, run, test
 
 ```
@@ -705,6 +764,7 @@ and the inline request script) is about 15 KB brotli. See decision W3.
   The approvers' "Suggestions (N)" link in the nav (v1 shows it on the home,
   explorer, contributor and club pages): the nav is part of the shared cached
   piece, so it needs a third splice point.
+- **Done in step 5 (section 2.11)**, kept below for the record:
 - **The signed-in explorer:**
   - depth slider;
   - multi-select bar (v1 script #8);
