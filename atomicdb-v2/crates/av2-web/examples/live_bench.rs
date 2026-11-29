@@ -133,7 +133,8 @@ fn main() {
         let upto = (made + 100_000).min(n);
         for i in made..upto {
             let mut c = Core { eval_cp: (rng.next() % 600) as i16, ..Default::default() };
-            if i % 4 == 0 {
+            // A quarter solved, never the subtree's own root.
+            if i % 4 == 3 {
                 c.set_status(av2_model::Status::Draw, av2_model::Closure::Minimax, av2_model::record::Proof::None);
             }
             let id = b.create(fp(i), None, c).unwrap();

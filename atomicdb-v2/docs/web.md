@@ -912,9 +912,41 @@ proof number; the proposed campaign's line hidden when it is its title and
 roots table's sorting, links and arrows as `roots._sorted`; the main line's
 last-position link with its `?play=`.
 
+**Numbers** (29-Nov, this tower, release build, `examples/live_bench.rs`:
+2.0M positions, 280 live workers with their leases, 10,000 waiting
+requests, the real catalogue, 500 watched positions, 720 hourly snapshots,
+14,000 searches in the last hour, 1M closure events in the week):
+
+| Block | Time | Production scale |
+|---|---|---|
+| census of the graph | 7 ms per 2.0M positions | about 0.8 s for 220M, every 90 s while needed, off the request |
+| top 8,192 stored priorities | 11 ms per 2.0M | about 1.2 s for 220M, once per process |
+| reach walk of one line | 16 ms (171,200 positions) | about 30 ms at the 300,000 cap, daily |
+| attribution query | 333 ms per 1M events | about 6 s for production's 19M events a week, every 90 s, off the request |
+| activity query | 7 ms | |
+
+| Page | First request (render + compress) | HTML / brotli | Cached hit p50 / p99 | v1 TTFB from this tower (29-Nov, three samples) |
+|---|---|---|---|---|
+| `workers/` | 120 ms (lineage labels of 280 leases) | 264 KB / 45 KB | 2.7 / 4.2 µs | 1.72, 1.25, 0.78 s |
+| home | 17 ms (35 ms with the first census inline) | 45 KB / 12 KB | 2.7 / 3.0 µs | 5.97, 1.82, 0.65 s |
+| `roots/` | 14 ms | 644 KB / 40 KB | 2.5 / 2.8 µs | 3.44, 9.44, 0.24 s |
+| `campaigns/` | 1.9 ms | 21 KB / 5 KB | 2.6 / 5.3 µs | 0.38, 0.28, 0.32 s |
+
+A cached hit is what nearly every visitor gets: the home and the workers page
+are rebuilt at most once per 15 s and the roots page once per 30 s (the home
+and roots in the background, serving the previous copy).
+
 **Not ported yet:** the roots page's "suggested for review" hint
 (`name_review.suggested`: needs every account's username) and the "Discord
 poll" link of a name under review.
+
+**The doors' HTML pages in the shell.** `av2_web::server::shell_page(state,
+title, body, cookies, path)` wraps a `<main>` rendered elsewhere in the site's
+document for that visitor (identity zone, bell, sign-in links carrying the
+path). av2-server plugs it into `ApiState::pages` when `--web` runs in the
+same process, so the request doors' `missing.html` and `opening_search.html`
+(section 2.14) get v1's header and footer; until the website is up they stay
+on `site::plain_page`.
 
 **Found on the way:** `api/roots` printed the projection's millisecond times
 as microseconds (`best_at` of 1970); fixed in the same PR.
