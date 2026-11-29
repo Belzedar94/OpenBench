@@ -623,7 +623,8 @@ fn test_a_certificate_closure_is_stamped_solve_and_emits_one_event() {
 // ---------------------------------------------------------------- SOL-3.4 (test_survive_fleet.py)
 
 fn king_walk_blob() -> Vec<u8> {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/king_walk.cert")).unwrap();
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/king_walk.cert")).unwrap().replace("\r\n", "\n");
     compress(text.as_bytes())
 }
 
@@ -674,7 +675,8 @@ fn test_a_survival_claim_without_a_certificate_is_refused() {
 fn test_a_tampered_survival_certificate_is_refused() {
     let mut w = W::new();
     let pos = w.f.pos(KING_WALK_ROOT);
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/king_walk.cert")).unwrap();
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/king_walk.cert")).unwrap().replace("\r\n", "\n");
     let victim = text.split('\n').find(|l| l.starts_with("W ")).unwrap().to_string();
     let broken = text.replacen(&format!("{victim}\n"), "", 1).replacen("edges 19", "edges 18", 1);
     let (s, p) = w.apply_solve(pos, Status::WhiteWin, "DISPROVED_WHITE_WIN", Some(compress(broken.as_bytes())), false, "F1");

@@ -65,8 +65,9 @@ fn main() {
     let per = t.elapsed().as_secs_f64() / repeats as f64;
     println!("solve: 40-node certificate {:.1} us/verification, {:.2} us/node", per * 1e6, per * 1e6 / 40.0);
 
-    let mined =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/data/survive50/mined_king_walk.cert")).unwrap();
+    let mined = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/data/survive50/mined_king_walk.cert"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let kr = "6r1/k7/8/8/8/8/8/7K w - - 0 1";
     let lim = av2_prepare::survive::SurvivalLimits::default();
     let rep = av2_prepare::survive::verify_certificate(&mined, Some(kr), lim).unwrap();

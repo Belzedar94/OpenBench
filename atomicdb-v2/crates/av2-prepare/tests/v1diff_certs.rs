@@ -588,8 +588,11 @@ fn scenarios() -> Vec<Value> {
             out.push(sc);
         }
     }
-    let mined =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/data/survive50/mined_king_walk.cert")).unwrap();
+    let mined = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/data/survive50/mined_king_walk.cert"))
+        .unwrap()
+        // A Windows checkout (core.autocrlf) has CRLF: the scenarios must be
+        // the same bytes on every platform.
+        .replace("\r\n", "\n");
     for variant in 0..6 {
         let mut sc =
             json!({"kind": "survive", "name": format!("survive-mined-{variant}"), "text": mined, "root_fen": KING_WALK_ROOT, "limits": {}});

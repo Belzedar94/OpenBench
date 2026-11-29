@@ -349,7 +349,7 @@ const MINED_ROOT: &str = "6r1/k7/8/8/8/8/8/7K w - - 0 1";
 
 fn mined() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/data/survive50/mined_king_walk.cert");
-    std::fs::read_to_string(path).expect("v1's mined fixture")
+    std::fs::read_to_string(path).expect("v1's mined fixture").replace("\r\n", "\n")
 }
 
 #[test]
