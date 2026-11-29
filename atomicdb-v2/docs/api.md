@@ -111,8 +111,11 @@ durable before the 200.  `av2-server --api` lands it with `LanderLandings`:
 background threads (`--land-threads`, default 2) run the writer's stage (a)
 (`crate::landing::Lander`: `prepare_claim` off the writer, then
 `PipelineInput::Search`); `--no-land` keeps `RecordOnly` (recent claims in
-memory, nothing landed; the tests use it).  No server tables are wired here
-yet (`Lander::tables`), so the landing's TB closures wait for that flag.
+memory, nothing landed; the tests use it).  The server's own tablebases
+(TB-2.2, TB-2.3) come from `--tb-paths` (v1's `ATOMICDB_TB_PATHS`,`
+`;`-separated: production `/opt/openbench/atomic-syzygy-345/;/opt/openbench/atomic-syzygy-6wdl/`),
+opened memory-mapped (`av2_tb::Access::Mmap`) with `--tb-server-max-men`
+(default 6) into `Lander::tables`; `Lander::tb_trusted` follows `--tb-trusted`.
 
 **SOLVE submissions (SOL-2.1, SOL-2.6, `docs/stage-a.md` 0b).**  The door
 authenticates, parses (`PROVED`/`DISPROVED`/`UNKNOWN` only), answers the
@@ -126,20 +129,21 @@ under `SOLVE` attribution with `trusted_submitter = staff or
 `PositionClosed`) and intents (`Revive`) are handled as a landing's.  The
 answer is v1's `summary`: `{"rejected": true, "reason": ...}` or
 `{"verified", "closed", "upgraded", "disputed", "certificate_nodes"}`.
-Not carried yet: the queue's `SolveVerdict` has no room for v1's
-certificate columns (`Prepared::task_fields`), as `stage-a.md` notes.
+The verdict carries `Prepared::task_fields` (queue #399); a verified
+certificate is stored in the blob arena by the writer; advisory pn/dn and
+the fortress telemetry are passed through.
 
 ## Public API (contract 3 and 4) — `api/public.rs`
 
 | Endpoint | Source | State |
 |---|---|---|
-| `query`, `principal-variations`, `backed-source` | `av2_view::api::get` over the store + queue copy (`searched_budget`) | done; byte-identical on the fixture (below) |
+| `query`, `principal-variations`, `backed-source` | `av2_view::api::get` over the store + queue copy (`searched_budget`); `opening=1` names from the catalogue + the projection's community layer (`api/openings.rs`, refreshed every 60 s) | done; byte-identical on the fixture (below) |
 | `frontier/<key>/` | graph + queue copy (USER rows on the children by state) | done |
 | `live-request/<key>/` | graph + queue copy; `Vary: Cookie` | shape done; the sentence is a short form of `live_request.summary` (volatile in the contract) |
-| `roots`, `roots/` | `Projection::roots` | 503 until the projection (D7) publishes it |
+| `roots`, `roots/` | `api/roots.rs` over `MetaReader` (watch list, `root_extreme`, community names, routes, name votes) + the graph's values + the catalogue (`--openings`) | done (needs `--meta`); 30 s copy, `Cache-Control: max-age=30`, `Expires` |
 | `map/v1` | `Projection::map` | query checks exact; `503 snapshot_unavailable` until a snapshot is published |
 | `request` | `PipelineInput::Api(Request)`: seed (`Door::Create`: linked to existing children, settled) + `Input::Request` + `ahead` + task fields in one writer step | done (see gaps) |
-| `request-children` | | refusals done; the batch answers 503 (not ported) |
+| `request-children` (and `/`) | `PipelineInput::Api(Children)`: seed, per move the button's choice (or `select`), `Door::Click` without completing the parent for the off-tree ones, one `Door::Complete` (EXP-1.2), a `one_search` request per candidate (`only_unexplored` unless named), v1's statuses, rows, `counts` order, `BULK_REQUEST` fact | done |
 | `queue-bump/<id>`, `queue-cancel/<id>` (`undo=1`) | `Input::Bump`, `Input::Withdraw`, `Input::Undo` | done |
 | `my-queue`, `my-workers` | queue copy (+ graph for FEN/key) | done; `my-workers` totals only count the COMPLETED rows the queue still holds |
 
@@ -167,14 +171,9 @@ byte-identical.
 - `_api_moves_outcome` does not write a line onto an existing request that
   has none (the queue has no input for it); the answer is computed as v1's
   for every other case.
-- `request-children` batch.  Planned flow (coordinator, v1's
-  `views._complete_parent`): per off-tree move a `Door::Click` with
-  `parent_moves: None`, then one `Door::Complete { now, pos, moves }`
-  (EXP-1.2, also when no edge was written), then the per-move requests; it
-  waits for `Door::Complete` (rules-core, not merged when this was written).
-- `roots`, `map/v1` bodies, the opening of
-  `query?opening=1` (projection).
-- SOLVE: v1's certificate columns on the task (`Prepared::task_fields`) have
-  no room in the queue's `SolveVerdict` yet (stage-a.md 0b).
+- `map/v1` body (the map port, another agent): 503 `snapshot_unavailable`.
+- `request-children`: the line label of an existing request without one is
+  not written (same as `request`); the lane-cap receipt of a full queue is
+  not written by this door.
 - A heartbeat with an unparsable `nps` refreshes nothing in v2; v1 refreshed
   the WorkerPing before refusing (telemetry only).

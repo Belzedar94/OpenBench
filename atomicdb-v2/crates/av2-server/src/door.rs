@@ -24,7 +24,7 @@ use crate::pipeline::{PipelineOutput, PipelineRules};
 use av2_expand::NewPosition;
 use av2_facts::{Fact, Opaque, RawJson};
 use av2_model::{GraphWrite, PosId};
-use av2_queue::{GraphEnv, Input, Output, RequestOut, RequestReq, Source, TState};
+use av2_queue::{GraphEnv, Input, Output, QueueEnv, RequestOut, RequestReq, Source, TState};
 use av2_rules::RulesError;
 
 /// One door input.
@@ -37,6 +37,8 @@ pub enum DoorInput {
     /// `POST /atomicdb/api/submit`: the queue's claim plus the `SearchLanded` fact
     /// the rollback replays into v1 (docs/ops.md section 10).
     Submit(Box<DoorSubmit>),
+    /// `POST /atomicdb/api/request-children`.
+    Children(Box<DoorChildren>),
 }
 
 impl DoorInput {
@@ -45,6 +47,7 @@ impl DoorInput {
             DoorInput::Request(r) => r.req.now,
             DoorInput::Solve(s) => s.req.now,
             DoorInput::Submit(s) => s.req.now,
+            DoorInput::Children(c) => c.now,
         }
     }
 }
@@ -91,6 +94,7 @@ pub enum DoorOutput {
     /// The queue's answer, and the tree half's summary for a COMPLETED one.
     Solve(av2_queue::SolveSubmitOut, Option<av2_closure::solve::SolveSummary>),
     Submit(av2_queue::SubmitOut),
+    Children(DoorChildrenOut),
 }
 
 /// A worker's submit with what the rollback needs (docs/ops.md section 10).
@@ -159,6 +163,7 @@ impl PipelineRules {
             DoorInput::Request(r) => self.api_request(g, r, facts, calls).map(DoorOutput::Request),
             DoorInput::Solve(s) => self.api_solve(g, s, facts, calls),
             DoorInput::Submit(s) => Ok(DoorOutput::Submit(self.api_submit(g, s, facts))),
+            DoorInput::Children(c) => self.api_children(g, c, facts, calls).map(DoorOutput::Children),
         }
     }
 
@@ -323,5 +328,361 @@ impl PipelineRules {
             }));
         }
         o
+    }
+}
+
+// ------------------------------------------------------------ api/request-children
+
+/// One legal move of the requested position, prepared off the writer.
+#[derive(Clone, Debug)]
+pub struct PreparedMove {
+    pub uci: String,
+    pub mv: av2_model::Move,
+    /// The child as following the move makes it, and its own legal moves.
+    pub child: NewPosition,
+    pub child_moves: av2_landing::link::Moves,
+}
+
+/// `POST /atomicdb/api/request-children` (`views._request_children`).
+#[derive(Clone, Debug)]
+pub struct DoorChildren {
+    pub now: av2_queue::Ms,
+    pub account: String,
+    pub ip: String,
+    pub new: NewPosition,
+    pub moves: av2_landing::link::Moves,
+    /// Every legal move of the position, in movegen order.
+    pub legal: Vec<PreparedMove>,
+    /// `select`: the legal moves named, in the order given (deduplicated).
+    pub selected: Option<Vec<String>>,
+    /// `select` tokens that are not legal moves (cut to 8 characters).
+    pub illegal: Vec<String>,
+    /// Every `select` token as echoed (the order of `skipped`).
+    pub given: Vec<String>,
+    /// The validated line (`moves`/`route`), `""` when none is usable.
+    pub route: String,
+    /// The keys of the line the request is on (`_route_prefix_keys`), the
+    /// position's own key included.
+    pub on_line: Vec<av2_model::Key>,
+    pub chosen: Option<u64>,
+    pub only_if_missing: bool,
+    pub background: bool,
+}
+
+/// The task fields of a child request (`task`, `budget_nodes`, `task_state`, `priority`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildTask {
+    pub id: u64,
+    pub budget: u64,
+    pub leased: bool,
+    pub background: bool,
+    pub backed: bool,
+    pub route: String,
+}
+
+/// One row of `queued` or `skipped`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildEntry {
+    pub uci: String,
+    pub key: Option<String>,
+    /// `None` for a `queued` row.
+    pub reason: Option<String>,
+    pub completed_budget: Option<u64>,
+    /// The task fields, when the row shows them.
+    pub task: Option<Option<ChildTask>>,
+    pub backed: Option<bool>,
+    /// The line of the row's request (`child_route`) and whether its live task
+    /// shows it, when the row has both (`_api_moves_outcome`).
+    pub route: Option<(String, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorChildrenOut {
+    pub key: String,
+    pub fen: String,
+    pub seeded: bool,
+    /// `done`, `partial`, `nothing-to-do`, `already-solved`, `queue-full-account`.
+    pub status: String,
+    pub queued: Vec<ChildEntry>,
+    pub skipped: Vec<ChildEntry>,
+    /// In v1's order: `queued`, then each reason as it first appears.
+    pub counts: Vec<(String, usize)>,
+}
+
+/// `_api_request_task(pos, username, newest)`.
+fn child_task(q: &av2_queue::QueueState, pos: u64, account: &str, newest: bool) -> Option<ChildTask> {
+    let live = q.live_tasks_of(pos).into_iter().filter(|t| t.source == Source::User);
+    let t = if newest { live.max_by_key(|t| (t.generation, t.id)) } else { live.min_by_key(|t| t.id) }?;
+    Some(ChildTask {
+        id: t.id,
+        budget: t.budget,
+        leased: t.state == TState::Leased,
+        background: t.background,
+        backed: !account.is_empty() && t.also.iter().any(|a| a == account),
+        route: t.route.clone(),
+    })
+}
+
+/// `views.CHILDREN_REQUEST_CAP` (`UNEXPLORED_CLICK_CAP`), and the echo cap of
+/// `select` (`MULTI_REQUEST_CAP`).
+const CHILDREN_CAP: usize = av2_queue::consts::UNEXPLORED_CLICK_CAP;
+
+impl PipelineRules {
+    /// `views._request_children`: seed, then for each move the button's (or
+    /// the caller's) choice; the moves that are not nodes yet are made by
+    /// `Door::Click` without completing the parent, then one
+    /// `Door::Complete` (EXP-1.2) marks the parent expanded when every legal
+    /// move has an edge; each candidate is requested as `_queue_request`
+    /// with `one_search`.
+    fn api_children(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        c: &DoorChildren,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<DoorChildrenOut, RulesError> {
+        let key = c.new.key.to_hex();
+        let found = av2_expand::find(g, &c.new.key).map_err(|e| RulesError::Rejected(format!("seed: {e}")))?;
+        let (pos, seeded) = match found {
+            Some(id) => (id, false),
+            None => {
+                let create = Door::Create { now: c.now, new: c.new.clone(), campaign: None, moves: c.moves.clone() };
+                let id = match self.door(g, &create, facts, calls)? {
+                    PipelineOutput::Door(s) => s.pos,
+                    _ => None,
+                };
+                let id = id
+                    .or_else(|| av2_expand::find(g, &c.new.key).ok().flatten())
+                    .ok_or_else(|| RulesError::Rejected(format!("seed: {key} was not created")))?;
+                facts.push(opaque("SEEDED", serde_json::json!({"key": key, "fen": c.new.fen, "ip": c.ip, "via": "api"})));
+                (id, true)
+            }
+        };
+        facts.push(opaque("API_REQUEST", serde_json::json!({"account": c.account, "ip": c.ip})));
+        let mut out = DoorChildrenOut {
+            key: key.clone(),
+            fen: c.new.fen.clone(),
+            seeded,
+            status: String::new(),
+            queued: Vec::new(),
+            skipped: Vec::new(),
+            counts: Vec::new(),
+        };
+        if g.core(pos).status() != av2_model::Status::Unknown {
+            out.status = "already-solved".into();
+            return Ok(out);
+        }
+        if self.queue.account_queue_full(&c.account, &GraphEnv::new(&*g)) {
+            out.status = "queue-full-account".into();
+            return Ok(out);
+        }
+        let named = c.selected.is_some();
+        let on_line: std::collections::HashSet<&av2_model::Key> = c.on_line.iter().collect();
+        let by_uci: std::collections::HashMap<&str, &PreparedMove> = c.legal.iter().map(|m| (m.uci.as_str(), m)).collect();
+        let mut edges: std::collections::HashMap<String, PosId> = std::collections::HashMap::new();
+        {
+            let mut es = Vec::new();
+            g.children(pos, &mut es);
+            for e in es {
+                edges.insert(e.mv.to_uci(), e.child);
+            }
+        }
+        let child_route_fits = !c.route.is_empty();
+        let mut skipped: Vec<ChildEntry> = c
+            .illegal
+            .iter()
+            .take(CHILDREN_CAP)
+            .map(|t| ChildEntry {
+                uci: t.clone(),
+                key: None,
+                reason: Some("illegal".into()),
+                completed_budget: None,
+                task: None,
+                backed: None,
+                route: None,
+            })
+            .collect();
+        let skip = |uci: &str, key: String, reason: &str| ChildEntry {
+            uci: uci.to_string(),
+            key: Some(key),
+            reason: Some(reason.into()),
+            completed_budget: None,
+            task: None,
+            backed: None,
+            route: None,
+        };
+        let order: Vec<String> = match &c.selected {
+            Some(s) => s.clone(),
+            None => c.legal.iter().map(|m| m.uci.clone()).collect(),
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        for uci in &order {
+            let Some(m) = by_uci.get(uci.as_str()) else { continue };
+            let child_key = m.child.key;
+            if on_line.contains(&child_key) {
+                skipped.push(skip(uci, child_key.to_hex(), "blocked"));
+                continue;
+            }
+            if named {
+                candidates.push(uci.clone());
+                continue;
+            }
+            let mut child = edges.get(uci).copied().or_else(|| av2_expand::find(g, &child_key).ok().flatten());
+            if let Some(id) = child
+                && !edges.contains_key(uci)
+            {
+                let info = GraphEnv::new(&*g).pos(id.0);
+                if info.status != av2_model::Status::Unknown || !av2_queue::request::is_unexplored(&info) {
+                    child = Some(self.click(g, c.now, pos, m, facts, calls)?);
+                    edges.insert(uci.clone(), child.unwrap());
+                }
+            }
+            match child {
+                Some(id) => {
+                    let info = GraphEnv::new(&*g).pos(id.0);
+                    if info.status != av2_model::Status::Unknown {
+                        skipped.push(skip(uci, child_key.to_hex(), "closed"));
+                    } else if !av2_queue::request::is_unexplored(&info) {
+                        skipped.push(skip(uci, child_key.to_hex(), "already-analyzed"));
+                    } else {
+                        candidates.push(uci.clone());
+                    }
+                }
+                None => candidates.push(uci.clone()),
+            }
+        }
+        let mut queued: Vec<ChildEntry> = Vec::new();
+        let mut left_out = false;
+        for (index, uci) in candidates.iter().enumerate() {
+            let m = by_uci[uci.as_str()];
+            let child_key = m.child.key.to_hex();
+            if queued.len() >= CHILDREN_CAP {
+                skipped.extend(candidates[index..].iter().map(|rest| skip(rest, by_uci[rest.as_str()].child.key.to_hex(), "batch-cap")));
+                break;
+            }
+            let child = match edges.get(uci).copied() {
+                Some(id) => id,
+                None => {
+                    let id = self.click(g, c.now, pos, m, facts, calls)?;
+                    edges.insert(uci.clone(), id);
+                    id
+                }
+            };
+            if g.core(child).status() != av2_model::Status::Unknown {
+                skipped.push(skip(uci, child_key, "closed"));
+                continue;
+            }
+            let child_route = if child_route_fits { format!("{},{uci}", c.route) } else { String::new() };
+            let req = RequestReq {
+                now: c.now,
+                account: c.account.clone(),
+                pos: child.0,
+                ip: c.ip.clone(),
+                route: child_route.clone(),
+                budget_floor: c.chosen,
+                only_if_missing: c.only_if_missing || c.chosen.is_some(),
+                one_search: true,
+                only_unexplored: !named,
+                background: c.background,
+                then_verify: false,
+                with_place: false,
+            };
+            let ro = match self.queue_apply(g, &Input::Request(req), facts) {
+                Output::Request(o) => o,
+                other => return Err(RulesError::Rejected(format!("request answered {other:?}"))),
+            };
+            let mut status = ro.status.clone();
+            if status == "already-solved" {
+                status = "closed".into();
+            }
+            if status == "queue-full-account" {
+                skipped.extend(
+                    candidates[index..].iter().map(|rest| skip(rest, by_uci[rest.as_str()].child.key.to_hex(), "queue-full-account")),
+                );
+                left_out = true;
+                break;
+            }
+            let task = child_task(&self.queue, child.0, &c.account, status == "queued");
+            let route = task.as_ref().filter(|_| !child_route.is_empty()).map(|t| (child_route.clone(), t.route == child_route));
+            if status == "queued" {
+                queued.push(ChildEntry {
+                    uci: uci.clone(),
+                    key: Some(child_key),
+                    reason: None,
+                    completed_budget: None,
+                    task: Some(task),
+                    backed: None,
+                    route,
+                });
+            } else {
+                let shows_task = matches!(status.as_str(), "already-queued" | "already-requested");
+                let backed = (status == "already-queued").then(|| task.as_ref().map(|t| t.backed).unwrap_or(false));
+                skipped.push(ChildEntry {
+                    uci: uci.clone(),
+                    key: Some(child_key),
+                    completed_budget: ro.detail.get("completed_budget").and_then(|v| v.as_u64()),
+                    task: shows_task.then_some(task),
+                    backed,
+                    route,
+                    reason: Some(status),
+                });
+            }
+        }
+        // EXP-1.2: one completion of the parent after the batch's clicks
+        // (`_complete_parent`), also when no edge was written.
+        self.door(g, &Door::Complete { now: c.now, pos, moves: c.moves.clone() }, facts, calls)?;
+        let position: std::collections::HashMap<&str, usize> =
+            (if named { &c.given } else { &order }).iter().enumerate().map(|(i, m)| (m.as_str(), i)).collect();
+        let n = position.len();
+        skipped.sort_by_key(|e| position.get(e.uci.as_str()).copied().unwrap_or(n));
+        let mut counts: Vec<(String, usize)> = vec![("queued".into(), queued.len())];
+        for e in &skipped {
+            let r = e.reason.clone().unwrap_or_default();
+            match counts.iter_mut().find(|(k, _)| *k == r) {
+                Some(c) => c.1 += 1,
+                None => counts.push((r, 1)),
+            }
+        }
+        if named && c.illegal.len() > CHILDREN_CAP {
+            match counts.iter_mut().find(|(k, _)| k == "illegal") {
+                Some(e) => e.1 = c.illegal.len(),
+                None => counts.push(("illegal".into(), c.illegal.len())),
+            }
+        }
+        facts.push(opaque(
+            "BULK_REQUEST",
+            serde_json::json!({"ip": c.ip, "key": key, "via": if named { "api-children-select" } else { "api-children" },
+                               "queued": queued.len(), "candidates": candidates.len()}),
+        ));
+        out.status = if left_out {
+            "partial".into()
+        } else if candidates.is_empty() {
+            "nothing-to-do".into()
+        } else {
+            "done".into()
+        };
+        out.queued = queued;
+        out.skipped = skipped;
+        out.counts = counts;
+        Ok(out)
+    }
+
+    /// `_materialise_child(pos, uci)` without completing the parent.
+    fn click(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        now: av2_queue::Ms,
+        parent: PosId,
+        m: &PreparedMove,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<PosId, RulesError> {
+        let click = Door::Click { now, parent, mv: m.mv, child: m.child.clone(), child_moves: m.child_moves.clone(), parent_moves: None };
+        let id = match self.door(g, &click, facts, calls)? {
+            PipelineOutput::Door(s) => s.pos,
+            _ => None,
+        };
+        id.or_else(|| av2_expand::find(g, &m.child.key).ok().flatten())
+            .ok_or_else(|| RulesError::Rejected(format!("click: {} was not made", m.uci)))
     }
 }

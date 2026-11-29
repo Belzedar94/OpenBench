@@ -25,6 +25,10 @@ struct Server {
 }
 
 fn server(gate: bool) -> Server {
+    server_with(gate, |_, _| {})
+}
+
+fn server_with(gate: bool, customize: impl FnOnce(&mut ApiState, &std::path::Path)) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let store = av2_store::Store::create(&dir.path().join("db"), av2_store::Config::default()).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
@@ -41,6 +45,7 @@ fn server(gate: bool) -> Server {
     let policy = dir.path().join("policy.json");
     std::fs::write(&policy, if gate { r#"{"mode": "enforce"}"# } else { "{}" }).unwrap();
     st.gate = av2_queue::gate::GateFiles::new(&policy, &engines);
+    customize(&mut st, dir.path());
     api::start_flusher(svc.clone(), stale);
     let addr = api::start(Arc::new(st), "127.0.0.1:0", 2).unwrap();
     Server { base: format!("http://{addr}"), db: dir.path().join("db"), _dir: dir, svc }
@@ -183,4 +188,111 @@ fn an_accepted_submit_logs_the_form_for_the_rollback() {
     assert!(serde_json::from_str::<serde_json::Value>(o["lines"].as_str().unwrap()).unwrap().is_array());
     assert!(!o.contains_key("password") && !o.contains_key("lease_token") && !o.contains_key("username"));
     assert!(!l.payload.0.contains(PASSWORD));
+}
+
+/// `api/request-children` end to end: a FEN the tree does not have is
+/// seeded, every move becomes a node with its edge (Click without completing
+/// the parent, then one Complete marks the parent expanded), each child gets
+/// a request; asked again the same address is told `already-requested`;
+/// `select` names moves and echoes the illegal ones.
+#[test]
+fn request_children_seeds_links_completes_and_requests() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let form = |extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("fen".into(), start.into())];
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        f
+    };
+    let r = t.send(&Request::post("/atomicdb/api/request-children", form(&[]))).unwrap();
+    assert_eq!(r.status, 200, "{}", r.text());
+    let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    assert!(r.text().starts_with(r#"{"key": ""#), "{}", r.text());
+    assert_eq!(v["seeded"], true);
+    assert_eq!(v["status"], "done");
+    assert_eq!(v["queued"].as_array().unwrap().len(), 20);
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 0);
+    let row = &v["queued"][0];
+    let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys.len(), 6, "{row}");
+    assert_eq!(row["task_state"], "waiting");
+    assert_eq!(row["priority"], "low");
+    assert_eq!(v["counts"], serde_json::json!({"queued": 20}));
+    // The parent is expanded: api/query lists its twenty moves.
+    let q = Request {
+        method: "GET".into(),
+        path: "/atomicdb/api/query".into(),
+        query: vec![("fen".into(), start.into())],
+        ..Request::default()
+    };
+    let r = t.send(&q).unwrap();
+    let qv: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    assert_eq!(qv["moves"].as_array().unwrap().len(), 20, "{}", r.text());
+    // Again from the same address: every child already requested.
+    let r = t.send(&Request::post("/atomicdb/api/request-children", form(&[]))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    assert_eq!(v["seeded"], false);
+    assert_eq!(v["queued"].as_array().unwrap().len(), 0, "{v}");
+    assert_eq!(v["counts"]["already-requested"], 20, "{v}");
+    // `select`: named moves, illegal tokens echoed in the order given.
+    let r = t.send(&Request::post("/atomicdb/api/request-children", form(&[("select", "e2e4, zz9")]))).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{v}");
+    assert_eq!(skipped[0]["move"], "e2e4");
+    assert_eq!(skipped[1], serde_json::json!({"move": "zz9", "key": null, "reason": "illegal"}));
+    let r = t.send(&Request::post("/atomicdb/api/request-children", form(&[("select", "zz9")]))).unwrap();
+    assert_eq!(r.status, 400);
+    let r = t.send(&Request::post("/atomicdb/api/request-children", form(&[("budget", "10000000000")]))).unwrap();
+    assert_eq!(r.status, 400);
+}
+
+/// `api/roots` from the projection: the first table (start, twenty first
+/// moves, three replies) with the graph's values and the projection's
+/// records, the catalogue's openings, v1's headers.
+#[test]
+fn roots_from_the_projection() {
+    let s = server_with(false, |st, dir| {
+        let path = dir.join("meta.sqlite");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        av2_projection::schema::migrate(&c).unwrap();
+        let start = av2_model::Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
+        c.execute("INSERT INTO watched_key (key, source, added) VALUES (?1, 'ROOT', 1)", [&start]).unwrap();
+        c.execute(
+            "INSERT INTO root_extreme VALUES (?1, 40, 'UNKNOWN', 1795852360000000, -12, 'UNKNOWN', 1795852000000000, 30, 'UNKNOWN', 0, 7, 1795800000000000)",
+            [&start],
+        )
+        .unwrap();
+        drop(c);
+        let meta = std::sync::Arc::new(av2_projection::MetaReader::open(&path).unwrap());
+        let text = r#"{"entries": [{"position_key": "ab", "name": "Zed Opening", "reference_line_uci": ["e2e4"], "reference_line_san": "1. e4"}]}"#;
+        st.catalogue = api::roots::catalogue_rows(text).unwrap();
+        let cat = av2_view::openings::Catalog::parse(text).unwrap();
+        st.openings = Some(std::sync::Arc::new(api::openings::Openings::new(cat, Some(meta.clone()))));
+        st.meta = Some(meta);
+    });
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let r = t.send(&Request::get("/atomicdb/api/roots")).unwrap();
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.headers.get("cache-control").map(String::as_str), Some("max-age=30"));
+    assert!(r.headers.get("expires").is_some_and(|e| e.ends_with(" GMT")));
+    let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    assert!(r.text().starts_with(r#"{"perspective": "white", "since": "2026-11-27T"#), "{}", r.text());
+    let positions = v["positions"].as_array().unwrap();
+    assert_eq!(positions.len(), 24);
+    let first = &positions[0];
+    assert_eq!(first["kind"], "start");
+    assert_eq!(first["best_value"], 40);
+    assert_eq!(first["changes"], 7);
+    assert_eq!(first["best_at"], "2026-11-28T07:52:40+00:00");
+    let keys: Vec<&str> = first.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys.len(), 18);
+    let openings = v["openings"].as_array().unwrap();
+    assert_eq!(openings.len(), 1);
+    assert_eq!(openings[0]["label"], "Zed Opening");
+    assert_eq!(openings[0]["present"], false);
+    assert_eq!(openings[0]["votes_up"], 0);
+    assert_eq!(openings[0]["under_review"], false);
+    assert_eq!(r.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
 }

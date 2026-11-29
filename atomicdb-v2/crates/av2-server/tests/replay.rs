@@ -49,7 +49,12 @@ fn golden_replay_on_the_fixture() {
     let (queue, _stale) = api::install_publisher(&mut rules);
     let svc: Arc<api::Svc> =
         Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
-    let st = ApiState::new(svc.clone(), queue);
+    let mut st = ApiState::new(svc.clone(), queue);
+    // The committed opening catalogue (no community layer in the fixture).
+    let catalogue = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../atomicdb/data/atomic_openings_v1.json");
+    if let Ok(o) = api::openings::Openings::load(&catalogue, None) {
+        st.openings = Some(Arc::new(o));
+    }
     let addr = api::start(Arc::new(st), "127.0.0.1:0", 2).unwrap();
     let mut transport = HttpTransport::new(&format!("http://{addr}"), 0.0, Duration::from_secs(30));
     let normalize = Rules::load(&golden().join("normalize.json")).unwrap();
