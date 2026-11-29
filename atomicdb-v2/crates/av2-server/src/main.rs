@@ -47,6 +47,11 @@
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
 //! ``
 
+// The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
+#[cfg(feature = "mimalloc-override")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use av2_server::pipeline::{PipelineInput, PipelineRules};
 use av2_server::stub::{StubInput, StubRules};
 use av2_server::{Service, ServiceConfig, writer::STAGES};

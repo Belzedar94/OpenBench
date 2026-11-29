@@ -206,8 +206,14 @@ impl SshPsql {
 
     fn open(&self) -> Result<Session, String> {
         let remote = "sudo -u postgres psql -d atomicdb -X -q -v ON_ERROR_STOP=1 -f -";
-        let mut child = Command::new("ssh")
-            .args([
+        // `local`: on v1's own box (the on-box shadow), psql without ssh.
+        let mut cmd = if self.host == "local" {
+            let mut c = Command::new("sudo");
+            c.args(["-u", "postgres", "psql", "-d", "atomicdb", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
+            c
+        } else {
+            let mut c = Command::new("ssh");
+            c.args([
                 "-i",
                 &self.ssh_key,
                 "-o",
@@ -218,12 +224,10 @@ impl SshPsql {
                 "ServerAliveInterval=15",
                 &self.host,
                 remote,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("ssh: {e}"))?;
+            ]);
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ssh: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("ssh: no stdin")?;
         let stdout = child.stdout.take().ok_or("ssh: no stdout")?;
         let mut errp = child.stderr.take().ok_or("ssh: no stderr")?;

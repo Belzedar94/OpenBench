@@ -9,9 +9,10 @@
 # atomicdb-v2 on the same store.  Its listener is the writer's address, so
 # /metrics, /status and POST /admin/backup (backup.sh) work in both phases.
 #
-# AV2_FOLLOW_ARGS carries the follower's own connection flags (today an ssh
-# session running psql: `--host root@127.0.0.1 --ssh-key FILE`), whose shape
-# belongs to the follower's owner.
+# AV2_FOLLOW_ARGS: the follower's flags.  On v1's box: `--host local` (psql
+# through sudo, no ssh), `--mode hybrid`, `--preparers N`.  AV2_FOLLOW_START
+# (`--start-dump FILE`, set by deploy/rehearsal/onbox.sh in a drop-in) is read
+# only while the store has no cursor in its log.
 
 [Unit]
 Description=AtomicDB v2 follower of v1 (before the cut-over)
@@ -29,7 +30,7 @@ ExecStart=/opt/atomicdb-v2/current/bin/av2-follow \
     --metrics ${AV2_ADMIN_LISTEN} \
     --backup-root ${AV2_BACKUP_ROOT} \
     --json ${AV2_FOLLOW_JSON} \
-    $AV2_FOLLOW_ARGS
+    $AV2_FOLLOW_ARGS $AV2_FOLLOW_START
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=60
@@ -37,7 +38,7 @@ Nice=5
 IOSchedulingClass=best-effort
 MemoryHigh=24G
 MemoryMax=32G
-NoNewPrivileges=true
+# No NoNewPrivileges: it runs `sudo -u postgres psql` (`--host local`).
 ProtectSystem=full
 PrivateTmp=true
 

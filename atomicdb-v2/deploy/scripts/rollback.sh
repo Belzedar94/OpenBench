@@ -17,17 +17,26 @@
 #      record lists what was replayed and what v1 does not take back.
 #
 #   rollback.sh --record /var/lib/atomicdb-v2/cutover/latest.json [--execute] [--yes] [--inline]
+#   rollback.sh --record FILE --dry-run [--after-seq N]
+#
+# --dry-run touches neither nginx nor any unit: it exports the payloads after
+# the record's seq (or --after-seq) from the log files without opening the store
+# (--no-graph: safe beside a running follower or writer), and runs v1's replay
+# command with --dry-run (lookups only).  The rehearsal uses it with the
+# follower's own facts, which v1 already applied: every line is a duplicate.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 
-record=""; execute=0; inline=""
+record=""; execute=0; inline=""; dry=0; after=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --record) record=$2; shift 2 ;;
     --execute) execute=1; shift ;;
     --yes) export AV2_YES=1; shift ;;
     --inline) inline=--inline; shift ;;
+    --dry-run) dry=1; shift ;;
+    --after-seq) after=$2; shift 2 ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -47,6 +56,24 @@ mode=$(readlink "${AV2_NGINX_MODE_LINK:-/etc/nginx/conf.d/atomicdb-mode.conf}" 2
 log "record: v2 seq $v2_seq, v1 max task $max_task; nginx mode ${mode##*/}; v1 units to restart: $ingest_units | $other_units"
 running=$(active_units "$ingest_units $other_units")
 [ -z "$running" ] || log "WARNING: v1 units already running: $running"
+if [ "$dry" = 1 ]; then
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dir="$AV2_CUTOVER_DIR/rollback-dryrun-$stamp"
+  mkdir -p "$dir"
+  seq=${after:-$v2_seq}
+  log "dry run: export after seq $seq (log files only), then v1's replay with --dry-run"
+  "$AV2_BIN/av2-ops" rollback-export --store "$AV2_DB" --after-seq "$seq" --no-graph \
+    --out "$dir/payloads.jsonl" --others "$dir/not-replayed.jsonl" > "$dir/export.json"
+  log "export: $(cat "$dir/export.json")"
+  chmod 0644 "$dir/payloads.jsonl"
+  set +e
+  v1_manage atomicdb_v2_replay "$dir/payloads.jsonl" --v1-max-task-id "$max_task" --dry-run > "$dir/replay.jsonl"
+  rrc=$?
+  set -e
+  log "replay --dry-run (exit $rrc): $(tail -n 1 "$dir/replay.jsonl")"
+  log "dry run done: $dir"
+  exit 0
+fi
 if [ "$execute" = 0 ]; then
   log "dry run: run with --execute to roll back"
   exit 0

@@ -227,6 +227,22 @@ class ReplayTests(TestCase):
         self.a.refresh_from_db()
         self.assertEqual(self.a.status, 'WHITE_WIN')
 
+    def test_a_payload_in_v1_job_form_is_kept_as_it_is(self):
+        # What the v1 follower logs: IngestJob.payload itself.
+        task = AnalysisTask.objects.create(
+            position=self.a, generation=0, budget_nodes=1_000_000,
+            state='LEASED', machine='m1')
+        v1_payload = {'lines': _lines(self.a), 'nodes': 1_500_000,
+                      'elapsed': 3.0, 'machine': 'm1', 'username': 'w',
+                      'tb_wdl': None, 'tb_dtz': None, 'restricted': False}
+        entry = self._entry(17, task.id, self.a, v1_payload)
+        rows = self._run([entry], '--v1-max-task-id', str(task.id))
+        self.assertEqual(rows[0]['result'], 'replayed', rows)
+        job = IngestJob.objects.get(task=task)
+        # Kept as written (api_submit clamped it then): 1.5M on a 1M budget.
+        self.assertEqual(job.payload, v1_payload)
+        task.refresh_from_db()
+        self.assertEqual(task.nodes_searched, 1_500_000)
     def test_a_missing_max_task_id_is_refused(self):
         from django.core.management.base import CommandError
         path = os.path.join(self.tmp.name, 'x.jsonl')

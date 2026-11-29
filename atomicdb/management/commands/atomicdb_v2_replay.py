@@ -8,7 +8,8 @@ runbook is atomicdb-v2/docs/ops.md ("Rollback").
 INPUT.  The JSON lines ``av2-ops rollback-export`` writes from a stopped v2
 store: a header, then one line per accepted search in v2's commit order,
 with the submit body as v2 received it (``payload``: the form fields,
-credentials and lease token removed), the account that delivered it, the
+credentials and lease token removed; or, for what the v1 follower logged,
+v1's `IngestJob.payload` itself), the account that delivered it, the
 task id, the position's key and FEN, and the task's ``RequestQueued`` fact
 when v2 created the task.
 
@@ -156,6 +157,29 @@ def job_payload(form, budget_nodes, username, machine):
         'tb_dtz': tb_dtz,
         'restricted': restricted,
     }, searched, elapsed)
+
+
+V1_JOB_KEYS = ('lines', 'nodes', 'elapsed', 'machine', 'username', 'tb_wdl',
+               'tb_dtz', 'restricted')
+
+
+def is_v1_job(payload):
+    """A payload already in ``IngestJob.payload`` form (``lines`` a list):
+    what the v1 follower logs for the jobs it copied from v1."""
+    return isinstance(payload, dict) and isinstance(payload.get('lines'), list)
+
+
+def v1_job_payload(payload, username, machine):
+    """``(payload, searched, elapsed)`` of a payload already in v1's job form,
+    kept as it is (``api_submit`` applied its clamps when it was written)."""
+    job = {k: payload.get(k) for k in V1_JOB_KEYS}
+    job['lines'] = payload['lines']
+    job['nodes'] = int(payload.get('nodes') or 0)
+    job['elapsed'] = float(payload.get('elapsed') or 0.0)
+    job['machine'] = payload.get('machine') or machine
+    job['username'] = payload.get('username') or username
+    job['restricted'] = bool(payload.get('restricted'))
+    return job, job['nodes'], job['elapsed']
 
 
 def received_at(entry):
@@ -309,8 +333,12 @@ class Command(BaseCommand):
                 request = entry.get('request') or {}
                 budget = int(entry.get('budget_nodes')
                              or request.get('budget_nodes') or 0)
-            payload, searched, elapsed = job_payload(form, budget, username,
-                                                     machine)
+            if is_v1_job(form):
+                payload, searched, elapsed = v1_job_payload(form, username,
+                                                            machine)
+            else:
+                payload, searched, elapsed = job_payload(form, budget,
+                                                         username, machine)
         except Malformed as error:
             # api_submit would have answered 400 and v2 should not have
             # accepted it: recorded, nothing written.
