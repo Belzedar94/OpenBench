@@ -23,6 +23,10 @@ mimalloc = { version = "0.1", optional = true, default-features = false }
 
 [features]
 mimalloc = ["dep:mimalloc"]
+# mimalloc also replaces malloc/free for the whole binary (the C++ side too):
+# on a static musl build the Fairy-Stockfish library otherwise allocates through
+# musl's malloc whatever Rust uses (docs/ops.md, "Preparers on Linux").
+mimalloc-override = ["mimalloc", "mimalloc/override"]
 
 [dev-dependencies]
 av2-store.workspace = true
