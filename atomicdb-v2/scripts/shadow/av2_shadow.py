@@ -44,7 +44,7 @@ KEY = pathlib.Path.home() / ".ssh" / "spellbench_key"
 LIFETIME_S = 6 * 3600
 LOG_MAX = 32 << 20
 LOG_KEEP = 5
-FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "300", "--events", "5000", "--report-secs", "300",
+FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "300", "--events", "5000", "--preparers", "6", "--report-secs", "300",
                "--shadow-out", str(SHADOW_OUT), "--shadow-api", "https://belzedar.duckdns.org", "--shadow-api-rate", "2"]
 
 

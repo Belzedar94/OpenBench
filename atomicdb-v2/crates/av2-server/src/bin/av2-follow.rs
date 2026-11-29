@@ -12,12 +12,12 @@
 //!             [--shadow-keep-days 14]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
-//!            [--mode hybrid|b|a] [--preparers 4] [--snapshot-secs 600] [--rewind-edges-to N]
+//!            [--mode hybrid|b|a] [--preparers 6] [--snapshot-secs 600] [--rewind-edges-to N]
 //! ```
 //!
 //! **Mode (b)** (the default): v1's ingest jobs land through the real
 //! pipeline (`av2_server::follow`): each job is prepared outside the writer
-//! by a pool of `--preparers` threads (`av2_landing::v1job`, with the
+//! by a pool of `--preparers` threads (6) (`av2_landing::v1job`, with the
 //! `atomicdb_analysistask` row of its task, read by key in the same poll, for
 //! v1-exact attribution, and v1's trusted accounts) and lands as
 //! `PipelineInput::Search`; v1's edges are a check, not a copy.  The writer's
@@ -371,7 +371,13 @@ fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
     let pcols = pcols.join(", ");
     let union = |base: &str, t: &Tail, lim: u64| -> String {
         let mut q = format!("(SELECT {base} > {} ORDER BY 1 LIMIT {lim})", t.last);
-        let again: Vec<String> = t.hole_list().into_iter().chain(t.retry.iter().map(|r| r.0.to_string())).collect();
+        // Nothing more of a table that is paused (limit 0); deferred jobs are
+        // asked for 1,000 at a time (the oldest first).
+        let again: Vec<String> = if lim == 0 {
+            Vec::new()
+        } else {
+            t.hole_list().into_iter().chain(t.retry.iter().take(1_000).map(|r| r.0.to_string())).collect()
+        };
         if !again.is_empty() {
             let h = again.join(",");
             let b = base.rsplit_once(" WHERE ").map(|x| x.0).unwrap_or(base);
@@ -468,6 +474,7 @@ struct Totals {
     event_rows: u64,
     holes_filled: u64,
     seeded: u64,
+    started: Option<Instant>,
     retry_gave_up: u64,
     out: MirrorOutput,
     bytes: u64,
@@ -596,7 +603,7 @@ fn main() {
         if !landed_after.is_empty() {
             eprintln!("{} jobs landed after the newest cursor: not landed again", landed_after.len());
         }
-        let mut m = ModeB::new(svc, a.n("preparers", 4) as usize, landed_after);
+        let mut m = ModeB::new(svc, a.n("preparers", 6) as usize, landed_after);
         m.hybrid = hybrid;
         Sink::B(Box::new(m))
     } else {
@@ -610,7 +617,7 @@ fn main() {
     let pcols = Cols::new(&StringRecord::from(POS_COLS.to_vec()));
     let t0 = Instant::now();
     let mut last_report = Instant::now();
-    let mut tot = Totals::default();
+    let mut tot = Totals { started: Some(Instant::now()), ..Totals::default() };
     let (mut lat_ssh, mut lat_apply) = (Lat::new(), Lat::new());
     let mut backlog = (0u64, 0u64, 0u64);
     let mut lag_ms: (i64, i64) = (0, 0);
@@ -626,7 +633,11 @@ fn main() {
             break;
         }
         let ts = Instant::now();
-        let parts = match v1.run(&poll_sql(&cur, lim_e, lim_j, lim_v)) {
+        // Hybrid: while the structure copy is far behind, copy edges in larger
+        // polls and read no jobs (they would only be deferred).
+        let catching = hybrid && backlog.0.saturating_sub(cur.edge.last) > 20_000;
+        let (le, lj) = if catching { (lim_e.max(12_000), 0) } else { (lim_e, lim_j) };
+        let parts = match v1.run(&poll_sql(&cur, le, lj, lim_v)) {
             Ok(p) if p.len() == 6 => p,
             Ok(p) => {
                 tot.failed_polls += 1;
@@ -768,6 +779,7 @@ fn main() {
                 // caught up: v1 created its position without an edge (an API
                 // seed or request): copy the position itself.
                 if retried.is_some_and(|t| now.saturating_sub(t) >= 120)
+                    && backlog.0 > 0
                     && backlog.0.saturating_sub(cur.edge.last) < 2_000
                     && is_hex_key(&fact.position)
                 {
@@ -805,8 +817,9 @@ fn main() {
                 backlog = (m[0], m[1], m[2]);
             }
         }
-        let full = eids.iter().filter(|&&i| i > cur.edge.last).count() as u64 >= lim_e
-            || jids.iter().filter(|&&i| i > cur.job.last).count() as u64 >= lim_j
+        let full = catching
+            || eids.iter().filter(|&&i| i > cur.edge.last).count() as u64 >= le
+            || (lj > 0 && jids.iter().filter(|&&i| i > cur.job.last).count() as u64 >= lj)
             || vids.iter().filter(|&&i| i > cur.event.last).count() as u64 >= lim_v;
         let mut next = Cursor { edge: cur.edge.clone(), job: cur.job.clone(), event: cur.event.clone(), polls: cur.polls + 1 };
         eids.sort_unstable();
@@ -1107,6 +1120,7 @@ fn mode_b_line(m: &ModeB, t: &Totals, cur: &Cursor) -> String {
         "struct_key_mismatch": c.struct_key_mismatch,
         "ms_mirror": c.ms_mirror, "ms_prepare": c.ms_prepare, "ms_land": c.ms_land, "ms_facts": c.ms_facts,
         "deferred": c.deferred, "retry_open": cur.job.retry.len(), "retry_gave_up": t.retry_gave_up, "seeded": t.seeded,
+        "prep_ms_p50": m.prep_pct(50.0), "prep_ms_p99": m.prep_pct(99.0), "landed_per_s": (c.landed as f64 / t.started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(1.0).max(1.0) * 100.0).round() / 100.0,
         "prep_jobs": c.prep_jobs, "prep_steps": c.prep_steps, "prep_exhausted": c.prep_exhausted, "prep_ms_total": c.prep_ms_total,
         "prep_buckets_10ms_100ms_1s_more": c.prep_buckets, "prep_jobs_with_steps": c.prep_jobs_with_steps, "prep_ms_with_steps": c.prep_ms_with_steps,
     })

@@ -157,6 +157,8 @@ pub struct ModeB {
     done: HashSet<u64>,
     recheck: Vec<EdgeCheck>,
     pub counts: Counts,
+    /// Each job's preparation time (ms), for percentiles.
+    prep_samples: Vec<u32>,
     /// Hybrid: compare each expansion with v1's edges.
     pub hybrid: bool,
 }
@@ -204,6 +206,7 @@ impl ModeB {
             done: landed,
             recheck: Vec::new(),
             counts: Counts::default(),
+            prep_samples: Vec::new(),
             hybrid: false,
         }
     }
@@ -226,6 +229,16 @@ impl ModeB {
         }
         self.counts.ms_mirror += t.elapsed().as_millis() as u64;
         self.apply_poll(jobs, facts, Vec::new(), cursor)
+    }
+
+    /// A percentile of the jobs' preparation times so far (ms).
+    pub fn prep_pct(&self, p: f64) -> u32 {
+        if self.prep_samples.is_empty() {
+            return 0;
+        }
+        let mut v = self.prep_samples.clone();
+        v.sort_unstable();
+        v[(((p / 100.0) * (v.len() - 1) as f64).round() as usize).min(v.len() - 1)]
     }
 
     /// v1's trusted accounts (the whole list, every poll).
@@ -279,6 +292,10 @@ impl ModeB {
                 let ms = took.as_millis() as u64;
                 self.counts.prep_jobs += 1;
                 self.counts.prep_ms_total += ms;
+                // Percentiles over the jobs that prepared (not the cheap misses).
+                if p.is_ok() && self.prep_samples.len() < 1_000_000 {
+                    self.prep_samples.push(ms.min(u32::MAX as u64) as u32);
+                }
                 self.counts.prep_buckets[match ms {
                     0..10 => 0,
                     10..100 => 1,

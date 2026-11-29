@@ -342,7 +342,7 @@ in v2 yet goes back into the cursor (`job.retry`) and is read again by id
 until it lands (an hour at most).  The shadow then tests values.
 
 **Cause 2 of the first mode (b) run** (parent present, children missing):
-not a different expansion.  In the example, v1 expanded `333725f9…` at
+not a different expansion.  In the example, v1 expanded `333725f9â€¦` at
 11:57 (18 edges, `f7g5` and `f7h8` among them) through a door or an API
 request (the only ingest job on it came at 12:11), so mode (b), which only
 lands jobs, never saw that expansion.  Hybrid compares every v2 expansion
@@ -381,3 +381,13 @@ Done since (`docs/proofs-perf.md`): 3 (the lock was the iostreams' locale
 lock in the vendored library; a proof step costs a third of what it did and
 the pool scales to 6 threads) and 1 (exact, but v1's stream almost never asks
 the same proof twice, so it is not what speeds landings up).
+
+## 11. Pre-cut-over checklist (open items)
+
+- **Allocator scaling on the static Linux (musl) build: unmeasured.**  musl's
+  allocator serialises; with 6 preparer threads plus the writer and the
+  site's readers, measure preparation and landings/s on the production box's
+  static build (or link a scalable allocator) before the cut-over.
+- Memory: the hot set against the cap (section 8).
+- Disk runway on the production box for the store, the facts archive and
+  the shadow's output.
