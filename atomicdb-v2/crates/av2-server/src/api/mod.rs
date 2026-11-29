@@ -19,6 +19,7 @@ pub mod django;
 pub mod fixture;
 pub mod http;
 pub mod landing;
+pub mod map;
 pub mod openings;
 pub mod public;
 pub mod pyfmt;
@@ -195,6 +196,8 @@ pub struct ApiState {
     pub landings: Arc<dyn landing::Landings>,
     pub queue: SharedQueue,
     pub projection: Arc<dyn Projection>,
+    /// `api/map/v1`: the published move-tree snapshot (`--map-snapshot`).
+    pub map: Option<Arc<map::MapService>>,
     /// `ATOMICDB_TB_TRUSTED`: accounts whose solver results are trusted besides staff (SOL-2.6).
     pub tb_trusted: std::collections::BTreeSet<String>,
     /// The relational projection (plan D7): roots, community names.
@@ -220,6 +223,7 @@ impl ApiState {
             landings: Arc::new(landing::RecordOnly::new(1024)),
             queue,
             projection: Arc::new(NoProjection),
+            map: None,
             tb_trusted: Default::default(),
             meta: None,
             openings: None,

@@ -239,6 +239,13 @@ fn map_error(status: u16, code: &str, message: &str) -> Resp {
 /// the body comes from the published snapshot (projection), 503
 /// `snapshot_unavailable` while there is none.
 fn map(st: &ApiState, req: &Req) -> Resp {
+    // The snapshot artifact (`--map-snapshot`), served by av2-map exactly as
+    // v1's `map_api`: checks in v1's order, v1's error bodies, ETag, 304, gzip.
+    if let Some(m) = &st.map {
+        let names = st.openings.as_ref().map(|o| o.current());
+        let empty = av2_view::openings::Catalog::default();
+        return m.answer(req, names.as_deref().unwrap_or(&empty));
+    }
     if req.method != "GET" && req.method != "HEAD" {
         return map_error(405, "method_not_allowed", "GET required").with_header("Allow", "GET, HEAD");
     }
