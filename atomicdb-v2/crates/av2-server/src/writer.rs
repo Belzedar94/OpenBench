@@ -326,7 +326,10 @@ fn fail_all<I, O>(subs: Vec<Submission<I, O>>, m: &WriterMetrics) {
     }
 }
 
-fn fail_meta<O>(meta: Vec<(Instant, SyncSender<Reply<O>>, bool)>, m: &WriterMetrics) {
+/// Each input's arrival time, reply channel and whether it is a search submit.
+type Meta<O> = Vec<(Instant, SyncSender<Reply<O>>, bool)>;
+
+fn fail_meta<O>(meta: Meta<O>, m: &WriterMetrics) {
     for (_, reply, _) in meta {
         m.rejected.inc(1);
         let _ = reply.send(Err("writer stopped after a failed commit".into()));
@@ -339,7 +342,7 @@ fn commit_split<R: Rules>(
     store: &mut Store,
     rules: &mut R,
     inputs: &[R::Input],
-    mut meta: Vec<(Instant, SyncSender<Reply<R::Output>>, bool)>,
+    mut meta: Meta<R::Output>,
     m: &WriterMetrics,
 ) -> Result<(), ()> {
     match batch(store, rules, inputs, m) {

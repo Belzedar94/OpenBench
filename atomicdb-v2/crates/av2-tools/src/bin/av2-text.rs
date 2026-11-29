@@ -8,8 +8,9 @@
 //! Reads `graph/ctl` and `graph/blob.arena` straight from the files, read-only
 //! and sequentially (it does not open the store, so it can run beside a live
 //! writer; the arena is append-only and read up to the tail `ctl` records).
-//! Blobs are classified by content: `{...}` analysis JSON, `[...]` analysis
-//! passes, FEN text (a blob FEN), anything else a witness line (`won_line`,
+//! Blobs are classified by content: `{...}` and `[...]` analysis JSON
+//! (`last_analysis` lists and `analysis_passes`; the `raw` bytes and the
+//! deflate estimate cover both), FEN text (a blob FEN), anything else a witness line (`won_line`,
 //! moves separated by spaces).
 //!
 //! Witness lines: a mate line is stored at every position along it, each copy
@@ -107,8 +108,17 @@ fn main() {
                 }
             }
             Some(b'[') => {
+                // `last_analysis` as v1 stores it (a list of engine lines) and
+                // `analysis_passes`: the same shape.
                 passes.n += 1;
                 passes.bytes += len as u64;
+                raw += raw_bytes(b);
+                if passes.n.is_multiple_of(every) {
+                    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                    z.write_all(b).unwrap();
+                    sampled_in += len as u64;
+                    sampled_out += z.finish().unwrap().len() as u64;
+                }
             }
             _ if b.contains(&b'/') => {
                 fens.n += 1;
@@ -143,7 +153,7 @@ fn main() {
     emit(
         &out,
         &format!(
-            "{{\"stage\":\"text\",\"positions\":{positions},\"ext_records\":{exts},\"blob_tail\":{tail},\"secs\":{:.1},\"analysis\":{{\"n\":{},\"bytes\":{},\"raw_line_bytes\":{raw},\"deflate_ratio_sample\":{:.3}}},\"passes\":{{\"n\":{},\"bytes\":{}}},\"fen_blobs\":{{\"n\":{},\"bytes\":{}}},\"won_lines\":{{\"n\":{},\"bytes\":{},\"avg_bytes\":{line_avg:.1},\"avg_moves\":{:.1},\"exact_duplicates\":{dup_lines},\"tail_is_a_stored_line\":{tail_hits},\"bytes_saved_by_tail_refs\":{tail_save}}}}}",
+            "{{\"stage\":\"text\",\"positions\":{positions},\"ext_records\":{exts},\"blob_tail\":{tail},\"secs\":{:.1},\"analysis\":{{\"n\":{},\"bytes\":{},\"raw_line_bytes\":{raw},\"deflate_ratio_sample\":{:.3}}},\"analysis_lists\":{{\"n\":{},\"bytes\":{}}},\"fen_blobs\":{{\"n\":{},\"bytes\":{}}},\"won_lines\":{{\"n\":{},\"bytes\":{},\"avg_bytes\":{line_avg:.1},\"avg_moves\":{:.1},\"exact_duplicates\":{dup_lines},\"tail_is_a_stored_line\":{tail_hits},\"bytes_saved_by_tail_refs\":{tail_save}}}}}",
             t0.elapsed().as_secs_f64(),
             analysis.n,
             analysis.bytes,
