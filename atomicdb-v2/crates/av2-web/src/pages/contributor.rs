@@ -488,7 +488,7 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
             </section>
         }
     });
-    Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page { meta: Meta { title, suggestions_link: true, ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 /// v1's inline "Show all N workers" script, verbatim.

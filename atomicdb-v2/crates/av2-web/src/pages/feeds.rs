@@ -85,7 +85,12 @@ pub fn milestones(events: Vec<Milestone>) -> Page {
         };
         view! { <h2 style="margin-top:0">"Milestones"</h2><ul class="feed">{items}</ul> }
     });
-    Page { meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec![],
+    }
 }
 
 /// How many campaigns the home page shows (v1 `home_limit`).

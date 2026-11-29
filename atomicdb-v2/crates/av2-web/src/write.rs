@@ -33,6 +33,13 @@ pub enum QueueWrite {
     /// `''` (as the account), `server` or `personal`; `campaign` `None`
     /// follows the account, `Some(0)` none, else a campaign id (`SetServing`).
     Serving { machine: String, mode: String, campaign: Option<i64> },
+    /// `queue/adopt/`: up to `size` positions of a community backlog become
+    /// the account's requests (`BacklogAdopt`).
+    Adopt { backlog: String, size: i64 },
+    /// `queue/subscribe/`: turn on or resize a subscription (`BacklogSubscribe`).
+    Subscribe { backlog: String, size: i64 },
+    /// `queue/subscribe/` with `action=unsubscribe` (`BacklogUnsubscribe`).
+    Unsubscribe { backlog: String },
 }
 
 /// What the settings form changes in `ContributorPref`.
@@ -47,6 +54,10 @@ pub struct PrefsChange {
     pub serve_campaign: Option<Option<i64>>,
 }
 
+/// v1 `QUEUE_FULL_RETRY_AFTER_SECONDS` (av2-queue's constant of the same
+/// name), the `Retry-After` of a full queue.
+pub const QUEUE_FULL_RETRY_AFTER: &str = "300";
+
 /// The writer's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueAnswer {
@@ -57,6 +68,13 @@ pub enum QueueAnswer {
     Cleared {
         withdrawn: u64,
         handed: u64,
+    },
+    /// v1 `backlog.Adoption`: `adopted`, `empty`, `adopted-full`,
+    /// `queue-full`, `bad-request`, `sign-in`.
+    Adopted {
+        status: String,
+        adopted: u64,
+        dropped: u64,
     },
     Ok,
 }

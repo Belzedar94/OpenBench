@@ -75,9 +75,17 @@ pub struct StoreSite {
     /// The relational projection (`meta.sqlite`, plan D7), once av2-server
     /// hands it over: the pages it answers stop reading the fixture.
     meta: Option<Arc<MetaReader>>,
-    rest: FixtureSite,
+    /// Sample data for what has no source yet, in development and tests only
+    /// ([`StoreSite::with_fixture`]).  Without it such a page renders empty:
+    /// production never shows sample rows.
+    rest: Option<FixtureSite>,
     claims: Option<OpenClaims>,
+    names: Option<Names>,
 }
+
+/// The opening names in force (catalogue + approved community names -
+/// hides), as av2-server's `api::openings::Openings::current` hands them.
+pub type Names = Arc<dyn Fn() -> Arc<av2_view::openings::Catalog> + Send + Sync>;
 
 /// Where the explorer reads open `PendingClaim`s (v1 `_open_claims`): the
 /// writer's claim book (av2-closure `ClaimBook::open_on`, D4), wired by the
@@ -115,13 +123,38 @@ struct Raw {
 }
 
 impl StoreSite {
-    pub fn new(
-        reader: av2_store::Reader,
-        proofs: Option<av2_proof::SharedProofs>,
-        queue: Option<SharedQueue>,
-        rest: FixtureSite,
-    ) -> StoreSite {
-        StoreSite { reader, proofs, queue, meta: None, rest, claims: None }
+    pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
+        StoreSite { reader, proofs, queue, meta: None, rest: None, claims: None, names: None }
+    }
+
+    /// Answer what has no source yet from sample data (development, tests).
+    pub fn with_fixture(mut self, rest: FixtureSite) -> StoreSite {
+        self.rest = Some(rest);
+        self
+    }
+
+    /// Name positions from `names` (the explorer's opening, the opening of
+    /// a waiting request's line).
+    pub fn with_names(mut self, names: Names) -> StoreSite {
+        self.names = Some(names);
+        self
+    }
+
+    /// v1 `_named_right_here`: the community name in force, else the
+    /// catalogue's unless an approver hid it; the fixture's without names.
+    fn opening_name(&self, key: &str) -> Option<String> {
+        use av2_view::openings::OpeningNames;
+        let Some(names) = &self.names else { return self.rest(|f| f.opening_of(key)) };
+        let cat = names();
+        if let Some(c) = av2_view::openings::in_force(&*cat, key) {
+            return Some(c.name.clone());
+        }
+        if cat.hidden(key) { None } else { cat.catalog_name(key).map(str::to_string) }
+    }
+
+    /// `f` of the fixture, or the empty value without one.
+    fn rest<T: Default>(&self, f: impl FnOnce(&FixtureSite) -> T) -> T {
+        self.rest.as_ref().map(f).unwrap_or_default()
     }
 
     /// Read open claims from `claims` (unset: no row carries a claim mark).
@@ -236,9 +269,8 @@ impl StoreSite {
 
     /// v1 `contributors._queue_rows` / `present_queue` rows, in one store
     /// snapshot: each line labelled ([`label`]), the waiting rows' place
-    /// from the queue copy (`queue_ahead_pair` + 1).  The opening of a
-    /// waiting line needs the opening catalogue, which the web side does
-    /// not hold yet: left empty.
+    /// from the queue copy (`queue_ahead_pair` + 1), the opening of each line
+    /// from `names` (empty without them).
     fn present_lists(
         &self,
         lists: &av2_projection::query::QueueLists,
@@ -246,13 +278,24 @@ impl StoreSite {
     ) -> (Vec<ProfileTask>, Vec<ProfileTask>, Vec<ProfileTask>) {
         let now = now_ms / 1000;
         let ago = |ms: Option<i64>| ms.map(|t| crate::time::ago(t / 1000, now)).unwrap_or_default();
+        let cat = self.names.as_ref().map(|n| n());
         self.reader.read(|v| {
             let q = self.queue.as_ref().and_then(|q| q.read().ok());
             let env = av2_queue::GraphEnv::new(v);
+            let names = cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames);
             let base = |t: &av2_projection::query::TaskRow| {
                 let key = t.key.clone().unwrap_or_default();
-                let l = label(v, &key, &t.route, "the start position");
-                ProfileTask { key, play: l.play, san: l.san, full: l.full, budget: t.budget_nodes, task_id: t.id, ..Default::default() }
+                let l = label(v, &key, &t.route, "the start position", names);
+                ProfileTask {
+                    key,
+                    play: l.play,
+                    san: l.san,
+                    full: l.full,
+                    opening: l.opening,
+                    budget: t.budget_nodes,
+                    task_id: t.id,
+                    ..Default::default()
+                }
             };
             let leased = lists
                 .leased
@@ -276,6 +319,98 @@ impl StoreSite {
     }
 }
 
+/// v1 `views.MILESTONES_SHOWN`.
+const MILESTONES_SHOWN: usize = 12;
+/// v1 `views.HOME_PROPOSED_CAMPAIGNS`.
+const HOME_PROPOSED_CAMPAIGNS: usize = 6;
+
+/// v1 `_friendly_events` for one event: `Solved: <status> via <closure>`,
+/// `Campaign <n> SOLVED: <status>` (no line), else the kind; the line of
+/// the payload's `key` labelled (`_line_labels`).
+fn milestone(v: &dyn GraphRead, e: &av2_projection::query::Event) -> Milestone {
+    let field = |k: &str| match e.payload.get(k) {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Null) => "None".into(),
+        None => "?".into(),
+        Some(other) => other.to_string(),
+    };
+    let mut key = e.payload.get("key").and_then(|k| k.as_str()).unwrap_or("").to_string();
+    let (san, full) = if key.is_empty() {
+        (String::new(), String::new())
+    } else {
+        StoreSite::lookup(v, &key).map(|id| av2_view::lineage::line_labels(v, id, av2_view::lineage::PREVIEW_PLIES)).unwrap_or_default()
+    };
+    let text = match e.kind.as_str() {
+        "NODE_CLOSED" => format!("Solved: {} via {}", field("status"), field("closure")),
+        "CAMPAIGN_CLOSED" => {
+            key.clear();
+            format!("Campaign {} SOLVED: {}", field("campaign"), field("status"))
+        }
+        k => k.to_string(),
+    };
+    Milestone {
+        ts: e.ts / 1000,
+        text,
+        san: (!san.is_empty()).then_some(san),
+        full: (!full.is_empty()).then_some(full),
+        key: (!key.is_empty()).then_some(key),
+    }
+}
+
+impl StoreSite {
+    /// v1 `lanes.measure_queue`: per account, the USER rows the queue
+    /// charges (PENDING or LEASED on a position still open: `CHARGED`,
+    /// `SERVEABLE`) from the queue copy, and the nodes delivered in the last
+    /// hour from the projection (`served_by_requester`); busiest first.
+    fn queue_rows(&self, m: &MetaReader, queue: &SharedQueue) -> Vec<QueueRow> {
+        use av2_queue::QueueEnv;
+        use std::collections::BTreeMap;
+        let now = now_ms();
+        let served = m.served_by_requester(now).unwrap_or_default();
+        let mut rows: BTreeMap<String, QueueRow> = BTreeMap::new();
+        self.reader.read(|v| {
+            rows.clear();
+            let Ok(q) = queue.read() else { return };
+            let env = av2_queue::GraphEnv::new(v);
+            for t in q.state.tasks() {
+                if t.source != av2_queue::Source::User
+                    || !matches!(t.state, TState::Pending | TState::Leased)
+                    || env.status(t.pos) != av2_model::Status::Unknown
+                {
+                    continue;
+                }
+                let e =
+                    rows.entry(t.requested_by.clone()).or_insert_with(|| QueueRow { user: t.requested_by.clone(), ..Default::default() });
+                e.nodes += t.budget;
+                if t.state == TState::Pending {
+                    e.waiting += 1;
+                    let age = ((now - t.requested_at.unwrap_or(t.created)).max(0) / 1000) as u64;
+                    e.oldest_seconds = Some(e.oldest_seconds.map_or(age, |o| o.max(age)));
+                } else {
+                    e.running += 1;
+                }
+            }
+        });
+        for (who, nodes) in &served {
+            rows.entry(who.clone()).or_insert_with(|| QueueRow { user: who.clone(), ..Default::default() }).served += nodes;
+        }
+        let total: u64 = rows.values().map(|r| r.served).sum();
+        let mut rows: Vec<QueueRow> = rows
+            .into_values()
+            .map(|mut r| {
+                r.share = if total > 0 { (1000.0 * r.served as f64 / total as f64).round() / 10.0 } else { 0.0 };
+                r
+            })
+            .collect();
+        // v1: `(-waiting, -nodes, account or '~')`.
+        rows.sort_by(|a, b| {
+            let name = |r: &QueueRow| if r.user.is_empty() { "~".to_string() } else { r.user.clone() };
+            b.waiting.cmp(&a.waiting).then(b.nodes.cmp(&a.nodes)).then_with(|| name(a).cmp(&name(b)))
+        });
+        rows
+    }
+}
+
 /// A line's labels as v1 `_presented` gives them: the declared route when
 /// it still validates (and then `play` carries it), else the canonical line
 /// (`av2_view::lineage`); `fallback` when neither has a move.
@@ -283,16 +418,18 @@ struct Label {
     play: String,
     san: String,
     full: String,
+    /// The last named opening on the line (`names` given), else empty.
+    opening: String,
 }
 
-fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str) -> Label {
+fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Option<&dyn av2_view::openings::OpeningNames>) -> Label {
     use av2_view::lineage::{PREVIEW_PLIES, line_reading, route_reading};
-    if let Some(r) = route_reading(v, route, key, PREVIEW_PLIES, None).filter(|r| !r.preview.is_empty()) {
-        return Label { play: route.to_string(), san: r.preview, full: r.full };
+    if let Some(r) = route_reading(v, route, key, PREVIEW_PLIES, names).filter(|r| !r.preview.is_empty()) {
+        return Label { play: route.to_string(), san: r.preview, full: r.full, opening: r.opening };
     }
-    match StoreSite::lookup(v, key).and_then(|id| line_reading(v, id, PREVIEW_PLIES, None)).filter(|r| !r.preview.is_empty()) {
-        Some(r) => Label { play: String::new(), san: r.preview, full: r.full },
-        None => Label { play: String::new(), san: fallback.to_string(), full: fallback.to_string() },
+    match StoreSite::lookup(v, key).and_then(|id| line_reading(v, id, PREVIEW_PLIES, names)).filter(|r| !r.preview.is_empty()) {
+        Some(r) => Label { play: String::new(), san: r.preview, full: r.full, opening: r.opening },
+        None => Label { play: String::new(), san: fallback.to_string(), full: fallback.to_string(), opening: String::new() },
     }
 }
 
@@ -479,7 +616,7 @@ impl SiteRead for StoreSite {
                     searched_nodes: m.searched_nodes,
                     visits: m.visits.max(0) as u64,
                     pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),
-                    enters_opening: if r.blocked { None } else { self.rest.opening_of(&m.key) },
+                    enters_opening: if r.blocked { None } else { self.opening_name(&m.key) },
                     line_value: m.line_value,
                     returning: r.returning.as_ref().map(|w| ReturningChip {
                         lead: w.lead.to_string(),
@@ -551,7 +688,7 @@ impl SiteRead for StoreSite {
             line,
             line_from_root,
             line_top_key: None,
-            opening: self.rest.opening_of(key).map(|name| Opening { name, position_key: Some(key.to_string()), ..Default::default() }),
+            opening: self.opening_name(key).map(|name| Opening { name, position_key: Some(key.to_string()), ..Default::default() }),
             parents: raw
                 .parents
                 .iter()
@@ -571,13 +708,66 @@ impl SiteRead for StoreSite {
 
     /// Projection (D7) pages: from the fixture until `meta.sqlite` exists.
     fn roots(&self) -> RootsView {
-        self.rest.roots()
+        self.rest(|f| f.roots())
     }
 
     /// The queue table needs the lanes aggregate (av2-queue Q-5.9, marked
     /// "projection"): fixture until then.
+    /// The backlog box from the queue copy (`backlog_counts`, v1
+    /// `backlog.boxes`); the fleet's last hour from the projection.  The
+    /// per-account table needs the lanes aggregate (av2-queue Q-5.9), not
+    /// read here yet: the fixture's in development, empty otherwise.
     fn queue(&self) -> QueueView {
-        self.rest.queue()
+        let mut v = self.rest(|f| f.queue());
+        if let Some(counts) = self.queue_read(|q| q.backlog_counts()) {
+            v.backlog = crate::pages::backlog::BACKLOGS
+                .iter()
+                .map(|&(name, title, about, _)| {
+                    let (open, adopted, adopters, held) = counts.get(name).copied().unwrap_or_default();
+                    BacklogRow {
+                        name: name.into(),
+                        title: title.into(),
+                        about: about.into(),
+                        open: open as u64,
+                        held: held as u64,
+                        adopted: adopted as u64,
+                        adopters: adopters as u64,
+                        sizes: crate::pages::backlog::sizes_of(name),
+                        fully_adopted: open == 0 && adopted > 0,
+                    }
+                })
+                .collect();
+        }
+        if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {
+            v.fleet_nodes_last_hour = n;
+        }
+        if let (Some(m), Some(queue)) = (&self.meta, &self.queue) {
+            v.rows = self.queue_rows(m, queue);
+        }
+        v
+    }
+
+    /// The account's subscriptions and `adopted_waiting`, from the queue copy.
+    fn backlog_viewer(&self, user: &str) -> BacklogViewer {
+        let Some(queue) = self.queue.as_ref() else { return BacklogViewer::default() };
+        self.reader.read(|v| {
+            let Ok(q) = queue.read() else { return BacklogViewer::default() };
+            let env = av2_queue::GraphEnv::new(v);
+            BacklogViewer {
+                subs: q
+                    .state
+                    .backlog_subs()
+                    .filter(|s| s.username == user)
+                    .map(|s| BacklogSub {
+                        backlog: s.backlog.clone(),
+                        active: s.active,
+                        batch_size: s.batch_size,
+                        last_status: s.last_status.clone(),
+                    })
+                    .collect(),
+                waiting_adopted: q.state.adopted_waiting(user, &env),
+            }
+        })
     }
 
     /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`
@@ -591,22 +781,22 @@ impl SiteRead for StoreSite {
                 last_24h: board_rows(&b, "Last 24 hours"),
                 all_time: board_rows(&b, "All time"),
             },
-            _ => self.rest.leaderboard(),
+            _ => self.rest(|f| f.leaderboard()),
         }
     }
 
     fn workers(&self) -> WorkersView {
-        self.rest.workers()
+        self.rest(|f| f.workers())
     }
 
     fn totals(&self) -> TreeTotals {
-        let mut t = self.rest.totals();
+        let mut t = self.rest(|f| f.totals());
         t.positions = self.reader.read(|v| v.len());
         t
     }
 
     fn home(&self) -> HomeView {
-        let mut h = self.rest.home();
+        let mut h = self.rest(|f| f.home());
         h.total = Some(self.reader.read(|v| v.len()));
         if let Some(p) = &self.proofs
             && let Ok(p) = p.read()
@@ -615,21 +805,65 @@ impl SiteRead for StoreSite {
             h.root_pn = pn;
             h.root_dn = dn;
         }
+        // The live meters (v1 `metrics._compute`) and the open campaigns
+        // (`_campaign_context`: six shown, the rest counted).
+        if let Some(m) = &self.meta {
+            if let Ok(a) = m.activity(now_ms()) {
+                h.analyses = Some(a.analyses);
+            }
+            if let Ok(w) = m.worker_metrics(now_ms()) {
+                h.workers = Some(w.workers);
+                h.cores = Some(w.cores);
+                h.nps = Some(w.nps);
+                h.positions_pm = Some(w.positions_per_minute.round() as u64);
+            }
+            let waiting = self.campaigns();
+            h.campaigns_proposed_total = waiting.len();
+            h.campaigns_proposed = waiting.into_iter().take(HOME_PROPOSED_CAMPAIGNS).collect();
+        }
+        // "in queue" (`activity_totals['requested']`): PENDING USER rows on
+        // positions still open.
+        if let Some(queue) = &self.queue {
+            use av2_queue::QueueEnv;
+            h.requested = self.reader.read(|v| {
+                let q = queue.read().ok()?;
+                let env = av2_queue::GraphEnv::new(v);
+                Some(
+                    q.state
+                        .tasks()
+                        .filter(|t| {
+                            t.state == TState::Pending
+                                && t.source == av2_queue::Source::User
+                                && env.status(t.pos) == av2_model::Status::Unknown
+                        })
+                        .count() as u64,
+                )
+            });
+        }
         h
     }
 
+    /// Projection (`MetaReader::milestones`, the hidden kinds already left
+    /// out), worded as v1 `_friendly_events`, each line labelled from the
+    /// graph.
     fn milestones(&self) -> Vec<Milestone> {
-        self.rest.milestones()
+        let Some(m) = &self.meta else { return self.rest(|f| f.milestones()) };
+        let events = m.milestones(MILESTONES_SHOWN).unwrap_or_default();
+        self.reader.read(|v| events.iter().map(|e| milestone(v, e)).collect())
     }
 
-    /// Projection (`MetaReader::campaigns("PROPOSED")`, most voted first).
+    /// Projection: the open campaigns (proposed or paused), most voted first,
+    /// then the newest (v1 `views.campaigns`).
     /// The reach and the root's proof numbers (v1 `proposed_campaigns.stored`)
     /// are a walk of the campaign's subtree: not measured here yet, so the
     /// rows render without them.
     fn campaigns(&self) -> Vec<CampaignRow> {
-        let Some(m) = &self.meta else { return self.rest.campaigns() };
-        m.campaigns("PROPOSED")
-            .unwrap_or_default()
+        let Some(m) = &self.meta else { return self.rest(|f| f.campaigns()) };
+        // v1 `WAITING_CAMPAIGN_STATES`, `order_by('-votes', '-created')`.
+        let mut waiting: Vec<av2_projection::query::Campaign> =
+            ["PROPOSED", "PAUSED"].iter().filter_map(|s| m.campaigns(s).ok()).flatten().collect();
+        waiting.sort_by(|a, b| b.votes.cmp(&a.votes).then(b.created.cmp(&a.created)).then(b.id.cmp(&a.id)));
+        waiting
             .into_iter()
             .map(|c| CampaignRow {
                 id: c.id,
@@ -647,14 +881,14 @@ impl SiteRead for StoreSite {
     /// Projection (`MetaReader::notices`), each row labelled from its route
     /// or the canonical line (v1 `notifications.presented`).
     fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices {
-        let Some(m) = &self.meta else { return self.rest.notices(user_id, username, limit) };
+        let Some(m) = &self.meta else { return self.rest(|f| f.notices(user_id, username, limit)) };
         let Ok(n) = m.notices(username, limit) else { return Notices::default() };
         let now = now_ms() / 1000;
         let rows = self.reader.read(|v| {
             n.rows
                 .iter()
                 .map(|r| {
-                    let l = label(v, &r.key, &r.route, "the start position");
+                    let l = label(v, &r.key, &r.route, "the start position", None);
                     Notice {
                         key: r.key.clone(),
                         play: l.play,
@@ -673,7 +907,7 @@ impl SiteRead for StoreSite {
     /// v1's `present_queue` / `present_anonymous`, the places in the queue
     /// from the queue copy.
     fn account_queue(&self, user: &str) -> Option<AccountQueue> {
-        let Some(m) = &self.meta else { return self.rest.account_queue(user) };
+        let Some(m) = &self.meta else { return self.rest(|f| f.account_queue(user)) };
         let now_ms = now_ms();
         let (lists, served_hour) = if user.is_empty() {
             (m.anonymous_queue(now_ms).ok()?, None)
@@ -751,7 +985,7 @@ impl SiteRead for StoreSite {
     /// Projection (`MetaReader::contributor`, v1 `contributors.present`),
     /// labels from the graph (`av2_view::lineage`), places from the queue.
     fn contributor(&self, user: &str, every_worker: bool) -> Option<ContributorView> {
-        let Some(m) = &self.meta else { return self.rest.contributor(user, every_worker) };
+        let Some(m) = &self.meta else { return self.rest(|f| f.contributor(user, every_worker)) };
         if !m.has_activity(user).ok()? {
             return None;
         }
@@ -778,7 +1012,7 @@ impl SiteRead for StoreSite {
                     nps: w.nps,
                     searches: w.searches,
                     searching: w.searching.as_ref().map(|t| {
-                        let l = label(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position");
+                        let l = label(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position", None);
                         Searching { key: t.key.clone().unwrap_or_default(), play: l.play, san: l.san, full: l.full, budget: t.budget_nodes }
                     }),
                 })
@@ -787,7 +1021,7 @@ impl SiteRead for StoreSite {
                 .suggestions
                 .iter()
                 .map(|s| {
-                    let l = label(v, &s.key, "", "the start position");
+                    let l = label(v, &s.key, "", "the start position", None);
                     ProfileSuggestion {
                         name: s.proposed_name.clone(),
                         previous: s.previous_name.clone(),
@@ -829,7 +1063,7 @@ impl SiteRead for StoreSite {
     }
 
     fn account_named_any_case(&self, user: &str) -> Option<String> {
-        self.rest.account_named_any_case(user)
+        self.rest(|f| f.account_named_any_case(user))
     }
 
     /// Projection (`MetaReader::clubs`, v1 `contributors._measure_clubs`).
@@ -838,15 +1072,15 @@ impl SiteRead for StoreSite {
             Some(Ok(clubs)) => {
                 clubs.into_iter().map(|c| ClubView { slug: c.slug, label: c.label.to_string(), members: c.members }).collect()
             }
-            _ => self.rest.clubs(),
+            _ => self.rest(|f| f.clubs()),
         }
     }
 
     /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`,
     /// the campaigns a worker can follow), v1 `notification_settings` GET.
     fn account_settings(&self, user: &str) -> AccountSettings {
-        let (Some(m), Some(queue)) = (&self.meta, &self.queue) else { return self.rest.account_settings(user) };
-        let Ok(q) = queue.read() else { return self.rest.account_settings(user) };
+        let (Some(m), Some(queue)) = (&self.meta, &self.queue) else { return self.rest(|f| f.account_settings(user)) };
+        let Ok(q) = queue.read() else { return self.rest(|f| f.account_settings(user)) };
         let q = &q.state;
         let pref = q.pref(user);
         let now = now_ms();
@@ -955,9 +1189,17 @@ impl SiteRead for StoreSite {
             .unwrap_or_default()
     }
 
+    /// Projection (`pending_suggestions_count`); the fixture's without one.
+    fn suggestions_pending(&self) -> u64 {
+        match &self.meta {
+            Some(m) => m.pending_suggestions_count().unwrap_or(0),
+            None => self.rest(|f| f.suggestions().pending_total),
+        }
+    }
+
     /// Projection (D7: suggestions, flags, hidden names, routes).
     fn suggestions(&self) -> SuggestionsView {
-        self.rest.suggestions()
+        self.rest(|f| f.suggestions())
     }
 }
 
@@ -1004,7 +1246,7 @@ mod tests {
     #[test]
     fn explorer_from_the_store() {
         let (s, dir) = store();
-        let site = StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap());
+        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap());
         let root = site.root_key();
         let e = site.explorer(&root, &[]).expect("root");
         assert_eq!(e.legal.len(), 20);
@@ -1031,11 +1273,40 @@ mod tests {
     #[test]
     fn pages_render_over_the_store() {
         let (s, dir) = store();
-        let site: Arc<dyn SiteRead> = Arc::new(StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap()));
+        let site: Arc<dyn SiteRead> = Arc::new(StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()));
         let e = site.explorer(&site.root_key(), &[]).unwrap();
         let page = crate::pages::explore::render(e, &[]);
         assert!(page.body.contains("<strong data-uci=\"g1f3\" title=\"g1f3\">Nf3</strong>"));
         assert!(site.home().total.unwrap() >= 21);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Without the fixture (production) a page with no source yet is empty,
+    /// never sample rows; the explorer and the queue's backlog box still come
+    /// from the store and the queue copy.
+    #[test]
+    fn no_sample_rows_without_the_fixture() {
+        let (s, dir) = store();
+        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let site = StoreSite::new(s.reader(), None, Some(queue));
+        assert!(site.explorer(&site.root_key(), &[]).is_some());
+        assert!(site.roots().openings.is_empty() && site.roots().positions.is_empty());
+        assert!(site.workers().workers.is_empty());
+        assert!(site.milestones().is_empty() && site.campaigns().is_empty());
+        assert_eq!(site.suggestions(), SuggestionsView::default());
+        assert!(site.contributor("Torom", false).is_none() && site.account_queue("Torom").is_none());
+        let q = site.queue();
+        assert!(q.rows.is_empty());
+        assert_eq!(
+            q.backlog.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            ["lost-lines", "shallow", "clear-wins", "deep-wins", "best-line"]
+        );
+        assert!(q.backlog.iter().all(|b| b.open == 0 && !b.fully_adopted));
+        let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());
+        assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
+        assert_eq!(site.backlog_viewer("eve"), BacklogViewer::default());
+        assert!(crate::pages::feeds::milestones(site.milestones()).body.contains("No events yet."));
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1047,7 +1318,7 @@ mod tests {
         // An empty projection: the schema, no rows.
         drop(av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap());
         let meta = Arc::new(MetaReader::open(&db).unwrap());
-        let site = StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap()).with_meta(meta);
+        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()).with_meta(meta);
         // The fixture has boards and club members; the empty projection none.
         let lb = site.leaderboard();
         assert!(lb.today.is_empty() && lb.last_24h.is_empty() && lb.all_time.is_empty());
@@ -1098,7 +1369,9 @@ mod tests {
         p.apply_frame(2, &[vote(8, "a"), vote(8, "b"), vote(7, "a")]).unwrap();
         p.commit().unwrap();
         drop(p);
-        let site = StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap()).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let site = StoreSite::new(s.reader(), None, None)
+            .with_fixture(FixtureSite::load().unwrap())
+            .with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let rows = site.campaigns();
         assert_eq!(rows.iter().map(|c| (c.id, c.title.as_str(), c.votes)).collect::<Vec<_>>(), [(8, "Nc3 line", 2), (7, "Nf3 line", 1)]);
         assert_eq!((rows[0].root_key.as_str(), rows[0].line_shown.as_str(), rows[0].proposed_by.as_str()), (root.as_str(), "1.Nf3", "eve"));

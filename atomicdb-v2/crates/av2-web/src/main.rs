@@ -108,6 +108,7 @@ fn bench(site_root: &std::path::Path, n: usize) {
             user: Some(User { id: 7, username: "someone".into(), is_staff: false, approver: false }),
             notices: None,
             next: "/atomicdb/".into(),
+            suggestions_pending: None,
         };
         let mut times: Vec<u64> = (0..2000)
             .map(|_| {

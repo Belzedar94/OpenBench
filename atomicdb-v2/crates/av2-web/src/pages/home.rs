@@ -316,6 +316,7 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&s
     });
     Page {
         meta: Meta {
+            suggestions_link: true,
             title: "AtomicDB, the Atomic Chess conquest map".into(),
             canonical: Some("/atomicdb/".into()),
             islands: true,

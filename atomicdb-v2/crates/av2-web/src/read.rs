@@ -399,6 +399,24 @@ pub struct BacklogRow {
     pub fully_adopted: bool,
 }
 
+/// One of the account's backlog subscriptions (v1 `BacklogSubscription`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct BacklogSub {
+    pub backlog: String,
+    pub active: bool,
+    pub batch_size: i64,
+    /// What the last top-up found (`adopted`, `enough`, `empty`, ...).
+    pub last_status: String,
+}
+
+/// The signed-in visitor's part of the backlog box: the subscriptions and
+/// the places its waiting adopted requests take (`adopted_waiting`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct BacklogViewer {
+    pub subs: Vec<BacklogSub>,
+    pub waiting_adopted: f64,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct QueueView {
     pub rows: Vec<QueueRow>,
@@ -1086,6 +1104,10 @@ pub trait SiteRead: Send + Sync {
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
     fn roots(&self) -> RootsView;
     fn queue(&self) -> QueueView;
+    /// The signed-in account's part of the backlog box.  Default: nothing.
+    fn backlog_viewer(&self, _user: &str) -> BacklogViewer {
+        BacklogViewer::default()
+    }
     fn leaderboard(&self) -> Leaderboard;
     fn workers(&self) -> WorkersView;
     fn totals(&self) -> TreeTotals;
@@ -1117,6 +1139,11 @@ pub trait SiteRead: Send + Sync {
     fn account_settings(&self, user: &str) -> AccountSettings;
     /// The approvers' moderation page.
     fn suggestions(&self) -> SuggestionsView;
+    /// The PENDING suggestions (the approvers' nav link, v1
+    /// `_suggestions_badge`).
+    fn suggestions_pending(&self) -> u64 {
+        self.suggestions().pending_total
+    }
     /// What the explorer of `key` shows the signed-in account `user` on top
     /// of the shared page (`is_staff` is the visitor's).  Default: nothing.
     fn viewer(&self, _key: &str, _user: &str, _is_staff: bool) -> ViewerExplorer {
