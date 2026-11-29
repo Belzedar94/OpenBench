@@ -223,6 +223,7 @@ impl FixtureSite {
             visits: m.visits,
             pending: None,
             enters_opening: m.enters_opening.clone(),
+            ..Default::default()
         }
     }
 

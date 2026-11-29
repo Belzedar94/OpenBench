@@ -112,10 +112,50 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
     let borrowed = (r.borrowed && has_value).then(|| {
         view! { <span class="backed-mark light eval-borrowed" title="this number was written by a search of another parent of this position">"borrowed"</span> }
     });
-    let repetition = (r.repetition && has_value).then(|| {
-        view! { <span class="backed-mark" title="this move repeats a position of the line: a repetition is a draw">"repetition"</span> }
+    let line_chip = has_value.then(|| line_chip(r)).flatten();
+    view! { <td>{value}{backed}{borrowed}{line_chip}{wdl}</td> }
+}
+
+/// v1's chip of a row valued on the route (explore.html): `repeat = draw` on
+/// a blocked repetition that is the arrow, `repetition`, or `returns` with
+/// where the line comes back and who leaves it.
+fn line_chip(r: &ChildRow) -> Option<AnyView> {
+    let lv = r.line_value.map(|v| v.to_string()).unwrap_or_else(|| "None".into());
+    if r.blocked {
+        return (r.repetition && r.arrow).then(|| {
+            view! { " "<span class="backed-mark repeat-draw" title="this move repeats a position already on this line, and a repetition counts as a draw (0). Nothing known here is better for the side to move">"repeat = draw"</span> }.into_any()
+        });
+    }
+    if r.repetition {
+        return Some(view! { " "<span class="backed-mark" title="the value of this move comes back to this very position, so the line repeats. A repetition is worth a draw: here the move is worth no more than 0, whatever its own page claims">"repetition"</span> }.into_any());
+    }
+    if !r.returns {
+        return None;
+    }
+    let title = match &r.returning {
+        Some(ret) => {
+            let worth = match &ret.exit {
+                Some((side, san, pawns)) => {
+                    format!("{side}'s best way to avoid going back is {san} ({pawns} for {side}), so here the move is worth {lv}")
+                }
+                None => format!("It is worth the best way out of that loop: {lv} here"),
+            };
+            format!(
+                "this move does not repeat by itself: the line comes back to a position already played after {}. {worth}, whatever its own page claims",
+                ret.full_san
+            )
+        }
+        None => format!(
+            "on this line the move comes back to a position already played, so it is worth the best way out of that loop: {lv} here, whatever its own page claims"
+        ),
+    };
+    let words = r.returning.clone().map(|ret| {
+        view! {
+            <span class="returns-wide">{format!("\u{a0}after {}", ret.lead)}<span data-uci=ret.short_uci>{ret.short_san}</span></span>
+            <span class="returns-narrow">{format!("\u{a0}in {}", ret.plies)}</span>
+        }
     });
-    view! { <td>{value}{backed}{borrowed}{repetition}{wdl}</td> }
+    Some(view! { " "<span class="backed-mark line-returns" title=title>"returns"{words}</span> }.into_any())
 }
 
 fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> impl IntoView + use<> {
@@ -132,6 +172,9 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> im
         let style = (p.label == "queued").then_some("border-style:dashed");
         view! { " "<span class="backed-mark pending-mark" data-pending=p.label.clone() title=p.tip style=style>{p.label.clone()}</span> }
     });
+    let claim_mark = r.claim_mark.clone().map(|(label, tip)| {
+        view! { <span class="backed-mark light claim-mark" title=tip>{label}</span> }
+    });
     let proof = r.proof.map(|(pn, dn)| format!("{} / {}", proof_number(Some(pn)), proof_number(Some(dn)))).unwrap_or_default();
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
@@ -141,14 +184,20 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String]) -> im
     let link_title = enters.as_ref().map(|o| format!("Enters {o}"));
     let san_title = (r.san != r.uci).then(|| r.uci.clone());
     let eval = eval_cell(&r, win, stm, &child_play);
+    // v1: a move back onto the route keeps its row but no link (`blocked`).
+    let move_link = if r.blocked {
+        view! { <strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong> }.into_any()
+    } else {
+        view! { <a href=url title=link_title><strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong></a> }.into_any()
+    };
     view! {
         <tr>
             <td><span class=format!("chip {css}")></span></td>
             <td>
-                <a href=url title=link_title><strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong></a>
+                {move_link}
                 {enters.map(|o| view! { " "<span class="opening-enters">{o}</span> })}
             </td>
-            <td>{state}{pending}</td>
+            <td>{state}{pending}{claim_mark}</td>
             {eval}
             <td class="dim proofnums">{proof}</td>
             <td class="dim" title=depth_title>{depth}</td>
@@ -586,5 +635,47 @@ fn render_inner(e: ExplorerView, route: &[String]) -> Page {
         main_class: "",
         body: body.to_html(),
         scripts: vec!["explore.js", "explore-nav.js"],
+    }
+}
+
+#[cfg(test)]
+mod row_chip_tests {
+    use super::*;
+
+    /// v1 `ReturningLineChipTests` / `_with_pending_marks` markup: the
+    /// returning chip says where the line comes back and who leaves it; an
+    /// open claim wears its mark; a blocked row has no link.
+    #[test]
+    fn the_returning_chip_and_the_claim_mark() {
+        let r = ChildRow {
+            uci: "h6g5".into(),
+            san: "Bg5".into(),
+            key: "k".into(),
+            score: Some(29),
+            returns: true,
+            line_value: Some(29),
+            returning: Some(ReturningChip {
+                lead: "\u{2026}".into(),
+                short_san: "Bf8 Bh6 Be7".into(),
+                short_uci: "e7f8 g5h6 f8e7".into(),
+                full_san: "\u{2026}Bf8 Bh6 Be7".into(),
+                plies: 3,
+                exit: Some(("White".into(), "O-O".into(), "+0.29".into())),
+            }),
+            claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
+            ..Default::default()
+        };
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[]).to_html();
+        assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
+        assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
+        assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
+        assert!(html.contains("in 3"), "{html}");
+        assert!(html.contains("claim-mark") && html.contains("unconfirmed mate"), "{html}");
+        assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
+        // A blocked repetition that is the arrow: no link, `repeat = draw`.
+        let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[]).to_html();
+        assert!(html.contains("repeat = draw"), "{html}");
+        assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
 }

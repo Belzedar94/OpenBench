@@ -187,6 +187,32 @@ pub struct ChildRow {
     pub pending: Option<Pending>,
     /// v1 `enters_opening`.
     pub enters_opening: Option<String>,
+    /// v1 `line_value`: the value on the route of a repetition (0) or
+    /// returning row, from the parent's side to move.
+    #[serde(default)]
+    pub line_value: Option<i32>,
+    /// v1 `returning`: where a returning row's line comes back.
+    #[serde(default)]
+    pub returning: Option<ReturningChip>,
+    /// v1 `claim_mark`: `(label, tooltip)` of an unconfirmed closing line.
+    #[serde(default)]
+    pub claim_mark: Option<(String, String)>,
+    /// The row's move is the board's arrow (v1 `m.uci == best_move`).
+    #[serde(default)]
+    pub arrow: bool,
+}
+
+/// The words of a returning row's chip (v1 `views._returning_lines`).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct ReturningChip {
+    /// `"…"` when the line starts with Black to move.
+    pub lead: String,
+    pub short_san: String,
+    pub short_uci: String,
+    pub full_san: String,
+    pub plies: u32,
+    /// `(side, SAN, pawns)` of whoever leaves the loop.
+    pub exit: Option<(String, String, String)>,
 }
 
 /// A move of the route above the board (v1 `_numbered_line`).
