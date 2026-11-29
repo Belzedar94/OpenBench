@@ -442,8 +442,14 @@ fn prior_san(prior: Option<&Snapshot>, key: &Key32, parent: &Key32, uci: &str) -
 pub trait MapSource {
     fn graph(&self) -> &dyn GraphRead;
     /// v1's stored `Position.priority` (only its tombstone boundary matters
-    /// here: at or below [`HISTORICAL_PRIORITY_CUTOFF`] = historical).  The
-    /// exact port reads the loader's `v1prio.col` (`av2_queue::V1Priority`).
+    /// here: at or below [`HISTORICAL_PRIORITY_CUTOFF`] = historical).
+    ///
+    /// Coordinator decision (29-Nov): read the loader's `v1prio.col`
+    /// (`av2_queue::env::V1Priority`) for as long as v2 keeps v1's stored
+    /// priority.  When computed priority is switched on
+    /// (`QueueConfig::computed_priority`), the selector provides the
+    /// tombstone flag here instead: a value at or below the cutoff for a
+    /// tombstone, above it otherwise (`docs/queue.md` 7.1, `docs/map.md`).
     fn priority(&self, _id: PosId) -> f64 {
         0.0
     }

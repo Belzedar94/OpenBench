@@ -73,6 +73,17 @@ On the production artifact of 28-Nov-2026 (599,966 positions, 97 MB gzip):
 
 `cargo run --release -p av2-map --example map_bench -- <artifact> <catalogue> <scratch> [build]`.
 
+## Priority and the "historical" count
+
+A position counts as historical (a tombstone, not frontier) when its
+scheduler priority is at or below `HISTORICAL_PRIORITY_CUTOFF` (v1's
+`DEAD / 2`). Coordinator decision of 29-Nov: v2 keeps reading v1's stored
+priority (`v1prio.col` through `av2_queue::env::V1Priority`, as the server's
+`--map-build-at` does) until computed priority is switched on
+(`QueueConfig::computed_priority`). At that switch the selector provides a
+tombstone flag through `MapSource::priority`: a value at or below the cutoff
+for a tombstone, above it otherwise (`docs/queue.md` 7.1).
+
 ## Not ported (v1 infrastructure)
 
 The process cache keyed by inode/ctime and the shared Redis response cache

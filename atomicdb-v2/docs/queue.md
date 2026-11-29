@@ -212,6 +212,14 @@ is exact (property test) and 16x faster.
    `GraphEnv { priority: Some(&v1prio) }` feeds `QueueState::queue_rank`.
    Tombstones and revivals stay queue state. 1,217,498 of the slice's
    1,560,369 positions carry a non-zero value (124 tombstones).
+   The move-tree map reads the same column (coordinator, 29-Nov): its
+   "historical" count is `priority <= DEAD / 2` (`av2-map`,
+   `MapSource::priority`; `av2-server --map-build-at` passes
+   `env::V1Priority`). **When `QueueConfig::computed_priority` is switched
+   on**, the selector must give the map a tombstone flag through
+   `MapSource::priority` (a value at or below
+   `av2_map::build::HISTORICAL_PRIORITY_CUTOFF` for a tombstone, above it
+   otherwise) instead of `v1prio.col`; see `docs/map.md`.
 2. **Ladder memory:** two `u32` fields in the ext record
    (`Ext::ladder_bought`, `Ext::ladder_searched`, 1,000-node units floored,
    which keeps every comparison against a rung or clamp exact; ext 72 B,
