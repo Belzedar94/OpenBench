@@ -331,6 +331,7 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             "batches_total": self.metrics.batches.get(),
             "rejected_total": self.metrics.rejected.get(),
             "uptime_seconds": self.started.elapsed().as_secs_f64(),
+            "graph_bytes": g.live_bytes.iter().map(|(_, b)| *b).sum::<u64>(),
             "log_bytes": g.log_bytes,
             "archive_bytes": g.stats.archive_bytes,
             "checkpoints": g.stats.checkpoints,

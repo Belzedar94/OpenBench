@@ -62,6 +62,7 @@ fn status_explain_backup_and_perf_events() {
     assert_eq!(st["last_seq"].as_u64().unwrap(), last);
     assert_eq!(st["inputs_total"], 121);
     assert!(st["follow"].is_null());
+    assert!(st["graph_bytes"].as_u64().unwrap() > 0);
 
     // /explain by id: the batch that last wrote the core, with its facts.
     let id = svc.reader().read(|v| v.len()) - 1;

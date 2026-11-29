@@ -62,8 +62,22 @@ newest=$(find "${AV2_BACKUP_ROOT:-/var/lib/atomicdb-v2/backup}" -mindepth 2 -max
 if [ -z "$newest" ] || [ $(( $(date +%s) - ${newest%.*} )) -gt 93600 ]; then
   problems+=("no v2 graph copy younger than 26 h (backup.sh)")
 fi
-free_gb=$(( $(df --output=avail -B1 "${AV2_HOME:-/var/lib/atomicdb-v2}" | tail -n 1) / 1000000000 ))
-[ "$free_gb" -ge 50 ] || problems+=("only $free_gb GB free")
+# Disk: a checkpoint keeps every log segment since the previous one (up to
+# ckpt_bytes, 256 MB) and writes the archive; a key-map compaction writes a
+# new arena beside the old one; files grow in 1 GiB steps; a backup copies
+# the whole graph.  Require twice the graph plus 10 GB free.
+free_b=$(df --output=avail -B1 "${AV2_HOME:-/var/lib/atomicdb-v2}" | tail -n 1)
+graph_b=$(echo "$status" | json_get graph_bytes); graph_b=${graph_b:-0}
+need_b=$(( graph_b * 2 + 10000000000 ))
+[ "$free_b" -ge "$need_b" ] || problems+=("disk: $((free_b / 1000000000)) GB free, need $((need_b / 1000000000)) GB (2x the graph + 10 GB) for checkpoints, compaction, growth and a backup")
+# Memory: the writer's cgroup (graph pages included) against its MemoryHigh,
+# at the measured growth (~14 GB constant, +0.5 GB a day).
+mem_b=$("$AV2_SYSTEMCTL" show -p MemoryCurrent --value atomicdb-v2-follow 2>/dev/null || echo "")
+case "$mem_b" in ''|*[!0-9]*) mem_b=0 ;; esac
+mem_days=$(python3 -c 'import sys; cap, cur, g = float(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]); print(int((cap * 2**30 - cur) / (g * 2**30)))' \
+  "${AV2_MEM_CAP_GB:-24}" "$mem_b" "${AV2_MEM_GROWTH_GB_PER_DAY:-0.5}")
+log "memory: $((mem_b / 1073741824)) GiB now, cap ${AV2_MEM_CAP_GB:-24} GiB, ~${mem_days} days of headroom at ${AV2_MEM_GROWTH_GB_PER_DAY:-0.5} GB/day"
+[ "$mem_days" -ge "${AV2_MEM_MIN_DAYS:-30}" ] || problems+=("memory: ~${mem_days} days before MemoryHigh (${AV2_MEM_CAP_GB:-24} GiB); raise the cap or plan the next box first")
 "$AV2_CURL" -fsS -o /dev/null --max-time 10 "http://${AV2_WEB_LISTEN:-127.0.0.1:8090}/atomicdb/" || problems+=("av2-web does not answer /atomicdb/")
 follow=$(cursor job 2>/dev/null || true)
 if [ "$follow_check" = 1 ] && [ -z "$follow" ]; then

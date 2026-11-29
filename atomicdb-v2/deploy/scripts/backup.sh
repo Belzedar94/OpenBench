@@ -10,7 +10,13 @@
 #      zstd, append-only) to restic, tag av2-archive, every day;
 #   3. the newest graph copy to restic, tag av2-graph, every
 #      $AV2_RESTIC_GRAPH_EVERY_DAYS days (or with --ship-graph);
-#   4. local graph copies beyond $AV2_BACKUP_KEEP deleted (oldest first).
+#   4. the projection (`meta.sqlite`: task history, events, names,
+#      leaderboards) copied with SQLite's online backup next to the graph copy
+#      and shipped every day, tag av2-meta;
+#   5. the one-time v1 export the projection was imported from
+#      (`AV2_V1_EXPORT`) shipped once, tags av2-v1-export and av2-keep, so the
+#      history survives after v1's own backups age out;
+#   6. local graph copies beyond $AV2_BACKUP_KEEP deleted (oldest first).
 #
 # Retention in the repository is offsite_backup.sh's daily
 # `forget --prune --keep-daily 7 --keep-weekly 4`, which groups by host and
@@ -42,6 +48,24 @@ dest=$(json_get dest < "/tmp/av2-backup-$stamp.json")
 mv "/tmp/av2-backup-$stamp.json" "$dest/backup.json"
 log "graph copy done: $(tr -d '\n' < "$dest/backup.json")"
 
+# The projection, consistent while the projector writes (SQLite online backup,
+# WAL included).  It can be rebuilt from the v1 export + the archive
+# (projection.md 6), but that takes hours: the copy is the fast path.
+if [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
+  python3 - "$AV2_META" "$dest/meta.sqlite" <<'EOF'
+import sqlite3, sys
+src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+dst = sqlite3.connect(sys.argv[2])
+with dst:
+    src.backup(dst)
+ok = dst.execute("PRAGMA quick_check").fetchone()[0]
+dst.close(); src.close()
+if ok != "ok":
+    sys.exit(f"meta.sqlite copy fails quick_check: {ok}")
+EOF
+  log "meta.sqlite copied ($(stat -c %s "$dest/meta.sqlite") bytes)"
+fi
+
 if [ "$restic" = 1 ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
@@ -62,6 +86,23 @@ if [ "$restic" = 1 ]; then
     nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-graph \
       --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest"
     touch "$last_ship"
+  fi
+fi
+
+if [ "$restic" = 1 ] && [ -f "$dest/meta.sqlite" ]; then
+  log "restic: meta.sqlite"
+  nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-meta \
+    --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest/meta.sqlite"
+fi
+# The v1 export of the migration, once (and again only if its listing changes).
+if [ "$restic" = 1 ] && [ -n "${AV2_V1_EXPORT:-}" ] && [ -d "$AV2_V1_EXPORT" ]; then
+  mark="$AV2_BACKUP_ROOT/.v1-export-shipped"
+  listing=$(cd "$AV2_V1_EXPORT" && find . -type f -printf '%p %s %T@\n' | sort | sha256sum | cut -c1-64)
+  if [ "$(cut -d' ' -f1 "$mark" 2>/dev/null)" != "$listing" ]; then
+    log "restic: the v1 export $AV2_V1_EXPORT (once)"
+    nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-v1-export --tag av2-keep \
+      --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_V1_EXPORT"
+    echo "$listing $(date -u +%FT%TZ)" > "$mark"
   fi
 fi
 
