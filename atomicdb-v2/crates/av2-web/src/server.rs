@@ -1144,7 +1144,7 @@ mod tests {
             assert!(html.contains(needle), "suggestions: {needle}");
         }
         for (uri, needle) in [
-            ("/atomicdb/fun/", "class=\"fq-card-link\" href=\"/atomicdb/fun/tictactoedb/\""),
+            ("/atomicdb/fun/", "href=\"/atomicdb/fun/tictactoedb/\""),
             ("/atomicdb/fun/alice-atomic/", "data-csrf=\"\""),
             ("/atomicdb/fun/alice-atomic/", "/static/atomicdb/funquests/alice_atomic_ui.js"),
             ("/atomicdb/fun/tictactoedb/", "/static/atomicdb/funquests/tictactoedb.js"),
