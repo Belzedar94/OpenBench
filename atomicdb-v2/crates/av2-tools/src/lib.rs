@@ -1,8 +1,9 @@
-﻿//! Shared pieces of the AtomicDB v2 tools: argument parsing, latency
+//! Shared pieces of the AtomicDB v2 tools: argument parsing, latency
 //! summaries, the v1 export format and its mapping onto v2 records.
 
 pub mod export;
 pub mod pgdump;
+pub mod queue_seed;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

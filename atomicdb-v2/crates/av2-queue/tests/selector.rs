@@ -383,6 +383,22 @@ fn coverage_completion() {
     assert!(h.q.live_tasks_of(2002).is_empty(), "the cap bites");
 }
 
+/// v1 counts an arm's hourly rows by `(arm, created)`: a coverage promotion
+/// takes the AUTO row out of its old arm's hour (here the cascade's) and puts
+/// it in the coverage arm's, with its own `created`.
+#[test]
+fn a_promotion_moves_the_rows_hourly_entry() {
+    let mut h = H::new();
+    let row = h.row(B128, |t| t.arm = ARM_CASCADE.to_string());
+    let (pos, created) = (h.t(row).pos, h.t(row).created);
+    h.q.import_arm_created(ARM_CASCADE, created);
+    let before = h.q.arm_budget_room(ARM_CASCADE, h.now).0.unwrap();
+    let gaps = vec![arms::CoverageGap { pos: 1000, missing: vec![pos] }];
+    let a = h.apply(Input::Arm { now: h.now, step: arms::ArmStep::Coverage { gaps, scanned: 1 } });
+    assert_eq!(a.output, Output::Made { count: 1 });
+    assert_eq!(h.t(row).arm, ARM_COVERAGE);
+    assert_eq!(h.q.arm_budget_room(ARM_CASCADE, h.now).0.unwrap(), before + 1);
+}
 /// test_adversarial_explorer.py::DnRepairTests (thin obligation gets unlooked replies, floor decides,
 /// unexpanded node is not a claim, a judged reply is not bought again, never disguised as a visitor, receipt)
 #[test]

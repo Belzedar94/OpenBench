@@ -136,6 +136,28 @@ impl QueueState {
                 Output::LandingArms { repaired, autosolved }
             }
             Input::HistoryWalk { now, step } => Output::Made { count: self.history_walk_step(step, *now, env) },
+            Input::BacklogLoadClearWins { now, rows } => self.backlog_load_clear_wins(rows, *now),
+            Input::BacklogTier { moves, .. } => self.backlog_tier(moves),
+            Input::ResetBacklogState { arm, .. } => {
+                self.reset_backlog_state(*arm);
+                Output::Ok
+            }
+            Input::DisputedReanalysis { now, pos } => {
+                let (task, created) = self.disputed_reanalysis(*pos, *now, env);
+                Output::Reanalysis { task, created }
+            }
+            Input::DescendFrontier { now, pos, account, route, background } => {
+                match self.descend_frontier(*pos, account, route, *background, *now, env) {
+                    crate::request::Outcome::NeedsExpansion(positions) => Output::Expand { positions },
+                    o => {
+                        let detail = match &o {
+                            crate::request::Outcome::Walked { detail, .. } => detail.clone(),
+                            _ => serde_json::Map::new(),
+                        };
+                        Output::Walked { status: o.status().to_string(), detail }
+                    }
+                }
+            }
         };
         let (deltas, events, ladder) = self.finish();
         Applied { output, deltas, events, ladder }

@@ -259,6 +259,23 @@ pub struct SolveVerdict {
     /// The rejection reason when PROVED does not verify.
     #[serde(default)]
     pub reason: String,
+    /// The rest of `av2_prepare::verdict::Prepared::task_fields()` (the writer
+    /// copies them field for field): written on the task only when verified,
+    /// as v1 does.
+    #[serde(default)]
+    pub certificate_bytes: u64,
+    #[serde(default)]
+    pub certificate_nodes: u64,
+    #[serde(default)]
+    pub certificate_format: String,
+    #[serde(default)]
+    pub survival_tau: Option<i64>,
+    #[serde(default)]
+    pub survival_states: Option<u64>,
+    /// The certificate itself, stored by the writer in the store's blob arena
+    /// (owner/projection decision: never in meta.sqlite; `NONE` = none); v1 keeps the bytes in `SolveTask.certificate`.
+    #[serde(default)]
+    pub certificate: av2_model::BlobRef,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -280,6 +297,15 @@ pub struct SolveSubmitReq {
     pub elapsed: f64,
     #[serde(default)]
     pub solver_build: String,
+    /// `pn` / `dn` posted by the solver (advisory, v1 `as_int`).
+    #[serde(default)]
+    pub advisory_pn: Option<i64>,
+    #[serde(default)]
+    pub advisory_dn: Option<i64>,
+    /// Fortress telemetry (`fortress_*` fields, already clamped to
+    /// `[0, 1e9]` by the door); `None` or empty leaves the column alone.
+    #[serde(default)]
+    pub telemetry: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -563,6 +589,47 @@ pub enum Input {
         now: Ms,
         step: crate::history_walk::WalkStep,
     },
+    /// `backlog.load_clear_wins(keys)`, the write: the rows
+    /// `backlog_load::read_clear_wins` kept, in the list's order; a NEW row
+    /// with `held` starts HELD (under the floor).
+    BacklogLoadClearWins {
+        now: Ms,
+        rows: Vec<crate::backlog_load::ClearWinRow>,
+    },
+    /// `backlog.tier_clear_wins()`, the write: the moves
+    /// `backlog_load::tier_chunk` decided, each applied only to a row still
+    /// in the state it was read in.
+    BacklogTier {
+        now: Ms,
+        moves: Vec<crate::backlog_load::TierMove>,
+    },
+    /// `idle_repair.reset_backlog_state()` / `autosolve.reset_backlog_state()`
+    /// (operator): forget that walk's cursor (v1 deleted its state file).
+    ResetBacklogState {
+        now: Ms,
+        arm: crate::arm_state::WalkArm,
+    },
+    /// REV-3.1 `_queue_disputed_reanalysis(pos)`: the 2B / multipv-2 follow-up
+    /// of a refuted witness (the rules' `plan_disputed_reanalysis` decides
+    /// when: MPV-2.7 new dispute, REV-1.1 revocation).
+    DisputedReanalysis {
+        now: Ms,
+        pos: u64,
+    },
+    /// Q-7.5 `_descend_frontier(pos, requested_by, route, background)` on its
+    /// own, without the request door's eligibility and ladder (v1 tests call
+    /// it directly; the door reaches it through `Request` when Q-7.6 holds).
+    /// No `BREADTH_SWAP` event: that is the door's.
+    DescendFrontier {
+        now: Ms,
+        pos: u64,
+        #[serde(default)]
+        account: String,
+        #[serde(default)]
+        route: String,
+        #[serde(default)]
+        background: bool,
+    },
 }
 
 impl Input {
@@ -604,7 +671,12 @@ impl Input {
             | Input::Sweep16 { now, .. }
             | Input::LandingArms { now, .. }
             | Input::HistoryWalk { now, .. }
-            | Input::Backfill { now } => *now,
+            | Input::Backfill { now }
+            | Input::BacklogLoadClearWins { now, .. }
+            | Input::BacklogTier { now, .. }
+            | Input::ResetBacklogState { now, .. }
+            | Input::DisputedReanalysis { now, .. }
+            | Input::DescendFrontier { now, .. } => *now,
         }
     }
 }
@@ -666,6 +738,12 @@ pub enum Output {
     Expand {
         positions: Vec<u64>,
     },
+    /// `Input::DescendFrontier`: the walk's `RequestOutcome` (`status`
+    /// `expanded` / `saturated` and its detail).
+    Walked {
+        status: String,
+        detail: serde_json::Map<String, serde_json::Value>,
+    },
     /// Q-6.42 `Adoption`.
     Adoption(crate::backlog::Adoption),
     /// `load_keys`: `(added, already there)`.
@@ -684,5 +762,16 @@ pub enum Output {
     /// `sweep.rewind()`: the build id of the list, `None` without one.
     Rewound {
         build_id: Option<String>,
+    },
+    /// `tier_clear_wins` counts of the rows actually moved.
+    Tiered {
+        held: usize,
+        opened: usize,
+        dropped: usize,
+    },
+    /// REV-3.1: the task raised (`created` false) or created.
+    Reanalysis {
+        task: u64,
+        created: bool,
     },
 }

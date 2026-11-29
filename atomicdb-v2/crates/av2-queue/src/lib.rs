@@ -20,6 +20,7 @@
 pub mod apply;
 pub mod arms;
 pub mod backlog;
+pub mod backlog_load;
 pub mod budget;
 pub mod config;
 pub mod consts;
@@ -33,6 +34,7 @@ pub mod lease;
 pub mod model;
 pub mod protocol;
 pub mod quality;
+pub mod reanalysis;
 pub mod request;
 pub mod selector;
 pub mod solve;

@@ -135,7 +135,7 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | Q-9 engine gate | ported (`gate.rs`, file stamps cached like v1, exact `REJECTION_DETAIL`) |
 | Q-3, Q-4 ingest/propagation queues | replaced by the single writer; interface = `Claim` out, `Landed`/`PositionClosed` in; Q-3.25 hourly backfill = `Input::Backfill` |
 | Q-5 lanes and fairness | ported (5.1-5.8, 5.10, 5.11); 5.9 queue table: projection |
-| Q-6 requests | ported 6.1-6.22 (breadth swap and `request_subtree` wired in, §8), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors, 6.42-6.45 backlog adoption and subscriptions (§8); **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.41 lists |
+| Q-6 requests | ported 6.1-6.22 (breadth swap and `request_subtree` wired in, §8), 6.23-6.26 door, 6.27 `then_verify`, bump/withdraw/undo/clear doors, 6.42-6.45 backlog adoption and subscriptions (§8), the backlog loaders (§11); **not**: 6.28-6.34 door parsing (API), 6.36 verify-PV (MPV-6), 6.40-6.41 lists |
 | Q-7 frontier/subtree/breadth swap/uncertainty/witness arms | ported 7.1-7.12 (`frontier.rs`, §8) |
 | Q-8 arms | ported 8.1-8.21 (rates, receipts, debt, coverage, dn repair, fragile, quality purchases, bulk children); 8.15 in `quality.rs`: the queue's `QualityBuyer` answers the backed ascent's `av2_rules::purchase::TaskSink`, `Input::Purchases` logs it (§9) |
 | Q-10 sweep16, idle repair | ported 10.1-10.11, 10.20-10.28 (§9) |
@@ -189,9 +189,6 @@ is exact (property test) and 16x faster.
 
 ## 6. Not done / next
 
-- The backlog loaders other than `load_keys` (`load_clear_wins`,
-  `tier_clear_wins`, the shallow, deep-wins and best-line scans: they read the
-  graph and the sweep plan).
 - `queue_ahead` is O(position): fine on a read copy; a counting structure if
   it ever moves back into the writer.
 
@@ -260,6 +257,7 @@ needs no logging (no deltas).
 | `Input::WitnessRefuted { pos, parents }` | right after it | Q-7.12 |
 | `Input::BacklogTopUp { active_accounts }` | every ~5 min (`warm_public_snapshot`); accounts = subscribers with `User.is_active` | Q-6.45 |
 | `Input::BacklogLoad`, `BacklogAdopt`, `BacklogSubscribe`, `BacklogUnsubscribe` | the loaders and the queue page doors | Q-6.42, Q-6.45 |
+| `Input::BacklogLoadClearWins`, `BacklogTier` | the clear-wins loader and tier pass (§11) | Q-6 / Q-10 loaders |
 
 **Backlog rows live in the queue state** (snapshot + whole-row deltas
 `Delta::BacklogItem` / `Delta::BacklogSub`), not in a relational side table:
@@ -312,8 +310,8 @@ snapshot restores with them empty / default (tested).
 - The Q-10 predicates the verdicts read are the Q-10 port's own
   (`sweep::qualifies`, `repair::shallow_showcase`, `showcase::info_field`,
   `showcase::quiet_top`, `showcase::current_lines`): one copy.
-- Not ported (not in these rule ids): the loaders other than `load_keys`,
-  the counts cache, the receipt texts, the JSON/HTML doors.
+- Not ported (not in these rule ids): the counts cache, the receipt texts,
+  the JSON/HTML doors.  The loaders: §11.
 
 **Numbers** (release, 5950X, `tests/frontier_timing.rs`):
 
@@ -347,6 +345,7 @@ about 165 v1 tests by name).
 | `LandingArms { pos, parents }` | each landing, after its `Cascade` (and after the Q-7.11/7.12 inputs): idle repair, then autosolve | Q-8.23, Q-10.26, SOL-4.7 |
 | `HistoryWalk { step }` | selector pass, steps `autosolve95` then `repair-backlog`; `WalkStep::new(q, arm, history)` with the history rows of `q.walk_window(arm, 2000)` | Q-10.27, SOL-4.8 |
 | `Purchases` (`QualityBuyer::finish_fact`) | the batch's backed ascent, through `q.quality_buyer(now)` as its `TaskSink` | Q-8.15 |
+| `ResetBacklogState { arm }` | operator (v1 `idle_repair.reset_backlog_state()` / `autosolve.reset_backlog_state()`) | Q-10.27, SOL-4.8 |
 
 `QueueEnv::analysis(pos)` (shared with §8) reads the showcase; `GraphEnv`
 unwraps the blob (a list, or `{"lines": [...]}`: `env::analysis_blob_lines`).
@@ -394,10 +393,9 @@ Changed (state that existed only because v1 had many processes):
   retention would make "never repaired twice" false after an hour.
 - Hourly rooms count v1's rows (`arm = X AND created >= now - 1h`): a sweep
   revive moves the row's entry to now, a quality raise moves the row's entry
-  from its old arm to `quality` (`rearm_log`). **Pre-existing drift
-  flagged:** `arms::fill_child` (coverage/dn promotions of an AUTO row) does
-  not take the row out of its old arm's hour (e.g. a `cascade` row promoted
-  to `coverage` still counts for `cascade`, v1 stops counting it).
+  from its old arm to `quality` (`rearm_log`); since section 12 the
+  coverage/dn promotions of `arms::fill_child` do the same (the drift flagged
+  here is fixed).
 - Swallowed exceptions in the landing hooks (savepoints): moot (no failure
   path in the pure rules); `FailureContainmentTests` not ported.
 - Duplicate autosolve passes from two concurrent buyers (no unique row in
@@ -407,9 +405,16 @@ Changed (state that existed only because v1 had many processes):
 - The waiting flag and the lease counter of the share were already writer
   state (OQ-12); the random fallback was already gone.
 
-Not ported: `reset_backlog_state` (operator deletes the file; v2 has no
-input for it yet), the sweep tests that combine the drip with the hourly absorb pass (Q-3.25 is now `Input::Backfill`; those tests not yet ported),
-v1 query-count tests, CLI/orchestration tests, the workers page and feed
+`reset_backlog_state` (v1 deletes `idle_repair.json` / `autosolve.json`
+and forgets the process copy) is `Input::ResetBacklogState { arm }`: the
+walk's cursor goes to `None` (one `Delta::Arms` walk delta, nothing when it
+already was), the other walk's cursor stays, the next step starts from the
+newest search (`tests/loaders.rs`).  The sweep tests that combine the drip
+with the hourly absorb pass (`test_the_hourly_absorb_pass_leaves_its_tasks_alone`,
+`test_a_search_that_lands_while_it_waits_still_absorbs_it`) run the drip,
+then `Input::Backfill` (`tests/sweep.rs`).
+
+Not ported: v1 query-count tests, CLI/orchestration tests, the workers page and feed
 visibility (projection), `ArbitrationTests` (EXP-2, landing pipeline).
 
 ### Open points
@@ -478,3 +483,136 @@ with `budget >= theirs` and `completed >= their created`.  Exactness across
 retention: `prune` keeps a COMPLETED row while it still shadows a PENDING row
 of its position, so a pass sees every covering row v1 would.  The writer runs
 it hourly, as production's cron does.
+
+## 11. Backlog loaders (v1 `backlog.py` "filling the lists", `atomicdb_backlog`)
+
+The spec has no numbered rule for them (test-map rows `Q-10` / `Q-6` of
+`test_backlog.py::ShallowScan`, `::DeepWinsLoader`, `::BestLineLoader`, the
+loader rows of `::ClearWins` / `::ClearWinsTiers`).  Code:
+`backlog_load.rs` (the reads), `backlog.rs` (the writes), `sweep.rs`
+(`walk_strategy_tree_by`: v1's `match` / `on_level` hooks of
+`walk_strategy_tree`, PR #224; `walk_strategy_tree` is the sweep's case of it).
+
+| v1 | read (pure, reader thread, read copy of the queue) | input to the writer |
+|---|---|---|
+| `load_keys(name, keys)` | (the caller's keys) | `BacklogLoad` (existing) |
+| `load_clear_wins(keys)` (`load-clear-wins`, keys = the plan's `keys`) | `read_clear_wins(env, keys)`: qualifying keys in list order, `held` = under the floor; `left_out` | `BacklogLoadClearWins { rows }`: a new row with `held` starts HELD, a row already there is left alone |
+| `tier_clear_wins(chunk)` (`tier-clear-wins`) | `tier_chunk(q, env, after, chunk)` / `tier_clear_wins(q, env, chunk)`: moves open->held, held->open, held->dropped | `BacklogTier { moves }`: each applied only if the row is still in the state read (v1's guarded `UPDATE`); output `Tiered` counts |
+| `scan_shallow_step` / `scan_shallow` (`scan-shallow`) | `scan_shallow_step(q, env, history, cursor, batch, stop_below)` / `scan_shallow(...)` | `BacklogLoad { SHALLOW }` |
+| `scan_deep_step`, `order_deep_wins`, `deep_tree_match` (`load-deep-wins [--tree] [--below-mate]`) | `scan_deep_step(...)`, `walk_deep_tree(graph, root, ...)`, `order_deep_wins(found, tree, below_mate)` | `BacklogLoad { DEEP_WINS }` |
+| `walk_best_line`, `best_line_check` (`load-best-line`) | `walk_best_line(graph, root, ...)`, `best_line_check(q, env, keys)` | `BacklogLoad { BEST_LINE }` |
+
+- **Task history.** The scans read `AnalysisTask(state=COMPLETED)` in an id
+  window; the step takes the history rows of the window (`HistoryRow`, the
+  projection) and merges them with the rows the queue holds, its copy winning
+  (as `history_walk`).  `1 + max(id)` = `max_task_id() + 1` (`scan_start`).
+- **The caller keeps** the scan cursor and state files, `--skip`/`--limit`,
+  `--max-steps`, `--dry-run` (the read without its input; `backlog_has` gives
+  "would add"), the pauses, and the chunking of loads (v1: 2,000 keys per
+  statement; one input per chunk or one for all, same rows).
+- **`_OPEN`** (`priority > DEAD/2`) is "not a tombstone" (queue state), as in
+  adoption; `load_clear_wins` and `tier_clear_wins` read without it, as v1.
+  The deep-wins `priority` is `QueueState::queue_rank` (v1's column, the
+  tombstone/revival overrides included).
+- **D1.** `--tree-seconds` (default 1,800 s) of `load-deep-wins --tree` and
+  `load-best-line` is dropped: the walks keep their step budgets
+  (`max_nodes` 2.5M = `TREE_MAX_NODES` for the deep-wins tree,
+  5M = `BEST_LINE_MAX_NODES` for the best line; `max_plies` 200), so
+  `stopped: 'time'` is never produced.  `--pause` is the caller's pacing.
+- **D3.** `scan_shallow_step` / `scan_deep_step` read their positions with an
+  unordered `key__in`: ascending position id here (as Q-7.11/7.12), which is
+  also the order the shallow scan adds them in.  `order_deep_wins` breaks its
+  last tie by id (v1: key).
+- **Not ported:** the command's output lines, `--file` parsing (JSON or one
+  key per line, `KEY_RE` validation: the caller maps keys to ids),
+  `status` (`backlog_counts` + subscriptions is the projection's), the
+  counts-cache invalidation.
+
+Tests: `tests/loaders.rs` (14: the rule parts of `ShallowScan` (3),
+`ClearWins::test_the_loader_keeps_the_sweeps_order_and_is_idempotent`,
+`ClearWinsTiers::test_the_loader_holds_what_is_under_the_floor`,
+`::test_tier_clear_wins_moves_rows_by_their_value_now`, `DeepWinsLoader` (5),
+`BestLineLoader` (4), and `BacklogStateTests::test_resetting_forgets_the_file`
+of idle repair and autosolve) and the two drip + absorb-pass tests in
+`tests/sweep.rs`.
+
+## 12. Cut-over seeding of the arms' history; owner answers of 28-Nov
+
+**Owner answers.** (1) Production has no `ATOMICDB_BREADTH_SWAP` (settings
+default False): breadth swap stays off by default (`QueueConfig::breadth_swap
+= false`), behind config.  (2) `arm_searched` stays queue state.  (3) The
+quality raise that demotes a pending USER request to FILL is ported as is.
+(4) The cut-over seeds the arms' history (below).
+
+**What is seeded** (`av2_tools::queue_seed::seed_arms`, called by the load
+path after the queue rows are imported; each piece optional):
+
+| Source | Hook | Without it |
+|---|---|---|
+| `arm_searched.csv` (`export.sql`): searched COMPLETED rows of `repair` / `deep25` | `import_arm_searched` | positions repaired or deep-searched before cut-over would be bought again |
+| `arm_created.csv`: rows of any arm created in v1's last hour, AnalysisTask and SolveTask, oldest first | `import_arm_created` | every hourly ceiling starts empty (Q-8.3) |
+| `sweep16.json` + `sweep16_cursor.json` (`ATOMICDB_STATE_DIR`) | `import_sweep` | sweep16 off until the next rebuild |
+| `idle_repair.json`, `autosolve.json` | `import_walk_cursor` | the history walks restart from the newest search |
+
+Mapping rules: keys are mapped to v2 ids with the store's lookup; an unknown
+key is dropped and counted (`SeedReport`).  A sweep key dropped before the
+cursor moves the cursor back by one, so the next key served is the one v1
+would serve.  The sweep cursor is used only when its `build_id` matches the
+plan (`_load_cursor`); a walk cursor that is missing, not an int or not
+positive means "from the top" (as v1 reads it).  `built_at` is parsed from
+v1's ISO string.  `export.sql` also exports `backlogitem.csv` and
+`backlogsubscription.csv` (rows for `import_backlog_item` /
+`import_backlog_sub`; mapping those CSV rows is the full load path's).
+
+**Dependency note.** `av2-tools` now depends on `av2-queue` (which depends
+on `av2-proof`).  The av2-proof bench binaries used to depend on
+`av2-tools` for four command-line helpers, which made a cycle that cargo
+resolves by silently dropping the edge; they now carry a copy of those
+helpers (`av2-proof/src/bin/cli/mod.rs`) and av2-proof no longer depends on
+av2-tools.
+
+**`arms::fill_child` hourly count (Q-8.3).**  A coverage / dn-repair
+promotion of a PENDING AUTO row rewrites its `arm`; v1 counts an arm's hour
+as `arm = X AND created >= now - 1h`, so the row leaves its old arm's count
+and joins the new arm's with its own `created`.  v2 now does the same
+(`rearm_log`, as the quality raise and the sweep revive do); v1 itself does
+not drift.  Test: `tests/selector.rs::a_promotion_moves_the_rows_hourly_entry`.
+
+## 13. Solve results (SOL-2 columns), `SOLVE_REJECTED`, REV-3.1
+
+**SolveTask columns.** `SolveSubmitReq` now carries the solver's advisory
+`pn`/`dn` and fortress telemetry, and `SolveVerdict` the rest of
+`av2_prepare::verdict::Prepared::task_fields()` (certificate bytes, nodes,
+format, survival tau and states) plus the certificate itself as a `BlobRef`
+into the store's blob arena (decision of 28-Nov: evidence never lives in
+meta.sqlite, a rebuildable view; the projection copies every SolveTask column
+except the blob).  As
+in v1 `apply_solve_result`: advisory and telemetry (when non-empty) are
+written on every submission; the certificate fields only when it verifies;
+the survival fields only for a verified `DISPROVED_WHITE_WIN`.
+`export.sql` already exports every SolveTask column (`certificate` as
+bytea: the load path stores it as a blob).
+
+**`SOLVE_REJECTED`** is written once, by the queue, with v1's payload keys
+`{task, key, reason[:500], machine}` (`key` is the position id, mapped to
+the hex key by the projection like every queue event).  Writer contract: it
+runs the rules' `apply_solve_result` only for a `Completed` submission,
+never for `Rejected` (agreed with the certs agent).
+
+**REV-3.1** `Input::DisputedReanalysis { now, pos }` (`reanalysis.rs`) is
+the task write of `_queue_disputed_reanalysis`: the highest-generation
+PENDING task of the position is raised to 2B and multipv 2 (any source), else
+a new AUTO 2B/multipv-2 task on the first generation not used from
+`max(visits, 0)` up.  No arm, no hourly ceiling, no server floor or interior
+cap.  The rules' `plan_disputed_reanalysis` (MPV-2.7, REV-1.1) decides when
+the writer sends it.
+
+**Entry points for the shim** (v1 functions its tests call directly):
+
+| v1 | v2 |
+|---|---|
+| `ingest._descend_frontier` (Q-7.5) | `Input::DescendFrontier { now, pos, account, route, background }` → `Output::Walked { status, detail }` or `Output::Expand` |
+| `ingest._next_tasks_by_proof(n)` (PN-6.6) | pure: `PnSelector { descent: &ProofDescent::new(graph, proofs, community) }.next_tasks(&q, &env, n, now)` → `MintPlan`; the write: `Input::Mint { now, plan }` (or `Input::Pool` with the selector as the writer's `Refill`) |
+| `sweep.drip` and the plan ops (Q-10.5..10.11) | `Input::Sweep16 { now, sweep: SweepOp }` |
+| idle-repair / autosolve backlog walks (Q-10.27, SOL-4.8) | `Input::HistoryWalk { now, step }` |
+| `enqueue_dn_repair` (Q-8.11) | `Input::Arm { now, step: ArmStep::DnRepair { frontier } }` |

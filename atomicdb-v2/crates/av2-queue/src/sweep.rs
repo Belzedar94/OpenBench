@@ -114,6 +114,34 @@ fn known(c: &Core) -> Option<i32> {
 /// the first child in edge order wins a tie, D3); at a Black ply every open
 /// reply.  The ply parity assumes White to move at the root, as in v1.
 pub fn walk_strategy_tree<G: GraphRead + ?Sized>(g: &G, root: u64, max_nodes: u64, max_plies: u32) -> (Vec<u64>, WalkStats) {
+    walk_strategy_tree_by(
+        g,
+        root,
+        max_nodes,
+        max_plies,
+        |visits, nodes, value| searched_once(visits, nodes) && favoured_value(true, value),
+        |_| {},
+    )
+}
+
+/// `walk_strategy_tree(..., match, on_level)`: the same walk with v1's two
+/// hooks (PR #224, for the backlog loaders).  `matches(visits,
+/// nodes_invested, value)` picks the candidates among the open White-to-move
+/// replies (value = `backed_eval`, else `eval_cp`); `on_level(keys)` gets
+/// every ply's open positions, both colours, as the walk reaches them.
+pub fn walk_strategy_tree_by<G, M, L>(
+    g: &G,
+    root: u64,
+    max_nodes: u64,
+    max_plies: u32,
+    mut matches: M,
+    mut on_level: L,
+) -> (Vec<u64>, WalkStats)
+where
+    G: GraphRead + ?Sized,
+    M: FnMut(i32, u64, Option<i32>) -> bool,
+    L: FnMut(&[u64]),
+{
     let mut stats = WalkStats { nodes: 0, plies: 0, stopped: "exhausted".into() };
     if root >= g.len() || g.core(PosId(root)).status() != Status::Unknown {
         return (Vec::new(), stats);
@@ -136,6 +164,7 @@ pub fn walk_strategy_tree<G: GraphRead + ?Sized>(g: &G, root: u64, max_nodes: u6
         }
         stats.nodes += level.len() as u64;
         stats.plies = ply;
+        on_level(&level);
         let white = ply % 2 == 0;
         let mut next = Vec::new();
         for &key in &level {
@@ -179,7 +208,7 @@ pub fn walk_strategy_tree<G: GraphRead + ?Sized>(g: &G, root: u64, max_nodes: u6
                 }
                 let child = e.child.0;
                 let (visits, nodes) = ext_of(g, e.child);
-                if !found_set.contains(&child) && searched_once(visits, nodes) && favoured_value(true, shown(&c)) {
+                if !found_set.contains(&child) && matches(visits, nodes, shown(&c)) {
                     found.push(child);
                     found_set.insert(child);
                 }

@@ -119,6 +119,11 @@ impl QueueState {
         };
         self.update_solve(r.task, |s| {
             s.outcome = r.outcome.clone();
+            s.advisory_pn = r.advisory_pn;
+            s.advisory_dn = r.advisory_dn;
+            if let Some(t) = r.telemetry.as_ref().filter(|t| !t.is_empty()) {
+                s.telemetry = Some(t.clone());
+            }
             s.searched_nodes = r.nodes;
             s.elapsed = if r.elapsed.is_finite() { r.elapsed.clamp(0.0, MAX_ELAPSED_SECONDS) } else { 0.0 };
             s.solver_build = build;
@@ -131,14 +136,30 @@ impl QueueState {
                 s.state = SolveState::Completed;
                 s.verified = proved && r.verdict.verified;
                 s.reject_reason.clear();
+                if s.verified {
+                    let v = &r.verdict;
+                    s.certificate = v.certificate;
+                    s.certificate_bytes = v.certificate_bytes;
+                    s.certificate_nodes = v.certificate_nodes;
+                    s.certificate_format = v.certificate_format.clone();
+                    if r.outcome == "DISPROVED_WHITE_WIN" {
+                        s.survival_tau = v.survival_tau;
+                        s.survival_states = v.survival_states;
+                    }
+                }
             }
         });
         let s = &self.solves[&r.task];
         if rejected {
+            // v1's payload (`key` is the position; inside v2 events carry the
+            // position id and the projection maps it to the hex key, as for
+            // every other event).  The writer does not run
+            // `apply_solve_result` for a rejected submission, so this is the
+            // only `SOLVE_REJECTED` row.
             let (pos, machine) = (s.pos, s.machine.clone());
             self.event(
                 "SOLVE_REJECTED",
-                serde_json::json!({"task": r.task, "pos": pos, "reason": reason.chars().take(500).collect::<String>(), "machine": machine}),
+                serde_json::json!({"task": r.task, "key": pos, "reason": reason.chars().take(500).collect::<String>(), "machine": machine}),
             );
             return SolveSubmitOut::Rejected { pos, reason: reason.chars().take(200).collect() };
         }

@@ -50,6 +50,24 @@ SET extra_float_digits = 3;  -- time_invested round-trips exactly
 \copy (SELECT * FROM atomicdb_workerping ORDER BY id) TO 'workerping.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_contributorpref ORDER BY id) TO 'contributorpref.csv' WITH (FORMAT csv, HEADER true)
 \copy (SELECT * FROM atomicdb_workerserving ORDER BY id) TO 'workerserving.csv' WITH (FORMAT csv, HEADER true)
+-- The queue arms' history (cut-over seeding, docs/queue.md section 12;
+-- read by av2-tools queue_seed.rs).  It must come from the final export at
+-- cut-over (v1 stopped): the hour it captures is the hour before v2 takes over.
+-- arm_searched: the searched COMPLETED rows of the remembered arms
+-- (av2-queue REMEMBERED_ARMS: repair, deep25); "never repaired twice" and the
+-- deep-wins verdict read them forever (Q-10.23, Q-6.43).
+\copy (SELECT DISTINCT t.position_id, t.arm FROM atomicdb_analysistask t WHERE t.arm IN ('repair', 'deep25') AND t.state = 'COMPLETED' AND t.nodes_searched > 0 ORDER BY 1, 2) TO 'arm_searched.csv' WITH (FORMAT csv, HEADER true)
+-- arm_created: every row of an arm created in the last hour, both tables (the
+-- hourly ceilings count `arm = X AND created >= now() - 1 hour`, Q-8.3;
+-- autosolve95 counts SolveTask rows, SOL-4.5).  AnalysisTask.created has no
+-- index in v1: like the rest of this file, run it on the restored copy.
+\copy (SELECT 'task' AS tbl, arm, (extract(epoch FROM created) * 1000)::bigint AS created_ms FROM atomicdb_analysistask WHERE arm <> '' AND created >= now() - interval '1 hour' UNION ALL SELECT 'solve', arm, (extract(epoch FROM created) * 1000)::bigint FROM atomicdb_solvetask WHERE arm <> '' AND created >= now() - interval '1 hour' ORDER BY 3) TO 'arm_created.csv' WITH (FORMAT csv, HEADER true)
+-- Community backlogs (Q-6.42..6.45): backlogitem.csv and backlogsubscription.csv
+-- (exported below for the projection) are also queue state (av2-queue
+-- import_backlog_item / import_backlog_sub).
+-- Not SQL: copy sweep16.json, sweep16_cursor.json, idle_repair.json and
+-- autosolve.json from ATOMICDB_STATE_DIR next to these files (queue_seed.rs
+-- reads them; a missing file means "off" / "from the top", as in v1).
 -- The relational projection (meta.sqlite, crate av2-projection, docs/
 -- projection.md): `av2-projection import --csv DIR --db meta.sqlite --seq N`
 -- reads the files above it needs (campaign, campaignvote, closureprovenance,

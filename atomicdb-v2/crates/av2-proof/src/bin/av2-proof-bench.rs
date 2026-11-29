@@ -35,7 +35,9 @@ use av2_proof::refresh::RefreshConfig;
 use av2_proof::{frontier, priority};
 use av2_store::testkit::{random_fen, random_fp};
 use av2_store::{Batch, Config, Store};
-use av2_tools::{Args, Lat, die, emit};
+#[path = "cli/mod.rs"]
+mod cli;
+use cli::{Args, Lat, die, emit};
 use std::time::Instant;
 
 fn cfg() -> Config {

@@ -578,3 +578,63 @@ fn a_format_2_snapshot_restores() {
     assert!(q.arm_state().plan.is_none());
     assert_eq!(q.retained_count(), d.h.q.retained_count());
 }
+
+// ------------------------------------------------------------ the drip and the hourly absorb pass (Q-3.25)
+
+impl D {
+    /// `call_command('absorb_shadowed_tasks')`: `(closed, shadowed)`.
+    fn absorb_pass(&mut self) -> (usize, usize) {
+        match self.h.apply(Input::Backfill { now: self.h.now }).output {
+            Output::Backfill { closed, shadowed } => (closed, shadowed),
+            o => panic!("{o:?}"),
+        }
+    }
+    /// A COMPLETED search of `budget` on `pos` (generation 0), completed at `at`.
+    fn searched(&mut self, pos: u64, budget: u64, nodes: u64, at: Ms) -> u64 {
+        self.h.row(budget, |t| {
+            t.pos = pos;
+            t.generation = 0;
+            t.source = Source::User;
+            t.state = TState::Completed;
+            t.machine = "m1".into();
+            t.nodes_searched = nodes;
+            t.created = at;
+            t.completed = Some(at);
+        })
+    }
+}
+
+/// test_sweep.py::SweepDripTests::test_the_hourly_absorb_pass_leaves_its_tasks_alone: a sweep
+/// task repeats the 128M search its position already had (`_searched_before`, a
+/// month ago), the shape of a shadowed duplicate, and the pass leaves it waiting.
+#[test]
+fn the_hourly_absorb_pass_leaves_its_tasks_alone() {
+    let mut d = drip_setup();
+    let month_ago = d.h.now - 30 * DAY;
+    for k in d.keys.clone() {
+        d.searched(k, B128, ONCE, month_ago);
+    }
+    d.plan_keys();
+    assert_eq!(d.drip(), 5);
+    d.h.advance(HOUR);
+    assert_eq!(d.absorb_pass(), (0, 0));
+    assert_eq!(d.swept_pending().len(), 5);
+}
+
+/// test_sweep.py::SweepDripTests::test_a_search_that_lands_while_it_waits_still_absorbs_it: a
+/// 512M search completed after the sweep task was made covers it.
+#[test]
+fn a_search_that_lands_while_it_waits_still_absorbs_it() {
+    let mut d = drip_setup();
+    d.plan_keys();
+    assert_eq!(d.drip(), 5);
+    d.h.advance(MINUTE);
+    let k0 = d.keys[0];
+    let now = d.h.now;
+    d.searched(k0, B512, B512, now);
+    d.h.advance(MINUTE);
+    assert_eq!(d.absorb_pass(), (0, 1));
+    let on_k0: Vec<Task> = d.swept().into_iter().filter(|t| t.pos == k0).collect();
+    assert_eq!((on_k0.len(), on_k0[0].state), (1, TState::Completed));
+    assert_eq!(d.swept_pending().len(), 4);
+}
