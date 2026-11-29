@@ -125,6 +125,49 @@ pub fn typed(column: &str, text: Option<&str>) -> Value {
     Value::String(t.into())
 }
 
+/// Longest text kept verbatim for a large column in an attempt.
+pub const SLIM_TEXT: usize = 160;
+
+/// A large column's value as an attempt keeps it: the JSON columns and
+/// `won_line` longer than [`SLIM_TEXT`] become `"~<bytes>B #<xxh3> <prefix>"`
+/// (two different values never print the same; the classes read none of
+/// them).  Other columns are kept as they are.
+pub fn slim_value(column: &str, v: Value) -> Value {
+    if !(v1::JSON_COLUMNS.contains(&column) || column == "won_line") || v.is_null() {
+        return v;
+    }
+    let text = match &v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if text.len() <= SLIM_TEXT {
+        return v;
+    }
+    let prefix: String = text.chars().take(80).collect();
+    Value::String(format!("~{}B #{:016x} {prefix}", text.len(), xxhash_rust::xxh3::xxh3_64(text.as_bytes())))
+}
+
+/// The columns the classes read; an attempt keeps only these of each row.
+pub const EVIDENCE_COLUMNS: &[&str] = &[
+    "status",
+    "closure",
+    "proof",
+    "mate_in",
+    "clock_slack",
+    "eval_cp",
+    "backed_eval",
+    "backed_move",
+    "backed_plies",
+    "backed_nodes",
+    "best_move",
+    "nodes_invested",
+];
+
+/// A row cut to [`EVIDENCE_COLUMNS`].
+pub fn slim_row(row: &Row) -> Row {
+    EVIDENCE_COLUMNS.iter().filter_map(|c| row.get(*c).map(|v| ((*c).to_string(), v.clone()))).collect()
+}
+
 /// The stored columns that differ.
 pub fn diff_rows(v1_row: &Row, v2_row: &Row) -> Vec<FieldDiff> {
     let mut out = Vec::new();
@@ -132,7 +175,7 @@ pub fn diff_rows(v1_row: &Row, v2_row: &Row) -> Vec<FieldDiff> {
         let a = v1::normalise(c, v1_row.get(*c).unwrap_or(&Value::Null));
         let b = v1::normalise(c, v2_row.get(*c).unwrap_or(&Value::Null));
         if a != b {
-            out.push(FieldDiff::new("row", c, a, b));
+            out.push(FieldDiff::new("row", c, slim_value(c, a), slim_value(c, b)));
         }
     }
     out
@@ -265,6 +308,21 @@ mod tests {
 
     fn row(v: Value) -> Row {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn large_columns_are_kept_small() {
+        let big = json!({"lines": vec![json!({"move": "e2e4", "pv": "e2e4 e7e5 g1f3 b8c6 f1b5"}); 40]});
+        let s = slim_value("last_analysis", big.clone());
+        let t = s.as_str().unwrap();
+        assert!(t.starts_with('~') && t.len() < 140, "{t}");
+        let mut other = big.clone();
+        other["lines"][39]["move"] = json!("d2d4");
+        assert_ne!(slim_value("last_analysis", other), s, "different values never print the same");
+        assert_eq!(slim_value("eval_cp", json!(12)), json!(12));
+        assert_eq!(slim_value("last_analysis", json!({"a": 1})), json!({"a": 1}));
+        let r = row(json!({"status": "DRAW", "last_analysis": big, "visits": 3, "mate_in": null}));
+        assert_eq!(slim_row(&r), row(json!({"status": "DRAW", "mate_in": null})));
     }
 
     #[test]

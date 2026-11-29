@@ -145,6 +145,10 @@ pub struct PassSummary {
     pub by_source: BTreeMap<String, usize>,
     pub bodies: usize,
     pub differing: usize,
+    /// Clean comparisons of positions nobody was waiting on, by source:
+    /// counted here, not written to `obs/` (they settle nothing).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clean: BTreeMap<String, usize>,
     pub pending_after: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v1_ids: Option<Ids>,
@@ -282,8 +286,13 @@ fn move_children(
         let s2 = Side { row: r2.clone(), ..Side::default() };
         let diffs = diff(&s1, &s2, None);
         let keep = !diffs.is_empty();
-        let obs =
-            crate::obs::ChildObs { uci, key: child, diffs, v1_row: if keep { r1 } else { None }, v2_row: if keep { r2 } else { None } };
+        let obs = crate::obs::ChildObs {
+            uci,
+            key: child,
+            diffs,
+            v1_row: if keep { r1.as_ref().map(crate::compare::slim_row) } else { None },
+            v2_row: if keep { r2.as_ref().map(crate::compare::slim_row) } else { None },
+        };
         attempts[i].evidence.children.insert(path, obs);
     }
 }
@@ -348,8 +357,8 @@ pub fn compare_keys(
             }
             let mut evidence = Evidence::default();
             if !diffs.is_empty() {
-                evidence.v1_row = v1s.row.clone();
-                evidence.v2_row = v2s.row.clone();
+                evidence.v1_row = v1s.row.as_ref().map(crate::compare::slim_row);
+                evidence.v2_row = v2s.row.as_ref().map(crate::compare::slim_row);
                 if let Some(d) = diffs.iter().find(|d| d.what == "row" && (d.field == "best_move" || d.field == "backed_move"))
                     && let (Some(a), Some(b)) = (d.v1.as_str(), d.v2.as_str())
                 {
@@ -399,13 +408,20 @@ pub fn run(cfg: &Config, inp: &mut Inputs<'_>, now: u64) -> Result<PassSummary, 
     }
     let mut errors = Vec::new();
     let (attempts, v1_ids, v2_ids) = compare_keys(&keys, &body_keys, inp, &pass, now, &mut errors);
-    // Write the attempts.
+    // Write the attempts that matter to `settle`: those that differ and those
+    // of positions asked again (a match there is `caught_up`).  A clean
+    // comparison of a position nobody was waiting on is only counted.
     let path = cfg.out.join("obs").join(format!("{}.jsonl", day_of(now)));
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut text = String::new();
+    let mut clean: BTreeMap<String, usize> = BTreeMap::new();
     for a in &attempts {
-        text.push_str(&serde_json::to_string(a).unwrap());
-        text.push('\n');
+        if a.differs() || state.pending.contains_key(&a.key) {
+            text.push_str(&serde_json::to_string(a).unwrap());
+            text.push('\n');
+        } else {
+            *clean.entry(a.source.name().to_string()).or_default() += 1;
+        }
     }
     f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     // Ask again what differed; forget what matched or ran out of attempts.
@@ -445,6 +461,7 @@ pub fn run(cfg: &Config, inp: &mut Inputs<'_>, now: u64) -> Result<PassSummary, 
         by_source,
         bodies: attempts.iter().filter(|a| a.body).count(),
         differing: attempts.iter().filter(|a| a.differs()).count(),
+        clean,
         pending_after: state.pending.len(),
         v1_ids,
         v2_ids,

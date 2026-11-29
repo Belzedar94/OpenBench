@@ -103,6 +103,9 @@ pub struct DayReport {
     pub positions: usize,
     pub positions_by_source: BTreeMap<String, usize>,
     pub bodies_compared: usize,
+    /// Of `positions`: clean comparisons the passes only counted.
+    #[serde(default)]
+    pub clean_comparisons: usize,
     /// same / caught_up / settled / moving.
     pub outcomes: BTreeMap<String, usize>,
     pub settled_explained: usize,
@@ -123,9 +126,10 @@ pub struct DayReport {
     pub moving_keys: Vec<String>,
 }
 
-/// Read a JSON-lines file, skipping (and counting) unreadable lines.
+/// Read a JSON-lines file (or its `.zst`), skipping (and counting)
+/// unreadable lines.
 fn read_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> (Vec<T>, usize) {
-    let Ok(text) = std::fs::read_to_string(path) else { return (Vec::new(), 0) };
+    let text = crate::files::read_text(path);
     let mut out = Vec::new();
     let mut bad = 0;
     for l in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -215,6 +219,19 @@ pub fn day_report(day: &str, attempts: &[Attempt], passes: &[PassSummary], exp: 
                     }
                 }
             }
+        }
+    }
+    // Clean comparisons of positions nobody was waiting on are only counted
+    // by the passes (`PassSummary::clean`): each is a position compared and
+    // found the same (a position compared clean in two passes counts twice).
+    for p in passes {
+        for (src, n) in &p.clean {
+            r.clean_comparisons += n;
+            r.attempts += n;
+            r.positions += n;
+            r.conclusive += n;
+            *r.positions_by_source.entry(src.clone()).or_default() += n;
+            *r.outcomes.entry(Outcome::Same.name().to_string()).or_default() += n;
         }
     }
     r.status = if r.unexplained > 0 {

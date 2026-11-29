@@ -374,6 +374,7 @@ dependencies = [
  "av2-store",
  "av2-view",
  "flate2",
+ "ruzstd",
  "serde",
  "serde_json",
  "tempfile",
