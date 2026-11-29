@@ -39,21 +39,59 @@ pub const CAMPAIGN_STATES: [&str; 4] = ["PROPOSED", "ACTIVE", "PAUSED", "DONE"];
 /// `Campaign.OPEN_STATES`: proposing an open campaign's root again returns it.
 pub const OPEN_STATES: [&str; 3] = ["PROPOSED", "ACTIVE", "PAUSED"];
 
-/// One input of the people door.
+/// One input of the people door.  The v1 doors (`moderation.rs`) take the
+/// raw form fields and answer v1's strings.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PeopleInput {
     /// A meta op: validated against [`PeopleState`] when it touches a
     /// writer-owned table, logged as given otherwise.
     Meta { now: Ms, op: MetaOp },
-    /// `views.campaign_propose`: the writer assigns the id.  A name already
-    /// taken is refused; an open campaign on the same root is returned.
-    ProposeCampaign { now: Ms, name: String, root: String, line_san: String, proposed_by: String, token: String, ip: String },
+    /// `views.campaign_propose` (`campaign/propose/`): `ok` (`data.id`),
+    /// `exists`, `rate-limited`, `unknown-position`, `name-taken`.
+    /// `proposed_by` is `_campaign_credit` (the account, or the anonymous
+    /// visitor's typed name), `token`/`minted` `_voter_token`, `line_san`
+    /// the root's lineage label (`_campaign_line_san`, read by the caller).
+    ProposeCampaign { now: Ms, key: String, title: String, line_san: String, proposed_by: String, token: String, minted: bool, ip: String },
+    /// `views.campaign_vote`: `voted` / `already` (`data.votes`),
+    /// `unknown-campaign`.
+    VoteCampaign { now: Ms, campaign: u64, token: String, name: String },
+    /// `views.campaign_state` (`activate`, `pause`, `done`): `activated`
+    /// (`data.tagged`, `data.visited`), `paused`, `done`, `forbidden`
+    /// (`staff` is the session's `is_staff`), `unknown-campaign`,
+    /// `bad-action`.
+    CampaignAction { now: Ms, campaign: u64, action: String, staff: bool },
+    /// `views.suggest_opening_name` (`suggest/<key>/`): the `suggested=`
+    /// outcome (`moderation::suggestion_message`); `missing` when the
+    /// position is not in the tree (v1's 404).
+    Suggest { now: Ms, key: String, name: String, comment: String, line: String, account: String, ip: String },
+    /// `views.suggestions` POST: `approve` / `reject` a PENDING suggestion.
+    Moderate { now: Ms, approver: String, suggestion: Option<u64>, action: String },
+    /// `suggestions/flags/`: the `review=` outcome.
+    ReviewFlag { now: Ms, approver: String, ip: String, flag: Option<u64>, action: String, name: String },
+    /// `suggestions/hide/` (`hide`, `show`): the `hide=` outcome.
+    HideName { now: Ms, approver: String, ip: String, position: String, comment: String, action: String },
+    /// `suggestions/line/` (`clear` = `action == 'clear'`): the `line=`
+    /// outcome.
+    DeclareLine { now: Ms, approver: String, position: String, line: String, clear: bool },
+    /// `names/vote/<key>/`: `data` is v1's JSON answer.  `voter` is
+    /// `name_votes.voter_for`, `merge_voter` the signed-in visitor's cookie
+    /// identity, `toggle` the page's buttons.
+    NameVote { now: Ms, key: String, choice: String, voter: String, ip: String, minted: bool, merge_voter: Option<String>, toggle: bool },
 }
 
 impl PeopleInput {
     pub fn now(&self) -> Ms {
         match self {
-            PeopleInput::Meta { now, .. } | PeopleInput::ProposeCampaign { now, .. } => *now,
+            PeopleInput::Meta { now, .. }
+            | PeopleInput::ProposeCampaign { now, .. }
+            | PeopleInput::VoteCampaign { now, .. }
+            | PeopleInput::CampaignAction { now, .. }
+            | PeopleInput::Suggest { now, .. }
+            | PeopleInput::Moderate { now, .. }
+            | PeopleInput::ReviewFlag { now, .. }
+            | PeopleInput::HideName { now, .. }
+            | PeopleInput::DeclareLine { now, .. }
+            | PeopleInput::NameVote { now, .. } => *now,
         }
     }
 
@@ -67,17 +105,19 @@ impl PeopleInput {
 /// What the door answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeopleOutput {
-    /// `ok` (logged), `exists` (nothing to do: the campaign is returned in
-    /// `campaign`), `already-voted`, `not-voted`, `unknown-campaign`,
-    /// `duplicate-name`, `bad-state`, `unsupported` (an op this build does
-    /// not know).
+    /// For a `Meta` input: `ok` (logged), `exists` (nothing to do: the
+    /// campaign is returned in `campaign`), `already-voted`, `not-voted`,
+    /// `unknown-campaign`, `bad-state`, `unsupported` (an op this build does
+    /// not know).  For the v1 doors: v1's outcome word (see each input).
     pub status: &'static str,
     pub campaign: Option<u64>,
+    /// v1's JSON answer where the door has one (campaigns, name votes).
+    pub data: Option<serde_json::Value>,
 }
 
 impl PeopleOutput {
     fn no(status: &'static str) -> PeopleOutput {
-        PeopleOutput { status, campaign: None }
+        PeopleOutput { status, campaign: None, data: None }
     }
     /// The input changed something (and was logged).
     pub fn logged(&self) -> bool {
@@ -93,6 +133,20 @@ pub struct CampaignRow {
     pub state: String,
     /// Voter tokens (`CampaignVote`, unique per campaign).
     pub voters: BTreeSet<String>,
+    /// `proposed_token`, `proposed_ip`, `created`: the proposal caps.
+    pub token: String,
+    pub ip: String,
+    pub created: Ms,
+}
+
+/// Is `key` a position of the graph (v1 `Position.objects.filter(key=)`)?
+pub fn position_exists(g: &dyn av2_model::GraphRead, key: &str) -> bool {
+    position_of(g, key).is_some()
+}
+
+fn position_of(g: &dyn av2_model::GraphRead, key: &str) -> Option<av2_model::PosId> {
+    let k = av2_model::Key::from_hex(key).ok()?;
+    g.lookup(&k.fingerprint())
 }
 
 /// The writer-owned people tables.
@@ -110,6 +164,9 @@ pub struct PeopleState {
     pub staff: BTreeSet<String>,
     /// key -> source.
     pub watched: BTreeMap<String, String>,
+    /// The moderation tables (suggestions, flags, name votes, routes) and
+    /// the opening catalogue (`moderation.rs`).
+    pub names: crate::moderation::NameState,
 }
 
 pub type SharedPeople = Arc<RwLock<PeopleState>>;
@@ -125,6 +182,7 @@ impl Default for PeopleState {
             tb_trusted: t.tb_trusted,
             staff: t.staff,
             watched: BTreeMap::new(),
+            names: Default::default(),
         }
     }
 }
@@ -156,7 +214,7 @@ impl PeopleState {
         let mut s = PeopleState::default();
         for state in CAMPAIGN_STATES {
             for c in meta.campaigns(state)? {
-                s.campaigns.insert(c.id, CampaignRow { name: c.name, root: c.root_key, state: c.state, voters: BTreeSet::new() });
+                s.campaigns.insert(c.id, CampaignRow { name: c.name, root: c.root_key, state: c.state, ..CampaignRow::default() });
             }
         }
         for (id, token) in meta.campaign_tokens()? {
@@ -164,7 +222,41 @@ impl PeopleState {
                 c.voters.insert(token);
             }
         }
+        for (id, token, ip, created) in meta.campaign_proposals()? {
+            if let Some(c) = s.campaigns.get_mut(&id) {
+                (c.token, c.ip, c.created) = (token, ip, created);
+            }
+        }
         s.next_campaign = s.campaigns.keys().next_back().map_or(1, |m| m + 1);
+        // The moderation tables.
+        use crate::moderation::{FlagRow, Suggestion, VoteRow};
+        for (r, ip) in meta.all_suggestions()? {
+            let row = Suggestion {
+                id: r.id,
+                key: r.key,
+                proposed_name: r.proposed_name,
+                kind: r.kind,
+                previous_name: r.previous_name,
+                comment: r.comment,
+                suggested_by: r.suggested_by,
+                ip,
+                created: r.created,
+                status: r.status,
+                resolved_by: r.resolved_by,
+                resolved_at: r.resolved_at,
+                line: r.line,
+            };
+            s.names.suggestions.insert(row.id, row);
+        }
+        for (id, key, name, _cat, _by, _community, _up, _down, _at, resolution, _rby, resolved_at) in meta.all_flags()? {
+            s.names.flags.insert(id, FlagRow { id, key, name, resolution, resolved_at });
+        }
+        for (key, voter, name, value, ip, minted, created, _updated) in meta.all_name_votes()? {
+            s.names.votes.insert((key, voter), VoteRow { name, value, ip, minted, created });
+        }
+        for r in meta.routes()? {
+            s.names.routes.insert(r.key, r.line);
+        }
         s.trusted = meta.trusted()?.into_iter().collect();
         for (name, value) in meta.trust_settings()? {
             match name.as_str() {
@@ -187,16 +279,28 @@ impl PeopleState {
         if let Fact::Meta(raw) = f
             && let Ok(m) = Meta::parse(raw)
         {
-            self.change(&m.op);
+            self.change(m.at, &m.op);
         }
     }
 
-    /// The state change of an op already validated (or replayed).
-    fn change(&mut self, op: &MetaOp) {
+    /// The state change of an op already validated (or replayed); `at` is
+    /// the op's time (the rows it creates are stamped with it).
+    fn change(&mut self, at: Ms, op: &MetaOp) {
+        self.names.change(at, op);
         match op {
-            MetaOp::CampaignPropose { id, name, root, state, .. } => {
-                self.campaigns
-                    .insert(*id, CampaignRow { name: name.clone(), root: root.clone(), state: state.clone(), voters: BTreeSet::new() });
+            MetaOp::CampaignPropose { id, name, root, state, proposed_token, proposed_ip, .. } => {
+                self.campaigns.insert(
+                    *id,
+                    CampaignRow {
+                        name: name.clone(),
+                        root: root.clone(),
+                        state: state.clone(),
+                        voters: BTreeSet::new(),
+                        token: proposed_token.clone(),
+                        ip: proposed_ip.clone(),
+                        created: at,
+                    },
+                );
                 self.next_campaign = self.next_campaign.max(id + 1);
             }
             MetaOp::CampaignState { id, state } => {
@@ -239,33 +343,177 @@ impl PeopleState {
         }
     }
 
-    /// Decide one input: the answer, and the fact to log when it changed
-    /// something.  Pure: no clock, no I/O.
-    pub fn apply(&mut self, input: &PeopleInput) -> (PeopleOutput, Option<Fact>) {
-        let (now, op) = match input {
-            PeopleInput::ProposeCampaign { now, name, root, line_san, proposed_by, token, ip } => {
-                if self.campaigns.values().any(|c| c.name == *name) {
-                    return (PeopleOutput::no("duplicate-name"), None);
+    /// Decide one input that needs no graph (the `Meta` ops); see
+    /// [`PeopleState::apply_in`].
+    pub fn apply(&mut self, input: &PeopleInput) -> (PeopleOutput, Vec<Fact>) {
+        self.apply_in(None, input)
+    }
+
+    /// Decide one input: the answer, and the facts to log (nothing when it
+    /// changed nothing).  Pure: no clock, no I/O.  `g` is the graph, which
+    /// the v1 doors read where v1 read the position table (does the
+    /// position exist) and campaign activation writes (it tags the subtree);
+    /// without it those doors answer as for a missing position.
+    pub fn apply_in(&mut self, g: Option<&mut dyn av2_model::GraphWrite>, input: &PeopleInput) -> (PeopleOutput, Vec<Fact>) {
+        let exists = |key: &str| g.as_deref().is_some_and(|g| position_exists(g, key));
+        let words = |d: crate::moderation::Decision| (PeopleOutput { status: d.status, campaign: None, data: d.data }, d.facts);
+        match input {
+            PeopleInput::Meta { now, op } => self.apply_meta(*now, op),
+            PeopleInput::Suggest { now, key, name, comment, line, account, ip } => {
+                if !exists(key) {
+                    return (PeopleOutput::no("missing"), Vec::new());
                 }
-                if let Some((id, _)) = self.campaigns.iter().find(|(_, c)| c.root == *root && OPEN_STATES.contains(&c.state.as_str())) {
-                    return (PeopleOutput { status: "exists", campaign: Some(*id) }, None);
-                }
-                let id = self.next_campaign.max(1);
-                let op = MetaOp::CampaignPropose {
-                    id,
-                    name: name.clone(),
-                    root: root.clone(),
-                    line_san: line_san.clone(),
-                    state: "PROPOSED".into(),
-                    proposed_by: proposed_by.clone(),
-                    proposed_token: token.clone(),
-                    proposed_ip: ip.clone(),
-                };
-                self.change(&op);
-                return (PeopleOutput { status: "ok", campaign: Some(id) }, Some(Meta::new(*now, op).to_fact()));
+                words(self.names.suggest(*now, key, name, comment, line, account, ip))
             }
-            PeopleInput::Meta { now, op } => (*now, op),
+            PeopleInput::Moderate { now, approver, suggestion, action } => words(self.names.moderate(*now, approver, *suggestion, action)),
+            PeopleInput::ReviewFlag { now, approver, ip, flag, action, name } => {
+                words(self.names.review_flag(*now, approver, ip, *flag, action, name, &exists))
+            }
+            PeopleInput::HideName { now, approver, ip, position, comment, action } => {
+                words(self.names.hide_action(*now, approver, ip, position, comment, action, &exists))
+            }
+            PeopleInput::DeclareLine { now, approver, position, line, clear } => {
+                words(self.names.declare_line(*now, approver, position, line, *clear))
+            }
+            PeopleInput::NameVote { now, key, choice, voter, ip, minted, merge_voter, toggle } => {
+                words(self.names.cast(*now, key, choice, voter, ip, *minted, merge_voter.as_deref(), *toggle))
+            }
+            PeopleInput::ProposeCampaign { now, key, title, line_san, proposed_by, token, minted, ip } => {
+                let trimmed: String = key.trim().chars().take(64).collect();
+                self.propose_campaign(*now, key, title, line_san, proposed_by, token, *minted, ip, exists(&trimmed))
+            }
+            PeopleInput::VoteCampaign { now, campaign, token, name } => {
+                let Some(c) = self.campaigns.get(campaign) else {
+                    return (
+                        PeopleOutput {
+                            data: Some(serde_json::json!({"status": "unknown-campaign", "votes": 0})),
+                            ..PeopleOutput::no("unknown-campaign")
+                        },
+                        Vec::new(),
+                    );
+                };
+                let created = !c.voters.contains(token);
+                let mut facts = Vec::new();
+                if created {
+                    let op = MetaOp::CampaignVote {
+                        campaign: *campaign,
+                        token: token.clone(),
+                        name: crate::moderation::collapse(name).chars().take(64).collect(),
+                    };
+                    self.change(*now, &op);
+                    facts.push(Meta::new(*now, op).to_fact());
+                }
+                let votes = self.campaigns[campaign].voters.len();
+                let status = if created { "voted" } else { "already" };
+                (
+                    PeopleOutput { status, campaign: Some(*campaign), data: Some(serde_json::json!({"status": status, "votes": votes})) },
+                    facts,
+                )
+            }
+            PeopleInput::CampaignAction { now, campaign, action, staff } => self.campaign_action(g, *now, *campaign, action, *staff),
+        }
+    }
+
+    /// `views.campaign_propose` after the request was read.
+    #[allow(clippy::too_many_arguments)]
+    fn propose_campaign(
+        &mut self,
+        now: Ms,
+        key: &str,
+        title: &str,
+        line_san: &str,
+        proposed_by: &str,
+        token: &str,
+        minted: bool,
+        ip: &str,
+        exists: bool,
+    ) -> (PeopleOutput, Vec<Fact>) {
+        use crate::moderation::{CAMPAIGN_PROPOSALS_PER_VOTER_DAY as CAP, CAMPAIGN_TITLE_MAX_CHARS, collapse};
+        let reply = |status: &'static str, id: Option<u64>| PeopleOutput {
+            status,
+            campaign: id,
+            data: Some(serde_json::json!({"status": status, "id": id})),
         };
+        let key: String = key.trim().chars().take(64).collect();
+        if !exists {
+            return (reply("unknown-position", None), Vec::new());
+        }
+        let title: String = collapse(title).chars().take(CAMPAIGN_TITLE_MAX_CHARS).collect();
+        let client_ip = if minted { ip.to_string() } else { String::new() };
+        let day_ago = now - 86_400_000;
+        if let Some((id, _)) = self.campaigns.iter().find(|(_, c)| c.root == key && OPEN_STATES.contains(&c.state.as_str())) {
+            return (reply("exists", Some(*id)), Vec::new());
+        }
+        if self.campaigns.values().filter(|c| c.token == token && c.created >= day_ago).count() >= CAP {
+            return (reply("rate-limited", None), Vec::new());
+        }
+        if minted && self.campaigns.values().filter(|c| c.ip == client_ip && c.created >= day_ago).count() >= CAP {
+            return (reply("rate-limited", None), Vec::new());
+        }
+        if !title.is_empty() && self.campaigns.values().any(|c| c.name == title) {
+            return (reply("name-taken", None), Vec::new());
+        }
+        let name = if title.is_empty() {
+            crate::moderation::campaign_name_for(&key, line_san, &|n| self.campaigns.values().any(|c| c.name == n), now)
+        } else {
+            title
+        };
+        let id = self.next_campaign.max(1);
+        let op = MetaOp::CampaignPropose {
+            id,
+            name,
+            root: key,
+            line_san: line_san.to_string(),
+            state: "PROPOSED".into(),
+            proposed_by: proposed_by.chars().take(crate::moderation::CAMPAIGN_PROPOSER_MAX_CHARS).collect(),
+            proposed_token: token.to_string(),
+            proposed_ip: client_ip,
+        };
+        self.change(now, &op);
+        (reply("ok", Some(id)), vec![Meta::new(now, op).to_fact()])
+    }
+
+    /// `views.campaign_state` after the request was read; activation tags
+    /// the subtree that already exists (`_tag_campaign_subtree`: breadth
+    /// first from the root, at most `CAMPAIGN_TAG_MAX_NODES` positions,
+    /// only those without a campaign).
+    fn campaign_action(
+        &mut self,
+        g: Option<&mut dyn av2_model::GraphWrite>,
+        now: Ms,
+        id: u64,
+        action: &str,
+        staff: bool,
+    ) -> (PeopleOutput, Vec<Fact>) {
+        let reply = |status: &'static str, data: serde_json::Value| PeopleOutput { status, campaign: Some(id), data: Some(data) };
+        if !staff {
+            return (reply("forbidden", serde_json::json!({"status": "forbidden"})), Vec::new());
+        }
+        let Some(c) = self.campaigns.get(&id) else {
+            return (reply("unknown-campaign", serde_json::json!({"status": "unknown-campaign"})), Vec::new());
+        };
+        let root = c.root.clone();
+        let (state, status) = match action.trim().to_lowercase().as_str() {
+            "activate" => ("ACTIVE", "activated"),
+            "pause" => ("PAUSED", "paused"),
+            "done" => ("DONE", "done"),
+            _ => return (reply("bad-action", serde_json::json!({"status": "bad-action"})), Vec::new()),
+        };
+        let op = MetaOp::CampaignState { id, state: state.into() };
+        self.change(now, &op);
+        let facts = vec![Meta::new(now, op).to_fact()];
+        if status != "activated" {
+            return (reply(status, serde_json::json!({"status": status, "id": id})), facts);
+        }
+        let (tagged, visited) = match g {
+            Some(g) => tag_subtree(g, &root, id),
+            None => (0, 0),
+        };
+        (reply(status, serde_json::json!({"status": status, "id": id, "tagged": tagged, "visited": visited})), facts)
+    }
+
+    /// The `Meta` ops (the door before the v1 ports).
+    fn apply_meta(&mut self, now: Ms, op: &MetaOp) -> (PeopleOutput, Vec<Fact>) {
         let verdict = match op {
             MetaOp::Unknown => Err("unsupported"),
             MetaOp::CampaignPropose { id, .. } if self.campaigns.contains_key(id) => Err("exists"),
@@ -300,26 +548,75 @@ impl PeopleState {
                     | MetaOp::CampaignUnvote { campaign: id, .. } => Some(*id),
                     _ => None,
                 };
-                (PeopleOutput { status, campaign: campaign.filter(|_| status == "exists") }, None)
+                (PeopleOutput { status, campaign: campaign.filter(|_| status == "exists"), data: None }, Vec::new())
             }
             Ok(()) => {
-                self.change(op);
-                let campaign = match op {
+                // Rows the writer keeps get their id here, so that the fact
+                // logged names the row the state holds.
+                let mut op = op.clone();
+                match &mut op {
+                    MetaOp::NameSuggest { id, .. } if id.is_none() => {
+                        *id = Some(self.names.suggestions.keys().next_back().map_or(1, |m| m + 1))
+                    }
+                    MetaOp::NameFlag { id, .. } if id.is_none() => *id = Some(self.names.flags.keys().next_back().map_or(1, |m| m + 1)),
+                    _ => {}
+                }
+                self.change(now, &op);
+                let campaign = match &op {
                     MetaOp::CampaignPropose { id, .. } => Some(*id),
                     _ => None,
                 };
-                (PeopleOutput { status: "ok", campaign }, Some(Meta::new(now, op.clone()).to_fact()))
+                (PeopleOutput { status: "ok", campaign, data: None }, vec![Meta::new(now, op).to_fact()])
             }
         }
     }
 }
 
+/// `views._tag_campaign_subtree`: `(tagged, visited)`.  Children in edge
+/// order (v1 reads them unordered from the edge table).
+pub fn tag_subtree(g: &mut dyn av2_model::GraphWrite, root: &str, campaign: u64) -> (usize, usize) {
+    let Some(r) = position_of(g, root) else { return (0, 0) };
+    let cap = crate::moderation::CAMPAIGN_TAG_MAX_NODES;
+    let mut seen = std::collections::HashSet::from([r]);
+    let mut order = vec![r];
+    let mut frontier = vec![r];
+    let mut edges = Vec::new();
+    while !frontier.is_empty() && seen.len() < cap {
+        let mut next = Vec::new();
+        'layer: for p in &frontier {
+            edges.clear();
+            g.children(*p, &mut edges);
+            for e in &edges {
+                if seen.insert(e.child) {
+                    order.push(e.child);
+                    next.push(e.child);
+                    if seen.len() >= cap {
+                        break 'layer;
+                    }
+                }
+            }
+        }
+        frontier = next;
+    }
+    let mut tagged = 0;
+    for id in &order {
+        let mut ext = g.ext(*id).unwrap_or_default();
+        if ext.campaign == 0 {
+            ext.campaign = campaign as u32;
+            if g.put_ext(*id, ext).is_ok() {
+                tagged += 1;
+            }
+        }
+    }
+    (tagged, seen.len())
+}
+
 impl crate::pipeline::PipelineRules {
     /// `PipelineInput::People`: decide against the shared state, log the
-    /// fact.
-    pub(crate) fn people_door(&mut self, input: &PeopleInput, facts: &mut Vec<Fact>) -> PeopleOutput {
-        let (out, fact) = self.people.write().unwrap().apply(input);
-        facts.extend(fact);
+    /// facts.
+    pub(crate) fn people_door(&mut self, g: &mut dyn av2_model::GraphWrite, input: &PeopleInput, facts: &mut Vec<Fact>) -> PeopleOutput {
+        let (out, fs) = self.people.write().unwrap().apply_in(Some(g), input);
+        facts.extend(fs);
         out
     }
 }
@@ -328,14 +625,28 @@ impl crate::pipeline::PipelineRules {
 mod tests {
     use super::*;
 
-    fn propose(name: &str, root: &str) -> PeopleInput {
+    /// A graph holding positions with the keys `k(c)` (`c` repeated 64 times).
+    pub(crate) fn graph_with(keys: &[char]) -> av2_rules::testkit::TestGraph {
+        use av2_model::GraphWrite;
+        let mut g = av2_rules::testkit::TestGraph::new();
+        for c in keys {
+            let fp = av2_model::Key::from_hex(&k(*c)).unwrap().fingerprint();
+            g.create(fp, None, av2_model::Core::default()).unwrap();
+        }
+        g
+    }
+    pub(crate) fn k(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+    fn propose(title: &str, root: char) -> PeopleInput {
         PeopleInput::ProposeCampaign {
             now: 5,
-            name: name.into(),
-            root: root.into(),
-            line_san: String::new(),
+            key: k(root),
+            title: title.into(),
+            line_san: "1. Nf3".into(),
             proposed_by: String::new(),
-            token: "t".into(),
+            token: "tok".into(),
+            minted: false,
             ip: String::new(),
         }
     }
@@ -346,14 +657,17 @@ mod tests {
     #[test]
     fn campaigns_votes_trust_watched() {
         let mut s = PeopleState::default();
-        let (o, f) = s.apply(&propose("A", "k1"));
+        let mut g = graph_with(&['1', '2']);
+        let mut ap = |s: &mut PeopleState, i: &PeopleInput| s.apply_in(Some(&mut g), i);
+        let (o, f) = ap(&mut s, &propose("A", '1'));
         assert_eq!((o.status, o.campaign), ("ok", Some(1)));
-        assert!(f.is_some());
-        assert_eq!(s.apply(&propose("A", "k2")).0.status, "duplicate-name");
-        assert_eq!(s.apply(&propose("B", "k1")).0, PeopleOutput { status: "exists", campaign: Some(1) });
+        assert_eq!(f.len(), 1);
+        assert_eq!(ap(&mut s, &propose("A", '2')).0.status, "name-taken");
+        assert_eq!(ap(&mut s, &propose("B", '1')).0.data, Some(serde_json::json!({"status": "exists", "id": 1})));
+        assert_eq!(ap(&mut s, &propose("B", '3')).0.status, "unknown-position");
         let vote = |t: &str| meta(MetaOp::CampaignVote { campaign: 1, token: t.into(), name: String::new() });
         assert!(s.apply(&vote("a")).0.logged());
-        assert_eq!(s.apply(&vote("a")), (PeopleOutput::no("already-voted"), None));
+        assert_eq!(s.apply(&vote("a")), (PeopleOutput::no("already-voted"), Vec::new()));
         assert!(s.apply(&vote("b")).0.logged());
         assert_eq!(s.votes()[&1], 2);
         assert_eq!(s.apply(&meta(MetaOp::CampaignUnvote { campaign: 1, token: "zz".into() })).0.status, "not-voted");
@@ -366,7 +680,7 @@ mod tests {
         assert_eq!(s.active().count(), 1);
         // A DONE campaign frees its root for a new proposal.
         assert!(s.apply(&meta(MetaOp::CampaignState { id: 1, state: "DONE".into() })).0.logged());
-        assert_eq!(s.apply(&propose("C", "k1")).0.campaign, Some(2));
+        assert_eq!(ap(&mut s, &propose("C", '1')).0.campaign, Some(2));
         // Trust and watched keys.
         assert!(s.apply(&meta(MetaOp::TrustAdd { username: "x".into(), note: String::new() })).0.logged());
         assert!(s.trusted.contains("x"));
@@ -375,15 +689,16 @@ mod tests {
         assert_eq!(s.apply(&w).0.status, "exists");
         // Ops logged as given.
         assert!(s.apply(&PeopleInput::notices_seen(9, "alice", Some("k"))).0.logged());
-        assert_eq!(s.apply(&meta(MetaOp::Unknown)), (PeopleOutput::no("unsupported"), None));
+        assert_eq!(s.apply(&meta(MetaOp::Unknown)), (PeopleOutput::no("unsupported"), Vec::new()));
     }
 
     #[test]
     fn replay_rebuilds_the_state() {
         let mut s = PeopleState::default();
         let mut facts = Vec::new();
+        let mut g = graph_with(&['1']);
         for i in [
-            propose("A", "k1"),
+            propose("A", '1'),
             meta(MetaOp::CampaignVote { campaign: 1, token: "a".into(), name: String::new() }),
             meta(MetaOp::CampaignState { id: 1, state: "ACTIVE".into() }),
             meta(MetaOp::TrustAdd { username: "x".into(), note: String::new() }),
@@ -391,7 +706,7 @@ mod tests {
             meta(MetaOp::WatchKey { key: "k".into(), source: "root".into(), added: None }),
             PeopleInput::notices_seen(1, "a", None),
         ] {
-            facts.extend(s.apply(&i).1);
+            facts.extend(s.apply_in(Some(&mut g), &i).1);
         }
         let mut r = PeopleState::default();
         for f in &facts {

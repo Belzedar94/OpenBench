@@ -18,6 +18,7 @@ pub mod http;
 pub mod landing;
 pub mod metrics;
 pub mod mirror;
+pub mod moderation;
 pub mod people;
 pub mod perf;
 pub mod pipeline;

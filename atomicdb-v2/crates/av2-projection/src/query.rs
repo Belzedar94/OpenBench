@@ -1202,6 +1202,69 @@ impl MetaReader {
         })
     }
 
+    /// `(id, proposed_token, proposed_ip, created)` of every campaign (the
+    /// writer's proposal caps at startup).
+    pub fn campaign_proposals(&self) -> Result<Vec<(u64, String, String, i64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, proposed_token, proposed_ip, created FROM campaign ORDER BY id")?
+                .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect()
+        })
+    }
+
+    /// Every `OpeningNameSuggestion` row with its address (the writer's
+    /// moderation state at startup), in id order.
+    pub fn all_suggestions(&self) -> Result<Vec<(SuggestionRow, String)>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {SUGGESTION_COLS}, ip FROM name_suggestion ORDER BY id"))?
+                .query_map([], |r| Ok((suggestion_row(r)?, r.get(12)?)))?
+                .collect()
+        })
+    }
+
+    /// Every `OpeningNameFlag` row: `(id, key, name, catalogue_name,
+    /// named_by, community, up, down, flagged_at, resolution, resolved_by,
+    /// resolved_at)`.
+    #[allow(clippy::type_complexity)]
+    pub fn all_flags(&self) -> Result<Vec<(u64, String, String, String, String, bool, i64, i64, i64, String, String, Option<i64>)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, key, name, catalogue_name, named_by, community, up, down, flagged_at, resolution, resolved_by, resolved_at
+                 FROM name_flag ORDER BY id",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                ))
+            })?
+            .collect()
+        })
+    }
+
+    /// Every `OpeningNameVote` row: `(key, voter, name, value, ip, minted,
+    /// created, updated)`.
+    #[allow(clippy::type_complexity)]
+    pub fn all_name_votes(&self) -> Result<Vec<(String, String, String, i64, Option<String>, bool, i64, i64)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, voter, name, value, ip, minted, created, updated FROM name_vote ORDER BY key, voter")?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? != 0, r.get(6)?, r.get(7)?))
+                })?
+                .collect()
+        })
+    }
+
     /// The campaigns this voter token voted for.
     pub fn votes_of(&self, token: &str) -> Result<HashSet<u64>> {
         self.with(|c| {
@@ -1238,7 +1301,7 @@ impl MetaReader {
             let mut out = CommunityNames::default();
             let mut st = c.prepare_cached(
                 "SELECT key, proposed_name, resolved_by, resolved_at, kind, previous_name, suggested_by FROM name_suggestion
-                 WHERE status = 'APPROVED' ORDER BY resolved_at IS NOT NULL, resolved_at, id",
+                 WHERE status = 'APPROVED' ORDER BY resolved_at IS NULL, resolved_at, id",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((

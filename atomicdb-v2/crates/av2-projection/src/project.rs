@@ -885,9 +885,17 @@ impl Projector {
                     )?
                     .execute(params![id, key, proposed_name, kind, previous_name, comment, suggested_by, ip, at, line])?;
             }
-            MetaOp::NameResolve { id, status, resolved_by } => {
-                c.prepare_cached("UPDATE name_suggestion SET status = ?2, resolved_by = ?3, resolved_at = ?4 WHERE id = ?1")?
-                    .execute(params![id as i64, status, resolved_by, at])?;
+            MetaOp::NameSuggestEdit { id, proposed_name, kind, previous_name, comment, line } => {
+                c.prepare_cached(
+                    "UPDATE name_suggestion SET proposed_name = ?2, kind = ?3, previous_name = ?4, comment = ?5, line = ?6 WHERE id = ?1",
+                )?
+                .execute(params![id as i64, proposed_name, kind, previous_name, comment, line])?;
+            }
+            MetaOp::NameResolve { id, status, resolved_by, kind } => {
+                c.prepare_cached(
+                    "UPDATE name_suggestion SET status = ?2, resolved_by = ?3, resolved_at = ?4, kind = COALESCE(?5, kind) WHERE id = ?1",
+                )?
+                .execute(params![id as i64, status, resolved_by, at, kind])?;
             }
             MetaOp::RouteSet { key, line, line_san, set_by } => {
                 c.prepare_cached("INSERT OR REPLACE INTO opening_route(key, line, line_san, set_by, set_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
