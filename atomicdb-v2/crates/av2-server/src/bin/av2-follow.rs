@@ -12,7 +12,7 @@
 //!             [--shadow-keep-days 14]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
-//!            [--mode b|a] [--preparers 4] [--snapshot-secs 600] [--rewind-edges-to N]
+//!            [--mode hybrid|b|a] [--preparers 4] [--snapshot-secs 600] [--rewind-edges-to N]
 //! ```
 //!
 //! **Mode (b)** (the default): v1's ingest jobs land through the real
@@ -26,6 +26,10 @@
 //! there by a snapshot thread (`av2_server::restart`).
 //!
 //! **Mode (a)**: v1's edges and positions are copied (`av2_server::mirror`).
+//!
+//! **Hybrid** (the default): both: v1's structure is copied as in mode (a),
+//! then the jobs land through the real pipeline for values, and v2's
+//! expansions are compared with v1's edges as a diagnostic.
 //!
 //! With `--shadow-out` (build with `--features shadow`) the shadow differ
 //! runs a pass on its own thread every `--shadow-every-secs`, through this
@@ -123,6 +127,9 @@ struct Tail {
     /// `(id, unix second first missed, snapshot xmax then)`, oldest first;
     /// xmax 0 = unknown (a cursor from before the horizon rule).
     holes: Vec<(u64, u64, u64)>,
+    /// Hybrid: jobs read again until they land, `(id, unix second first
+    /// deferred)` (their position was not in v2 yet).
+    retry: Vec<(u64, u64)>,
 }
 
 /// The poll's snapshot: `(xmin, xmax)` as 64-bit transaction ids.
@@ -130,7 +137,7 @@ type Snap = (u64, u64);
 
 impl Tail {
     fn json(&self) -> Value {
-        json!({"last": self.last, "holes": self.holes})
+        json!({"last": self.last, "holes": self.holes, "retry": self.retry})
     }
     fn from_json(v: &Value) -> Tail {
         Tail {
@@ -142,6 +149,10 @@ impl Tail {
                         .filter_map(|h| Some((h.get(0)?.as_u64()?, h.get(1)?.as_u64()?, h.get(2).and_then(Value::as_u64).unwrap_or(0))))
                         .collect()
                 })
+                .unwrap_or_default(),
+            retry: v["retry"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|h| Some((h.get(0)?.as_u64()?, h.get(1)?.as_u64()?))).collect())
                 .unwrap_or_default(),
         }
     }
@@ -350,7 +361,9 @@ fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
     let pcols = pcols.join(", ");
     let union = |base: &str, t: &Tail, lim: u64| -> String {
         let mut q = format!("(SELECT {base} > {} ORDER BY 1 LIMIT {lim})", t.last);
-        if let Some(h) = t.hole_list() {
+        let again: Vec<String> = t.hole_list().into_iter().chain(t.retry.iter().map(|r| r.0.to_string())).collect();
+        if !again.is_empty() {
+            let h = again.join(",");
             let b = base.rsplit_once(" WHERE ").map(|x| x.0).unwrap_or(base);
             let col = base.rsplit_once(" WHERE ").map(|x| x.1).unwrap_or("id");
             q.push_str(&format!(" UNION ALL (SELECT {b} WHERE {col} = ANY('{{{h}}}'::bigint[]))"));
@@ -444,6 +457,8 @@ struct Totals {
     job_rows: u64,
     event_rows: u64,
     holes_filled: u64,
+    seeded: u64,
+    retry_gave_up: u64,
     out: MirrorOutput,
     bytes: u64,
     sessions: u64,
@@ -493,7 +508,12 @@ fn main() {
         stopping()
     };
 
-    let mode_b = a.s("mode", "b") != "a";
+    let mode = a.s("mode", "hybrid");
+    if !["a", "b", "hybrid"].contains(&mode.as_str()) {
+        die("--mode: hybrid, b or a");
+    }
+    let mode_b = mode != "a";
+    let hybrid = mode == "hybrid";
     let (last, landed_after) = mirror::last_cursor_and_landed(&db).unwrap_or_else(|e| die(&e));
     let mut cur = match last {
         Some(c) => Cursor::parse(&c).unwrap_or_else(|e| die(&e)),
@@ -511,9 +531,9 @@ fn main() {
                 die("no cursor in the store: give --start-dump FILE or --start-edge/--start-job/--start-event");
             }
             Cursor {
-                edge: Tail { last: e, holes: vec![] },
-                job: Tail { last: j, holes: vec![] },
-                event: Tail { last: v, holes: vec![] },
+                edge: Tail { last: e, holes: vec![], retry: vec![] },
+                job: Tail { last: j, holes: vec![], retry: vec![] },
+                event: Tail { last: v, holes: vec![], retry: vec![] },
                 polls: 0,
             }
         }
@@ -545,7 +565,9 @@ fn main() {
         // The writer's state outside the graph: newest snapshot + the frames after it.
         let t = Instant::now();
         let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
-        let st = av2_server::restart::RestartState::load(&db, empty_queue).unwrap_or_else(|e| die(&format!("restart state: {e}")));
+        let sreader = store.reader();
+        let lookup = av2_server::restart::key_lookup(&sreader);
+        let st = av2_server::restart::RestartState::load(&db, empty_queue, &lookup).unwrap_or_else(|e| die(&format!("restart state: {e}")));
         eprintln!(
             "restart state at frame {} in {:.1} s ({} pending landings, {} claims)",
             st.seq,
@@ -558,12 +580,15 @@ fn main() {
         let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, scfg).unwrap_or_else(|e| die(&e.to_string()));
         // The snapshot thread rebuilds its own copy from the log (it never touches the writer).
         let snap_every = Duration::from_secs(a.n("snapshot-secs", 600));
-        let st2 = av2_server::restart::RestartState::load(&db, empty_queue).unwrap_or_else(|e| die(&format!("restart state: {e}")));
-        snapshots = Some(av2_server::restart::spawn_snapshotter(db.clone(), st2, snap_every, stop.clone()));
+        let st2 =
+            av2_server::restart::RestartState::load(&db, empty_queue, &lookup).unwrap_or_else(|e| die(&format!("restart state: {e}")));
+        snapshots = Some(av2_server::restart::spawn_snapshotter(db.clone(), st2, snap_every, stop.clone(), sreader.clone()));
         if !landed_after.is_empty() {
             eprintln!("{} jobs landed after the newest cursor: not landed again", landed_after.len());
         }
-        Sink::B(Box::new(ModeB::new(svc, a.n("preparers", 4) as usize, landed_after)))
+        let mut m = ModeB::new(svc, a.n("preparers", 4) as usize, landed_after);
+        m.hybrid = hybrid;
+        Sink::B(Box::new(m))
     } else {
         Sink::A(Service::start(store, MirrorRules, scfg).unwrap_or_else(|e| die(&e.to_string())))
     };
@@ -618,6 +643,7 @@ fn main() {
         let mut checks: Vec<EdgeCheck> = Vec::new();
         let mut touched: Vec<String> = Vec::new();
         let mut jobs: Vec<Job> = Vec::new();
+        let mut seeds: Vec<String> = Vec::new();
         let mut want_parents: HashSet<String> = HashSet::new();
         for line in parts[0].lines() {
             pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
@@ -634,7 +660,7 @@ fn main() {
             };
             let (cf, pf) = (Fingerprint::from_hex(ck).unwrap(), Fingerprint::from_hex(pk).unwrap());
             touched.push(pk.to_string());
-            if mode_b {
+            if mode_b && !hybrid {
                 checks.push(EdgeCheck { id, parent: pf, mv, child: cf });
                 continue;
             }
@@ -725,11 +751,23 @@ fn main() {
                 ..Default::default()
             };
             touched.push(fact.position.clone());
+            let retried = cur.job.retry.iter().find(|r| r.0 == id).map(|r| r.1);
             if mode_b {
                 let task_row = f.get(5).filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
-                jobs.push(Job { fact: fact.clone(), task_row });
+                // A job deferred for two minutes while the structure copy is
+                // caught up: v1 created its position without an edge (an API
+                // seed or request): copy the position itself.
+                if retried.is_some_and(|t| now.saturating_sub(t) >= 120)
+                    && backlog.0.saturating_sub(cur.edge.last) < 2_000
+                    && is_hex_key(&fact.position)
+                {
+                    seeds.push(fact.position.clone());
+                }
+                jobs.push(Job { id, fact: fact.clone(), task_row });
             }
-            input.landings.push(fact);
+            if retried.is_none() {
+                input.landings.push(fact);
+            }
             if let Some(ms) = pg_ts_ms(f[2]) {
                 lag_ms.0 = now as i64 * 1000 - ms;
             }
@@ -771,9 +809,34 @@ fn main() {
         tot.holes_filled += next.edge.observe(&eids, now, snap, hole_max, hole_ttl)
             + next.job.observe(&jids, now, snap, hole_max, hole_ttl)
             + next.event.observe(&vids, now, snap, hole_max, hole_ttl);
+        if hybrid && !seeds.is_empty() {
+            seeds.sort();
+            seeds.dedup();
+            seeds.retain(|k| !reader.read(|v| v.lookup(&Fingerprint::from_hex(k).unwrap()).is_some()));
+            if !seeds.is_empty() {
+                let sql = format!(
+                    "COPY (SELECT {} FROM atomicdb_position WHERE key = ANY(ARRAY[{}])) TO STDOUT;\n{}",
+                    POS_COLS.join(", "),
+                    sql_quote_keys(&seeds),
+                    mark()
+                );
+                if let Ok(p) = v1.run(&sql)
+                    && p.len() == 1
+                {
+                    for line in p[0].lines() {
+                        pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+                        if let (Some(k), Some(d)) = (pcols.get(&rec, "key").map(str::to_string), pos_data(&pcols, &rec)) {
+                            input.positions.push(PosRef { fp: Fingerprint::from_hex(&k).unwrap(), key: k, data: Some(d) });
+                            tot.seeded += 1;
+                        }
+                    }
+                }
+            }
+        }
         input.cursor = next.json();
         let trusted: Vec<String> = parts[5].lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         let ta = Instant::now();
+        let (mut gave_up, mut retry_next) = (0u64, next.job.retry.clone());
         let applied = match &mut sink {
             Sink::A(svc) => svc.submit_wait(input).map(|ack| {
                 let o = ack.output;
@@ -781,6 +844,31 @@ fn main() {
                 tot.out.edges_added += o.edges_added;
                 tot.out.edges_present += o.edges_present;
                 tot.out.duplicate_moves += o.duplicate_moves;
+            }),
+            Sink::B(m) if hybrid => m.sync_trusted(&trusted).and_then(|_| {
+                // The structure (with the jobs and events as facts) first, the
+                // landings, then the cursor.
+                input.cursor.clear();
+                let landed_or_retried: HashSet<u64> = jobs.iter().map(|j| j.id).collect();
+                let mut make_cursor = |deferred: &[u64]| {
+                    // Deferred jobs are read again; the others leave the list
+                    // (landed), and an hour is the limit.
+                    let mut c = Cursor { edge: next.edge.clone(), job: next.job.clone(), event: next.event.clone(), polls: next.polls };
+                    let keep: HashSet<u64> = deferred.iter().copied().collect();
+                    let first: std::collections::HashMap<u64, u64> = cur.job.retry.iter().copied().collect();
+                    c.job.retry.retain(|r| !landed_or_retried.contains(&r.0) || keep.contains(&r.0));
+                    for &d in deferred {
+                        if !c.job.retry.iter().any(|r| r.0 == d) {
+                            c.job.retry.push((d, *first.get(&d).unwrap_or(&now)));
+                        }
+                    }
+                    let before = c.job.retry.len();
+                    c.job.retry.retain(|r| now.saturating_sub(r.1) < 3_600);
+                    gave_up += (before - c.job.retry.len()) as u64;
+                    retry_next = c.job.retry.clone();
+                    av2_facts::Fact::Opaque(av2_facts::Opaque { kind: mirror::CURSOR_KIND.into(), data: RawJson(c.json()) })
+                };
+                m.apply_hybrid(std::mem::take(&mut input), &jobs, Vec::new(), &mut make_cursor).map(|_| ())
             }),
             Sink::B(m) => m.sync_trusted(&trusted).and_then(|_| {
                 // The same facts mode (a) logs, the cursor last.
@@ -791,11 +879,11 @@ fn main() {
                         data: RawJson(ev.json.clone()),
                     }));
                 }
-                facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque {
-                    kind: mirror::CURSOR_KIND.into(),
-                    data: RawJson(input.cursor.clone()),
-                }));
-                m.apply_poll(&jobs, facts, checks)
+                let c = input.cursor.clone();
+                m.apply_poll(&jobs, facts, checks, &mut |_| {
+                    av2_facts::Fact::Opaque(av2_facts::Opaque { kind: mirror::CURSOR_KIND.into(), data: RawJson(c.clone()) })
+                })
+                .map(|_| ())
             }),
         };
         match applied {
@@ -803,7 +891,9 @@ fn main() {
                 shadow::applied(&shadow, if shadow.is_some() { touched } else { Vec::new() }, &next, now);
                 lat_apply.add(ta.elapsed().as_secs_f64() * 1e3);
                 tot.polls += 1;
+                tot.retry_gave_up += gave_up;
                 cur = next;
+                cur.job.retry = retry_next;
             }
             Err(e) => {
                 tot.failed_polls += 1;
@@ -830,7 +920,7 @@ fn main() {
             tot.sessions = v1.sessions;
             emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
             if let Sink::B(m) = &sink {
-                emit(&out, &mode_b_line(m));
+                emit(&out, &mode_b_line(m, &tot, &cur));
             }
         }
         nap(if full { catchup } else { poll });
@@ -838,7 +928,7 @@ fn main() {
     tot.sessions = v1.sessions;
     emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
     if let Sink::B(m) = &sink {
-        emit(&out, &mode_b_line(m));
+        emit(&out, &mode_b_line(m, &tot, &cur));
     }
     stop.store(true, Ordering::Relaxed);
     shadow::stop(&shadow);
@@ -958,8 +1048,8 @@ mod shadow {
 
         #[test]
         fn applied_stops_at_the_first_hole() {
-            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![] }), 10);
-            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0, 0), (9, 0, 0)] }), 6);
+            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![], retry: vec![] }), 10);
+            assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0, 0), (9, 0, 0)], retry: vec![] }), 6);
         }
     }
 }
@@ -995,13 +1085,20 @@ impl Sink {
     }
 }
 
-fn mode_b_line(m: &ModeB) -> String {
+fn mode_b_line(m: &ModeB, t: &Totals, cur: &Cursor) -> String {
     let c = &m.counts;
     json!({
         "stage": "follow_b", "landed": c.landed, "already_closed": c.already_closed, "rejected": c.rejected,
         "skipped_landed": c.skipped_landed, "unknown_position": c.unknown_position, "prepare_failed": c.prepare_failed,
         "edges_checked": c.edges_checked, "edges_present": c.edges_present, "edges_missing_parent": c.edges_missing_parent,
         "edges_missing_child": c.edges_missing_child, "edges_missing_edge": c.edges_missing_edge, "trust_added": c.trust_added,
+        "mirror_positions": c.mirror_positions, "mirror_edges_added": c.mirror_edges_added, "mirror_edges_present": c.mirror_edges_present,
+        "struct_compared": c.struct_compared, "struct_v2_only": c.struct_v2_only, "struct_v1_only": c.struct_v1_only,
+        "struct_key_mismatch": c.struct_key_mismatch,
+        "ms_mirror": c.ms_mirror, "ms_prepare": c.ms_prepare, "ms_land": c.ms_land, "ms_facts": c.ms_facts,
+        "deferred": c.deferred, "retry_open": cur.job.retry.len(), "retry_gave_up": t.retry_gave_up, "seeded": t.seeded,
+        "prep_jobs": c.prep_jobs, "prep_steps": c.prep_steps, "prep_exhausted": c.prep_exhausted, "prep_ms_total": c.prep_ms_total,
+        "prep_buckets_10ms_100ms_1s_more": c.prep_buckets, "prep_jobs_with_steps": c.prep_jobs_with_steps, "prep_ms_with_steps": c.prep_ms_with_steps,
     })
     .to_string()
 }
@@ -1079,7 +1176,7 @@ mod tests {
     #[test]
     fn tracks_holes() {
         const MAX: u64 = 6 * 3600;
-        let mut t = Tail { last: 10, holes: vec![] };
+        let mut t = Tail { last: 10, holes: vec![], retry: vec![] };
         // Seen under a snapshot whose xmax is 500.
         t.observe(&[11, 14, 15], 100, Some((480, 500)), MAX, 120);
         assert_eq!((t.last, t.holes.iter().map(|h| h.0).collect::<Vec<_>>()), (15, vec![12, 13]));
@@ -1100,13 +1197,13 @@ mod tests {
         t.observe(&[], 5011, Some((800, 900)), MAX, 120);
         assert!(t.holes.is_empty());
         // A hole from an old cursor (no xmax) keeps the old timeout.
-        let mut old = Tail { last: 30, holes: vec![(29, 100, 0)] };
+        let mut old = Tail { last: 30, holes: vec![(29, 100, 0)], retry: vec![] };
         old.observe(&[], 200, Some((1000, 1001)), MAX, 120);
         assert_eq!(old.holes.len(), 1);
         old.observe(&[], 300, Some((1000, 1001)), MAX, 120);
         assert!(old.holes.is_empty());
         // A stuck horizon cannot keep a hole past the ceiling.
-        let mut stuck = Tail { last: 40, holes: vec![(39, 0, 50)] };
+        let mut stuck = Tail { last: 40, holes: vec![(39, 0, 50)], retry: vec![] };
         stuck.observe(&[], MAX + 1, Some((10, 60)), MAX, 120);
         assert!(stuck.holes.is_empty());
         t.observe(&[100_000], 9000, Some((900, 950)), MAX, 120);
@@ -1115,7 +1212,7 @@ mod tests {
 
     #[test]
     fn asks_for_the_oldest_holes_and_gives_up_only_those() {
-        let mut t = Tail { last: 0, holes: (1..=HOLES_PER_POLL as u64 + 10).map(|h| (h, 0, 5)).collect() };
+        let mut t = Tail { last: 0, holes: (1..=HOLES_PER_POLL as u64 + 10).map(|h| (h, 0, 5)).collect(), retry: vec![] };
         t.last = HOLES_PER_POLL as u64 + 20;
         let asked = t.hole_list().unwrap();
         assert!(asked.starts_with("1,") && asked.split(',').count() == HOLES_PER_POLL);

@@ -21,7 +21,7 @@
 //! in the rules, start the writer, re-land the pending claims
 //! (`Lander::recover`).
 
-use crate::pipeline::{PENDING_CLAIM_FACT, PipelineRules};
+use crate::pipeline::PipelineRules;
 use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book};
 use av2_closure::claims::ClaimBook;
 use av2_facts::Fact;
@@ -30,6 +30,16 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A position id by its key (64 hex), for the claim book's facts.
+pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<av2_model::PosId>;
+
+/// `Lookup` through a store reader (positions are never deleted, so a reader
+/// newer than the frame replayed finds every key the frame names).
+pub fn key_lookup(reader: &av2_store::Reader) -> impl Fn(&str) -> Option<av2_model::PosId> + '_ {
+    use av2_model::GraphRead;
+    move |k: &str| av2_model::Key::from_hex(k).ok().and_then(|key| reader.read(|g| g.lookup(&key.fingerprint())))
+}
 use std::time::{Duration, Instant};
 
 pub const SNAPSHOT_DIR: &str = "snapshots";
@@ -73,7 +83,7 @@ impl RestartState {
 
     /// The newest readable snapshot of `store` (or `empty`), then every frame
     /// after it.
-    pub fn load(store: &Path, empty_queue: impl Fn() -> QueueState) -> Result<RestartState, String> {
+    pub fn load(store: &Path, empty_queue: impl Fn() -> QueueState, lookup: Lookup) -> Result<RestartState, String> {
         let mut st = None;
         for seq in Self::list(store) {
             let d = Self::dir(store);
@@ -89,17 +99,17 @@ impl RestartState {
             }
         }
         let mut st = st.unwrap_or_else(|| RestartState::empty(empty_queue()));
-        st.advance(store)?;
+        st.advance(store, lookup)?;
         Ok(st)
     }
 
     /// Replay the frames written after `self.seq`; returns how many.
-    pub fn advance(&mut self, store: &Path) -> Result<u64, String> {
+    pub fn advance(&mut self, store: &Path, lookup: Lookup) -> Result<u64, String> {
         let mut n = 0u64;
         let mut err = None;
         let from = self.seq;
         for_each_fact_frame(store, from, |seq, facts| {
-            if let Err(e) = self.observe(seq, facts) {
+            if let Err(e) = self.observe(seq, facts, lookup) {
                 err.get_or_insert(e);
             }
             n += 1;
@@ -110,13 +120,14 @@ impl RestartState {
         }
     }
 
-    fn observe(&mut self, seq: u64, facts: &[Fact]) -> Result<(), String> {
+    fn observe(&mut self, seq: u64, facts: &[Fact], lookup: Lookup) -> Result<(), String> {
         if seq <= self.seq {
             return Ok(());
         }
         self.pending.observe(seq, facts);
-        if facts.iter().any(|f| matches!(f, Fact::Opaque(o) if o.kind == PENDING_CLAIM_FACT)) {
-            self.claim_book = replay_claim_book(std::mem::take(&mut self.claim_book), facts);
+        // Claims are stored and refuted by meta facts, resolved by closures.
+        if facts.iter().any(|f| matches!(f, Fact::Meta(_)) || matches!(f, Fact::Opaque(o) if o.kind == "NODE_CLOSED")) {
+            self.claim_book = replay_claim_book(std::mem::take(&mut self.claim_book), facts, lookup);
         }
         if let Some(q) = self.queue.as_mut() {
             av2_queue::fact::replay(q, facts).map_err(|e| format!("queue facts of frame {seq}: {e}"))?;
@@ -162,7 +173,13 @@ impl RestartState {
 /// Keep `<store>/snapshots/` current: every `every`, replay the new frames
 /// onto the state and write it; once more when `stop` is set.  `state` is
 /// what the writer started from (`RestartState::load`).
-pub fn spawn_snapshotter(store: PathBuf, mut state: RestartState, every: Duration, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+pub fn spawn_snapshotter(
+    store: PathBuf,
+    mut state: RestartState,
+    every: Duration,
+    stop: Arc<AtomicBool>,
+    reader: av2_store::Reader,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("av2-snapshots".into())
         .spawn(move || {
@@ -172,7 +189,8 @@ pub fn spawn_snapshotter(store: PathBuf, mut state: RestartState, every: Duratio
                 if stopping || last.elapsed() >= every {
                     last = Instant::now();
                     let before = state.seq;
-                    match state.advance(&store) {
+                    let lookup = key_lookup(&reader);
+                    match state.advance(&store, &lookup) {
                         Ok(_) if state.seq > before => {
                             if let Err(e) = state.write(&store) {
                                 eprintln!("snapshots: {e}");
@@ -197,16 +215,25 @@ mod tests {
     use crate::{Service, ServiceConfig};
     use av2_store::{Config, Store};
 
-    /// A claim of the claim book, created (as the landing logs it).
+    /// A claim of the claim book, stored (as the landing logs it).
     fn claim_input(id: u64) -> crate::pipeline::PipelineInput {
-        let c = serde_json::json!({"op": "created", "id": id, "position": id, "parent": 0, "task": null, "account": "mallory",
-            "engine_sha": "", "kind": "MATE", "winner": "WHITE", "pv": "e2e4", "created": 1, "resolved": null, "resolution": null});
-        crate::pipeline::PipelineInput::Facts(vec![Fact::Opaque(av2_facts::Opaque {
-            kind: PENDING_CLAIM_FACT.into(),
-            data: av2_facts::RawJson(c.to_string()),
-        })])
+        let op = av2_facts::meta::MetaOp::ClaimStored {
+            id: Some(id),
+            position_key: format!("pos{id}"),
+            parent_key: "pos0".into(),
+            task: None,
+            account: "mallory".into(),
+            engine_sha: String::new(),
+            kind: "MATE".into(),
+            winner: "WHITE".into(),
+            pv: "e2e4".into(),
+        };
+        crate::pipeline::PipelineInput::Facts(vec![av2_facts::meta::Meta::new(1, op).to_fact()])
     }
 
+    fn lookup(k: &str) -> Option<av2_model::PosId> {
+        k.strip_prefix("pos").and_then(|n| n.parse().ok()).map(av2_model::PosId)
+    }
     #[test]
     fn a_snapshot_plus_the_frames_after_it_rebuild_the_state() {
         let d = tempfile::tempdir().unwrap();
@@ -224,7 +251,7 @@ mod tests {
         svc.submit_wait(claim_input(1)).unwrap();
         drop(svc.shutdown());
         let q = || QueueState::new(av2_queue::QueueConfig::default());
-        let st = RestartState::load(d.path(), q).unwrap();
+        let st = RestartState::load(d.path(), q, &lookup).unwrap();
         assert_eq!(st.claim_book.claims.len(), 1);
         let seq = st.seq;
         st.write(d.path()).unwrap();
@@ -234,7 +261,7 @@ mod tests {
             Service::start(store, PipelineRules::with_defaults(av2_model::PosId(0)), ServiceConfig::default()).unwrap();
         svc.submit_wait(claim_input(2)).unwrap();
         drop(svc.shutdown());
-        let st = RestartState::load(d.path(), q).unwrap();
+        let st = RestartState::load(d.path(), q, &lookup).unwrap();
         assert!(st.seq > seq, "the frames after the snapshot are replayed");
         assert_eq!(st.claim_book.claims.len(), 2);
         let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
@@ -242,6 +269,6 @@ mod tests {
         assert_eq!(rules.claim_book.open_on(av2_model::PosId(2)).len(), 1);
         // A snapshot without its queue file is skipped.
         std::fs::remove_file(d.path().join(SNAPSHOT_DIR).join(format!("queue-{seq}.bin"))).unwrap();
-        assert_eq!(RestartState::load(d.path(), q).unwrap().claim_book.claims.len(), 2, "rebuilt from the log instead");
+        assert_eq!(RestartState::load(d.path(), q, &lookup).unwrap().claim_book.claims.len(), 2, "rebuilt from the log instead");
     }
 }

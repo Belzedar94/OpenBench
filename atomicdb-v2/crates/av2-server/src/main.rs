@@ -66,11 +66,14 @@ fn flag(name: &str) -> bool {
 /// claims to re-land, and the thread that keeps the snapshots current.
 fn restored_rules(
     db: &std::path::Path,
+    store: &Store,
     root: av2_model::PosId,
 ) -> (PipelineRules, av2_server::recovery::PendingLandings, std::thread::JoinHandle<()>) {
     let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
+    let reader = store.reader();
+    let lookup = av2_server::restart::key_lookup(&reader);
     let load = || {
-        av2_server::restart::RestartState::load(db, empty_queue).unwrap_or_else(|e| {
+        av2_server::restart::RestartState::load(db, empty_queue, &lookup).unwrap_or_else(|e| {
             eprintln!("error: restart state: {e}");
             std::process::exit(2)
         })
@@ -81,7 +84,13 @@ fn restored_rules(
     let mut rules = PipelineRules::with_defaults(root);
     st.install(&mut rules);
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
-    let h = av2_server::restart::spawn_snapshotter(db.to_path_buf(), load(), every, Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let h = av2_server::restart::spawn_snapshotter(
+        db.to_path_buf(),
+        load(),
+        every,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        store.reader(),
+    );
     (rules, pending, h)
 }
 
@@ -135,7 +144,7 @@ fn main() {
         let root = av2_model::PosId(0);
         // Restart sequence (`av2_server::restart`): the writer's state outside
         // the graph from the newest snapshot plus the frames after it.
-        let (rules, pending, _snapshots) = restored_rules(&db, root);
+        let (rules, pending, _snapshots) = restored_rules(&db, &store, root);
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         let _projection = start_projection(&svc, &db);
@@ -149,7 +158,7 @@ fn main() {
     } else if arg("--rules").as_deref() == Some("pipeline") || arg("--api").is_some() {
         let root = av2_model::PosId(0);
         #[allow(unused_mut)]
-        let (mut rules, _pending, _snapshots) = restored_rules(&db, root);
+        let (mut rules, _pending, _snapshots) = restored_rules(&db, &store, root);
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
         #[cfg(feature = "api")]

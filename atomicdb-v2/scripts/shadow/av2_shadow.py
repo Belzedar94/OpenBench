@@ -44,7 +44,7 @@ KEY = pathlib.Path.home() / ".ssh" / "spellbench_key"
 LIFETIME_S = 6 * 3600
 LOG_MAX = 32 << 20
 LOG_KEEP = 5
-FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "1000", "--events", "5000", "--report-secs", "300",
+FOLLOW_ARGS = ["--poll-ms", "2000", "--edges", "5000", "--jobs", "300", "--events", "5000", "--report-secs", "300",
                "--shadow-out", str(SHADOW_OUT), "--shadow-api", "https://belzedar.duckdns.org", "--shadow-api-rate", "2"]
 
 
@@ -54,8 +54,8 @@ def follow_mode():
     try:
         m = (HOME / "mode").read_text().strip()
     except OSError:
-        m = "b"
-    return m if m in ("a", "b") else "b"
+        m = "hybrid"
+    return m if m in ("a", "b", "hybrid") else "hybrid"
 
 
 CREATE_NO_WINDOW = 0x08000000

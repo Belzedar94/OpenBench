@@ -330,3 +330,49 @@ and the climbs' throughput then depend on the disk.  To decide (owner):
   (`--rules landing` and `pipeline`) uses the same restart sequence and
   re-lands the pending claims from it.
 - Claims stay on children (`ClaimMode::Child`, the default of format 6).
+
+## 10. Hybrid mode and where a landing's time goes (29-Nov-2026)
+
+**Hybrid** (`--mode hybrid`, now the default): each poll first copies v1's
+structure (`PipelineInput::Mirror`: positions and edges as mode (a), plus
+positions v1 holds without any edge, fetched by key when a job on them is
+still waiting after two minutes with the edge copy caught up), then lands
+the jobs through the real pipeline for values.  A job whose position is not
+in v2 yet goes back into the cursor (`job.retry`) and is read again by id
+until it lands (an hour at most).  The shadow then tests values.
+
+**Cause 2 of the first mode (b) run** (parent present, children missing):
+not a different expansion.  In the example, v1 expanded `333725f9…` at
+11:57 (18 edges, `f7g5` and `f7h8` among them) through a door or an API
+request (the only ingest job on it came at 12:11), so mode (b), which only
+lands jobs, never saw that expansion.  Hybrid compares every v2 expansion
+with v1's edges already there: on 873 expansions, **0 moves leading to a
+different child and 0 moves only v1 has**; the moves only v2 has (17,447)
+are v1 edges not copied yet when the landing came (the edge copy was behind).
+
+**Profile** (two hybrid runs on the 218M-position store, 683 s and 401 s):
+
+| | |
+|---|---:|
+| Preparation (outside the writer, 4 threads) | **89% of a poll's time** |
+| ... of which jobs with mate-proof work | **99.9%**: 439 of 2,597 jobs, 2.6 s each, 313 of them (71%) ran out of the 140,000-step budget (D1) |
+| ... other jobs | 2,158 of 2,597 under 10 ms |
+| Proof steps | 44.6M, 25 us per step |
+| Writer per landing (compute + finalize + write + fsync + apply) | about 14 ms; writer busy 15 s of 780 s (compute 3.8 s for 1,056 inputs) |
+| Structure copy per poll | under 25 ms |
+| Page faults | 15.2M in 13 minutes (working set 8.7 GB) |
+
+The landing path is bound by the online mate proofs (`av2_prepare::mate`,
+D1's budget), not by the store or the writer.  Each job with a mate line
+costs up to 2.5 s of one core, and most of them exhaust the budget without a
+proof.  At v1's peak (about 7.5 results/s) with 18% of jobs carrying proof
+work, that is about 3.5 core-seconds per second, against 4 preparer threads
+that run at an effective 2.9 cores (the chess library's lock).  Ways out
+(owner and landing2 decision; not changed here):
+1. remember exhausted proofs: the same mate line comes back at every
+   position along it and in every re-search, and 71% of the work today ends
+   in "budget exhausted";
+2. prove in the background: land the values at once, settle the closure
+   when the proof finishes (a semantic change from v1's synchronous pass);
+3. a lock-free or per-thread chess context for the proof search, so more
+   than 4 threads help.
