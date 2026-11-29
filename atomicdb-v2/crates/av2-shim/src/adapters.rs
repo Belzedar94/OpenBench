@@ -619,7 +619,7 @@ fn task_json(ctx: &Ctx<'_>, t: &av2_queue::Task) -> Value {
 
 /// The queue state of a call: v1's tasks (from the preparer) in a fresh
 /// `QueueState`, its configuration from v1's settings.
-fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
+pub(crate) fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
     let mut cfg = av2_queue::QueueConfig::default();
     let flag = |n: &str, d: bool| ctx.setting(n).and_then(Value::as_bool).unwrap_or(d);
     cfg.breadth_swap = flag("ATOMICDB_BREADTH_SWAP", cfg.breadth_swap);
@@ -657,7 +657,7 @@ fn queue_of(ctx: &Ctx<'_>) -> av2_queue::QueueState {
 
 /// Hand the deltas and events of a queue input back to v1: task rows to
 /// write (`prepare.write_tasks`), events as `DBEvent`s.
-fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
+pub(crate) fn queue_back(ctx: &mut Ctx<'_>, applied: &av2_queue::Applied) {
     let deltas: Vec<&av2_queue::Delta> = applied.deltas.iter().collect();
     let events: Vec<&av2_queue::Event> = applied.events.iter().collect();
     queue_back_parts(ctx, &deltas, &events);
@@ -761,7 +761,7 @@ fn run_request(ctx: &mut Ctx<'_>, mut req: av2_queue::RequestReq) -> Result<Valu
 }
 
 /// The stored v1 priorities the preparer sent, by position id.
-fn stored_priorities(ctx: &Ctx<'_>) -> std::collections::HashMap<u64, f64> {
+pub(crate) fn stored_priorities(ctx: &Ctx<'_>) -> std::collections::HashMap<u64, f64> {
     ctx.extra
         .prepared
         .get("priority")
@@ -771,7 +771,7 @@ fn stored_priorities(ctx: &Ctx<'_>) -> std::collections::HashMap<u64, f64> {
 }
 
 /// The queue with v1's tombstones (`priority == DEAD`) imported.
-fn queue_with_dead(ctx: &Ctx<'_>, priority: &std::collections::HashMap<u64, f64>) -> av2_queue::QueueState {
+pub(crate) fn queue_with_dead(ctx: &Ctx<'_>, priority: &std::collections::HashMap<u64, f64>) -> av2_queue::QueueState {
     let mut st = queue_of(ctx);
     let dead = av2_queue::consts::DEAD;
     for (&p, &v) in priority {
@@ -782,7 +782,7 @@ fn queue_with_dead(ctx: &Ctx<'_>, priority: &std::collections::HashMap<u64, f64>
     st
 }
 
-fn now_ms(ctx: &Ctx<'_>) -> i64 {
+pub(crate) fn now_ms(ctx: &Ctx<'_>) -> i64 {
     ctx.extra.prepared.get("now_ms").and_then(Value::as_i64).unwrap_or(0)
 }
 
@@ -857,7 +857,7 @@ pub fn enqueue_coverage_completion(ctx: &mut Ctx<'_>, args: &Args) -> Result<Val
         let rows: Vec<(u64, av2_model::Status, Option<i32>)> = edges
             .iter()
             .map(|e| {
-                let cc = g.core(e.child);
+                let cc = g.edge_core(id, e);
                 (e.child.0, cc.status(), cc.backed().or(cc.eval()).map(i32::from))
             })
             .collect();
@@ -887,7 +887,7 @@ pub fn enqueue_coverage_completion(ctx: &mut Ctx<'_>, args: &Args) -> Result<Val
 }
 
 /// A v1 `SolveTask` row as the preparer sends it (times in epoch ms).
-fn solve_of(ctx: &Ctx<'_>, r: &Value) -> Option<av2_queue::SolveTask> {
+pub(crate) fn solve_of(ctx: &Ctx<'_>, r: &Value) -> Option<av2_queue::SolveTask> {
     let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let pos = ctx.graph.id(r.get("position_id")?.as_str()?)?;
     let mut t = av2_queue::SolveTask::new(
@@ -922,7 +922,7 @@ fn solve_of(ctx: &Ctx<'_>, r: &Value) -> Option<av2_queue::SolveTask> {
     Some(t)
 }
 
-fn solve_json(ctx: &Ctx<'_>, t: &av2_queue::SolveTask) -> Value {
+pub(crate) fn solve_json(ctx: &Ctx<'_>, t: &av2_queue::SolveTask) -> Value {
     let state = match t.state {
         av2_queue::SolveState::Pending => "PENDING",
         av2_queue::SolveState::Leased => "LEASED",
@@ -981,7 +981,7 @@ pub fn enqueue_engine_debt(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, Entr
 /// value.  A test that patches one (`patch.object(ingest,
 /// 'SERVER_PICKED_MIN_NODES', 0)`) asks for behaviour v2 cannot be told
 /// about: the call falls back to v1 (`EntryError::NotPorted`).
-fn queue_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
+pub(crate) fn queue_constants_hold(ctx: &Ctx<'_>) -> Result<(), EntryError> {
     use av2_queue::consts as q;
     let pinned: &[(&str, i64)] = &[
         ("SERVER_PICKED_MIN_NODES", q::SERVER_PICKED_MIN_NODES as i64),

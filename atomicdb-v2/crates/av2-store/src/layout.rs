@@ -9,7 +9,14 @@ pub const MAGIC: u64 = 0x4850_4152_4732_5641;
 /// Format version of the files in `graph/`.  Bump on any layout change.
 /// 4: the ext record grew to 72 bytes (the queue's two ladder fields).
 /// 5: 80 bytes (`searched_exact`, the exact searched budget).
-pub const FORMAT_VERSION: u64 = 5;
+/// 6: claims on edges (D4): `claim.arena`, the core's `claims` pointer
+/// (bytes 27..32, zero before), the claim tail and the claim mode in `ctl`.
+/// A format-5 graph is a format-6 graph without claims: it is opened as it
+/// is and becomes format 6 with the first frame that writes a claim or
+/// switches the mode (`FORMAT_NO_CLAIMS`); older formats are upgraded to 5.
+pub const FORMAT_VERSION: u64 = 6;
+/// The ext layout's format, read as a format-6 graph without claims.
+pub const FORMAT_NO_CLAIMS: u64 = 5;
 
 pub type FileId = u8;
 pub const F_CTL: FileId = 0;
@@ -27,7 +34,10 @@ pub const F_KM_DIR: FileId = 9;
 /// While a compaction runs, the next generation fills the other slot.
 pub const F_KM_ARENA: FileId = 10;
 pub const F_KM_ARENA_ODD: FileId = 11;
-pub const NFILES: usize = 12;
+/// D4: claim blocks, append-only, `[count u16][capacity u16][move u16 + eval i16]*capacity`;
+/// a block is rewritten in place while its claims fit its capacity.
+pub const F_CLAIM_ARENA: FileId = 12;
+pub const NFILES: usize = 13;
 
 /// The file slot of arena generation `generation`.
 #[inline]
@@ -78,6 +88,7 @@ pub const NAMES: [&str; NFILES] = [
     "keymap.dir",
     "keymap.arena",
     "keymap.arena.1",
+    "claim.arena",
 ];
 
 /// Bytes per position in each per-position column.
@@ -86,6 +97,13 @@ pub const PARENT_SIZE: usize = 5; // parent id + 1, or LIST | cell
 pub const EDGE_SIZE: usize = 7; // child 40 bits + move 16 bits
 pub const INX_CELL: usize = 10; // parent 40 bits + next cell 40 bits
 pub const BLOCK_HEADER: usize = 2; // edge count u16
+pub const CLAIM_HEADER: usize = 4; // claim count u16 + capacity u16
+pub const CLAIM_ENTRY: usize = 4; // move u16 + eval i16
+/// Capacity of a new claim block holding `n` claims: room to grow, so that
+/// the passes that follow rewrite it in place.
+pub fn claim_capacity(n: usize) -> usize {
+    n.next_power_of_two().max(4)
+}
 /// Marks a parent-column value as the head of a parent list (bit 39).
 pub const PARENT_LIST: u64 = 1 << 39;
 
@@ -131,6 +149,11 @@ pub const C_KM_GEN: usize = 80;
 pub const C_KM_NEXT_TAIL: usize = 88;
 pub const C_KM_NEXT_LIVE: usize = 96;
 pub const C_KM_CURSOR: usize = 104;
+/// Bytes used in `claim.arena` (format 5; zero before).
+pub const C_CLAIM_TAIL: usize = 112;
+/// The claim mode (D4): 0 = v1 (the claim is the child's `eval_cp`), 1 =
+/// claims on edges.  `GraphRead::claims_on_edges` reads it.
+pub const C_CLAIM_MODE: usize = 120;
 /// Bytes of shard regions moved per commit by a running compaction (at
 /// least one shard): about 0.4 ms of copying on the tower.
 pub const MOVE_BUDGET: u64 = 1 << 20;

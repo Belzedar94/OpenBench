@@ -10,7 +10,7 @@ use av2_model::{Closure, Core, Edge, Ext, GraphRead, Move, PosId, Proof};
 pub fn kids_by_move(g: &dyn GraphRead, id: PosId, buf: &mut Vec<Edge>) -> Vec<Kid> {
     buf.clear();
     g.children(id, buf);
-    let mut kids: Vec<Kid> = buf.iter().map(|e| Kid { mv: e.mv, id: e.child, core: g.core(e.child) }).collect();
+    let mut kids: Vec<Kid> = buf.iter().map(|e| Kid { mv: e.mv, id: e.child, core: g.edge_core(id, e) }).collect();
     kids.sort_by_key(|k| uci_order(k.mv));
     kids
 }
@@ -20,7 +20,7 @@ pub fn kids_by_move(g: &dyn GraphRead, id: PosId, buf: &mut Vec<Edge>) -> Vec<Ki
 pub fn kids_in_edge_order(g: &dyn GraphRead, id: PosId, buf: &mut Vec<Edge>) -> Vec<Kid> {
     buf.clear();
     g.children(id, buf);
-    buf.iter().map(|e| Kid { mv: e.mv, id: e.child, core: g.core(e.child) }).collect()
+    buf.iter().map(|e| Kid { mv: e.mv, id: e.child, core: g.edge_core(id, e) }).collect()
 }
 
 /// The ext record, or v1's defaults (every counter 0, no blobs).

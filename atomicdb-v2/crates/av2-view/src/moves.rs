@@ -194,7 +194,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
     let show = showcase_from_graph(g, p.id);
     let mut rows = Vec::with_capacity(edges.len());
     for e in &edges {
-        let c = Pos::load(g, e.child);
+        let c = Pos::load_edge(g, p.id, e);
         let uci = e.mv.to_uci();
         let point = c.eval().map(|v| to_mover(v, white));
         let mut backed_plies: i64 = 0;

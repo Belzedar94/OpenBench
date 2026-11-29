@@ -100,6 +100,35 @@ impl Lander {
         svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output)
     }
 
+    /// Restart safety: re-prepare and land every claim the queue accepted
+    /// that had not landed when the process stopped (`recovery`), in task
+    /// order, at `now`.  A claim that cannot be prepared any more is logged
+    /// as failed (v1's `IngestJob` FAILED), so the next restart does not try
+    /// it again.  Returns `(task, outcome)` per claim.
+    pub fn recover(
+        &self,
+        svc: &Service<PipelineInput, PipelineOutput>,
+        pending: &crate::recovery::PendingLandings,
+        now: Ms,
+    ) -> Vec<(u64, Result<PipelineOutput, String>)> {
+        let mut out = Vec::new();
+        for claim in pending.claims() {
+            let prepared = self.prepare_claim(&claim, now).map_err(|e| e.to_string());
+            let landed = prepared.and_then(|p| svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output));
+            let r = match landed {
+                Ok(o) => Ok(o),
+                // Not preparable, or refused by the rules: both are
+                // deterministic, so it is logged as failed, not retried.
+                Err(error) => {
+                    let failed = PipelineInput::LandingFailed { now, task: claim.task, pos: PosId(claim.pos), error: error.clone() };
+                    svc.submit_wait(failed).and(Err(error))
+                }
+            };
+            out.push((claim.task, r));
+        }
+        out
+    }
+
     /// The legal moves of `pos` with their child keys (POS-3 doors).
     pub fn moves(&self, pos: PosId) -> Result<Moves, String> {
         let fen = self.reader.read(|v| av2_model::GraphRead::fen(v, pos)).ok_or_else(|| format!("{pos} has no FEN"))?;

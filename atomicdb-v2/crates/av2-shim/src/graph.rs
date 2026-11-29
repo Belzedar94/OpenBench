@@ -360,7 +360,7 @@ use serde_json::Value;
 /// The same v1 values: the records equal but for what the store manages
 /// (version, ext pointer, blob references), the blob contents equal.
 fn same_values(a: &Encoded, b: &Encoded) -> bool {
-    let strip_core = |c: &Core| Core { version: 0, ext: 0, ..*c };
+    let strip_core = |c: &Core| Core { version: 0, ext: 0, claims: 0, ..*c };
     let strip_ext = |x: &Ext| Ext { analysis: BlobRef::NONE, passes: BlobRef::NONE, won_line: BlobRef::NONE, ..*x };
     strip_core(&a.core) == strip_core(&b.core)
         && strip_ext(&a.ext).to_bytes() == strip_ext(&b.ext).to_bytes()
@@ -397,6 +397,12 @@ impl GraphRead for ShimGraph {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.mem.blob(r)
     }
+    fn claims_on_edges(&self) -> bool {
+        self.mem.claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<av2_model::Claim>) {
+        self.mem.claims(parent, out)
+    }
 }
 
 impl GraphWrite for ShimGraph {
@@ -424,6 +430,12 @@ impl GraphWrite for ShimGraph {
     }
     fn put_blob(&mut self, bytes: &[u8]) -> Result<BlobRef, GraphError> {
         self.mem.put_blob(bytes)
+    }
+    fn put_claim(&mut self, parent: PosId, mv: Move, eval_cp: i16) -> Result<(), GraphError> {
+        self.mem.put_claim(parent, mv, eval_cp)
+    }
+    fn set_claims_on_edges(&mut self, on: bool) -> Result<(), GraphError> {
+        self.mem.set_claims_on_edges(on)
     }
 }
 

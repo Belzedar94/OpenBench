@@ -259,7 +259,7 @@ pub fn support_reaches(g: &dyn GraphRead, start: PosId, target: PosId, hops: usi
         let children: Vec<SupportChild> = buf
             .iter()
             .map(|e| {
-                let c = g.core(e.child);
+                let c = g.edge_core(k, e);
                 let m = match overrides.and_then(|o| o.get(&e.child)) {
                     Some(&(m, _)) => m,
                     None => mate_of(&c),

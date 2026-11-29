@@ -91,12 +91,12 @@ pub fn is_unjudged(p: &PosInfo) -> bool {
 
 /// `unexplored_children(pos)` in edge order.
 pub fn unexplored_children(env: &dyn QueueEnv, pos: u64) -> Vec<(String, u64)> {
-    env.children(pos).into_iter().filter(|(_, c)| is_unexplored(&env.pos(*c))).collect()
+    env.children(pos).into_iter().filter(|(m, c)| is_unexplored(&env.edge_pos(pos, m, *c))).collect()
 }
 
 /// `unjudged_children(pos)` in edge order.
 pub fn unjudged_children(env: &dyn QueueEnv, pos: u64) -> Vec<(String, u64)> {
-    env.children(pos).into_iter().filter(|(_, c)| is_unjudged(&env.pos(*c))).collect()
+    env.children(pos).into_iter().filter(|(m, c)| is_unjudged(&env.edge_pos(pos, m, *c))).collect()
 }
 
 /// Q-6.13 `_merge_priority`: the new `background`, if it changes.

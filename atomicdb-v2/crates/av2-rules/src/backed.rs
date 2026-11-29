@@ -120,7 +120,9 @@ pub fn children_of(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>)
 pub fn children_of_with(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>, echo_plies: u16) -> Vec<ChildValue> {
     buf.clear();
     g.children(id, buf);
-    buf.iter().map(|e| child_contribution_with(e.mv, e.child, &g.core(e.child), &g.ext(e.child).unwrap_or_default(), echo_plies)).collect()
+    buf.iter()
+        .map(|e| child_contribution_with(e.mv, e.child, &g.edge_core(id, e), &g.ext(e.child).unwrap_or_default(), echo_plies))
+        .collect()
 }
 
 // ---------------------------------------------------------------- showcase

@@ -41,6 +41,7 @@ was measured. Code: `crates/av2-store`; tools: `crates/av2-tools`.
               out.arena      blocks [count u16][child u40 + move u16]*, append-only
               inx.arena      parent-list cells [parent u40][next u40], append-only
               blob.arena     [len u32][bytes], append-only (analysis JSON, witness lines, odd FENs)
+              claim.arena    D4 claim blocks [count u16][capacity u16][move u16 + eval i16]*capacity (format 6)
               keymap.dir     2^shard_bits entries [region u64][slots u32][count u32]
               keymap.arena   shard regions [Bloom filter][slots of 17 B], append-only;
                              keymap.arena.N after the Nth compaction
@@ -67,6 +68,30 @@ valid prefix.
 | fen.col ~28 B packed | **36 B**, packed only when unpacking gives back the same string, else a blob | No chess rules in the store; exactness by construction. |
 | `analysis.log` | `blob.arena` | One arena for all immutable blobs. |
 | parents: 10 B per *extra* parent | **10 B per parent once a position has two or more** | `parent.col` holds one value: a parent, or the head of a list that then holds all of them. |
+
+### Claims on edges (format 6, owner decision D4)
+
+The claims a search seeds on its replies (CLM-1) live on the edges of the
+searched position (`docs/landing.md` section 5), only for edges that were
+claimed: a parent with claims has a block in `claim.arena`, found through
+the core record's `claims` field (bytes 27..32, offset+1, managed by the store
+like `ext`: `put_core` keeps it).  A block holds up to its capacity
+(`claim_capacity`: the next power of two, at least 4) and is rewritten in
+place while the parent's claims fit (claims are never removed, only added or
+refreshed); a parent that outgrows it gets a new block at the tail and the
+old one is left behind, as out-edge blocks are.  About 5 claims per searched
+position: 4 + 4x8 = 36 bytes per claiming parent, nothing for any other
+position.  Records are ordinary byte redo records (`F_CLAIM_ARENA`, the
+parent's core, the tail in `ctl`), so replay, backups and the crash test
+cover them like everything else.
+
+The claim mode (`ctl` offset 120, `GraphRead::claims_on_edges`) is the one
+flag every reader follows; `GraphWrite::set_claims_on_edges` switches it in a
+frame.  A format-5 graph is a format-6 graph without claims: it opens as it
+is, and the first frame that writes a claim or switches the mode also writes
+format 6 into `ctl` (a format-5 build then refuses it instead of ignoring
+the claims).  Tests: `claims_match_the_model_across_reopens_and_pipelining`,
+`a_format_5_graph_takes_claims_and_the_mode_switches_every_reader`.
 
 ## 3. Commit, apply, checkpoint, recovery
 

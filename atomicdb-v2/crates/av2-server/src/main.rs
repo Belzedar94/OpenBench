@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! av2-server --db DIR [--create] [--listen 127.0.0.1:9187] [--max-batch 256]
-//!            [--bench-secs S --clients C [--rate R]] [--fsync-delay-ms D] [--serve] [--rules stub|pipeline]
-//!            [--backup-root DIR] [--perf-dir DIR]
+//!            [--bench-secs S --clients C [--rate R]] [--fsync-delay-ms D] [--serve] [--rules stub|pipeline|landing]
+//!            [--backup-root DIR] [--perf-dir DIR] [--claims child|edge]
 //! ```
 //!
 //! Without `--bench-secs` it serves `/metrics` until killed.  With it, `C`
@@ -20,6 +20,11 @@
 //! `--meta FILE` (with `--rules pipeline` or `landing`) runs the relational
 //! projection beside the writer: `meta.sqlite` follows the log, and its
 //! gauges (`av2_projection_*`) are on `/metrics` (`projection.rs`).
+//! `--claims edge` switches the store to claims on edges (owner decision D4,
+//! `docs/landing.md` section 5; one flag in the store's control block that
+//! the writer and every reader follow), `--claims child` back to v1's.
+//! `--rules landing` first re-lands the claims the queue accepted and that
+//! had not landed when the process last stopped (`recovery`).
 //!
 //! Built with `--features web`, `--web ADDR` also serves the website from
 //! this process (av2-web over the store's reader, the proof numbers and a
@@ -81,6 +86,22 @@ fn main() {
         eprintln!("av2-server: fixture loaded: {} positions, {} edges", loaded.positions, loaded.edges);
         fixture_searched = Some(loaded.searched);
     }
+    if let Some(mode) = arg("--claims") {
+        let on = match mode.as_str() {
+            "edge" => true,
+            "child" => false,
+            other => {
+                eprintln!("error: --claims {other}: child or edge");
+                std::process::exit(2)
+            }
+        };
+        let mut b = store.batch();
+        av2_model::GraphWrite::set_claims_on_edges(&mut b, on).expect("claim mode");
+        if !b.is_empty() {
+            store.commit(b, &[]).expect("switch the claim mode");
+            eprintln!("av2-server: claims on edges = {on}");
+        }
+    }
     let scfg = ServiceConfig {
         max_batch: arg("--max-batch").and_then(|v| v.parse().ok()).unwrap_or(256),
         metrics_addr: Some(arg("--listen").unwrap_or_else(|| "127.0.0.1:9187".into())),
@@ -93,6 +114,16 @@ fn main() {
             Service::start_classified(store, PipelineRules::with_defaults(root), scfg, |i| !matches!(i, PipelineInput::Queue(_)))
                 .expect("start");
         let _projection = start_projection(&svc, &db);
+        // Restart safety: what the queue accepted and did not land.
+        match av2_server::recovery::PendingLandings::rebuild(&db, None) {
+            Ok(p) if !p.pending.is_empty() => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                let done = av2_server::landing::Lander::new(svc.reader()).recover(&svc, &p, now);
+                eprintln!("av2-server: re-landed {} accepted claims ({} failed)", done.len(), done.iter().filter(|d| d.1.is_err()).count());
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("av2-server: pending landings not rebuilt: {e}"),
+        }
         run_landing(svc);
     } else if arg("--rules").as_deref() == Some("pipeline") || arg("--api").is_some() {
         let root = av2_model::PosId(0);

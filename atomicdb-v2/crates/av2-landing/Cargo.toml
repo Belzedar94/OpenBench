@@ -18,6 +18,11 @@ av2-closure = { path = "../av2-closure" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
+# Only for the contention example (`examples/prepare_threads.rs`): the same run on mimalloc.
+mimalloc = { version = "0.1", optional = true, default-features = false }
+
+[features]
+mimalloc = ["dep:mimalloc"]
 
 [dev-dependencies]
 av2-store.workspace = true

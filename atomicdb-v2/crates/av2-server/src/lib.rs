@@ -21,6 +21,7 @@ pub mod people;
 pub mod perf;
 pub mod pipeline;
 pub mod projection;
+pub mod recovery;
 pub mod stub;
 pub mod writer;
 

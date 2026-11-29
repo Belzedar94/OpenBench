@@ -25,6 +25,9 @@ pub struct TestGraph {
     keys: HashMap<Fingerprint, u64>,
     blobs: HashMap<u64, Vec<u8>>,
     next_blob: u64,
+    /// D4: the claims on each parent's out-edges, in first-write order.
+    claims: HashMap<u64, Vec<av2_model::Claim>>,
+    claims_on_edges: bool,
     /// Number of `put_core` / `put_ext` calls (for tests that count writes).
     pub writes: u64,
 }
@@ -67,6 +70,14 @@ impl GraphRead for TestGraph {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blobs.get(&r.0).cloned()
     }
+    fn claims_on_edges(&self) -> bool {
+        self.claims_on_edges
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<av2_model::Claim>) {
+        if let Some(v) = self.claims.get(&parent.0) {
+            out.extend_from_slice(v);
+        }
+    }
 }
 
 impl GraphWrite for TestGraph {
@@ -75,7 +86,7 @@ impl GraphWrite for TestGraph {
             return Err(GraphError::Duplicate(PosId(id)));
         }
         let id = self.cores.len() as u64;
-        self.cores.push(Core { ext: 0, version: 0, ..core });
+        self.cores.push(Core { ext: 0, version: 0, claims: 0, ..core });
         self.fens.push(fen.map(str::to_string));
         self.keys.insert(fp, id);
         Ok(PosId(id))
@@ -84,7 +95,7 @@ impl GraphWrite for TestGraph {
         self.check(id)?;
         self.writes += 1;
         let c = &mut self.cores[id.index()];
-        *c = Core { ext: c.ext, version: c.version, ..core };
+        *c = Core { ext: c.ext, version: c.version, claims: c.claims, ..core };
         Ok(())
     }
     fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
@@ -114,6 +125,23 @@ impl GraphWrite for TestGraph {
         self.next_blob += 1;
         self.blobs.insert(r, bytes.to_vec());
         Ok(BlobRef(r))
+    }
+    fn put_claim(&mut self, parent: PosId, mv: Move, eval_cp: i16) -> Result<(), GraphError> {
+        self.check(parent)?;
+        self.writes += 1;
+        let v = self.claims.entry(parent.0).or_default();
+        match v.iter_mut().find(|c| c.mv == mv) {
+            // The same value again writes nothing (as the store's overlay).
+            Some(c) if c.eval_cp == eval_cp => return Ok(()),
+            Some(c) => c.eval_cp = eval_cp,
+            None => v.push(av2_model::Claim { mv, eval_cp }),
+        }
+        self.cores[parent.index()].claims = 1;
+        Ok(())
+    }
+    fn set_claims_on_edges(&mut self, on: bool) -> Result<(), GraphError> {
+        self.claims_on_edges = on;
+        Ok(())
     }
 }
 

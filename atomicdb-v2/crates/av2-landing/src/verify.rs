@@ -67,7 +67,7 @@ pub fn verify_tree_moves(g: &dyn GraphRead, pos: PosId, taken: &[String]) -> Vec
     let mut ranked: Vec<(i64, String)> = Vec::new();
     for e in &edges {
         let uci = e.mv.to_uci();
-        let c = g.core(e.child);
+        let c = g.edge_core(pos, e);
         if taken.contains(&uci) || c.status() != Status::Unknown {
             continue;
         }

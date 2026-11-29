@@ -14,7 +14,7 @@ use av2_model::fen::FEN_SIZE;
 use av2_model::graph::GraphError;
 use av2_model::id::{get_u40, put_u40};
 use av2_model::record::{CORE_SIZE, EXT_SIZE};
-use av2_model::{BlobRef, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, PackedFen, PosId};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, MAX_ID, Move, PackedFen, PosId};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -62,6 +62,13 @@ pub struct Batch {
     more_parents: BTreeMap<u64, Vec<u64>>,
     blobs: BTreeMap<u64, Vec<u8>>,
     blob_tail: u64,
+    /// D4 claim blocks written by this batch, by offset in `claim.arena`:
+    /// (capacity, claims).  A block that keeps its offset is rewritten in
+    /// place; a block that outgrew its capacity moved to the tail.
+    claim_blocks: BTreeMap<u64, (usize, Vec<Claim>)>,
+    claim_tail: u64,
+    /// The claim mode this batch switches to, if it switches.
+    claim_mode: Option<bool>,
     /// A batch logged but not applied yet (its fsync is in flight): this one
     /// reads through it.  See `Store::commit_start`.
     prev: Option<Arc<Batch>>,
@@ -93,6 +100,7 @@ impl Batch {
     pub(crate) fn new(maps: Arc<Maps>, compact_min: u64) -> Batch {
         let v = View::new(&maps);
         let (n0, ext0, blob0, shard_bits) = (v.counter(C_POSITIONS), v.counter(C_EXTS), v.counter(C_BLOB_TAIL), v.shard_bits);
+        let claim0 = v.counter(C_CLAIM_TAIL);
         Batch {
             maps,
             shard_bits,
@@ -112,6 +120,9 @@ impl Batch {
             more_parents: BTreeMap::new(),
             blobs: BTreeMap::new(),
             blob_tail: blob0,
+            claim_blocks: BTreeMap::new(),
+            claim_tail: claim0,
+            claim_mode: None,
             prev: None,
         }
     }
@@ -124,6 +135,7 @@ impl Batch {
         b.ext_tail = prev.ext_tail;
         b.blob0 = prev.blob_tail;
         b.blob_tail = prev.blob_tail;
+        b.claim_tail = prev.claim_tail;
         b.prev = Some(prev);
         b
     }
@@ -150,6 +162,17 @@ impl Batch {
         }
     }
 
+    /// The claim block at `off` as this overlay sees it.
+    fn claim_block(&self, off: u64) -> Option<(usize, Vec<Claim>)> {
+        if let Some((cap, v)) = self.claim_blocks.get(&off) {
+            return Some((*cap, v.clone()));
+        }
+        match &self.prev {
+            Some(p) => p.claim_block(off),
+            None => self.view().claim_block_at(off),
+        }
+    }
+
     #[inline]
     fn view(&self) -> View<'_> {
         View { maps: &self.maps, shard_bits: self.shard_bits }
@@ -158,7 +181,13 @@ impl Batch {
     /// True when the batch changes nothing (a frame is still logged if the
     /// caller has facts).
     pub fn is_empty(&self) -> bool {
-        self.new_cores.is_empty() && self.cores.is_empty() && self.exts.is_empty() && self.children.is_empty() && self.blobs.is_empty()
+        self.new_cores.is_empty()
+            && self.cores.is_empty()
+            && self.exts.is_empty()
+            && self.children.is_empty()
+            && self.blobs.is_empty()
+            && self.claim_blocks.is_empty()
+            && self.claim_mode.is_none()
     }
 
     pub fn new_positions(&self) -> u64 {
@@ -208,6 +237,7 @@ impl Batch {
                     + self.blobs.values().map(|b| b.len() + 16).sum::<usize>()
                     + self.cores.len() * (CORE_SIZE + 8)
                     + self.children.values().map(|e| e.len() * EDGE_SIZE + 24).sum::<usize>()
+                    + self.claim_blocks.values().map(|(_, c)| c.len() * CLAIM_ENTRY + 24).sum::<usize>()
                     + 1024,
             ),
             ops: Vec::with_capacity(16 + n_new * 2 + self.cores.len()),
@@ -265,6 +295,19 @@ impl Batch {
             rec.extend_from_slice(&(b.len() as u32).to_le_bytes());
             rec.extend_from_slice(b);
             op(&mut f, F_BLOB_ARENA, *off, &rec);
+        }
+        // 4b. Claim blocks (D4), in offset order: `[count][capacity][claims]`,
+        //     the room past the claims stays as the zero-filled file has it.
+        for (off, (cap, cs)) in &self.claim_blocks {
+            let mut rec = Vec::with_capacity(CLAIM_HEADER + cs.len() * CLAIM_ENTRY);
+            rec.extend_from_slice(&(cs.len() as u16).to_le_bytes());
+            rec.extend_from_slice(&(*cap as u16).to_le_bytes());
+            for c in cs {
+                rec.extend_from_slice(&c.mv.0.to_le_bytes());
+                rec.extend_from_slice(&c.eval_cp.to_le_bytes());
+            }
+            op(&mut f, F_CLAIM_ARENA, *off, &rec);
+            need(&mut f, F_CLAIM_ARENA, off + (CLAIM_HEADER + cap * CLAIM_ENTRY) as u64);
         }
         // 5. Out-edge blocks, appended in parent order.
         let mut out_tail = v.counter(C_OUT_TAIL);
@@ -480,6 +523,18 @@ impl Batch {
             ctl[k * 8..k * 8 + 8].copy_from_slice(&val.to_le_bytes());
         }
         op(&mut f, F_CTL, C_COUNTERS as u64, &ctl);
+        // D4: the claim tail and mode; a format-5 graph becomes format 6 with
+        // its first claim or mode switch (it had neither, layout.rs).
+        let claims_touched = !self.claim_blocks.is_empty() || self.claim_mode.is_some();
+        if self.claim_tail != v.counter(C_CLAIM_TAIL) {
+            op(&mut f, F_CTL, C_CLAIM_TAIL as u64, &self.claim_tail.to_le_bytes());
+        }
+        if let Some(on) = self.claim_mode {
+            op(&mut f, F_CTL, C_CLAIM_MODE as u64, &(on as u64).to_le_bytes());
+        }
+        if claims_touched && v.counter(C_FORMAT) != FORMAT_VERSION {
+            op(&mut f, F_CTL, C_FORMAT as u64, &FORMAT_VERSION.to_le_bytes());
+        }
         if cursor != cursor0 || next_tail != next_tail0 || cursor != 0 {
             let mut m = [0u8; 24];
             m[0..8].copy_from_slice(&next_tail.to_le_bytes());
@@ -729,6 +784,21 @@ impl GraphRead for Batch {
             None => self.view().blob_at(r),
         }
     }
+    fn claims_on_edges(&self) -> bool {
+        match (self.claim_mode, &self.prev) {
+            (Some(on), _) => on,
+            (None, Some(p)) => p.claims_on_edges(),
+            (None, None) => self.view().claims_on_edges(),
+        }
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        let p = self.core(parent).claims;
+        if p != 0
+            && let Some((_, v)) = self.claim_block(p - 1)
+        {
+            out.extend(v);
+        }
+    }
 }
 
 impl GraphWrite for Batch {
@@ -744,7 +814,7 @@ impl GraphWrite for Batch {
                 None => PackedFen::blob(self.put_blob(s.as_bytes())?),
             },
         };
-        self.new_cores.push(Core { ext: 0, version: 0, ..core });
+        self.new_cores.push(Core { ext: 0, version: 0, claims: 0, ..core });
         self.new_fens.push(packed);
         self.new_fps.push(fp);
         self.new_first_parent.push(0);
@@ -755,7 +825,7 @@ impl GraphWrite for Batch {
     fn put_core(&mut self, id: PosId, core: Core) -> Result<(), GraphError> {
         self.check(id)?;
         let c = self.core_mut(id.0);
-        *c = Core { ext: c.ext, version: c.version, ..core };
+        *c = Core { ext: c.ext, version: c.version, claims: c.claims, ..core };
         Ok(())
     }
 
@@ -812,5 +882,46 @@ impl GraphWrite for Batch {
         self.blob_tail += 4 + bytes.len() as u64;
         self.blobs.insert(off, bytes.to_vec());
         Ok(BlobRef(off))
+    }
+
+    fn put_claim(&mut self, parent: PosId, mv: Move, eval_cp: i16) -> Result<(), GraphError> {
+        self.check(parent)?;
+        let p = self.core(parent).claims;
+        let (mut cap, mut cs) = if p == 0 { (0, Vec::new()) } else { self.claim_block(p - 1).unwrap_or_default() };
+        match cs.iter_mut().find(|c| c.mv == mv) {
+            Some(c) if c.eval_cp == eval_cp => return Ok(()),
+            Some(c) => c.eval_cp = eval_cp,
+            None => {
+                if cs.len() >= u16::MAX as usize {
+                    return Err(GraphError::TooManyEdges(cs.len() + 1));
+                }
+                cs.push(Claim { mv, eval_cp })
+            }
+        }
+        let off = if p != 0 && cs.len() <= cap {
+            p - 1
+        } else {
+            // A new block at the tail; the old one (if any) is left behind
+            // as it was committed.
+            if p != 0 {
+                self.claim_blocks.remove(&(p - 1));
+            }
+            cap = claim_capacity(cs.len()).min(u16::MAX as usize);
+            let off = self.claim_tail;
+            self.claim_tail += (CLAIM_HEADER + cap * CLAIM_ENTRY) as u64;
+            self.core_mut(parent.0).claims = off + 1;
+            off
+        };
+        // Touch the core so that its version records the change.
+        let _ = self.core_mut(parent.0);
+        self.claim_blocks.insert(off, (cap, cs));
+        Ok(())
+    }
+
+    fn set_claims_on_edges(&mut self, on: bool) -> Result<(), GraphError> {
+        if on != self.claims_on_edges() {
+            self.claim_mode = Some(on);
+        }
+        Ok(())
     }
 }

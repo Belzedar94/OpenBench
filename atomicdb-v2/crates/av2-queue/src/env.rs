@@ -69,6 +69,13 @@ pub trait QueueEnv {
     }
     /// Materialised out-edges `(move uci, child)` in edge order.
     fn children(&self, pos: u64) -> Vec<(String, u64)>;
+    /// The child of the edge `(parent, mv)` as `parent` reads it: with
+    /// claims on edges (D4) its `eval_cp` is the claim on that edge when it
+    /// has no search of its own (`GraphRead::edge_core`).  Default: `pos`.
+    fn edge_pos(&self, parent: u64, mv: &str, child: u64) -> PosInfo {
+        let _ = (parent, mv);
+        self.pos(child)
+    }
     /// Parents of a position (incoming edges), in the order they were added.
     fn parents(&self, pos: u64) -> Vec<u64>;
     /// Q-2.26 `server_tables_wdl(fen) is not None`: the server's tables
@@ -259,6 +266,17 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
             backed_nodes: ext.backed_nodes,
             tb_applicable: fen.as_deref().map(|f| tb_applicable(f, 6)).unwrap_or(false),
         }
+    }
+
+    fn edge_pos(&self, parent: u64, mv: &str, child: u64) -> PosInfo {
+        let mut info = self.pos(child);
+        if info.exists
+            && parent < self.graph.len()
+            && let Ok(m) = av2_model::Move::parse(mv)
+        {
+            info.eval_cp = self.graph.edge_core(PosId(parent), &av2_model::Edge { child: PosId(child), mv: m }).eval().map(i32::from);
+        }
+        info
     }
 
     fn status(&self, pos: u64) -> Status {

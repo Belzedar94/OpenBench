@@ -323,7 +323,7 @@ pub fn load_children<G: ProofGraph + ?Sized>(g: &G, ids: &[PosId], edges: &mut V
         buf.clear();
         g.out_edges(id, &mut buf);
         for e in &buf {
-            edges.push(ChildEdge { mv: e.mv, child: e.child, node: g.node(e.child) });
+            edges.push(ChildEdge { mv: e.mv, child: e.child, node: g.edge_node(id, e) });
         }
         offsets.push(edges.len());
     }

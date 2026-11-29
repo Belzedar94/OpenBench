@@ -117,7 +117,7 @@ impl BulkLoader {
         if id >= self.n {
             return Err(StoreError::Corrupt(format!("position id {id} beyond the declared {}", self.n)));
         }
-        let mut c = Core { version: 0, ext: 0, ..core };
+        let mut c = Core { version: 0, ext: 0, claims: 0, ..core };
         if let Some(e) = ext {
             let idx = self.ext_tail;
             self.ext_tail += 1;
