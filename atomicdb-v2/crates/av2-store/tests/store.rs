@@ -7,7 +7,7 @@ use av2_store::digest::digest;
 use av2_store::group::Writer;
 use av2_store::loader::BulkLoader;
 use av2_store::mem::MemGraph;
-use av2_store::testkit::{random_batch, random_fp};
+use av2_store::testkit::{random_batch, random_claims, random_fp};
 use av2_store::{Config, Store};
 use std::path::Path;
 use std::time::Duration;
@@ -536,4 +536,153 @@ fn bulk_loader_builds_what_batches_build() {
     let s = bl.finish(&[]).unwrap();
     assert_eq!(s.last_seq(), 1);
     assert_eq!(store_digest(&s), model_digest(&m));
+}
+
+// ---------------------------------------------------------------- D4 claims
+
+fn claims_k(seq: u64) -> usize {
+    (seq % 7) as usize
+}
+
+fn step_claims(b: &mut dyn GraphWrite, seq: u64) {
+    random_batch(b, &mut batch_rng(seq), size_of(seq)).unwrap();
+    random_claims(b, &mut batch_rng(seq ^ 0xC1A1), claims_k(seq)).unwrap();
+}
+
+fn claims_model_at(upto: u64) -> MemGraph {
+    let mut m = MemGraph::new();
+    for seq in 1..=upto {
+        m.seq = seq;
+        step_claims(&mut m, seq);
+    }
+    m
+}
+
+/// Claims on edges (format 6): the store matches the model across commits,
+/// reopens (replay from the checkpoint, over a state that may be ahead of
+/// it), pipelined batches and a clean close; blocks are rewritten in place
+/// while they fit and move to the tail when they outgrow their capacity.
+#[test]
+fn claims_match_the_model_across_reopens_and_pipelining() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = small_cfg(true);
+    let mut s = Store::create(d.path(), cfg.clone()).unwrap();
+    let mut m = MemGraph::new();
+    let mut flight: Option<av2_store::InFlight> = None;
+    for seq in 1..=360u64 {
+        // Every third stretch pipelined (the overlay reads claims through
+        // the batch in flight).
+        let pipelined = (seq / 40) % 3 == 1;
+        let mut b = match (&flight, pipelined) {
+            (Some(f), true) => s.batch_after(f),
+            (Some(_), false) => {
+                s.commit_finish(flight.take().unwrap()).unwrap();
+                s.batch()
+            }
+            (None, _) => s.batch(),
+        };
+        step_claims(&mut b, seq);
+        if let Some(f) = flight.take() {
+            s.commit_finish(f).unwrap();
+        }
+        flight = Some(s.commit_start(b, &[]).unwrap());
+        m.seq = seq;
+        step_claims(&mut m, seq);
+        if seq % 90 == 0 {
+            s.commit_finish(flight.take().unwrap()).unwrap();
+            assert_eq!(store_digest(&s), model_digest(&m), "digest differs at {seq}");
+            drop(s);
+            s = Store::open(d.path(), cfg.clone()).unwrap();
+            assert_eq!(s.last_seq(), seq);
+            assert_eq!(store_digest(&s), model_digest(&m), "digest differs after reopen at {seq}");
+        }
+    }
+    if let Some(f) = flight.take() {
+        s.commit_finish(f).unwrap();
+    }
+    let want = model_digest(&claims_model_at(360));
+    assert_eq!(store_digest(&s), want);
+    let (total, mode) = s.reader().read(|v| {
+        let mut n = 0;
+        let mut cs = Vec::new();
+        for i in 0..v.len() {
+            cs.clear();
+            v.claims(PosId(i), &mut cs);
+            n += cs.len();
+        }
+        (n, v.claims_on_edges())
+    });
+    assert!(total > 100, "the test wrote claims: {total}");
+    assert_eq!(mode, m.claims_on_edges());
+    s.close().unwrap();
+    let s = Store::open(d.path(), cfg).unwrap();
+    assert_eq!(store_digest(&s), want);
+}
+
+/// A format-5 graph (no claims) opens as it is and becomes format 6 with its
+/// first claim; v1's mode reads every child as `core(child)`, D4's mode reads
+/// the edge's claim for a child without a search of its own.
+#[test]
+fn a_format_5_graph_takes_claims_and_the_mode_switches_every_reader() {
+    use av2_model::Ext;
+    let d = tempfile::tempdir().unwrap();
+    let cfg = small_cfg(false);
+    let mut s = Store::create(d.path(), cfg.clone()).unwrap();
+    let mut b = s.batch();
+    let p = b.create(random_fp(&mut Rng::new(1)), None, Core { eval_cp: 10, ..Core::default() }).unwrap();
+    let c1 = b.create(random_fp(&mut Rng::new(2)), None, Core { eval_cp: 77, ..Core::default() }).unwrap();
+    let c2 = b.create(random_fp(&mut Rng::new(3)), None, Core::default()).unwrap();
+    let (m1, m2) = (Move::parse("e2e4").unwrap(), Move::parse("d2d4").unwrap());
+    b.set_children(p, &[Edge { child: c1, mv: m1 }, Edge { child: c2, mv: m2 }]).unwrap();
+    // c2 has a search of its own: its measurement wins over any claim.
+    b.put_ext(c2, Ext { nodes_invested: 1000, ..Ext::default() }).unwrap();
+    b.put_core(c2, Core { eval_cp: -5, ..Core::default() }).unwrap();
+    s.commit(b, &[]).unwrap();
+    s.close().unwrap();
+    // Make it a format-5 graph, as the stores loaded before D4 are.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(d.path().join("graph").join("ctl")).unwrap();
+        f.seek(SeekFrom::Start(8)).unwrap();
+        f.write_all(&5u64.to_le_bytes()).unwrap();
+    }
+    let ctl_format = |dir: &Path| {
+        let b = std::fs::read(dir.join("graph").join("ctl")).unwrap();
+        u64::from_le_bytes(b[8..16].try_into().unwrap())
+    };
+    assert_eq!(ctl_format(d.path()), 5);
+    let mut s = Store::open(d.path(), cfg.clone()).unwrap();
+    let mut b = s.batch();
+    assert!(!b.claims_on_edges());
+    b.put_claim(p, m1, 250).unwrap();
+    b.put_claim(p, m2, 300).unwrap();
+    s.commit(b, &[]).unwrap();
+    s.close().unwrap();
+    assert_eq!(ctl_format(d.path()), 6);
+    let mut s = Store::open(d.path(), cfg.clone()).unwrap();
+    // v1's mode: the claims are stored but nobody reads them.
+    s.reader().read(|v| {
+        let mut es = Vec::new();
+        v.children(p, &mut es);
+        assert_eq!(v.edge_core(p, &es[0]).eval_cp, 77);
+        assert_eq!(v.claim(p, m1), None);
+    });
+    let mut b = s.batch();
+    b.set_claims_on_edges(true).unwrap();
+    // The overlay already reads in the new mode.
+    let mut es = Vec::new();
+    b.children(p, &mut es);
+    assert_eq!(b.edge_core(p, &es[0]).eval_cp, 250);
+    s.commit(b, &[]).unwrap();
+    drop(s);
+    let s = Store::open(d.path(), cfg).unwrap();
+    s.reader().read(|v| {
+        let mut es = Vec::new();
+        v.children(p, &mut es);
+        assert!(v.claims_on_edges());
+        assert_eq!(v.edge_core(p, &es[0]).eval_cp, 250, "an unsearched child shows the edge's claim");
+        assert_eq!(v.edge_core(p, &es[1]).eval_cp, -5, "a searched child shows its own measurement");
+        assert_eq!(v.core(c1).eval_cp, 77, "the child's own record is untouched");
+        assert_eq!(v.claim(p, m2), Some(300));
+    });
 }

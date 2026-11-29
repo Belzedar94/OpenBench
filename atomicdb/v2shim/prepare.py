@@ -334,3 +334,88 @@ for _name in ('backlog.load_keys', 'backlog.adopt', 'backlog.subscribe', 'backlo
               'backlog.top_up'):
     PREPARE[_name] = _backlog
     WRITEBACK[_name] = write_backlog
+# ---------------------------------------------------------------- landing
+#
+# Stage (a), ``ingest.ingest_analysis`` (``crates/av2-shim/src/landing.rs``):
+# what v1 prepares before its transaction, prepared by v1's own code, so a v1
+# test through the shim lands with v1's verdicts (wall clock and all) instead
+# of v2's step budget; the inline climb's producers (Q-8.23) get the queue.
+# ``ingest_queue.apply_job`` on an ``IngestJob`` row runs on v1: its job
+# lifecycle (DONE, absorption, notices) is the v2 writer's.
+
+def _mate_proofs_json(prepared):
+    """v1's ``mate_proofs`` dict (``{index: (winner_white, pv_rest, verdict,
+    worst_run_or_slack)}``) in the JSON form the shim reads."""
+    return {str(index): [bool(t[0]), list(t[1]), t[2], t[3] if len(t) > 3 else None]
+            for index, t in prepared.items()}
+
+
+def _tb_line_ends(fen, lines, prepared):
+    """What the server's tables say of the end of each `TB_LINE` (MPV-5.4
+    re-checks it): `{key: status}`, the shim has no tables of its own."""
+    from .. import ingest, logic
+    out = {}
+    for index, t in prepared.items():
+        if len(t) < 3 or t[2] != 'TB_LINE' or index >= len(lines):
+            continue
+        move = lines[index].get('move')
+        fens = _v1(logic.walk_pv)(fen, [move] + list(t[1]))
+        if not fens:
+            continue
+        end = fens[-1]
+        wdl = _v1(ingest.server_tables_wdl)(end)
+        if wdl is not None:
+            out[_v1(logic.key_of)(end)] = _v1(logic.wdl_to_status)(int(wdl), end.split()[1] == 'w')
+    return out
+
+
+def _now_iso():
+    return timezone.now().isoformat()
+
+
+def _arg(args, kwargs, index, name, default=None):
+    return args[index] if len(args) > index else kwargs.get(name, default)
+
+
+def _landing_ingest_analysis(args, kwargs, alias):
+    """``ingest_analysis`` prepares the mate proofs itself when the caller
+    passed none (and the position is open); the ends of its TB lines are
+    probed either way."""
+    from .. import ingest, score_bands
+    from ..models import Position
+    out = {'now': _now_iso()}
+    if _arg(args, kwargs, 6, 'defer_propagation') is None:
+        # The inline climb runs the producers riding on the landing (Q-8.23):
+        # the queue, its solve tasks and the stored priorities.
+        out.update(_solves(args, kwargs, alias))
+    key = _arg(args, kwargs, 0, 'position_key')
+    key = getattr(key, 'pk', key)
+    snapshot = Position.objects.using(alias).only('fen', 'status').filter(key=key).first()
+    if snapshot is None:
+        return out
+    lines = score_bands.normalize_lines(_arg(args, kwargs, 1, 'lines') or [],
+                                        snapshot.fen.split()[1] == 'w')
+    given = _arg(args, kwargs, 4, 'mate_proofs')
+    if given is not None:
+        out['tb_line_ends'] = _tb_line_ends(snapshot.fen, lines, given)
+        return out
+    if snapshot.status != 'UNKNOWN':
+        return out
+    prepared = _v1(ingest.prepare_mate_proofs)(snapshot.fen, lines)
+    out['mate_proofs'] = _mate_proofs_json(prepared)
+    out['tb_line_ends'] = _tb_line_ends(snapshot.fen, lines, prepared)
+    return out
+
+def write_landing(writes, alias):
+    """A landing's rows outside the graph: the queue's (`write_tasks`) and
+    any other table (the deferred climb's `PropagationSeed`)."""
+    from .bridge import _write_table
+    if '$tasks' in writes:
+        write_tasks(writes, alias)
+    for table, rows in writes.items():
+        if not table.startswith('$'):
+            _write_table(table, rows, alias)
+
+
+WRITEBACK['ingest.ingest_analysis'] = write_landing
+PREPARE['ingest.ingest_analysis'] = _landing_ingest_analysis

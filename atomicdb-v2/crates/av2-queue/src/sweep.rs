@@ -185,7 +185,7 @@ where
                 if pick.is_none() {
                     let mut best: Option<(i32, PosId)> = None;
                     for e in &edges {
-                        if let Some(v) = known(&g.core(e.child))
+                        if let Some(v) = known(&g.edge_core(PosId(key), e))
                             && best.map(|b| v > b.0).unwrap_or(true)
                         {
                             best = Some((v, e.child));
@@ -202,7 +202,7 @@ where
                 continue;
             }
             for e in &edges {
-                let c = g.core(e.child);
+                let c = g.edge_core(PosId(key), e);
                 if c.status() != Status::Unknown {
                     continue;
                 }

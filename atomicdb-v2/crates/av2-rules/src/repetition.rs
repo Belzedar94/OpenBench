@@ -146,7 +146,7 @@ pub fn resolve_steps(
             if !moves.contains(&e.mv) {
                 continue;
             }
-            let c = g.core(e.child);
+            let c = g.edge_core(n, e);
             cache.steps.insert((n, e.mv), (e.child, c.status() == Status::Unknown));
             if decided.is_none_or(|d| !d.contains_key(&e.child)) {
                 cache.spines.insert(e.child, c.backed_move);
@@ -295,6 +295,13 @@ pub fn line_verdict(row: &Row, kids: &mut [ChildValue], played: &[PosId], show: 
 /// LOOP-2.2 `_value_on_line`: what `key` is worth to a line that already
 /// went through `played`; `None` when the budget is spent.
 pub fn value_on_line(ctx: &mut LineCtx, key: PosId, played: &[PosId], budget: &mut i64) -> Option<Verdict> {
+    value_on_line_via(ctx, key, None, played, budget)
+}
+
+/// [`value_on_line`] for `key` reached through the edge `via` = (parent,
+/// move): with claims on edges (D4) the row's own eval is the one that edge
+/// shows (`GraphRead::edge_core`); in v1's mode it is the child's record.
+pub fn value_on_line_via(ctx: &mut LineCtx, key: PosId, via: Option<(PosId, Move)>, played: &[PosId], budget: &mut i64) -> Option<Verdict> {
     if *budget <= 0 || played.len() >= BACKED_CYCLE_MAX_PLIES || ctx.clock.expired() {
         return None;
     }
@@ -304,7 +311,11 @@ pub fn value_on_line(ctx: &mut LineCtx, key: PosId, played: &[PosId], budget: &m
     }
     // The re-read: row, children, marking and verdict.
     ctx.clock.charge(ctx.costs.reread);
-    let row = Row { id: key, core: ctx.g.core(key), nodes_invested: ctx.g.ext(key).map(|e| e.nodes_invested).unwrap_or(0) };
+    let core = match via {
+        Some((p, mv)) => ctx.g.edge_core(p, &av2_model::Edge { child: key, mv }),
+        None => ctx.g.core(key),
+    };
+    let row = Row { id: key, core, nodes_invested: ctx.g.ext(key).map(|e| e.nodes_invested).unwrap_or(0) };
     let mut children: LevelChildren = BTreeMap::new();
     let kids = children_of_with(ctx.g, key, &mut Vec::new(), ctx.costs.echo_plies);
     if !kids.is_empty() {
@@ -354,8 +365,8 @@ pub fn resolve_returning_children(
             }
             let mut own = BACKED_CYCLE_MAX_NODES;
             let seen = match budget.as_deref_mut() {
-                Some(b) => value_on_line(ctx, cid, &played, b),
-                None => value_on_line(ctx, cid, &played, &mut own),
+                Some(b) => value_on_line_via(ctx, cid, Some((parent, cmv)), &played, b),
+                None => value_on_line_via(ctx, cid, Some((parent, cmv)), &played, &mut own),
             };
             let Some(v) = seen else {
                 if let Some(u) = unresolved.as_deref_mut() {

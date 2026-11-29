@@ -196,7 +196,7 @@ pub const F_RESERVED: u16 = 0b11111 << 11;
 /// | 15 | 1 | reserved | |
 /// | 16 | 5 | `ext` | index+1 of the ext record, 0 = none |
 /// | 21 | 6 | `version` | sequence number of the last batch that changed this record |
-/// | 27 | 5 | reserved | TODO(rules) |
+/// | 27 | 5 | `claims` | offset+1 of the position's claim block in `claim.arena` (D4: the claims on its out-edges), 0 = none; managed by the store (graph format 6; always 0 before) |
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Core {
     pub flags: u16,
@@ -211,6 +211,9 @@ pub struct Core {
     pub ext: u64,
     /// Managed by the store: set to the batch's sequence number on every write.
     pub version: u64,
+    /// Managed by the store: where the claims on this position's out-edges
+    /// are (D4, `GraphWrite::put_claim`); 0 = none.  `put_core` keeps it.
+    pub claims: u64,
 }
 
 impl Default for Core {
@@ -226,6 +229,7 @@ impl Default for Core {
             clock_slack: NO_SLACK,
             ext: 0,
             version: 0,
+            claims: 0,
         }
     }
 }
@@ -305,7 +309,7 @@ impl Core {
         b[15] = 0;
         put_u40(&mut b[16..21], self.ext);
         put_u48(&mut b[21..27], self.version);
-        b[27..32].fill(0);
+        put_u40(&mut b[27..32], self.claims);
     }
 
     pub fn decode(b: &[u8]) -> Core {
@@ -322,6 +326,7 @@ impl Core {
             clock_slack: b[14],
             ext: get_u40(&b[16..21]),
             version: get_u48(&b[21..27]),
+            claims: get_u40(&b[27..32]),
         }
     }
 
@@ -474,6 +479,7 @@ mod tests {
             clock_slack: 100,
             ext: 123_456_789_012,
             version: (1 << 47) + 5,
+            claims: (1 << 39) + 3,
             ..Core::default()
         };
         c.set_status(Status::BlackWin, Closure::Solve, Proof::TbLine);

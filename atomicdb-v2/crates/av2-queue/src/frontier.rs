@@ -287,7 +287,13 @@ impl QueueState {
     /// The `(move, child)` pairs of a position in edge order, with the child
     /// columns the ranking reads.
     fn edge_children(&self, pos: u64, env: &dyn QueueEnv) -> Vec<(String, Child)> {
-        env.children(pos).into_iter().map(|(m, c)| (m, Child { pos: c, info: env.pos(c) })).collect()
+        env.children(pos)
+            .into_iter()
+            .map(|(m, c)| {
+                let info = env.edge_pos(pos, &m, c);
+                (m, Child { pos: c, info })
+            })
+            .collect()
     }
 
     /// Q-7.2 `_frontier_children(parent, limit)`.

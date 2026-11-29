@@ -137,6 +137,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     if p.pos.0 >= g.len() {
         return Err(RulesError::Rejected(format!("no position {}", p.pos)));
     }
+    if env.claims != ClaimMode::of(g) {
+        return Err(RulesError::Rejected(format!("the landing claims {:?} but the graph keeps claims {:?}", env.claims, ClaimMode::of(g))));
+    }
     let fen = g.fen(p.pos).ok_or_else(|| RulesError::Rejected(format!("{} has no FEN", p.pos)))?;
     if Key::of_canonical_fen(&fen) != p.key {
         return Err(RulesError::Rejected(format!("the prepared landing is not for {}", p.pos)));
@@ -210,7 +213,10 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         // CLM-1.1: the claim (before the mate arms of the same line).
         if let Some(e) = ev {
             match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates)? {
-                ClaimOutcome::Reseeded => out.reseeded.push(child),
+                // CLM-3.1: the other parents of a re-seeded child read the new
+                // claim (v1).  With D4 no other parent reads it: no audience.
+                ClaimOutcome::Reseeded if env.claims == ClaimMode::Child => out.reseeded.push(child),
+                ClaimOutcome::Reseeded => {}
                 ClaimOutcome::Unchanged | ClaimOutcome::Refused => {}
             }
         }

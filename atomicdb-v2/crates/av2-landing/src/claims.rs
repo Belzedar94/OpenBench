@@ -7,11 +7,15 @@
 //! replay against.
 //!
 //! [`ClaimMode::Edge`] is owner decision D4 (claims stored on the edge of
-//! the search that made them, not on the child): see `docs/landing.md`,
-//! "D4".  The storage is not in the graph format yet; the mode refuses to
-//! run until it is.
+//! the search that made them, not on the child): `GraphWrite::put_claim`,
+//! read back by every reader through `GraphRead::edge_core`.  See
+//! `docs/landing.md` section 5 for every behavioural difference.
+//!
+//! The mode is the graph's (`GraphRead::claims_on_edges`, kept in the
+//! store's control block): [`ClaimMode::of`] reads it, so the writer and the
+//! readers cannot disagree.
 
-use av2_model::{GraphWrite, Move, PosId};
+use av2_model::{GraphRead, GraphWrite, Move, PosId};
 use av2_rules::RulesError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,6 +25,13 @@ pub enum ClaimMode {
     Child,
     /// D4: the claim is stored on the edge (parent, move).
     Edge,
+}
+
+impl ClaimMode {
+    /// The mode of a graph (its one flag, `GraphRead::claims_on_edges`).
+    pub fn of(g: &dyn GraphRead) -> ClaimMode {
+        if g.claims_on_edges() { ClaimMode::Edge } else { ClaimMode::Child }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +53,8 @@ pub enum ClaimOutcome {
 pub fn seed_claim(
     g: &mut dyn GraphWrite,
     mode: ClaimMode,
-    _parent: PosId,
-    _mv: Move,
+    parent: PosId,
+    mv: Move,
     child: PosId,
     ev: i16,
     seed_arbitrates: bool,
@@ -67,6 +78,27 @@ pub fn seed_claim(
             g.put_core(child, c)?;
             Ok(ClaimOutcome::Reseeded)
         }
-        ClaimMode::Edge => Err(RulesError::NotImplemented("D4 claims on the edge (storage not in the graph format yet)")),
+        ClaimMode::Edge => {
+            // D4 (docs/landing.md section 5): the claim is the edge's.  A
+            // closed child or one with a search of its own is never read
+            // through the edge (`edge_core`), so nothing is stored for it.
+            // CLM-2 decides per edge: a claim is written when the edge has
+            // none, refreshed only by an arbitrating pass.
+            let c = g.core(child);
+            if !c.is_open() || g.ext(child).is_some_and(|x| x.nodes_invested > 0) {
+                return Ok(ClaimOutcome::Refused);
+            }
+            match g.claim(parent, mv) {
+                Some(old) if !seed_arbitrates => {
+                    let _ = old;
+                    Ok(ClaimOutcome::Refused)
+                }
+                Some(old) if old == ev => Ok(ClaimOutcome::Unchanged),
+                _ => {
+                    g.put_claim(parent, mv, ev)?;
+                    Ok(ClaimOutcome::Reseeded)
+                }
+            }
+        }
     }
 }

@@ -25,6 +25,13 @@ pub trait ProofGraph {
     /// Number of positions (ids `0..len`).
     fn positions(&self) -> u64;
     fn node(&self, id: PosId) -> Node;
+    /// The child of `e` as the parent `parent` reads it: with claims on
+    /// edges (D4) its `eval_cp` is the claim on that edge when the child has
+    /// no search of its own (`GraphRead::edge_core`); else `node(e.child)`.
+    fn edge_node(&self, parent: PosId, e: &Edge) -> Node {
+        let _ = parent;
+        self.node(e.child)
+    }
     /// Out-edges in v1 edge-id order (the order the store keeps).
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>);
     /// Parents, each once.
@@ -68,6 +75,10 @@ impl<G: GraphRead + ?Sized> ProofGraph for G {
     #[inline]
     fn node(&self, id: PosId) -> Node {
         let c = self.core(id);
+        Node { status: c.status(), eval_cp: (c.eval_cp != NO_CP).then_some(c.eval_cp as i32), black_to_move: c.black_to_move() }
+    }
+    fn edge_node(&self, parent: PosId, e: &Edge) -> Node {
+        let c = self.edge_core(parent, e);
         Node { status: c.status(), eval_cp: (c.eval_cp != NO_CP).then_some(c.eval_cp as i32), black_to_move: c.black_to_move() }
     }
     #[inline]
@@ -123,6 +134,9 @@ impl<G: ProofGraph + ?Sized> ProofGraph for KeyOrdered<'_, G> {
     }
     fn node(&self, id: PosId) -> Node {
         self.graph.node(id)
+    }
+    fn edge_node(&self, parent: PosId, e: &Edge) -> Node {
+        self.graph.edge_node(parent, e)
     }
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         self.graph.out_edges(id, out)

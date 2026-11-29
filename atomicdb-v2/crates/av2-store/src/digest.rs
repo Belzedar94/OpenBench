@@ -7,7 +7,7 @@
 //! backup test compare the store against an independent in-memory model
 //! (`mem::MemGraph`) with it.
 
-use av2_model::{BlobRef, Edge, Fingerprint, GraphRead, PosId};
+use av2_model::{BlobRef, Claim, Edge, Fingerprint, GraphRead, PosId};
 use xxhash_rust::xxh3::Xxh3;
 
 fn blob_hash(g: &dyn GraphRead, r: BlobRef) -> u64 {
@@ -24,12 +24,29 @@ pub fn digest(g: &dyn GraphRead, mut pairs: Vec<(Fingerprint, PosId)>) -> u128 {
     h.update(&n.to_le_bytes());
     let mut es: Vec<Edge> = Vec::new();
     let mut ps: Vec<PosId> = Vec::new();
+    let mut cs: Vec<Claim> = Vec::new();
+    if g.claims_on_edges() {
+        h.update(b"claims-on-edges");
+    }
     for id in 0..n {
         let id = PosId(id);
         let mut c = g.core(id);
         let has_ext = c.ext != 0;
         c.ext = 0;
+        c.claims = 0;
         h.update(&c.to_bytes());
+        // D4 claims (nothing is hashed for a position without any, so the
+        // digest of a graph without claims is what it always was).
+        cs.clear();
+        g.claims(id, &mut cs);
+        if !cs.is_empty() {
+            h.update(&[2]);
+            h.update(&(cs.len() as u32).to_le_bytes());
+            for c in &cs {
+                h.update(&c.mv.0.to_le_bytes());
+                h.update(&c.eval_cp.to_le_bytes());
+            }
+        }
         if has_ext && let Some(mut e) = g.ext(id) {
             let (a, p, w) = (blob_hash(g, e.analysis), blob_hash(g, e.passes), blob_hash(g, e.won_line));
             e.analysis = BlobRef(a);

@@ -298,6 +298,7 @@ pub(crate) fn live_lens(v: &View) -> [u64; NFILES] {
     let g = v.counter(C_KM_GEN);
     l[arena_slot(g) as usize] = v.counter(C_KM_TAIL);
     l[arena_slot(g + 1) as usize] = v.counter(C_KM_NEXT_TAIL);
+    l[F_CLAIM_ARENA as usize] = v.counter(C_CLAIM_TAIL);
     l
 }
 
@@ -849,8 +850,10 @@ impl Store {
         if maps.ctl(C_MAGIC) != MAGIC {
             return Err(StoreError::Corrupt(format!("{} is not an AtomicDB v2 graph", g.display())));
         }
-        if maps.ctl(C_FORMAT) != format {
-            return Err(StoreError::Corrupt(format!("graph format {} (this build reads {})", maps.ctl(C_FORMAT), format)));
+        // A format-5 graph is a format-6 graph without claims (layout.rs).
+        let found = maps.ctl(C_FORMAT);
+        if found != format && !(format == FORMAT_VERSION && found == FORMAT_NO_CLAIMS) {
+            return Err(StoreError::Corrupt(format!("graph format {found} (this build reads {format})")));
         }
         let manifest = Manifest::read(&g.join("manifest"))?.unwrap_or_else(Manifest::empty);
         let mut cfg = cfg;

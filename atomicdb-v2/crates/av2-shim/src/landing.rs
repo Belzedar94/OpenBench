@@ -131,7 +131,7 @@ fn keys(ctx: &Ctx<'_>, v: &[PosId]) -> Vec<String> {
 fn land_prepared(ctx: &mut Ctx<'_>, p: &PreparedLanding) -> Result<(LandOutcome, Vec<Value>), EntryError> {
     let cfg = crate::adapters::config_from(ctx);
     let tables = recorded_tables(ctx);
-    let mut env = LandEnv { claims: ClaimMode::Child, tables: tables.as_ref(), races: races(ctx) };
+    let mut env = LandEnv { claims: ClaimMode::of(&*ctx.graph), tables: tables.as_ref(), races: races(ctx) };
     let mut rec = Recorder::default();
     let mut zeroing = BoardZeroing;
     let mut tasks = av2_rules::purchase::NoPurchases;
@@ -167,6 +167,14 @@ fn push_calls(ctx: &mut Ctx<'_>, calls: Vec<Value>) {
 /// Returns the job summary and the `PropagationSeed` payload v1 would write.
 pub fn apply_job(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryError> {
     let job = args.require(0, "job")?.clone();
+    // A v1 test passes the `IngestJob` instance (`{"$model": ...}`) and checks the
+    // job's lifecycle around the landing (DONE, the absorbed requests, the
+    // requester's notice, the deferred verification): v2's writer does those
+    // (`av2-server`), not this entry, so the call runs on v1.  Golden cases
+    // pass `{position, payload, task}`.
+    if job.get("$model").is_some() {
+        return Err(EntryError::NotPorted("ingest_queue.apply_job on an IngestJob row (its lifecycle is the writer's)".into()));
+    }
     let key = job.get("position").and_then(Value::as_str).ok_or_else(|| EntryError::BadArgs("job.position".into()))?;
     let pos = ctx.graph.id(key).ok_or_else(|| EntryError::BadArgs(format!("unknown position {key}")))?;
     let search = Search::from_payload(job.get("payload").unwrap_or(&Value::Null)).map_err(|e| EntryError::BadArgs(e.to_string()))?;
@@ -208,10 +216,29 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
         p.arbiter = p.nodes.max(a.max(0) as u64);
     }
     let (o, mut calls) = land_prepared(ctx, &p)?;
-    let deferred = args.get(6, "defer_propagation").is_some_and(|v| !v.is_null());
+    let deferred = args.get(6, "defer_propagation").filter(|v| !v.is_null()).cloned();
     let mut summary = av2_landing::apply::summary(&o, 0);
+    // Deferred (v1 `propagation_queue.defer`): the climb waits as a
+    // `PropagationSeed` row written with the landing; the drainer
+    // (`propagation_queue.drain_batch`, also on v2) climbs it.
+    if let (Some(extra), Some(l)) = (&deferred, &o.landing) {
+        let mut payload = json!({"cascade": keys(ctx, &l.cascade_seeds()), "backed": keys(ctx, &l.backed_seeds()),
+                                 "closed": keys(ctx, &l.closed), "others": keys(ctx, &l.others),
+                                 "parents": keys(ctx, &l.parents), "audience": keys(ctx, &l.audience)});
+        if let (Some(m), Some(x)) = (payload.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        let now = prepared(ctx, "now").cloned().unwrap_or(Value::Null);
+        let row = json!({"position_id": ctx.graph.key(pos), "source": "", "payload": payload, "next_attempt_at": now});
+        match ctx.writes.entry("atomicdb_propagationseed").or_insert_with(|| json!([])) {
+            Value::Array(a) => a.push(row),
+            other => *other = json!([row]),
+        }
+    }
     if let Some(l) = &o.landing
-        && !deferred
+        && deferred.is_none()
     {
         summary.as_object_mut().map(|m| m.remove("propagation"));
         let cfg = crate::adapters::config_from(ctx);
@@ -231,9 +258,19 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
             };
             climb(ctx.graph, &l.cascade_seeds(), &l.backed_seeds(), &mut env)?
         };
+        // v1's `propagate_landings` summary: the climb's counts, then the
+        // producers riding on the landing (Q-8.23) on the queue.
+        let arms = landing_arms(ctx, pos, &l.parents)?;
         if let Some(m) = summary.as_object_mut() {
-            m.insert("cascaded".into(), json!(report.cascade.changed.len()));
+            m.insert("backed_up".into(), json!(report.cascade.changed.len()));
             m.insert("backed_evals".into(), json!(report.ascent.changed));
+            m.insert("uncertainty_expanded".into(), json!(arms.0));
+            m.insert("witness_refuted".into(), json!(arms.1));
+            for (k, v) in [("cascaded", arms.2), ("repaired", arms.3), ("autosolved", arms.4)] {
+                if v > 0 {
+                    m.insert(k.into(), json!(v));
+                }
+            }
         }
         for c in &rec.closed {
             calls.push(json!({"name": "ingest._emit_closure_events", "args": [{"$pos": ctx.graph.key(c.pos)}]}));
@@ -245,4 +282,69 @@ pub fn ingest_analysis(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, EntryErr
     }
     push_calls(ctx, calls);
     Ok(summary)
+}
+
+/// Q-8.23 for one landing, on the queue as the preparer exported it (tasks,
+/// solves, stored priorities): `_uncertainty_expand`, `_witness_refuted_revisit`,
+/// `_queue_value_cascade`, idle repair, autosolve, in v1's order.  Rows go
+/// back through `prepare.write_landing`.  Returns the five counts.
+fn landing_arms(ctx: &mut Ctx<'_>, pos: PosId, parents: &[PosId]) -> Result<(usize, usize, usize, usize, usize), EntryError> {
+    use av2_queue::{Input, Output};
+    if ctx.extra.prepared.get("tasks").is_none() {
+        // A caller with no queue export (golden cases): the arms are not
+        // replayed.
+        return Ok((0, 0, 0, 0, 0));
+    }
+    crate::adapters::queue_constants_hold(ctx)?;
+    let priority = crate::adapters::stored_priorities(ctx);
+    let mut st = crate::adapters::queue_with_dead(ctx, &priority);
+    let empty = Vec::new();
+    let solves: Vec<Value> = ctx.extra.prepared.get("solves").and_then(Value::as_array).unwrap_or(&empty).clone();
+    for r in &solves {
+        if let Some(t) = crate::adapters::solve_of(ctx, r) {
+            st.import_solve(t);
+        }
+    }
+    let now = crate::adapters::now_ms(ctx);
+    let p: Vec<u64> = parents.iter().map(|q| q.0).collect();
+    let mut keys = vec![pos.0];
+    keys.extend(&p);
+    let open_before = true;
+    let inputs = [
+        Input::UncertaintyExpand { now, keys },
+        Input::WitnessRefuted { now, pos: pos.0, parents: p.clone() },
+        Input::Cascade { now, pos: pos.0, open_before },
+        Input::LandingArms { now, pos: pos.0, parents: p },
+    ];
+    let mut all = av2_queue::Applied { output: Output::Ok, deltas: Vec::new(), events: Vec::new(), ladder: Vec::new() };
+    let mut counts = [0usize; 5];
+    {
+        let mut env = av2_queue::GraphEnv::new(&*ctx.graph);
+        env.priority = Some(&priority);
+        for (i, input) in inputs.iter().enumerate() {
+            let a = st.apply(input, &env, &mut av2_queue::NoRefill);
+            match &a.output {
+                Output::Made { count } if i < 3 => counts[i] = *count,
+                Output::LandingArms { repaired, autosolved } => {
+                    counts[3] = *repaired;
+                    counts[4] = *autosolved;
+                }
+                _ => {}
+            }
+            all.deltas.extend(a.deltas);
+            all.events.extend(a.events);
+        }
+    }
+    crate::adapters::queue_back(ctx, &all);
+    let solves: Vec<Value> = all
+        .deltas
+        .iter()
+        .filter_map(|d| if let av2_queue::Delta::Solve { task } = d { Some(crate::adapters::solve_json(ctx, task)) } else { None })
+        .collect();
+    if !solves.is_empty() {
+        let mut w = ctx.writes.remove("$tasks").unwrap_or_else(|| json!({}));
+        w["solves"] = Value::Array(solves);
+        ctx.writes.insert("$tasks".into(), w);
+    }
+    Ok((counts[0], counts[1], counts[2], counts[3], counts[4]))
 }

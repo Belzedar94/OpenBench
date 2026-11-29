@@ -20,7 +20,7 @@ pub mod record;
 pub mod rng;
 
 pub use fen::PackedFen;
-pub use graph::{BlobRef, Edge, GraphRead, GraphWrite};
+pub use graph::{BlobRef, Claim, Edge, GraphRead, GraphWrite};
 pub use id::{ID_BITS, MAX_ID, PosId};
 pub use key::{Fingerprint, Key};
 pub use mv::Move;

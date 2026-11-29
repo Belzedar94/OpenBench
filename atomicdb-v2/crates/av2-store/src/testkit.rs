@@ -157,3 +157,41 @@ pub fn random_batch(g: &mut dyn GraphWrite, rng: &mut Rng, size: usize) -> Resul
     let _ = Ext::default();
     Ok(())
 }
+
+/// D4: up to `k` claims on random out-edges of recent positions (new moves,
+/// refreshed values, the same value again), and sometimes a mode switch.
+/// Blocks grow past their capacity and are rewritten in place, as landings
+/// do.
+pub fn random_claims(g: &mut dyn GraphWrite, rng: &mut Rng, k: usize) -> Result<(), GraphError> {
+    let n = g.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let mut es = Vec::new();
+    for _ in 0..k {
+        // A position with out-edges (most recent ones are leaves).
+        let mut parent = PosId(0);
+        for _ in 0..16 {
+            parent = PosId(n - 1 - rng.below(n.min(5_000)));
+            es.clear();
+            g.children(parent, &mut es);
+            if !es.is_empty() {
+                break;
+            }
+        }
+        if es.is_empty() {
+            continue;
+        }
+        let e = es[rng.below(es.len() as u64) as usize];
+        let ev = match g.claim(parent, e.mv) {
+            Some(v) if rng.chance(0.2) => v,
+            _ => (rng.below(4001) as i32 - 2000) as i16,
+        };
+        g.put_claim(parent, e.mv, ev)?;
+    }
+    if rng.chance(0.02) {
+        let on = !g.claims_on_edges();
+        g.set_claims_on_edges(on)?;
+    }
+    Ok(())
+}

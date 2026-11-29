@@ -308,7 +308,7 @@ pub fn scan_coverage<G: GraphRead + ?Sized>(graph: &G, scan: usize) -> (Vec<Cove
         let rows: Vec<(u64, Status, Option<i32>)> = edges
             .iter()
             .map(|e| {
-                let cc = graph.core(e.child);
+                let cc = graph.edge_core(PosId(id), e);
                 (e.child.0, cc.status(), cc.backed().or(cc.eval()).map(i32::from))
             })
             .collect();

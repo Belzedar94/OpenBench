@@ -144,6 +144,13 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
         rep.incomplete.push(format!("commit capture errors={}", w.capture_errors));
     }
     let mut g = load_graph(&pre, &w);
+    // D4 (`AV2_GOLDEN_CLAIMS=edge`): replay with claims on edges.  What
+    // v1 wrote on a child as a claim is then on the edge (class
+    // `d4_claim_on_edge`, see `d4_reclassify`).
+    let edge_claims = std::env::var("AV2_GOLDEN_CLAIMS").is_ok_and(|v| v == "edge");
+    if edge_claims {
+        av2_model::GraphWrite::set_claims_on_edges(&mut g, true).expect("the shim graph stores claims");
+    }
     rep.load_us = t0.elapsed().as_micros() as u64;
     rep.stubs = (0..av2_model::GraphRead::len(&g)).filter(|&i| g.is_stub(av2_model::PosId(i))).count();
     let issues = std::mem::take(&mut g.issues);
@@ -224,7 +231,7 @@ pub fn replay(case_v: &Value, file: &str, mode: Mode) -> CaseReport {
         }
     }
     rep.run_us = t1.elapsed().as_micros() as u64;
-    compare(&g, &w, &pre.known_pairs, &mut rep);
+    compare(&g, &w, &pre.known_pairs, &mut rep, edge_claims);
     if rep.status == "clean" && FAILURES.iter().any(|f| rep.counts.get(f).copied().unwrap_or(0) > 0) {
         rep.status = "diff";
     }
@@ -292,13 +299,13 @@ fn echo(g: &mut ShimGraph, w: &Written) -> Result<Vec<av2_shim::v1::MapError>, S
     Ok(lost)
 }
 
-fn compare(g: &ShimGraph, w: &Written, known_pairs: &BTreeSet<(String, String)>, rep: &mut CaseReport) {
+fn compare(g: &ShimGraph, w: &Written, known_pairs: &BTreeSet<(String, String)>, rep: &mut CaseReport, edge_claims: bool) {
     let ch = g.changes();
     let v2_updated: BTreeMap<&str, &Row> = ch.updated.iter().map(|(k, r)| (k.as_str(), r)).collect();
     let v2_created: BTreeMap<&str, &Row> = ch.created.iter().filter_map(|r| r.get("key").and_then(Value::as_str).map(|k| (k, r))).collect();
     let push = |rep: &mut CaseReport, class: &'static str, key: &str, column: &str, a: Value, b: Value| {
         *rep.counts.entry(class).or_default() += 1;
-        if class != "match" && class != "not_modeled" && rep.diffs.len() < 200 {
+        if class != "match" && class != "not_modeled" && class != "d4_claim_on_edge" && rep.diffs.len() < 200 {
             rep.diffs.push(Diff { class, key: key.to_string(), column: column.to_string(), v1: a, v2: b });
         }
     };
@@ -338,6 +345,16 @@ fn compare(g: &ShimGraph, w: &Written, known_pairs: &BTreeSet<(String, String)>,
                 (None, None) => continue,
             };
             let class = if class != "match" && (stub || !read.contains(col)) { "unread_input" } else { class };
+            // D4: v1's claim on a child is on an edge into it now.
+            let class = if edge_claims
+                && class == "missing_write"
+                && col == "eval_cp"
+                && a.and_then(Value::as_i64).is_some_and(|v| claim_on_edge(g, key, v))
+            {
+                "d4_claim_on_edge"
+            } else {
+                class
+            };
             push(rep, class, key, col, a.cloned().unwrap_or(Value::Null), b.cloned().unwrap_or(current));
         }
     }
@@ -392,6 +409,24 @@ fn compare(g: &ShimGraph, w: &Written, known_pairs: &BTreeSet<(String, String)>,
             (None, None) => {}
         }
     }
+}
+
+/// D4 (`AV2_GOLDEN_CLAIMS=edge`): a `missing_write` of `eval_cp` on a child
+/// is v1's claim (CLM-1.1) when an edge into that child now holds that value:
+/// the claim moved to the edge, by design (`docs/landing.md` section 5).
+/// Counted as `d4_claim_on_edge`, not listed.  Stage (a) cases do not climb
+/// (deferred propagation), so the CLM-3 audience is not in them.
+fn claim_on_edge(g: &ShimGraph, key: &str, want: i64) -> bool {
+    use av2_model::GraphRead;
+    let Some(id) = g.id(key) else { return false };
+    let mut parents = Vec::new();
+    g.parents(id, &mut parents);
+    let mut es = Vec::new();
+    parents.iter().any(|&p| {
+        es.clear();
+        g.children(p, &mut es);
+        es.iter().any(|e| e.child == id && g.claim(p, e.mv).map(i64::from) == Some(want))
+    })
 }
 
 // ---------------------------------------------------------------- summary

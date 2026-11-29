@@ -18,8 +18,8 @@ the preparers, the shim) and the record of what was measured.
 | EXP-5.1 arbiter budget of a mate stop | `payload::arbiter_budget` | ported |
 | EXP-5.2 absorption | `av2_queue::Input::Landed` from the writer | ported (the queue's rule, sent by the pipeline, also on a skipped landing) |
 | EXP-6.1 the landing record and its seeds | `landing::Landing` | ported (order notes below) |
-| CLM-1.1, CLM-2.1 claims, who may refresh | `claims::seed_claim` (`ClaimMode::Child`) | ported exactly; D4 below |
-| CLM-3.1 the audience of a re-seed | `landing::Landing::of` | ported |
+| CLM-1.1, CLM-2.1 claims, who may refresh | `claims::seed_claim` | ported exactly (`ClaimMode::Child`, the default); D4 implemented (`ClaimMode::Edge`, section 5) |
+| CLM-3.1 the audience of a re-seed | `landing::Landing::of` | ported (empty with D4) |
 | POS-3.1 linking at creation, POS-3.2 relink on view, the click | `link` | ported as writer inputs (`av2_server::landing::Door`) |
 | EXP-1.2 a node whose move list is completed outside `expand` is marked expanded and climbed (v1 #373, `rules-port-status.md`) | `link::mark_expanded_if_complete`, called by the link at birth, the relink on view and the click | ported for those three doors; the request doors (`_request_children`, `_request_moves`) and the PV walk belong to the queue and MPV-6 ports |
 | MPV-2.6, 2.7, 2.8, 3.1, 4.1, MPV-5 (the mate-line doors), REV-1 | `av2_closure::mate::apply_prepared_line` (stage (a) agent, #377), called per line after the claim | wired as `docs/stage-a.md` section 0 says |
@@ -146,50 +146,81 @@ closure of that end), so the replay takes that as the recorded probe
 ## 5. D4: claims on the edge
 
 Owner decision D4: a claim is stored on the edge of the search that made it,
-not on the child. `ClaimMode::Edge` is the seam; it refuses to run until
-the storage exists. What changes against v1 (and what each reader must do):
+not on the child. Storage: option (b) of the coordinator, a sparse table of
+claimed edges only, in the store (`docs/store.md`, graph format 6).
+
+**One flag.** `GraphRead::claims_on_edges()` is the mode; a store keeps it in
+its control block (`ctl` offset 120), so the writer, the website and every
+reader opened on the same store agree. `av2-server --claims edge|child`
+switches it (one logged frame); `ClaimMode::of(g)` is what the landing uses,
+and `land` refuses a `LandEnv` whose mode is not the graph's. The default is
+v1's mode (`ClaimMode::Child`), until the shadow comparison has its D4 class.
+
+**Writing** (`claims::seed_claim`, `ClaimMode::Edge`): a line with an eval
+whose child is open and has no search of its own (`nodes_invested == 0`)
+stores the claim on `(parent, move)` (`GraphWrite::put_claim`) when the edge
+has none, or replaces it when the pass arbitrates (CLM-2, per edge). A
+closed child or one with its own search gets nothing (nothing would read it).
+The child's record is never written by a claim.
+
+**Reading** (`GraphRead::edge_core(parent, edge)`): the child's record, with
+`eval_cp` replaced by the claim on that edge when there is one and the child
+has no search of its own. In v1's mode it is exactly `core(child)`. Every
+reader that reads a child's eval through an edge goes through it:
+
+| reader | where |
+|---|---|
+| the backed child contribution (BKD-1.2) | `av2_rules::backed::children_of_with` |
+| the minimax children (`kids_by_move`, `kids_in_edge_order`) | `av2_rules::read` |
+| the repetition walks: spine cache, line verdicts (LOOP-2.2/2.3) | `av2_rules::repetition` (`value_on_line_via`) |
+| the distance support chain (DTM-3.1) | `av2_rules::distance` |
+| the proof numbers' children and leaves (PN) | `av2_proof::ProofGraph::edge_node`, `refresh::load_children` |
+| the queue: debt candidates, frontier children, unexplored / unjudged children, the sweep | `av2_queue::arms`, `QueueEnv::edge_pos` (`frontier`, `request`), `sweep` |
+| the move table and the API's children | `av2_view::Pos::load_edge` (`moves`), `av2_web::store_site` |
+| the shim's copy of the debt arm | `av2_shim::adapters` |
+
+A reader of a position's **own** row (its page header, its own budget, its
+own priority) sees only its own search in D4: an unsearched position shows no
+number where v1 showed the last claim any parent left on it.
+
+**Every behavioural difference** (tests: `crates/av2-landing/tests/d4_claims.rs`,
+each in both modes):
 
 1. **A second parent no longer sees another parent's claim.** v1: the
-   child's `eval_cp` is the last claim any parent wrote (CLM-1.1, "the newer
-   claim replaces the older one on the child", `test_backprop_wakes`); every
-   parent's backed value reads it. D4: parent P reads its own claim on
-   (P, move); a parent whose search never named the move sees no number
-   from it. `test_the_other_parent_follows_a_seed_it_did_not_write` inverts:
-   the first parent keeps 500 via b1c3.
-2. **The child's own value is only its own search.** v1's child
-   `eval_cp` mixes measurement and claim (the predicate `nodes_invested = 0
-   AND backed_nodes = 0` tells them apart); with D4 `Core.eval_cp` is a
-   measurement and CLM-1's "never overwrites a measurement" holds by
-   construction. A walked-but-unsearched node anchors its own backed value on
-   nothing instead of its last claim.
-3. **No refresh contest between parents.** CLM-2 (only an arbitrating
-   pass refreshes) still decides between passes of the same parent, per
-   edge.
-4. **CLM-3 disappears.** A re-seed only changes what P reads, and P is
-   already the first backed seed; the audience query and its climbs go.
-5. **Readers that read a child's `eval_cp` through an edge must read the
-   edge's claim when the child has no search of its own**: the backed
-   child contribution (`av2_rules::backed`, BKD-1.2), the line verdicts of
-   the repetition walks (`av2_rules::repetition`), the proof numbers' leaf
-   evaluation (`av2-proof`, PN), the selector's regret and the queue arms
-   that rank children, and the pages (the move table's walked value).
+   child's `eval_cp` is the last claim any parent wrote (CLM-1.1); every
+   parent's backed value reads it. D4: P reads its own claim on (P, move).
+   `test_the_other_parent_follows_a_seed_it_did_not_write` inverts: the
+   first parent keeps 500 via b1c3 (`a_second_parent_does_not_read_another_parents_claim`).
+2. **The child's own value is only its own search.** With D4 `Core.eval_cp`
+   is a measurement; CLM-1's "never overwrites a measurement" holds by
+   construction. A walked-but-unsearched node (`backed_nodes > 0`,
+   `nodes_invested == 0`) anchors its own backed value on nothing instead of
+   its last claim, and its parents read their own claims, not v1's frozen
+   one. Once the child is searched, every parent reads the measurement
+   (`a_search_of_the_child_wins_over_the_claims_on_its_edges`).
+3. **No refresh contest between parents.** CLM-2 still decides between passes
+   of the same parent, per edge; v1's predicate `nodes_invested = 0 AND
+   backed_nodes = 0` becomes `nodes_invested = 0` (a child's backed value no
+   longer blocks a refresh, because the refresh no longer touches the child)
+   (`only_an_arbitrating_pass_refreshes_a_claim_per_edge`).
+4. **CLM-3 disappears.** A re-seed only changes what P reads, and P is the
+   first backed seed; `LandOutcome::reseeded` and the landing's `audience`
+   stay empty.
+5. **Readers of a position's own row** (above): no claim shows there.
 6. **The API** (`/api/query` children) shows a child's number from the
-   queried parent's edge instead of the child row.
+   queried parent's edge.
+7. **Migration**: switching an existing store keeps v1's claims where v1 put
+   them (on the children). Edge-mode readers prefer an edge's claim and fall
+   back to the child's `eval_cp`, so a v1 claim still reads as before until
+   the first D4 claim on that edge. Moving them is a decision of its own
+   (open question in the PR: drop them, or copy each to every parent edge).
 
-Storage options (the store's format, the core agent's call):
-
-| option | cost | note |
-|---|---|---|
-| (a) a 16-bit claim per edge in the out-edge block | +2 B per edge (~400 MB at 200M edges), store format v4 | every edge pays, most never claimed |
-| (b) a sparse claim table keyed by (parent id, move), in the store | ~11 B per claimed edge (about 5 per searched position) | a new structure with its own redo records |
-| (c) derived from the parent's showcase (the plan's views table: "seeded evals: function of the parent's showcase lines"), with the line heads in the ext record (the `TODO(rules)` of `av2_model::Ext`) | no new storage | a non-arbitrating pass's lines and lines past the 8 stored no longer claim anything; one more difference to accept |
-
-**Decision needed** (owner): which storage, and whether the readers of
-point 5 switch in one step with the landing. Recommendation: (b), because it
-keeps v1's per-pass claim rules (CLM-2) exactly and costs only claimed edges;
-the readers switch together behind one flag, and the golden cases are
-replayed with `ClaimMode::Child` until the switch.
-
+**Golden replay in both modes**: `AV2_GOLDEN_CLAIMS=edge av2-golden --mode v2
+--kind stage_a DIR` replays with claims on edges; a `missing_write` of a
+child's `eval_cp` whose value now sits on an edge into it is reclassified
+`d4_claim_on_edge` (explained, by design). Stage (a) cases do not climb
+(deferred propagation), so difference 1's climbs are not in them. Numbers in
+section 7.
 ## 6. Coordination with the stage (a) agent
 
 The closure doors are the stage (a) agent's (`av2-closure`, #377). The
@@ -216,8 +247,45 @@ seeds the claims, sets the showcase and climbs), `--fsync-delay-ms 10`:
 
 The writer is not the limit: its compute is about 0.35 ms per landing
 (expansion, claims, showcase, climb), so a 12 ms fsync window holds some 35
-landings. Past 16 clients the made-up searches and the preparers saturate the
-tower's free cores. Without the fsync delay, 16 clients land 622/s.
+landings. Without the fsync delay, 16 clients land 622/s.
+
+**Why preparing slows from 0.5 ms to 52 ms with 64 clients** (29-Nov,
+`examples/prepare_threads.rs`, release, tower at 12-30% load): it is lock
+or shared-line contention **inside the chess library's process-wide state**,
+not oversubscription and not the Rust allocator. Per thread count, landings
+prepared per second, wall and CPU time per landing (`prepare_from`: FEN
+check, normalisation, the expansion's movegen):
+
+| threads | landings/s | wall | CPU | CPU/wall |
+|---:|---:|---:|---:|---:|
+| 1 | 1,915 | 0.52 ms | 0.52 ms | 1.00 |
+| 2 | 3,341 | 0.60 ms | 0.60 ms | 0.99 |
+| 4 | **3,885** | 1.03 ms | 0.99 ms | 0.96 |
+| 8 | 1,565 | 5.1 ms | 5.0 ms | 0.97 |
+| 12 | 903 | 13.3 ms | 12.4 ms | 0.93 |
+| 16 | 695 | 23.1 ms | 20.8 ms | 0.90 |
+
+- CPU grows with wall (CPU/wall stays near 1): the threads burn the time,
+  they do not wait for a core. Throughput falls past 4 threads.
+- mimalloc as the Rust global allocator changes nothing (1,900 / 3,966 /
+  1,499 / 680 landings/s at 1 / 4 / 8 / 16 threads).
+- The chess library alone (`--kernel chess`: legal moves, one move applied
+  per child, nothing else) shows the same curve (2,871 / 6,485 / 2,424 / 783
+  per second at 1 / 4 / 8 / 16); the Rust half alone (`--kernel keys`: child
+  keys, JSON) scales (82,621 / 288,771 / 525,339 / 752,156 per second).
+- Two processes of 4 threads prepare 3,593 + 3,455 = 7,048 per second
+  together, one process of 8 threads 2,400: the contention is per process
+  (shared state of the C++ library or its CRT: the heap the C++ side
+  allocates from, the `std::locale` of the string streams `Position::set` and
+  `fen()` use), not the hardware.
+
+So: run the preparers as a **bounded pool of about 4 threads per process**
+(3,900 landings/s, eight times what the writer lands), not one per client;
+past that, more processes. Removing the contention needs work in the
+vendored library (no stream parsing in the shim's hot calls, or a scalable
+allocator for the C++ side), which is not needed at production's rate. The
+64-client figure above came from 64 client threads each preparing (and
+making up searches) on its own thread, plus the tower's other load.
 
 **The preparers on production's landings** (`prepare_landings`, 4,083
 payloads of the fresh sample, D1 budget 56,000 steps at the time of the run):
@@ -230,6 +298,12 @@ v2 did not (D1: the same step count gives the same verdict whatever the
 load). With #368's 140,000 steps the tail grows about 2.5x.
 
 **Golden replay**: 4,083 landings in 15 s (load p50 0.3 ms, run p50 0.9 ms).
+29-Nov, after D4: `ClaimMode::Child` 4,065 clean, 18 diff, 1 v1 raised
+(unchanged, every one explained as in section 3); `AV2_GOLDEN_CLAIMS=edge`
+the same 4,065 clean and the same 18 cases: 18,259 child `eval_cp` claims
+are on edges now (`d4_claim_on_edge`), every other column's counts are equal
+to Child mode's, and the only counts that move are `eval_cp` ones inside the
+18 race cases (17 in Child mode, 12 in Edge mode).
 
 Commands:
 
@@ -240,25 +314,69 @@ AV2_GOLDEN_IMAGE=last av2-golden ...                                       # las
 python crates/av2-golden/tools/classify_stage_a.py CASES.jsonl REPORT.jsonl
 cargo run --release -p av2-golden --example prepare_landings -- DIR       # preparers on production's payloads
 av2-server --db DIR --create --rules landing --bench-secs 20 --clients 64 --fsync-delay-ms 10
+AV2_GOLDEN_CLAIMS=edge av2-golden --mode v2 --kind stage_a DIR                   # golden landings with D4
+cargo run --release -p av2-landing --example prepare_threads -- --threads 1,4,8,16 [--search] [--kernel chess|keys]
+cargo run --release -p av2-landing --features mimalloc --example prepare_threads -- ...
 ```
 
-## 8. Not done
+## 8. Restart safety, the writer's door outputs, the follower's preparer
 
-- REV-3.1 `_queue_disputed_reanalysis` (`Intent::DisputedReanalysis`) has no
-  queue input yet: logged as `disputed_reanalysis.v1` (queue agent).
-- EXP-1.2 from the request doors and the Verify PV walk: done (rules-core).
-  The request doors send `Door::Complete` once after their clicks
-  (`link::complete_parent`, v1 `views._complete_parent`); the walk's steps
-  are clicks with the parent's moves, so EXP-1.2 runs per new edge.
-- A claim accepted by the queue and not landed when the process stops is
-  not re-landed at restart (v1's `IngestJob` row is durable and retried):
-  the writer must rebuild "accepted, not landed" from the log (`Submit`
-  facts without `SEARCH_LANDED`) and re-prepare them.
-- The Python shim's `prepare.py` does not yet fill `prepared` for
-  `ingest_queue.apply_job` / `ingest.ingest_analysis` (the v1 test suite on
-  v2): the entries fall back to v2's own preparer (D1 budget, trusted by
-  default for `ingest_analysis`, as v1's default).
-- D4 (section 5).
+**Restart safety** (`av2_server::recovery`, test `crates/av2-server/tests/restart_landing.rs`).
+v1's `IngestJob` row is written with the claim of the task and retried until
+DONE. In v2 an accepted submit leaves a `landing_accepted.v1` fact (the
+queue's `Claim`) in its frame; the landing leaves `SEARCH_LANDED` (also when
+skipped or TB-refused); a claim that cannot be prepared or that the rules
+refuse leaves `LANDING_FAILED` (v1: FAILED). `PendingLandings::rebuild(dir,
+snapshot)` replays those facts (archive and live log, after an optional
+snapshot) into "accepted, not landed"; `Lander::recover(svc, pending, now)`
+re-prepares and lands each one, in task order. `av2-server --rules landing`
+does it at startup. The crash test runs the pipeline in a child process up to
+the accepted submit, kills it (`TerminateProcess`, no cleanup), reopens the
+store: one claim pending, re-landed once (visits 1, time 7.5 s, eval 40),
+nothing pending after a second rebuild, and the snapshot path agrees.
+
+**The writer's half of the doors** (stage-a.md section 0b, `pipeline.rs`):
+after each input, its doors' intents in order: `Revive` -> queue `Revive`
+(the tombstones it lifts are counted first), `DisputedReanalysis` -> logged
+(`disputed_reanalysis.v1`) until the queue agent's input exists,
+`RecordPendingClaim` / `RefutePendingClaims` -> `ClaimBook::apply_intent`
+under the input's closure provenance. Each revocation is a `Revive` (with
+its own `DisputedReanalysis` right after it) followed by its
+`CLOSURE_REVOKED`; the k-th revocation's numbers go into the k-th event
+through `revoke::settle_revocation_event` (the helper writes the last event,
+so the writer hands it the events up to the k-th). Every closure of a door
+or a climb absorbs its position's tasks and `ClaimBook::resolve`s its
+claims; the book's changes are `pending_claim_change.v1` facts
+(`recovery::replay_claim_book` rebuilds it). Solver submissions:
+`PipelineInput::Solve` applies the queue's `SolveSubmit` and, for a COMPLETED
+one only, `apply_solve_result` under the `SOLVE` attribution with
+`TrustSet::trusted_submitter`; `PipelineInput::Trust` changes the writer's
+`TrustSet` (logged). Port note: within one input the claim book sees the
+doors' intents first and the input's closures after them; v1 interleaves
+them per line, which differs only if one landing both records and closes a
+claim on the same position.
+
+**The follower's preparer** (`av2_landing::v1job`): `prepare_job(snapshot,
+search_landed, task_row, trusted, tables, now)` turns a v1 `IngestJob` (as
+the follower logs it, a `SearchLanded`) into a `PreparedLanding` for
+`PipelineInput::Search`; `job_inputs` gives the search and task context
+alone. Without a task row, closures are attributed `NONE` (the follower's
+poll reads `atomicdb_ingestjob` only; joining `atomicdb_analysistask` on
+`task_id` gives v1's attribution exactly). Mate proofs use the D1 budget.
+
+**The Python shim** (`atomicdb/v2shim/prepare.py`): `ingest.ingest_analysis`
+gets v1's own preparation (`prepare_mate_proofs` with v1's wall clock when
+the caller passed none, and the server tables' verdict on the end of every
+`TB_LINE`, `tb_line_ends`); the inline climb then runs the producers riding
+on the landing (Q-8.23: uncertainty expansion, refuted-witness revisit,
+value cascade, idle repair, autosolve) on the queue the preparer exported,
+and the summary carries v1's keys (`backed_up`, `backed_evals`,
+`uncertainty_expanded`, `witness_refuted`, `cascaded`, `repaired`,
+`autosolved`). A deferred call writes v1's `PropagationSeed` row (the
+drainer, also on v2, climbs it). `ingest_queue.apply_job` on an `IngestJob`
+row (what v1's tests pass) runs on v1: its lifecycle (DONE, absorption, the
+requester's notice) is the v2 writer's, not the entry's. The writer sends the
+same Q-8.23 inputs after each landing's climb (`pipeline.rs`).
 
 ## MPV-6: the Verify-PV walk (`verify`, rules-core)
 
@@ -295,3 +413,10 @@ page's), ChosenLine (7), PvWalkDiscoversATerminal (the closure; the two
 `test_link_children_at_creation.py::SolvedChildClimbsTests` (the walk);
 `test_then_verify.py::VerifyHonoursNewestFirstTests` (the effect of the
 LIFO preference).  `av2-server/tests/verify_door.rs`: the door end to end.
+
+## 9. Not done
+
+- REV-3.1's queue input (the queue agent's); the writer logs the intent.
+- Snapshots of `PendingLandings` and of the claim book next to the
+  checkpoints (the core agent's restart sequence, with the queue's).
+- D4's migration of v1's child claims (section 5, point 7).

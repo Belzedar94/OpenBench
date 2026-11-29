@@ -137,6 +137,15 @@ impl Pos {
         Pos { id, core: g.core(id), ext: g.ext(id).unwrap_or_default(), fen, key }
     }
 
+    /// The child of `e` as its parent `parent`'s page shows it: with claims on
+    /// edges (D4) its `eval_cp` is the claim on that edge when the child has
+    /// no search of its own (`GraphRead::edge_core`).
+    pub fn load_edge(g: &dyn GraphRead, parent: PosId, e: &av2_model::Edge) -> Pos {
+        let mut p = Pos::load(g, e.child);
+        p.core = g.edge_core(parent, e);
+        p
+    }
+
     /// `pos.fen.split()[1] == 'w'` (the record's side-to-move flag, which
     /// the store keeps in step with the FEN).
     pub fn white_to_move(&self) -> bool {

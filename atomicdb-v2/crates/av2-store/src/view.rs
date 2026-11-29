@@ -9,7 +9,7 @@ use crate::mapped::Maps;
 use av2_model::fen::FenSlot;
 use av2_model::id::get_u40;
 use av2_model::record::{CORE_SIZE, EXT_SIZE};
-use av2_model::{BlobRef, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
 
 /// A key-map shard as described by its directory entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,6 +126,22 @@ impl<'a> View<'a> {
         for c in b.as_chunks::<EDGE_SIZE>().0 {
             out.push(Edge { child: PosId(get_u40(&c[..5])), mv: Move(u16::from_le_bytes([c[5], c[6]])) });
         }
+    }
+
+    /// The claim block at `off` of `claim.arena`: its capacity and claims.
+    pub fn claim_block_at(&self, off: u64) -> Option<(usize, Vec<Claim>)> {
+        let a = self.maps.f(F_CLAIM_ARENA);
+        let h = a.get(off, CLAIM_HEADER)?;
+        let n = u16::from_le_bytes([h[0], h[1]]) as usize;
+        let cap = u16::from_le_bytes([h[2], h[3]]) as usize;
+        let b = a.get(off + CLAIM_HEADER as u64, n.min(cap) * CLAIM_ENTRY)?;
+        let v = b
+            .as_chunks::<CLAIM_ENTRY>()
+            .0
+            .iter()
+            .map(|c| Claim { mv: Move(u16::from_le_bytes([c[0], c[1]])), eval_cp: i16::from_le_bytes([c[2], c[3]]) })
+            .collect();
+        Some((cap, v))
     }
 
     /// Parent list cells starting at `cell`, newest first.
@@ -257,5 +273,16 @@ impl GraphRead for View<'_> {
     }
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blob_at(r)
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.counter(C_CLAIM_MODE) == 1
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        let p = self.core(parent).claims;
+        if p != 0
+            && let Some((_, v)) = self.claim_block_at(p - 1)
+        {
+            out.extend(v);
+        }
     }
 }

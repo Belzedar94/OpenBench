@@ -17,7 +17,7 @@
 //! `ctl` says the new format; a run that finds the marker finishes the
 //! remaining steps (they do not depend on the old format).
 
-use crate::layout::{C_EXTS, C_FORMAT, C_MAGIC, FORMAT_VERSION, MAGIC};
+use crate::layout::{C_EXTS, C_FORMAT, C_MAGIC, FORMAT_NO_CLAIMS, FORMAT_VERSION, MAGIC};
 use crate::store::{Config, Store};
 use crate::{Result, StoreError};
 use std::fs::{File, OpenOptions};
@@ -51,26 +51,28 @@ fn set_ctl_u64(ctl: &Path, off: usize, v: u64) -> Result<()> {
     Ok(())
 }
 
-/// Bring the store in `dir` to `FORMAT_VERSION` if it is older.  Returns
+/// Bring the store in `dir` to `FORMAT_NO_CLAIMS` (format 6 without claims,
+/// see layout.rs) if it is older.  Returns
 /// the format it found.
 pub(crate) fn upgrade(dir: &Path, cfg: &Config) -> Result<u64> {
     let g = dir.join("graph");
     let ctl = g.join("ctl");
     if !ctl.exists() {
-        return Ok(FORMAT_VERSION);
+        return Ok(FORMAT_NO_CLAIMS);
     }
     let marker = g.join("upgrade-ext");
     let tmp = g.join("ext.col.new");
     let found = ctl_u64(&ctl, C_FORMAT)?;
-    if found == FORMAT_VERSION && !marker.exists() {
+    // Format 6 (claims on edges) has format 5's ext record.
+    if (found == FORMAT_NO_CLAIMS || found == FORMAT_VERSION) && !marker.exists() {
         return Ok(found);
     }
     if ctl_u64(&ctl, C_MAGIC)? != MAGIC {
         return Err(StoreError::Corrupt(format!("{} is not an AtomicDB v2 graph", g.display())));
     }
     let old = ext_size(found);
-    if old.is_none() && found != FORMAT_VERSION {
-        return Err(StoreError::Corrupt(format!("graph format {found}: no upgrade path to {FORMAT_VERSION}")));
+    if old.is_none() && found != FORMAT_NO_CLAIMS && found != FORMAT_VERSION {
+        return Err(StoreError::Corrupt(format!("graph format {found}: no upgrade path to {FORMAT_NO_CLAIMS}")));
     }
     if let (Some(old), false) = (old, marker.exists()) {
         // 1. Replay the log under the old format and checkpoint, so that
@@ -96,14 +98,14 @@ pub(crate) fn upgrade(dir: &Path, cfg: &Config) -> Result<u64> {
         }
         // 3. The marker: from here on the upgrade only moves forward.
         let mut m = File::create(&marker)?;
-        writeln!(m, "format {found} -> {FORMAT_VERSION}: {n} ext records, {old} -> {NEW_EXT} bytes")?;
+        writeln!(m, "format {found} -> {FORMAT_NO_CLAIMS}: {n} ext records, {old} -> {NEW_EXT} bytes")?;
         m.sync_all()?;
     }
     // 4. Swap the files (unless a previous run did), 5. the new format, 6. clean up.
     if tmp.exists() {
         std::fs::rename(&tmp, g.join("ext.col"))?;
     }
-    set_ctl_u64(&ctl, C_FORMAT, FORMAT_VERSION)?;
+    set_ctl_u64(&ctl, C_FORMAT, FORMAT_NO_CLAIMS)?;
     let _ = std::fs::remove_file(g.join("manifest"));
     std::fs::remove_file(&marker)?;
     Ok(found)
@@ -149,7 +151,7 @@ mod tests {
 
     fn check(d: &Path, cfg: Config, format: u64) {
         let s = Store::open(d, cfg).unwrap();
-        assert_eq!(ctl_u64(&d.join("graph").join("ctl"), C_FORMAT).unwrap(), FORMAT_VERSION);
+        assert_eq!(ctl_u64(&d.join("graph").join("ctl"), C_FORMAT).unwrap(), FORMAT_NO_CLAIMS);
         s.reader().read(|v| {
             for (i, e) in exts().iter().enumerate() {
                 let id = v.lookup(&Fingerprint([i as u8 + 1; 12])).unwrap();

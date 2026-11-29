@@ -4,7 +4,7 @@
 //! digest as this model.
 
 use av2_model::graph::GraphError;
-use av2_model::{BlobRef, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, PosId};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, Move, PosId};
 use std::collections::HashMap;
 
 #[derive(Default, Clone)]
@@ -17,6 +17,9 @@ pub struct MemGraph {
     keys: HashMap<Fingerprint, u64>,
     blobs: HashMap<u64, Vec<u8>>,
     next_blob: u64,
+    /// D4: the claims on each parent's out-edges, in first-write order.
+    claims: HashMap<u64, Vec<Claim>>,
+    claims_on_edges: bool,
     /// Sequence number stamped on every record written (set by the caller per batch).
     pub seq: u64,
 }
@@ -64,6 +67,14 @@ impl GraphRead for MemGraph {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blobs.get(&r.0).cloned()
     }
+    fn claims_on_edges(&self) -> bool {
+        self.claims_on_edges
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        if let Some(v) = self.claims.get(&parent.0) {
+            out.extend_from_slice(v);
+        }
+    }
 }
 
 impl GraphWrite for MemGraph {
@@ -72,7 +83,7 @@ impl GraphWrite for MemGraph {
             return Err(GraphError::Duplicate(PosId(id)));
         }
         let id = self.cores.len() as u64;
-        self.cores.push(Core { ext: 0, version: self.seq, ..core });
+        self.cores.push(Core { ext: 0, version: self.seq, claims: 0, ..core });
         self.fens.push(fen.map(str::to_string));
         self.keys.insert(fp, id);
         Ok(PosId(id))
@@ -80,7 +91,7 @@ impl GraphWrite for MemGraph {
     fn put_core(&mut self, id: PosId, core: Core) -> Result<(), GraphError> {
         self.check(id)?;
         let c = &mut self.cores[id.index()];
-        *c = Core { ext: c.ext, version: self.seq, ..core };
+        *c = Core { ext: c.ext, version: self.seq, claims: c.claims, ..core };
         Ok(())
     }
     fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
@@ -117,5 +128,23 @@ impl GraphWrite for MemGraph {
         self.next_blob += 1;
         self.blobs.insert(r, bytes.to_vec());
         Ok(BlobRef(r))
+    }
+    fn put_claim(&mut self, parent: PosId, mv: Move, eval_cp: i16) -> Result<(), GraphError> {
+        self.check(parent)?;
+        let v = self.claims.entry(parent.0).or_default();
+        match v.iter_mut().find(|c| c.mv == mv) {
+            // The same value again writes nothing (as the store's overlay).
+            Some(c) if c.eval_cp == eval_cp => return Ok(()),
+            Some(c) => c.eval_cp = eval_cp,
+            None => v.push(Claim { mv, eval_cp }),
+        }
+        let c = &mut self.cores[parent.index()];
+        c.claims = 1; // "has claims"; the digest ignores the pointer itself
+        c.version = self.seq;
+        Ok(())
+    }
+    fn set_claims_on_edges(&mut self, on: bool) -> Result<(), GraphError> {
+        self.claims_on_edges = on;
+        Ok(())
     }
 }

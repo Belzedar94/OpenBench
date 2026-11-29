@@ -107,6 +107,20 @@ pub enum PipelineInput {
     /// A people-side change (`people.rs`): notices seen, settings, names,
     /// votes, flags, campaigns, trust, watched keys, snapshots.
     People(Box<crate::people::PeopleInput>),
+    /// A solver submission (SOL-2.1): the queue's `SolveSubmit`, then, for a
+    /// COMPLETED one only, the tree half (`apply_solve_result`) under the
+    /// `SOLVE` attribution.  The verification ran before the writer.
+    Solve(Box<SolveSubmission>),
+    /// A change of trust (REV-2.1), logged.
+    Trust(av2_closure::trust::TrustChange),
+    /// A claim the queue accepted that cannot be prepared (v1: the
+    /// `IngestJob` ends FAILED): logged, so that recovery does not retry it.
+    LandingFailed {
+        now: Ms,
+        task: u64,
+        pos: PosId,
+        error: String,
+    },
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -130,6 +144,24 @@ pub enum PipelineOutput {
     Queue(av2_queue::Output),
     Api(Box<crate::door::DoorOutput>),
     People(crate::people::PeopleOutput),
+    /// A COMPLETED solver submission and what its tree half did.
+    Solved {
+        queue: av2_queue::Output,
+        summary: av2_closure::solve::SolveSummary,
+    },
+    /// `Trust` or `LandingFailed` logged.
+    Done,
+}
+
+/// A solver submission as the submit door hands it to the writer.
+#[derive(Clone, Debug)]
+pub struct SolveSubmission {
+    pub req: av2_queue::SolveSubmitReq,
+    /// `av2_prepare::verdict::prepare_solve`'s verification.
+    pub verification: av2_closure::solve::Verification,
+    pub certificate_bytes: usize,
+    pub budget_stage: serde_json::Value,
+    pub verify_seconds: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,12 +209,16 @@ pub struct PipelineRules {
     /// `docs/web.md` `Running inside av2-server`).  Outside the batch:
     /// it changes nothing the rules decide.
     pub publish: Option<QueuePublisher>,
-    /// Where claims live (CLM-1): v1's child `eval_cp`, or the edge (D4).
-    pub claims: av2_landing::ClaimMode,
     /// The server's tables (TB-2.4 re-checks, MPV-5.4 ends of TB lines).
     pub tables: Option<Arc<av2_prepare::tb::ServerTables>>,
     /// The writer-owned people tables (`people.rs`), shared with readers.
     pub people: crate::people::SharedPeople,
+    /// CLM-4.1: the pending claims of untrusted accounts (writer state; its
+    /// changes are `pending_claim_change.v1` facts, see `recovery`).
+    pub claim_book: av2_closure::claims::ClaimBook,
+    /// REV-2.1 / SOL-2.6: who is trusted (writer state, changed only by
+    /// `PipelineInput::Trust`, logged).
+    pub trust: av2_closure::trust::TrustSet,
 }
 
 /// See `PipelineRules::publish`.
@@ -197,9 +233,10 @@ impl PipelineRules {
             proofs,
             pending: VecDeque::new(),
             publish: None,
-            claims: av2_landing::ClaimMode::Child,
             tables: None,
             people: Default::default(),
+            claim_book: av2_closure::claims::ClaimBook::new(),
+            trust: av2_closure::trust::TrustSet::default(),
         }
     }
 
@@ -408,14 +445,7 @@ impl PipelineRules {
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
         // CAS-7.1: every closure absorbs the position's PENDING tasks.
-        let mut absorbed = 0;
-        for c in &rec.closed {
-            if let av2_queue::Output::Absorbed { count } =
-                self.queue_apply(g, &av2_queue::Input::PositionClosed { now: l.now, pos: c.pos.0 }, facts)
-            {
-                absorbed += count;
-            }
-        }
+        let mut absorbed = self.closures(g, &rec, l.now, facts);
         // EXP-5.2: the landing absorbs the requests it covers.
         if let av2_queue::Output::Absorbed { count } =
             self.queue_apply(g, &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter }, facts)
@@ -475,9 +505,7 @@ impl PipelineRules {
             }
             facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
         }
-        for c in &closed {
-            self.queue_apply(g, &av2_queue::Input::PositionClosed { now, pos: c.0 }, facts);
-        }
+        self.closures(g, &rec, now, facts);
         Ok((report.cascade.changed.len(), report.ascent.changed, report.ascent.bought, closed.len()))
     }
 
@@ -499,7 +527,8 @@ impl PipelineRules {
             let mut buyer = self.queue.quality_buyer(now);
             let mut z = av2_prepare::FsfZeroing;
             let tables = self.tables.clone();
-            let mut env = av2_landing::LandEnv { claims: self.claims, tables: tables.as_deref(), races: Default::default() };
+            let mut env =
+                av2_landing::LandEnv { claims: av2_landing::ClaimMode::of(&*g), tables: tables.as_deref(), races: Default::default() };
             let o = {
                 let mut cenv = ClimbEnv {
                     cfg: &self.cfg,
@@ -515,6 +544,7 @@ impl PipelineRules {
             facts.extend(buyer.finish_fact());
             o
         };
+        let mut o = o;
         // The landing record of the log (the search as accepted, with the
         // landing's clock).
         facts.push(Fact::Opaque(av2_facts::Opaque {
@@ -530,7 +560,19 @@ impl PipelineRules {
         let opaque = |kind: &str, data: serde_json::Value| {
             Fact::Opaque(av2_facts::Opaque { kind: kind.into(), data: av2_facts::RawJson(data.to_string()) })
         };
+        // Revival (stage-a.md section 2): every child the expansion reached
+        // (the expansion runs before the lines).
         let mut revive: Vec<u64> = o.expansion.children.iter().map(|c| c.0).collect();
+        if !revive.is_empty() {
+            revive.sort_unstable();
+            revive.dedup();
+            self.queue_apply(g, &av2_queue::Input::Revive { now, positions: revive }, facts);
+        }
+        // The doors' intents, in order, before the next input (stage-a.md
+        // section 0b): revivals (with the count `CLOSURE_REVOKED` reports),
+        // reanalyses, pending claims.
+        let provenance = p.attribution.provenance.clone();
+        self.apply_intents(g, &mut o.out, provenance.as_ref(), now, facts);
         {
             let key = key_hex(g);
             for e in &o.prepare_events {
@@ -543,42 +585,12 @@ impl PipelineRules {
                 facts.push(opaque(e.kind, e.payload.clone()));
             }
             facts.extend(rec_a.events.iter().map(|e| e.to_fact(&key)));
-            for i in &o.out.intents {
-                match i {
-                    av2_closure::Intent::RecordPendingClaim { child, parent, winner_white, pv, tb_line } => {
-                        let prov = p.attribution.provenance.clone().unwrap_or_default();
-                        facts.push(opaque(
-                            "pending_claim.v1",
-                            serde_json::json!({"position_key": key(*child), "parent_key": key(*parent), "task": prov.task,
-                                               "account": prov.account, "engine_sha": prov.engine_sha,
-                                               "kind": if *tb_line { "TB" } else { "MATE" },
-                                               "winner": if *winner_white { "WHITE" } else { "BLACK" }, "pv": pv.join(" ")}),
-                        ));
-                    }
-                    av2_closure::Intent::RefutePendingClaims { child, pv } => {
-                        facts
-                            .push(opaque("pending_claim_refuted.v1", serde_json::json!({"position_key": key(*child), "pv": pv.join(" ")})));
-                    }
-                    // REV-3.1: no queue input for it yet (docs/landing.md section 8).
-                    av2_closure::Intent::DisputedReanalysis { pos } => {
-                        facts.push(opaque("disputed_reanalysis.v1", serde_json::json!({"position_key": key(*pos)})));
-                    }
-                    av2_closure::Intent::Revive { positions } => revive.extend(positions.iter().map(|p| p.0)),
-                }
-            }
         }
-        // Revival (stage-a.md section 2): every child the expansion reached,
-        // and what a revocation lifted (REV-1.4).
-        if !revive.is_empty() {
-            revive.sort_unstable();
-            revive.dedup();
-            self.queue_apply(g, &av2_queue::Input::Revive { now, positions: revive }, facts);
-        }
-        // CAS-7.1: the closures of stage (a) absorb their positions' tasks.
-        for c in &rec_a.closed {
-            self.queue_apply(g, &av2_queue::Input::PositionClosed { now, pos: c.pos.0 }, facts);
-        }
+        // CAS-7.1: the closures of stage (a) absorb their positions' tasks
+        // and resolve the pending claims on them (CLM-4.1).
+        self.closures(g, &rec_a, now, facts);
         let (mut cascade_writes, mut backed_writes, mut bought, mut closed) = (0, 0, 0, rec_a.closed.len());
+        let open_before = g.core(p.pos).is_open();
         if let Some(l) = &o.landing {
             let (c, b, p2, n) =
                 self.climb_from(g, &l.cascade_seeds(), &l.backed_seeds(), &p.attribution, Some(p.pos), now, facts, calls)?;
@@ -594,6 +606,21 @@ impl PipelineRules {
                 self.queue_apply(g, &av2_queue::Input::Landed { now, pos: p.pos.0, task: p.task, arbiter: p.arbiter }, facts)
         {
             absorbed = count;
+        }
+        // Q-8.23: the producers riding on the landing, for a landing that
+        // ran (not skipped, not a TB result), in v1's order after the climb:
+        // uncertainty expansion (Q-7.11), the refuted-witness revisit
+        // (Q-7.12), the value cascade (PRI-4.9), then idle repair and
+        // autosolve (Q-10.26, SOL-4.7).
+        if let Some(l) = &o.landing {
+            let pos = p.pos.0;
+            let parents: Vec<u64> = l.parents.iter().map(|q| q.0).collect();
+            let mut keys = vec![pos];
+            keys.extend(&parents);
+            self.queue_apply(g, &av2_queue::Input::UncertaintyExpand { now, keys }, facts);
+            self.queue_apply(g, &av2_queue::Input::WitnessRefuted { now, pos, parents: parents.clone() }, facts);
+            self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
+            self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents }, facts);
         }
         Ok(PipelineOutput::Searched(SearchSummary {
             pos: p.pos,
@@ -654,6 +681,192 @@ impl PipelineRules {
     }
 }
 
+impl PipelineRules {
+    /// Every closure of a door or a climb (CAS-7.1): the queue absorbs the
+    /// position's tasks, the pending claims on it are resolved (CLM-4.1).
+    /// Returns how many tasks were absorbed.
+    fn closures(&mut self, g: &mut dyn GraphWrite, rec: &Recorder, now: Ms, facts: &mut Vec<Fact>) -> usize {
+        let mut absorbed = 0;
+        for c in &rec.closed {
+            if let av2_queue::Output::Absorbed { count } =
+                self.queue_apply(g, &av2_queue::Input::PositionClosed { now, pos: c.pos.0 }, facts)
+            {
+                absorbed += count;
+            }
+            self.claim_book.resolve(c.pos, c.status, now);
+        }
+        self.claim_facts(g, facts);
+        absorbed
+    }
+
+    /// The claim book's changes since the last call, as facts of the frame.
+    fn claim_facts(&mut self, g: &dyn GraphRead, facts: &mut Vec<Fact>) {
+        let key = key_hex(g);
+        for ch in self.claim_book.take_changes() {
+            let mut v = serde_json::to_value(&ch).expect("claim change serialises");
+            if let (av2_closure::claims::ClaimChange::Created(c), Some(o)) = (&ch, v.as_object_mut()) {
+                o.insert("position_key".into(), serde_json::json!(key(c.position)));
+                o.insert("parent_key".into(), serde_json::json!(key(c.parent)));
+            }
+            facts.push(Fact::Opaque(av2_facts::Opaque { kind: PENDING_CLAIM_FACT.into(), data: av2_facts::RawJson(v.to_string()) }));
+        }
+    }
+
+    /// The writer's half of a door's intents (stage-a.md section 0b), in
+    /// order: `Revive` -> `Input::Revive` (counting the tombstones it lifts),
+    /// `DisputedReanalysis` -> the queue's `Input::DisputedReanalysis`
+    /// (REV-3.1), the claim intents -> the claim book under the
+    /// closure provenance of the input.  Each revocation is one `Revive`
+    /// (and its own `DisputedReanalysis` right after it) followed by its
+    /// `CLOSURE_REVOKED` event: the k-th revocation's numbers go into the k-th
+    /// event (`revoke::settle_revocation_event` on the events up to it).
+    fn apply_intents(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        out: &mut av2_closure::Out,
+        provenance: Option<&av2_rules::effects::Provenance>,
+        now: Ms,
+        facts: &mut Vec<Fact>,
+    ) {
+        let intents = out.intents.clone();
+        // (revived, requeued task) per revocation, in order.
+        let mut settled: Vec<(u64, Option<u64>)> = Vec::new();
+        let mut i = 0;
+        while i < intents.len() {
+            match &intents[i] {
+                av2_closure::Intent::Revive { positions } => {
+                    let mut ps: Vec<u64> = positions.iter().map(|p| p.0).collect();
+                    let revived = ps.iter().filter(|&&p| self.queue.is_dead(p)).count() as u64;
+                    ps.sort_unstable();
+                    ps.dedup();
+                    if !ps.is_empty() {
+                        self.queue_apply(g, &av2_queue::Input::Revive { now, positions: ps }, facts);
+                    }
+                    let mut requeued = None;
+                    if let Some(av2_closure::Intent::DisputedReanalysis { pos }) = intents.get(i + 1) {
+                        requeued = self.disputed_reanalysis(g, *pos, now, facts);
+                        i += 1;
+                    }
+                    settled.push((revived, requeued));
+                }
+                av2_closure::Intent::DisputedReanalysis { pos } => {
+                    self.disputed_reanalysis(g, *pos, now, facts);
+                }
+                claim @ (av2_closure::Intent::RecordPendingClaim { .. } | av2_closure::Intent::RefutePendingClaims { .. }) => {
+                    self.claim_book.apply_intent(claim, provenance, now);
+                }
+            }
+            i += 1;
+        }
+        self.claim_facts(g, facts);
+        let at: Vec<usize> = out.events.iter().enumerate().filter(|(_, e)| e.kind == "CLOSURE_REVOKED").map(|(k, _)| k).collect();
+        for (k, (revived, requeued)) in settled.into_iter().enumerate() {
+            let Some(&idx) = at.get(k) else { break };
+            let tail = out.events.split_off(idx + 1);
+            av2_closure::revoke::settle_revocation_event(out, revived, requeued);
+            out.events.extend(tail);
+        }
+    }
+
+    /// REV-3.1 `_queue_disputed_reanalysis`: the queue's
+    /// `Input::DisputedReanalysis` raises the position's newest PENDING task
+    /// to 2,000,000,000 nodes / multipv 2 or creates one; its task id is what
+    /// `CLOSURE_REVOKED.requeued` reports.
+    fn disputed_reanalysis(&mut self, g: &dyn GraphWrite, pos: PosId, now: Ms, facts: &mut Vec<Fact>) -> Option<u64> {
+        match self.queue_apply(g, &av2_queue::Input::DisputedReanalysis { now, pos: pos.0 }, facts) {
+            av2_queue::Output::Reanalysis { task, .. } => Some(task),
+            _ => None,
+        }
+    }
+    /// A solver submission: the queue decides (dup, lease, FAILED or
+    /// COMPLETED, Q-2.59..2.61); only a COMPLETED one reaches the tree half
+    /// (v1 returns early otherwise, and the queue writes `SOLVE_REJECTED`).
+    fn solve(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        s: &SolveSubmission,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<PipelineOutput, RulesError> {
+        let now = s.req.now;
+        let q = self.queue_apply(g, &av2_queue::Input::SolveSubmit(s.req.clone()), facts);
+        let av2_queue::Output::SolveSubmit(av2_queue::SolveSubmitOut::Completed { pos, goal, outcome, .. }) = &q else {
+            return Ok(PipelineOutput::Queue(q));
+        };
+        let pos = PosId(*pos);
+        if pos.0 >= g.len() {
+            return Err(RulesError::Rejected(format!("no position {pos}")));
+        }
+        let goal = Status::from_v1(goal).ok_or_else(|| RulesError::Rejected(format!("solve goal {goal}")))?;
+        let attribution = Attribution {
+            source: av2_rules::effects::ClosureSource::Solve,
+            provenance: Some(av2_rules::effects::Provenance::clean(Some(s.req.task), &s.req.account, "")),
+        };
+        let r = av2_closure::solve::SolveResult {
+            task: s.req.task,
+            pos,
+            goal,
+            outcome,
+            verification: s.verification.clone(),
+            trusted_submitter: self.trust.trusted_submitter(&s.req.account),
+            machine: &s.req.machine,
+            certificate_bytes: s.certificate_bytes,
+            budget_stage: s.budget_stage.clone(),
+            solver_seconds: s.req.elapsed.clamp(0.0, 86_400.0),
+            verify_seconds: s.verify_seconds,
+        };
+        let mut rec = Recorder::default();
+        let mut out = av2_closure::Out::default();
+        let summary = {
+            let mut pc = ProofCalls::new(&mut rec);
+            let mut buyer = self.queue.quality_buyer(now);
+            let mut z = av2_prepare::FsfZeroing;
+            let summary = {
+                let mut env = ClimbEnv {
+                    cfg: &self.cfg,
+                    effects: &mut pc,
+                    zeroing: &mut z,
+                    tasks: &mut buyer,
+                    loops: &mut self.loops,
+                    attribution: &attribution,
+                };
+                av2_closure::solve::apply_solve_result(g, &mut env, &mut out, &r).map_err(|e| match e {
+                    av2_closure::DoorError::Graph(g) => RulesError::Graph(g),
+                    other => RulesError::Rejected(other.to_string()),
+                })?
+            };
+            calls.extend(pc.calls);
+            facts.extend(buyer.finish_fact());
+            summary
+        };
+        self.apply_intents(g, &mut out, attribution.provenance.as_ref(), now, facts);
+        {
+            let key = key_hex(g);
+            for c in &rec.closed {
+                facts.push(Fact::Opaque(av2_facts::Opaque {
+                    kind: "NODE_CLOSED".into(),
+                    data: av2_facts::RawJson(c.payload(&key).to_string()),
+                }));
+            }
+            for e in &out.events {
+                facts.push(Fact::Opaque(av2_facts::Opaque { kind: e.kind.into(), data: av2_facts::RawJson(e.payload.to_string()) }));
+            }
+            facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
+        }
+        self.closures(g, &rec, now, facts);
+        Ok(PipelineOutput::Solved { queue: q, summary })
+    }
+}
+
+/// The kind of the claim book's change facts (`ClaimChange` JSON plus the
+/// keys of a created claim).
+pub const PENDING_CLAIM_FACT: &str = "pending_claim_change.v1";
+/// The kind of the fact an accepted submit leaves (the `Claim` JSON): with
+/// `SEARCH_LANDED` and `LANDING_FAILED` it rebuilds the claims accepted and
+/// not landed after a restart (`recovery`).
+pub const LANDING_ACCEPTED_FACT: &str = "landing_accepted.v1";
+pub const LANDING_FAILED_FACT: &str = "LANDING_FAILED";
+
 impl Rules for PipelineRules {
     type Input = PipelineInput;
     type Output = PipelineOutput;
@@ -689,7 +902,40 @@ impl Rules for PipelineRules {
                 }
                 PipelineInput::Queue(q) => {
                     now = now.max(q.now());
-                    PipelineOutput::Queue(self.queue_apply(g, q, facts))
+                    let o = self.queue_apply(g, q, facts);
+                    // An accepted submit: what recovery re-lands if the
+                    // process stops before the landing commits.
+                    if let av2_queue::Output::Submit(av2_queue::SubmitOut::Accepted { claim }) = &o {
+                        facts.push(Fact::Opaque(av2_facts::Opaque {
+                            kind: LANDING_ACCEPTED_FACT.into(),
+                            data: av2_facts::RawJson(serde_json::json!({"claim": claim, "now": q.now()}).to_string()),
+                        }));
+                    }
+                    PipelineOutput::Queue(o)
+                }
+                PipelineInput::Solve(s) => {
+                    now = now.max(s.req.now);
+                    self.solve(g, s, facts, &mut calls)?
+                }
+                PipelineInput::Trust(c) => {
+                    self.trust.apply(c);
+                    facts.push(Fact::Opaque(av2_facts::Opaque {
+                        kind: "trust_change.v1".into(),
+                        data: av2_facts::RawJson(crate::recovery::trust_json(c).to_string()),
+                    }));
+                    PipelineOutput::Done
+                }
+                PipelineInput::LandingFailed { now: at, task, pos, error } => {
+                    now = now.max(*at);
+                    let key = key_hex(g);
+                    facts.push(Fact::Opaque(av2_facts::Opaque {
+                        kind: LANDING_FAILED_FACT.into(),
+                        data: av2_facts::RawJson(
+                            serde_json::json!({"task": task, "position": key(*pos), "error": error.chars().take(2000).collect::<String>()})
+                                .to_string(),
+                        ),
+                    }));
+                    PipelineOutput::Done
                 }
                 PipelineInput::Api(d) => {
                     now = now.max(d.now());
@@ -869,6 +1115,71 @@ mod tests {
         assert_eq!(g.ext(PosId(0)).unwrap().visits, 2);
     }
 
+    /// Stage-a.md section 0b: each revocation's numbers go into its own
+    /// `CLOSURE_REVOKED` (the k-th), the claim intents feed the claim book,
+    /// and a closure resolves the claims on its position.
+    #[test]
+    fn intents_settle_each_revocation_and_feed_the_claim_book() {
+        use av2_closure::{DbEvent, Intent, Out};
+        let mut g = av2_rules::testkit::TestGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let mut facts = Vec::new();
+        let start = av2_chess::start_fen();
+        let new = av2_expand::NewPosition::from_fen(&start).unwrap();
+        rules
+            .apply(
+                &mut g,
+                &[PipelineInput::Door(Box::new(crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() }))],
+                &mut facts,
+            )
+            .unwrap();
+        let ev = |requeued: bool| DbEvent { kind: "CLOSURE_REVOKED", payload: serde_json::json!({"revived": null, "requeued": requeued}) };
+        let mut out = Out {
+            events: vec![ev(true), DbEvent { kind: "MATE_PROOF_DISPUTED", payload: serde_json::json!({}) }, ev(false)],
+            intents: vec![
+                Intent::Revive { positions: vec![PosId(0)] },
+                Intent::DisputedReanalysis { pos: PosId(0) },
+                Intent::RecordPendingClaim {
+                    child: PosId(0),
+                    parent: PosId(0),
+                    winner_white: true,
+                    pv: vec!["e2e4".into()],
+                    tb_line: false,
+                },
+                Intent::Revive { positions: vec![] },
+            ],
+        };
+        let prov = av2_rules::effects::Provenance::clean(Some(7), "mallory", "");
+        let mut facts = Vec::new();
+        rules.apply_intents(&mut g, &mut out, Some(&prov), 5_000, &mut facts);
+        for k in [0, 2] {
+            assert_eq!(out.events[k].payload["revived"], serde_json::json!(0), "{k}");
+        }
+        // The first revocation asked for its reanalysis (REV-3.1): the task
+        // the queue created; the second did not.
+        assert!(out.events[0].payload["requeued"].is_u64(), "{:?}", out.events[0].payload);
+        assert_eq!(out.events[2].payload["requeued"], serde_json::Value::Null);
+        assert_eq!(out.events[1].payload, serde_json::json!({}));
+        assert_eq!(rules.claim_book.open_on(PosId(0)).len(), 1);
+        assert_eq!(rules.claim_book.open_on(PosId(0))[0].account, "mallory");
+        assert!(facts.iter().any(|f| matches!(f, Fact::Opaque(o) if o.kind == PENDING_CLAIM_FACT)));
+        // A closure resolves it (CONFIRMED: the winner is the claim's).
+        let mut rec = Recorder::default();
+        rec.closed.push(av2_rules::effects::NodeClosed {
+            pos: PosId(0),
+            status: Status::WhiteWin,
+            closure: Closure::MatePv,
+            proof: Proof::AndOr,
+            source: av2_rules::effects::ClosureSource::None,
+            provenance: None,
+            extra: Vec::new(),
+        });
+        let mut facts = Vec::new();
+        rules.closures(&mut g, &rec, 6_000, &mut facts);
+        assert!(rules.claim_book.open_on(PosId(0)).is_empty());
+        let book = crate::recovery::replay_claim_book(av2_closure::claims::ClaimBook::new(), &facts);
+        assert!(book.claims.is_empty(), "only the resolution is in these facts");
+    }
     #[test]
     fn a_landing_on_a_closed_position_changes_nothing() {
         let mut g = av2_rules::testkit::TestGraph::new();
