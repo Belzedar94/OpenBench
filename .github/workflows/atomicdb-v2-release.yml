@@ -93,6 +93,60 @@ jobs:
           name: av2-bins
           path: out/bin
 
+  # The preparers' scaling benchmarks as static musl binaries, in three
+  # allocator variants, for the measurements on the production box
+  # (docs/ops.md, "Preparers on Linux"): musl's malloc, mimalloc as Rust's
+  # global allocator, and mimalloc overriding malloc for the whole binary
+  # (the C++ library included).
+  perf-bins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl
+    defaults:
+      run:
+        working-directory: atomicdb-v2
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup install
+          rustup target add "$TARGET"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /root/.cargo/registry
+            /root/.cargo/git
+            atomicdb-v2/target
+          key: av2-musl-perf-${{ hashFiles('atomicdb-v2/Cargo.lock') }}
+          restore-keys: |
+            av2-musl-perf-
+            av2-musl-
+      - name: Build the three variants
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/perf"
+          for v in system mimalloc mimalloc-override; do
+            f=""; [ "$v" = system ] || f="--features $v"
+            # shellcheck disable=SC2086
+            cargo build --release --locked --target "$TARGET" -p av2-chess --example proof_threads $f
+            # shellcheck disable=SC2086
+            cargo build --release --locked --target "$TARGET" -p av2-landing --example prepare_threads $f
+            mkdir -p "$GITHUB_WORKSPACE/perf/$v"
+            cp "target/$TARGET/release/examples/proof_threads" "target/$TARGET/release/examples/prepare_threads" "$GITHUB_WORKSPACE/perf/$v/"
+          done
+          cp crates/av2-chess/tests/data/prod_mate_sample.jsonl "$GITHUB_WORKSPACE/perf/"
+          ls -lR "$GITHUB_WORKSPACE/perf"
+      - name: Smoke
+        run: |
+          for v in system mimalloc mimalloc-override; do
+            "$GITHUB_WORKSPACE/perf/$v/prepare_threads" --secs 1 --threads 1,2
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: av2-perf-bins
+          path: perf
   site:
     runs-on: ubuntu-latest
     timeout-minutes: 40

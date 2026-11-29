@@ -3,7 +3,7 @@
 # anything (docs/ops.md, "Install").  Idempotent.  Every file it replaces is
 # saved under the backup directory first, and a rollback.sh is written there.
 #
-#   install.sh --release DIR [--bak /root/deployNNN/bak] [--site]
+#   install.sh --release DIR [--bak /root/deployNNN/bak] [--site | --no-nginx]
 #
 # DIR is an unpacked release artifact (bin/, site/, deploy/, tests/golden/,
 # SHA256SUMS).  What it does:
@@ -17,15 +17,18 @@
 #     upstreams in conf.d, the mode link at v1 if absent, the v1 static root;
 #     with --site also the site file (production's current one is saved);
 #     `nginx -t` must pass, then reload (mode v1 = today's routing).
+#     With --no-nginx nothing under /etc/nginx is touched and nginx is not
+#     reloaded (the mode files still go to /etc/atomicdb-v2/nginx/modes).
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
-rel=""; bak=""; site=0
+rel=""; bak=""; site=0; nginx=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --release) rel=$2; shift 2 ;;
     --bak) bak=$2; shift 2 ;;
     --site) site=1; shift ;;
+    --no-nginx) nginx=0; shift ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -57,8 +60,8 @@ ln -sfn "$dest" /opt/atomicdb-v2/current
 log "release $name -> /opt/atomicdb-v2/current"
 
 d=$dest/deploy
-save /etc/sysusers.d/atomicdb-v2.conf; install -m 0644 "$d/sysusers/atomicdb-v2.conf" /etc/sysusers.d/
-save /etc/tmpfiles.d/atomicdb-v2.conf; install -m 0644 "$d/tmpfiles/atomicdb-v2.conf" /etc/tmpfiles.d/
+save /etc/sysusers.d/atomicdb-v2.conf; install -D -m 0644 "$d/sysusers/atomicdb-v2.conf" /etc/sysusers.d/atomicdb-v2.conf
+save /etc/tmpfiles.d/atomicdb-v2.conf; install -D -m 0644 "$d/tmpfiles/atomicdb-v2.conf" /etc/tmpfiles.d/atomicdb-v2.conf
 systemd-sysusers /etc/sysusers.d/atomicdb-v2.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/atomicdb-v2.conf
 # The site's session bridge reads Django's SQLite (and its WAL index) and the key.
@@ -81,7 +84,7 @@ fi
 
 for u in "$d"/systemd/*.service "$d"/systemd/*.timer; do
   save "/etc/systemd/system/$(basename "$u")"
-  install -m 0644 "$u" /etc/systemd/system/
+  install -D -m 0644 "$u" "/etc/systemd/system/$(basename "$u")"
 done
 systemctl daemon-reload
 echo "systemctl daemon-reload" >> "$undo"
@@ -89,14 +92,19 @@ log "units installed (none enabled or started)"
 
 save /etc/atomicdb-v2/nginx/modes
 rm -rf /etc/atomicdb-v2/nginx/modes; cp -a "$d/nginx/modes" /etc/atomicdb-v2/nginx/modes
+mkdir -p /opt/atomicdb-v2/v1-static-root
+ln -sfn /opt/openbench/staticfiles /opt/atomicdb-v2/v1-static-root/static
+if [ "$nginx" = 0 ]; then
+  [ "$site" = 1 ] && die "--site and --no-nginx exclude each other"
+  log "nginx untouched (--no-nginx); install done; undo with $undo"
+  exit 0
+fi
 save /etc/nginx/conf.d/atomicdb-upstreams.conf
 install -m 0644 "$d/nginx/conf.d/atomicdb-upstreams.conf" /etc/nginx/conf.d/
 if [ ! -e /etc/nginx/conf.d/atomicdb-mode.conf ]; then
   save /etc/nginx/conf.d/atomicdb-mode.conf
   ln -s /etc/atomicdb-v2/nginx/modes/v1.conf /etc/nginx/conf.d/atomicdb-mode.conf
 fi
-mkdir -p /opt/atomicdb-v2/v1-static-root
-ln -sfn /opt/openbench/staticfiles /opt/atomicdb-v2/v1-static-root/static
 if [ "$site" = 1 ]; then
   save /etc/nginx/sites-enabled/openbench
   install -m 0644 "$d/nginx/sites/openbench" /etc/nginx/sites-enabled/openbench
