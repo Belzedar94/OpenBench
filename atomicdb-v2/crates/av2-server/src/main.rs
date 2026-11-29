@@ -161,6 +161,8 @@ fn main() {
         let (mut rules, _pending, _snapshots) = restored_rules(&db, &store, root);
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
+        #[cfg(feature = "web")]
+        let people = rules.people.clone();
         #[cfg(feature = "api")]
         if let Some(s) = &fixture_searched {
             av2_server::api::fixture::import_searched(&mut rules.queue, s);
@@ -173,7 +175,7 @@ fn main() {
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
         #[cfg(feature = "web")]
-        let writer = web::writer(&svc, &web);
+        let writer = web::writer(&svc, &web, Some(people));
         #[cfg(all(feature = "web", feature = "api"))]
         web::start(svc.reader(), web, _shared, _projection.as_ref().map(|p| p.reader()), writer);
         #[cfg(all(feature = "web", not(feature = "api")))]
@@ -465,17 +467,25 @@ mod web {
     pub struct ServiceWrite {
         svc: Svc,
         /// The queue copy, for the account's current `Pref` (`SetPref`
-        /// replaces the whole row; the switch changes one field of it).
+        /// replaces the whole row; a form changes some fields of it).
         queue: Option<SharedQueue>,
+        /// The writer-owned people tables (campaign votes, for the answer).
+        people: Option<av2_server::people::SharedPeople>,
     }
 
     fn now_ms() -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
     }
 
+    impl ServiceWrite {
+        fn pref(&self, account: &str) -> av2_queue::Pref {
+            self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.state.pref(account))).unwrap_or_default()
+        }
+    }
+
     impl av2_web::write::SiteWrite for ServiceWrite {
         fn queue(&self, account: &str, w: av2_web::write::QueueWrite) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
-            use av2_queue::{Input, Output};
+            use av2_queue::{Input, Output, ServeOrder, Serving, WorkerMode};
             use av2_web::write::{QueueAnswer, QueueWrite, WriteError};
             let (now, account) = (now_ms(), account.to_string());
             let input = match w {
@@ -484,9 +494,37 @@ mod web {
                 QueueWrite::Undo(task) => Input::Undo { now, account, task },
                 QueueWrite::Clear => Input::ClearQueue { now, account },
                 QueueWrite::Lifo(on) => {
-                    let mut pref = self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.state.pref(&account))).unwrap_or_default();
+                    let mut pref = self.pref(&account);
                     pref.lifo_queue = on;
                     Input::SetPref { now, account, pref }
+                }
+                QueueWrite::Prefs(change) => {
+                    let mut pref = self.pref(&account);
+                    if let Some(on) = change.lifo {
+                        pref.lifo_queue = on;
+                    }
+                    if let Some(order) = change.serve_order {
+                        pref.serve_order = match order.as_str() {
+                            "queue" => ServeOrder::Queue,
+                            "others" => ServeOrder::Others,
+                            _ => ServeOrder::Own,
+                        };
+                    }
+                    if let Some(names) = change.serve_for {
+                        pref.serve_for = names;
+                    }
+                    if let Some(c) = change.serve_campaign {
+                        pref.serve_campaign = c;
+                    }
+                    Input::SetPref { now, account, pref }
+                }
+                QueueWrite::Serving { machine, mode, campaign } => {
+                    let mode = match mode.as_str() {
+                        "server" => WorkerMode::Server,
+                        "personal" => WorkerMode::Personal,
+                        _ => WorkerMode::Account,
+                    };
+                    Input::SetServing { now, account, machine, serving: Serving { mode, campaign } }
                 }
             };
             let ack = self
@@ -502,30 +540,54 @@ mod web {
             })
         }
 
-        /// The people door (`PipelineInput::People`, #411): a `notices_seen`
-        /// meta op, logged by the writer, reflected by the projection.  Not
-        /// waited for: the page being served does not depend on it (v1 marks
-        /// before rendering, but the bell reads the projection, which lags
-        /// the commit anyway).
-        fn meta(&self, w: av2_web::write::MetaWrite) -> Result<(), av2_web::write::WriteError> {
+        /// The people door (`PipelineInput::People`, #411).  A notice seen on
+        /// visit is not waited for (the page being served does not depend on
+        /// it); the other ops are, for their status word.
+        fn meta(&self, w: av2_web::write::MetaWrite) -> Result<String, av2_web::write::WriteError> {
+            use av2_facts::meta::MetaOp;
             use av2_server::people::PeopleInput;
+            use av2_web::write::{MetaWrite, WriteError};
+            let now = now_ms();
             let input = match w {
-                av2_web::write::MetaWrite::NoticesSeen { username, key } => PeopleInput::notices_seen(now_ms(), &username, key.as_deref()),
+                MetaWrite::NoticesSeen { username, key } => {
+                    let input = PeopleInput::notices_seen(now, &username, key.as_deref());
+                    drop(self.svc.submit(av2_server::pipeline::PipelineInput::People(Box::new(input))));
+                    return Ok("ok".into());
+                }
+                MetaWrite::NotifyPref { account, notify_ready } => {
+                    PeopleInput::Meta { now, op: MetaOp::NotifyPref { account, notify_ready } }
+                }
+                MetaWrite::CampaignVote { campaign, token, name } => {
+                    PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
+                }
             };
-            drop(self.svc.submit(av2_server::pipeline::PipelineInput::People(Box::new(input))));
-            Ok(())
+            let ack = self
+                .svc
+                .submit_wait(av2_server::pipeline::PipelineInput::People(Box::new(input)))
+                .map_err(|e| WriteError::Busy(e.to_string()))?;
+            Ok(match ack.output {
+                av2_server::pipeline::PipelineOutput::People(o) => o.status.to_string(),
+                _ => "ok".to_string(),
+            })
+        }
+
+        fn campaign_votes(&self, campaign: u64) -> Option<u64> {
+            self.people.as_ref()?.read().ok()?.votes().get(&campaign).copied()
         }
     }
 
     /// The writer behind the site's write doors, with `--web-writes` (off by
     /// default: until nginx routes those POSTs to v2, Django serves them).
-    pub fn writer(svc: &Svc, web: &(Option<av2_proof::SharedProofs>, Option<SharedQueue>)) -> Option<Arc<dyn av2_web::write::SiteWrite>> {
+    pub fn writer(
+        svc: &Svc,
+        web: &(Option<av2_proof::SharedProofs>, Option<SharedQueue>),
+        people: Option<av2_server::people::SharedPeople>,
+    ) -> Option<Arc<dyn av2_web::write::SiteWrite>> {
         if !super::flag("--web-writes") {
             return None;
         }
-        Some(Arc::new(ServiceWrite { svc: svc.clone(), queue: web.1.clone() }))
+        Some(Arc::new(ServiceWrite { svc: svc.clone(), queue: web.1.clone(), people }))
     }
-
     /// `api`: the API's router when it shares this listener (same address);
     /// `meta`: the projection's reader (`--meta FILE`), for the relational
     /// pages (without it they read the fixture).

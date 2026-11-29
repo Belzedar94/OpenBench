@@ -432,7 +432,7 @@ impl SiteRead for FixtureSite {
 
     /// The fixture has no accounts' notices: one sample, so the bell and
     /// the page have something to show.
-    fn notices(&self, _user_id: i64) -> Notices {
+    fn notices(&self, _user_id: i64, _username: &str, _limit: usize) -> Notices {
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {

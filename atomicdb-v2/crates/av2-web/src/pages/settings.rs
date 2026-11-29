@@ -20,6 +20,38 @@ pub fn serve_order_name(order: &str) -> &'static str {
     }
 }
 
+/// v1 `preferences.SERVE_FOR_MAX`.
+pub const SERVE_FOR_MAX: usize = 20;
+
+/// v1 `preferences.parse_serve_for`: names split on commas and whitespace,
+/// cut at 64 characters, deduplicated without case, at most 20.
+pub fn parse_serve_for(raw: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for part in raw.replace(',', " ").split_whitespace() {
+        let name: String = part.chars().take(64).collect();
+        if !name.is_empty() && !names.iter().any(|n| n.to_lowercase() == name.to_lowercase()) {
+            names.push(name);
+        }
+    }
+    names.truncate(SERVE_FOR_MAX);
+    names
+}
+
+/// v1 `preferences._parse_pick`: a campaign select's value: `''` follows the
+/// account (`None`) where that exists, `0` (or anything unreadable) is none,
+/// a number is that campaign.
+pub fn parse_pick(raw: &str, allow_inherit: bool) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty() && allow_inherit {
+        return None;
+    }
+    match raw.parse::<i64>() {
+        Ok(v) => Some(if v > 0 { v } else { 0 }),
+        Err(_) if allow_inherit => None,
+        Err(_) => Some(0),
+    }
+}
+
 /// v1 `preferences._worker_label`: `lesha-desk-atomicdb` -> `desk`.
 pub fn worker_label(user: &str, machine: &str) -> String {
     let mut label = machine;

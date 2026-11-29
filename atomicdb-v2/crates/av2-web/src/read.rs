@@ -1095,7 +1095,8 @@ pub trait SiteRead: Send + Sync {
     /// Every proposed campaign, most voted first.
     fn campaigns(&self) -> Vec<CampaignRow>;
     /// The notices of account `user_id` (bell and notifications page).
-    fn notices(&self, user_id: i64) -> Notices;
+    /// `limit`: the bell shows 10 rows, the notifications page 50 (v1`notifications.DROPDOWN_ROWS`, `PAGE_ROWS`).
+    fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices;
     /// The queue page of `user` (empty for the anonymous visitors), or
     /// `None` for an account with no requests.
     fn account_queue(&self, user: &str) -> Option<AccountQueue>;

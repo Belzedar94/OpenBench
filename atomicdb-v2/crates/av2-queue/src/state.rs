@@ -296,6 +296,10 @@ impl QueueState {
     pub fn solves(&self) -> impl Iterator<Item = &SolveTask> {
         self.solves.values()
     }
+    /// Every `WorkerServing` row: `((account, machine base), serving)`.
+    pub fn servings(&self) -> impl Iterator<Item = (&(String, String), &Serving)> {
+        self.serving.iter()
+    }
     pub fn ping(&self, machine: &str, user: &str) -> Option<&Ping> {
         self.pings.get(&(machine.to_string(), user.to_string()))
     }
