@@ -45,6 +45,7 @@ may derive it.
 | `SolveTask` | writer (live rows) + projection (history) | queue `Delta::Solve` | The queue rows do not carry `certificate`, `telemetry` or the advisory pn/dn (open question 1). |
 | `DBEvent` | projection | `Opaque` facts with an upper-case kind; queue `events`; `Closure` facts | Section 3. |
 | `TrustedAccount` | writer state (trust gate) + mirror | meta `trust_add`, `trust_remove` | |
+| settings `ATOMICDB_CLOSURE_TRUST_GATE`, `ATOMICDB_TB_TRUSTED`, `User.is_staff` | writer state (`PeopleState::trust_set`) + mirror `trust_setting` | meta `trust_gate`, `tb_trusted`, `staff_flag` | |
 | `PendingClaim` | projection | meta `claim_stored`, `claim_refuted`; `Closure` facts | `CONFIRMED`/`CONTRADICTED` are derived from the closure (v1 `_resolve_pending_claims`). |
 | `ClosureProvenance` | projection | `Closure` facts | One row per key; the latest closure wins (v1 `_record_provenance`). |
 | `PlannerShadowCycle`, `PlannerShadowPick` | **dropped** | | v1's planner shadow tooling. Nothing reads them, and v2 has no shadow planner. |
@@ -88,7 +89,7 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
 - notifications: `notices_seen`, `notify_pref`
-- trust and claims: `trust_add`, `trust_remove`, `claim_stored`, `claim_refuted`
+- trust and claims: `trust_add`, `trust_remove`, `trust_gate`, `tb_trusted`, `staff_flag`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
 - other: `proof_campaign`, `alice_game`
 
@@ -160,6 +161,7 @@ Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
 | `campaign_unvote` | the token had voted for it | `not-voted`, `unknown-campaign` |
 | `watch_key` | the key is not watched yet | `exists` |
 | `trust_add`, `trust_remove` | always | |
+| `trust_gate`, `tb_trusted`, `staff_flag` | always | |
 
 Every other op is logged as given: `notices_seen`, `notify_pref`, the
 `name_*` and `route_*` ops, flags and hides (`name_flag`,

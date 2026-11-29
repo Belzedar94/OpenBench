@@ -198,6 +198,22 @@ pub enum MetaOp {
     TrustRemove {
         username: String,
     },
+    /// `ATOMICDB_CLOSURE_TRUST_GATE` (REV-2.1): with the gate off every
+    /// account may close on unproven lines.  Writer state (`PeopleState`).
+    TrustGate {
+        enabled: bool,
+    },
+    /// `ATOMICDB_TB_TRUSTED` (TB-2.2, SOL-2.6): the whole list, replacing the
+    /// previous one.  Writer state.
+    TbTrusted {
+        usernames: Vec<String>,
+    },
+    /// `User.is_staff` of an account (SOL-2.6: staff solver submissions are
+    /// believed).  Writer state.
+    StaffFlag {
+        username: String,
+        staff: bool,
+    },
     /// `PendingClaim` stored (stage (a): an untrusted closing line).
     ClaimStored {
         #[serde(default)]

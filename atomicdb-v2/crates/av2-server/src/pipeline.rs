@@ -111,8 +111,6 @@ pub enum PipelineInput {
     /// COMPLETED one only, the tree half (`apply_solve_result`) under the
     /// `SOLVE` attribution.  The verification ran before the writer.
     Solve(Box<SolveSubmission>),
-    /// A change of trust (REV-2.1), logged.
-    Trust(av2_closure::trust::TrustChange),
     /// A claim the queue accepted that cannot be prepared (v1: the
     /// `IngestJob` ends FAILED): logged, so that recovery does not retry it.
     LandingFailed {
@@ -149,7 +147,7 @@ pub enum PipelineOutput {
         queue: av2_queue::Output,
         summary: av2_closure::solve::SolveSummary,
     },
-    /// `Trust` or `LandingFailed` logged.
+    /// `LandingFailed` logged.
     Done,
 }
 
@@ -216,9 +214,6 @@ pub struct PipelineRules {
     /// CLM-4.1: the pending claims of untrusted accounts (writer state; its
     /// changes are `pending_claim_change.v1` facts, see `recovery`).
     pub claim_book: av2_closure::claims::ClaimBook,
-    /// REV-2.1 / SOL-2.6: who is trusted (writer state, changed only by
-    /// `PipelineInput::Trust`, logged).
-    pub trust: av2_closure::trust::TrustSet,
 }
 
 /// See `PipelineRules::publish`.
@@ -236,7 +231,6 @@ impl PipelineRules {
             tables: None,
             people: Default::default(),
             claim_book: av2_closure::claims::ClaimBook::new(),
-            trust: av2_closure::trust::TrustSet::default(),
         }
     }
 
@@ -808,7 +802,8 @@ impl PipelineRules {
             goal,
             outcome,
             verification: s.verification.clone(),
-            trusted_submitter: self.trust.trusted_submitter(&s.req.account),
+            // SOL-2.6, from the people tables' trust state (one source).
+            trusted_submitter: self.people.read().unwrap().trust_set().trusted_submitter(&s.req.account),
             machine: &s.req.machine,
             certificate_bytes: s.certificate_bytes,
             budget_stage: s.budget_stage.clone(),
@@ -916,14 +911,6 @@ impl Rules for PipelineRules {
                 PipelineInput::Solve(s) => {
                     now = now.max(s.req.now);
                     self.solve(g, s, facts, &mut calls)?
-                }
-                PipelineInput::Trust(c) => {
-                    self.trust.apply(c);
-                    facts.push(Fact::Opaque(av2_facts::Opaque {
-                        kind: "trust_change.v1".into(),
-                        data: av2_facts::RawJson(crate::recovery::trust_json(c).to_string()),
-                    }));
-                    PipelineOutput::Done
                 }
                 PipelineInput::LandingFailed { now: at, task, pos, error } => {
                     now = now.max(*at);

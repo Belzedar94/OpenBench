@@ -193,6 +193,12 @@ CREATE TABLE IF NOT EXISTS trusted_account (
     note     TEXT NOT NULL DEFAULT '',
     added    INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+-- The rest of the trust state (`TrustGate`, `TbTrusted`, `StaffFlag`):
+-- name 'gate' ('0'/'1'), 'tb_trusted' (JSON list), 'staff:<username>' ('1').
+CREATE TABLE IF NOT EXISTS trust_setting (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending_claim (
     id           INTEGER PRIMARY KEY,
     position_key TEXT NOT NULL,

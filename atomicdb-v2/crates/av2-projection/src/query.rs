@@ -1110,6 +1110,16 @@ impl MetaReader {
         self.with(|c| c.prepare_cached("SELECT username FROM trusted_account ORDER BY username")?.query_map([], |r| r.get(0))?.collect())
     }
 
+    /// The rest of the trust state, as `(name, value)` rows of `trust_setting`:
+    /// `gate` (`0`/`1`), `tb_trusted` (JSON list), `staff:<username>`.
+    pub fn trust_settings(&self) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT name, value FROM trust_setting ORDER BY name")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
     // ---------------------------------------------------- notifications
 
     /// `notifications._rows` + `unseen_count`: unseen first, newest first
