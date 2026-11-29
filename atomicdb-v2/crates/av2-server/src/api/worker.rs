@@ -294,8 +294,18 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         lines: lines.to_string(),
     };
     let transaction = Instant::now();
-    let (out, seq) = match queue_input(st, Input::Submit(input)) {
-        Ok(x) => x,
+    // The rollback's copy of the form (docs/ops.md section 10): the replayed
+    // fields only, never the password or the lease token.
+    let form = crate::door::submit_form_json(&|k| f.get(k).map(str::to_string));
+    let door = crate::door::DoorSubmit { req: input, form };
+    let (out, seq) = match st.write(PipelineInput::Api(Box::new(crate::door::DoorInput::Submit(Box::new(door))))) {
+        Ok(ack) => match ack.output {
+            PipelineOutput::Api(d) => match *d {
+                crate::door::DoorOutput::Submit(o) => (Output::Submit(o), ack.seq),
+                _ => return Resp::error(500, "unexpected writer output"),
+            },
+            _ => return Resp::error(500, "unexpected writer output"),
+        },
         Err(r) => return r,
     };
     let transaction = transaction.elapsed().as_secs_f64();
@@ -496,8 +506,29 @@ pub fn solve_submit(st: &ApiState, req: &Req) -> Resp {
     let (pos, goal) = st.queue.read().ok().and_then(|q| q.state.solve(task).map(|s| (s.pos, s.goal.clone()))).unwrap_or_default();
     let fen = st.reader.read(|g| g.fen(PosId(pos)).unwrap_or_default());
     let prepared = av2_prepare::verdict::prepare_solve(outcome, Some(blob), &fen, &goal, false);
-    let verdict = SolveVerdict { verified: prepared.verified(), reason: prepared.rejected().unwrap_or("").to_string() };
+    let tf = prepared.task_fields();
+    // The writer stores the certificate's bytes in the blob arena (`DoorSolve::certificate`).
+    let verdict = SolveVerdict {
+        verified: tf.verified,
+        reason: tf.reject_reason.clone(),
+        certificate_bytes: tf.certificate_bytes,
+        certificate_nodes: tf.certificate_nodes,
+        certificate_format: tf.certificate_format.clone(),
+        survival_tau: tf.survival_tau,
+        survival_states: tf.survival_states,
+        certificate: av2_model::BlobRef::NONE,
+    };
     let as_int = |name: &str| av2_queue::protocol::py_int(f.str(name));
+    // Fortress telemetry: advisory, clamped to [0, 1e9], unparsable skipped.
+    let mut telemetry = std::collections::BTreeMap::new();
+    for name in ["tt_hit", "quiet_scc", "reset_rate", "stagnation", "score"] {
+        if let Some(raw) = f.get(&format!("fortress_{name}")).filter(|s| !s.is_empty())
+            && let Ok(v) = raw.trim().parse::<f64>()
+            && !v.is_nan()
+        {
+            telemetry.insert(name.to_string(), v.clamp(0.0, 1e9));
+        }
+    }
     let solve = crate::door::DoorSolve {
         req: SolveSubmitReq {
             now: st.now(),
@@ -513,7 +544,11 @@ pub fn solve_submit(st: &ApiState, req: &Req) -> Resp {
                 let s = sha_field(f.str("solver_build"));
                 if s.is_empty() { cut(f.str("solver_build"), 64) } else { s }
             },
+            advisory_pn: as_int("pn"),
+            advisory_dn: as_int("dn"),
+            telemetry: (!telemetry.is_empty()).then_some(telemetry),
         },
+        certificate: if tf.verified { blob.to_vec() } else { Vec::new() },
         verification: prepared.verification.clone(),
         certificate_bytes: prepared.certificate_bytes,
         verify_seconds: prepared.verify_seconds,

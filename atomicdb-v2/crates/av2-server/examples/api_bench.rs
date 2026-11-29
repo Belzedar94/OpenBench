@@ -76,7 +76,8 @@ fn main() {
     let store = av2_store::Store::create(&dir.path().join("db"), cfg).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     let (queue, stale) = api::install_publisher(&mut rules);
-    let svc: Arc<api::Svc> = Service::start(store, rules, ServiceConfig { max_batch: 256, metrics_addr: None }).unwrap();
+    let svc: Arc<api::Svc> =
+        Service::start(store, rules, ServiceConfig { max_batch: 256, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
     let mut st = ApiState::new(svc.clone(), queue);
     let accounts = dir.path().join("accounts.sqlite3").to_string_lossy().into_owned();
     django::create_test_database(&accounts, &[("bench", "bench-pw", true, false)]).unwrap();

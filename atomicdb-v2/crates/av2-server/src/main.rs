@@ -104,7 +104,8 @@ fn main() {
         }
         #[cfg(feature = "api")]
         let api = api_main::prepare(&mut rules);
-        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> = Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
+        let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
+            Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         let _projection = start_projection(&svc, &db);
         #[cfg(feature = "api")]
         let _shared = api_main::start(svc.clone(), api);

@@ -97,7 +97,14 @@ are read from the committed graph right after the acknowledgement.
 `AcceptedSearch { job, seq, received, fen, claim }` handed to
 `api::landing::Landings` (`landing.rs`), and the worker gets v1's
 `{"ok": true, "summary": {"queued": true, "ingest_job": N, "submit_timing_seconds": {...}}}`.
-`ingest_job` is the task id (a task completes once).  The raw payload is
+`ingest_job` is the task id (a task completes once).  The submit goes to the
+writer as `DoorInput::Submit`: the queue's claim plus, when accepted,
+`Fact::SearchLanded` with `payload` = the form's replayed fields as a JSON
+object of strings (`task_id`, `lines`, `nodes`, `elapsed`, `machine`,
+`engine_sha`, `net_sha`, `tb_wdl`, `tb_dtz`, `searchmoves`, those present),
+never `password` or `lease_token`, `account` = the authenticated user and
+`received_unix_ms` = the receipt time: the rollback's contract
+(`docs/ops.md` section 10; test `an_accepted_submit_logs_the_form_for_the_rollback`).  The raw payload is
 already a fact: the submit's `Fact::Queue` holds the whole `SubmitReq`
 (lines text as received, nodes, elapsed, TB fields, shas, machine, account),
 durable before the 200.  `av2-server --api` lands it with `LanderLandings`:

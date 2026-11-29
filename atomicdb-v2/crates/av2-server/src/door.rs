@@ -34,6 +34,9 @@ pub enum DoorInput {
     Request(Box<DoorRequest>),
     /// `POST /atomicdb/api/solve/submit` (SOL-2.1, SOL-2.6), verified off the writer.
     Solve(Box<DoorSolve>),
+    /// `POST /atomicdb/api/submit`: the queue's claim plus the `SearchLanded` fact
+    /// the rollback replays into v1 (docs/ops.md section 10).
+    Submit(Box<DoorSubmit>),
 }
 
 impl DoorInput {
@@ -41,6 +44,7 @@ impl DoorInput {
         match self {
             DoorInput::Request(r) => r.req.now,
             DoorInput::Solve(s) => s.req.now,
+            DoorInput::Submit(s) => s.req.now,
         }
     }
 }
@@ -86,6 +90,31 @@ pub enum DoorOutput {
     Request(DoorRequestOut),
     /// The queue's answer, and the tree half's summary for a COMPLETED one.
     Solve(av2_queue::SolveSubmitOut, Option<av2_closure::solve::SolveSummary>),
+    Submit(av2_queue::SubmitOut),
+}
+
+/// A worker's submit with what the rollback needs (docs/ops.md section 10).
+#[derive(Clone, Debug)]
+pub struct DoorSubmit {
+    pub req: av2_queue::SubmitReq,
+    /// The submit's form fields as a JSON object of strings (`task_id`,
+    /// `lines`, `nodes`, `elapsed`, `machine`, `engine_sha`, `net_sha`,
+    /// `tb_wdl`, `tb_dtz`, `searchmoves`), never `password` or `lease_token`.
+    pub form: String,
+}
+
+/// The fields of a submit form that the rollback replays, in this order.
+pub const SUBMIT_FORM_FIELDS: [&str; 10] =
+    ["task_id", "lines", "nodes", "elapsed", "machine", "engine_sha", "net_sha", "tb_wdl", "tb_dtz", "searchmoves"];
+
+/// The `SearchLanded.payload` of a submit: the replayed fields present in
+/// the form, as a JSON object of strings (`get` is Django's last value).
+pub fn submit_form_json(get: &dyn Fn(&str) -> Option<String>) -> String {
+    let fields: Vec<String> = SUBMIT_FORM_FIELDS
+        .iter()
+        .filter_map(|k| get(k).map(|v| format!("{}:{}", serde_json::Value::from(*k), serde_json::Value::from(v))))
+        .collect();
+    format!("{{{}}}", fields.join(","))
 }
 
 /// A solver submission with its verdict (v2_prepare::verdict::prepare_solve).
@@ -97,6 +126,8 @@ pub struct DoorSolve {
     pub verify_seconds: f64,
     /// `user.is_staff or username in ATOMICDB_TB_TRUSTED` (SOL-2.6).
     pub trusted_submitter: bool,
+    /// The certificate's bytes, stored in the blob arena when verified (`SolveVerdict::certificate`).
+    pub certificate: Vec<u8>,
 }
 
 fn opaque(kind: &str, data: serde_json::Value) -> Fact {
@@ -127,6 +158,7 @@ impl PipelineRules {
         match d {
             DoorInput::Request(r) => self.api_request(g, r, facts, calls).map(DoorOutput::Request),
             DoorInput::Solve(s) => self.api_solve(g, s, facts, calls),
+            DoorInput::Submit(s) => Ok(DoorOutput::Submit(self.api_submit(g, s, facts))),
         }
     }
 
@@ -187,7 +219,11 @@ impl PipelineRules {
         use av2_rules::effects::{Attribution, ClosureSource, Recorder};
         let now = s.req.now;
         let stage = self.queue.solve(s.req.task).map(|t| t.stage.clone()).unwrap_or_default();
-        let o = match self.queue_apply(g, &Input::SolveSubmit(s.req.clone()), facts) {
+        let mut req = s.req.clone();
+        if req.verdict.verified && !s.certificate.is_empty() {
+            req.verdict.certificate = g.put_blob(&s.certificate)?;
+        }
+        let o = match self.queue_apply(g, &Input::SolveSubmit(req), facts) {
             Output::SolveSubmit(o) => o,
             other => return Err(RulesError::Rejected(format!("solve submit answered {other:?}"))),
         };
@@ -260,5 +296,32 @@ impl PipelineRules {
             self.queue_apply(g, &Input::PositionClosed { now, pos: c.pos.0 }, facts);
         }
         Ok(DoorOutput::Solve(o, Some(summary)))
+    }
+
+    /// The queue's `Submit`; an accepted one also logs `Fact::SearchLanded`
+    /// with the form (the system of record of the search as received).
+    fn api_submit(&mut self, g: &mut dyn GraphWrite, s: &DoorSubmit, facts: &mut Vec<Fact>) -> av2_queue::SubmitOut {
+        let o = match self.queue_apply(g, &Input::Submit(s.req.clone()), facts) {
+            Output::Submit(o) => o,
+            _ => return av2_queue::SubmitOut::UnknownTask,
+        };
+        if let av2_queue::SubmitOut::Accepted { claim } = &o {
+            let position = g.fen(PosId(claim.pos)).map(|f| av2_model::Key::of_canonical_fen(&f).to_hex()).unwrap_or_default();
+            facts.push(Fact::SearchLanded(av2_facts::SearchLanded {
+                task: claim.task,
+                position,
+                budget_nodes: claim.budget,
+                multipv: claim.multipv,
+                nodes: claim.nodes,
+                time_s: claim.elapsed,
+                engine_sha: claim.engine_sha.clone(),
+                net_sha: claim.net_sha.clone(),
+                account: claim.username.clone(),
+                machine: claim.machine.clone(),
+                received_unix_ms: s.req.now,
+                payload: RawJson(s.form.clone()),
+            }));
+        }
+        o
     }
 }

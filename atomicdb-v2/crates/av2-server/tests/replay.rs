@@ -47,7 +47,8 @@ fn golden_replay_on_the_fixture() {
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     api::fixture::import_searched(&mut rules.queue, &loaded.searched);
     let (queue, _stale) = api::install_publisher(&mut rules);
-    let svc: Arc<api::Svc> = Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None }).unwrap();
+    let svc: Arc<api::Svc> =
+        Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
     let st = ApiState::new(svc.clone(), queue);
     let addr = api::start(Arc::new(st), "127.0.0.1:0", 2).unwrap();
     let mut transport = HttpTransport::new(&format!("http://{addr}"), 0.0, Duration::from_secs(30));

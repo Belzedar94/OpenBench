@@ -9,10 +9,10 @@
 //! (`av2-web`).  They plug in as producers of inputs and as readers.  The
 //! relational projection runs beside the writer (`projection.rs`).
 
-pub mod explain;
 #[cfg(feature = "api")]
 pub mod api;
 pub mod door;
+pub mod explain;
 pub mod http;
 pub mod landing;
 pub mod metrics;
