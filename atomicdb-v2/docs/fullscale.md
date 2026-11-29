@@ -297,3 +297,36 @@ and the climbs' throughput then depend on the disk.  To decide (owner):
 - the options that fit: shrink the hot set (the key map's 29.5 B per position
   could drop to about 20 with a load factor of 0.85 instead of 0.6), lift the
   cap, or accept disk reads for cold subtrees.
+
+## 9. Mode (b): landings through the real pipeline (since 29-Nov-2026)
+
+`av2-follow` now defaults to `--mode b` (`av2_server::follow`):
+
+- **Jobs.** Each v1 `IngestJob` row comes with its `AnalysisTask` row (a
+  `LEFT JOIN` on the task's primary key in the same read-only poll: source,
+  requested_by, budget_nodes, route, then_verify, delivered_by, engine_sha)
+  and is prepared outside the writer by a pool of `--preparers` threads (4:
+  the chess library's lock contention makes more threads slower) with
+  `av2_landing::v1job::prepare_job`, against a snapshot of its position, then
+  lands as `PipelineInput::Search`, in v1's job order.  A job whose position a
+  landing of the same poll creates is prepared again after it (three rounds);
+  one whose position v2 does not have is logged (`v1.job_unknown_position`).
+- **Trust.** v1's `atomicdb_trustedaccount` list is read every poll; a name
+  the writer does not trust yet becomes a people `TrustAdd` meta op (logged).
+- **Edges** are a check: after the poll's landings, the parent, the child and
+  the edge must be in the graph; a miss is checked once more at the next poll
+  and then counted (`follow_b` report line: present, missing parent, child,
+  edge).
+- **Facts.** One `PipelineInput::Facts` per poll logs the jobs as read, v1's
+  events, the jobs not prepared or rejected, and the cursor, last.
+- **Exactly once.** On restart the jobs landed after the newest cursor
+  (`SEARCH_LANDED` facts later in the log) are not landed again
+  (`mirror::last_cursor_and_landed`).
+- **Writer state** (`av2_server::restart`): the queue, the pending landings,
+  and the claim book are restored from `<store>/snapshots/`
+  (`restart-<seq>.json` + `queue-<seq>.bin`, the two newest kept) plus the
+  frames after it; a thread rebuilds the same state from the log every
+  `--snapshot-secs` (600) and once at exit and writes the snapshot.  `av2-server`
+  (`--rules landing` and `pipeline`) uses the same restart sequence and
+  re-lands the pending claims from it.
+- Claims stay on children (`ClaimMode::Child`, the default of format 6).

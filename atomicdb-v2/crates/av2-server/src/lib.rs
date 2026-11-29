@@ -13,6 +13,7 @@
 pub mod api;
 pub mod door;
 pub mod explain;
+pub mod follow;
 pub mod http;
 pub mod landing;
 pub mod metrics;
@@ -22,6 +23,7 @@ pub mod perf;
 pub mod pipeline;
 pub mod projection;
 pub mod recovery;
+pub mod restart;
 pub mod stub;
 pub mod writer;
 

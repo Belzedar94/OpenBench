@@ -12,7 +12,20 @@
 //!             [--shadow-keep-days 14]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
+//!            [--mode b|a] [--preparers 4] [--snapshot-secs 600] [--rewind-edges-to N]
 //! ```
+//!
+//! **Mode (b)** (the default): v1's ingest jobs land through the real
+//! pipeline (`av2_server::follow`): each job is prepared outside the writer
+//! by a pool of `--preparers` threads (`av2_landing::v1job`, with the
+//! `atomicdb_analysistask` row of its task, read by key in the same poll, for
+//! v1-exact attribution, and v1's trusted accounts) and lands as
+//! `PipelineInput::Search`; v1's edges are a check, not a copy.  The writer's
+//! state outside the graph (queue, pending landings, claim book) is
+//! restored from `<store>/snapshots/` plus the frames after it, and kept
+//! there by a snapshot thread (`av2_server::restart`).
+//!
+//! **Mode (a)**: v1's edges and positions are copied (`av2_server::mirror`).
 //!
 //! With `--shadow-out` (build with `--features shadow`) the shadow differ
 //! runs a pass on its own thread every `--shadow-every-secs`, through this
@@ -47,7 +60,9 @@
 
 use av2_facts::{RawJson, SearchLanded};
 use av2_model::{Fingerprint, GraphRead, Move};
+use av2_server::follow::{EdgeCheck, Job, ModeB};
 use av2_server::mirror::{self, MirrorInput, MirrorOutput, MirrorRules, PosData, PosRef, V1Edge, V1Event};
+use av2_server::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
 use av2_server::{Service, ServiceConfig};
 use av2_store::{Config, Store};
 use av2_tools::export::{self, Cols};
@@ -347,7 +362,9 @@ fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
         "e.id AS e_id, e.move_uci AS e_move, e.child_id AS e_child, e.parent_id AS e_parent, {pcols} FROM atomicdb_edge e LEFT JOIN atomicdb_position p ON p.key = e.child_id WHERE e.id"
     );
     s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(&e, &c.edge, edges), mark()));
-    let j = "id, payload, created, position_id, task_id FROM atomicdb_ingestjob WHERE id";
+    // The task row `apply_job` reads, by primary key (mode (b) attributes
+    // closures from it).
+    let j = "j.id, j.payload, j.created, j.position_id, j.task_id, CASE WHEN t.id IS NULL THEN NULL ELSE json_build_object('source', t.source, 'requested_by', t.requested_by, 'budget_nodes', t.budget_nodes, 'route', t.route, 'then_verify', t.then_verify, 'delivered_by', t.delivered_by, 'engine_sha', t.engine_sha)::text END FROM atomicdb_ingestjob j LEFT JOIN atomicdb_analysistask t ON t.id = j.task_id WHERE j.id";
     s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(j, &c.job, jobs), mark()));
     let ev = "id, ts, kind, payload FROM atomicdb_dbevent WHERE id";
     s.push_str(&format!("COPY ({}) TO STDOUT;\n{}", union(ev, &c.event, events), mark()));
@@ -361,6 +378,8 @@ fn poll_sql(c: &Cursor, edges: u64, jobs: u64, events: u64) -> String {
         "COPY (SELECT pg_snapshot_xmin(pg_current_snapshot()), pg_snapshot_xmax(pg_current_snapshot())) TO STDOUT;\n{}",
         mark()
     ));
+    // v1's trusted accounts (a dozen rows).
+    s.push_str(&format!("COPY (SELECT username FROM atomicdb_trustedaccount ORDER BY id) TO STDOUT;\n{}", mark()));
     s
 }
 
@@ -474,7 +493,9 @@ fn main() {
         stopping()
     };
 
-    let mut cur = match mirror::last_cursor(&db).unwrap_or_else(|e| die(&e)) {
+    let mode_b = a.s("mode", "b") != "a";
+    let (last, landed_after) = mirror::last_cursor_and_landed(&db).unwrap_or_else(|e| die(&e));
+    let mut cur = match last {
         Some(c) => Cursor::parse(&c).unwrap_or_else(|e| die(&e)),
         None => {
             let (e, j, v) = match a.get("start-dump") {
@@ -497,25 +518,57 @@ fn main() {
             }
         }
     };
+    // Mode (a) only: copy again the edges from N on (edges are idempotent there),
+    // e.g. a window that ran in mode (b).
+    if let Some(n) = a.get("rewind-edges-to").and_then(|v| v.parse::<u64>().ok())
+        && !mode_b
+        && n < cur.edge.last
+    {
+        eprintln!("rewinding the edge cursor from {} to {n}", cur.edge.last);
+        cur.edge.last = n;
+        cur.edge.holes.clear();
+    }
     eprintln!("follow from edge {} job {} event {} (poll {})", cur.edge.last, cur.job.last, cur.event.last, cur.polls);
 
     let cfg = Config { durable: true, ..Config::default() };
     let store = if a.flag("create") && !db.join("graph").join("ctl").exists() { Store::create(&db, cfg) } else { Store::open(&db, cfg) }
         .unwrap_or_else(|e| die(&e.to_string()));
-    let svc: Arc<Service<MirrorInput, MirrorOutput>> = Service::start(
-        store,
-        MirrorRules,
-        ServiceConfig {
-            max_batch: 4,
-            metrics_addr: a.get("metrics").map(str::to_string),
-            // POST /admin/backup on the same listener (docs/ops.md 6).
-            backup_root: a.get("backup-root").map(std::path::PathBuf::from),
-            ..ServiceConfig::default()
-        },
-    )
-    .unwrap_or_else(|e| die(&e.to_string()));
-    let reader = svc.reader();
-    let shadow = shadow::start(&a, &v1.host, &v1.key, &svc);
+    let scfg = ServiceConfig {
+        max_batch: if mode_b { 64 } else { 4 },
+        metrics_addr: a.get("metrics").map(str::to_string),
+        // POST /admin/backup on the same listener (docs/ops.md 6).
+        backup_root: a.get("backup-root").map(std::path::PathBuf::from),
+        ..ServiceConfig::default()
+    };
+    let mut snapshots = None;
+    let mut sink = if mode_b {
+        // The writer's state outside the graph: newest snapshot + the frames after it.
+        let t = Instant::now();
+        let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
+        let st = av2_server::restart::RestartState::load(&db, empty_queue).unwrap_or_else(|e| die(&format!("restart state: {e}")));
+        eprintln!(
+            "restart state at frame {} in {:.1} s ({} pending landings, {} claims)",
+            st.seq,
+            t.elapsed().as_secs_f64(),
+            st.pending.pending.len(),
+            st.claim_book.claims.len()
+        );
+        let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
+        st.install(&mut rules);
+        let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, scfg).unwrap_or_else(|e| die(&e.to_string()));
+        // The snapshot thread rebuilds its own copy from the log (it never touches the writer).
+        let snap_every = Duration::from_secs(a.n("snapshot-secs", 600));
+        let st2 = av2_server::restart::RestartState::load(&db, empty_queue).unwrap_or_else(|e| die(&format!("restart state: {e}")));
+        snapshots = Some(av2_server::restart::spawn_snapshotter(db.clone(), st2, snap_every, stop.clone()));
+        if !landed_after.is_empty() {
+            eprintln!("{} jobs landed after the newest cursor: not landed again", landed_after.len());
+        }
+        Sink::B(Box::new(ModeB::new(svc, a.n("preparers", 4) as usize, landed_after)))
+    } else {
+        Sink::A(Service::start(store, MirrorRules, scfg).unwrap_or_else(|e| die(&e.to_string())))
+    };
+    let reader = sink.reader();
+    let shadow = shadow::start(&a, &v1.host, &v1.key, reader.clone());
 
     let ecols: Vec<String> = ["e_id", "e_move", "e_child", "e_parent"].iter().chain(POS_COLS).map(|s| s.to_string()).collect();
     let ecols = Cols::new(&StringRecord::from(ecols));
@@ -539,10 +592,10 @@ fn main() {
         }
         let ts = Instant::now();
         let parts = match v1.run(&poll_sql(&cur, lim_e, lim_j, lim_v)) {
-            Ok(p) if p.len() == 5 => p,
+            Ok(p) if p.len() == 6 => p,
             Ok(p) => {
                 tot.failed_polls += 1;
-                eprintln!("poll: {} sections instead of 5", p.len());
+                eprintln!("poll: {} sections instead of 6", p.len());
                 nap(poll * 5);
                 continue;
             }
@@ -562,6 +615,9 @@ fn main() {
         // (the child's comes with the edge; missing parents are fetched
         // below), so that every edge kept can be applied on its own.
         let mut eids = Vec::new();
+        let mut checks: Vec<EdgeCheck> = Vec::new();
+        let mut touched: Vec<String> = Vec::new();
+        let mut jobs: Vec<Job> = Vec::new();
         let mut want_parents: HashSet<String> = HashSet::new();
         for line in parts[0].lines() {
             pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
@@ -577,6 +633,11 @@ fn main() {
                 continue;
             };
             let (cf, pf) = (Fingerprint::from_hex(ck).unwrap(), Fingerprint::from_hex(pk).unwrap());
+            touched.push(pk.to_string());
+            if mode_b {
+                checks.push(EdgeCheck { id, parent: pf, mv, child: cf });
+                continue;
+            }
             let (c_in, p_in) = reader.read(|v| (v.lookup(&cf).is_some(), v.lookup(&pf).is_some()));
             let child_data = if c_in { None } else { pos_data(&ecols, &rec) };
             if !c_in && child_data.is_none() {
@@ -656,13 +717,19 @@ fn main() {
             let id: u64 = f[0].parse().unwrap_or_else(|_| die("job id"));
             jids.push(id);
             tot.job_rows += 1;
-            input.landings.push(SearchLanded {
+            let fact = SearchLanded {
                 task: f[4].parse().unwrap_or(0),
                 position: f[3].to_string(),
                 received_unix_ms: pg_ts_ms(f[2]).unwrap_or(0),
                 payload: RawJson(f[1].to_string()),
                 ..Default::default()
-            });
+            };
+            touched.push(fact.position.clone());
+            if mode_b {
+                let task_row = f.get(5).filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok());
+                jobs.push(Job { fact: fact.clone(), task_row });
+            }
+            input.landings.push(fact);
             if let Some(ms) = pg_ts_ms(f[2]) {
                 lag_ms.0 = now as i64 * 1000 - ms;
             }
@@ -705,24 +772,43 @@ fn main() {
             + next.job.observe(&jids, now, snap, hole_max, hole_ttl)
             + next.event.observe(&vids, now, snap, hole_max, hole_ttl);
         input.cursor = next.json();
-        let touched = shadow::touched(&shadow, &input);
+        let trusted: Vec<String> = parts[5].lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         let ta = Instant::now();
-        match svc.submit_wait(input) {
-            Ok(ack) => {
-                shadow::applied(&shadow, touched, &next, now);
-                lat_apply.add(ta.elapsed().as_secs_f64() * 1e3);
+        let applied = match &mut sink {
+            Sink::A(svc) => svc.submit_wait(input).map(|ack| {
                 let o = ack.output;
                 tot.out.positions_created += o.positions_created;
                 tot.out.edges_added += o.edges_added;
                 tot.out.edges_present += o.edges_present;
                 tot.out.duplicate_moves += o.duplicate_moves;
+            }),
+            Sink::B(m) => m.sync_trusted(&trusted).and_then(|_| {
+                // The same facts mode (a) logs, the cursor last.
+                let mut facts: Vec<av2_facts::Fact> = input.landings.iter().cloned().map(av2_facts::Fact::SearchLanded).collect();
+                for ev in &input.events {
+                    facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque {
+                        kind: mirror::EVENT_KIND.into(),
+                        data: RawJson(ev.json.clone()),
+                    }));
+                }
+                facts.push(av2_facts::Fact::Opaque(av2_facts::Opaque {
+                    kind: mirror::CURSOR_KIND.into(),
+                    data: RawJson(input.cursor.clone()),
+                }));
+                m.apply_poll(&jobs, facts, checks)
+            }),
+        };
+        match applied {
+            Ok(()) => {
+                shadow::applied(&shadow, if shadow.is_some() { touched } else { Vec::new() }, &next, now);
+                lat_apply.add(ta.elapsed().as_secs_f64() * 1e3);
                 tot.polls += 1;
                 cur = next;
             }
             Err(e) => {
                 tot.failed_polls += 1;
                 eprintln!("apply: {e}");
-                if let Some(why) = svc.failure() {
+                if let Some(why) = sink.failure() {
                     // The writer stopped after a failed commit: exit so that the
                     // supervisor restarts us (recovery decides from the disk).
                     eprintln!("writer stopped ({why}): exiting for a restart");
@@ -743,16 +829,24 @@ fn main() {
             last_report = Instant::now();
             tot.sessions = v1.sessions;
             emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+            if let Sink::B(m) = &sink {
+                emit(&out, &mode_b_line(m));
+            }
         }
         nap(if full { catchup } else { poll });
     }
     tot.sessions = v1.sessions;
     emit(&out, &status_line(&cur, &tot, backlog, lag_ms, &mut lat_ssh, &mut lat_apply, t0));
+    if let Sink::B(m) = &sink {
+        emit(&out, &mode_b_line(m));
+    }
     stop.store(true, Ordering::Relaxed);
     shadow::stop(&shadow);
     eprintln!("stopping ({exit}) after poll {}", cur.polls);
-    if let Some(store) = svc.shutdown() {
-        drop(store);
+    sink.shutdown();
+    if let Some(h) = snapshots {
+        // A last snapshot at the final frame.
+        let _ = h.join();
     }
     if exit == "writer-failed" {
         std::process::exit(3);
@@ -762,8 +856,9 @@ fn main() {
 /// The shadow thread (`--shadow-out`, feature `shadow`): a no-op without the
 /// feature, an error if the flag is given without it.
 mod shadow {
-    use super::{Cursor, MirrorInput, MirrorOutput, Service, Tail};
+    use super::{Cursor, Tail};
     use av2_tools::{Args, die};
+    #[cfg(feature = "shadow")]
     use std::sync::Arc;
 
     #[cfg(feature = "shadow")]
@@ -776,7 +871,7 @@ mod shadow {
     const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
 
     #[cfg(feature = "shadow")]
-    pub fn start(a: &Args, host: &str, key: &str, svc: &Arc<Service<MirrorInput, MirrorOutput>>) -> Handle {
+    pub fn start(a: &Args, host: &str, key: &str, reader: av2_store::Reader) -> Handle {
         let out = std::path::PathBuf::from(a.get("shadow-out")?);
         let roots: Vec<String> = match a.get("shadow-roots") {
             Some(r) => r.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
@@ -811,25 +906,17 @@ mod shadow {
             keep_days: a.n("shadow-keep-days", av2_shadow::files::KEEP_DAYS),
         };
         let feed = av2_shadow::live::Feed::new();
-        av2_shadow::live::spawn(cfg, svc.reader(), feed.clone()).unwrap_or_else(|e| die(&format!("shadow thread: {e}")));
+        av2_shadow::live::spawn(cfg, reader, feed.clone()).unwrap_or_else(|e| die(&format!("shadow thread: {e}")));
         eprintln!("shadow: a pass every {every} s into {}", out.display());
         Some(feed)
     }
 
     #[cfg(not(feature = "shadow"))]
-    pub fn start(a: &Args, _host: &str, _key: &str, _svc: &Arc<Service<MirrorInput, MirrorOutput>>) -> Handle {
+    pub fn start(a: &Args, _host: &str, _key: &str, _reader: av2_store::Reader) -> Handle {
         if a.get("shadow-out").is_some() {
             die("--shadow-out needs a build with --features shadow");
         }
         None
-    }
-
-    /// The keys a poll touches: searched positions and parents of new edges.
-    pub fn touched(h: &Handle, input: &MirrorInput) -> Vec<String> {
-        if h.is_none() {
-            return Vec::new();
-        }
-        input.landings.iter().map(|l| l.position.clone()).chain(input.edges.iter().map(|e| e.parent.key.clone())).collect()
     }
 
     /// What the follower has applied in a table: everything up to the first
@@ -875,6 +962,48 @@ mod shadow {
             assert_eq!(applied_upto(&Tail { last: 10, holes: vec![(7, 0, 0), (9, 0, 0)] }), 6);
         }
     }
+}
+
+/// Where a poll goes: the mirror (mode a) or the real pipeline (mode b).
+enum Sink {
+    A(Arc<Service<MirrorInput, MirrorOutput>>),
+    B(Box<ModeB>),
+}
+
+impl Sink {
+    fn reader(&self) -> av2_store::Reader {
+        match self {
+            Sink::A(s) => s.reader(),
+            Sink::B(m) => m.svc.reader(),
+        }
+    }
+    fn failure(&self) -> Option<String> {
+        match self {
+            Sink::A(s) => s.failure(),
+            Sink::B(m) => m.svc.failure(),
+        }
+    }
+    fn shutdown(self) {
+        match self {
+            Sink::A(s) => drop(s.shutdown()),
+            Sink::B(m) => {
+                let svc = m.svc.clone();
+                drop(m);
+                drop(svc.shutdown());
+            }
+        }
+    }
+}
+
+fn mode_b_line(m: &ModeB) -> String {
+    let c = &m.counts;
+    json!({
+        "stage": "follow_b", "landed": c.landed, "already_closed": c.already_closed, "rejected": c.rejected,
+        "skipped_landed": c.skipped_landed, "unknown_position": c.unknown_position, "prepare_failed": c.prepare_failed,
+        "edges_checked": c.edges_checked, "edges_present": c.edges_present, "edges_missing_parent": c.edges_missing_parent,
+        "edges_missing_child": c.edges_missing_child, "edges_missing_edge": c.edges_missing_edge, "trust_added": c.trust_added,
+    })
+    .to_string()
 }
 
 fn status_line(

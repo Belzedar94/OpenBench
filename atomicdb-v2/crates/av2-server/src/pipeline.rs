@@ -119,6 +119,9 @@ pub enum PipelineInput {
         pos: PosId,
         error: String,
     },
+    /// Facts to log as they are, changing nothing (the v1 follower: the jobs
+    /// it read, v1's events, its cursor; `av2-follow`).
+    Facts(Vec<Fact>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -147,7 +150,7 @@ pub enum PipelineOutput {
         queue: av2_queue::Output,
         summary: av2_closure::solve::SolveSummary,
     },
-    /// `LandingFailed` logged.
+    /// `LandingFailed` or `Facts` logged.
     Done,
 }
 
@@ -944,6 +947,10 @@ impl Rules for PipelineRules {
                 PipelineInput::Solve(s) => {
                     now = now.max(s.req.now);
                     self.solve(g, s, facts, &mut calls)?
+                }
+                PipelineInput::Facts(fs) => {
+                    facts.extend(fs.iter().cloned());
+                    PipelineOutput::Done
                 }
                 PipelineInput::LandingFailed { now: at, task, pos, error } => {
                     now = now.max(*at);
