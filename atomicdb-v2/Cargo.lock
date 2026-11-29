@@ -451,6 +451,7 @@ dependencies = [
  "av2-shim",
  "av2-store",
  "flate2",
+ "regex",
  "serde_json",
 ]
 

@@ -67,6 +67,9 @@ pub struct Catalog {
     pub names: HashMap<String, String>,
     pub hidden: HashSet<String>,
     pub community: HashMap<String, CommunityName>,
+    /// The catalogue's reference line of each named position
+    /// (`reference_line_uci`), for `routes::name_url` (rules-core).
+    pub lines: HashMap<String, Vec<String>>,
 }
 
 impl Catalog {
@@ -81,13 +84,17 @@ impl Catalog {
         let doc = json::parse(text).map_err(|e| format!("catalogue: {e:?}"))?;
         let entries = doc.get("entries").and_then(Json::as_array).ok_or("catalogue: no entries")?;
         let mut names = HashMap::new();
+        let mut lines = HashMap::new();
         for e in entries {
             let (Some(k), Some(n)) = (e.get("position_key").and_then(Json::as_str), e.get("name").and_then(Json::as_str)) else {
                 return Err("catalogue: an entry without position_key or name".into());
             };
             names.insert(k.to_string(), n.to_string());
+            if let Some(line) = e.get("reference_line_uci").and_then(Json::as_array) {
+                lines.insert(k.to_string(), line.iter().filter_map(Json::as_str).map(str::to_string).collect());
+            }
         }
-        Ok(Catalog { names, ..Catalog::default() })
+        Ok(Catalog { names, lines, ..Catalog::default() })
     }
 }
 
