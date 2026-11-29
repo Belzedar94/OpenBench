@@ -23,13 +23,21 @@
 //! once (plan open question 3; measured in `tests/threads.rs` and in the PR).
 //! The library is initialised once, on first use.
 //!
-//! **Untrusted FENs.**  Like pyffish, the movegen trusts its input.  v1 only
-//! hands it FENs the movegen produced or the public parser validated; v2 must
-//! do the same: run [`pf::validate_fen`] on anything that comes from outside.
+//! **Untrusted FENs.**  Like pyffish, the movegen trusts its input, and a
+//! malformed FEN can crash the whole process (the writer and the site with
+//! it).  A FEN from the public goes through [`checked_fen`] (v1's
+//! `_parse_public_fen`); any other FEN that did
+//! not come from the movegen goes through [`pf::validate_fen`], which itself
+//! refuses in Rust whatever fails [`public::structurally_safe`] before
+//! Fairy-Stockfish sees it.  `examples/fuzz_fen.rs` and
+//! `tests/public_fen.rs` hold the evidence and the regression corpus.
 
 mod ffi;
 pub mod mate;
 pub mod pf;
+pub mod public;
+
+pub use public::{PublicFenError, checked_fen};
 
 use av2_model::{Key, Status};
 

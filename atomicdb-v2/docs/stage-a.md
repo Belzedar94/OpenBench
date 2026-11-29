@@ -161,8 +161,16 @@ with pyffish's flags. Equivalence with v1 (PR #360): 1,079,507 positions and
 them, incl. 20,436 stored keys), every field, 0 differences, from 1 and 8
 threads. In-process threads are safe; no process pool.
 
-**Every FEN from outside goes through `pf::validate_fen` first** (owner,
-28-Nov): like pyffish, the movegen trusts its input.
+**Every FEN from outside is checked before the movegen sees it** (owner,
+28-Nov; MoKy's review 29-Nov): like pyffish, the movegen trusts its input and
+a malformed FEN can crash the process. A FEN from the public (FEN box,
+request API, URLs) goes through `av2_chess::checked_fen` (v1's
+`_parse_public_fen`); any other outside FEN
+(certificate roots, survival states, stored FENs) through
+`pf::validate_fen`, which refuses in Rust whatever fails
+`public::structurally_safe` before Fairy-Stockfish's own validator runs:
+fuzzing showed that validator corrupts the heap on malformed boards. See
+section 5 and `examples/fuzz_fen.rs`.
 
 ## 2. Contract with the queue: revival
 
