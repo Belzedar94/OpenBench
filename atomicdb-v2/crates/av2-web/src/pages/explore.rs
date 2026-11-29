@@ -724,7 +724,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[]).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -733,7 +733,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A blocked repetition that is the arrow: no link, `repeat = draw`.
         let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[]).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
