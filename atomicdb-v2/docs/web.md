@@ -499,10 +499,19 @@ from these sources:
   `borrowed`, `claim`, `repetition`, `blocked`, `returns`, pn/dn, pending
   marks, the arrow, `_moves_summary`.  The active route is the validated
   `?play=`, else the canonical line from the start position (v1
-  `_canonical_route`); the breadcrumb shows that line too.  Not mapped yet
-  into `ChildRow`: the returning-line words and `claim_mark` (the table has
-  them), v1's `writing` mark (no ingest queue in v2) and open claims (no
-  `PendingClaim` source).
+  `_canonical_route`); the breadcrumb shows that line too.  The page draws
+  v1's chips from them: `returns after …Bf8 Bh6 Be7` / `in 3` with the exit
+  in the tooltip, `repetition`, `repeat = draw` on a blocked repetition that
+  is the arrow, the `unconfirmed mate` / `unconfirmed win` claim mark, and a
+  blocked move has no link.  v1's `writing` mark has no v2 counterpart (no
+  ingest queue: group commit applies a submit with its batch).
+- **Open claims (contract with the landing agent).** `StoreSite::with_claims`
+  takes an `OpenClaims` = `Arc<dyn Fn(PosId) -> Option<av2_view::source::ClaimKind>
+  + Send + Sync>`.  The server wires it to the writer's claim book (D4,
+  `av2_closure::ClaimBook::open_on(position)`, a published read copy like the
+  queue's), answering `Mate` when any open claim of the position is a mate
+  claim, else `Tb`, `None` without an open claim (v1 `_open_claims`; only
+  open rows are asked).  Unwired, no row shows a claim mark.
 - The live line uses the short wording ("Waiting for a worker · N nodes",
   "Searching now on M · N nodes"). v1's place-in-queue and time estimates
   are not ported yet (`queue_ahead` is available on the copy).

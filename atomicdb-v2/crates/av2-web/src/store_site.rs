@@ -72,7 +72,13 @@ pub struct StoreSite {
     proofs: Option<av2_proof::SharedProofs>,
     queue: Option<SharedQueue>,
     rest: FixtureSite,
+    claims: Option<OpenClaims>,
 }
+
+/// Where the explorer reads open `PendingClaim`s (v1 `_open_claims`): the
+/// writer's claim book (av2-closure `ClaimBook::open_on`, D4), wired by the
+/// server with [`StoreSite::with_claims`].  `Mate` wins over `Tb`.
+pub type OpenClaims = Arc<dyn Fn(PosId) -> Option<av2_view::source::ClaimKind> + Send + Sync>;
 
 /// What one explorer read copies out of the store.
 struct Raw {
@@ -96,7 +102,13 @@ impl StoreSite {
         queue: Option<SharedQueue>,
         rest: FixtureSite,
     ) -> StoreSite {
-        StoreSite { reader, proofs, queue, rest }
+        StoreSite { reader, proofs, queue, rest, claims: None }
+    }
+
+    /// Read open claims from `claims` (unset: no row carries a claim mark).
+    pub fn with_claims(mut self, claims: OpenClaims) -> StoreSite {
+        self.claims = Some(claims);
+        self
     }
 
     fn lookup(v: &dyn GraphRead, key: &str) -> Option<PosId> {
@@ -127,7 +139,7 @@ impl StoreSite {
                 let l = lineage.as_ref().filter(|l| l.from_root())?;
                 Some(std::iter::once(l.top).chain(l.steps.iter().map(|s| s.1)).collect())
             });
-            let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state) };
+            let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
             let table =
                 av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
             let mut ps = Vec::new();
@@ -196,6 +208,7 @@ struct SiteSource<'a> {
     g: &'a dyn GraphRead,
     proofs: Option<&'a av2_proof::Proofs>,
     queue: Option<&'a QueueState>,
+    claims: Option<&'a OpenClaims>,
 }
 
 impl av2_view::source::ViewSource for SiteSource<'_> {
@@ -207,6 +220,9 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
     }
     fn proof_numbers(&self, id: PosId) -> Option<(u64, u64)> {
         self.proofs.and_then(|p| p.numbers_for(&[id]).into_iter().next().flatten())
+    }
+    fn open_claim(&self, id: PosId) -> Option<av2_view::source::ClaimKind> {
+        self.claims.and_then(|f| f(id))
     }
     fn pending(&self, id: PosId) -> av2_view::source::PendingSet {
         let mut s = av2_view::source::PendingSet::default();
@@ -364,6 +380,17 @@ impl SiteRead for StoreSite {
                     visits: m.visits.max(0) as u64,
                     pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),
                     enters_opening: if r.blocked { None } else { self.rest.opening_of(&m.key) },
+                    line_value: m.line_value,
+                    returning: r.returning.as_ref().map(|w| ReturningChip {
+                        lead: w.lead.to_string(),
+                        short_san: w.short_san.clone(),
+                        short_uci: w.short_uci.clone(),
+                        full_san: w.full_san.clone(),
+                        plies: w.plies as u32,
+                        exit: w.exit.as_ref().map(|x| (x.side.to_string(), x.san.clone(), x.pawns.clone())),
+                    }),
+                    claim_mark: r.claim_mark.map(|(l, t)| (l.to_string(), t.to_string())),
+                    arrow: t.arrow.as_deref() == Some(m.uci.as_str()),
                 }
             })
             .collect();

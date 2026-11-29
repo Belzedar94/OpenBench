@@ -479,7 +479,7 @@ the API alike:
 | `san.py` | `san::sans`, `san::san` | read off the FEN, the move generator only to disambiguate |
 | `_walk_lines_to_root` | `lineage::line_to_root` | the canonical line, v1's ceilings; computed fresh (v1 caches it 2 min) |
 | `openings.match_line_keys`, `community_names.in_force` / `deepest_on_line` / `credit`, `_opening_and_credit_for_keys` | `openings::*`, `ViewSource::opening` (default) | `?opening=1`; catalogue from the committed JSON (`Catalog::load`), hides and community names from the projection through `OpeningNames` |
-| `roots.value_of`, `value_text`, `numbered`, `walk_main_line`, `first_table`, `_first_table_rows` order | `roots::*` | the graph half of the roots page; records, snapshots, votes, routes are the projection's. Deviation: v1's `backed_move = ''` (stop) vs `NULL` (fall back to `best_move`) is one value in the record, read as `NULL` |
+| `roots.value_of`, `value_text`, `numbered`, `walk_main_line`, `first_table`, `_first_table_rows` order | `roots::*` | the graph half of the roots page; records, snapshots, votes, routes are the projection's. Deviation (owner/coordinator decision 28-Nov: keep it): v1's `backed_move = ''` (stop) vs `NULL` (fall back to `best_move`) is one value in the record, read as `NULL`. Production, 28-Nov 16:55 UTC, `TABLESAMPLE SYSTEM (0.05)` read-only: 0 of 105,802 sampled rows have `backed_move = ''` (88.6 % NULL), and 0 have `best_move = ''`; no shadow class expected (should one appear, it is this rule: v1's main line stops, v2's follows `best_move`) |
 
 Ported view tests (`crates/av2-view/tests/`): `arrow_tie_order.rs` (8/8 of
 `test_arrow_tie_order.py`), `repetition_rows.rs` (21: every data assertion of
@@ -513,6 +513,30 @@ every recorded request byte for byte the same.  `examples/golden_server.rs`
 serves the three endpoints from that store over HTTP with v1's headers, for
 `av2-compat replay --mode snapshot --strict-order --bytes` (numbers in the
 PR).
+
+**Live v1 explorer pages** (28-Nov ~17:05-18:20 UTC,
+`tools/view/sample_v1_pages.py` on production, `examples/v1_pages.rs`): 66
+pages fetched from the local app at <= 1 request a second, each followed at
+once by a read-only extract of what it was drawn from (position, children,
+the reverse walk to the start position, backed_move chains, searched
+budgets, work in flight, open claims, pn/dn), loaded into an av2-store and
+compared row by row on v1's route (the canonical line).  Compared per row:
+order, chip colour, state, value or mate, chips (backed / walked /
+borrowed / repetition / returns / pending / claim), the claim note, pn/dn,
+the depth column, the link; per page: the arrow and the moves summary.
+
+| Sample | Pages identical | Rows identical |
+|---|---:|---:|
+| 40 positions from random walks (depth 0-5 from the root) | 40/40 | 787/787 |
+| 26 positions from walks through searched children (depth 6-36) | 26/26 | 384/384 |
+
+The samples held no repetition, returning, pending or claim row; those
+shapes are covered by the ported tests.
+
+`?opening=1`'s canonical-line walk on the same extracts (av2-store, release,
+warm): 40 shallow positions p50 23 us / p90 119 us / max 286 us; 26 deep ones
+(mean line 6.1 plies, up to ~350 nodes visited) p50 238 us / p90 479 us / max
+805 us.  v1 pays 200-300 ms cold for it (`api_query`'s own comment).
 
 The fixture has no repetition or returning row (its rows stop at the
 children); `tests/lines.rs` covers those shapes.  `AV2_VIEW_ACTUAL=<path>`
