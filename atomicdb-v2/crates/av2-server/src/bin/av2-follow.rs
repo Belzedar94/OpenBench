@@ -1,7 +1,7 @@
 //! av2-follow: tail v1's append-only tables into a v2 store (plan 7.4/8.4).
 //!
 //! ```text
-//! av2-follow --db DIR --host root@HOST --ssh-key KEY
+//! av2-follow --db DIR --host root@HOST --ssh-key KEY     (or --host local on v1's own box)
 //!            [--start-dump FILE | --start-edge N --start-job N --start-event N]
 //!            [--poll-ms 2000] [--catchup-ms 250] [--edges 5000] [--jobs 1000] [--events 5000]
 //!            [--secs S] [--report-secs 60] [--json OUT] [--metrics 127.0.0.1:9188] [--create]
@@ -61,6 +61,11 @@
 //! for the instant between `nextval` and the inserting transaction getting
 //! its id.  A long transaction keeps its holes open for as long as it runs
 //! (up to `--hole-max-secs`, 6 h, a guard against a stuck horizon).
+
+// The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
+#[cfg(feature = "mimalloc-override")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use av2_facts::{RawJson, SearchLanded};
 use av2_model::{Fingerprint, GraphRead, Move};
@@ -254,13 +259,18 @@ impl Drop for Session {
 impl V1 {
     fn open(&self) -> Result<Session, String> {
         let remote = "sudo -u postgres psql -d atomicdb -X -q -v ON_ERROR_STOP=1 -f -";
-        let mut child = Command::new("ssh")
-            .args(["-i", &self.key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", &self.host, remote])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("ssh: {e}"))?;
+        // `--host local`: on v1's own box (the on-box shadow, docs/ops.md), the
+        // same psql session without ssh.
+        let mut cmd = if self.host == "local" {
+            let mut c = Command::new("sudo");
+            c.args(["-u", "postgres", "psql", "-d", "atomicdb", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
+            c
+        } else {
+            let mut c = Command::new("ssh");
+            c.args(["-i", &self.key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", &self.host, remote]);
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ssh: {e}"))?;
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let mut errp = child.stderr.take().unwrap();
@@ -470,8 +480,8 @@ fn main() {
     let out = a.get("json").map(std::path::PathBuf::from);
     let mut v1 =
         V1 { host: a.s("host", ""), key: a.s("ssh-key", ""), timeout: Duration::from_secs(a.n("timeout-secs", 60)), s: None, sessions: 0 };
-    if v1.host.is_empty() || v1.key.is_empty() {
-        die("--host and --ssh-key are required");
+    if v1.host.is_empty() || (v1.key.is_empty() && v1.host != "local") {
+        die("--host and --ssh-key are required (or --host local on v1's own box)");
     }
     let (mut lim_e, mut lim_j, mut lim_v) = (a.n("edges", 5000), a.n("jobs", 1000), a.n("events", 5000));
     let poll = Duration::from_millis(a.n("poll-ms", 2000));

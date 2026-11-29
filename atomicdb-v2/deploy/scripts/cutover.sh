@@ -25,14 +25,23 @@
 # restarted.  After step 7 the way back is rollback.sh with the record.
 #
 #   cutover.sh [--execute] [--yes] [--no-follow-check] [--drain-timeout 1800]
+#   cutover.sh --rehearsal [--yes]
+#
+# --rehearsal runs on the real store and follower but never touches v1 or
+# nginx: no maintenance mode, no drain, no v1 unit stopped, no switch.  It
+# reads v1's marks (read-only), waits for the follower to reach them, stops it,
+# starts the writer on the same store, writes cutover-rehearsal-<stamp>.json
+# (not latest.json), checks /status, then stops the writer and starts the
+# follower again so the shadow keeps following.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 
-execute=0; follow_check=1; drain_timeout=1800
+execute=0; follow_check=1; drain_timeout=1800; rehearsal=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --execute) execute=1; shift ;;
+    --rehearsal) rehearsal=1; execute=1; shift ;;
     --yes) export AV2_YES=1; shift ;;
     --no-follow-check) follow_check=0; shift ;;
     --drain-timeout) drain_timeout=$2; shift 2 ;;
@@ -49,6 +58,7 @@ problems=()
 in_quiet_window && problems+=("inside a quiet window ($AV2_QUIET_WINDOWS UTC)")
 in_deploy_minutes && problems+=("inside the deploy-forbidden minutes (:02-:08)")
 for u in atomicdb-v2-follow atomicdb-v2-web; do
+  [ "$rehearsal" = 1 ] && [ "$u" = atomicdb-v2-web ] && continue
   "$AV2_SYSTEMCTL" is-active --quiet "$u" || problems+=("$u is not active")
 done
 "$AV2_SYSTEMCTL" is-active --quiet atomicdb-v2 && problems+=("atomicdb-v2 is running: before the cut-over the follower owns the store")
@@ -56,8 +66,10 @@ status=$(admin GET /status 2>/dev/null || true)
 [ -n "$status" ] || { problems+=("the follower's listener does not answer on $AV2_ADMIN_LISTEN"); status="{}"; }
 cursor() { "$AV2_BIN/av2-ops" follow-cursor --store "$AV2_DB" | json_get "cursor.$1.last"; }
 mode=$(readlink "${AV2_NGINX_MODE_LINK:-/etc/nginx/conf.d/atomicdb-mode.conf}" 2>/dev/null || true)
-case "$mode" in */v1.conf) ;; *) problems+=("nginx mode is '${mode:-unset}', not v1 (install.sh sets it)") ;; esac
-"$AV2_NGINX" -t -q 2>/dev/null || problems+=("nginx -t fails")
+if [ "$rehearsal" = 0 ]; then
+  case "$mode" in */v1.conf) ;; *) problems+=("nginx mode is '${mode:-unset}', not v1 (install.sh sets it)") ;; esac
+  "$AV2_NGINX" -t -q 2>/dev/null || problems+=("nginx -t fails")
+fi
 newest=$(find "${AV2_BACKUP_ROOT:-/var/lib/atomicdb-v2/backup}" -mindepth 2 -maxdepth 2 -name backup.json -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1)
 if [ -z "$newest" ] || [ $(( $(date +%s) - ${newest%.*} )) -gt 93600 ]; then
   problems+=("no v2 graph copy younger than 26 h (backup.sh)")
@@ -78,7 +90,9 @@ mem_days=$(python3 -c 'import sys; cap, cur, g = float(sys.argv[1]), int(sys.arg
   "${AV2_MEM_CAP_GB:-24}" "$mem_b" "${AV2_MEM_GROWTH_GB_PER_DAY:-0.5}")
 log "memory: $((mem_b / 1073741824)) GiB now, cap ${AV2_MEM_CAP_GB:-24} GiB, ~${mem_days} days of headroom at ${AV2_MEM_GROWTH_GB_PER_DAY:-0.5} GB/day"
 [ "$mem_days" -ge "${AV2_MEM_MIN_DAYS:-30}" ] || problems+=("memory: ~${mem_days} days before MemoryHigh (${AV2_MEM_CAP_GB:-24} GiB); raise the cap or plan the next box first")
-"$AV2_CURL" -fsS -o /dev/null --max-time 10 "http://${AV2_WEB_LISTEN:-127.0.0.1:8090}/atomicdb/" || problems+=("av2-web does not answer /atomicdb/")
+if [ "$rehearsal" = 0 ]; then
+  "$AV2_CURL" -fsS -o /dev/null --max-time 10 "http://${AV2_WEB_LISTEN:-127.0.0.1:8090}/atomicdb/" || problems+=("av2-web does not answer /atomicdb/")
+fi
 follow=$(cursor job 2>/dev/null || true)
 if [ "$follow_check" = 1 ] && [ -z "$follow" ]; then
   problems+=("no follower cursor in $AV2_DB's log: the follower (plan 7.4) must have run")
@@ -95,14 +109,21 @@ if [ "$execute" = 0 ]; then
 fi
 
 # ------------------------------------------------------------------ execute
-confirm "Cut AtomicDB over to v2 now?"
+if [ "$rehearsal" = 1 ]; then confirm "Rehearse the cut-over (v1 and nginx untouched)?"; else confirm "Cut AtomicDB over to v2 now?"; fi
 mkdir -p "$AV2_CUTOVER_DIR"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 record="$AV2_CUTOVER_DIR/cutover-$stamp.json"
+[ "$rehearsal" = 1 ] && record="$AV2_CUTOVER_DIR/cutover-rehearsal-$stamp.json"
 stopped=""
 switched=0
 writer_started=0
 abort() {
+  if [ "$rehearsal" = 1 ]; then
+    log "rehearsal failed: writer stopped, follower started again (v1 and nginx were never touched)"
+    "$AV2_SYSTEMCTL" stop atomicdb-v2 || true
+    "$AV2_SYSTEMCTL" start atomicdb-v2-follow || log "could not restart the follower"
+    return
+  fi
   [ "$switched" = 1 ] && { log "failed after the switch: nginx is on v2; the way back is rollback.sh --record $record"; return; }
   log "ABORT: nginx back to v1, v1's units restarted"
   "$here/switch-nginx.sh" v1 --no-check || log "could not switch nginx back: do it by hand"
@@ -115,20 +136,24 @@ abort() {
 on_exit() { [ "$1" -eq 0 ] || abort; }
 trap 'on_exit $?' EXIT
 
-log "1/8 nginx -> maint-v1"
-"$here/switch-nginx.sh" maint-v1
-log "2/8 v1's other writers stop (selector, planner, timers), then v1 drains (open jobs and seeds to 0, up to ${drain_timeout}s)"
 ingest_active=$(active_units "$V1_INGEST_UNITS")
 other_active=$(active_units "$V1_OTHER_WRITERS")
-for u in $other_active; do
-  "$AV2_SYSTEMCTL" stop "$u"; stopped="$stopped $u"
-done
-wait_until "$drain_timeout" "v1 drained" v1_drained
-log "3/8 v1's ingest units stop"
-for u in $ingest_active; do
-  "$AV2_SYSTEMCTL" stop "$u"; stopped="$stopped $u"
-done
-v1_drained || die "v1 took input after the drain"
+if [ "$rehearsal" = 1 ]; then
+  log "1-3/8 rehearsal: nginx, the drain and v1's units untouched (v1 open jobs $(v1_open_jobs), seeds $(v1_seeds); would stop: $other_active $ingest_active)"
+else
+  log "1/8 nginx -> maint-v1"
+  "$here/switch-nginx.sh" maint-v1
+  log "2/8 v1's other writers stop (selector, planner, timers), then v1 drains (open jobs and seeds to 0, up to ${drain_timeout}s)"
+  for u in $other_active; do
+    "$AV2_SYSTEMCTL" stop "$u"; stopped="$stopped $u"
+  done
+  wait_until "$drain_timeout" "v1 drained" v1_drained
+  log "3/8 v1's ingest units stop"
+  for u in $ingest_active; do
+    "$AV2_SYSTEMCTL" stop "$u"; stopped="$stopped $u"
+  done
+  v1_drained || die "v1 took input after the drain"
+fi
 log "4/8 v1 high-water marks"
 max_job=$(v1_sql "SELECT coalesce(max(id),0) FROM atomicdb_ingestjob")
 max_task=$(v1_sql "SELECT coalesce(max(id),0) FROM atomicdb_analysistask")
@@ -149,6 +174,9 @@ fi
 log "6/8 the follower stops, the writer starts on the same store"
 "$AV2_SYSTEMCTL" stop atomicdb-v2-follow
 writer_started=1
+# The follower runs as root (it needs `sudo -u postgres psql`), the writer as
+# atomicdb-v2: hand it the store (a few dozen files).
+chown -R atomicdb-v2:atomicdb-v2 "$AV2_DB"
 "$AV2_SYSTEMCTL" start atomicdb-v2
 wait_until 120 "the writer answers /status" sh -c "$AV2_CURL -fsS http://$AV2_ADMIN_LISTEN/status >/dev/null"
 v2_seq=$(admin GET /status | json_get last_seq)
@@ -163,6 +191,14 @@ json.dump({"cutover_utc": "$stamp", "v2_seq": int("$v2_seq"),
            "follow_checked": $( [ "$follow_check" = 1 ] && echo True || echo False )},
           open(sys.argv[1], "w"), indent=2)
 EOF
+if [ "$rehearsal" = 1 ]; then
+  log "7/8 rehearsal: no switch. /status: $(admin GET /status | tr -d '\n')"
+  "$AV2_SYSTEMCTL" stop atomicdb-v2
+  writer_started=0
+  "$AV2_SYSTEMCTL" start atomicdb-v2-follow
+  log "rehearsal done: record $record; the writer stopped, the follower follows again"
+  exit 0
+fi
 ln -sfn "$record" "$AV2_CUTOVER_DIR/latest.json"
 log "7/8 nginx -> v2"
 "$here/switch-nginx.sh" v2

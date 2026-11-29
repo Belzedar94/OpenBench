@@ -447,6 +447,66 @@ On production, before the real cut-over (owner's go for each):
 5. The rollback drill: after a real cut-over, `rollback.sh --execute` in
    the first hours, while v1 is warm; or on a staging copy.
 
+### 11.1 Rehearsal on the box (`deploy/rehearsal/onbox.sh`)
+
+On production itself, without touching v1 or nginx; it also prepares the
+cut-over's store for real (the store it loads and follows is the store the
+writer opens on the day):
+
+| Step | What | Safety |
+|---|---|---|
+| `fetch` | newest `pgdump` snapshot -> `$AV2_HOME/rehearsal/atomicdb-pg.dump` (`restic --no-lock dump`, size and `PGDMP` checked) | 1 GB cap, nice 19, idle I/O; needs the dump + 60 GB free |
+| `load` | `av2-load --pgdump` into `$AV2_DB` (refuses a non-empty store), `av2-check --pgdump --sample-ppm 1000` | 20 GB / 8 GB caps, idle I/O |
+| `perf` | `av2-perf` on an online copy: backup time at full scale, explorer read latency (1 and 8 readers, with a writer at full speed), recovery; copy deleted | 16 GB cap |
+| `follow` | `atomicdb-v2-follow` (hybrid, `--host local`: psql through sudo, no ssh) from the dump's ids, until fewer than 100 ids behind | the unit's own caps (MemoryHigh 24 GB) |
+| `backup` | `backup.sh --no-restic` (the follower's listener takes the copy), `restore-drill.sh --from` it | as in production |
+| `cutover` | `cutover.sh --rehearsal`: v1's marks (read-only), follower to the marks, follower stops, store handed to the writer's user, writer starts on it, record `cutover-rehearsal-*.json`, `/status`, writer stops, follower starts again | v1 and nginx untouched |
+| `rollback` | `rollback.sh --dry-run` from a seq before the rehearsal: export from the log files only (`--no-graph`, safe beside the follower), v1's replay `--dry-run` (lookups only); the follower's own landings, already in v1, must all be `duplicate` | read-only |
+
+Every step refuses 04:30-07:15 UTC; `onbox.sh status` shows where things are;
+`onbox.sh cleanup` deletes the dump file.  The follower then keeps running as
+the on-box shadow until the cut-over.
+
+### 11.2 Preparers on Linux
+
+The preparer pool (stage (a) outside the writer) was measured on the tower
+(`docs/landing.md` 7, `docs/proofs-perf.md`): Windows' heap and the C++
+library's locale lock limited it to 4-6 threads.  On the static musl build
+the C++ library allocates through musl's malloc whatever Rust uses, so the
+`perf-bins` job builds the two benchmarks (`proof_threads`, `prepare_threads`)
+with musl's malloc, mimalloc for Rust, and mimalloc overriding malloc for the
+whole binary (`--features mimalloc-override`), measured on production at
+4/6/8/12 threads (29-Nov-2026, 15:52 UTC, load average 12-22 from v1):
+
+| Allocator | landings prepared/s, 1 / 4 / 6 / 8 / 12 threads | proof steps/s, 1 / 4 / 6 / 8 / 12 threads | peak RSS |
+|---|---|---|---:|
+| musl malloc | 1,609 / 1,627 / 1,537 / 1,313 / 1,272 | 45,776 / 40,973 / 32,276 / 32,853 / 30,753 | 96 MB |
+| mimalloc, Rust only | 1,165 / 1,415 / 1,164 / 1,073 / 1,432 | 41,142 / 47,101 / 53,363 / 39,052 / 44,975 | 119 MB |
+| **mimalloc for the whole binary** | **4,129 / 10,623 / 12,756 / 13,013 / 11,277** | **83,249 / 262,350 / 411,152 / 384,849 / 440,923** | 126 MB |
+
+- On musl the C++ library's allocations serialise every preparer (system
+  time above user time; the threads wait for musl's malloc lock).  Mimalloc
+  as Rust's allocator alone changes nothing: the C++ side still uses musl.
+- With mimalloc replacing malloc everywhere: 2.6x faster on one thread,
+  3.1x the preparation and 4.9x the proofs at 6 threads.
+- **Decisions taken here**: `av2-server` and `av2-follow` are built with
+  `--features av2-server/mimalloc-override` in the release (CI fails if
+  `mi_malloc` is missing from either binary); the preparer pool is 6 threads
+  on production's 12 (`AV2_FOLLOW_ARGS`, and the writer's preparers when it
+  takes the worker protocol).  Production's need (`fullscale.md` 10, about
+  130,000 proof steps/s) is met by 4 threads with room to spare.
+
+**fsync and group commit on production's disk** (installed release
+7723cbb, 29-Nov 15:44 UTC, scratch store, load average 15-21):
+
+| Clients | inputs/s | mean batch | fsync mean | submit-to-visible mean |
+|---:|---:|---:|---:|---:|
+| 1 | 98 | 1 | 9.1 ms | 10.2 ms |
+| 16 | 682 | 8 | 10.2 ms | 23.3 ms |
+| 64 | 1,780 | 32 | 12.8 ms | 35.8 ms |
+| 64, real batch pipeline | 1,547 | 32 | 12.2 ms | 41.2 ms |
+
+Production's peak is about 13 searches a second: more than 100x headroom.
 ## 12. Results
 
 **Rehearsal of 28-Nov-2026 on the tower** (`rehearse.ps1`, all ten steps
@@ -556,3 +616,30 @@ Proposal, in order (each needs the owner's go; measure 1 first):
    those of processes that no longer exist on this host) and retry the
    `restic backup` once after 10 minutes on "repository is already locked".4. Not proposed: `--format=directory -j N` (parallel, but needs the local
    dump space that disk1128 freed).
+
+## 14. Community announcement (draft for the owner)
+
+For the owner to edit and post (Discord #announcements of the AtomicDB
+category; API changes are announced before they ship, as agreed after #222).
+Nothing here is posted by an agent.
+
+> **AtomicDB moves house on Tuesday**
+>
+> On Tuesday 1 December, during the day (UTC), AtomicDB switches from its old
+> Django + Postgres backend to v2: one Rust service built for this tree and
+> nothing else.
+>
+> - **A few minutes of maintenance.** Workers get a "maintenance" answer and
+>   retry on their own; the explorer and the API keep answering. Don't restart
+>   anything.
+> - **Same URLs, same API, same worker.** No update needed, with one exception:
+>   worker builds older than July (no lease tokens) are asked to update.
+> - **Faster.** The explorer reads the tree from memory instead of asking a
+>   database twenty questions per page.
+>
+> If a number moved or a page looks wrong afterwards, post the position link in
+> #bugs. The old house stays standing for four weeks and every result sent to
+> the new one can be replayed into it, so nothing you compute is lost either
+> way.
+>
+> The House always wins. It just moved to a bigger building.

@@ -67,9 +67,11 @@ jobs:
           restore-keys: av2-musl-
       - name: Build the static binaries
         run: |
-          # av2-server with the site in the writer's process (--web ADDR, docs/web.md).
+          # av2-server with the site in the writer's process (--web ADDR, docs/web.md),
+          # and mimalloc for the whole binary (musl's malloc serialises the
+          # preparers: docs/ops.md 11.2).
           cargo build --release --locked --target "$TARGET" \
-            -p av2-server -p av2-ops -p av2-tools -p av2-compat -p av2-web --bins --features av2-server/web
+            -p av2-server -p av2-ops -p av2-tools -p av2-compat -p av2-web --bins --features av2-server/web,av2-server/mimalloc-override
       - name: C++ readiness (av2-chess links statically against musl)
         continue-on-error: true
         run: cargo test --release --locked --target "$TARGET" -p av2-chess --no-run
@@ -85,6 +87,8 @@ jobs:
             if readelf -d "$b" 2>/dev/null | grep -q NEEDED; then echo "$b needs shared libraries"; exit 1; fi
           done
           ls -l
+          # The preparers need mimalloc for the whole binary (docs/ops.md 11.2).
+          for b in av2-server av2-follow; do grep -q mi_malloc "$b" || { echo "$b is not built with mimalloc"; exit 1; }; done
           ./av2-ops create --db /tmp/smoke --rehearsal
           ./av2-server --db /tmp/smoke --listen 127.0.0.1:0 --bench-secs 2 --clients 4
           ./av2-ops restore-verify --db /tmp/smoke --structure --digest
