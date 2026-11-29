@@ -12,7 +12,7 @@
 //!             [--shadow-keep-days 14]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
-//!            [--mode b|a] [--preparers 4] [--snapshot-secs 600]
+//!            [--mode b|a] [--preparers 4] [--snapshot-secs 600] [--rewind-edges-to N]
 //! ```
 //!
 //! **Mode (b)** (the default): v1's ingest jobs land through the real
@@ -21,7 +21,7 @@
 //! `atomicdb_analysistask` row of its task, read by key in the same poll, for
 //! v1-exact attribution, and v1's trusted accounts) and lands as
 //! `PipelineInput::Search`; v1's edges are a check, not a copy.  The writer's
-//! state outside the graph (queue, pending landings, claim book, trust) is
+//! state outside the graph (queue, pending landings, claim book) is
 //! restored from `<store>/snapshots/` plus the frames after it, and kept
 //! there by a snapshot thread (`av2_server::restart`).
 //!
@@ -518,6 +518,16 @@ fn main() {
             }
         }
     };
+    // Mode (a) only: copy again the edges from N on (edges are idempotent there),
+    // e.g. a window that ran in mode (b).
+    if let Some(n) = a.get("rewind-edges-to").and_then(|v| v.parse::<u64>().ok())
+        && !mode_b
+        && n < cur.edge.last
+    {
+        eprintln!("rewinding the edge cursor from {} to {n}", cur.edge.last);
+        cur.edge.last = n;
+        cur.edge.holes.clear();
+    }
     eprintln!("follow from edge {} job {} event {} (poll {})", cur.edge.last, cur.job.last, cur.event.last, cur.polls);
 
     let cfg = Config { durable: true, ..Config::default() };

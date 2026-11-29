@@ -2,8 +2,8 @@
 //! restart does not read the whole log.
 //!
 //! The rules hold state the graph does not: the queue, the claims accepted
-//! and not landed ([`PendingLandings`]), the claim book (CLM-4.1) and the
-//! trust set.  Each is rebuilt from facts of the log (`recovery`), which is
+//! and not landed ([`PendingLandings`]) and the claim book (CLM-4.1).  (The
+//! people tables, trust included, have their own restore: `people.rs`.)  Each is rebuilt from facts of the log (`recovery`), which is
 //! correct from an empty start but reads every frame.  [`RestartState`] is
 //! that rebuild at a frame `seq`, written to `<store>/snapshots/` (a JSON
 //! document and the queue's own snapshot bytes, both named for `seq`, written
@@ -22,12 +22,11 @@
 //! (`Lander::recover`).
 
 use crate::pipeline::{PENDING_CLAIM_FACT, PipelineRules};
-use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book, trust_of};
+use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book};
 use av2_closure::claims::ClaimBook;
 use av2_facts::Fact;
 use av2_queue::QueueState;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,8 +41,6 @@ pub struct RestartState {
     pub seq: u64,
     pub pending: PendingLandings,
     pub claim_book: ClaimBook,
-    /// The `trust_change.v1` facts in log order (a handful).
-    pub trust: Vec<Value>,
     #[serde(skip)]
     pub queue: Option<QueueState>,
 }
@@ -51,7 +48,7 @@ pub struct RestartState {
 impl RestartState {
     /// The state before any frame, with `queue` as the empty queue.
     pub fn empty(queue: QueueState) -> RestartState {
-        RestartState { seq: 0, pending: PendingLandings::default(), claim_book: ClaimBook::new(), trust: Vec::new(), queue: Some(queue) }
+        RestartState { seq: 0, pending: PendingLandings::default(), claim_book: ClaimBook::new(), queue: Some(queue) }
     }
 
     fn dir(store: &Path) -> PathBuf {
@@ -121,14 +118,6 @@ impl RestartState {
         if facts.iter().any(|f| matches!(f, Fact::Opaque(o) if o.kind == PENDING_CLAIM_FACT)) {
             self.claim_book = replay_claim_book(std::mem::take(&mut self.claim_book), facts);
         }
-        for f in facts {
-            if let Fact::Opaque(o) = f
-                && o.kind == "trust_change.v1"
-                && let Ok(v) = serde_json::from_str::<Value>(&o.data.0)
-            {
-                self.trust.push(v);
-            }
-        }
         if let Some(q) = self.queue.as_mut() {
             av2_queue::fact::replay(q, facts).map_err(|e| format!("queue facts of frame {seq}: {e}"))?;
         }
@@ -167,11 +156,6 @@ impl RestartState {
             rules.queue = q;
         }
         rules.claim_book = self.claim_book;
-        for v in &self.trust {
-            if let Some(c) = trust_of(v) {
-                rules.trust.apply(&c);
-            }
-        }
     }
 }
 
@@ -213,8 +197,14 @@ mod tests {
     use crate::{Service, ServiceConfig};
     use av2_store::{Config, Store};
 
-    fn trust_input(name: &str) -> crate::pipeline::PipelineInput {
-        crate::pipeline::PipelineInput::Trust(av2_closure::trust::TrustChange::Add { username: name.into() })
+    /// A claim of the claim book, created (as the landing logs it).
+    fn claim_input(id: u64) -> crate::pipeline::PipelineInput {
+        let c = serde_json::json!({"op": "created", "id": id, "position": id, "parent": 0, "task": null, "account": "mallory",
+            "engine_sha": "", "kind": "MATE", "winner": "WHITE", "pv": "e2e4", "created": 1, "resolved": null, "resolution": null});
+        crate::pipeline::PipelineInput::Facts(vec![Fact::Opaque(av2_facts::Opaque {
+            kind: PENDING_CLAIM_FACT.into(),
+            data: av2_facts::RawJson(c.to_string()),
+        })])
     }
 
     #[test]
@@ -231,27 +221,27 @@ mod tests {
         let store = Store::create(d.path(), cfg.clone()).unwrap();
         let rules = PipelineRules::with_defaults(av2_model::PosId(0));
         let svc: Arc<Service<_, _>> = Service::start(store, rules, ServiceConfig::default()).unwrap();
-        svc.submit_wait(trust_input("alice")).unwrap();
+        svc.submit_wait(claim_input(1)).unwrap();
         drop(svc.shutdown());
         let q = || QueueState::new(av2_queue::QueueConfig::default());
         let st = RestartState::load(d.path(), q).unwrap();
-        assert_eq!(st.trust.len(), 1);
+        assert_eq!(st.claim_book.claims.len(), 1);
         let seq = st.seq;
         st.write(d.path()).unwrap();
         // More frames after the snapshot.
         let store = Store::open(d.path(), cfg).unwrap();
         let svc: Arc<Service<_, _>> =
             Service::start(store, PipelineRules::with_defaults(av2_model::PosId(0)), ServiceConfig::default()).unwrap();
-        svc.submit_wait(trust_input("bob")).unwrap();
+        svc.submit_wait(claim_input(2)).unwrap();
         drop(svc.shutdown());
         let st = RestartState::load(d.path(), q).unwrap();
         assert!(st.seq > seq, "the frames after the snapshot are replayed");
-        assert_eq!(st.trust.len(), 2);
+        assert_eq!(st.claim_book.claims.len(), 2);
         let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
         st.install(&mut rules);
-        assert!(rules.trust.account_trusted("alice") && rules.trust.account_trusted("bob"));
+        assert_eq!(rules.claim_book.open_on(av2_model::PosId(2)).len(), 1);
         // A snapshot without its queue file is skipped.
         std::fs::remove_file(d.path().join(SNAPSHOT_DIR).join(format!("queue-{seq}.bin"))).unwrap();
-        assert_eq!(RestartState::load(d.path(), q).unwrap().trust.len(), 2, "rebuilt from the log instead");
+        assert_eq!(RestartState::load(d.path(), q).unwrap().claim_book.claims.len(), 2, "rebuilt from the log instead");
     }
 }

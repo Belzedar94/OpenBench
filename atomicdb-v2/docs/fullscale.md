@@ -312,7 +312,7 @@ and the climbs' throughput then depend on the disk.  To decide (owner):
   landing of the same poll creates is prepared again after it (three rounds);
   one whose position v2 does not have is logged (`v1.job_unknown_position`).
 - **Trust.** v1's `atomicdb_trustedaccount` list is read every poll; a name
-  the writer does not trust yet becomes `PipelineInput::Trust` (logged).
+  the writer does not trust yet becomes a people `TrustAdd` meta op (logged).
 - **Edges** are a check: after the poll's landings, the parent, the child and
   the edge must be in the graph; a miss is checked once more at the next poll
   and then counted (`follow_b` report line: present, missing parent, child,
@@ -323,7 +323,7 @@ and the climbs' throughput then depend on the disk.  To decide (owner):
   (`SEARCH_LANDED` facts later in the log) are not landed again
   (`mirror::last_cursor_and_landed`).
 - **Writer state** (`av2_server::restart`): the queue, the pending landings,
-  the claim book and the trust set are restored from `<store>/snapshots/`
+  and the claim book are restored from `<store>/snapshots/`
   (`restart-<seq>.json` + `queue-<seq>.bin`, the two newest kept) plus the
   frames after it; a thread rebuilds the same state from the log every
   `--snapshot-secs` (600) and once at exit and writes the snapshot.  `av2-server`

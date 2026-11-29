@@ -2,8 +2,8 @@
 //! pipeline; v1's edges are checked against what the landings built.
 //!
 //! Per poll (`ModeB::apply_poll`):
-//! 1. v1's trusted accounts that the writer does not trust yet become
-//!    `PipelineInput::Trust` (logged, so a restart rebuilds them);
+//! 1. v1's trusted accounts that the writer does not trust yet become a
+//!    people `TrustAdd` meta op (logged, so a restart rebuilds them);
 //! 2. every job not landed yet is prepared outside the writer by a bounded
 //!    pool (`threads`, 4 by default: the chess library's lock contention
 //!    makes more threads slower) with `av2_landing::v1job::prepare_job`
@@ -117,8 +117,9 @@ impl ModeB {
     pub fn sync_trusted(&mut self, names: &[String]) -> Result<(), String> {
         for n in names {
             if !n.is_empty() && !self.trusted.contains(n) {
-                let r = self.svc.submit_wait(PipelineInput::Trust(av2_closure::trust::TrustChange::Add { username: n.clone() }));
-                r?;
+                let op = av2_facts::meta::MetaOp::TrustAdd { username: n.clone(), note: "v1 TrustedAccount (follower)".into() };
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                self.svc.submit_wait(PipelineInput::People(Box::new(crate::people::PeopleInput::Meta { now, op })))?;
                 self.trusted.insert(n.clone());
                 self.counts.trust_added += 1;
             }
