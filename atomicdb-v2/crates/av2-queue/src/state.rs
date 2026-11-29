@@ -298,6 +298,10 @@ impl QueueState {
     pub fn ping(&self, machine: &str, user: &str) -> Option<&Ping> {
         self.pings.get(&(machine.to_string(), user.to_string()))
     }
+    /// Every `WorkerPing`, keyed `(machine, account)` (api/my-workers).
+    pub fn pings(&self) -> impl Iterator<Item = (&(String, String), &Ping)> {
+        self.pings.iter()
+    }
     pub fn pref(&self, account: &str) -> Pref {
         self.prefs.get(account).cloned().unwrap_or_default()
     }

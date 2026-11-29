@@ -102,6 +102,8 @@ pub enum PipelineInput {
     /// A click or a page view that writes (POS-3).
     Door(Box<crate::landing::Door>),
     Queue(Box<av2_queue::Input>),
+    /// A write door of the public API (`door.rs`): seed + request, ...
+    Api(Box<crate::door::DoorInput>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -123,6 +125,7 @@ pub enum PipelineOutput {
     /// EXP-2.7: the position was closed when the landing came.
     AlreadyClosed,
     Queue(av2_queue::Output),
+    Api(Box<crate::door::DoorOutput>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -329,7 +332,7 @@ pub fn synthetic(g: &mut dyn GraphWrite, seed: u64, now: Ms) -> Result<PreparedL
 }
 
 impl PipelineRules {
-    fn queue_apply(&mut self, g: &dyn GraphWrite, input: &av2_queue::Input, facts: &mut Vec<Fact>) -> av2_queue::Output {
+    pub(crate) fn queue_apply(&mut self, g: &dyn GraphWrite, input: &av2_queue::Input, facts: &mut Vec<Fact>) -> av2_queue::Output {
         let env = GraphEnv::new(g);
         let applied = self.queue.apply(input, &env, &mut NoRefill);
         if !applied.deltas.is_empty() || !applied.events.is_empty() {
@@ -597,7 +600,7 @@ impl PipelineRules {
     }
 
     /// A click or a page view that writes (POS-3), then its climb.
-    fn door(
+    pub(crate) fn door(
         &mut self,
         g: &mut dyn GraphWrite,
         d: &crate::landing::Door,
@@ -680,6 +683,10 @@ impl Rules for PipelineRules {
                 PipelineInput::Queue(q) => {
                     now = now.max(q.now());
                     PipelineOutput::Queue(self.queue_apply(g, q, facts))
+                }
+                PipelineInput::Api(d) => {
+                    now = now.max(d.now());
+                    PipelineOutput::Api(Box::new(self.api_door(g, d, facts, &mut calls)?))
                 }
             };
             out.push(o);
