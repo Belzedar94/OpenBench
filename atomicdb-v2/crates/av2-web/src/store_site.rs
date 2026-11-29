@@ -233,7 +233,70 @@ impl StoreSite {
         let q = self.queue.as_ref()?.read().ok()?;
         Some(f(&q.state))
     }
+
+    /// v1 `contributors._queue_rows` / `present_queue` rows, in one store
+    /// snapshot: each line labelled ([`label`]), the waiting rows' place
+    /// from the queue copy (`queue_ahead_pair` + 1).  The opening of a
+    /// waiting line needs the opening catalogue, which the web side does
+    /// not hold yet: left empty.
+    fn present_lists(
+        &self,
+        lists: &av2_projection::query::QueueLists,
+        now_ms: i64,
+    ) -> (Vec<ProfileTask>, Vec<ProfileTask>, Vec<ProfileTask>) {
+        let now = now_ms / 1000;
+        let ago = |ms: Option<i64>| ms.map(|t| crate::time::ago(t / 1000, now)).unwrap_or_default();
+        self.reader.read(|v| {
+            let q = self.queue.as_ref().and_then(|q| q.read().ok());
+            let env = av2_queue::GraphEnv::new(v);
+            let base = |t: &av2_projection::query::TaskRow| {
+                let key = t.key.clone().unwrap_or_default();
+                let l = label(v, &key, &t.route, "the start position");
+                ProfileTask { key, play: l.play, san: l.san, full: l.full, budget: t.budget_nodes, task_id: t.id, ..Default::default() }
+            };
+            let leased = lists
+                .leased
+                .iter()
+                .map(|t| ProfileTask { machine: t.machine.clone(), since: ago(t.leased_at), quiet: t.quiet(now_ms), ..base(t) })
+                .collect();
+            let pending = lists
+                .pending
+                .iter()
+                .map(|t| ProfileTask {
+                    place: q.as_ref().and_then(|q| q.state.queue_ahead(t.id, now_ms, &env)).map(|(ahead, _)| ahead as u32 + 1),
+                    when: ago(Some(t.request_time())),
+                    backers: t.backers,
+                    background: t.background,
+                    ..base(t)
+                })
+                .collect();
+            let done = lists.done.iter().map(|t| ProfileTask { nodes: t.nodes_searched, when: ago(t.completed), ..base(t) }).collect();
+            (leased, pending, done)
+        })
+    }
 }
+
+/// A line's labels as v1 `_presented` gives them: the declared route when
+/// it still validates (and then `play` carries it), else the canonical line
+/// (`av2_view::lineage`); `fallback` when neither has a move.
+struct Label {
+    play: String,
+    san: String,
+    full: String,
+}
+
+fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str) -> Label {
+    use av2_view::lineage::{PREVIEW_PLIES, line_reading, route_reading};
+    if let Some(r) = route_reading(v, route, key, PREVIEW_PLIES, None).filter(|r| !r.preview.is_empty()) {
+        return Label { play: route.to_string(), san: r.preview, full: r.full };
+    }
+    match StoreSite::lookup(v, key).and_then(|id| line_reading(v, id, PREVIEW_PLIES, None)).filter(|r| !r.preview.is_empty()) {
+        Some(r) => Label { play: String::new(), san: r.preview, full: r.full },
+        None => Label { play: String::new(), san: fallback.to_string(), full: fallback.to_string() },
+    }
+}
+
+impl StoreSite {}
 
 /// What the rules read besides the graph (`av2_view::source::ViewSource`):
 /// the deepest search from the queue copy, pn/dn of the active campaign,
@@ -559,26 +622,210 @@ impl SiteRead for StoreSite {
         self.rest.milestones()
     }
 
+    /// Projection (`MetaReader::campaigns("PROPOSED")`, most voted first).
+    /// The reach and the root's proof numbers (v1 `proposed_campaigns.stored`)
+    /// are a walk of the campaign's subtree: not measured here yet, so the
+    /// rows render without them.
     fn campaigns(&self) -> Vec<CampaignRow> {
-        self.rest.campaigns()
+        let Some(m) = &self.meta else { return self.rest.campaigns() };
+        m.campaigns("PROPOSED")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| CampaignRow {
+                id: c.id,
+                root_key: c.root_key,
+                title: c.name,
+                line_shown: c.line_san,
+                proposed_by: c.proposed_by,
+                votes: c.votes,
+                reach: None,
+                proof: None,
+            })
+            .collect()
     }
 
-    fn notices(&self, user_id: i64) -> Notices {
-        self.rest.notices(user_id)
+    /// Projection (`MetaReader::notices`), each row labelled from its route
+    /// or the canonical line (v1 `notifications.presented`).
+    fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices {
+        let Some(m) = &self.meta else { return self.rest.notices(user_id, username, limit) };
+        let Ok(n) = m.notices(username, limit) else { return Notices::default() };
+        let now = now_ms() / 1000;
+        let rows = self.reader.read(|v| {
+            n.rows
+                .iter()
+                .map(|r| {
+                    let l = label(v, &r.key, &r.route, "the start position");
+                    Notice {
+                        key: r.key.clone(),
+                        play: l.play,
+                        san: l.san,
+                        full: l.full,
+                        ago: crate::time::ago(r.created / 1000, now),
+                        seen: r.seen,
+                    }
+                })
+                .collect()
+        });
+        Notices { unseen: n.unseen.min(u64::from(u32::MAX)) as u32, rows }
     }
 
-    /// TODO: from the queue copy (`Task.requested_by`/`also`,`queue_ahead`); fixture until the wording of v1's present_queue is ported.
+    /// Projection (`MetaReader::account_queue` / `anonymous_queue`) worded as
+    /// v1's `present_queue` / `present_anonymous`, the places in the queue
+    /// from the queue copy.
     fn account_queue(&self, user: &str) -> Option<AccountQueue> {
-        self.rest.account_queue(user)
+        let Some(m) = &self.meta else { return self.rest.account_queue(user) };
+        let now_ms = now_ms();
+        let (lists, served_hour) = if user.is_empty() {
+            (m.anonymous_queue(now_ms).ok()?, None)
+        } else {
+            if !m.has_activity(user).ok()? {
+                return None;
+            }
+            let q = m.account_queue(user, now_ms).ok()?;
+            (q.queue, Some(q.served_hour))
+        };
+        let (leased, pending, done) = self.present_lists(&lists, now_ms);
+        let detail = |t: &ProfileTask, kind: u8| -> String {
+            match kind {
+                0 => {
+                    let mut s = format!("{} nodes on {}", crate::format::human(t.budget), t.machine);
+                    if !t.since.is_empty() {
+                        s.push_str(&format!(" \u{b7} started {}", t.since));
+                    }
+                    if t.quiet {
+                        s.push_str(" \u{b7} no recent heartbeat");
+                    }
+                    s
+                }
+                1 => {
+                    let mut s = format!("{} nodes", crate::format::human(t.budget));
+                    if !t.opening.is_empty() {
+                        s.push_str(&format!(" \u{b7} {}", t.opening));
+                    }
+                    if !t.when.is_empty() {
+                        s.push_str(&format!(" \u{b7} asked {}", t.when));
+                    }
+                    if t.backers > 0 {
+                        s.push_str(&format!(
+                            " \u{b7} {} more {} asked for this",
+                            t.backers,
+                            if t.backers == 1 { "person" } else { "people" }
+                        ));
+                    }
+                    if t.background {
+                        s.push_str(" \u{b7} background");
+                    }
+                    s
+                }
+                _ => {
+                    let when = if t.when.is_empty() { String::new() } else { format!(" \u{b7} {}", t.when) };
+                    format!("{} nodes{when}", crate::format::human(t.nodes))
+                }
+            }
+        };
+        let item = |t: &ProfileTask, kind: u8| QueueItem {
+            key: t.key.clone(),
+            play: t.play.clone(),
+            san: t.san.clone(),
+            full: t.full.clone(),
+            place: if kind == 1 { t.place } else { None },
+            detail: detail(t, kind),
+        };
+        let h = crate::format::human;
+        Some(AccountQueue {
+            user: user.to_string(),
+            waiting: Some(h(lists.waiting_total())),
+            running: Some(h(lists.running_total)),
+            served_hour: served_hour.map(h),
+            served_total: Some(h(lists.served_total())),
+            leased: leased.iter().map(|t| item(t, 0)).collect(),
+            pending: pending.iter().map(|t| item(t, 1)).collect(),
+            done: done.iter().map(|t| item(t, 2)).collect(),
+        })
     }
 
     fn live_request(&self, key: &str) -> Option<LiveRequest> {
         self.explorer(key, &[])?.live
     }
 
-    /// Projection (D7: `MetaReader::contributor`, labels from the graph).
+    /// Projection (`MetaReader::contributor`, v1 `contributors.present`),
+    /// labels from the graph (`av2_view::lineage`), places from the queue.
     fn contributor(&self, user: &str, every_worker: bool) -> Option<ContributorView> {
-        self.rest.contributor(user, every_worker)
+        let Some(m) = &self.meta else { return self.rest.contributor(user, every_worker) };
+        if !m.has_activity(user).ok()? {
+            return None;
+        }
+        let now_ms = now_ms();
+        let now = now_ms / 1000;
+        let c = m.contributor(user, now_ms, every_worker).ok()?;
+        let (leased, pending, done) = self.present_lists(&c.queue, now_ms);
+        let (workers, suggestions) = self.reader.read(|v| {
+            let workers = c
+                .workers
+                .iter()
+                .map(|w| ProfileWorker {
+                    machine: w.ping.machine.clone(),
+                    threads: w.ping.threads,
+                    hash_mb: w.ping.hash_mb,
+                    os: w.ping.os.clone(),
+                    build: w.ping.worker_build,
+                    online: w.online,
+                    seen: crate::time::ago(w.ping.last_seen / 1000, now),
+                    nodes_24h: w.nodes_24h,
+                    tasks_24h: w.tasks_24h,
+                    nodes_all: w.nodes_all,
+                    tasks_all: w.tasks_all,
+                    nps: w.nps,
+                    searches: w.searches,
+                    searching: w.searching.as_ref().map(|t| {
+                        let l = label(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position");
+                        Searching { key: t.key.clone().unwrap_or_default(), play: l.play, san: l.san, full: l.full, budget: t.budget_nodes }
+                    }),
+                })
+                .collect::<Vec<_>>();
+            let suggestions = c
+                .suggestions
+                .iter()
+                .map(|s| {
+                    let l = label(v, &s.key, "", "the start position");
+                    ProfileSuggestion {
+                        name: s.proposed_name.clone(),
+                        previous: s.previous_name.clone(),
+                        edit: s.kind == "EDIT",
+                        status: s.status.to_lowercase(),
+                        key: s.key.clone(),
+                        san: l.san,
+                        full: l.full,
+                        when: crate::time::ago(s.created / 1000, now),
+                    }
+                })
+                .collect::<Vec<_>>();
+            (workers, suggestions)
+        });
+        Some(ContributorView {
+            user: c.username.clone(),
+            requests_total: c.requests_total,
+            running_total: c.queue.running_total,
+            pending_more: c.queue.pending_more,
+            done_more: c.queue.done_more,
+            leased,
+            pending,
+            done,
+            workers,
+            workers_more: c.workers_more,
+            workers_total: c.workers_total,
+            nodes_24h: c.nodes_24h,
+            nodes_all: c.nodes_all,
+            tasks_all: c.tasks_all,
+            fleet_nodes_24h: c.fleet_nodes_24h,
+            fleet_share: c.fleet_share,
+            rank_24h: c.rank_24h.map(|r| Rank { rank: r.rank, of: r.of }),
+            rank_all: c.rank_all.map(|r| Rank { rank: r.rank, of: r.of }),
+            suggestions,
+            suggestions_more: c.suggestions_more,
+            first_at: c.first_at.map(|t| t / 1000),
+            spark: c.spark.iter().map(|&(day, n)| (day / 1000, n)).collect(),
+        })
     }
 
     fn account_named_any_case(&self, user: &str) -> Option<String> {
@@ -595,9 +842,74 @@ impl SiteRead for StoreSite {
         }
     }
 
-    /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`).
+    /// Queue copy (`Pref`, `Serving`, pings) + projection (`notify_ready`,
+    /// the campaigns a worker can follow), v1 `notification_settings` GET.
     fn account_settings(&self, user: &str) -> AccountSettings {
-        self.rest.account_settings(user)
+        let (Some(m), Some(queue)) = (&self.meta, &self.queue) else { return self.rest.account_settings(user) };
+        let Ok(q) = queue.read() else { return self.rest.account_settings(user) };
+        let q = &q.state;
+        let pref = q.pref(user);
+        let now = now_ms();
+        // `_worker_pings`: the account's machines (slot-free), most recently
+        // seen first, at most 30; then configured machines not seen lately.
+        let mut pings: Vec<(String, i64)> = q
+            .pings()
+            .filter(|((_, u), _)| u == user)
+            .map(|((machine, _), p)| (av2_queue::machine_base(machine).to_string(), p.last_seen))
+            .collect();
+        pings.sort_by_key(|p| std::cmp::Reverse(p.1));
+        let mut machines: Vec<(String, Option<i64>)> = Vec::new();
+        for (base, seen) in pings {
+            if !base.is_empty() && !machines.iter().any(|(m, _)| *m == base) && machines.len() < 30 {
+                machines.push((base, Some(seen)));
+            }
+        }
+        let mut configured: Vec<(String, av2_queue::Serving)> =
+            q.servings().filter(|((a, _), _)| a == user).map(|((_, machine), s)| (machine.clone(), s.clone())).collect();
+        configured.sort_by(|a, b| a.0.cmp(&b.0));
+        for (machine, _) in &configured {
+            if !machines.iter().any(|(m, _)| m == machine) {
+                machines.push((machine.clone(), None));
+            }
+        }
+        let recent_after = now - i64::from(crate::pages::settings::RECENT_DAYS) * 86_400_000;
+        let workers = machines
+            .into_iter()
+            .map(|(machine, seen)| {
+                let row = configured.iter().find(|(m, _)| *m == machine).map(|(_, s)| s);
+                SettingsWorker {
+                    mode: match row.map(|s| s.mode) {
+                        Some(av2_queue::WorkerMode::Server) => "server".into(),
+                        Some(av2_queue::WorkerMode::Personal) => "personal".into(),
+                        _ => String::new(),
+                    },
+                    campaign: row.and_then(|s| s.campaign).map(|c| c.to_string()).unwrap_or_default(),
+                    seen: seen.map(|t| crate::time::ago(t / 1000, now / 1000)).unwrap_or_default(),
+                    recent: seen.is_some_and(|t| t >= recent_after),
+                    machine,
+                }
+            })
+            .collect();
+        // `_campaign_choices`: the open campaigns, most voted first (the
+        // unsolved-root filter of v1 needs the graph's status of each root).
+        let mut campaigns: Vec<av2_projection::query::Campaign> =
+            ["ACTIVE", "PAUSED"].iter().filter_map(|st| m.campaigns(st).ok()).flatten().collect();
+        campaigns.sort_by(|a, b| b.votes.cmp(&a.votes).then(a.id.cmp(&b.id)));
+        campaigns.truncate(50);
+        AccountSettings {
+            user: user.to_string(),
+            notify_ready: m.notify_ready(user).unwrap_or(true),
+            lifo: pref.lifo_queue,
+            serve_order: match pref.serve_order {
+                av2_queue::ServeOrder::Queue => "queue".into(),
+                av2_queue::ServeOrder::Others => "others".into(),
+                av2_queue::ServeOrder::Own => "own".into(),
+            },
+            serve_for: pref.serve_for.join(", "),
+            serve_campaign: pref.serve_campaign.filter(|&c| c > 0),
+            campaigns: campaigns.into_iter().map(|c| (c.id as i64, c.name)).collect(),
+            workers,
+        }
     }
 
     /// The signed-in parts of the explorer, from the queue copy, read in one
@@ -744,6 +1056,52 @@ mod tests {
         assert!(clubs.iter().all(|c| c.members.is_empty()));
         let page = crate::pages::clubs::render(clubs, Some("1t")).unwrap();
         assert!(page.body.contains("Nobody has reached the 1T club yet."));
+        // The people pages: nobody has activity, no notice, no campaign.
+        assert!(site.contributor("Torom", false).is_none());
+        assert!(site.account_queue("Torom").is_none());
+        let anon = site.account_queue("").unwrap();
+        assert!(anon.leased.is_empty() && anon.pending.is_empty() && anon.done.is_empty());
+        assert_eq!(site.notices(1, "Torom", 10), Notices::default());
+        assert!(site.campaigns().is_empty());
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Campaign rows come from the projection, most voted first.
+    #[test]
+    fn campaigns_from_the_projection() {
+        use av2_facts::meta::{Meta, MetaOp};
+        let (s, dir) = store();
+        let db = dir.join("meta.sqlite");
+        let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
+        let root = av2_chess::root_key().to_hex();
+        let t0 = 1_795_856_400_000_i64;
+        let propose = |id: u64, name: &str| {
+            Meta::new(
+                t0,
+                MetaOp::CampaignPropose {
+                    id,
+                    name: name.into(),
+                    root: root.clone(),
+                    line_san: "1.Nf3".into(),
+                    state: "PROPOSED".into(),
+                    proposed_by: "eve".into(),
+                    proposed_token: "tok".into(),
+                    proposed_ip: String::new(),
+                },
+            )
+            .to_fact()
+        };
+        let vote =
+            |c: u64, tok: &str| Meta::new(t0 + 1, MetaOp::CampaignVote { campaign: c, token: tok.into(), name: String::new() }).to_fact();
+        p.apply_frame(1, &[propose(7, "Nf3 line"), propose(8, "Nc3 line")]).unwrap();
+        p.apply_frame(2, &[vote(8, "a"), vote(8, "b"), vote(7, "a")]).unwrap();
+        p.commit().unwrap();
+        drop(p);
+        let site = StoreSite::new(s.reader(), None, None, FixtureSite::load().unwrap()).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let rows = site.campaigns();
+        assert_eq!(rows.iter().map(|c| (c.id, c.title.as_str(), c.votes)).collect::<Vec<_>>(), [(8, "Nc3 line", 2), (7, "Nf3 line", 1)]);
+        assert_eq!((rows[0].root_key.as_str(), rows[0].line_shown.as_str(), rows[0].proposed_by.as_str()), (root.as_str(), "1.Nf3", "eve"));
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }

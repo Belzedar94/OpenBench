@@ -52,6 +52,8 @@ hydrate = [
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# Projection rows for the store-backed tests (`store_site.rs`).
+av2-facts = { path = "../av2-facts" }
 
 [dependencies]
 leptos = { version = "0.8.23", features = ["islands"] }

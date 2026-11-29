@@ -130,7 +130,25 @@ fn proof_view(p: &CampaignProof) -> impl IntoView + use<> {
     view! { <div class="campaign-stats dim campaign-proof">{inner}</div> }
 }
 
-pub fn campaigns(rows: Vec<CampaignRow>) -> Page {
+/// v1 `CAMPAIGN_MESSAGES`: what a campaign button did (`?campaign=`).
+pub fn campaign_message(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "ok" => "Thanks: your line is on the board and open to votes.",
+        "exists" => "That line was already proposed. Your vote counts on its row.",
+        "rate-limited" => "Daily proposal limit reached, try again tomorrow.",
+        "unknown-position" => "That position is not in the tree yet.",
+        "name-taken" => "That title is already in use. Pick another one.",
+        "voted" => "Vote counted.",
+        "already" => "You had already voted for that campaign.",
+        "activated" => "Campaign activated.",
+        "paused" => "Campaign paused.",
+        "done" => "Campaign closed.",
+        _ => return None,
+    })
+}
+
+pub fn campaigns(rows: Vec<CampaignRow>, status: Option<&str>) -> Page {
+    let message = status.and_then(campaign_message);
     let body = html(move || {
         let list = if rows.is_empty() {
             view! { <p class="dim">"No campaigns proposed yet. Open a line in the explorer and put it up from there."</p> }.into_any()
@@ -164,6 +182,7 @@ pub fn campaigns(rows: Vec<CampaignRow>) -> Page {
             <h2 id="campaigns">"Proposed campaigns"</h2>
             <p class="dim campaign-lede">"Every line anyone has put up, most voted first. The "<a href="/atomicdb/#campaigns">"overview"</a>
                 {format!(" shows only the {HOME_LIMIT} most voted; the most voted open line is the one the automatic queue works on.")}</p>
+            {message.map(|m| view! { <p class="campaign-status">{m}</p> })}
             {list}
         }
     });

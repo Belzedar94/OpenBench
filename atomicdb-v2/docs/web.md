@@ -54,7 +54,7 @@ Abbreviations in the cache column:
 | `campaigns/` | `campaigns` l.8959 | campaigns.html | anon (staff buttons) | none | waiting `Campaign`s, reach, root pn/dn | **ported** (step 2; staff buttons todo) |
 | `docs/`, `docs/<slug>/` | `docs`, `docs_page` l.10094 | docs.html, docs/*.html | anon | cache_page(30) + VC | constants only | **ported** (step 2: v1 bodies extracted by `pages/docs/extract.py`) |
 | `notifications/` | `notifications_page` l.8077 | notifications.html | login | none | `RequestNotification` (50) | **ported** (step 2), and the bell in every header |
-| `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | **ported** (step 4, GET; the form posts to Django) |
+| `notifications/settings/` | preferences.py:256 | notification_settings.html | login | none | `ContributorPref`, `WorkerServing`, pings, campaigns | **ported** (step 4 GET, step 6 POST) |
 | `suggestions/` | `suggestions` l.8004 | suggestions.html | approver | none | pending and resolved suggestions, flags, hidden names, routes | **ported** (step 4, GET; the forms post to Django) |
 | `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `fun/alice-atomic/play/<token>/` | funquests/views.py | funquests/*.html | anon / token | cache_page(30) | static, or `AliceGame` | **ported** (step 4) except `play/<token>/` and the game API (`AliceGame` rows) |
 | `method/`, `me/`, `user/<u>/queue/` | redirects | | | | | **ported** (step 3) |
@@ -74,12 +74,13 @@ them until v2 ports them, and the v2 pages post to the same URLs.
 | `goto/<key>/<uci>/` (GET) | anon | materialises the child and redirects |
 | `fen/` | anon | opening search or FEN/PGN jump; may create a Position |
 | `backed-source/`, `proven-line-end/`, `borrowed-source/` (GET) | anon | walk a chain and redirect (read-only except `proven-line-end`) |
-| `suggest/<key>/`, `campaign/propose/`, `campaign/<id>/vote/` | anon (voter cookie) | suggestions, campaigns, votes |
+| `suggest/<key>/`, `campaign/propose/`, `campaign/<id>/vote/` | anon (voter cookie) | suggestions, campaigns, votes (the vote **ported**, step 6) |
 | `campaign/<id>/state/` | staff | activate, pause or finish a campaign |
 | `names/vote/<key>/` | anon (voter cookie) | `OpeningNameVote` |
 | `suggestions/`, `suggestions/flags/`, `suggestions/hide/`, `suggestions/line/` | approver | name review |
-| `notifications/` (POST), `notifications/settings/` | login | marks notifications seen; preferences |
-| `queue/bump/<id>/`, `queue/cancel/<id>/`, `queue/clear/`, `queue/lifo/`, `queue/adopt/`, `queue/subscribe/` | login | own queue |
+| `notifications/` (POST), `notifications/settings/` | login | marks notifications seen; preferences (**ported**, step 6) |
+| `queue/bump/<id>/`, `queue/cancel/<id>/`, `queue/clear/`, `queue/lifo/` | login | own queue (**ported**, step 5) |
+| `queue/adopt/`, `queue/subscribe/` | login | backlog adoption and subscriptions |
 | `fun/alice-atomic/api/...` | token | game state |
 
 ### 1.3 Public JSON API
@@ -563,7 +564,8 @@ computation:
 **What stays on Django.** The forms of these pages post to v1's URLs, so
 nginx has to send the POSTs of `notifications/settings/` and `suggestions/`
 to Django while their GETs go to v2 (a `map` on `$request_method`; snippet in
-the step-4 PR). `fun/alice-atomic/play/<token>/` and `fun/alice-atomic/api/*`
+the step-4 PR; step 6 moves the settings POST to v2, section 2.12).
+`fun/alice-atomic/play/<token>/` and `fun/alice-atomic/api/*`
 read and write `AliceGame` rows, which v2 does not have yet (the projection
 has an `alice_game` op): they stay on Django.
 
@@ -649,6 +651,63 @@ PENDING USER task on the position, `front_of_own_queue`, `queue_ahead`
 (over `GraphEnv`), `ran_a_worker`; the pending suggestion from the
 projection (`MetaReader::suggestions`). Not checked yet: v1's
 `Profile.enabled` half of `may_choose` (the accounts' table).
+
+### 2.12 The people doors and the projection-backed pages (step 6)
+
+**More write doors**, mounted with the queue doors (`--web-writes`):
+
+| URL | v1 view | Writer input | Answer |
+|---|---|---|---|
+| `notifications/` (POST) | `notifications_page` | `PeopleInput::notices_seen(now, user, None)` (not waited) | `back` if it starts with `/atomicdb/`, else the notifications page; JSON `{ok, seen}` without `back` |
+| `notifications/settings/` (POST) | `preferences.notification_settings` | `MetaOp::NotifyPref`, `Input::SetPref` (the fields present, merged with the queue copy's `Pref`), one `Input::SetServing` per machine the page listed | `?saved=1`; anonymous visitors to the login |
+| `campaign/<id>/vote/` | `campaign_vote` | `MetaOp::CampaignVote` (people door, waited) | JSON `{status, votes}`, or the home / campaigns page with `?campaign=voted|already|unknown-campaign` and v1's sentence |
+
+The settings form keeps v1's rules: the last value of a repeated field wins
+(the hidden `0` before each checkbox), `serve_order` (or the older `serve`),
+`parse_serve_for`, `_parse_pick` for the campaigns (`''` follows the account
+on a machine row). The vote reads the `atomicdb_voter` cookie (16 to 64
+characters of `[A-Za-z0-9_-]`) or mints one (400 days, `HttpOnly`,
+`SameSite=Lax`), as v1's `_voter_token`.
+
+**Pages from the projection** (`StoreSite`, with `--meta FILE`):
+
+- `notices(user, limit)`: `MetaReader::notices`, each row labelled by
+  `av2_view::lineage` (`route_reading` when the notice's route still
+  validates, else the canonical line; "the start position" otherwise). The
+  bell asks for 10 rows, the page for 50.
+- `account_queue(u)` (and the anonymous queue): `MetaReader::account_queue` /
+  `anonymous_queue`, worded as `present_queue` (`… nodes on <machine> ·
+  started …`, `· asked …`, `· N more people asked for this`), the waiting
+  rows' places from the queue copy (`queue_ahead` + 1).
+- `contributor(u)`: `MetaReader::contributor`, the same rows, the workers with
+  what they search (labelled), the suggestions (labelled), ranks, spark.
+- `campaigns()`: `MetaReader::campaigns("PROPOSED")`, most voted first.
+- `account_settings(u)`: `Pref`, the pings and `servings()` from the queue
+  copy, `notify_ready` and the ACTIVE/PAUSED campaigns from the projection.
+
+Left out of these rows for now: the opening of a waiting line (needs the
+opening catalogue on the web side), a campaign's reach and its root's proof
+numbers (a walk of its subtree), the unsolved-root filter of
+`_campaign_choices`, and the milestones' wording (still the fixture).
+
+**nginx.** With `--web --web-writes --meta`, nginx can send to v2 every GET
+of section 1.1 and these POSTs:
+
+```
+location ~ ^/atomicdb/(queue/(bump/\d+|cancel/\d+|clear|lifo)|notifications(/settings)?|campaign/\d+/vote)/$ { proxy_pass http://av2; }
+```
+
+Everything else under `/atomicdb/` that writes stays on Django until it is
+ported: `request/`, `request-unexplored/`, `request-moves/`, `pv-verify/`,
+`goto/`, `fen/`, the three chain redirects, `suggest/`, `names/vote/`,
+`campaign/propose/`, `campaign/<id>/state/`, `queue/adopt/`,
+`queue/subscribe/`, the moderation POSTs (`suggestions/`, `suggestions/flags/`,
+`suggestions/hide/`, `suggestions/line/`) and the Alice Atomic game
+(`fun/alice-atomic/play/<token>/`, `fun/alice-atomic/api/*`). The moderation
+decisions (`name_votes.resolve_suggestion`, `apply_flag`, the hide and line
+actions) read the catalogue, the hidden names and the row's current state in
+one transaction, so they belong in the people door (a `PeopleInput` that runs
+them on the writer), not in the web process.
 
 ## 3. Build, run, test
 
@@ -766,22 +825,16 @@ and the inline request script) is about 15 KB brotli. See decision W3.
   The approvers' "Suggestions (N)" link in the nav (v1 shows it on the home,
   explorer, contributor and club pages): the nav is part of the shared cached
   piece, so it needs a third splice point.
-- **Done in step 5 (section 2.11)**, kept below for the record:
-- **The signed-in explorer:**
-  - depth slider;
-  - multi-select bar (v1 script #8);
-  - move to front / withdraw on the position;
-  - receipts;
-  - the pending name suggestion;
-  - marking notices seen on visit. This is a write: until v2 owns
-    notifications, Django does it.
-- **Staff-only campaign buttons**, on the home and campaigns pages.
-- **The backlog box's receipts and the account's subscriptions.**
-- **`StoreSite`:**
-  - the returning-line chip and the claim mark in `ChildRow` (the rules
-    table already has them);
-  - the queue table and lanes, account queues and the workers list, from the
-    queue copy;
-  - the projection-backed pages, once `meta.sqlite` exists.
-- **nginx.** The POST routes `queue/(bump|cancel|clear|lifo|adopt|subscribe)/`
-  must keep going to Django even after `queue/<user>/` moves to v2.
+- **Done in step 5 (section 2.11):** the signed-in explorer (depth slider,
+  multi-select bar, move to front / withdraw, receipts, the pending name
+  suggestion, notices seen on visit) and the queue doors.
+- **Done in step 6 (section 2.12):** notifications and settings POSTs, the
+  campaign vote, and notices, account queues, contributor pages, campaigns
+  and settings from the projection.
+- **Still Django** (section 2.12, nginx): the request doors, `goto/`, `fen/`,
+  the chain redirects, name suggestions and votes, campaign propose and
+  state (and so the staff campaign buttons), the backlog box's adopt and
+  subscribe (with its receipts and the account's subscriptions), the
+  moderation POSTs, the Alice Atomic game.
+- **`StoreSite`:** the milestones' wording; the workers list from the
+  pings; the opening of queue rows.

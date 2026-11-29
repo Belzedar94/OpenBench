@@ -26,6 +26,25 @@ pub enum QueueWrite {
     Clear,
     /// `queue/lifo/`: newest first in the account's queue (`SetPref`).
     Lifo(bool),
+    /// `notifications/settings/`: the account's preferences; `None` keeps a
+    /// field as it is (v1: a form without the field leaves it).
+    Prefs(PrefsChange),
+    /// `notifications/settings/`, one machine (slot-free name): `mode` is
+    /// `''` (as the account), `server` or `personal`; `campaign` `None`
+    /// follows the account, `Some(0)` none, else a campaign id (`SetServing`).
+    Serving { machine: String, mode: String, campaign: Option<i64> },
+}
+
+/// What the settings form changes in `ContributorPref`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrefsChange {
+    pub lifo: Option<bool>,
+    /// `own`, `queue` or `others`.
+    pub serve_order: Option<String>,
+    /// Already parsed (`parse_serve_for`).
+    pub serve_for: Option<Vec<String>>,
+    /// `Some(None)`: no campaign.
+    pub serve_campaign: Option<Option<i64>>,
 }
 
 /// The writer's answer.
@@ -49,6 +68,10 @@ pub enum MetaWrite {
     /// v1 `notifications.mark_position_seen` (a signed-in visit to `key`) or
     /// `mark_seen` (every notice, `key` = `None`).
     NoticesSeen { username: String, key: Option<String> },
+    /// `notifications/settings/`: `ContributorPref.notify_ready`.
+    NotifyPref { account: String, notify_ready: bool },
+    /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
+    CampaignVote { campaign: u64, token: String, name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +85,13 @@ pub enum WriteError {
 /// What a signed-in visitor's buttons hand to the writer.
 pub trait SiteWrite: Send + Sync {
     fn queue(&self, account: &str, w: QueueWrite) -> Result<QueueAnswer, WriteError>;
-    fn meta(&self, w: MetaWrite) -> Result<(), WriteError>;
+    /// The people door's status word (`ok`, `already-voted`,
+    /// `unknown-campaign`...).
+    fn meta(&self, w: MetaWrite) -> Result<String, WriteError>;
+    /// A campaign's vote count after a vote (the writer's own table).
+    fn campaign_votes(&self, _campaign: u64) -> Option<u64> {
+        None
+    }
 }
 
 /// Django's CSRF check for a form POST (`CsrfViewMiddleware`, 4.2):

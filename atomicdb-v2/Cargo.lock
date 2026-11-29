@@ -491,6 +491,7 @@ name = "av2-web"
 version = "0.1.0"
 dependencies = [
  "av2-chess",
+ "av2-facts",
  "av2-model",
  "av2-projection",
  "av2-proof",

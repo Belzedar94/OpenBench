@@ -100,7 +100,8 @@ fn shares(rows: &[Share]) -> String {
     rows.iter().map(|r| format!("{} {:.1}% ({})", r.source, r.pct, r.count)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard) -> Page {
+pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option<&str>) -> Page {
+    let campaign_msg = campaign.and_then(super::feeds::campaign_message);
     let at = h.counters_at.clone().unwrap_or_default();
     let taken = |what: &str| Some(format!("{what}, taken at {at} UTC"));
     let p = e.pos.clone();
@@ -273,6 +274,7 @@ pub fn render(e: ExplorerView, h: HomeView, lb: Leaderboard) -> Page {
             {metrics}
             <p class="support-line">"AtomicDB runs on one rented server, paid for by the community. "
                 <a href="https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess" rel="noopener">"Help keep it online"</a>"."</p>
+            {campaign_msg.map(|m| view! { <p class="campaign-status">{m}</p> })}
             {cards}
             {progress}
             {health}

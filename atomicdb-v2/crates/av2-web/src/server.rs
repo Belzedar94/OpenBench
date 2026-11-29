@@ -216,7 +216,7 @@ fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
         && let Some(s) = cookie(c, "sessionid")
     {
         id.user = state.sessions.user(s);
-        id.notices = id.user.as_ref().map(|u| state.site.notices(u.id));
+        id.notices = id.user.as_ref().map(|u| state.site.notices(u.id, &u.username, 10));
     }
     id
 }
@@ -406,7 +406,7 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
 /// writes nothing.
 fn mark_visit(s: &AppState, user: &User, key: &str) {
     let Some(w) = &s.writer else { return };
-    if s.site.notices(user.id).rows.iter().any(|n| n.key == key && !n.seen) {
+    if s.site.notices(user.id, &user.username, 50).rows.iter().any(|n| n.key == key && !n.seen) {
         let _ = w.meta(MetaWrite::NoticesSeen { username: user.username.clone(), key: Some(key.to_string()) });
     }
 }
@@ -502,6 +502,37 @@ fn busy(e: WriteError) -> Response<Body> {
 enum Gate {
     Ok(User, HashMap<String, String>),
     Answer(Response<Body>),
+}
+
+/// Django's CSRF check alone (anonymous doors: the campaign vote).
+fn csrf_form(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<HashMap<String, String>, Box<Response<Body>>> {
+    let f = form(body);
+    let hv = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let cookie_hdr = hv(header::COOKIE).unwrap_or_default();
+    let token = f.get("csrfmiddlewaretoken").cloned().or_else(|| h.get("x-csrftoken").and_then(|v| v.to_str().ok()).map(str::to_string));
+    if crate::write::csrf_ok(
+        cookie(&cookie_hdr, "csrftoken"),
+        token.as_deref(),
+        hv(header::ORIGIN).as_deref(),
+        hv(header::REFERER).as_deref(),
+        &s.assets.origin,
+    ) {
+        Ok(f)
+    } else {
+        Err(Box::new(Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default()))
+    }
+}
+
+/// CSRF, then a session, else the sign-in page coming back to `next`.
+fn gate_login(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, next: &str) -> Gate {
+    let f = match csrf_form(s, h, body) {
+        Ok(f) => f,
+        Err(r) => return Gate::Answer(*r),
+    };
+    match identity(s, h, uri).user {
+        Some(u) => Gate::Ok(u, f),
+        None => Gate::Answer(redirect(StatusCode::FOUND, &format!("/login/?next={next}"))),
+    }
 }
 
 fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) -> Gate {
@@ -608,6 +639,139 @@ async fn queue_lifo(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes
     redirect(StatusCode::FOUND, &back.unwrap_or_else(|| crate::write::own_queue_page(None, &u.username, "")))
 }
 
+/// v1 `notifications_page` POST: "Mark all read".  Back to `back` when it
+/// is a path of this site (else the notifications page); without `back`,
+/// JSON `{ok, seen}`.
+async fn notifications_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate_login(&s, &h, &uri, &body, "/atomicdb/notifications/") {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let seen = s.site.notices(u.id, &u.username, 1).unseen;
+    if let Err(e) = w.meta(MetaWrite::NoticesSeen { username: u.username.clone(), key: None }) {
+        return busy(e);
+    }
+    match f.get("back").filter(|b| !b.is_empty()) {
+        Some(b) => redirect(StatusCode::FOUND, if b.starts_with("/atomicdb/") { b } else { "/atomicdb/notifications/" }),
+        None => json_response(StatusCode::OK, serde_json::json!({"ok": true, "seen": seen})),
+    }
+}
+
+/// v1 `preferences.notification_settings` POST.  A field the form does not
+/// carry is left as it was; the per-machine rows are written only for
+/// machines the account is known to run; then back with `?saved=1`.
+async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
+    let u = match gate_login(&s, &h, &uri, &body, "%2Fatomicdb%2Fnotifications%2Fsettings%2F") {
+        Gate::Ok(u, _) => u,
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    // `ready` comes twice (hidden 0, checkbox 1): the last value wins, as in
+    // Django's QueryDict.get.
+    let multi = form_multi(&body);
+    let last = |k: &str| multi.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let mut prefs = crate::write::PrefsChange::default();
+    let order = last("serve_order").filter(|o| ["own", "queue", "others"].contains(&o.as_str()));
+    prefs.serve_order = match (order, last("serve")) {
+        (Some(o), _) => Some(o),
+        (None, Some(v)) => Some(if v == "1" { "others".into() } else { "own".into() }),
+        (None, None) => None,
+    };
+    prefs.serve_for = last("serve_for").map(|v| crate::pages::settings::parse_serve_for(&v));
+    prefs.lifo = last("lifo").map(|v| v == "1");
+    prefs.serve_campaign = last("serve_campaign").map(|v| crate::pages::settings::parse_pick(&v, false).filter(|&c| c > 0));
+    let notify_ready = last("ready").is_some_and(|v| v == "1");
+    if let Err(e) = w.meta(MetaWrite::NotifyPref { account: u.username.clone(), notify_ready }) {
+        return busy(e);
+    }
+    if let Err(e) = w.queue(&u.username, QueueWrite::Prefs(prefs)) {
+        return busy(e);
+    }
+    let known: Vec<String> = s.site.account_settings(&u.username).workers.into_iter().map(|w| w.machine).collect();
+    for (_, machine) in multi.iter().filter(|(n, _)| n == "worker") {
+        if !known.contains(machine) {
+            continue;
+        }
+        let mode = last(&format!("mode:{machine}")).filter(|m| ["", "server", "personal"].contains(&m.as_str())).unwrap_or_default();
+        let campaign = last(&format!("campaign:{machine}")).and_then(|v| crate::pages::settings::parse_pick(&v, true));
+        if let Err(e) = w.queue(&u.username, QueueWrite::Serving { machine: machine.clone(), mode, campaign }) {
+            return busy(e);
+        }
+    }
+    redirect(StatusCode::FOUND, "/atomicdb/notifications/settings/?saved=1")
+}
+
+/// v1 `CAMPAIGN_VOTER_COOKIE`, its shape and lifetime.
+const VOTER_COOKIE: &str = "atomicdb_voter";
+const VOTER_COOKIE_SECONDS: u64 = 400 * 24 * 3600;
+
+/// v1 `_voter_token`: the visitor's voter cookie, or a fresh one
+/// (`token_urlsafe(24)`, 32 characters) when it is missing or malformed.
+fn voter_token(h: &HeaderMap) -> (String, bool) {
+    let raw = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|c| cookie(c, VOTER_COOKIE)).unwrap_or("").trim().to_string();
+    let ok = (16..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        return (raw, false);
+    }
+    // The token only groups the acts of one visitor (v1's own words), it is
+    // not a secret: std's randomly keyed hashers over the clock are enough.
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(24);
+    for i in 0..3u8 {
+        let mut hs = std::collections::hash_map::RandomState::new().build_hasher();
+        hs.write_u128(nanos);
+        hs.write_u8(i);
+        bytes.extend_from_slice(&hs.finish().to_le_bytes());
+    }
+    (base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes), true)
+}
+
+/// v1 `campaign_vote`: one vote per campaign and voter cookie; JSON, or back
+/// to the page with `?campaign=<status>#campaigns` when the form sent `back`.
+async fn campaign_vote(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let f = match csrf_form(&s, &h, &body) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let (token, minted) = voter_token(&h);
+    let name: String =
+        f.get("name").map(|n| n.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default().chars().take(64).collect();
+    let (status, code) = match w.meta(MetaWrite::CampaignVote { campaign: id, token: token.clone(), name }) {
+        Ok(st) if st == "ok" => ("voted", StatusCode::OK),
+        Ok(st) if st == "already-voted" => ("already", StatusCode::OK),
+        Ok(_) => ("unknown-campaign", StatusCode::NOT_FOUND),
+        Err(e) => return busy(e),
+    };
+    let votes = if status == "unknown-campaign" { 0 } else { w.campaign_votes(id).unwrap_or(0) };
+    let mut r = match f.get("back").filter(|b| !b.is_empty()) {
+        Some(b) => {
+            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
+            redirect(StatusCode::FOUND, &format!("{page}?campaign={status}#campaigns"))
+        }
+        None => json_response(code, serde_json::json!({"status": status, "votes": votes})),
+    };
+    if minted
+        && let Ok(v) =
+            HeaderValue::from_str(&format!("{VOTER_COOKIE}={token}; Max-Age={VOTER_COOKIE_SECONDS}; Path=/; HttpOnly; SameSite=Lax"))
+    {
+        r.headers_mut().append(header::SET_COOKIE, v);
+    }
+    r
+}
+
+/// Repeated form fields in order (`worker=a&worker=b`).
+fn form_multi(body: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for kv in String::from_utf8_lossy(body).split('&').filter(|kv| !kv.is_empty()) {
+        let one = url_decode_pairs(kv.as_bytes());
+        out.extend(one);
+    }
+    out
+}
+
 /// Any other method on a write door (v1: `{"error": "POST only"}`, 405).
 async fn post_only() -> Response<Body> {
     json_response(StatusCode::METHOD_NOT_ALLOWED, serde_json::json!({"error": "POST only"}))
@@ -682,18 +846,20 @@ async fn not_ported(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
     let c = build(&s, p, 0, StatusCode::NOT_FOUND, &path, Output::Html);
     respond(&s, &h, &uri, &c, started)
 }
-fn render_home(s: &AppState, _: &Req) -> (Page, StatusCode) {
+fn render_home(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let root = s.site.root_key();
     match s.site.explorer(&root, &[]) {
-        Some(e) => (pages::home::render(e, s.site.home(), s.site.leaderboard()), StatusCode::OK),
+        Some(e) => {
+            (pages::home::render(e, s.site.home(), s.site.leaderboard(), r.query.get("campaign").map(String::as_str)), StatusCode::OK)
+        }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
 }
 
-async fn home(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let root = s.site.root_key();
     let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy: Policy::StaleWhileRevalidate };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![root]))
+    serve(&s, &h, &uri, route, req(&uri, q, vec![root]))
 }
 
 async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -704,12 +870,12 @@ async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
 }
 
-async fn campaigns(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::feeds::campaigns(s.site.campaigns()), StatusCode::OK)
+async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        (pages::feeds::campaigns(s.site.campaigns(), r.query.get("campaign").map(String::as_str)), StatusCode::OK)
     }
     let route = Route { kind: PageKind::Campaigns, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
 /// `notifications/`: one account's page, never cached; anonymous visitors
@@ -724,7 +890,7 @@ async fn notifications(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Respo
             .body(Body::empty())
             .unwrap_or_default();
     };
-    let page = pages::feeds::notifications(s.site.notices(user.id));
+    let page = pages::feeds::notifications(s.site.notices(user.id, &user.username, 50));
     let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
     let c = build(&s, page, 0, StatusCode::OK, &path, Output::Html);
     respond(&s, &h, &uri, &c, started)
@@ -1025,6 +1191,9 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/cancel/{id}/", post(queue_cancel).get(post_only))
             .route("/atomicdb/queue/clear/", post(queue_clear).get(post_only))
             .route("/atomicdb/queue/lifo/", post(queue_lifo).get(post_only))
+            .route("/atomicdb/notifications/", post(notifications_post))
+            .route("/atomicdb/notifications/settings/", post(account_settings_post))
+            .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
     } else {
         router
     };
@@ -1434,13 +1603,74 @@ mod tests {
                 QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
                 QueueWrite::Clear => QueueAnswer::Cleared { withdrawn: 3, handed: 1 },
-                QueueWrite::Lifo(_) => QueueAnswer::Ok,
+                QueueWrite::Lifo(_) | QueueWrite::Prefs(_) | QueueWrite::Serving { .. } => QueueAnswer::Ok,
             })
         }
-        fn meta(&self, w: MetaWrite) -> Result<(), WriteError> {
+        fn meta(&self, w: MetaWrite) -> Result<String, WriteError> {
+            let already = matches!(&w, MetaWrite::CampaignVote { token, .. } if token == "repeatvoter-0123456789");
+            let unknown = matches!(&w, MetaWrite::CampaignVote { campaign: 999, .. });
             self.log.lock().unwrap().push(format!("{w:?}"));
-            Ok(())
+            Ok(if unknown {
+                "unknown-campaign"
+            } else if already {
+                "already-voted"
+            } else {
+                "ok"
+            }
+            .into())
         }
+        fn campaign_votes(&self, _campaign: u64) -> Option<u64> {
+            Some(5)
+        }
+    }
+
+    #[tokio::test]
+    async fn people_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        // Mark all read, back to the page it came from.
+        let r = post_form(&app, "/atomicdb/notifications/", &format!("csrfmiddlewaretoken={tok}&back=%2Fatomicdb%2Froots%2F"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/roots/");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen { username: \"belzedar\", key: None }"));
+        // Settings: the checkbox wins over its hidden twin; only known machines.
+        let body = format!(
+            "csrfmiddlewaretoken={tok}&ready=0&ready=1&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
+             &worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=personal&campaign%3Abelzedar-desk-atomicdb=0\
+             &worker=someone-else&mode%3Asomeone-else=server"
+        );
+        let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
+        let log = w.log.lock().unwrap().join("\n");
+        assert!(log.contains("NotifyPref { account: \"belzedar\", notify_ready: true }"), "{log}");
+        assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
+        assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
+        assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0) }"), "{log}");
+        assert!(!log.contains("someone-else"), "{log}");
+        // Settings without a session: sign in first.
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}"), &anon).await;
+        assert_eq!(r.headers()[header::LOCATION], "/login/?next=%2Fatomicdb%2Fnotifications%2Fsettings%2F");
+        // Campaign votes are anonymous: a fresh voter cookie, JSON or back.
+        let r = post_form(&app, "/atomicdb/campaign/3/vote/", &format!("csrfmiddlewaretoken={tok}"), &anon).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(r.headers()[header::SET_COOKIE].to_str().unwrap().starts_with("atomicdb_voter="));
+        assert_eq!(text(r).await, "{\"status\":\"voted\",\"votes\":5}");
+        let again = format!("csrftoken={tok}; atomicdb_voter=repeatvoter-0123456789");
+        let again = [("cookie", again.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, "/atomicdb/campaign/3/vote/", &format!("csrfmiddlewaretoken={tok}&back=campaigns"), &again).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/campaigns/?campaign=already#campaigns");
+        assert!(r.headers().get(header::SET_COOKIE).is_none(), "a valid cookie is kept");
+        let r = post_form(&app, "/atomicdb/campaign/999/vote/", &format!("csrfmiddlewaretoken={tok}"), &anon).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        // The campaign pages say what the vote did.
+        let page = text(get(&app, "/atomicdb/campaigns/?campaign=voted", &[]).await).await;
+        assert!(page.contains("Vote counted."));
     }
 
     async fn post_form(app: &Router, uri: &str, body: &str, headers: &[(&str, &str)]) -> Response<Body> {
