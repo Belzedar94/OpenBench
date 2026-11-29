@@ -76,6 +76,8 @@ pub struct LiveConfig {
     pub api_rate: f64,
     /// Skip passes in production's backup window (04:30-07:15 UTC).
     pub backup_window: bool,
+    /// Days of raw attempts kept (`files::compact`).
+    pub keep_days: u64,
 }
 
 /// Start the thread.  It stops after the pass in progress once
@@ -148,6 +150,18 @@ where
                     v["stage"] = serde_json::json!("shadow");
                     eprintln!("{v}");
                 }
+                Err(e) => eprintln!("{{\"stage\":\"shadow\",\"error\":{}}}", serde_json::json!(e)),
+            }
+            // Closed days compressed, old detail dropped (cheap when there is nothing to do).
+            match crate::files::compact(&cfg.pass.out, &crate::obs::day_of(now), cfg.keep_days) {
+                Ok(c) if !c.compressed.is_empty() || !c.deleted.is_empty() => eprintln!(
+                    "{{\"stage\":\"shadow\",\"compacted\":{},\"bytes\":[{},{}],\"deleted\":{}}}",
+                    serde_json::json!(c.compressed),
+                    c.bytes_before,
+                    c.bytes_after,
+                    serde_json::json!(c.deleted)
+                ),
+                Ok(_) => {}
                 Err(e) => eprintln!("{{\"stage\":\"shadow\",\"error\":{}}}", serde_json::json!(e)),
             }
             drop(lock);

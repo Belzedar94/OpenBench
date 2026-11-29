@@ -19,6 +19,7 @@
 //! - [`report`]: the nightly report (markdown, JSON, a Discord summary) and
 //!   the days-clean counter;
 //! - [`live`]: the pass on its own thread inside the follower's process;
+//! - [`files`]: closed days compressed, raw detail kept for 14 days;
 //! - [`fixture`]: the api-golden fixture as both sides, for development and
 //!   the sample report.
 //!
@@ -26,6 +27,7 @@
 
 pub mod classify;
 pub mod compare;
+pub mod files;
 pub mod fixture;
 pub mod live;
 pub mod obs;

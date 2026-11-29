@@ -40,6 +40,7 @@ fn a_pass_runs_on_its_own_thread() {
         v1_api: None,
         api_rate: 2.0,
         backup_window: false,
+        keep_days: 14,
     };
     let v1 = g.v1();
     let v2 = fixture::FixtureV2 { reader: store.reader(), searched: g.searched.clone() };
@@ -63,4 +64,8 @@ fn a_pass_runs_on_its_own_thread() {
     assert!(s.bodies > 0, "{s:?}");
     assert_eq!(s.v2_ids.as_ref().map(|i| i.job), Some(9), "the follower's cursor");
     assert!(!out.join("pass.lock").exists(), "the lock is released");
+    // Every comparison was clean: counted, nothing written to obs/.
+    assert_eq!(s.clean.values().sum::<usize>(), s.compared, "{s:?}");
+    let obs_bytes: u64 = std::fs::read_dir(out.join("obs")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+    assert_eq!(obs_bytes, 0);
 }

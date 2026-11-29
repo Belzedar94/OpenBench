@@ -101,6 +101,31 @@ dirty. That is the shadow doing its job, not noise to classify away; the
 counter starts meaning something once the follower hands landings to the
 real pipeline (fullscale decision 5.1 (b)).
 
+### What stays on disk
+
+- `obs/<day>.jsonl` holds full attempts only for positions that differ or
+  that a pass was asking about again (their match is `caught_up`). A clean
+  comparison of a position nobody was waiting on is only counted, per
+  source, in the pass's line of `passes.jsonl` (`clean`); the report adds
+  those counts to `same`.
+- An attempt keeps of each row only the columns the classes read (status,
+  closure, proof, mate_in, clock_slack, eval_cp, best_move, the backed
+  columns, nodes_invested). A large column in a difference (the two JSON
+  columns, `won_line`, over 160 characters) is kept as
+  `~<bytes>B #<xxh3> <first 80 characters>`: two different values never
+  print the same.
+- Closed days become `obs/<day>.jsonl.zst` (zstd). Raw attempts of days
+  older than `--keep-days` (14) are deleted, but only once the day's report
+  exists: the gate's history lives in `reports/day-<day>.json` (aggregates
+  and the unexplained list) and `gate.json`. The live thread compacts after
+  each pass (`--shadow-keep-days`), `report` after writing, and
+  `av2-shadow compact --out DIR` on demand.
+- Measured on the first live hours (28-Nov, 14,378 attempts, 21.4 MB in the
+  first format): the new format keeps 3,073 lines, 4.9 MB, and the closed
+  day compresses to 0.8 MB (pure-Rust zstd, fastest level): about 26 times
+  smaller. A full day was 0.32 GB in the first format; expect about 70 MB
+  raw while the day is open and about 12 MB once closed.
+
 ## When a difference counts (`settle`)
 
 One differing comparison proves nothing: v2 follows seconds behind and

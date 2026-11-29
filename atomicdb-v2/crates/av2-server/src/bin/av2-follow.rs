@@ -8,7 +8,8 @@
 //!            [--shadow-out DIR [--shadow-every-secs 720] [--shadow-first-secs 300]
 //!             [--shadow-api https://belzedar.duckdns.org] [--shadow-api-rate 2] [--shadow-bodies 120]
 //!             [--shadow-touched 2000] [--shadow-parents 500] [--shadow-random 1000]
-//!             [--shadow-roots KEY,KEY] [--shadow-plies 40] [--shadow-settle-secs 600]]
+//!             [--shadow-roots KEY,KEY] [--shadow-plies 40] [--shadow-settle-secs 600]
+//!             [--shadow-keep-days 14]]
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
 //! ```
@@ -742,6 +743,7 @@ mod shadow {
             v1_api: a.get("shadow-api").map(str::to_string),
             api_rate: a.f("shadow-api-rate", av2_shadow::v1::PRODUCTION_RATE),
             backup_window: true,
+            keep_days: a.n("shadow-keep-days", av2_shadow::files::KEEP_DAYS),
         };
         let feed = av2_shadow::live::Feed::new();
         av2_shadow::live::spawn(cfg, svc.reader(), feed.clone()).unwrap_or_else(|e| die(&format!("shadow thread: {e}")));

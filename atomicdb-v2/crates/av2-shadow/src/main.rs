@@ -9,6 +9,9 @@
 //! av2-shadow report --out DIR [--day YYYY-MM-DD | --yesterday | --all]
 //!                   [--expected FILE] [--min-positions 2000] [--min-passes 12]
 //!                   [--settle-secs 600] [--link URL]
+//!                   [--keep-days 14]          then compacts (see `compact`)
+//! av2-shadow compact --out DIR [--keep-days 14]   closed days to .zst, raw detail of
+//!                                             reported days older than N deleted
 //! av2-shadow gate   --out DIR                 exit 0 when the gate has passed, 3 otherwise
 //! av2-shadow demo   --out DIR [--day YYYY-MM-DD]
 //! av2-shadow probe  --v1-host root@HOST --ssh-key KEY [--keys 200] [--repeat 3]
@@ -180,9 +183,17 @@ fn cmd_report(a: &Args) {
     let now = now_unix();
     let days: Vec<String> = if a.flag("all") {
         let mut d: Vec<String> = std::fs::read_dir(out.join("obs"))
-            .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".jsonl").map(str::to_string)).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        n.strip_suffix(".jsonl.zst").or_else(|| n.strip_suffix(".jsonl")).map(str::to_string)
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         d.sort();
+        d.dedup();
         d
     } else if let Some(d) = a.get("day") {
         vec![d.to_string()]
@@ -198,6 +209,19 @@ fn cmd_report(a: &Args) {
         let g = report::write(&out, &r, a.get("link")).unwrap_or_else(|e| die(&e));
         println!("{} {} positions={} unexplained={} days_clean={}", r.day, r.status, r.positions, r.unexplained, g.days_clean);
     }
+    compact(&out, a.num("keep-days", av2_shadow::files::KEEP_DAYS));
+}
+
+/// Compress closed days, drop raw detail older than `keep_days` (reported days only).
+fn compact(out: &Path, keep_days: u64) {
+    match av2_shadow::files::compact(out, &day_of(now_unix()), keep_days) {
+        Ok(c) => println!("compacted {:?} ({} -> {} bytes), deleted {:?}", c.compressed, c.bytes_before, c.bytes_after, c.deleted),
+        Err(e) => die(&e),
+    }
+}
+
+fn cmd_compact(a: &Args) {
+    compact(&PathBuf::from(a.need("out")), a.num("keep-days", av2_shadow::files::KEEP_DAYS));
 }
 
 fn cmd_gate(a: &Args) {
@@ -294,6 +318,7 @@ fn main() {
         "gate" => cmd_gate(&a),
         "demo" => cmd_demo(&a),
         "probe" => cmd_probe(&a),
+        "compact" => cmd_compact(&a),
         _ => usage(),
     }
 }
