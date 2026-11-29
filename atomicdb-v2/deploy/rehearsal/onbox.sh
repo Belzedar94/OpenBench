@@ -17,9 +17,12 @@
 #   onbox.sh rollback   rollback.sh --dry-run on the rehearsal record, after a seq
 #                       taken before the cut-over rehearsal (the follower's own
 #                       facts: every line must be a duplicate)
+#   onbox.sh guard      start the v1 guard (v1_guard.py, transient unit, 10 h):
+#                       stops the rehearsal's units if v1's explorer or lease
+#                       p50 stays above 2x its baseline for 5 minutes
 #   onbox.sh status     where everything is
 #   onbox.sh cleanup    delete the dump file (the store stays: it is production's)
-#   onbox.sh all        fetch load perf follow backup cutover rollback, in order
+#   onbox.sh all        guard fetch load perf follow backup cutover rollback
 #
 # Every step refuses 04:30-07:15 UTC, runs heavy work under systemd-run with a
 # memory cap, nice and idle I/O, and logs to $R/onbox.log; results go to
@@ -33,10 +36,12 @@ R=${AV2_REHEARSAL_DIR:-${AV2_HOME:-/var/lib/atomicdb-v2}/rehearsal}
 DUMP="$R/atomicdb-pg.dump"
 mkdir -p "$R"
 exec > >(tee -a "$R/onbox.log") 2>&1
-capped() {  # MEMORY_MAX cmd...
-  local m=$1; shift
-  systemd-run --scope --quiet -p MemoryMax="$m" nice -n 10 ionice -c3 "$@"
+capped() {  # NAME MEMORY_MAX CPU_QUOTA cmd...  (a named scope the guard can stop)
+  local name=$1 m=$2 cpu=$3; shift 3
+  systemd-run --scope --quiet --unit="av2-rehearsal-$name" -p MemoryMax="$m" -p IOWeight=10 \
+    -p CPUQuota="$cpu" nice -n 10 ionice -c3 "$@"
 }
+[ -f "$R/PAUSED" ] && die "paused by the v1 guard: $(cat "$R/PAUSED") (remove $R/PAUSED to go on)"
 in_quiet_window && die "inside a quiet window ($AV2_QUIET_WINDOWS UTC)"
 
 step_fetch() {
@@ -67,11 +72,11 @@ step_load() {
   mkdir -p "$R/tmp"
   log "load: av2-load --pgdump $DUMP --out $AV2_DB"
   local t0; t0=$(date +%s)
-  capped 20G "$AV2_BIN/av2-load" --pgdump "$DUMP" --out "$AV2_DB" --tmp "$R/tmp" --json "$R/load.json"
+  capped load 20G 200% "$AV2_BIN/av2-load" --pgdump "$DUMP" --out "$AV2_DB" --tmp "$R/tmp" --json "$R/load.json"
   rm -rf "$R/tmp"
   log "load: $(( $(date +%s) - t0 )) s"
   log "check: av2-check --pgdump (1,000 ppm sample)"
-  capped 8G "$AV2_BIN/av2-check" --db "$AV2_DB" --pgdump "$DUMP" --sample-ppm 1000 --json "$R/check.json"
+  capped check 8G 200% "$AV2_BIN/av2-check" --db "$AV2_DB" --pgdump "$DUMP" --sample-ppm 1000 --json "$R/check.json"
   chown -R atomicdb-v2:atomicdb-v2 "$AV2_DB"
 }
 
@@ -80,7 +85,7 @@ step_perf() {
   local w="$R/perf-work"
   rm -rf "$w"
   log "perf: av2-perf on an online copy of $AV2_DB"
-  capped 16G "$AV2_BIN/av2-perf" --src "$AV2_DB" --work "$w" --readers 8 --secs 10 --b1 200 --b32 50 \
+  capped perf 16G 400% "$AV2_BIN/av2-perf" --src "$AV2_DB" --work "$w" --readers 8 --secs 10 --b1 200 --b32 50 \
     --recovery-frames 500 --json "$R/perf.json" || log "perf: av2-perf failed (see the log)"
   rm -rf "$w"
 }
@@ -90,6 +95,8 @@ step_follow() {
   mkdir -p "$d"
   # First start: the dump's largest ids (read only while the store has no cursor).
   printf '[Service]\nEnvironment="AV2_FOLLOW_START=--start-dump %s"\n' "$DUMP" > "$d/50-start.conf"
+  # Tighter than the unit while v1 is production (onbox.sh cleanup removes it).
+  printf '[Service]\nMemoryHigh=12G\nMemoryMax=16G\nIOWeight=10\nCPUQuota=400%%\nNice=10\n' > "$d/60-rehearsal-caps.conf"
   "$AV2_SYSTEMCTL" daemon-reload
   "$AV2_SYSTEMCTL" start atomicdb-v2-follow
   log "follow: started; waiting until it is caught up (ids behind < 100)"
@@ -126,6 +133,15 @@ step_rollback() {
   "$scripts/rollback.sh" --record "$rec" --dry-run --after-seq "$after"
 }
 
+step_guard() {
+  "$AV2_SYSTEMCTL" is-active --quiet av2-rehearsal-guard && { log "guard: already running"; return; }
+  systemd-run --unit=av2-rehearsal-guard -p RuntimeMaxSec=36000 --description='AtomicDB v2 rehearsal: v1 latency guard' \
+    python3 "$here/v1_guard.py" --log "$R" \
+    --victims atomicdb-v2-follow.service,av2-rehearsal-load.scope,av2-rehearsal-check.scope,av2-rehearsal-perf.scope
+  sleep 3
+  tail -n 1 "$R/guard.jsonl"
+}
+
 step_status() {
   for u in atomicdb-v2-follow atomicdb-v2 atomicdb-v2-web; do echo "$u: $("$AV2_SYSTEMCTL" is-active "$u" 2>/dev/null || true)"; done
   admin GET /status 2>/dev/null || echo "listener: not answering"
@@ -137,12 +153,15 @@ step_status() {
 
 step_cleanup() {
   rm -f "$DUMP" "$DUMP.part" "$DUMP.av2-offsets"
+  rm -f /etc/systemd/system/atomicdb-v2-follow.service.d/60-rehearsal-caps.conf
+  "$AV2_SYSTEMCTL" daemon-reload
+  "$AV2_SYSTEMCTL" stop av2-rehearsal-guard 2>/dev/null || true
   log "cleanup: dump removed; the store in $AV2_DB stays (it is the cut-over's store)"
 }
 
 case "${1:-}" in
-  fetch|load|perf|follow|backup|cutover|rollback|status|cleanup) "step_$1" ;;
-  all) for s in fetch load perf follow backup cutover rollback; do "step_$s"; done ;;
-  *) die "usage: onbox.sh fetch|load|perf|follow|backup|cutover|rollback|status|cleanup|all" ;;
+  guard|fetch|load|perf|follow|backup|cutover|rollback|status|cleanup) "step_$1" ;;
+  all) for s in guard fetch load perf follow backup cutover rollback; do "step_$s"; done ;;
+  *) die "usage: onbox.sh guard|fetch|load|perf|follow|backup|cutover|rollback|status|cleanup|all" ;;
 esac
 log "onbox.sh ${1:-}: done"
