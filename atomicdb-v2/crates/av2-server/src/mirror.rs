@@ -176,6 +176,40 @@ pub fn last_cursor(store_dir: &Path) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// The newest follower cursor (as `last_cursor`) and the tasks landed after
+/// it (`SEARCH_LANDED` facts later in the log): what mode (b) must not land
+/// again after a restart.
+pub fn last_cursor_and_landed(store_dir: &Path) -> Result<(Option<String>, std::collections::HashSet<u64>), String> {
+    let mut landed = std::collections::HashSet::new();
+    for sub in ["log", "archive"] {
+        let dir = store_dir.join(sub);
+        if !dir.exists() {
+            continue;
+        }
+        let segs = av2_store::log::scan(&dir).map_err(|e| e.to_string())?;
+        for s in segs.iter().rev() {
+            let r = av2_store::log::read_segment(&s.path).map_err(|e| format!("{}: {e}", s.path.display()))?;
+            for &(at, len) in r.frames.iter().rev() {
+                let Some(fr) = av2_store::log::parse_body(&r.data[at..at + len]) else { continue };
+                let Ok(fs) = av2_facts::decode_all(fr.facts) else { continue };
+                for f in fs.iter().rev() {
+                    if let Fact::Opaque(o) = f {
+                        if o.kind == CURSOR_KIND {
+                            return Ok((Some(o.data.0.clone()), landed));
+                        }
+                        if o.kind == "SEARCH_LANDED"
+                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&o.data.0)
+                            && let Some(t) = v.get("task").and_then(serde_json::Value::as_u64)
+                        {
+                            landed.insert(t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((None, landed))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

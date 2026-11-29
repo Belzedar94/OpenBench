@@ -245,12 +245,14 @@ where
                 Err(e) => {
                     rules.abandoned();
                     let stop = store.poisoned().is_some();
+                    if stop {
+                        *m.failed.lock().unwrap() = Some(e.to_string());
+                    }
                     for (_, reply, _) in meta {
                         m.rejected.inc(1);
                         let _ = reply.send(Err(e.to_string()));
                     }
                     if stop {
-                        *m.failed.lock().unwrap() = Some(e.to_string());
                         break;
                     }
                 }
@@ -291,11 +293,11 @@ where
                             });
                         }
                     }
-                    let _ = reply.send(r);
                     if let Some(p) = store.poisoned() {
                         *m.failed.lock().unwrap() = Some(p.to_string());
                         stop = true;
                     }
+                    let _ = reply.send(r);
                 }
                 if stop {
                     break;
@@ -363,15 +365,16 @@ fn commit_split<R: Rules>(
         }
         Err(e) => {
             let text = e.text();
+            let poisoned = store.poisoned().map(str::to_string);
+            if let Some(p) = &poisoned {
+                *m.failed.lock().unwrap() = Some(p.clone());
+            }
             for (_, reply, _) in meta {
                 m.rejected.inc(1);
                 let _ = reply.send(Err(text.clone()));
             }
-            match store.poisoned() {
-                Some(p) => {
-                    *m.failed.lock().unwrap() = Some(p.to_string());
-                    Err(())
-                }
+            match poisoned {
+                Some(_) => Err(()),
                 None => Ok(()),
             }
         }
@@ -453,15 +456,16 @@ fn finish<R: Rules>(store: &mut Store, f: Flight<R::Output>, m: &WriterMetrics, 
         }
         Err(e) => {
             rules.abandoned();
+            let poisoned = store.poisoned().map(str::to_string);
+            if let Some(p) = &poisoned {
+                *m.failed.lock().unwrap() = Some(p.clone());
+            }
             for (_, reply, _) in f.meta {
                 m.rejected.inc(1);
                 let _ = reply.send(Err(e.to_string()));
             }
-            match store.poisoned() {
-                Some(p) => {
-                    *m.failed.lock().unwrap() = Some(p.to_string());
-                    Err(())
-                }
+            match poisoned {
+                Some(_) => Err(()),
                 None => Ok(()),
             }
         }
