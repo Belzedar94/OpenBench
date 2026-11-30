@@ -3,12 +3,15 @@
 // into a deferred file.  What v1 printed into the script now rides on the
 // bar: data-cap (MULTI_REQUEST_CAP), data-fen and data-key; the depth
 // choice is read when the page carries it (v1 `{% if bar_rungs %}`).
-// Rerun after an in-place navigation through window.atomicdbMultiSelect.
+// Rerun after an in-place navigation through window.atomicdbMultiSelect
+// (explore-nav.js apply() calls it on every new position: the new bar comes
+// hidden and unbound, so without it the bar never shows).
 window.atomicdbMultiSelect = function () {
   const bar = document.getElementById('msbar');
   if (!bar || bar.dataset.ready) { return; }
   bar.dataset.ready = '1';
   const table = bar.parentNode.querySelector('table');
+  if (!table) { return; }
   function boxes() {
     return Array.from(table.querySelectorAll('input[data-ms]'));
   }

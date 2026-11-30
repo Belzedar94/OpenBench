@@ -76,6 +76,10 @@
     if (window.atomicdbEval && root.dataset.eval === 'white') { window.atomicdbEval('white'); }
     if (window.atomicdbCsrf) { window.atomicdbCsrf(); }
     if (window.atomicdbExploreInit) { window.atomicdbExploreInit(); }
+    // The multi-select bar of the new position starts hidden and unbound
+    // (its old script still watched the table that was just replaced): bind
+    // it, or it never shows and "Request N selected" stays at 0.
+    if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
     return true;
   }
 

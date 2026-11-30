@@ -237,6 +237,11 @@ pub struct Opening {
     pub reference_line_san: Option<String>,
     pub community: bool,
     pub named_by: Option<String>,
+    /// v1 `opening_url`: a name inherited from a position up the route
+    /// links to that position (along the route up to its ply); `None` on
+    /// the named position itself.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// A transposition: another parent of the position.

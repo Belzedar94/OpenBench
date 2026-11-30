@@ -139,6 +139,31 @@ pub fn descent_note(status: &str, subtree: bool, message: &str, plies: u64, queu
     )
 }
 
+/// What one answer of `api/live-request` does to the live line.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum LiveStep {
+    /// In flight: say so and ask again later.
+    InFlight,
+    /// It was in flight and now it is not: the analysis landed (v1's text).
+    Landed,
+    /// Not in flight and never seen in flight: the request was just sent and
+    /// the queue the API reads has not caught up yet (v2 copies the queue
+    /// asynchronously), so "landed" would be a lie 0.1 s after the click
+    /// (arcg3 / Eclipsia, 30-Nov-2026).  Ask again later; a real landing is
+    /// also caught by the `api/query` poll, which reloads.
+    NotYet,
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn live_step(live: bool, seen_in_flight: bool) -> LiveStep {
+    match (live, seen_in_flight) {
+        (true, _) => LiveStep::InFlight,
+        (false, true) => LiveStep::Landed,
+        (false, false) => LiveStep::NotYet,
+    }
+}
+
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 fn analyses(n: u64) -> String {
     format!("Queued {n} analys{}", if n == 1 { "is" } else { "es" })
@@ -304,6 +329,9 @@ mod client {
         below: RefCell<Option<String>>,
         live_asks: Cell<u32>,
         live_watching: Cell<bool>,
+        /// `api/live-request` (or the server's render) has shown this
+        /// position's request in flight at least once.
+        live_seen: Cell<bool>,
         kids0: Cell<Option<i64>>,
         /// `window.__av2Gen` when this row was hydrated: an in-place
         /// navigation bumps it, and this row's timers stop (explore-nav.js).
@@ -431,6 +459,7 @@ mod client {
                 self.then_verify.set(s.get_item("atomicdb-then-verify").ok().flatten().as_deref() == Some("1"));
             }
             if self.live_shown.get_untracked() {
+                self.state.live_seen.set(true);
                 self.live_watch(false);
             }
             let c = self.clone();
@@ -514,11 +543,14 @@ mod client {
                         if !get(&d, "error").is_undefined() && !get(&d, "error").is_null() {
                             return;
                         }
-                        if get(&d, "live").is_truthy() {
-                            c.live_say(&get_str(&d, "text"), &get_str(&d, "chip"));
-                            c.live_later();
-                        } else {
-                            c.live_say("Analysis landed here \u{b7} reload to see it", "won");
+                        match live_step(get(&d, "live").is_truthy(), c.state.live_seen.get()) {
+                            LiveStep::InFlight => {
+                                c.state.live_seen.set(true);
+                                c.live_say(&get_str(&d, "text"), &get_str(&d, "chip"));
+                                c.live_later();
+                            }
+                            LiveStep::Landed => c.live_say("Analysis landed here \u{b7} reload to see it", "won"),
+                            LiveStep::NotYet => c.live_later(),
                         }
                     }
                     _ => c.live_later(),
@@ -788,6 +820,13 @@ mod tests {
         );
         assert_eq!(descent_note("saturated", false, "", 0, 0, 0), "Frontier saturated: nothing left to request below this position");
         assert_eq!(descent_note("saturated", true, "server says", 0, 0, 0), "server says");
+    }
+
+    #[test]
+    fn landed_only_after_seen_in_flight() {
+        assert_eq!(live_step(false, false), LiveStep::NotYet, "right after the click, before the queue copy has the task");
+        assert_eq!(live_step(true, false), LiveStep::InFlight);
+        assert_eq!(live_step(false, true), LiveStep::Landed);
     }
 
     #[test]
