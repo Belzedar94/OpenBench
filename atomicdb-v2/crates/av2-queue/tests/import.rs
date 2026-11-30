@@ -104,9 +104,7 @@ fn v1_queue(tasks: u64) -> QueueState {
 /// What the follower's queue may hold at the switch: its own minted rows
 /// (ids from 1), a solve, revivals of its own, another configuration.
 fn follower_queue() -> QueueState {
-    let mut cfg = QueueConfig::default();
-    cfg.pool_target = 17;
-    let mut q = QueueState::new(cfg);
+    let mut q = QueueState::new(QueueConfig { pool_target: 17, ..QueueConfig::default() });
     for id in 1..=50u64 {
         q.import_task(Task::new(id, 1000 + id, 9, 2_000_000_000, T0 - 7));
     }
