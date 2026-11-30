@@ -326,6 +326,8 @@ keeps running throughout: it serves OpenBench and accounts.
 
 Known gap of the follower (retired at the 30-Nov cut-over, not fixed): `mirror.rs` copies v1's new edges into a parent v2 already holds but never re-reads that parent's row, so v1's `expanded = t` set without a search landing on the parent (a request that expands an unsearched node) never reached v2; 11 positions were left unexpanded (partial coverage kept their own eval) and were repaired on 30-Nov through `request-children` (`Door::Complete`, EXP-1.2), record in `/root/repair-expanded-1130/` on the box. A follower run again must re-read `expanded` of the parents of each poll's edges.
 
+The same blind spot left other v1 writes to held positions out of v2 (child closures from a parent's mate line, shorter mate distances, and the searches that landed between the dump's snapshot and the follower's first job, 04:38-04:44 on 30-Nov). The one-off repair is `POST /admin/reconcile?file=NAME&mark=SEQ[&dry=1][&chunk=N]` on the service listener (loopback only, `crates/av2-server/src/reconcile.rs`): files of v1 rows (`COPY` text in `reconcile::COLS` order) under `<home>/reconcile/`; each row goes onto its position only if v2 has not written it since `mark` (the cut-over's seq) and it differs, never as a downgrade (v2 closed and v1 open, or the other way round, is left alone), `expanded` only with an edge for every legal move; then the climb from every position written. `dry=1` classifies without writing. Scripts and logs of the 30-Nov run: `/root/reconcile-1130/` on the box.
+
 ## 9. Observability
 
 - **Prometheus**: `/metrics` (section 3). Confirmed served and scraped in
