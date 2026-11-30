@@ -242,7 +242,9 @@ refresh|delta)
   [ -n "${AV2_PSQL_FILE:-}" ] || chown -R postgres "$d"
   t0=$(date +%s%N)
   log "delta export -> $d"
-  run_psql "$d" "$d/projection_delta.sql" || die "delta export failed"
+  # Relative to $d (psql's working directory): postgres may not traverse the
+  # path to it ($AV2_HOME is 0750 atomicdb-v2 on production).
+  run_psql "$d" "projection_delta.sql" || die "delta export failed"
   t1=$(date +%s%N)
   [ -n "${AV2_PSQL_FILE:-}" ] || chown -R root "$d"
   log "delta export done in $(( (t1 - t0) / 1000000 )) ms: $(du -sh "$d" | cut -f1)"
