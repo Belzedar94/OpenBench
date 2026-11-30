@@ -202,9 +202,8 @@ pub fn decide(g: &dyn GraphRead, row: &Row, mark: u64) -> Decision {
         ext.depth_invested = e.depth_invested;
         ext.visits = e.visits;
         ext.campaign = e.campaign;
-        ext.ladder_bought = e.ladder_bought;
-        ext.ladder_searched = e.ladder_searched;
-        ext.searched_exact = e.searched_exact;
+        // The ladder columns are not in a reconcile file ([`COLS`]: v1 keeps
+        // them in the queue's tables, export.sql derives them), so v2's stay.
     }
     let mut gaps: Vec<&'static str> = Vec::new();
     if s2 == Status::Unknown && s1 != Status::Unknown {
@@ -505,6 +504,32 @@ mod tests {
         let out = rules.apply(&mut f.g, &[PipelineInput::Reconcile(Box::new(again))], &mut facts).unwrap();
         let PipelineOutput::Reconciled(o) = &out[0] else { panic!() };
         assert_eq!(o.outcome.get("equal"), Some(&1));
+    }
+
+    /// v1's counters replace v2's, but the ladder (not in the file) is v2's.
+    #[test]
+    fn counters_are_v1s_and_the_ladder_stays() {
+        let mut f = Fixture::new();
+        let p = f.named("p", false);
+        f.set_ext(p, |e| {
+            e.time_invested = 12.0;
+            e.nodes_invested = 100;
+            e.ladder_bought = 3;
+            e.ladder_searched = 2;
+            e.searched_exact = 128_000_000;
+        });
+        let mut r = row("p", f.core(p), None);
+        r.data.ext = Some(Ext { time_invested: 6.0, nodes_invested: 100, ..Ext::default() });
+        match decide(&f.g, &r, 10) {
+            Decision::Write { ext, gaps, .. } => {
+                assert_eq!(ext.time_invested, 6.0);
+                assert_eq!((ext.ladder_bought, ext.ladder_searched, ext.searched_exact), (3, 2, 128_000_000));
+                assert_eq!(gaps, vec!["counters"]);
+            }
+            d => panic!("{d:?}"),
+        }
+        r.data.ext = Some(Ext { time_invested: 12.0, nodes_invested: 100, ..Ext::default() });
+        assert_eq!(decide(&f.g, &r, 10), Decision::Equal);
     }
 
     #[test]
