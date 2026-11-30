@@ -324,6 +324,8 @@ units started again (and, if the writer had started, the writer stopped and
 the follower started again). After step 7 the way back is the rollback. Gunicorn
 keeps running throughout: it serves OpenBench and accounts.
 
+Known gap of the follower (retired at the 30-Nov cut-over, not fixed): `mirror.rs` copies v1's new edges into a parent v2 already holds but never re-reads that parent's row, so v1's `expanded = t` set without a search landing on the parent (a request that expands an unsearched node) never reached v2; 11 positions were left unexpanded (partial coverage kept their own eval) and were repaired on 30-Nov through `request-children` (`Door::Complete`, EXP-1.2), record in `/root/repair-expanded-1130/` on the box. A follower run again must re-read `expanded` of the parents of each poll's edges.
+
 ## 9. Observability
 
 - **Prometheus**: `/metrics` (section 3). Confirmed served and scraped in
