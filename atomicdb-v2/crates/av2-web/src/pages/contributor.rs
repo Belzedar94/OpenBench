@@ -10,7 +10,7 @@
 use super::{Page, html};
 use crate::format::{human, query_value};
 use crate::pages::shell::Meta;
-use crate::read::{ContributorView, ProfileTask, ProfileWorker};
+use crate::read::{ContributorView, ProfileTask};
 use crate::time::{bd, md_y};
 use leptos::prelude::*;
 use std::collections::HashMap;
@@ -78,9 +78,27 @@ pub fn queue_receipt(query: &HashMap<String, String>, is_self: bool) -> Option<(
     None
 }
 
-/// `_contributor_workers.html`: the bare table.
-pub fn workers_table(rows: &[ProfileWorker]) -> String {
-    let rows = rows.to_vec();
+/// A worker's share of the fleet's nodes in one window, one decimal
+/// (`<0.1%` for a sliver, as the leaderboards print it); `None` when the
+/// fleet total is unknown (0), so no share is shown at all.
+fn fleet_share(nodes: u64, fleet: u64) -> Option<String> {
+    if fleet == 0 {
+        return None;
+    }
+    if nodes == 0 {
+        return Some("0%".into());
+    }
+    let pct = (1000.0 * nodes as f64 / fleet as f64).round_ties_even() / 10.0;
+    Some(if pct < 0.1 { "<0.1%".into() } else { format!("{pct:.1}%") })
+}
+
+/// `_contributor_workers.html`: the bare table, plus each window's share of
+/// the fleet (community request, 30-nov): under the nodes and the analyses
+/// of "Last 24h" and "All time", the worker's percent of the nodes the whole
+/// fleet searched in that window.
+pub fn workers_table(c: &ContributorView) -> String {
+    let rows = c.workers.clone();
+    let (fleet_24h, fleet_all) = (c.fleet_nodes_24h, c.fleet_nodes_all);
     html(move || {
         let trs = rows
             .into_iter()
@@ -102,6 +120,12 @@ pub fn workers_table(rows: &[ProfileWorker]) -> String {
                 });
                 let (chip, state) = if w.online { ("chip won", "online") } else { ("chip cold", "offline") };
                 let analyses = |n: u64| format!("{n} analys{}", if n == 1 { "is" } else { "es" });
+                let share = |nodes: u64, fleet: u64, window: &'static str| {
+                    fleet_share(nodes, fleet).map(|pct| {
+                        let tip = format!("Share of the {} nodes the whole fleet searched {window}, by nodes", human(fleet));
+                        view! { <div class="dim contrib-spec" title=tip>{format!("{pct} of fleet nodes")}</div> }
+                    })
+                };
                 let speed = if w.nps > 0 {
                     view! {
                         {format!("{} n/s", human(w.nps))}
@@ -119,9 +143,11 @@ pub fn workers_table(rows: &[ProfileWorker]) -> String {
                         <td><span class=chip></span>{state}
                             <div class="dim contrib-spec">{format!("seen {}", w.seen)}</div></td>
                         <td>{format!("{} nodes", human(w.nodes_24h))}
-                            <div class="dim contrib-spec">{analyses(w.tasks_24h)}</div></td>
+                            <div class="dim contrib-spec">{analyses(w.tasks_24h)}</div>
+                            {share(w.nodes_24h, fleet_24h, "in the last 24 hours")}</td>
                         <td>{format!("{} nodes", human(w.nodes_all))}
-                            <div class="dim contrib-spec">{analyses(w.tasks_all)}</div></td>
+                            <div class="dim contrib-spec">{analyses(w.tasks_all)}</div>
+                            {share(w.nodes_all, fleet_all, "all time")}</td>
                         <td>{speed}</td>
                     </tr>
                 }
@@ -129,7 +155,9 @@ pub fn workers_table(rows: &[ProfileWorker]) -> String {
             .collect_view();
         view! {
             <table class="contrib-workers"><tbody>
-                <tr><th>"Machine"</th><th>"State"</th><th>"Last 24h"</th><th>"All time"</th>
+                <tr><th>"Machine"</th><th>"State"</th>
+                    <th title="Nodes searched, analyses served and share of the whole fleet's nodes, in the last 24 hours">"Last 24h"</th>
+                    <th title="Nodes searched, analyses served and share of the whole fleet's nodes, all time">"All time"</th>
                     <th title="Nodes per second over the searches the machine finished in the last hour">"Speed"</th></tr>
                 {trs}
             </tbody></table>
@@ -428,7 +456,7 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
                     <script inner_html=SHOW_ALL_JS></script>
                 }
             });
-            view! { <div class="contrib-scroll" id="contrib-workers" inner_html=workers_table(&c.workers)></div>{more} }.into_any()
+            view! { <div class="contrib-scroll" id="contrib-workers" inner_html=workers_table(&c)></div>{more} }.into_any()
         };
         let suggestions = if c.suggestions.is_empty() {
             view! { <p class="dim">"No opening names proposed yet. Any position in the explorer takes a suggestion, and an approved one is published on it."</p> }.into_any()
@@ -533,6 +561,54 @@ mod tests {
         );
         assert!(queue_receipt(&q(&[("restored", "1")]), true).unwrap().0.starts_with("Request back"));
         assert_eq!(queue_receipt(&q(&[]), true), None);
+    }
+
+    #[test]
+    fn fleet_share_rounds_like_the_leaderboards() {
+        assert_eq!(fleet_share(1, 0), None, "unknown fleet total: no share");
+        assert_eq!(fleet_share(0, 1_000).as_deref(), Some("0%"));
+        assert_eq!(fleet_share(1, 1_000_000).as_deref(), Some("<0.1%"));
+        assert_eq!(fleet_share(153, 1_000).as_deref(), Some("15.3%"));
+        assert_eq!(fleet_share(3_000, 4_200).as_deref(), Some("71.4%"));
+        assert_eq!(fleet_share(1_000, 1_000).as_deref(), Some("100.0%"));
+    }
+
+    #[test]
+    fn workers_table_shows_nodes_analyses_and_fleet_share_in_both_windows() {
+        use crate::read::ProfileWorker;
+        let worker = |machine: &str, n24: u64, t24: u64, nall: u64, tall: u64| ProfileWorker {
+            machine: machine.into(),
+            online: true,
+            seen: "now".into(),
+            nodes_24h: n24,
+            tasks_24h: t24,
+            nodes_all: nall,
+            tasks_all: tall,
+            ..Default::default()
+        };
+        let c = ContributorView {
+            user: "bob".into(),
+            workers: vec![worker("box#1", 3_000, 2, 3_000_003_000, 3), worker("idle", 0, 0, 500, 1)],
+            fleet_nodes_24h: 4_200,
+            fleet_nodes_all: 3_000_004_200,
+            ..Default::default()
+        };
+        let t = workers_table(&c);
+        // box#1: 3,000 of 4,200 today; 3,000,003,000 of 3,000,004,200 ever.
+        assert!(t.contains("3,000 nodes") && t.contains("2 analyses"), "{t}");
+        assert!(t.contains(">71.4% of fleet nodes<"), "{t}");
+        assert!(t.contains(">100.0% of fleet nodes<"), "{t}");
+        // idle: nothing today, a sliver all time.
+        assert!(t.contains(">0% of fleet nodes<") && t.contains(">&lt;0.1% of fleet nodes<"), "{t}");
+        assert!(t.contains("1 analysis"), "{t}");
+        // The tooltip says the percent is by nodes, and of which window.
+        assert!(t.contains("title=\"Share of the 4,200 nodes the whole fleet searched in the last 24 hours, by nodes\""), "{t}");
+        assert!(t.contains("title=\"Share of the 3.00B nodes the whole fleet searched all time, by nodes\""), "{t}");
+        assert!(t.contains("share of the whole fleet&#x27;s nodes") || t.contains("share of the whole fleet's nodes"), "{t}");
+        assert_eq!(t.matches("of fleet nodes").count(), 4, "two windows for each of the two workers");
+        // Without the all-time denominator (fixture data), only the 24 h share.
+        let t = workers_table(&ContributorView { fleet_nodes_all: 0, ..c });
+        assert_eq!(t.matches("of fleet nodes").count(), 2, "{t}");
     }
 
     #[test]

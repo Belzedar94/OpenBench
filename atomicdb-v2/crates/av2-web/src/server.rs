@@ -1162,7 +1162,7 @@ async fn contributor_workers(State(s): State<Shared>, Path(user): Path<String>, 
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let page = |body: String| Page { meta: Default::default(), main_class: "", body, scripts: vec![] };
         match s.site.contributor(r.param(0), true) {
-            Some(c) => (page(pages::contributor::workers_table(&c.workers)), StatusCode::OK),
+            Some(c) => (page(pages::contributor::workers_table(&c)), StatusCode::OK),
             None => (page(String::new()), StatusCode::NOT_FOUND),
         }
     }

@@ -51,7 +51,12 @@ pub fn test_config() -> av2_store::Config {
 }
 
 pub fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("av2-map-{name}-{}", std::process::id()));
+    // Unique per call: several tests share a fixture name ("api") and run in
+    // parallel; with one directory per name, the first to finish deleted the
+    // others' store under them (flaky NotFound on close in CI).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("av2-map-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
 }

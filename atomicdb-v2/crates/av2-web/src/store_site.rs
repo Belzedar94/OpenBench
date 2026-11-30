@@ -1387,6 +1387,7 @@ impl SiteRead for StoreSite {
             nodes_all: c.nodes_all,
             tasks_all: c.tasks_all,
             fleet_nodes_24h: c.fleet_nodes_24h,
+            fleet_nodes_all: c.fleet_nodes_all,
             fleet_share: c.fleet_share,
             rank_24h: c.rank_24h.map(|r| Rank { rank: r.rank, of: r.of }),
             rank_all: c.rank_all.map(|r| Rank { rank: r.rank, of: r.of }),
