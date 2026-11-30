@@ -1519,7 +1519,7 @@ pub fn state_with_writer(
     origin: &str,
 ) -> Shared {
     let (statics, version) = load_statics(site_root);
-    let hydration = hydration_scripts();
+    let hydration = hydration_scripts(&version);
     Arc::new(AppState {
         site,
         sessions,
@@ -1543,13 +1543,27 @@ pub const WASM_NAME: &str = "av2_web";
 /// page asked for `av2_web_bg.wasm` while the site ships `av2_web.wasm`
 /// (prod survived on an nginx alias, PR #462).  The file name is pinned here
 /// so every build asks for the file cargo-leptos writes.
-pub fn hydration_scripts() -> String {
+///
+/// `version` (the static version, a digest of every static file) goes on the
+/// bundle's URLs as `?v=`: the files keep their names from release to
+/// release, and a browser that cached them for 30 days (nginx's old policy)
+/// kept running the previous release's islands (the board glue of #469).
+pub fn hydration_scripts(version: &str) -> String {
     use leptos::prelude::*;
     let options = leptos::config::LeptosOptions::builder().output_name(WASM_NAME).site_pkg_dir("static/atomicdb/pkg").build();
     let html = pages::html(move || view! { <leptos::hydration::HydrationScripts options=options islands=true/> });
     let bg = format!("{WASM_NAME}_bg");
     let html =
         html.replace(&format!("/{bg}.wasm"), &format!("/{WASM_NAME}.wasm")).replace(&format!("\"{bg}\""), &format!("\"{WASM_NAME}\""));
+    let html = if version.is_empty() {
+        html
+    } else {
+        // The preload links, then the loader's two template URLs.
+        html.replace(&format!("/{WASM_NAME}.js\""), &format!("/{WASM_NAME}.js?v={version}\""))
+            .replace(&format!("/{WASM_NAME}.wasm\""), &format!("/{WASM_NAME}.wasm?v={version}\""))
+            .replace("${output_name}.js`", &format!("${{output_name}}.js?v={version}`"))
+            .replace("${wasm_output_name}.wasm`", &format!("${{wasm_output_name}}.wasm?v={version}`"))
+    };
     format!("<style>leptos-island{{display:contents}}</style>\n{html}\n")
 }
 
@@ -1877,7 +1891,7 @@ mod tests {
     /// click lands rows away from the cursor.
     #[test]
     fn the_board_refreshes_its_bounds_on_every_press() {
-        let glue = include_str!("islands/board_glue.js");
+        let glue = include_str!("islands/chessground_glue.js");
         assert!(glue.contains("ground.state.dom.bounds.clear()"));
         for ev in ["'mousedown'", "'touchstart'"] {
             assert!(glue.contains(&format!("el.addEventListener({ev}, fresh, {{ capture: true, passive: true }})")), "{ev}");
@@ -1890,9 +1904,28 @@ mod tests {
     /// the build that used to ask for `av2_web_bg.wasm`.
     #[test]
     fn hydration_asks_for_the_wasm_file_the_build_writes() {
-        let h = hydration_scripts();
+        let h = hydration_scripts("");
         assert!(h.contains("\"av2_web\"") && h.contains("/static/atomicdb/pkg/av2_web.wasm"), "{h}");
         assert!(!h.contains("av2_web_bg"), "{h}");
+    }
+
+    /// The bundle keeps its file names across releases, so every URL the page
+    /// loads it by carries the static version: the two preload links and the
+    /// loader's import of the JS and fetch of the WASM.  (Cached for 30 days
+    /// under one name, the #469 board glue never reached browsers that had
+    /// the old one, and the board stopped taking clicks after an in-place
+    /// move.)
+    #[test]
+    fn the_bundle_urls_carry_the_static_version() {
+        let h = hydration_scripts("0123456789");
+        assert!(h.contains("/static/atomicdb/pkg/av2_web.js?v=0123456789\""), "{h}");
+        assert!(h.contains("/static/atomicdb/pkg/av2_web.wasm?v=0123456789\""), "{h}");
+        assert!(h.contains("${output_name}.js?v=0123456789`"), "{h}");
+        assert!(h.contains("${wasm_output_name}.wasm?v=0123456789`"), "{h}");
+        assert!(
+            !h.contains(".js\"") && !h.contains(".wasm\"") && !h.contains(".js`") && !h.contains(".wasm`"),
+            "an unversioned URL is left: {h}"
+        );
     }
 
     #[derive(Default)]

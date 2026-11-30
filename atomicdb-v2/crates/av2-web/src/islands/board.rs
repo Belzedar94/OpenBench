@@ -1,7 +1,7 @@
 //! The explorer board (v1 `_board.html` + `board.js`).
 //!
 //! Server side it renders the board's empty `div` with v1's data attributes;
-//! in the browser it mounts Chessground on it (through `board_glue.js`) with
+//! in the browser it mounts Chessground on it (through `chessground_glue.js`) with
 //! the legal moves the server sent, and a move navigates to
 //! `/atomicdb/goto/<key>/<uci>/?play=<route>` exactly like v1: the server
 //! applies it and redirects, so the board needs no Atomic rules of its own.
@@ -100,7 +100,7 @@ mod client {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
 
-    #[wasm_bindgen(module = "/src/islands/board_glue.js")]
+    #[wasm_bindgen(module = "/src/islands/chessground_glue.js")]
     extern "C" {
         #[wasm_bindgen(js_name = mountBoard)]
         fn mount_board(

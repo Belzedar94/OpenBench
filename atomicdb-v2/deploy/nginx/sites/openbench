@@ -93,6 +93,18 @@ server {
         add_header Cache-Control "public";
         add_header X-AtomicDB-Backend $atomicdb_backend_name always;
     }
+    # v2's islands bundle (pkg/: av2_web.js, av2_web.wasm, the wasm-bindgen
+    # snippets) keeps the same names from release to release and the page
+    # cannot put a ?v= on the snippets av2_web.js imports, so it must be
+    # revalidated on every use (ETag / Last-Modified: a 304 when unchanged).
+    # Cached for 30 days, the release of 30-Nov (#469) kept running the old
+    # board glue in browsers that had it, and the board's clicks went to the
+    # wrong squares after an in-place move.
+    location ^~ /static/atomicdb/pkg/ {
+        root $atomicdb_static_root;
+        add_header Cache-Control "no-cache";
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+    }
     location /media/  { alias /opt/openbench/Media/; }
     location /atomicdb/engines/ { alias /var/www/atomicdb-engines/; }
     location = /robots.txt { alias /var/www/robots.txt; }
