@@ -253,33 +253,14 @@ fn main() {
             };
             eprintln!("av2-server: selector on: {cfg:?}");
             // What the arms read besides the queue (`selector::ArmSources`).
-            #[allow(unused_mut)]
-            let mut sources = av2_server::selector::ArmSources { reader: Some(svc.reader()), ..Default::default() };
-            if let Some(p) = _projection.as_ref() {
-                sources.history = Some(av2_server::selector::history_from_meta(p.reader(), svc.reader()));
-            }
             #[cfg(feature = "api")]
-            {
-                if let Some((q, _)) = api.as_ref() {
-                    let q = q.clone();
-                    sources.queue = Some(Arc::new(move |f: &mut dyn FnMut(&av2_queue::QueueState)| match q.read() {
-                        Ok(c) => {
-                            f(&c.state);
-                            true
-                        }
-                        Err(_) => false,
-                    }));
-                }
-                if let Some(db) = arg("--django-db") {
-                    sources.accounts = Some(Arc::new(move || av2_server::api::django::active_usernames(&db).map_err(|e| e.to_string())));
-                }
-            }
-            eprintln!(
-                "av2-server: selector arms: graph reader, queue copy {}, task history {}, accounts {}",
-                sources.queue.is_some(),
-                sources.history.is_some(),
-                sources.accounts.is_some()
-            );
+            let (queue, accounts) =
+                (api.as_ref().map(|(q, _)| av2_server::api::queue_look(q)), arg("--django-db").map(av2_server::api::django::accounts_look));
+            #[cfg(not(feature = "api"))]
+            let (queue, accounts) = (None, None);
+            let sources =
+                av2_server::selector::ArmSources::production(svc.reader(), queue, _projection.as_ref().map(|p| p.reader()), accounts);
+            eprintln!("av2-server: selector arms: {}", sources.describe());
             let stats = Arc::new(av2_server::selector::SelectorStats::default());
             let weak = Arc::downgrade(&stats);
             svc.add_metrics(Box::new(move || weak.upgrade().map(|s| s.metrics_text()).unwrap_or_default()));

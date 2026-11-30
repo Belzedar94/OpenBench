@@ -139,6 +139,36 @@ fn the_debt_step_mints_once_per_position_through_the_writer() {
     svc.shutdown();
 }
 
+/// Production on 30-Nov: the debt arm already holds its cap of PENDING
+/// tasks (500, unserved since August), so the step reads nothing and mints
+/// nothing, as v1's `if room <= 0: return 0`.  The room gauge says why.
+#[test]
+fn a_full_debt_arm_reads_nothing_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let store = debt_store(d.path());
+    let reader = store.reader();
+    let mut rules = PipelineRules::with_defaults(PosId(0));
+    rules.queue = av2_queue::QueueState::new(av2_queue::QueueConfig { debt_cap: 3, ..av2_queue::QueueConfig::default() });
+    let (queue, _stale) = av2_server::api::install_publisher(&mut rules);
+    let svc: Arc<Service<_, _>> = Service::start(store, rules, ServiceConfig::default()).unwrap();
+    let look = av2_server::api::queue_look(&queue);
+    let mut arms = Arms::new(ArmSources::production(reader, Some(look), None, None));
+    let stats = SelectorStats::default();
+    let cfg = SelectorConfig { repair_backlog: false, sweep16: false, ..SelectorConfig::default() };
+    let (done, _) = pass_with(&svc, &cfg, &stats, &mut arms, T0);
+    assert_eq!(done.iter().find(|s| s.0 == "debt"), Some(&("debt", 3)));
+    // The copy catches up (the API's flusher does this in production).
+    std::thread::sleep(std::time::Duration::from_millis(1_200));
+    svc.submit_wait(PipelineInput::Queue(Box::new(Input::Purchases { now: T0 + 1 }))).unwrap();
+    let scanned = stats.debt_scanned.load(std::sync::atomic::Ordering::Relaxed);
+    let (done, _) = pass_with(&svc, &cfg, &stats, &mut arms, T0 + 120_000);
+    assert_eq!(done.iter().find(|s| s.0 == "debt"), Some(&("debt", 0)));
+    let m = stats.metrics_text();
+    assert!(m.contains("av2_selector_debt_room 0"), "{m}");
+    assert_eq!(stats.debt_scanned.load(std::sync::atomic::Ordering::Relaxed), scanned, "a full arm reads nothing");
+    svc.shutdown();
+}
+
 #[test]
 fn a_step_without_its_sources_is_skipped_and_counted() {
     let d = tempfile::tempdir().unwrap();
@@ -196,6 +226,68 @@ fn the_repair_walk_reads_its_window_of_history_and_the_top_up_its_accounts() {
     assert_eq!(active_accounts, vec!["alice"]);
     av2_server::selector::top_up(&svc, &arms, &stats, T0);
     assert!(stats.metrics_text().contains("av2_selector_backlog_top_up_checked 0"));
+    svc.shutdown();
+}
+
+/// The production wiring (`main.rs`: `ArmSources::production` over the
+/// API's queue copy, the projection and Django's accounts) on the selector
+/// thread (`spawn_with`): the debt arm mints, the top-up checks the active
+/// account's subscription, nothing is skipped, and the metrics say so.
+#[test]
+fn the_production_wiring_runs_every_arm_on_the_selector_thread() {
+    use av2_server::projection::{Projection, ProjectionConfig};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("store");
+    let store = debt_store(&db);
+    let mut rules = PipelineRules::with_defaults(PosId(0));
+    let (queue, _stale) = av2_server::api::install_publisher(&mut rules);
+    let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, ServiceConfig::default()).unwrap();
+    let mut pcfg = ProjectionConfig::new(d.path().join("meta.sqlite"), db.clone());
+    pcfg.poll = Duration::from_millis(5);
+    let projection = Projection::start(pcfg, svc.reader()).unwrap();
+    let django = d.path().join("django.sqlite3").to_string_lossy().into_owned();
+    av2_server::api::django::create_test_database(&django, &[("alice", "pw", true, false)]).unwrap();
+    let sub = svc
+        .submit_wait(PipelineInput::Queue(Box::new(Input::BacklogSubscribe {
+            now: T0,
+            account: "alice".into(),
+            backlog: "shallow".into(),
+            size: 50,
+        })))
+        .unwrap();
+    assert!(matches!(sub.output, PipelineOutput::Queue(_)), "{:?}", sub.output);
+
+    let sources = ArmSources::production(
+        svc.reader(),
+        Some(av2_server::api::queue_look(&queue)),
+        Some(projection.reader()),
+        Some(av2_server::api::django::accounts_look(django.clone())),
+    );
+    assert_eq!(sources.describe(), "graph reader true, queue copy true, task history true, accounts true");
+    let cfg = SelectorConfig { backlog_top_up_first: Duration::ZERO, ..SelectorConfig::default() };
+    let stats = Arc::new(SelectorStats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let h = av2_server::selector::spawn_with(svc.clone(), cfg, stats.clone(), Arms::new(sources), stop.clone());
+    let t0 = Instant::now();
+    while (stats.passes.load(Ordering::Relaxed) == 0 || stats.top_up_checked.load(Ordering::Relaxed) == 0)
+        && t0.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Release);
+    h.join().unwrap();
+    let m = stats.metrics_text();
+    assert!(m.contains("av2_selector_minted_total{step=\"debt\"} 4"), "{m}");
+    assert!(m.contains("av2_selector_debt_room 500"), "{m}");
+    assert!(m.contains("av2_selector_debt_scanned_total 10"), "{m}");
+    assert!(m.contains("av2_selector_minted_total{step=\"repair-backlog\"} 0"), "the walk ran: {m}");
+    assert!(m.contains("av2_selector_backlog_top_up_checked 1"), "{m}");
+    for step in ["debt", "repair-backlog", "backlog-top-up"] {
+        assert!(m.contains(&format!("av2_selector_skipped_total{{step=\"{step}\"}} 0")), "{step}: {m}");
+    }
+    drop(projection);
     svc.shutdown();
 }
 

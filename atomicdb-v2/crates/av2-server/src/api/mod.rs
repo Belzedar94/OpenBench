@@ -89,6 +89,18 @@ pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicB
     (queue, stale)
 }
 
+/// The selector arms' view of the queue (`selector::QueueLook`): the copy.
+pub fn queue_look(queue: &SharedQueue) -> crate::selector::QueueLook {
+    let q = queue.clone();
+    Arc::new(move |f: &mut dyn FnMut(&QueueState)| match q.read() {
+        Ok(c) => {
+            f(&c.state);
+            true
+        }
+        Err(_) => false,
+    })
+}
+
 /// When a commit fell inside the publishing window and nothing committed
 /// since, submit a no-op input so that the copy catches up within about two
 /// windows (pages and `my-queue` would otherwise show the old queue until the

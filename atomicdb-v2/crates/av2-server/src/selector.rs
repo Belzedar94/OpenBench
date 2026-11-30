@@ -121,6 +121,9 @@ pub struct SelectorStats {
     pub debt_cursor: AtomicU64,
     /// The last debt scan, in microseconds.
     pub debt_scan_micros: AtomicU64,
+    /// The room under the debt cap at the last debt step (`cap - PENDING
+    /// debt rows`): 0 means the arm is full and nothing is scanned, as v1.
+    pub debt_room: AtomicU64,
     /// The last top-up's summary counters.
     pub top_up_checked: AtomicU64,
     pub top_up_adopted: AtomicU64,
@@ -140,9 +143,18 @@ impl SelectorStats {
             s.push_str(&format!("av2_selector_minted_total{{step=\"{k}\"}} {v}\n"));
         }
         s.push_str("# TYPE av2_selector_skipped_total counter\n");
-        for (k, v) in self.skipped.lock().unwrap().iter() {
-            s.push_str(&format!("av2_selector_skipped_total{{step=\"{k}\"}} {v}\n"));
+        {
+            // Every arm that can be skipped has a series, at 0 until it is.
+            let mut skipped = self.skipped.lock().unwrap().clone();
+            for k in ["debt", "repair-backlog", "backlog-top-up"] {
+                skipped.entry(k).or_default();
+            }
+            for (k, v) in skipped.iter() {
+                s.push_str(&format!("av2_selector_skipped_total{{step=\"{k}\"}} {v}\n"));
+            }
         }
+        s.push_str("# TYPE av2_selector_debt_room gauge\n");
+        s.push_str(&format!("av2_selector_debt_room {}\n", self.debt_room.load(Ordering::Relaxed)));
         s.push_str("# TYPE av2_selector_debt_scanned_total counter\n");
         s.push_str(&format!("av2_selector_debt_scanned_total {}\n", self.debt_scanned.load(Ordering::Relaxed)));
         s.push_str("# TYPE av2_selector_debt_cursor gauge\n");
@@ -185,6 +197,32 @@ pub struct ArmSources {
     pub history: Option<HistoryLook>,
     /// Active accounts (the top-up's `User.is_active`).
     pub accounts: Option<AccountsLook>,
+}
+
+impl ArmSources {
+    /// The production writer's sources (`main.rs`): the store's reader, the
+    /// API's queue copy (`api::queue_look`), the projection's task history,
+    /// Django's active accounts (`api::django::accounts_look`).
+    pub fn production(
+        reader: av2_store::Reader,
+        queue: Option<QueueLook>,
+        meta: Option<Arc<av2_projection::MetaReader>>,
+        accounts: Option<AccountsLook>,
+    ) -> ArmSources {
+        let history = meta.map(|m| history_from_meta(m, reader.clone()));
+        ArmSources { reader: Some(reader), queue, history, accounts }
+    }
+
+    /// The startup line (`selector arms: ...`).
+    pub fn describe(&self) -> String {
+        format!(
+            "graph reader {}, queue copy {}, task history {}, accounts {}",
+            self.reader.is_some(),
+            self.queue.is_some(),
+            self.history.is_some(),
+            self.accounts.is_some()
+        )
+    }
 }
 
 /// The arms' state across passes.
@@ -323,6 +361,7 @@ pub fn debt_input(arms: &mut Arms, cfg: &SelectorConfig, stats: &SelectorStats, 
         return Err("no queue copy");
     }
     let (room, taken) = look.unwrap_or_default();
+    stats.debt_room.store(room as u64, Ordering::Relaxed);
     if room == 0 {
         // v1: `if room <= 0: return 0`, before any read.
         return Ok(None);
@@ -490,7 +529,9 @@ pub fn spawn_with(
                     let steps: BTreeMap<&str, u64> = done.iter().copied().collect();
                     eprintln!(
                         "{}",
-                        serde_json::json!({"selector_pass": pass_no, "seconds": t.elapsed().as_secs_f64(), "steps": steps, "failed_steps": failed})
+                        serde_json::json!({"selector_pass": pass_no, "seconds": t.elapsed().as_secs_f64(), "steps": steps, "failed_steps": failed,
+                            "debt_room": cfg.debt.then(|| stats.debt_room.load(Ordering::Relaxed)),
+                            "debt_cursor": stats.debt_cursor.load(Ordering::Relaxed)})
                     );
                     last_pass = Some(Instant::now());
                     last_tick = Instant::now();

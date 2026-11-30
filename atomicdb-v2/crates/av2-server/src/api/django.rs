@@ -403,6 +403,12 @@ pub fn active_usernames(path: &str) -> rusqlite::Result<Vec<String>> {
     s.query_map([], |r| r.get::<_, String>(0))?.collect()
 }
 
+/// The selector's account source (`selector::AccountsLook`) over Django's
+/// database file.
+pub fn accounts_look(path: String) -> crate::selector::AccountsLook {
+    std::sync::Arc::new(move || active_usernames(&path).map_err(|e| e.to_string()))
+}
+
 /// Create a Django-shaped account database (tests and local test servers):
 /// `auth_user`, `OpenBench_profile`, `django_session`.
 pub fn create_test_database(path: &str, users: &[(&str, &str, bool, bool)]) -> rusqlite::Result<()> {
