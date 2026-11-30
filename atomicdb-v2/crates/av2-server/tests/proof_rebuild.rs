@@ -107,7 +107,7 @@ fn rebuild_rates() {
     let (tv, rv) = reader.read(|v| rebuild(v, &c, gate, Scope::Below(c.root), 0));
     let view_s = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let (tl, rl) = rebuild(&LiveGraph(reader.clone()), &c, gate, Scope::Below(c.root), 0);
+    let (tl, rl) = rebuild(&LiveGraph::new(reader.clone()), &c, gate, Scope::Below(c.root), 0);
     let live_s = t.elapsed().as_secs_f64();
     assert_eq!(tv.len(), tl.len());
     eprintln!(
@@ -116,5 +116,30 @@ fn rebuild_rates() {
         tv.len() as f64 / view_s,
         tl.len() as f64 / live_s
     );
+    drop(svc.shutdown());
+}
+
+/// The build's graph keeps the id range it started with: positions created
+/// afterwards (the writer keeps landing) are hidden from it, edges to them
+/// included, so the arrays sized from `len` hold.
+#[test]
+fn the_build_graph_hides_positions_created_after_it_started() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::create(d.path(), cfg(1 << 16)).unwrap();
+    let svc: Svc = Service::start(store, PipelineRules::with_defaults(PosId(0)), ServiceConfig::default()).unwrap();
+    land(&svc, 1, 3);
+    let g = LiveGraph::new(svc.reader());
+    let n = g.len();
+    land(&svc, 3, 40);
+    assert!(svc.reader().read(|v| v.len()) > n);
+    assert_eq!(g.len(), n);
+    for id in 0..n {
+        let mut kids = Vec::new();
+        g.children(PosId(id), &mut kids);
+        assert!(kids.iter().all(|e| e.child.0 < n));
+        let mut ps = Vec::new();
+        g.parents(PosId(id), &mut ps);
+        assert!(ps.iter().all(|p| p.0 < n));
+    }
     drop(svc.shutdown());
 }

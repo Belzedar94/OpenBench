@@ -30,12 +30,22 @@ use av2_proof::{ProofTable, SharedProofs};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// The committed graph through a store reader, one consistent read per call.
-pub struct LiveGraph(pub av2_store::Reader);
+/// The committed graph through a store reader, one consistent read per call,
+/// limited to the positions that existed when it was made (`n`): the build
+/// sizes its arrays from `len`, and positions created while it runs are
+/// hidden (the batches that created them are among the replayed calls).
+pub struct LiveGraph(pub av2_store::Reader, pub u64);
+
+impl LiveGraph {
+    pub fn new(reader: av2_store::Reader) -> LiveGraph {
+        let n = reader.read(|v| v.len());
+        LiveGraph(reader, n)
+    }
+}
 
 impl GraphRead for LiveGraph {
     fn len(&self) -> u64 {
-        self.0.read(|v| v.len())
+        self.1
     }
     fn core(&self, id: PosId) -> Core {
         self.0.read(|v| v.core(id))
@@ -49,7 +59,7 @@ impl GraphRead for LiveGraph {
             v.children(id, &mut t);
             t
         });
-        out.extend(got);
+        out.extend(got.into_iter().filter(|e| e.child.0 < self.1));
     }
     fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
         let got = self.0.read(|v| {
@@ -57,10 +67,10 @@ impl GraphRead for LiveGraph {
             v.parents(id, &mut t);
             t
         });
-        out.extend(got);
+        out.extend(got.into_iter().filter(|p| p.0 < self.1));
     }
     fn lookup(&self, fp: &Fingerprint) -> Option<PosId> {
-        self.0.read(|v| v.lookup(fp))
+        self.0.read(|v| v.lookup(fp)).filter(|p| p.0 < self.1)
     }
     fn fen(&self, id: PosId) -> Option<String> {
         self.0.read(|v| v.fen(id))
@@ -142,7 +152,7 @@ pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuil
     std::thread::Builder::new()
         .name("av2-proof-rebuild".into())
         .spawn(move || {
-            let g = LiveGraph(reader);
+            let g = LiveGraph::new(reader);
             let seq = g.0.applied_seq();
             let mut out = Vec::new();
             for c in &campaigns {
