@@ -121,6 +121,12 @@ fn cmd_import(args: &[String]) -> Res {
     let seq = num(args, "--seq", 0);
     let mut conn = rusqlite::Connection::open(&db)?;
     av2_projection::schema::prepare_writer(&conn)?;
+    // A fresh file that a failure throws away: no journal, no syncs, a large
+    // cache for the random-key indexes (task.key, closure_provenance's key).
+    // Back to WAL at the end, as the projector expects.
+    conn.pragma_update(None, "journal_mode", "OFF")?;
+    conn.pragma_update(None, "synchronous", "OFF")?;
+    conn.pragma_update(None, "cache_size", -import_cache_kib())?;
     let rep = av2_projection::import::import_dir(&mut conn, &csv, seq, |f, n| eprintln!("  {f}: {n} rows"))?;
     for (f, n) in &rep.loaded {
         println!("{f:28} {n:>12}");
@@ -131,10 +137,18 @@ fn cmd_import(args: &[String]) -> Res {
     for (f, t, rows, in_table) in &rep.row_diffs {
         println!("ROWS DIFFER {f}: {rows} rows in the file, {in_table} in {t} (duplicate keys in the export)");
     }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     // Fold the WAL into the file so that it can be moved alone.
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     println!("imported in {:.1} s; applied_seq = {seq}", rep.seconds);
     Ok(())
+}
+
+/// The page cache of `import` and `import-delta`, KiB: `AV2_PROJ_CACHE_MB`
+/// (default 1024).
+fn import_cache_kib() -> i64 {
+    std::env::var("AV2_PROJ_CACHE_MB").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1024) * 1024
 }
 
 fn print_checks(checks: &[av2_projection::import::CountCheck]) -> bool {
@@ -157,6 +171,7 @@ fn cmd_import_delta(args: &[String]) -> Res {
         av2_projection::import::DeltaOptions { seq, counts: arg(args, "--counts").map(PathBuf::from), dry_run: flag(args, "--dry-run") };
     let mut conn = rusqlite::Connection::open(&db)?;
     av2_projection::schema::prepare_writer(&conn)?;
+    conn.pragma_update(None, "cache_size", -import_cache_kib())?;
     let rep = av2_projection::import::import_delta(&mut conn, &csv, &opt, |f, n| eprintln!("  {f}: {n} rows"))?;
     for (f, n) in &rep.loaded {
         println!("{f:28} {n:>12}");

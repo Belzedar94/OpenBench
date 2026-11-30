@@ -538,10 +538,6 @@ pub struct Report {
     pub seconds: f64,
 }
 
-/// Event keys and sources for the feeds and the attribution counts, for the
-/// events with `id >= ?1`.
-const EVENT_KEYS: &str = "UPDATE db_event SET key = json_extract(payload, '$.key') WHERE id >= ?1 AND json_valid(payload) AND json_type(payload, '$.key') = 'text'";
-const EVENT_SOURCES: &str = "UPDATE db_event SET source = json_extract(payload, '$.source') WHERE id >= ?1 AND json_valid(payload) AND json_type(payload, '$.source') = 'text'";
 /// The per-account totals, recomputed from the tasks (the same GROUP BY the
 /// projector then maintains).
 const RECOMPUTE_CONTRIB: &str = "DELETE FROM contrib_total; DELETE FROM contrib_day;
@@ -584,8 +580,6 @@ pub fn import_dir(conn: &mut Connection, dir: &Path, seq: u64, mut progress: imp
         report.missing.push("progresssnapshot.csv".into());
     }
     let tx = conn.transaction()?;
-    tx.execute(EVENT_KEYS, [i64::MIN])?;
-    tx.execute(EVENT_SOURCES, [i64::MIN])?;
     tx.execute_batch(RECOMPUTE_CONTRIB)?;
     tx.execute_batch("UPDATE task SET backers = json_array_length(also_requested_by) WHERE json_valid(also_requested_by);")?;
     schema::set(&tx, "applied_seq", &seq.to_string())?;
@@ -724,7 +718,6 @@ pub fn import_delta(
     let task_ids = read_ids(&dir.join("analysistask.csv"))?;
     let unseen = read_ids(&dir.join(DELTA_UNSEEN))?;
     let changed = read_changed(&dir.join(DELTA_CHANGED))?;
-    let min_event = read_ids(&dir.join("dbevent.csv"))?.into_iter().min();
     let counts = match &opt.counts {
         Some(p) => read_counts(p)?,
         None => Vec::new(),
@@ -785,10 +778,6 @@ pub fn import_delta(
             report.seen_marked += st.execute(rusqlite::params![user, lo, hi])? as u64;
         }
     }
-    if let Some(min) = min_event {
-        tx.execute(EVENT_KEYS, [min])?;
-        tx.execute(EVENT_SOURCES, [min])?;
-    }
     tx.execute_batch(RECOMPUTE_CONTRIB)?;
     tx.execute_batch(
         "UPDATE task SET backers = json_array_length(also_requested_by)
@@ -834,6 +823,24 @@ pub fn table_of(stem: &str) -> Option<&'static str> {
         return Some("progress_snapshot");
     }
     SPECS.iter().find(|s| s.file.strip_suffix(".csv") == Some(stem)).map(|s| s.table)
+}
+
+/// An event payload's `key` and `source` when they are JSON strings, as
+/// `json_extract` with `json_type = 'text'` gives them; NULL otherwise.
+fn event_key_source(payload: &str) -> (Value, Value) {
+    #[derive(serde::Deserialize)]
+    struct KeySource {
+        key: Option<serde_json::Value>,
+        source: Option<serde_json::Value>,
+    }
+    let text = |v: Option<serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) => Value::Text(s),
+        _ => Value::Null,
+    };
+    match serde_json::from_str::<KeySource>(payload) {
+        Ok(ks) => (text(ks.key), text(ks.source)),
+        Err(_) => (Value::Null, Value::Null),
+    }
 }
 
 /// `counts.csv`: `table,rows` (the table is the CSV stem).
@@ -926,8 +933,21 @@ fn load_rows(
     }
     let names: Vec<&str> = spec.cols.iter().map(|c| c.0).collect();
     let marks: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+    // Events: `key` and `source` copied out of the payload while loading
+    // (the feeds and the attribution counts read them), rather than an
+    // UPDATE of every row afterwards.
+    let event_keys = spec.table == "db_event" && insert.is_none();
+    let payload_at = spec.cols.iter().position(|c| c.0 == "payload");
     let sql = match insert {
         Some(s) => s.to_string(),
+        None if event_keys => format!(
+            "INSERT OR REPLACE INTO {} ({}, key, source) VALUES ({}, ?{}, ?{})",
+            spec.table,
+            names.join(", "),
+            marks.join(", "),
+            names.len() + 1,
+            names.len() + 2
+        ),
         None => format!("INSERT OR REPLACE INTO {} ({}) VALUES ({})", spec.table, names.join(", "), marks.join(", ")),
     };
     let mut n = 0u64;
@@ -952,6 +972,14 @@ fn load_rows(
                     }
                 };
                 vals.push(v);
+            }
+            if event_keys {
+                let (key, source) = match payload_at.map(|i| &vals[i]) {
+                    Some(Value::Text(p)) => event_key_source(p),
+                    _ => (Value::Null, Value::Null),
+                };
+                vals.push(key);
+                vals.push(source);
             }
             st.execute(params_from_iter(vals.iter()))?;
             n += 1;
