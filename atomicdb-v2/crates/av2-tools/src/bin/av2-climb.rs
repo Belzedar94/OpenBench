@@ -17,8 +17,8 @@
 //!   the parent); cascade from the parent, the child and the child's other
 //!   parents, ascent from the parent, its parents and the child's parents.
 //!
-//! Each workload runs with v1's settings and again with the noise cut off
-//! (D2).  Reported: climbs per second with commits, the rules' own time per
+//! Each workload runs with the production settings (v1's, without the
+//! noise cut since D2).  Reported: climbs per second with commits, the rules' own time per
 //! climb (no commit), rows written, levels, rows processed, events.
 //!
 //! The production slice has no FEN, no `won_line` and no `last_analysis`
@@ -184,8 +184,7 @@ fn workload(s: &mut Store, name: &str, rcfg: &RulesConfig, lr: bool, commits: u6
     emit(
         out,
         &format!(
-            "{{\"stage\":\"{name}\",\"loop_rules\":{lr},\"noise_cut\":{},\"commits\":{commits},\"climbs\":{},\"climbs_per_sec\":{:.0},\"rules_us_per_climb\":{:.1},\"rules_only_climbs_per_sec\":{:.0},\"cascade_writes_per_climb\":{:.2},\"backed_writes_per_climb\":{:.2},\"levels_per_climb\":{:.2},\"processed_per_climb\":{:.1},\"max_processed\":{},\"closures\":{},\"events\":{},\"bought\":{},\"commit_ms\":{}}}",
-            rcfg.noise_cut,
+            "{{\"stage\":\"{name}\",\"loop_rules\":{lr},\"commits\":{commits},\"climbs\":{},\"climbs_per_sec\":{:.0},\"rules_us_per_climb\":{:.1},\"rules_only_climbs_per_sec\":{:.0},\"cascade_writes_per_climb\":{:.2},\"backed_writes_per_climb\":{:.2},\"levels_per_climb\":{:.2},\"processed_per_climb\":{:.1},\"max_processed\":{},\"closures\":{},\"events\":{},\"bought\":{},\"commit_ms\":{}}}",
             t.climbs,
             t.climbs as f64 / secs,
             t.rules_ns as f64 / 1e3 / n,
@@ -220,11 +219,8 @@ fn main() {
     let mut s = Store::open(&work, cfg()).unwrap_or_else(|e| die(&e.to_string()));
     emit(&out, &format!("{{\"stage\":\"open\",\"positions\":{n0}}}"));
     let v1 = RulesConfig::default();
-    let d2 = RulesConfig { noise_cut: false, ..RulesConfig::default() };
     // Steps 1-9 alone (the numbers of #347), then with the loop rules.
     workload(&mut s, "reclimb_b32", &v1, false, commits, seed, &out);
     workload(&mut s, "reclimb_b32", &v1, true, commits, seed + 10, &out);
-    workload(&mut s, "reclimb_b32", &d2, true, commits, seed + 1, &out);
     workload(&mut s, "closure_b32", &v1, true, commits, seed + 2, &out);
-    workload(&mut s, "closure_b32", &d2, true, commits, seed + 3, &out);
 }

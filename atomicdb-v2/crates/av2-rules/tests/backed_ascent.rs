@@ -394,11 +394,13 @@ fn sub_epsilon_drift_still_reaches_whoever_stands_on_it() {
     assert_eq!(t.value(grand), Some(-420));
 }
 
-/// test_backed_eval.py::BackedPropagationCostTests::test_noise_under_a_move_nobody_stands_on_still_does_not_climb
-/// (the query count becomes: the second ascent writes the one row and stops
-/// at its level).
+/// test_backed_eval.py::BackedPropagationCostTests::test_noise_under_a_move_nobody_stands_on_still_does_not_climb,
+/// changed on purpose by owner decision D2 (30-Nov-2026, the noise cut is
+/// gone): v1 wrote the drifted row and stopped at its level
+/// (`(levels, changed) == (1, 1)`); now the drift wakes every parent, which
+/// reads it and keeps its value.
 #[test]
-fn noise_under_a_move_nobody_stands_on_still_does_not_climb() {
+fn noise_under_a_move_nobody_stands_on_climbs_and_changes_nothing() {
     let mut t = T::new();
     let parent = t.pos("NP", 'b');
     t.expanded(parent);
@@ -415,33 +417,36 @@ fn noise_under_a_move_nobody_stands_on_still_does_not_climb() {
     assert_eq!(t.mv(parent), "b8d7");
     t.f.set(leaf, |c| c.eval_cp = 2_004);
     let (r, _) = t.ascent(&[idle]);
-    assert_eq!((r.levels, r.changed), (1, 1));
+    assert_eq!((r.levels, r.changed), (2, 1), "D2: the parent is woken and rests");
     assert_eq!(t.value(parent), Some(1265));
     assert_eq!(t.mv(parent), "b8d7");
 }
 
-/// The same shape with the noise cut switched off (owner decision D2, not a
-/// v1 test): the drift wakes every parent, and the value is the same.
+/// D2 (not a v1 test): the value change v1's noise cut hid.  The parent
+/// (Black to move) stands on b8d7 at 1265; its sibling a7a6 drifts from 1268
+/// to 1262, 6 cp, under the 10 cp cut.  v1 rewrote a7a6 and did not wake the
+/// parent, which kept 1265 on b8d7 until the nightly sweep; now the parent
+/// moves to a7a6 at 1262 in the same climb.
 #[test]
-fn without_the_noise_cut_the_drift_climbs_and_changes_nothing() {
+fn a_sub_ten_cp_drift_on_a_sibling_now_moves_the_parent() {
     let mut t = T::new();
-    let parent = t.pos("NP", 'b');
+    let parent = t.pos("DP", 'b');
     t.expanded(parent);
-    let chosen = t.pos("NC", 'w');
+    let chosen = t.pos("DC", 'w');
     t.eval(chosen, 1265, 2_000);
-    let idle = t.pos("NI", 'w');
+    let idle = t.pos("DI", 'w');
     t.expanded(idle);
-    let leaf = t.pos("NL", 'b');
-    t.eval(leaf, 2_000, 2_000);
+    let leaf = t.pos("DL", 'b');
+    t.eval(leaf, 1268, 2_000);
     t.edge(parent, chosen, Some("b8d7"));
     t.edge(parent, idle, Some("a7a6"));
     t.edge(idle, leaf, Some("d2d4"));
-    let cfg = RulesConfig { noise_cut: false, ..RulesConfig::default() };
-    t.f.ascent_with(&cfg, &[idle], AscentOpts::default(), &mut MemTasks::default());
-    t.f.set(leaf, |c| c.eval_cp = 2_004);
-    let (r, _) = t.f.ascent_with(&cfg, &[idle], AscentOpts::default(), &mut MemTasks::default());
-    assert_eq!(r.levels, 2);
+    t.ascent(&[idle]);
     assert_eq!((t.value(parent), t.mv(parent).as_str()), (Some(1265), "b8d7"));
+    t.f.set(leaf, |c| c.eval_cp = 1262);
+    let (r, _) = t.ascent(&[idle]);
+    assert_eq!(r.changed, 2, "a7a6 and its parent");
+    assert_eq!((t.value(parent), t.mv(parent).as_str()), (Some(1262), "a7a6"));
 }
 
 // ------------------------------------------------------------ BackedArgmaxDriftTests

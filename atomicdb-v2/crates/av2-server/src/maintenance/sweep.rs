@@ -66,6 +66,59 @@ pub struct SweepConfig {
     pub rotation: bool,
     pub spine: bool,
     pub dry_run: bool,
+    /// The recompute after a change of rule (`--maint-sweep-boost-until`):
+    /// until this wall-clock time (ms, 0 = never) a run reads the table at
+    /// [`SweepBoost::rotation_days`], repairs up to
+    /// [`SweepBoost::max_changes`], and the stale-fraction valve is off (a
+    /// change of rule is exactly what it holds back).  The writer is still
+    /// shared as before: inputs are bounded and the job sleeps as long as
+    /// each one took.  After the deadline the run is the default one again,
+    /// without a restart.
+    pub boost: Option<SweepBoost>,
+}
+
+/// See [`SweepConfig::boost`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepBoost {
+    pub until_ms: i64,
+    pub rotation_days: f64,
+    pub max_changes: u64,
+}
+
+/// `YYYY-MM-DDTHH:MM[:SS]Z` (UTC) as Unix milliseconds.
+pub fn parse_utc_ms(s: &str) -> Option<i64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let d: Vec<i64> = date.split('-').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let t: Vec<i64> = time.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    let (&[y, mo, da], 2..=3) = (d.as_slice(), t.len()) else { return None };
+    let (h, mi, se) = (t[0], t[1], t.get(2).copied().unwrap_or(0));
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..61).contains(&se) {
+        return None;
+    }
+    // Days from the civil date (H. Hinnant's algorithm).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + da - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + mi) * 60_000 + se * 1000)
+}
+
+impl SweepConfig {
+    /// The settings of a run that starts at `now_ms`.
+    pub fn at(&self, now_ms: i64) -> SweepConfig {
+        match &self.boost {
+            Some(b) if now_ms < b.until_ms => SweepConfig {
+                rotation_days: b.rotation_days,
+                max_changes: b.max_changes,
+                max_stale_fraction: f64::INFINITY,
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
 }
 
 impl Default for SweepConfig {
@@ -86,6 +139,7 @@ impl Default for SweepConfig {
             rotation: true,
             spine: true,
             dry_run: false,
+            boost: None,
         }
     }
 }
@@ -248,9 +302,9 @@ impl Sweep {
     }
 
     pub fn run(&mut self, ctx: &Ctx) -> Result<String, String> {
-        let cfg = self.cfg.clone();
         let host = ctx.host;
         let t0 = host.now_ms();
+        let cfg = self.cfg.at(t0);
         let elapsed = || (host.now_ms() - t0) as f64 / 1000.0;
         let log = host.log();
         let last: Option<LoggedEvent> = match log {

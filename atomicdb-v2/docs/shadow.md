@@ -147,7 +147,7 @@ after it.
 | `D1-mate-proof` | `proof` ENGINE vs ANDOR with the same `status` (v2's step budget vs production's hot-patched 1.0 s); `clock_slack`, `won_line` and the served `$.trust` follow | yes |
 | `D1-walk-budget` | served paths `normalize.json` marks budgeted (repetition and returning rows, their scores, the arrow) | yes |
 | `decision` | served paths listed under an owner decision in `normalize.json` (none today) | yes |
-| `D2-noise-cut` | `backed_eval` within 10 cp, with the `backed_*` columns, `$.score`, `$.backed_plies`, `$.best_move`, the row order | **no**: turn on with D2's flag |
+| `D2-noise-cut` | `backed_eval` within 10 cp, with the `backed_*` columns, `$.score`, `$.backed_plies`, `$.best_move`, the row order | yes since 30-Nov-2026 (v2 has no noise cut) |
 | `D3-tie-order` | `best_move` / `backed_move` where both moves lead to children that stand equal (status, `mate_in`, best known eval), read on v2's graph; `$.best_move` and the row order follow | yes |
 | `D4-claim-on-edge` | `eval_cp` of an open position no search reached (`nodes_invested`, `backed_nodes` 0 on both sides); `$.point`, `$.score` follow | yes |
 | `DEV-DTM-1` | the documented deviation of `docs/rules-port-status.md` ("Documented deviations"): P decisive with the same `mate_in` m on both sides and another `best_move`; v1's move leads to a child (v1's row) of P's status with `mate_in` != m - 1, v2's to one (v2's row) with m - 1; `backed_move` may differ the same way. The pass reads v1's child row by key for every `best_move` difference | yes (owner, 28-Nov: keep) |

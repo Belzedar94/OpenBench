@@ -86,6 +86,19 @@ impl Mapped {
         Ok(Mapped { file, map, len, path: path.to_path_buf() })
     }
 
+    /// Map an existing file read-only, at its current length, without
+    /// creating, growing or locking it (a missing file maps as empty).  For
+    /// tools that read a store beside its live writer (`av2-impact`): the
+    /// mapping shares the writer's pages, so it sees committed writes as they
+    /// land; it never sees growth past the length it was opened with.  Any
+    /// `put` or `flush` through it is a bug (the pages are not writable).
+    pub fn open_read_only(path: &Path) -> io::Result<Mapped> {
+        let file = OpenOptions::new().read(true).open(path)?;
+        let len = file.metadata()?.len();
+        let map = if len > 0 { Some(MmapOptions::new().len(len as usize).map_raw_read_only(&file)?) } else { None };
+        Ok(Mapped { file, map, len, path: path.to_path_buf() })
+    }
+
     #[inline]
     pub fn len(&self) -> u64 {
         self.len
@@ -188,6 +201,39 @@ impl Maps {
         Ok(Maps { m: v.try_into().ok().unwrap() })
     }
 
+    /// Map the files of the graph directory `dir` read-only (see
+    /// [`Mapped::open_read_only`]): no log replay, no checkpoint, nothing
+    /// written.  The key-map arenas are the generation `ctl` names and the
+    /// next one.  What a reader gets is the graph as the writer has it on
+    /// disk at that moment (a batch being applied may be half visible), which
+    /// is what an estimate over millions of rows needs and no more.
+    pub fn open_read_only(dir: &Path) -> io::Result<Maps> {
+        let ctl = Mapped::open_read_only(&dir.join(NAMES[crate::layout::F_CTL as usize]))?;
+        let km_gen = ctl
+            .get(crate::layout::C_KM_GEN as u64, 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{}: no ctl", dir.display())))?;
+        let mut v = Vec::with_capacity(NFILES);
+        for (i, plain) in NAMES.iter().enumerate() {
+            let name = if i == crate::layout::arena_slot(km_gen) as usize {
+                crate::layout::arena_name(km_gen)
+            } else if i == crate::layout::arena_slot(km_gen + 1) as usize {
+                crate::layout::arena_name(km_gen + 1)
+            } else {
+                plain.to_string()
+            };
+            let path = dir.join(name);
+            let m = match Mapped::open_read_only(&path) {
+                Ok(m) => m,
+                // The next generation's arena exists only during a compaction.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Mapped { file: ctl.file.try_clone()?, map: None, len: 0, path },
+                Err(e) => return Err(e),
+            };
+            v.push(Arc::new(m));
+        }
+        Ok(Maps { m: v.try_into().ok().unwrap() })
+    }
+
     #[inline]
     pub fn f(&self, f: u8) -> &Mapped {
         &self.m[f as usize]
@@ -248,5 +294,19 @@ mod tests {
         assert!(a.get(a.len() - 1 + 5, 1).is_none());
         a.flush().unwrap();
         b.flush_range(0, 4096).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_mapping_sees_the_writers_pages_and_never_grows() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x");
+        let w = Mapped::open(&p, 100).unwrap();
+        let r = Mapped::open_read_only(&p).unwrap();
+        assert_eq!(r.len(), w.len());
+        w.put(10, b"hello");
+        assert_eq!(r.get(10, 5).unwrap(), b"hello", "the same pages");
+        let grown = Mapped::open(&p, w.len() * 4).unwrap();
+        assert!(r.get(grown.len() - 1, 1).is_none(), "the read-only mapping keeps its length");
+        assert!(Mapped::open_read_only(&d.path().join("missing")).is_err());
     }
 }

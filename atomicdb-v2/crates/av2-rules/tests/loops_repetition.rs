@@ -824,16 +824,30 @@ fn with_every_answer_on_the_table_the_draw_is_the_verdict() {
     assert_eq!(f.stored(c).value, Some(0));
 }
 
-/// test_backed_eval.py::RepetitionZeroContractTests::test_a_partial_ring_stops_lending_the_number_it_invented
+/// test_backed_eval.py::RepetitionZeroContractTests::test_a_partial_ring_stops_lending_the_number_it_invented,
+/// changed on purpose by owner decision D2 (30-Nov-2026, no noise cut).
+///
+/// The ring stops lending its invented 903 in both versions: A ends on
+/// e6c5 at 898, C's own search.  v1 then rewrote D from 903 to 898 on the
+/// same move, 5 cp, under its noise cut, so C (which no longer stood on D)
+/// was not woken and kept 898 as its backed value.  Without the cut C is
+/// woken and decides again: its only child D is worth only what comes back
+/// round the ring, so C is uninformed and its backed value is empty (BKD-5.1
+/// step 2); what C shows is its own search, 898, and A still reads that.
+/// This is the fixed point: a second climb from every row changes nothing.
 #[test]
 fn a_partial_ring_stops_lending_the_number_it_invented() {
     let mut f = Fixture::new();
     let (a, c) = zero_shape(&mut f, "OPEN", false, P::default());
     losing_sibling(&mut f, a, "OPEN-L");
     f.ascent_loops(&[c]);
-    assert_eq!(f.stored(c).value, Some(898));
+    assert_eq!(f.stored(c).value, None, "D2: C is woken by D's 5 cp move and finds nothing outside the ring");
     assert!(f.stored(c).mv.is_none());
+    assert_eq!(f.g.core(c).eval(), Some(898), "what C shows is its own search");
     assert_eq!((f.stored(a).value, f.stored(a).mv), (Some(898), mv("e6c5")));
+    let all: Vec<PosId> = (0..f.g.len()).map(PosId).collect();
+    let (again, _, _) = f.ascent_loops(&all);
+    assert!(again.written_keys.iter().all(|k| ![a, c].contains(k)), "A and C are at rest");
 }
 
 /// test_backed_eval.py::RepetitionZeroContractTests::test_proven_draws_win_the_tie_against_a_walked_one

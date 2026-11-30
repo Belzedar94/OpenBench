@@ -76,10 +76,6 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
     if let Some(v) = ctx.setting("ATOMICDB_FRESH_CONTEXT").and_then(Value::as_bool) {
         cfg.fresh_context = v;
     }
-    // Experiment switches (not v1 settings): `av2-golden --set AV2_NOISE_CUT=false`.
-    if let Some(v) = ctx.setting("AV2_NOISE_CUT").and_then(Value::as_bool) {
-        cfg.noise_cut = v;
-    }
     if let Some(v) = ctx.setting("ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS").and_then(Value::as_bool) {
         cfg.auto_interior_deep_rungs = v;
     }

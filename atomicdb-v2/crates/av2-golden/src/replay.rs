@@ -600,7 +600,7 @@ pub fn tables_of(case_v: &Value) -> Map<String, Value> {
 }
 
 /// Settings forced on every replayed case (`--set NAME=JSON`), for
-/// experiments such as `AV2_NOISE_CUT=false`.
+/// experiments such as `ATOMICDB_FRESH_CONTEXT=false`.
 static OVERRIDES: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn set_override(name: &str, value: Value) {
