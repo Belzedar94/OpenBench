@@ -125,6 +125,10 @@ pub enum PipelineInput {
     /// Facts to log as they are, changing nothing (the v1 follower: the jobs
     /// it read, v1's events, its cursor; `av2-follow`).
     Facts(Vec<Fact>),
+    /// A climb v1 still owed when the archive the store was loaded from was
+    /// taken: one `PropagationSeed` row (Q-4.1), its landing already applied
+    /// in the archive, its ancestors not yet (`crate::seeds`).
+    Climb(Box<DeferredClimb>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -132,6 +136,16 @@ pub enum PipelineInput {
         seed: u64,
         now: Ms,
     },
+}
+
+/// One v1 `PropagationSeed` (Q-4.1) mapped to v2 ids: the landing's lists
+/// as `Landing.from_payload` reads them (Q-4.8: `closed`, `others`,
+/// `parents`, `audience`; the stored `cascade`/`backed` lists are ignored and
+/// recomputed), and its closure source.
+#[derive(Clone, Debug)]
+pub struct DeferredClimb {
+    pub now: Ms,
+    pub landing: av2_landing::Landing,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -510,6 +524,47 @@ impl PipelineRules {
         }
         self.closures(g, &rec, now, facts);
         Ok((report.cascade.changed.len(), report.ascent.changed, report.ascent.bought, closed.len()))
+    }
+
+    /// v1's drainer on one seed (Q-4.7..Q-4.9 for a single landing, EXP-6):
+    /// the climb from the landing's seeds under its closure source (no
+    /// provenance: the seed does not store it), then the producers riding on
+    /// the landing in EXP-6 order, as `search` runs them after its climb.
+    fn deferred_climb(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        d: &DeferredClimb,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<PipelineOutput, RulesError> {
+        let l = &d.landing;
+        let n = g.len();
+        if l.pos.0 >= n {
+            return Ok(PipelineOutput::Done);
+        }
+        let keep = |v: &[PosId]| v.iter().copied().filter(|p| p.0 < n).collect::<Vec<_>>();
+        let l = av2_landing::Landing {
+            pos: l.pos,
+            closed: keep(&l.closed),
+            others: keep(&l.others),
+            parents: keep(&l.parents),
+            audience: keep(&l.audience),
+            source: l.source,
+        };
+        let attribution = Attribution { source: l.source, provenance: None };
+        let open_before = g.core(l.pos).is_open();
+        let interior = !g.core(l.pos).backed_move.is_none();
+        self.climb_from(g, &l.cascade_seeds(), &l.backed_seeds(), &attribution, Some(l.pos), d.now, facts, calls)?;
+        let pos = l.pos.0;
+        let parents: Vec<u64> = l.parents.iter().map(|q| q.0).collect();
+        let mut keys = vec![pos];
+        keys.extend(&parents);
+        let now = d.now;
+        self.queue_apply(g, &av2_queue::Input::UncertaintyExpand { now, keys }, facts);
+        self.queue_apply(g, &av2_queue::Input::WitnessRefuted { now, pos, parents: parents.clone() }, facts);
+        self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
+        self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior) }, facts);
+        Ok(PipelineOutput::Done)
     }
 
     /// A search lands (spec section 2.1): stage (a) (`av2_landing::land`),
@@ -964,6 +1019,10 @@ impl Rules for PipelineRules {
                     facts.extend(fs.iter().cloned());
                     PipelineOutput::Done
                 }
+                PipelineInput::Climb(d) => {
+                    now = now.max(d.now);
+                    self.deferred_climb(g, d, facts, &mut calls)?
+                }
                 PipelineInput::LandingFailed { now: at, task, pos, error } => {
                     now = now.max(*at);
                     let key = key_hex(g);
@@ -1104,6 +1163,48 @@ mod tests {
         assert!(rules.pending.is_empty());
         assert!(!rules.proofs.read().unwrap().table(1).unwrap().is_empty());
     }
+
+    /// A v1 seed owed at the archive (`PipelineInput::Climb`): the parent's
+    /// backed value the archive did not have yet is climbed back from its
+    /// landed child; a seed on a position the store lacks does nothing.
+    #[test]
+    fn a_deferred_climb_from_the_archive_updates_the_ancestors() {
+        let mut g = av2_rules::testkit::TestGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let mut facts = Vec::new();
+        rules.apply(&mut g, &[PipelineInput::Synthetic { seed: 1, now: 1_000 }], &mut facts).unwrap();
+        let child = PosId(1);
+        let l = PreparedLanding {
+            pos: child,
+            children: Vec::new(),
+            eval_cp: Some(-300),
+            best_move: Move::NONE,
+            nodes: 8_000_000,
+            task: None,
+            arbiter: 8_000_000,
+            now: 2_000,
+            analysis: None,
+            fact: None,
+        };
+        rules.apply(&mut g, &[PipelineInput::Landing(Box::new(l))], &mut facts).unwrap();
+        let climbed = g.core(PosId(0));
+        // The archive: the child landed, the root not climbed yet.
+        let mut stale = climbed;
+        stale.backed_eval = av2_model::Core::default().backed_eval;
+        stale.backed_move = av2_model::Core::default().backed_move;
+        g.put_core(PosId(0), stale).unwrap();
+        assert_ne!(g.core(PosId(0)), climbed);
+        let seed = DeferredClimb {
+            now: 3_000,
+            landing: av2_landing::Landing { pos: child, parents: vec![PosId(0)], source: ClosureSourceAlias::Auto, ..Default::default() },
+        };
+        let out = rules.apply(&mut g, &[PipelineInput::Climb(Box::new(seed))], &mut facts).unwrap();
+        assert!(matches!(out[0], PipelineOutput::Done));
+        assert_eq!((g.core(PosId(0)).backed_eval, g.core(PosId(0)).backed_move), (climbed.backed_eval, climbed.backed_move));
+        let missing = DeferredClimb { now: 3_000, landing: av2_landing::Landing { pos: PosId(1 << 40), ..Default::default() } };
+        assert!(matches!(rules.apply(&mut g, &[PipelineInput::Climb(Box::new(missing))], &mut facts).unwrap()[0], PipelineOutput::Done));
+    }
+    use av2_rules::effects::ClosureSource as ClosureSourceAlias;
 
     /// A real search through the pipeline: the start position, a search of
     /// it (expansion, claims, own eval), the climb, the queue's side.

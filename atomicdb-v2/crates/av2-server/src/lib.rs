@@ -25,8 +25,10 @@ pub mod people;
 pub mod perf;
 pub mod pipeline;
 pub mod projection;
+pub mod queue_import;
 pub mod recovery;
 pub mod restart;
+pub mod seeds;
 pub mod site_door;
 pub mod stub;
 #[cfg(feature = "web")]

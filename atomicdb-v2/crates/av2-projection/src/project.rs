@@ -449,6 +449,14 @@ impl Projector {
                 Delta::DropTask { id } => {
                     self.conn.prepare_cached("DELETE FROM task WHERE id = ?1 AND state = 'PENDING'")?.execute([*id as i64])?;
                 }
+                // The cut-over import (av2-queue-import): the queue starts
+                // over from v1's rows, which follow in the same import.  The
+                // live rows the queue had before (the follower's own) are
+                // not v1's queue: they go; history (finished rows) stays.
+                Delta::Reset => {
+                    self.conn.prepare_cached("DELETE FROM task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
+                    self.conn.prepare_cached("DELETE FROM solve_task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
+                }
                 // `RequestLog(ip, position)` (Q-6.25, receipt `req:<ip>:<pos>`):
                 // the first request of each position, which is all
                 // `metrics.human_close_latency` reads of that table.

@@ -532,6 +532,7 @@ fn main() {
     let mode_b = mode != "a";
     let hybrid = mode == "hybrid";
     let (last, landed_after) = mirror::last_cursor_and_landed(&db).unwrap_or_else(|e| die(&e));
+    let first_start = last.is_none();
     let mut cur = match last {
         Some(c) => Cursor::parse(&c).unwrap_or_else(|e| die(&e)),
         None => {
@@ -608,6 +609,33 @@ fn main() {
         snapshots = Some(av2_server::restart::spawn_snapshotter(db.clone(), st2, snap_every, stop.clone(), sreader.clone()));
         if !landed_after.is_empty() {
             eprintln!("{} jobs landed after the newest cursor: not landed again", landed_after.len());
+        }
+        // v1's deferred climbs still owed at the archive (crate::seeds): at the
+        // first start from a dump, before the first job after it lands.
+        if first_start
+            && !a.flag("no-dump-seeds")
+            && let Some(p) = a.get("start-dump")
+        {
+            let t = Instant::now();
+            let mut rows = av2_server::seeds::read_dump(std::path::Path::new(p)).unwrap_or_else(|e| die(&format!("seeds: {e}")));
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            let (climbs, rep) = av2_server::seeds::merge(&mut rows, now, &lookup);
+            let mut failed = 0u64;
+            for c in climbs {
+                if let Err(e) = svc.submit_wait(PipelineInput::Climb(Box::new(c))) {
+                    failed += 1;
+                    eprintln!("seed climb: {e}");
+                }
+            }
+            eprintln!(
+                "v1 seeds owed at the archive: {} rows, {} climbs ({failed} failed), {} unknown positions, {} unknown keys, {} bad payloads, {:.1} s",
+                rep.rows,
+                rep.merged,
+                rep.unknown_position,
+                rep.unknown_keys,
+                rep.bad_payload,
+                t.elapsed().as_secs_f64()
+            );
         }
         let mut m = ModeB::new(svc, a.n("preparers", 6) as usize, landed_after);
         m.hybrid = hybrid;

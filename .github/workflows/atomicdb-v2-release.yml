@@ -5,6 +5,7 @@ name: AtomicDB v2 release (static Linux binaries, site, ops checks)
 #   bin/    static x86_64-unknown-linux-musl binaries (no glibc, no DLLs):
 #           av2-server (with --web) av2-follow av2-web av2-ops av2-compat
 #           av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
+#           av2-queue-import av2-v1prio (cut-over queue import, docs/queue.md 15)
 #   site/   the assembled site (v1's static files + v2's islands)
 #   deploy/ systemd units, nginx modes and site, env file, ops scripts
 #   tests/golden/  the recordings av2-compat's live check replays
@@ -78,7 +79,7 @@ jobs:
       - name: Collect, check static, smoke
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out/bin"
-          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb; do
+          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb av2-queue-import av2-v1prio; do
             cp "target/$TARGET/release/$b" "$GITHUB_WORKSPACE/out/bin/"
           done
           cd "$GITHUB_WORKSPACE/out/bin"

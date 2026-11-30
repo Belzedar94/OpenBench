@@ -523,6 +523,10 @@ mod pgload {
             .collect();
         let mut rows = ar.rows("atomicdb_position").unwrap_or_else(|e| die(&e.to_string()));
         let cols = rows.cols();
+        // v1's stored priority, for the queue's AUTO/FILL order and the
+        // tombstones (docs/queue.md section 7): `<out>/v1prio.col`, 8 bytes
+        // per id, only the non-zero values written (the file starts sparse).
+        let mut prio = av2_tools::v1prio::Writer::create(&out_dir, n as u64).unwrap_or_else(|e| die(&e));
         let mut rec = csv::StringRecord::new();
         let (mut row, mut bad_rows, mut exts, mut blobs, mut tmp_bytes) = (0usize, 0u64, 0u64, 0u64, 0u64);
         let mut buf: Vec<u8> = Vec::with_capacity(256);
@@ -553,6 +557,7 @@ mod pgload {
             if keys.find(&p.fp) != Some(id) {
                 die(&format!("row {} ({}) does not match the first read of the dump", row + 1, p.fp.to_hex()));
             }
+            prio.set(id as u64, export::v1_priority(&cols, &rec).unwrap_or(0.0));
             buf.clear();
             buf.extend_from_slice(&id.to_le_bytes());
             let ext = if p.needs_ext() {
@@ -586,6 +591,7 @@ mod pgload {
         if row != n {
             die(&format!("the position block has {row} rows on the second read, {n} on the first"));
         }
+        let prio_nonzero = prio.finish().unwrap_or_else(|e| die(&e));
         drop(id_of);
         for b in buckets.iter_mut() {
             b.flush().unwrap_or_else(|e| die(&e.to_string()));
@@ -643,6 +649,7 @@ mod pgload {
             ("bad_rows", bad_rows),
             ("ext_records", exts),
             ("blobs", blobs),
+            ("v1_priorities", prio_nonzero),
             ("blob_fens", blob_fens),
             ("duplicate_moves", dup_moves),
             ("multi_parent_children", multi_parent),
