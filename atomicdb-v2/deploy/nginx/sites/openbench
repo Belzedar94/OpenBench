@@ -87,6 +87,15 @@ server {
     }
     # AtomicDB's own static files follow the active backend (v1: the same
     # collected files as /static/; v2: the assembled v2 site).
+    # The islands' loader asks for wasm-bindgen's default name (av2_web_bg.wasm);
+    # the release ships it as av2_web.wasm (production fix of 30-Nov-2026).
+    location = /static/atomicdb/pkg/av2_web_bg.wasm {
+        alias /opt/atomicdb-v2/current/site/static/atomicdb/pkg/av2_web.wasm;
+        types { application/wasm wasm; }
+        default_type application/wasm;
+        expires 1h;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+    }
     location ^~ /static/atomicdb/ {
         root $atomicdb_static_root;
         expires 30d;
