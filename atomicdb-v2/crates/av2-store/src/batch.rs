@@ -829,8 +829,13 @@ impl GraphWrite for Batch {
         Ok(())
     }
 
-    fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
+    fn put_ext(&mut self, id: PosId, mut ext: Ext) -> Result<(), GraphError> {
         self.check(id)?;
+        // The rule diet's derived words are the store's to keep: derived
+        // again from the blob whenever its reference changes (or the word is
+        // not derived yet), whatever the caller passed (docs/rule-diet.md).
+        let old = self.ext(id).unwrap_or_default();
+        av2_rules::derived::derive_words(&mut ext, &old, &|r| self.blob(r));
         let idx = match self.core(id).ext_index() {
             Some(i) => i,
             None => {

@@ -25,7 +25,7 @@
 //! the arm's room) and the `rested`/`written` lists.  Here rows are read in
 //! id order and woken parents are listed in id order.
 
-use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with, showcase_from_graph};
+use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with};
 use crate::config::{BACKED_GUARD_KEYS, RulesConfig};
 use crate::conv::status_eval;
 use crate::effects::{Effects, Event, GuardReason};
@@ -122,12 +122,14 @@ pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, 
     }
     // Step 4: value returning children on the line that returns (LOOP-2.1).
     loops.value_returning(g, &mut children, &open_rows);
-    // Step 5: the showcases of the rows with a gap.
+    // Step 5: the showcases of the rows with a gap (the bound from the derived
+    // word, the lines from the text only when a floor beats it: `derived.rs`).
     let mut showcases: BTreeMap<PosId, Showcase> = BTreeMap::new();
     for r in rows {
-        let gap = !r.core.expanded() || children.get(&r.id).is_some_and(|ks| ks.iter().any(|c| c.value.is_none() || c.floor));
+        let kids: &[ChildValue] = children.get(&r.id).map(Vec::as_slice).unwrap_or(&[]);
+        let gap = !r.core.expanded() || kids.iter().any(|c| c.value.is_none() || c.floor);
         if gap {
-            showcases.insert(r.id, showcase_from_graph(g, r.id));
+            showcases.insert(r.id, crate::derived::showcase_for_row(g, r.id, kids, crate::conv::stm_white(&r.core)));
         }
     }
     // Step 6: decide each row.

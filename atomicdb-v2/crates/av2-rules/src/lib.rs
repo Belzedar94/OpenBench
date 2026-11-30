@@ -8,7 +8,9 @@
 //! - steps 3 and 5 `distance`: mate distance, the repetition check
 //! - step 4 `cascade`: the status cascade, its guards, the closure side effects
 //! - steps 6 and 7 `backed`: child contributions, coverage, floors, `_backed_for`, ties
-//! - step 8 `ascent`: the backed ascent, noise cut, wakes, guards, stale rows
+//! - step 8 `ascent`: the backed ascent, wakes, guards, stale rows
+//! - `derived`: the rule diet, numbers derived from the text blobs so that
+//!   the climb reads text only in rare branches (docs/rule-diet.md)
 //! - step 9 `purchase`: what the ascent buys, as intents through a trait
 //! - `climb`: the cascade then the ascent (stage (b) of one batch)
 //! - `loops`: the hooks steps 11 to 14 fill in
@@ -43,6 +45,7 @@ pub mod cascade;
 pub mod climb;
 pub mod config;
 pub mod conv;
+pub mod derived;
 pub mod distance;
 pub mod effects;
 pub mod exact;

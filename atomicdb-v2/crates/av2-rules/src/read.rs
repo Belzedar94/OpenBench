@@ -43,27 +43,43 @@ pub fn won_line(g: &dyn GraphRead, id: PosId) -> WonLine {
         return WonLine::default();
     }
     let Some(bytes) = g.blob(ext.won_line) else { return WonLine::default() };
-    let text = String::from_utf8_lossy(&bytes);
+    won_line_of_text(&String::from_utf8_lossy(&bytes))
+}
+
+/// The witness line `text` (moves separated by spaces): its length in plies
+/// and its first move.
+pub fn won_line_of_text(text: &str) -> WonLine {
     let mut it = text.split_whitespace();
     let first = it.next().map(|s| Move::parse(s).unwrap_or(Move::NONE)).unwrap_or(Move::NONE);
     let plies = if first.is_none() && text.split_whitespace().next().is_none() { 0 } else { 1 + it.count() };
     WonLine { plies, first }
 }
 
+/// The length of the stored witness line in plies: the derived word when the
+/// store has derived it (the rule diet, `derived.rs`), else the text.
+pub fn won_line_plies(g: &dyn GraphRead, id: PosId) -> usize {
+    let Some(ext) = g.ext(id) else { return 0 };
+    if ext.won_line.is_none() {
+        return 0;
+    }
+    av2_model::record::derived::witness_of(ext.witness_word).unwrap_or_else(|| won_line(g, id).plies)
+}
+
 /// DTM-4.1 `_own_witness_plies`: the distance a node claims by itself.
 /// None unless its closure is `MATE_PV`; none for a `TB_LINE` proof; else the
 /// length of `won_line`, or the stored `mate_in` when the line is empty.
-/// Also returns the first move of the line when the line is not empty (read
-/// by DTM-1.1 and DTM-3.1 only when the own witness exists).
+/// `from_line` says the line gave it; its first move (read by DTM-1.1 and
+/// DTM-2.1 only when the own witness sets the best move) is
+/// [`OwnWitness::line_first`], which reads the text.
 pub fn own_witness(g: &dyn GraphRead, id: PosId, core: &Core) -> OwnWitness {
     if core.closure() != Closure::MatePv || core.proof() == Proof::TbLine {
         return OwnWitness::default();
     }
-    let line = won_line(g, id);
-    if line.plies > 0 {
-        OwnWitness { plies: Some(line.plies as i64), line_first: Some(line.first) }
+    let plies = won_line_plies(g, id);
+    if plies > 0 {
+        OwnWitness { plies: Some(plies as i64), from_line: true }
     } else {
-        OwnWitness { plies: core.mate().map(i64::from), line_first: None }
+        OwnWitness { plies: core.mate().map(i64::from), from_line: false }
     }
 }
 
@@ -71,6 +87,13 @@ pub fn own_witness(g: &dyn GraphRead, id: PosId, core: &Core) -> OwnWitness {
 pub struct OwnWitness {
     /// `_own_witness_plies`.
     pub plies: Option<i64>,
-    /// `won_line.split()[0]` when the line is not empty.
-    pub line_first: Option<Move>,
+    /// The plies are the length of a non-empty `won_line`.
+    pub from_line: bool,
+}
+
+impl OwnWitness {
+    /// `won_line.split()[0]` when the line is not empty (the text).
+    pub fn line_first(&self, g: &dyn GraphRead, id: PosId) -> Option<Move> {
+        self.from_line.then(|| won_line(g, id).first)
+    }
 }
