@@ -197,12 +197,17 @@ const PREPAINT: &str = r##"<script>
 }());
 </script>"##;
 
+/// v1 `notifications.start_url()`: the "Analyze" link opens the explorer on
+/// the start position (`/atomicdb/explore/<sha256 of its canonical FEN>/`),
+/// not the home page.
+pub const START_EXPLORE_URL: &str = "/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/";
+
 const HEADER_START: &str = r##"<header>
   <h1><a class="atomicdb-brand" href="/atomicdb/">Atomic<span>DB</span></a></h1>
   <button type="button" class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Menu</span></button>
   <nav id="site-nav">
     <span class="navgroup">
-    <a href="/atomicdb/">Analyze</a>
+    <a href="/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/">Analyze</a>
     <a href="/atomicdb/roots/">Openings</a>
     </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
     <a href="/atomicdb/queue/">Queue</a>
@@ -585,5 +590,37 @@ mod tests {
         assert!(page.starts_with("<!DOCTYPE html>"));
         assert!(page.contains("<main class=\"\"><p>x</p></main>"));
         assert!(page.ends_with("</html>\n"));
+    }
+
+    /// torom, 1-Dec-2026: "Analyze" pointed at the home page.  The top bar's
+    /// links, in order, as v1's `base.html` (spell-runner) has them for an
+    /// anonymous visitor: Analyze is `start_url` (the explorer on the start
+    /// position).
+    #[test]
+    fn top_bar_links_match_v1() {
+        let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
+        let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
+        let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
+        let hrefs: Vec<&str> = nav.split("href=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+        let v1 = [
+            START_EXPLORE_URL,
+            "/atomicdb/roots/",
+            "/atomicdb/queue/",
+            "/atomicdb/contributors/",
+            "/atomicdb/docs/",
+            "/atomicdb/fun/",
+            "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
+            "/index/",
+            "https://discord.gg/YK4wZ3Xtpv",
+        ];
+        assert_eq!(&hrefs[..v1.len()], &v1[..], "{nav}");
+        assert!(nav.contains(&format!("<a href=\"{START_EXPLORE_URL}\">Analyze</a>")));
+    }
+
+    /// The start position's key, as the store computes it.
+    #[cfg(feature = "store")]
+    #[test]
+    fn analyze_opens_the_start_position() {
+        assert_eq!(START_EXPLORE_URL, format!("/atomicdb/explore/{}/", av2_chess::root_key().to_hex()));
     }
 }

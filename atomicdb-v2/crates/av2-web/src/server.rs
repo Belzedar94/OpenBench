@@ -1687,6 +1687,26 @@ mod tests {
         assert!(good.contains("?play=g1f3%2C"), "the valid route is carried on");
     }
 
+    /// torom, 1-Dec-2026: "Copy this FEN" was an empty box.  The view macro
+    /// wrote a literal `inner_html="<svg ...>"` out as an attribute named
+    /// `inner_html`; the icons are in the button now (v1 explore.html), and
+    /// no page carries such an attribute.
+    #[tokio::test]
+    async fn the_fen_box_has_its_icons_and_no_page_an_inner_html_attribute() {
+        let (app, _) = app();
+        let explorer = text(get(&app, &format!("/atomicdb/explore/{ROOT}/"), &[]).await).await;
+        let copy = &explorer[explorer.find("id=\"fen-copy\"").unwrap()..];
+        let copy = &copy[..copy.find("</button>").unwrap()];
+        assert!(copy.contains("<svg") && copy.contains("class=\"ico-copy\"") && copy.contains("class=\"ico-done\""), "{copy}");
+        let lichess = &explorer[explorer.find("id=\"fen-lichess\"").unwrap()..];
+        let lichess = &lichess[..lichess.find("</a>").unwrap()];
+        assert!(lichess.contains("<svg") && lichess.contains(">lichess</span>"), "{lichess}");
+        for uri in [format!("/atomicdb/explore/{ROOT}/"), "/atomicdb/".into(), "/atomicdb/user/Torom/".into(), "/atomicdb/roots/".into()] {
+            let page = text(get(&app, &uri, &[]).await).await;
+            assert!(!page.contains(" inner_html="), "{uri}: a literal inner_html became an attribute");
+        }
+    }
+
     /// A miss says where its time went; a hit says it was one.
     #[tokio::test]
     async fn server_timing_breaks_a_miss_down() {
