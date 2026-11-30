@@ -86,6 +86,13 @@ for u in "$d"/systemd/*.service "$d"/systemd/*.timer; do
   save "/etc/systemd/system/$(basename "$u")"
   install -D -m 0644 "$u" "/etc/systemd/system/$(basename "$u")"
 done
+# Drop-ins shipped with the release (e.g. atomicdb-v2.service.d/20-site-api.conf).
+for f in "$d"/systemd/*.d/*.conf; do
+  [ -e "$f" ] || continue
+  t="/etc/systemd/system/$(basename "$(dirname "$f")")/$(basename "$f")"
+  save "$t"
+  install -D -m 0644 "$f" "$t"
+done
 systemctl daemon-reload
 echo "systemctl daemon-reload" >> "$undo"
 log "units installed (none enabled or started)"
