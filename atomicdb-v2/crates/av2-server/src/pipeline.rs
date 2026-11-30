@@ -606,16 +606,16 @@ impl PipelineRules {
         let mut written: Vec<PosId> = Vec::new();
         let mut logged: Vec<serde_json::Value> = Vec::new();
         for row in &r.rows {
-            let d = crate::reconcile::decide(&*g, row, r.mark);
+            let d = crate::reconcile::decide_in(&*g, row, r.mark, r.closure_only);
             *out.outcome.entry(d.name().into()).or_default() += 1;
-            let Decision::Write { id, core, mut ext, gaps } = d else { continue };
+            let Decision::Write { id, core, mut ext, gaps, blobs } = d else { continue };
             if written.contains(&id) {
                 continue;
             }
             let was_open = g.core(id).is_open();
             let refs = [&mut ext.analysis, &mut ext.passes, &mut ext.won_line];
-            for (b, rf) in row.data.blobs.iter().zip(refs) {
-                if let Some(bytes) = b {
+            for ((b, rf), take) in row.data.blobs.iter().zip(refs).zip(blobs) {
+                if let (Some(bytes), true) = (b, take) {
                     *rf = g.put_blob(bytes)?;
                 }
             }
@@ -638,7 +638,10 @@ impl PipelineRules {
         if !logged.is_empty() {
             facts.push(Fact::Opaque(av2_facts::Opaque {
                 kind: crate::reconcile::FACT_KIND.into(),
-                data: av2_facts::RawJson(serde_json::json!({"mark": r.mark, "written": logged, "outcome": out.outcome}).to_string()),
+                data: av2_facts::RawJson(
+                    serde_json::json!({"mark": r.mark, "closure_only": r.closure_only, "written": logged, "outcome": out.outcome})
+                        .to_string(),
+                ),
             }));
             let (_, _, _, closed) = self.climb_from(g, &written, &written, &Attribution::default(), None, r.now, facts, calls)?;
             out.climb_closed = closed as u64;
