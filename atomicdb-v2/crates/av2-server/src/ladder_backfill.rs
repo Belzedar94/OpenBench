@@ -296,7 +296,7 @@ pub fn admin(
 }
 
 /// `POST /admin/absorb-covered?file=NAME[&chunk=N]`: task ids, one per line
-/// (first tab-separated column), absorbed when still PENDING USER/AUTO and
+/// (first tab-separated column), absorbed when still PENDING (USER/AUTO/FILL) and
 /// covered by a search of their position (`av2_queue::Input::AbsorbCovered`).
 pub fn admin_absorb(
     svc: &crate::Service<PipelineInput, PipelineOutput>,

@@ -793,7 +793,7 @@ Repair, on the service listener (loopback only), with files under
   pass writes nothing. Only ext records change, and the queue reads them.
 - `POST /admin/absorb-covered?file=NAME`: task ids, one per line.
   `Input::AbsorbCovered` absorbs (Q-1.11) the ones that are still PENDING
-  USER/AUTO and that a search covers (`searched_budget >= budget`). Run it
+  (USER, AUTO or FILL) and that a search covers (`searched_budget >= budget`). Run it
   after the backfill; it rechecks every row, so a stale list is harmless.
 
 A future `--pgdump` load must derive the ladder from `atomicdb_analysistask`

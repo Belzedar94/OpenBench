@@ -615,8 +615,9 @@ impl QueueState {
         n
     }
 
-    /// `Input::AbsorbCovered`: the PENDING USER/AUTO rows among `ids` whose
-    /// position already has a search at their budget or deeper.
+    /// `Input::AbsorbCovered`: the PENDING rows among `ids` (any source:
+    /// USER, AUTO, FILL) whose position already has a search at their
+    /// budget or deeper.
     pub(crate) fn absorb_covered(&mut self, ids: &[u64], now: Ms, env: &dyn crate::env::QueueEnv) -> usize {
         let covered: Vec<u64> = ids
             .iter()
@@ -624,7 +625,7 @@ impl QueueState {
             .filter(|id| {
                 self.tasks.get(id).is_some_and(|t| {
                     t.state == TState::Pending
-                        && matches!(t.source, Source::User | Source::Auto)
+                        && matches!(t.source, Source::User | Source::Auto | Source::Fill)
                         && self.searched_budget(t.pos, env).is_some_and(|s| s >= t.budget)
                 })
             })
