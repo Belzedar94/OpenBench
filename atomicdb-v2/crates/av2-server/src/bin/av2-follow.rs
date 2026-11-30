@@ -13,6 +13,7 @@
 //!            [--stop-file PATH]   (stop cleanly after the current poll when PATH appears)
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
 //!            [--mode hybrid|b|a] [--preparers 6] [--snapshot-secs 600] [--rewind-edges-to N]
+//!            [--catchup-edges 12000] [--statement-timeout 5]
 //! ```
 //!
 //! **Mode (b)** (the default): v1's ingest jobs land through the real
@@ -238,6 +239,8 @@ struct V1 {
     host: String,
     key: String,
     timeout: Duration,
+    /// v1's statement_timeout for every poll statement (`--statement-timeout`, seconds).
+    stmt_timeout_s: u64,
     s: Option<Session>,
     pub sessions: u64,
 }
@@ -308,7 +311,7 @@ impl V1 {
                 }
             }
         });
-        let init = "SET statement_timeout = '5s';\nSET lock_timeout = '1s';\nSET idle_in_transaction_session_timeout = '30s';\nSET default_transaction_read_only = on;\nSET application_name = 'av2-follow';\n";
+        let init = format!("SET statement_timeout = '{}s';\nSET lock_timeout = '1s';\nSET idle_in_transaction_session_timeout = '30s';\nSET default_transaction_read_only = on;\nSET application_name = 'av2-follow';\n", self.stmt_timeout_s);
         stdin.write_all(init.as_bytes()).map_err(|e| format!("ssh stdin: {e}"))?;
         Ok(Session { child, stdin, lines, stderr })
     }
@@ -486,13 +489,17 @@ fn main() {
     let db = a.path("db");
     let out = a.get("json").map(std::path::PathBuf::from);
     let mut v1 =
-        V1 { host: a.s("host", ""), key: a.s("ssh-key", ""), timeout: Duration::from_secs(a.n("timeout-secs", 60)), s: None, sessions: 0 };
+        V1 { host: a.s("host", ""), key: a.s("ssh-key", ""), timeout: Duration::from_secs(a.n("timeout-secs", 60)), stmt_timeout_s: a.n("statement-timeout", 5).max(1), s: None, sessions: 0 };
     if v1.host.is_empty() || (v1.key.is_empty() && v1.host != "local") {
         die("--host and --ssh-key are required (or --host local on v1's own box)");
     }
     let (mut lim_e, mut lim_j, mut lim_v) = (a.n("edges", 5000), a.n("jobs", 1000), a.n("events", 5000));
     let poll = Duration::from_millis(a.n("poll-ms", 2000));
     let catchup = Duration::from_millis(a.n("catchup-ms", 250));
+    // Edges per poll while the structure copy is far behind (hybrid): each
+    // edge reads its child's v1 row, so on a busy disk a smaller batch keeps
+    // the poll under --statement-timeout.
+    let catchup_edges = a.n("catchup-edges", 12_000).max(100);
     // Holes from a cursor written before the horizon rule keep the old timeout.
     let hole_ttl = a.n("hole-secs", 120);
     let hole_max = a.n("hole-max-secs", 6 * 3600);
@@ -670,7 +677,7 @@ fn main() {
         // Hybrid: while the structure copy is far behind, copy edges in larger
         // polls and read no jobs (they would only be deferred).
         let catching = hybrid && backlog.0.saturating_sub(cur.edge.last) > 20_000;
-        let (le, lj) = if catching { (lim_e.max(12_000), 0) } else { (lim_e, lim_j) };
+        let (le, lj) = if catching { (lim_e.max(catchup_edges), 0) } else { (lim_e, lim_j) };
         let parts = match v1.run(&poll_sql(&cur, le, lj, lim_v)) {
             Ok(p) if p.len() == 6 => p,
             Ok(p) => {
