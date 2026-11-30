@@ -24,7 +24,11 @@
 //! Restart sequence (`RestartState::install`): open the store (recovery),
 //! catch the projection up, restore the people tables, load the newest
 //! snapshot, replay the frames after it, install the state in the rules,
-//! start the writer, re-land the pending claims (`Lander::recover`).
+//! start the writer, re-land the pending claims (`Lander::recover`) before
+//! the worker API serves.  The snapshot is only a cache of that replay: the
+//! facts (`archive/` + `log/`) are the system of record, so a lost or torn
+//! snapshot costs time, never state (`docs/landing.md` section 8, test
+//! `tests/restart_state.rs`).
 
 use crate::pipeline::PipelineRules;
 use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book};
