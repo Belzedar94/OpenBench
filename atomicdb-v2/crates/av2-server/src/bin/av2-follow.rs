@@ -311,7 +311,10 @@ impl V1 {
                 }
             }
         });
-        let init = format!("SET statement_timeout = '{}s';\nSET lock_timeout = '1s';\nSET idle_in_transaction_session_timeout = '30s';\nSET default_transaction_read_only = on;\nSET application_name = 'av2-follow';\n", self.stmt_timeout_s);
+        let init = format!(
+            "SET statement_timeout = '{}s';\nSET lock_timeout = '1s';\nSET idle_in_transaction_session_timeout = '30s';\nSET default_transaction_read_only = on;\nSET application_name = 'av2-follow';\n",
+            self.stmt_timeout_s
+        );
         stdin.write_all(init.as_bytes()).map_err(|e| format!("ssh stdin: {e}"))?;
         Ok(Session { child, stdin, lines, stderr })
     }
@@ -488,8 +491,14 @@ fn main() {
     let a = Args::parse();
     let db = a.path("db");
     let out = a.get("json").map(std::path::PathBuf::from);
-    let mut v1 =
-        V1 { host: a.s("host", ""), key: a.s("ssh-key", ""), timeout: Duration::from_secs(a.n("timeout-secs", 60)), stmt_timeout_s: a.n("statement-timeout", 5).max(1), s: None, sessions: 0 };
+    let mut v1 = V1 {
+        host: a.s("host", ""),
+        key: a.s("ssh-key", ""),
+        timeout: Duration::from_secs(a.n("timeout-secs", 60)),
+        stmt_timeout_s: a.n("statement-timeout", 5).max(1),
+        s: None,
+        sessions: 0,
+    };
     if v1.host.is_empty() || (v1.key.is_empty() && v1.host != "local") {
         die("--host and --ssh-key are required (or --host local on v1's own box)");
     }
