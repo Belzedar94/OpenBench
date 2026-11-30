@@ -385,6 +385,19 @@ already carry the log's CRC.
 - Recovery lands at the restart's clock, as v1's job processor does with a
   retried `IngestJob` (`pass_summary.at` is the time it actually landed).
 
+**Trust in the API's lander** (REV-2.1, TB-2.2; test
+`crates/av2-server/tests/lander_trust.rs`). `Lander::with_people(people)`
+answers the preparation's `trusted` from the writer's own people tables
+(`account_trusted`: the gate off, or the account in `TrustedAccount`) and
+`submitter_trusted_beyond_tables` from staff + `ATOMICDB_TB_TRUSTED` (plus
+`--tb-trusted`). It holds the same `Arc` the writer applies `TrustAdd`,
+`TrustRemove`, `TrustGate`, `TbTrusted` and `StaffFlag` to, and reads it at
+every preparation: a change is seen by the next landing prepared after its
+commit, with no refresh interval (v1 reads `TrustedAccount` when it applies
+the job). The verdict is recorded in `SEARCH_LANDED.trusted`. Until 30-Nov
+the API's lander was `Lander::new` (everyone untrusted), so a trusted
+account's unproven mate line became a pending claim instead of closing.
+
 The crash test: a child process on a store that checkpoints after every
 commit and rolls 64 KiB segments (so the history is in `archive/`) lands A,
 records a pending claim, writes a restart snapshot while the writer runs,
