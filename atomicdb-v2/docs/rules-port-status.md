@@ -9,7 +9,11 @@ lists every place where the port does not do exactly what v1 does, and why.
 
 Owner decisions applied (brief, 28-Nov): D1 step budgets, D2 noise cut and
 size guards kept behind switches until the exact port passes, D3 ties by id
-and FIFO cascade pops.
+and FIFO cascade pops.  **30-Nov-2026: D2's noise cut is gone** (owner,
+Discord 21:08 UTC: do the deferred behaviour changes now): the switch
+`RulesConfig::noise_cut` and `ascent::worth_propagating` are removed; the
+size guards stay.  The v1 tests whose expectations changed are listed in
+step 8 below.
 
 ## Step 1: conventions, score bands, headline value
 
@@ -157,8 +161,8 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 | BKD-7.5 node budget | `RulesConfig::backed_max_nodes` | yes | (v1 has none) | Switchable (D2). |
 | BKD-7.6 settling look | inside `backup_backed_evals` | yes (its trigger fills once the loop rules mark returning rows) | step 11 | none |
 | BKD-7.7 database error mid-ascent | not ported | n/a | n/a | v1 plumbing: no database errors in the writer; a graph error aborts the batch. |
-| BKD-8.1 noise cut | `ascent::worth_propagating`, `RulesConfig::noise_cut` (default on = v1) | yes | `BackedPropagationCostTests` 2, `BackedArgmaxDriftTests` 2/2, plus the same shape with the cut off | Switch for D2. |
-| BKD-8.2 parents to wake | `ascent::parents_to_wake` | yes | same | Id order instead of set order (D3). |
+| BKD-8.1 noise cut | retired (D2, 30-Nov-2026) | was ported and switchable until then | `BackedPropagationCostTests` 2 (one changed on purpose, below), `BackedArgmaxDriftTests` 2/2, plus `a_sub_ten_cp_drift_on_a_sibling_now_moves_the_parent` | **Intended deviation D2.** Changed expectations: `test_noise_under_a_move_nobody_stands_on_still_does_not_climb` (now 2 levels: the parent is woken and rests, same value) and `RepetitionZeroContractTests::test_a_partial_ring_stops_lending_the_number_it_invented` (C, woken by D's 5 cp move, ends with no backed value; it shows its own 898 and A keeps 898 on e6c5). |
+| BKD-8.2 parents to wake | `ascent::parents_to_wake(written)` | yes | same | Every parent of every rewritten row (D2), in id order instead of set order (D3). |
 | BKD-9.1 guard events | `effects::Event::BackedGuard` | yes | `BackedChainTests::test_ply_guard_is_recorded`, `test_stale_backed_sweep.py::CutAscentTests` | Keys are ids, sorted by id (D3). |
 | BKD-9.2 the ingest carries its cut | `AscentReport::carry` (the ply-guard frontier) | the frontier yes; the carry after commit belongs to the writer (and disappears if D2 drops the ply guard) | `IngestCarryTests` 2/2 (as report contents) | none |
 | BKD-10.1 headline value | step 1 | | | |

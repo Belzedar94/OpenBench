@@ -365,7 +365,30 @@ fn start_maintenance(
     };
     let mut jobs = Vec::new();
     if !flag("--no-maint-sweep") {
-        let cfg = m::sweep::SweepConfig { dry_run: flag("--maint-sweep-dry-run"), ..Default::default() };
+        // The recompute after a change of rule (D2, the rule diet):
+        // `--maint-sweep-boost-until 2026-12-02T06:00Z` reads the whole
+        // table every `--maint-sweep-boost-days` (default 1) and repairs up
+        // to `--maint-sweep-boost-max-changes` (default 50,000) rows per run
+        // until then, with the stale-fraction valve off; then the default
+        // sweep again, without a restart.
+        let boost = arg("--maint-sweep-boost-until").map(|at| {
+            let until_ms = m::sweep::parse_utc_ms(&at).unwrap_or_else(|| {
+                eprintln!("error: --maint-sweep-boost-until wants YYYY-MM-DDTHH:MMZ (UTC), got {at}");
+                std::process::exit(2)
+            });
+            m::sweep::SweepBoost {
+                until_ms,
+                rotation_days: arg("--maint-sweep-boost-days").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+                max_changes: arg("--maint-sweep-boost-max-changes").and_then(|v| v.parse().ok()).unwrap_or(50_000),
+            }
+        });
+        if let Some(b) = &boost {
+            eprintln!(
+                "av2-server: sweep boost until {} ms: whole table every {} days, up to {} repairs per run",
+                b.until_ms, b.rotation_days, b.max_changes
+            );
+        }
+        let cfg = m::sweep::SweepConfig { dry_run: flag("--maint-sweep-dry-run"), boost, ..Default::default() };
         let mut sweep = m::sweep::Sweep::new(cfg);
         let cadence = Cadence::Every { first: secs("--maint-sweep-first-secs", 600), every: secs("--maint-sweep-every-secs", 900) };
         jobs.push(Job::new("sweep_stale_backed", cadence, move |ctx| sweep.run(ctx)));

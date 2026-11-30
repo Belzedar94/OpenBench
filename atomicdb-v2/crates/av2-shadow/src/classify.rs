@@ -521,6 +521,6 @@ mod tests {
         for c in CLASSES {
             assert!(e.classes.contains_key(*c), "{c} is missing from expected.json");
         }
-        assert!(!e.active(D2_NOISE_CUT), "D2 stays off until v2 enables it");
+        assert!(e.active(D2_NOISE_CUT), "D2 is in production since 30-Nov-2026: v2 has no noise cut");
     }
 }

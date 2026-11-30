@@ -216,7 +216,7 @@ av2-golden --explain CASE_ID[:KEY_PREFIX] PATH     # rows before / v1 wrote / v2
                                                    # every value read twice, concurrent changes, v1 events
 AV2_GOLDEN_QUERIES=1 av2-golden --explain CASE:KEY PATH   # the statements that mention a key
 AV2_GOLDEN_EXPORT=DIR av2-golden --explain CASE PATH      # the case as JSON for the v1 oracle
-av2-golden --set AV2_NOISE_CUT=false ...           # force a setting (experiments)
+av2-golden --set ATOMICDB_FRESH_CONTEXT=false ...  # force a setting (experiments)
 ATOMICDB_GOLDEN_ORACLE=DIR PYTHONHASHSEED=n python manage.py test atomicdb.v2shim.test_golden_v1
 ```
 

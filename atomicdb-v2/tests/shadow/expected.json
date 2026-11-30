@@ -15,9 +15,9 @@
    "why": "Served paths listed under an owner decision in tests/golden/normalize.json (none today)."
   },
   "D2-noise-cut": {
-   "active": false,
+   "active": true,
    "epsilon_cp": 10,
-   "why": "Owner decision D2: drop the noise cut (BACKED_EPSILON_CP = 10) and the size guards, only after the exact port passes and behind a flag. Turn on together with the flag in the shadowed build."
+   "why": "Owner decision D2, applied 30-Nov-2026: v2 has no noise cut (BACKED_EPSILON_CP = 10; the size guards stay). v1 leaves a parent standing on a sibling when a child moves by less than 10 cp; v2 wakes it. Explains backed_eval differences within the old cut."
   },
   "D3-tie-order": {
    "active": true,

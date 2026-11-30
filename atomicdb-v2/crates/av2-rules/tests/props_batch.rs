@@ -3,13 +3,14 @@
 //!
 //! From a graph at rest, a few re-searches land (a position's eval moves and
 //! it gains nodes).  Climbing after each one, or once for all of them with the
-//! merged seeds (EXP-6.2), must end in the same state.  v1 does not promise
-//! this (the noise cut, BKD-8.1; the per-call caps); the plan's D2 drops what
-//! breaks it once the exact port passes.  So:
+//! merged seeds (EXP-6.2), must end in the same state.  v1 did not promise
+//! this (the noise cut, BKD-8.1; the per-call caps); D2 dropped the noise
+//! cut on 30-Nov-2026 (the measured rates before: 0.5% of DAG cases and 2.3%
+//! of cyclic cases differed with the cut, 0% and 0.6% without).  So:
 //!
-//! - on DAGs with the noise cut off (D2) the property is asserted;
-//! - with v1's noise cut on, and on graphs with cycles under the loop rules,
-//!   it is measured: `batch_independence_rates` prints how often it fails.
+//! - on DAGs (production settings) the property is asserted;
+//! - on graphs with cycles under the loop rules it is measured:
+//!   `batch_independence_rates` prints how often it fails.
 //!
 //! Termination: every climb on any graph (cycles, loop rules on) ends, and an
 //! ascent that does not come to rest says so with a guard event.
@@ -183,7 +184,7 @@ fn picks() -> impl Strategy<Value = Vec<(usize, i16)>> {
     proptest::collection::vec((0usize..64, -150i16..150), 1..5)
 }
 
-/// Small moves (around the noise cut's 10 cp) and more of them.
+/// Small moves (around v1's 10 cp noise cut) and more of them.
 fn small_picks() -> impl Strategy<Value = Vec<(usize, i16)>> {
     proptest::collection::vec((0usize..64, -14i16..14), 2..8)
 }
@@ -191,11 +192,11 @@ fn small_picks() -> impl Strategy<Value = Vec<(usize, i16)>> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 300, .. ProptestConfig::default() })]
 
-    /// D2 (noise cut off), a DAG, no guard: one climb per landing or one for
-    /// the batch end in the same state.
+    /// Production settings (no noise cut, D2), a DAG, no guard: one climb
+    /// per landing or one for the batch end in the same state.
     #[test]
     fn a_batch_climbs_to_the_same_state_on_a_dag(spec in graph_spec(26), p in picks()) {
-        let cfg = RulesConfig { noise_cut: false, ..RulesConfig::default() };
+        let cfg = RulesConfig::default();
         let mut g = build(&spec, true);
         prop_assume!(settle(&mut g, &cfg, &mut NoLoops));
         let same = compare(&g, &cfg, &p, &mut || Box::new(NoLoops));
@@ -223,27 +224,22 @@ proptest! {
 }
 
 /// The measured half of step 15: how often batch-size independence fails
-/// with v1's noise cut on (DAGs), and with the loop rules on graphs with
-/// cycles (noise cut off and on).  Printed, not asserted: v1 does not have
-/// the property, and D2 is the owner's to take.
+/// with the loop rules on graphs with cycles (printed, not asserted: a loop
+/// valued on the line that returns depends on which line climbs first), and
+/// on DAGs (asserted: never).
 #[test]
 fn batch_independence_rates() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
     let cases = 1500;
-    let mut tally = [[0u32; 2]; 4]; // [setting][differ, compared]
-    let settings: [(&str, bool, bool); 4] = [
-        ("dag, cut off", false, true),
-        ("dag, cut on (v1)", true, true),
-        ("cycles + loops, cut off", false, false),
-        ("cycles + loops, cut on (v1)", true, false),
-    ];
+    let mut tally = [[0u32; 2]; 2]; // [setting][differ, compared]
+    let settings: [(&str, bool); 2] = [("dag", true), ("cycles + loops", false)];
     for _ in 0..cases {
         let spec = graph_spec_dense(24, 7).new_tree(&mut runner).unwrap().current();
         let p = small_picks().new_tree(&mut runner).unwrap().current();
-        for (si, &(_, cut, acyclic)) in settings.iter().enumerate() {
-            let cfg = RulesConfig { noise_cut: cut, ..RulesConfig::default() };
+        for (si, &(_, acyclic)) in settings.iter().enumerate() {
+            let cfg = RulesConfig::default();
             let mut g = build(&spec, acyclic);
             let mut make: Box<dyn FnMut() -> Box<dyn LoopRules>> = if acyclic {
                 Box::new(|| Box::new(NoLoops) as Box<dyn LoopRules>)
@@ -262,9 +258,9 @@ fn batch_independence_rates() {
             }
         }
     }
-    for (si, (name, _, _)) in settings.iter().enumerate() {
+    for (si, (name, _)) in settings.iter().enumerate() {
         eprintln!("batch independence, {name}: {} of {} compared cases differ", tally[si][0], tally[si][1]);
     }
-    // The asserted half: D2 on DAGs never differs.
+    // The asserted half: on DAGs it never differs.
     assert_eq!(tally[0][0], 0);
 }

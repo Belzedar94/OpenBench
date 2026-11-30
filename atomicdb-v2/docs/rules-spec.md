@@ -1002,7 +1002,8 @@ nodes that support it, or `PROVEN_QUALITY` = 2^60 for an exact value).
 - **Ordering.** Inside BKD-7.1; BKD-13.1 retries from the recorded frontier.
 
 ### BKD-8.1 The noise cut
-- **Statement.** A written row is classified: **propagate** (wake every parent) when `backed_eval` goes from null to a value or back, when `backed_move` changes, or when the value moves by at least `BACKED_EPSILON_CP` (10 cp); otherwise **standing** (wake only the parents whose `backed_move` is the edge to this row). A row that changes only its plies or quality, or its value by less than 10, therefore does not wake parents standing on a sibling.
+- **v2 (owner decision D2, 30-Nov-2026): retired.** Every row a level rewrites wakes every parent (BKD-8.2); backed values are the exact minimax of what the children hold, and a batched climb ends where one-at-a-time climbs end on a DAG. What follows is v1's rule, kept as the record of what changed. Example of a value that moves: a parent (Black to move) stands on b8d7 at 1265; its sibling a7a6 drifts from 1268 to 1262 (6 cp): v1 kept the parent at 1265 on b8d7 until the sweep, v2 moves it to a7a6 at 1262 in the same climb (`av2-rules/tests/backed_ascent.rs::a_sub_ten_cp_drift_on_a_sibling_now_moves_the_parent`).
+- **Statement (v1).** A written row is classified: **propagate** (wake every parent) when `backed_eval` goes from null to a value or back, when `backed_move` changes, or when the value moves by at least `BACKED_EPSILON_CP` (10 cp); otherwise **standing** (wake only the parents whose `backed_move` is the edge to this row). A row that changes only its plies or quality, or its value by less than 10, therefore does not wake parents standing on a sibling.
 - **Code.** `atomicdb/ingest.py:_backed_worth_propagating:4313`, `ingest.py:_backed_stored:4308`.
 - **Tests.** `test_backed_eval.py::BackedPropagationCostTests::test_sub_epsilon_drift_still_reaches_whoever_stands_on_it`, `test_backed_eval.py::BackedArgmaxDriftTests::test_a_drift_that_flips_the_parents_edge_is_never_silenced` (7 in BKD-8). **Gaps:** none.
 - **Determinism.** None, but it breaks batch-size independence (EXP-6.2): what a parent standing on a sibling reads depends on which updates woke it. The error is bounded by 10 cp and the sweep closes it. Plan D2 proposes dropping it once the port is exact.
@@ -1010,7 +1011,8 @@ nodes that support it, or `PROVEN_QUALITY` = 2^60 for an exact value).
 - **Ordering.** BKD-7.1, after the decision of each row.
 
 ### BKD-8.2 Which parents wake
-- **Statement.** `_parents_to_wake(propagate, standing)`: one query on the edges into those rows; a parent is woken when the child is in `propagate`, or when the parent's `backed_move` equals the edge's move (it stands on that child). Returns a set (iteration order is set order; the frontier is deduplicated in that order).
+- **v2 since D2:** every parent of every rewritten row, in id order (`ascent::parents_to_wake(written)`).
+- **Statement (v1).** `_parents_to_wake(propagate, standing)`: one query on the edges into those rows; a parent is woken when the child is in `propagate`, or when the parent's `backed_move` equals the edge's move (it stands on that child). Returns a set (iteration order is set order; the frontier is deduplicated in that order).
 - **Code.** `atomicdb/ingest.py:_parents_to_wake:4352`.
 - **Tests.** As BKD-8.1. **Gaps:** none.
 - **Determinism.** Set order decides the order of the next frontier, which only matters for the purchase order and the meeting-point list (BKD-7.1).

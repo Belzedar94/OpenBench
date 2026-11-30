@@ -584,3 +584,34 @@ fn a_record_is_a_db_event() {
     assert_eq!(host.log().of_kind("BACKED_SWEEP").len(), 1);
     let _ = (Ext::default(), F_REACHABLE);
 }
+
+#[test]
+fn the_boost_deadline_parses_as_utc() {
+    assert_eq!(sweep::parse_utc_ms("1970-01-01T00:00Z"), Some(0));
+    assert_eq!(sweep::parse_utc_ms("2000-02-29T12:00Z"), Some(951_825_600_000));
+    assert_eq!(sweep::parse_utc_ms("2026-11-30T21:08:30Z"), Some(1_796_072_910_000));
+    for bad in ["2026-11-30T21:08", "2026-13-01T00:00Z", "2026-11-30 21:08Z", "tomorrow"] {
+        assert_eq!(sweep::parse_utc_ms(bad), None, "{bad}");
+    }
+}
+
+/// The recompute after a change of rule: until the deadline a run reads the
+/// table faster, repairs more, and the stale-fraction valve does not hold
+/// the rule change back; after it the run is the default one.
+#[test]
+fn the_boost_ends_by_itself() {
+    let base = sweep::SweepConfig::default();
+    let cfg = sweep::SweepConfig {
+        boost: Some(sweep::SweepBoost { until_ms: T0, rotation_days: 1.0, max_changes: 50_000 }),
+        ..Default::default()
+    };
+    let on = cfg.at(T0 - 1);
+    assert_eq!((on.rotation_days, on.max_changes), (1.0, 50_000));
+    assert!(on.max_stale_fraction.is_infinite());
+    let off = cfg.at(T0);
+    assert_eq!(
+        (off.rotation_days, off.max_changes, off.max_stale_fraction),
+        (base.rotation_days, base.max_changes, base.max_stale_fraction)
+    );
+    assert_eq!(base.at(T0).rotation_days, base.rotation_days);
+}

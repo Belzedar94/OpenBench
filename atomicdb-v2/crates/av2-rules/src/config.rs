@@ -1,8 +1,8 @@
 //! The constants and switches of the value rules (spec section 1.4).
 //!
-//! Defaults are v1's, including the guards and the noise cut that owner
-//! decision D2 drops only after the exact port passes: they stay switchable
-//! here so that the port can be compared with v1 first and simplified later.
+//! Defaults are v1's, including the size guards.  v1's noise cut
+//! (`BACKED_EPSILON_CP`, BKD-8.1) is gone: owner decision D2, applied
+//! 30-Nov-2026 (see `ascent.rs`).
 
 /// `ingest.CASCADE_GUARD_LIMIT`.
 pub const CASCADE_GUARD_LIMIT: u64 = 100_000;
@@ -14,7 +14,9 @@ pub const BACKED_MAX_PLIES: u64 = 64;
 pub const BACKED_MAX_REVISITS: u32 = BACKED_MAX_PLIES as u32;
 /// `ingest.BACKED_MAX_NODES`.
 pub const BACKED_MAX_NODES: u64 = 50_000;
-/// `ingest.BACKED_EPSILON_CP`.
+/// `ingest.BACKED_EPSILON_CP`: v1's noise cut (BKD-8.1).  No rule of v2
+/// reads it since D2 (30-Nov-2026); kept only as the value v1's tests import
+/// through the shim.
 pub const BACKED_EPSILON_CP: i32 = 10;
 /// `ingest.BACKED_ECHO_PLIES` (= 4 x 64).
 pub const BACKED_ECHO_PLIES: u16 = 4 * BACKED_MAX_PLIES as u16;
@@ -27,8 +29,6 @@ pub const CARRY_MAX_KEYS: usize = 64;
 pub struct RulesConfig {
     /// `ATOMICDB_FRESH_CONTEXT` (CAS-1.2), default on.
     pub fresh_context: bool,
-    /// BKD-8.1 the noise cut (D2: true = v1 behaviour).
-    pub noise_cut: bool,
     /// `ATOMICDB_AUTO_INTERIOR_DEEP_RUNGS` (queue file; read by BKD-11.1),
     /// default off.
     pub auto_interior_deep_rungs: bool,
@@ -57,7 +57,6 @@ impl Default for RulesConfig {
     fn default() -> Self {
         RulesConfig {
             fresh_context: true,
-            noise_cut: true,
             auto_interior_deep_rungs: false,
             cascade_guard_limit: CASCADE_GUARD_LIMIT,
             cascade_rewrite_limit: CASCADE_REWRITE_LIMIT,

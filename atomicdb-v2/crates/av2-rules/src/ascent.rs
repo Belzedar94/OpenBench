@@ -8,8 +8,13 @@
 //! - BKD-7.4 the revisit cap, BKD-7.5 the node budget, BKD-7.6 the settling
 //!   look (its trigger, `returning`, only fills once the loop rules mark
 //!   returning children)
-//! - BKD-8.1 the noise cut (switch `RulesConfig::noise_cut`, D2) and BKD-8.2
-//!   the parents to wake
+//! - BKD-8.2 the parents to wake: every parent of every row the level
+//!   rewrote.  v1's noise cut (BKD-8.1, `BACKED_EPSILON_CP` = 10 cp: a row
+//!   whose value moved by less than 10 cp on the same move woke only the
+//!   parents standing on it) is gone (owner decision D2, 30-Nov-2026): a
+//!   climb is cheap in v2, so every backed value is the exact minimax of
+//!   what its children hold, and the result no longer depends on how
+//!   landings were batched.
 //! - BKD-9.1 guard events; the ply-guard frontier is returned for BKD-9.2
 //! - BKD-12.1 `stale_backed_rows`
 //! - BKD-11 the purchases at the end of each level (`purchase.rs`)
@@ -21,7 +26,7 @@
 //! id order and woken parents are listed in id order.
 
 use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with, showcase_from_graph};
-use crate::config::{BACKED_EPSILON_CP, BACKED_GUARD_KEYS, RulesConfig};
+use crate::config::{BACKED_GUARD_KEYS, RulesConfig};
 use crate::conv::status_eval;
 use crate::effects::{Effects, Event, GuardReason};
 use crate::loops::{LevelChildren, LoopRules};
@@ -205,48 +210,20 @@ pub fn rows_that_wait(
     writes.into_iter().filter(|(_, w)| !w).map(|(k, _)| k).collect()
 }
 
-/// BKD-8.1 `_backed_worth_propagating`: does this change wake the parents
-/// that do not stand on this row?
-pub fn worth_propagating(stored: &Backed, value: Option<i32>, mv: Move) -> bool {
-    if stored.value.is_none() != value.is_none() {
-        return true;
-    }
-    let Some(v) = value else { return false };
-    if stored.mv != mv {
-        return true;
-    }
-    (v - stored.value.unwrap()).abs() >= BACKED_EPSILON_CP
-}
-
-/// BKD-8.2 `_parents_to_wake`, in id order: every parent of a `propagate`
-/// row, and the parents of a `standing` row whose `backed_move` is the edge
-/// to it.
-pub fn parents_to_wake(g: &dyn GraphRead, propagate: &[PosId], standing: &[PosId]) -> Vec<PosId> {
-    let wide: HashSet<PosId> = propagate.iter().copied().collect();
-    let mut keys: Vec<PosId> = propagate.iter().chain(standing).copied().collect();
+/// BKD-8.2 `_parents_to_wake`, in id order: every parent of every rewritten
+/// row.  (v1 split the rows by its noise cut, BKD-8.1, and woke only the
+/// parents standing on a row whose value moved by less than
+/// `BACKED_EPSILON_CP`; D2 dropped the cut.)
+pub fn parents_to_wake(g: &dyn GraphRead, written: &[PosId]) -> Vec<PosId> {
+    let mut keys: Vec<PosId> = written.to_vec();
     keys.sort();
     keys.dedup();
     let mut out: BTreeSet<PosId> = BTreeSet::new();
     let mut pbuf = Vec::new();
-    let mut ebuf = Vec::new();
     for child in keys {
         pbuf.clear();
         g.parents(child, &mut pbuf);
-        for &p in &pbuf {
-            if wide.contains(&child) {
-                out.insert(p);
-                continue;
-            }
-            let pm = g.core(p).backed_move;
-            if pm.is_none() {
-                continue;
-            }
-            ebuf.clear();
-            g.children(p, &mut ebuf);
-            if ebuf.iter().any(|e| e.child == child && e.mv == pm) {
-                out.insert(p);
-            }
-        }
+        out.extend(pbuf.iter().copied());
     }
     out.into_iter().collect()
 }
@@ -337,8 +314,6 @@ pub fn backup_backed_evals(
             level.waiting.clear();
         }
         returning.extend(level.returning.iter().copied());
-        let mut propagate: Vec<PosId> = Vec::new();
-        let mut standing: Vec<PosId> = Vec::new();
         let mut dirty: Vec<(PosId, Backed)> = Vec::new();
         for r in &rows {
             if level.waiting.contains(&r.id) {
@@ -350,11 +325,6 @@ pub fn backup_backed_evals(
             if stored == d {
                 report.rested_keys.push(r.id);
                 continue;
-            }
-            if !cfg.noise_cut || worth_propagating(&stored, d.value, d.mv) {
-                propagate.push(r.id);
-            } else {
-                standing.push(r.id);
             }
             env.loops.wrote(r.id, d.mv);
             dirty.push((r.id, d));
@@ -376,7 +346,7 @@ pub fn backup_backed_evals(
         };
         looked.extend(wake.iter().copied());
         wake.extend(level.waiting.iter().copied());
-        if propagate.is_empty() && standing.is_empty() {
+        if dirty.is_empty() {
             if !wake.is_empty() {
                 frontier = wake;
                 continue;
@@ -391,7 +361,8 @@ pub fn backup_backed_evals(
             continue;
         }
         settling = false;
-        let woken = parents_to_wake(&*g, &propagate, &standing);
+        let written: Vec<PosId> = dirty.iter().map(|(k, _)| *k).collect();
+        let woken = parents_to_wake(&*g, &written);
         if report.processed >= cfg.backed_max_nodes {
             guard = Some(GuardReason::NodeBudget);
             left = woken.into_iter().chain(wake).collect();
