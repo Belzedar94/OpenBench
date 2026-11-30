@@ -97,6 +97,22 @@ follow=$(cursor job 2>/dev/null || true)
 if [ "$follow_check" = 1 ] && [ -z "$follow" ]; then
   problems+=("no follower cursor in $AV2_DB's log: the follower (plan 7.4) must have run")
 fi
+# The queue import (step 6a) orders AUTO/FILL leases and reads tombstones
+# from v1prio.col (written by av2-load, or av2-v1prio for an older store).
+[ -s "$AV2_DB/v1prio.col" ] || [ "${AV2_ALLOW_NO_V1PRIO:-0}" = 1 ] ||
+  problems+=("no $AV2_DB/v1prio.col: run av2-v1prio --pgdump <the archive the store came from> --store $AV2_DB with the follower stopped (or AV2_ALLOW_NO_V1PRIO=1)")
+[ -x "$AV2_BIN/av2-queue-import" ] || problems+=("no $AV2_BIN/av2-queue-import (step 6a)")
+# Dry run of step 6a's read side: v1's queue counted from a read-only export
+# (no sequential scan here: --no-current); the store side runs at 6a.
+if [ "$execute" = 0 ] && [ -x "$AV2_BIN/av2-queue-import" ]; then
+  qdry=$(mktemp -d)
+  if "$here/v1-queue-export.sh" "$qdry" --no-current && "$AV2_BIN/av2-queue-import" --csv "$qdry" --json "$qdry/count.json" >/dev/null; then
+    log "preflight: v1 queue now: $(tail -n +2 "$qdry/v1_counts.csv" | tr '\n' ' ')(export of $(du -sh "$qdry" | cut -f1))"
+  else
+    problems+=("v1 queue export / count failed (step 6a)")
+  fi
+  rm -rf "$qdry"
+fi
 log "preflight: v2 last_seq=$(echo "$status" | json_get last_seq) follower job cursor=${follow:-none}; v1 open jobs=$(v1_open_jobs) seeds=$(v1_seeds); nginx mode=${mode##*/}"
 if [ ${#problems[@]} -gt 0 ]; then
   for p in "${problems[@]}"; do log "preflight: $p"; done
@@ -187,6 +203,30 @@ fi
 log "6/8 the follower stops, the writer starts on the same store"
 "$AV2_SYSTEMCTL" stop atomicdb-v2-follow
 writer_started=1
+# ------------------------------------------------- 6a/8 v1's queue import
+# (docs/queue.md section 15).  v1's writers are stopped and the follower has
+# drained and stopped: v1's live queue (pending and leased tasks, waiting
+# USER requests, proof tasks, people tables, backlogs, the arms' memory) is
+# exported read-only and logged into the store as the queue the writer
+# starts with, replacing the follower's.  The live PENDING/LEASED counts of
+# v1 must equal what was imported.
+queue_dir="$AV2_CUTOVER_DIR/queue-$stamp"
+log "6a/8 v1's queue: export to $queue_dir"
+if [ "$rehearsal" = 1 ]; then "$here/v1-queue-export.sh" "$queue_dir" --no-current; else "$here/v1-queue-export.sh" "$queue_dir"; fi
+"$AV2_BIN/av2-queue-import" --csv "$queue_dir" --store "$AV2_DB" --dry-run --allow-lost "${AV2_QUEUE_ALLOW_LOST:-0}" \
+  --json "$queue_dir/import-dry-run.json" >/dev/null || [ "$rehearsal" = 1 ] || die "queue import dry run refused: $queue_dir/import-dry-run.json"
+log "6a/8 dry run: $(python3 "$here/queue_counts.py" "$queue_dir/v1_counts.csv" "$queue_dir/import-dry-run.json" --summary)"
+qallow=${AV2_QUEUE_ALLOW_LOST:-0}; [ "$rehearsal" = 1 ] && qallow=1000000
+"$AV2_BIN/av2-queue-import" --csv "$queue_dir" --store "$AV2_DB" --allow-lost "$qallow" \
+  --note "v1 live queue, cut-over $stamp" --json "$queue_dir/import.json" >/dev/null || die "queue import failed (see $queue_dir)"
+if python3 "$here/queue_counts.py" "$queue_dir/v1_counts.csv" "$queue_dir/import.json"; then
+  log "6a/8 queue imported: $(python3 "$here/queue_counts.py" "$queue_dir/v1_counts.csv" "$queue_dir/import.json" --summary)"
+elif [ "$rehearsal" = 1 ]; then
+  log "6a/8 rehearsal: counts differ (v1 is still running), see $queue_dir/import.json"
+else
+  die "6a/8 v1's live queue and the import differ: $(python3 "$here/queue_counts.py" "$queue_dir/v1_counts.csv" "$queue_dir/import.json" --summary)"
+fi
+# ------------------------------------------------- end of 6a/8
 # The follower runs as root (it needs `sudo -u postgres psql`), the writer as
 # atomicdb-v2: hand it the store (a few dozen files).
 chown -R atomicdb-v2:atomicdb-v2 "$AV2_DB"

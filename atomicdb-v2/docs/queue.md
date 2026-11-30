@@ -651,3 +651,65 @@ units) and writes both, the loader fills it from the export's
 `ladder_searched` column, and `QueueState::searched_budget` (what av2-view
 and av2-web show) and the shadow's `searched_budget` return it.  The bought
 rung stays in units (only compared against rungs).
+
+## 15. Cut-over import of v1's live queue (`av2-queue-import`)
+
+`av2-load --pgdump` loads the graph and the follower lands v1's searches,
+but neither brings v1's queue: without this step every pending and leased
+task, every waiting USER request (30-Nov 08:20 UTC: 1,300 PENDING USER,
+262 FILL, 80 AUTO, 281 LEASED, 66,957 CANCELLED; by 10:00 ~4,760 PENDING
+USER, almost all of one account) would vanish at the switch, and AUTO/FILL
+would have no v1 priority.
+
+**Pieces.**
+
+| Piece | What |
+|---|---|
+| `deploy/scripts/v1-queue-export.sh DIR [--no-current]` | read-only `\copy` of v1's queue tables (index reads; `analysistask_current.csv` is the one sequential scan, of `atomicdb_analysistask` only), v1's arm state files, and `v1_counts.csv` (live PENDING/LEASED by state/source) |
+| `av2_tools::queue_import::build` | CSV -> `QueueState` (keys -> ids through the store; `import_task/solve/ping/pref/serving/backlog_*`, then `queue_seed::seed_arms`) |
+| `av2-queue-import --csv DIR [--store DIR] [--dry-run] [--allow-lost N]` (av2-server) | builds, adds tombstones from `v1prio.col`, logs the queue, verifies; without `--store` counts the export only |
+| `QueueState::import_deltas`, `fact::import_facts` | the whole state as `Delta::Reset` + whole rows, cut into `Input::Import { part, parts }` records under 8 MB each (a frame holds 16 MB) |
+| `av2-load --pgdump` / `av2-v1prio --pgdump FILE --store DIR` | write `<store>/v1prio.col` (the loader now does it on the dump path too; `av2-v1prio` for a store loaded before) |
+| `cutover.sh` step 6a | between "the follower stops" and "the writer starts": export, dry run, import, compare `v1_counts.csv` with the imported PENDING/LEASED counts (must be equal; the cut-over aborts otherwise) |
+
+**Semantics.**
+- Rows: PENDING, LEASED, CANCELLED, COMPLETED within the hour (the served
+  window), and absorbed COMPLETED rows with `generation >= visits` (v2's
+  visits; revivable, they hold their slot) - the same set as
+  `sql/export.sql`'s `analysistask_queue.csv`.  Every column the queue
+  keeps: `requested_by`, `also_requested_by` (backers), `lane_account`,
+  `queue_seq`, `background`, `requested_at`, so each requester's rows, their
+  order and the fair share are v1's (test: 12,000 USER rows over three
+  accounts, the next 300 leases equal on both sides).
+- LEASED rows keep machine, token, session and heartbeat: a worker holding a
+  v1 lease heartbeats and submits on v2 against the same row; one that went
+  away is recycled by the lease expiry like any other (Q-2.7).  No re-queue.
+- `Delta::Reset` (part 0) drops what the follower's queue held - the rows
+  its landings minted (cascade, arms), its solves, arm logs - and keeps the
+  queue configuration.  The projection deletes the live (PENDING/LEASED)
+  task and solve rows on it; history rows stay.  Importing twice gives the
+  same queue (each import starts with Reset).
+- Tombstones: positions with `v1prio.col <= DEAD / 2` (`import_dead`); a
+  tombstone of the archive that the follower's queue revived stays revived
+  (0.0).  Tombstones made by v1's selector after the archive are not seen:
+  `atomicdb_position.priority`'s index is not used by the planner on
+  production (seq scan of 67 GB), so they cannot be read at the switch.
+- Not imported: SolveTask certificate bytes (the queue reads none; the
+  projection keeps v1's history), RequestLog receipts (Q-6.25 hour dedupe
+  starts empty).
+- Unknown position keys are counted per file; PENDING/LEASED rows lost that
+  way make the import refuse unless `--allow-lost N`.
+
+**Verification.** After writing, the tool runs the writer's own restart load
+(`RestartState::load`: newest snapshot + every frame after it) and compares
+the queue's digest with the one it built; `cutover.sh` compares v1's live
+counts with the imported ones.
+
+**Numbers** (tower, 5950X, debug-optimised test build,
+`av2-server/tests/queue_import.rs`): see the PR description.
+
+**Open point (not changed here).** `QueueState::revive` adds every position
+it is given to `revived`, tombstone or not, and `queue_rank` answers 0.0 for
+a revived position; v1 only rewrites `priority <= DEAD / 2`.  After the
+import that matters as soon as the writer sends `Revive` for expansion
+children with a non-zero stored priority.

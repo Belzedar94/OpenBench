@@ -141,6 +141,10 @@ pub enum Delta {
         pos: u64,
         arm: String,
     },
+    /// Cut-over import (`QueueState::import_deltas`): forget every row and
+    /// memory, keep the configuration.  The deltas after it in the same
+    /// import rebuild v1's queue whole.
+    Reset,
 }
 
 /// Arms whose searched COMPLETED rows a rule asks about forever, so the
@@ -751,6 +755,10 @@ impl QueueState {
                 Delta::ArmSearched { pos, arm } => {
                     self.arm_searched.insert((*pos, arm.clone()));
                 }
+                Delta::Reset => {
+                    let config = std::mem::take(&mut self.config);
+                    *self = QueueState::new(config);
+                }
             }
         }
         self.tx = TxLog::default();
@@ -869,6 +877,80 @@ impl QueueState {
     /// imported as a task (migration: `export.sql` must list them).
     pub fn import_arm_searched(&mut self, pos: u64, arm: &str) {
         self.arm_searched.insert((pos, arm.to_string()));
+    }
+    /// A tombstone revived after the stored priorities were read (v1 wrote
+    /// `priority = 0.0`, PRI-1.7): the lease ranks it 0.0.
+    pub fn import_revived(&mut self, pos: u64) {
+        self.dead.remove(&pos);
+        self.revived.insert(pos);
+    }
+    /// Tombstones (`priority <= DEAD / 2` at import, minus revivals).
+    pub fn dead_positions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.dead.iter().copied()
+    }
+    /// Positions revived since import (`Input::Revive`, `import_revived`).
+    pub fn revived_positions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.revived.iter().copied()
+    }
+
+    /// The whole state as deltas, for the cut-over import
+    /// (`fact::import_facts`): `Delta::Reset` first, then every row and
+    /// memory, the counters last.  Applied to any state, they leave a state
+    /// whose `digest` equals this one's (the configuration is the
+    /// receiver's: `Reset` keeps it, and none is sent).
+    pub fn import_deltas(&self) -> Vec<Delta> {
+        let mut out = vec![Delta::Reset];
+        let marked: BTreeSet<u64> = self.dead.iter().chain(self.revived.iter()).copied().collect();
+        for pos in marked {
+            out.push(Delta::Dead { pos, dead: self.dead.contains(&pos), revived: self.revived.contains(&pos) });
+        }
+        for (account, pref) in &self.prefs {
+            out.push(Delta::Pref { account: account.clone(), pref: pref.clone() });
+        }
+        for ((account, machine), serving) in &self.serving {
+            out.push(Delta::Serving { account: account.clone(), machine: machine.clone(), serving: serving.clone() });
+        }
+        for ((machine, user), ping) in &self.pings {
+            out.push(Delta::Ping { machine: machine.clone(), user: user.clone(), ping: ping.clone() });
+        }
+        for (arm, created) in &self.arm_log {
+            out.push(Delta::ArmLog { arm: arm.clone(), created: created.iter().copied().collect() });
+        }
+        for (key, at) in &self.receipts {
+            out.push(Delta::Receipt { key: key.clone(), at: *at });
+        }
+        if self.sweep_waiting.is_some() {
+            out.push(Delta::SweepWaiting { waiting: self.sweep_waiting });
+        }
+        use crate::arm_state::{ArmDelta, WalkArm};
+        if self.arms.plan.is_some() {
+            out.push(Delta::Arms { delta: ArmDelta::Plan { plan: self.arms.plan.clone() } });
+        }
+        if self.arms.sweep_cursor.is_some() {
+            out.push(Delta::Arms { delta: ArmDelta::SweepCursor { cursor: self.arms.sweep_cursor.clone() } });
+        }
+        for arm in [WalkArm::Repair, WalkArm::Autosolve] {
+            if let Some(cursor) = self.arms.walk_cursor(arm) {
+                out.push(Delta::Arms { delta: ArmDelta::Walk { arm, cursor: Some(cursor) } });
+            }
+        }
+        for (pos, arm) in &self.arm_searched {
+            out.push(Delta::ArmSearched { pos: *pos, arm: arm.clone() });
+        }
+        for item in self.backlog.items.values() {
+            out.push(Delta::BacklogItem { item: Box::new(item.clone()) });
+        }
+        for sub in self.backlog.subs.values() {
+            out.push(Delta::BacklogSub { sub: Box::new(sub.clone()) });
+        }
+        for s in self.solves.values() {
+            out.push(Delta::Solve { task: Box::new(s.clone()) });
+        }
+        for t in self.tasks.values() {
+            out.push(Delta::Task { task: Box::new(t.clone()) });
+        }
+        out.push(Delta::Counters { next_task: self.next_task, next_solve: self.next_solve, sweep_leases: self.sweep_leases });
+        out
     }
 
     // ------------------------------------------------------------ backfill (Q-3.25)

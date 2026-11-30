@@ -302,6 +302,7 @@ deploy/scripts/cutover.sh --execute       # asks "yes"; --yes for unattended
 | 4 | v1's marks: max ids of `ingestjob`, `analysistask`, `edge`, `dbevent` (primary-key reads) | ms |
 | 5 | the follower's cursor (`av2-ops follow-cursor`: `edge`, `job`, `event`) reaches the marks | seconds (it polls every 2 s) |
 | 6 | the follower stops, `atomicdb-v2` starts on the same store (recovery: well under a second), then the record `cutover/cutover-<stamp>.json` (+ `latest.json`): v2's `last_seq` (the rollback's starting point: the follower's frames, whose `SearchLanded` facts carry v1's job payloads, are all before it), the marks, the units | seconds |
+| 6a | v1's queue (docs/queue.md 15): `v1-queue-export.sh` (read-only; one sequential scan of `atomicdb_analysistask`, ~3.5 GB), `av2-queue-import --dry-run` then the import into the stopped store (`Delta::Reset` + v1's rows, verified through the restart load), v1's live PENDING/LEASED counts compared with the imported ones (abort if different); files in `cutover/queue-<stamp>/`. Needs `<store>/v1prio.col` (preflight) | the export's scan (tens of seconds) + a few seconds
 | 7 | nginx -> `v2`, checked through nginx | seconds |
 | 8 | `av2-compat replay --mode live --rate 2 --limit 60` against the public host; first worker inputs on v2 within 10 min | minutes |
 

@@ -660,6 +660,17 @@ pub enum Input {
         task: u64,
         route: String,
     },
+    /// The cut-over import of v1's queue (`fact::import_facts`, the
+    /// `av2-queue-import` tool): part `part` of `parts` frames.  Applying it
+    /// changes nothing; the record's deltas carry the rows (part 0 starts
+    /// with `Delta::Reset`).  `note` says where the rows came from.
+    Import {
+        now: Ms,
+        part: u32,
+        parts: u32,
+        #[serde(default)]
+        note: String,
+    },
 }
 
 impl Input {
@@ -709,7 +720,8 @@ impl Input {
             | Input::DescendFrontier { now, .. }
             | Input::AccountCap { now, .. }
             | Input::RequestReceipt { now, .. }
-            | Input::LabelRoute { now, .. } => *now,
+            | Input::LabelRoute { now, .. }
+            | Input::Import { now, .. } => *now,
         }
     }
 }
