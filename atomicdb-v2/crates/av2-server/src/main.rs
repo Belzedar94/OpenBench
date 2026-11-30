@@ -209,6 +209,20 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_) | PipelineInput::Maint(_)))
                 .expect("start");
         register_projection(&svc, _projection.as_ref());
+        // The one-off v1 reconcile (`reconcile.rs`): files under
+        // `<store>/../reconcile/`, `POST /admin/reconcile` on the listener.
+        {
+            let weak = Arc::downgrade(&svc);
+            let dir = db.parent().map(|p| p.join("reconcile")).unwrap_or_else(|| db.join("reconcile"));
+            svc.add_admin(
+                "/admin/reconcile",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                    av2_server::reconcile::admin(&s, &dir, q, now as _)
+                }),
+            );
+        }
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();
             let secs = |name: &str, dflt: Duration| arg(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(dflt);

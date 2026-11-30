@@ -129,6 +129,10 @@ pub enum PipelineInput {
     /// taken: one `PropagationSeed` row (Q-4.1), its landing already applied
     /// in the archive, its ancestors not yet (`crate::seeds`).
     Climb(Box<DeferredClimb>),
+    /// The one-off v1 reconcile of the follow window (`crate::reconcile`):
+    /// v1's frozen rows onto positions v2 has not written since the cut-over,
+    /// then the climb from them.
+    Reconcile(Box<crate::reconcile::ReconcileInput>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -176,6 +180,8 @@ pub enum PipelineOutput {
     Mirrored(crate::mirror::MirrorOutput),
     /// What a maintenance input did.
     Maint(crate::maintenance::MaintOutput),
+    /// What a v1 reconcile batch did.
+    Reconciled(crate::reconcile::ReconcileOutput),
 }
 
 /// A solver submission as the submit door hands it to the writer.
@@ -553,6 +559,62 @@ impl PipelineRules {
         }
         self.closures(g, &rec, now, facts);
         Ok((report.cascade.changed.len(), report.ascent.changed, report.ascent.bought, closed.len()))
+    }
+
+    /// The v1 reconcile (crate::reconcile): each row decided on the graph
+    /// as it stands, the writes, the queue's side of every position they
+    /// close, one fact naming what was written, then the climb from every
+    /// position written (status cascade, distances, backed ascent).
+    fn reconcile(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        r: &crate::reconcile::ReconcileInput,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<crate::reconcile::ReconcileOutput, RulesError> {
+        use crate::reconcile::Decision;
+        let mut out = crate::reconcile::ReconcileOutput { rows: r.rows.len() as u64, ..Default::default() };
+        let mut written: Vec<PosId> = Vec::new();
+        let mut logged: Vec<serde_json::Value> = Vec::new();
+        for row in &r.rows {
+            let d = crate::reconcile::decide(&*g, row, r.mark);
+            *out.outcome.entry(d.name().into()).or_default() += 1;
+            let Decision::Write { id, core, mut ext, gaps } = d else { continue };
+            if written.contains(&id) {
+                continue;
+            }
+            let was_open = g.core(id).is_open();
+            let refs = [&mut ext.analysis, &mut ext.passes, &mut ext.won_line];
+            for (b, rf) in row.data.blobs.iter().zip(refs) {
+                if let Some(bytes) = b {
+                    *rf = g.put_blob(bytes)?;
+                }
+            }
+            g.put_core(id, core)?;
+            g.put_ext(id, ext)?;
+            for gp in &gaps {
+                *out.gaps.entry((*gp).into()).or_default() += 1;
+            }
+            if out.sample.len() < 50 {
+                out.sample.push(row.key.clone());
+            }
+            if was_open && !core.is_open() {
+                self.queue_apply(g, &av2_queue::Input::PositionClosed { now: r.now, pos: id.0 }, facts);
+                self.claim_book.resolve(id, core.status(), r.now);
+            }
+            logged.push(serde_json::json!({"key": row.key, "gaps": gaps}));
+            written.push(id);
+        }
+        self.claim_facts(&*g, r.now, facts);
+        if !logged.is_empty() {
+            facts.push(Fact::Opaque(av2_facts::Opaque {
+                kind: crate::reconcile::FACT_KIND.into(),
+                data: av2_facts::RawJson(serde_json::json!({"mark": r.mark, "written": logged, "outcome": out.outcome}).to_string()),
+            }));
+            let (_, _, _, closed) = self.climb_from(g, &written, &written, &Attribution::default(), None, r.now, facts, calls)?;
+            out.climb_closed = closed as u64;
+        }
+        Ok(out)
     }
 
     /// v1's drainer on one seed (Q-4.7..Q-4.9 for a single landing, EXP-6):
@@ -1051,6 +1113,10 @@ impl Rules for PipelineRules {
                 PipelineInput::Climb(d) => {
                     now = now.max(d.now);
                     self.deferred_climb(g, d, facts, &mut calls)?
+                }
+                PipelineInput::Reconcile(r) => {
+                    now = now.max(r.now);
+                    PipelineOutput::Reconciled(self.reconcile(g, r, facts, &mut calls)?)
                 }
                 PipelineInput::LandingFailed { now: at, task, pos, error } => {
                     now = now.max(*at);

@@ -28,6 +28,7 @@ pub mod perf;
 pub mod pipeline;
 pub mod projection;
 pub mod queue_import;
+pub mod reconcile;
 pub mod recovery;
 pub mod restart;
 pub mod seeds;
@@ -88,7 +89,12 @@ pub struct Service<I, O> {
     backup_root: Option<PathBuf>,
     backup_lock: Mutex<()>,
     store_dir: PathBuf,
+    /// More `POST /admin/<path>` handlers (loopback only), by path.
+    admin_hooks: Mutex<Vec<(&'static str, AdminHook)>>,
 }
+
+/// A `POST /admin/...` handler: the query string to a JSON answer.
+pub type AdminHook = Box<dyn Fn(&str) -> Result<serde_json::Value, (u16, String)> + Send + Sync>;
 
 /// A producer of Prometheus text for `/metrics`.
 pub type ExtraMetrics = Box<dyn Fn() -> String + Send + Sync>;
@@ -137,6 +143,7 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
             backup_root: cfg.backup_root.clone(),
             backup_lock: Mutex::new(()),
             store_dir,
+            admin_hooks: Mutex::new(Vec::new()),
         });
         if let Some(sink) = cfg.perf_dir.as_deref().and_then(perf::PerfSink::open) {
             let _ = svc.metrics.perf.set(sink);
@@ -188,6 +195,11 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
     }
 
     /// Where `/metrics` is served, if it is.
+    /// Serve POST <path> (a path under /admin/, loopback peers only) with hook.
+    pub fn add_admin(&self, path: &'static str, hook: AdminHook) {
+        self.admin_hooks.lock().unwrap().push((path, hook));
+    }
+
     pub fn metrics_addr(&self) -> Option<SocketAddr> {
         *self.metrics_addr.lock().unwrap()
     }
@@ -347,6 +359,16 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
                 Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
             },
             (_, "/metrics" | "/healthz" | "/status" | "/explain" | "/admin/backup") => (405, "text/plain", "wrong method\n".into()),
+            ("POST", p) if p.starts_with("/admin/") => {
+                let hooks = self.admin_hooks.lock().unwrap();
+                match hooks.iter().find(|(path, _)| *path == p) {
+                    Some((_, h)) => match h(req.query) {
+                        Ok(v) => (200, JSON, format!("{v}\n")),
+                        Err((code, e)) => (code, JSON, format!("{}\n", serde_json::json!({ "error": e }))),
+                    },
+                    None => (404, "text/plain", "not found\n".into()),
+                }
+            }
             _ => (404, "text/plain", "not found\n".into()),
         }
     }
