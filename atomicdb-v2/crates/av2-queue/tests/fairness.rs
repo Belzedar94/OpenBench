@@ -607,3 +607,26 @@ impl HExt for H {
         assert!(matches!(self.submit(r), SubmitOut::Accepted { .. }));
     }
 }
+
+/// PRI-1.7 as v1 writes it: a revive resets `priority` to 0.0 only where it
+/// is a tombstone (`priority <= DEAD / 2`, stored or the queue's own); a
+/// revived child that was never buried keeps its stored v1 priority.
+#[test]
+fn a_revive_resets_tombstones_only() {
+    let mut h = H::new();
+    let a = h.auto(B128);
+    let b = h.auto(B128);
+    let c = h.auto(B128);
+    let (live, stored_dead, queue_dead) = (h.t(a).pos, h.t(b).pos, h.t(c).pos);
+    h.env.priority.insert(live, -13.0);
+    h.env.priority.insert(stored_dead, -1e9);
+    h.env.priority.insert(queue_dead, 5.0);
+    h.q.import_dead(queue_dead);
+    h.apply(Input::Revive { now: h.now, positions: vec![live, stored_dead, queue_dead] });
+    assert!(!h.q.is_revived(live));
+    assert_eq!(h.q.queue_rank(live, &h.env), -13.0, "not a tombstone: keeps its v1 priority");
+    assert!(h.q.is_revived(stored_dead) && h.q.is_revived(queue_dead));
+    assert_eq!(h.q.queue_rank(stored_dead, &h.env), 0.0, "a stored tombstone is reset");
+    assert_eq!(h.q.queue_rank(queue_dead, &h.env), 0.0, "the queue's tombstone is reset");
+    assert!(!h.q.is_dead(queue_dead));
+}

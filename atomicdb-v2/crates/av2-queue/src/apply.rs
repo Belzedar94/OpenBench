@@ -75,9 +75,15 @@ impl QueueState {
                     self.live_tasks_of(*pos).iter().filter(|t| Some(t.id) != *task && t.budget <= *arbiter).map(|t| t.id).collect();
                 Output::Absorbed { count: self.absorb(&ids, *now) }
             }
+            // PRI-1.7: v1 rewrites `priority = 0.0` only where
+            // `priority <= DEAD / 2` (`ingest.py` revive paths); any other
+            // position keeps its stored value.  A tombstone is one of the
+            // queue's (`dead`) or one the stored priorities carry.
             Input::Revive { positions, .. } => {
                 for &p in positions {
-                    self.revive(p);
+                    if self.dead.contains(&p) || env.queue_rank(p) <= crate::consts::DEAD / 2.0 {
+                        self.revive(p);
+                    }
                 }
                 Output::Ok
             }

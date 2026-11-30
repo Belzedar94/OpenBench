@@ -708,11 +708,7 @@ counts with the imported ones.
 **Numbers** (tower, 5950X, debug-optimised test build,
 `av2-server/tests/queue_import.rs`): see the PR description.
 
-**Open point (not changed here).** `QueueState::revive` adds every position
-it is given to `revived`, tombstone or not, and `queue_rank` answers 0.0 for
-a revived position; v1 only rewrites `priority <= DEAD / 2`.  After the
-import that matters as soon as the writer sends `Revive` for expansion
-children with a non-zero stored priority.
+**Revive (coordinator, 30-Nov): tombstones only.** `Input::Revive` resets a position to 0.0 only when it is a tombstone (the queue's `dead` set, or a stored priority `<= DEAD / 2`), as v1's revive paths do; any other position keeps its stored v1 priority (`tests/fairness.rs::a_revive_resets_tombstones_only`).
 
 **v1's deferred climbs (`PropagationSeed`, Q-4).** At the cut-over none is
 owed: step 2 waits until v1's seed table is empty (its drainer keeps running
