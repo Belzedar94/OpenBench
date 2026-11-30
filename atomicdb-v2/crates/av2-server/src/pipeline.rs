@@ -836,7 +836,67 @@ impl PipelineRules {
     }
 }
 
+/// The `DBEvent` kind of a campaign whose root closed (CAS-7.1).
+pub const CAMPAIGN_CLOSED: &str = "CAMPAIGN_CLOSED";
+
 impl PipelineRules {
+    /// What every `NODE_CLOSED` an input made carries besides the doors'
+    /// payload, once the input is done (`facts[from..]`):
+    ///
+    /// - `mate_in`: the position's `mate_in` as the input left it (`null`
+    ///   when it has none), unless the door already put one in.  v1's
+    ///   payload did not carry it; v1's events feed read `Position.mate_in`
+    ///   of every closed key for its "longest proven mate" record, which v2
+    ///   readers cannot do per closure.  Additive: every other field is as
+    ///   before.
+    /// - CAS-7.1's campaign end (`_emit_closure_events`): every ACTIVE
+    ///   campaign rooted at the closed position logs `CAMPAIGN_CLOSED`
+    ///   `{campaign, status}` and becomes DONE (`apply_state`), right after
+    ///   the closure, as v1 does.  The state change is a `CampaignState`
+    ///   meta fact, so the projection and recovery see it like the
+    ///   rotation's (`campaign_rotation.rs`).
+    pub(crate) fn after_closures(&mut self, g: &dyn GraphRead, facts: &mut Vec<Fact>, from: usize, now: Ms) {
+        if !facts[from..].iter().any(|f| matches!(f, Fact::Closure(_))) {
+            return;
+        }
+        let tail = facts.split_off(from);
+        for f in tail {
+            let Fact::Closure(mut c) = f else {
+                facts.push(f);
+                continue;
+            };
+            if !c.extra.iter().any(|(k, _)| k == "mate_in") {
+                let id = av2_model::Key::from_hex(&c.key).ok().and_then(|k| g.lookup(&k.fingerprint()));
+                let mate = id.and_then(|id| g.core(id).mate());
+                c.extra.push(("mate_in".into(), serde_json::json!(mate)));
+            }
+            let ended = self.end_campaigns(&c.key, &c.status, now);
+            facts.push(Fact::Closure(c));
+            facts.extend(ended);
+        }
+    }
+
+    /// CAS-7.1: the ACTIVE campaigns rooted at `key` end with its closure:
+    /// `CAMPAIGN_CLOSED` then `apply_state(DONE)`, in id order.
+    fn end_campaigns(&mut self, key: &str, status: &str, now: Ms) -> Vec<Fact> {
+        use av2_facts::meta::{Meta, MetaOp};
+        let mut people = self.people.write().unwrap();
+        let ids: Vec<u64> =
+            people.campaigns.iter().filter(|(_, c)| c.state == "ACTIVE" && c.root.eq_ignore_ascii_case(key)).map(|(id, _)| *id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let name = people.campaigns[&id].name.clone();
+            out.push(Fact::Opaque(av2_facts::Opaque {
+                kind: CAMPAIGN_CLOSED.into(),
+                data: av2_facts::RawJson(serde_json::json!({"campaign": name, "status": status}).to_string()),
+            }));
+            let op = MetaOp::CampaignState { id, state: "DONE".into() };
+            people.change(now, &op);
+            out.push(Meta::new(now, op).to_fact());
+        }
+        out
+    }
+
     /// Every closure of a door or a climb (CAS-7.1): the queue absorbs the
     /// position's tasks, the pending claims on it are resolved (CLM-4.1).
     /// Returns how many tasks were absorbed.
@@ -1069,6 +1129,7 @@ impl Rules for PipelineRules {
         let mut now: Ms = 0;
         let mut out = Vec::with_capacity(inputs.len());
         for input in inputs {
+            let from = facts.len();
             let o = match input {
                 PipelineInput::Landing(l) => {
                     now = now.max(l.now);
@@ -1146,6 +1207,10 @@ impl Rules for PipelineRules {
                     PipelineOutput::Maint(self.maint_step(g, m, facts, &mut calls)?)
                 }
             };
+            // The closures this input made (not facts relayed as given).
+            if !matches!(input, PipelineInput::Facts(_) | PipelineInput::Mirror(_)) {
+                self.after_closures(&*g, facts, from, now);
+            }
             out.push(o);
         }
         // The frame's clock, for the projection's stamps (kind 14).
@@ -1473,5 +1538,128 @@ mod tests {
         assert!(g.ext(PosId(1)).is_none());
         // The accepted payload is still on record (the rollback replays it).
         assert!(facts.iter().any(|f| matches!(f, Fact::SearchLanded(s) if s.task == 77)));
+    }
+
+    /// The start position, with one move to a child born WHITE_WIN: landing
+    /// it closes the root by MINIMAX (a `NODE_CLOSED`).
+    fn closing_landing(g: &mut av2_rules::testkit::TestGraph) -> (PreparedLanding, String) {
+        let fen = av2_chess::start_fen();
+        let key = av2_model::Key::of_canonical_fen(&fen);
+        let root = g.create(key.fingerprint(), Some(&fen), Core::default()).unwrap();
+        let child_fen = av2_chess::apply_move(&fen, "e2e4").unwrap();
+        let child = PreparedChild {
+            mv: Move::parse("e2e4").unwrap(),
+            fp: av2_model::Key::of_canonical_fen(&child_fen).fingerprint(),
+            fen: Some(child_fen),
+            terminal: Some(Status::WhiteWin),
+        };
+        let l = PreparedLanding {
+            pos: root,
+            children: vec![child],
+            eval_cp: Some(900),
+            best_move: Move::parse("e2e4").unwrap(),
+            nodes: 10,
+            task: None,
+            arbiter: 1,
+            now: 5_000,
+            analysis: None,
+            fact: None,
+        };
+        (l, key.to_hex())
+    }
+
+    fn campaign(rules: &PipelineRules, id: u64, root: &str, state: &str) {
+        let row = crate::people::CampaignRow { name: format!("c{id}"), root: root.into(), state: state.into(), ..Default::default() };
+        rules.people.write().unwrap().campaigns.insert(id, row);
+    }
+
+    fn closures_of(facts: &[Fact]) -> Vec<&av2_facts::Closure> {
+        facts.iter().filter_map(|f| if let Fact::Closure(c) = f { Some(c) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_closure_carries_mate_in_and_ends_the_active_campaign_on_its_root() {
+        let mut g = av2_rules::testkit::TestGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let (l, key) = closing_landing(&mut g);
+        campaign(&rules, 1, &key, "ACTIVE");
+        campaign(&rules, 2, &key, "PAUSED");
+        campaign(&rules, 3, &"e".repeat(64), "ACTIVE");
+        let mut facts = Vec::new();
+        rules.apply(&mut g, &[PipelineInput::Landing(Box::new(l))], &mut facts).unwrap();
+        assert_eq!(g.core(PosId(0)).status(), Status::WhiteWin, "the landing closed the root");
+        let closed = closures_of(&facts);
+        assert_eq!(closed.len(), 1, "{facts:?}");
+        let c = closed[0];
+        assert_eq!(c.key, key);
+        // mate_in: the root's, as the input left it, after the doors' fields.
+        let mate = g.core(PosId(0)).mate();
+        assert_eq!(c.extra.last(), Some(&("mate_in".to_string(), serde_json::json!(mate))));
+        // CAS-7.1: CAMPAIGN_CLOSED right after the closure, then DONE.
+        let at = facts.iter().position(|f| matches!(f, Fact::Closure(_))).unwrap();
+        let Fact::Opaque(o) = &facts[at + 1] else { panic!("{:?}", facts[at + 1]) };
+        assert_eq!(o.kind, CAMPAIGN_CLOSED);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&o.data.0).unwrap(),
+            serde_json::json!({"campaign": "c1", "status": "WHITE_WIN"})
+        );
+        let Fact::Meta(raw) = &facts[at + 2] else { panic!("{:?}", facts[at + 2]) };
+        let m = av2_facts::meta::Meta::parse(raw).unwrap();
+        assert_eq!(m.op, av2_facts::meta::MetaOp::CampaignState { id: 1, state: "DONE".into() });
+        let people = rules.people.read().unwrap();
+        assert_eq!(people.campaigns[&1].state, "DONE");
+        assert_eq!(people.campaigns[&2].state, "PAUSED", "only ACTIVE campaigns end (v1's filter)");
+        assert_eq!(people.campaigns[&3].state, "ACTIVE", "another root");
+        // Replaying the logged facts gives the same campaign states.
+        let mut replayed = crate::people::PeopleState::default();
+        for (id, root, state) in [(1, key.as_str(), "ACTIVE"), (2, key.as_str(), "PAUSED")] {
+            replayed.campaigns.insert(
+                id,
+                crate::people::CampaignRow { name: format!("c{id}"), root: root.into(), state: state.into(), ..Default::default() },
+            );
+        }
+        for f in &facts {
+            replayed.replay(f);
+        }
+        assert_eq!(replayed.campaigns[&1].state, "DONE");
+    }
+
+    #[test]
+    fn a_door_mate_in_is_kept_and_relayed_facts_are_left_alone() {
+        let mut g = av2_rules::testkit::TestGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let (_, key) = closing_landing(&mut g);
+        let mut core = g.core(PosId(0));
+        core.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+        core.mate_in = 7;
+        g.put_core(PosId(0), core).unwrap();
+        campaign(&rules, 1, &key, "ACTIVE");
+        let closure = |extra: Vec<(String, serde_json::Value)>| {
+            Fact::Closure(av2_facts::Closure {
+                key: key.clone(),
+                status: "WHITE_WIN".into(),
+                closure: "MATE_PV".into(),
+                extra,
+                ..Default::default()
+            })
+        };
+        // Relayed facts (`PipelineInput::Facts`): as given, no campaign end.
+        let mut facts = Vec::new();
+        rules.apply(&mut g, &[PipelineInput::Facts(vec![closure(vec![])])], &mut facts).unwrap();
+        assert!(closures_of(&facts)[0].extra.is_empty());
+        assert_eq!(rules.people.read().unwrap().campaigns[&1].state, "ACTIVE");
+        // A door that knows its mate_in keeps it; otherwise the graph's.
+        let mut facts = vec![closure(vec![("mate_in".into(), serde_json::json!(3))])];
+        rules.after_closures(&g, &mut facts, 0, 9_000);
+        assert_eq!(closures_of(&facts)[0].extra, vec![("mate_in".to_string(), serde_json::json!(3))]);
+        assert_eq!(facts.len(), 3, "the campaign ended once: {facts:?}");
+        let mut facts = vec![closure(vec![("dtz".into(), serde_json::Value::Null)])];
+        rules.after_closures(&g, &mut facts, 0, 9_000);
+        assert_eq!(closures_of(&facts)[0].extra[1], ("mate_in".to_string(), serde_json::json!(7)));
+        assert_eq!(facts.len(), 1, "a DONE campaign does not end twice");
+        // An unknown key: mate_in null.
+        let mut facts = vec![Fact::Closure(av2_facts::Closure { key: "f".repeat(64), status: "DRAW".into(), ..Default::default() })];
+        rules.after_closures(&g, &mut facts, 0, 9_000);
+        assert_eq!(closures_of(&facts)[0].extra, vec![("mate_in".to_string(), serde_json::Value::Null)]);
     }
 }

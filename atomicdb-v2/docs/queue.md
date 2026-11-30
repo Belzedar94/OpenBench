@@ -747,9 +747,26 @@ turns it off):
 - Analysis leases of dead workers are recycled by the next lease after
   `LEASE_MINUTES` (Q-2.5), as in v1 (not by a timer).
 
-Not wired yet (follow-ups): the debt arm (`enqueue_engine_debt`, cap 500:
-its scan reads every position and needs a sliced reader so a 230M-position
-scan does not hold the seqlock or flood a frame), the repair-backlog history
-walk (needs the projection's history rows for `WalkStep`), the backlog
-top-up (`BacklogTopUp`, needs the active subscribers), and v1's other timers
-outside the queue.
+- The arms of v1's pass that read outside the queue (1-Dec), each in v1's
+  place and with v1's caps, through `selector::ArmSources`; a step whose
+  source is missing is skipped and counted (`av2_selector_skipped_total`):
+  - (4) debt (`enqueue_engine_debt`, cap 500, `--no-debt`): `DebtScan`
+    reads the committed graph `--debt-slice` (65,536) positions per
+    seqlock read and at most `--debt-scan-budget` (32M) per pass, from a
+    cursor that wraps (D3: id order for v1's key order), stopping at the
+    room under the cap among positions the queue copy has not taken.  The
+    `Input::Arm { Debt }` carries at most 500 candidates.  Metrics
+    `av2_selector_debt_scanned_total`, `_debt_cursor`, `_debt_scan_seconds`.
+  - (8) repair backlog (`idle_repair.drip_backlog`, `--no-repair-backlog`):
+    `Input::HistoryWalk { Repair }` for the queue copy's walk cursor, with
+    the COMPLETED rows of the window (2,000 ids) read from the projection's
+    `task` table (`history_from_meta`; v1 rows without `pos_id` resolved by
+    key).
+  - backlog top-up (`backlog.top_up()`, v1's `warm_public_snapshot` timer:
+    first 2 min after the start, then every 5 min,
+    `--backlog-top-up-every`, `--no-backlog-top-up`): `Input::BacklogTopUp`
+    with the `User.is_active` usernames of `--django-db`, read at each run.
+    Without the accounts it does not run (an empty list would turn every
+    subscription off).  `av2_selector_backlog_top_up_{checked,adopted}`.
+
+Not wired yet: v1's other timers outside the queue.

@@ -53,6 +53,18 @@ impl QueueState {
         self.solves.values().filter(|s| pred(s)).map(|s| s.pos).collect()
     }
 
+    /// What the reader half of the debt arm needs from the queue as it is
+    /// now (Q-8.7): the room under the cap (`cap - PENDING debt rows`) and
+    /// the positions already taken (a debt task in any state but FAILED).
+    /// The reader stops scanning once it holds `room` untaken candidates;
+    /// the writer applies the cap and the exclusion again on the queue it
+    /// holds when the step lands.
+    pub fn debt_room(&self) -> (usize, BTreeSet<u64>) {
+        let pending = self.solves.values().filter(|s| s.state == SolveState::Pending && s.arm == ARM_DEBT).count();
+        let taken = self.solve_positions(|s| s.arm == ARM_DEBT && s.state != SolveState::Failed);
+        (self.config.debt_cap.saturating_sub(pending), taken)
+    }
+
     /// Q-8.7 `enqueue_engine_debt(cap, limit)`.
     fn enqueue_engine_debt(&mut self, candidates: &[(u64, String)], limit: Option<usize>, now: Ms) -> usize {
         let cap = self.config.debt_cap;
@@ -244,7 +256,27 @@ impl QueueState {
 /// key; v2 orders by id (D3; the key is not a column of the graph).
 pub fn scan_engine_debt<G: GraphRead + ?Sized>(graph: &G) -> Vec<(u64, String)> {
     let mut out = Vec::new();
-    for id in 0..graph.len() {
+    scan_engine_debt_range(graph, 0, graph.len(), &|_| false, usize::MAX, &mut out);
+    out
+}
+
+/// One slice of the Q-8.6 scan: the candidates with `start <= id < end`
+/// that `skip` does not exclude, appended to `out` in id order until `out`
+/// holds `limit`.  Returns the id the scan stopped at (`end` when the slice
+/// was read to the end), so a bounded reader resumes there.
+pub fn scan_engine_debt_range<G: GraphRead + ?Sized>(
+    graph: &G,
+    start: u64,
+    end: u64,
+    skip: &dyn Fn(u64) -> bool,
+    limit: usize,
+    out: &mut Vec<(u64, String)>,
+) -> u64 {
+    let end = end.min(graph.len());
+    for id in start..end {
+        if out.len() >= limit {
+            return id;
+        }
         let c = graph.core(PosId(id));
         if c.closure() != Closure::MatePv || !matches!(c.status(), Status::WhiteWin | Status::BlackWin) {
             continue;
@@ -253,11 +285,11 @@ pub fn scan_engine_debt<G: GraphRead + ?Sized>(graph: &G) -> Vec<(u64, String)> 
             continue;
         }
         let has_line = graph.ext(PosId(id)).map(|e| !e.won_line.is_none()).unwrap_or(false);
-        if has_line {
+        if has_line && !skip(id) {
             out.push((id, c.status().v1().to_string()));
         }
     }
-    out
+    end.max(start)
 }
 
 /// Q-8.8 `_coverage_gap(fen, children, missing_max)` on child rows

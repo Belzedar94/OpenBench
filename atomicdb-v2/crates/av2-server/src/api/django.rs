@@ -390,6 +390,19 @@ impl Sessions for DjangoSessions {
     }
 }
 
+/// The usernames whose `User.is_active` is true (`backlog.top_up`'s
+/// "enabled", Q-6.45: not `Profile.enabled`), sorted.  Opens the file
+/// read-only for the one query: the selector asks every five minutes.
+pub fn active_usernames(path: &str) -> rusqlite::Result<Vec<String>> {
+    let c = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    let _ = c.busy_timeout(Duration::from_millis(2000));
+    let mut s = c.prepare("SELECT username FROM auth_user WHERE is_active ORDER BY username")?;
+    s.query_map([], |r| r.get::<_, String>(0))?.collect()
+}
+
 /// Create a Django-shaped account database (tests and local test servers):
 /// `auth_user`, `OpenBench_profile`, `django_session`.
 pub fn create_test_database(path: &str, users: &[(&str, &str, bool, bool)]) -> rusqlite::Result<()> {
@@ -455,6 +468,19 @@ mod tests {
         create_test_database(&path, &[("alice", "pw-a", true, false), ("bob", "pw-b", false, false), ("staff", "pw-s", true, true)])
             .unwrap();
         path
+    }
+
+    /// `User.is_active`, not `Profile.enabled` (bob's profile is disabled,
+    /// his account active; carol's account is inactive).
+    #[test]
+    fn active_usernames_reads_user_is_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db(&dir);
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("INSERT INTO auth_user (id, password, username, is_active) VALUES (9, '!', 'carol', 0)", []).unwrap();
+        }
+        assert_eq!(active_usernames(&path).unwrap(), vec!["alice", "bob", "staff"]);
     }
 
     #[test]
