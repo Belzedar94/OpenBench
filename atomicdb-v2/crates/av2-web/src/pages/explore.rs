@@ -304,6 +304,12 @@ fn opening_line(e: &ExplorerView) -> Option<AnyView> {
     }
 }
 
+/// The FEN box's icons (v1 explore.html).  Constants, not literals: the view
+/// macro writes a literal `inner_html="..."` out as an attribute named
+/// `inner_html`, which left the buttons empty (torom, 1-Dec-2026).
+const FEN_COPY_ICONS: &str = r#"<svg aria-hidden="true" class="ico-copy" height="16" viewBox="0 0 24 24" width="16"><rect height="11" rx="2" width="11" x="9" y="9"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><svg aria-hidden="true" class="ico-done" height="16" viewBox="0 0 24 24" width="16"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>"#;
+const LICHESS_ICON: &str = r#"<svg aria-hidden="true" height="16" viewBox="0 0 24 24" width="16"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"></path></svg><span class="fen-icon-word">lichess</span>"#;
+
 /// v1 `views.SUGGESTION_MESSAGES`: the notice of the suggestion box after
 /// `suggest/<key>/` (`?suggested=`).
 pub fn suggestion_message(outcome: &str) -> Option<&'static str> {
@@ -519,11 +525,11 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
                 title="Edit this FEN, or paste another FEN or a PGN, to go there"/>
             <button class="reqbtn">"Go"</button>
             <button type="button" class="reqbtn fen-icon fen-copy" id="fen-copy" aria-label="Copy this FEN" title="Copy this FEN"
-                inner_html=r#"<svg aria-hidden="true" class="ico-copy" height="16" viewBox="0 0 24 24" width="16"><rect height="11" rx="2" width="11" x="9" y="9"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><svg aria-hidden="true" class="ico-done" height="16" viewBox="0 0 24 24" width="16"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>"#>
+                inner_html=FEN_COPY_ICONS>
             </button>
             <a class="reqbtn fen-icon fen-lichess" id="fen-lichess" href=lichess_analysis(fen) target="_blank" rel="noopener"
                 aria-label="Open this position on lichess" title="Open this position on the lichess atomic analysis board"
-                inner_html=r#"<svg aria-hidden="true" height="16" viewBox="0 0 24 24" width="16"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"></path></svg><span class="fen-icon-word">lichess</span>"#>
+                inner_html=LICHESS_ICON>
             </a>
         </form>
     }
