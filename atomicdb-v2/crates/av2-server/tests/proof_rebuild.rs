@@ -177,7 +177,7 @@ fn the_campaign_root_is_the_start_position_by_key_and_the_rebuild_covers_its_tre
         let mut grand = Vec::new();
         for (j, r) in replies.iter().enumerate() {
             let mut core = Core::default();
-            if (next + j as u64) % 3 == 0 {
+            if (next + j as u64).is_multiple_of(3) {
                 core.set_status(Status::WhiteWin, Closure::Terminal, Proof::None);
                 closed += 1;
             }
