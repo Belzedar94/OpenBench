@@ -181,7 +181,7 @@ fn main() {
         let root = av2_model::PosId(0);
         #[allow(unused_mut)]
         let _projection = open_projection(&store, &db);
-        let (mut rules, _pending, _snapshots) = restored_rules(&db, &store, root, _projection.as_deref());
+        let (mut rules, pending, _snapshots) = restored_rules(&db, &store, root, _projection.as_deref());
         #[cfg(feature = "web")]
         let web = web::prepare(&mut rules);
         #[cfg(feature = "web")]
@@ -197,8 +197,14 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         register_projection(&svc, _projection.as_ref());
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
+        // Restart safety: the accepted submits that had not landed are
+        // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
-        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()));
+        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending);
+        #[cfg(not(feature = "api"))]
+        if !pending.pending.is_empty() {
+            eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
+        }
         #[cfg(feature = "web")]
         let writer = web::writer(&svc, &web, Some(people));
         #[cfg(all(feature = "web", feature = "api"))]
@@ -881,8 +887,18 @@ mod api_main {
 
     /// Start the API; with the same address as `--web` it is not bound here and
     /// its router is returned for the website's listener.
-    pub fn start(svc: Arc<api::Svc>, prepared: Prepared, meta: Option<Arc<av2_projection::MetaReader>>) -> Option<axum::Router> {
-        let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else { return None };
+    pub fn start(
+        svc: Arc<api::Svc>,
+        prepared: Prepared,
+        meta: Option<Arc<av2_projection::MetaReader>>,
+        pending: &av2_server::recovery::PendingLandings,
+    ) -> Option<axum::Router> {
+        let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else {
+            if !pending.pending.is_empty() {
+                eprintln!("av2-server: {} accepted claims pending; no --api, they stay pending", pending.pending.len());
+            }
+            return None;
+        };
         let mut st = ApiState::new(svc.clone(), queue);
         // Opening names (query?opening=1, roots): the committed catalogue plus
         // the projection's community layer (--meta).
@@ -968,7 +984,22 @@ mod api_main {
             }
             let trusted = st.tb_trusted.clone();
             lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u));
+            // Restart safety (landing.md section 8): what the queue accepted
+            // and did not land or fail before the stop lands now, in task
+            // order, before the API takes new submits.
+            if !pending.pending.is_empty() {
+                let done = lander.recover(&svc, pending, api::time::now_ms());
+                let failed = done.iter().filter(|d| d.1.is_err()).count();
+                eprintln!("av2-server: re-landed {} accepted claims ({failed} failed or left pending)", done.len());
+                for (task, r) in &done {
+                    if let Err(e) = r {
+                        eprintln!("av2-server: re-landing of task {task}: {e}");
+                    }
+                }
+            }
             st.landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+        } else if !pending.pending.is_empty() {
+            eprintln!("av2-server: {} accepted claims pending; --no-land, they stay pending", pending.pending.len());
         }
         api::start_flusher(svc, stale);
         if arg("--web").as_deref() == Some(addr.as_str()) {

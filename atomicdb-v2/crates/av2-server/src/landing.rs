@@ -100,33 +100,47 @@ impl Lander {
         svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output)
     }
 
+    /// Prepare and land an accepted claim, settling it either way (v1's
+    /// `IngestJob` ends DONE or FAILED): a claim that cannot be prepared or
+    /// that the rules refuse is logged as failed (`LANDING_FAILED`), because
+    /// both are deterministic and a retry would give the same answer.  Only
+    /// a writer that stopped (shutdown, failed commit) leaves the claim
+    /// pending, for the next start's [`recover`](Self::recover).
+    pub fn land_or_fail(
+        &self,
+        svc: &Service<PipelineInput, PipelineOutput>,
+        claim: &av2_queue::Claim,
+        now: Ms,
+    ) -> Result<PipelineOutput, LandError> {
+        let landed = self
+            .prepare_claim(claim, now)
+            .map_err(|e| e.to_string())
+            .and_then(|p| svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output));
+        match landed {
+            Ok(o) => Ok(o),
+            Err(error) if writer_stopped(svc, &error) => Err(LandError::Pending(error)),
+            Err(error) => {
+                let failed = PipelineInput::LandingFailed { now, task: claim.task, pos: PosId(claim.pos), error: error.clone() };
+                match svc.submit_wait(failed) {
+                    Ok(_) => Err(LandError::Failed(error)),
+                    Err(e) => Err(LandError::Pending(format!("{error}; logging the failure: {e}"))),
+                }
+            }
+        }
+    }
+
     /// Restart safety: re-prepare and land every claim the queue accepted
     /// that had not landed when the process stopped (`recovery`), in task
-    /// order, at `now`.  A claim that cannot be prepared any more is logged
-    /// as failed (v1's `IngestJob` FAILED), so the next restart does not try
-    /// it again.  Returns `(task, outcome)` per claim.
+    /// order, at `now`, through [`land_or_fail`](Self::land_or_fail).  Run it
+    /// before the worker API accepts submits again.  Returns `(task,
+    /// outcome)` per claim.
     pub fn recover(
         &self,
         svc: &Service<PipelineInput, PipelineOutput>,
         pending: &crate::recovery::PendingLandings,
         now: Ms,
     ) -> Vec<(u64, Result<PipelineOutput, String>)> {
-        let mut out = Vec::new();
-        for claim in pending.claims() {
-            let prepared = self.prepare_claim(&claim, now).map_err(|e| e.to_string());
-            let landed = prepared.and_then(|p| svc.submit_wait(PipelineInput::Search(Box::new(p))).map(|ack| ack.output));
-            let r = match landed {
-                Ok(o) => Ok(o),
-                // Not preparable, or refused by the rules: both are
-                // deterministic, so it is logged as failed, not retried.
-                Err(error) => {
-                    let failed = PipelineInput::LandingFailed { now, task: claim.task, pos: PosId(claim.pos), error: error.clone() };
-                    svc.submit_wait(failed).and(Err(error))
-                }
-            };
-            out.push((claim.task, r));
-        }
-        out
+        pending.claims().into_iter().map(|claim| (claim.task, self.land_or_fail(svc, &claim, now).map_err(|e| e.to_string()))).collect()
     }
 
     /// The legal moves of `pos` with their child keys (POS-3 doors).
@@ -134,6 +148,32 @@ impl Lander {
         let fen = self.reader.read(|v| av2_model::GraphRead::fen(v, pos)).ok_or_else(|| format!("{pos} has no FEN"))?;
         av2_landing::link::prepare_moves(&fen).map_err(|e| e.to_string())
     }
+}
+
+/// Why [`Lander::land_or_fail`] did not land a claim.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LandError {
+    /// Logged as `LANDING_FAILED`: settled, never re-landed.
+    Failed(String),
+    /// The writer stopped before it settled the claim: it stays pending in
+    /// the log and the next start re-lands it.
+    Pending(String),
+}
+
+impl std::fmt::Display for LandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LandError::Failed(e) => write!(f, "{e}"),
+            LandError::Pending(e) => write!(f, "{e} (left pending)"),
+        }
+    }
+}
+
+/// An error that says the writer is gone, not that the rules refused the
+/// input (`Service::submit_wait` answers "writer stopped ..." once its
+/// thread has stopped or a commit failed).
+fn writer_stopped(svc: &Service<PipelineInput, PipelineOutput>, error: &str) -> bool {
+    svc.failure().is_some() || error.starts_with("writer stopped")
 }
 
 /// A click or a page view that writes (POS-3), prepared.

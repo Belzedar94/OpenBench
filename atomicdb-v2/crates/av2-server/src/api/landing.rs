@@ -15,8 +15,10 @@
 //! net shas, machine and account.  It is durable when the worker gets its
 //! 200, so the raw payload is recorded as a fact before anything is landed.
 //! A landing implementation that crashes or restarts recovers the
-//! unlanded claims from the log: every `Submit` fact whose deltas move a
-//! task to COMPLETED, minus the tasks whose `Landed` input came later.
+//! unlanded claims from the log (`crate::recovery::PendingLandings`): every
+//! `landing_accepted.v1` fact of an accepted submit, minus the tasks with a
+//! later `SEARCH_LANDED` or `LANDING_FAILED`; `av2-server` re-lands them
+//! before the API serves again.
 //!
 //! **What plugs in here.**  The stage (a) agent (`landing`) implements
 //! [`Landings`]: prepare the landing off the writer (mate proofs, TB checks,
@@ -98,7 +100,10 @@ impl Landings for ChannelLandings {
 
 /// Lands accepted searches through `crate::landing::Lander` on background
 /// threads (prepare outside the writer, then one `PipelineInput::Search`).
-/// A failure is logged; the claim stays in the log for a recovery pass.
+/// A claim that cannot be prepared or that the rules refuse is logged as
+/// `LANDING_FAILED` (`Lander::land_or_fail`); one whose writer stopped first
+/// stays pending in the log and the next start re-lands it
+/// (`Lander::recover`).
 pub struct LanderLandings {
     tx: Mutex<std::sync::mpsc::Sender<AcceptedSearch>>,
     pub landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -121,7 +126,7 @@ impl LanderLandings {
                     let next = rx.lock().map(|r| r.recv());
                     let Ok(Ok(s)) = next else { return };
                     let Some(svc) = weak.upgrade() else { return };
-                    match lander.land(&svc, &s.claim, s.received) {
+                    match lander.land_or_fail(&svc, &s.claim, s.received) {
                         Ok(_) => {
                             landed.fetch_add(1, Ordering::Relaxed);
                         }

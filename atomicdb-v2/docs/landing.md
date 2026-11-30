@@ -340,6 +340,61 @@ the accepted submit, kills it (`TerminateProcess`, no cleanup), reopens the
 store: one claim pending, re-landed once (visits 1, time 7.5 s, eval 40),
 nothing pending after a second rebuild, and the snapshot path agrees.
 
+**What a writer restart loses, and how it comes back** (30-Nov audit, test
+`crates/av2-server/tests/restart_state.rs`). The graph's checkpoint (and its
+redo log) holds only the graph. Three pieces of writer state live outside
+it: the accepted-not-landed claims (`PendingLandings`), the claim book
+(CLM-4.1) and the queue (tasks, leases, tombstones). None of them is lost:
+each is a pure function of the **facts** of the log, which are never deleted
+(`Archive::Facts`, the default and production's: a released segment is
+rewritten into `archive/` without its redo records). `RestartState`
+(`restart.rs`) replays them; the snapshotter writes that replay to
+`<store>/snapshots/` every `--snapshot-secs` (600 s) so a restart reads only
+the frames after it. The snapshot is a cache of a deterministic replay, not
+a second system of record: a missing, torn or unreadable snapshot (both files
+are written to a temporary name, fsynced and renamed; a document without its
+queue file is skipped) falls back to the older one or to the whole log, and
+costs only time. So no new on-disk format and no CRC: the facts frames
+already carry the log's CRC.
+
+| state | system of record | after `kill -9` |
+|---|---|---|
+| accepted, not landed | `landing_accepted.v1` minus `SEARCH_LANDED` / `LANDING_FAILED` (same frame as the landing's writes) | re-landed once, in task order, before the API serves (below) |
+| claim book | the writer's `claim_stored` / `claim_refuted` meta ops and the `NODE_CLOSED` events | identical open claims and `next_id`; a resolution's time is 0 on replay (the projection keeps the real one; no rule reads it) |
+| queue, leases | the queue facts of every frame | a lease granted before the kill is still the worker's: its submit is accepted |
+
+- **A submit is never lost.** The worker's 200 comes after the frame with
+  `landing_accepted.v1` is durable. Production runs `--rules pipeline --api`:
+  until 30-Nov that mode rebuilt the pending set and dropped it (only
+  `--rules landing` re-landed), so a stop between the accept and the landing
+  left the task COMPLETED and the search unlanded for good. Now
+  `api_main::start` runs `Lander::recover` with the API's own lander (server
+  tables, TB-trusted list) before the landing threads and the listener
+  start. With `--no-land` or without `--api` the claims stay pending (logged)
+  until a start that lands.
+- **A submit is never applied twice.** `SEARCH_LANDED` is in the landing's
+  own frame, so a landing is either wholly durable (and no longer pending) or
+  not at all. A worker that retries a submit whose 200 it lost gets the
+  queue's `Dup` (the task is COMPLETED), with or without a restart in
+  between.
+- **Every landing is settled.** `Lander::land_or_fail` (live landings and
+  recovery alike): a claim that cannot be prepared or that the rules refuse
+  is logged as `LANDING_FAILED` at once (v1: FAILED), so a restart does not
+  land a stale search much later; only a writer that stopped first ("writer
+  stopped", a failed commit) leaves the claim pending for the next start.
+- Recovery lands at the restart's clock, as v1's job processor does with a
+  retried `IngestJob` (`pass_summary.at` is the time it actually landed).
+
+The crash test: a child process on a store that checkpoints after every
+commit and rolls 64 KiB segments (so the history is in `archive/`) lands A,
+records a pending claim, writes a restart snapshot while the writer runs,
+accepts B without landing it, leases C, and is killed. The parent checks that
+snapshot + tail and the whole log give byte-identical state (JSON and the
+queue's snapshot bytes) at the store's last frame; B is the only pending
+claim and is re-landed once (visits 1); B's and A's resubmits are `Dup`; C's
+submit is accepted with its pre-kill lease; a second restart has nothing
+pending and the claim still open.
+
 **The writer's half of the doors** (stage-a.md section 0b, `pipeline.rs`):
 after each input, its doors' intents in order: `Revive` -> queue `Revive`
 (the tombstones it lifts are counted first), `DisputedReanalysis` -> logged
@@ -426,6 +481,7 @@ LIFO preference).  `av2-server/tests/verify_door.rs`: the door end to end.
 ## 9. Not done
 
 - REV-3.1's queue input (the queue agent's); the writer logs the intent.
-- Snapshots of `PendingLandings` and of the claim book next to the
-  checkpoints (the core agent's restart sequence, with the queue's).
+- (Done: `PendingLandings`, the claim book and the queue are rebuilt from
+  the facts and snapshotted by `restart.rs`; production's mode re-lands the
+  pending claims. Section 8, "What a writer restart loses".)
 - D4's migration of v1's child claims (section 5, point 7).
