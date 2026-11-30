@@ -615,11 +615,7 @@ pub fn metrics_text(jobs: &[(&'static str, Arc<JobMetrics>)]) -> String {
 
 /// Run every job on its own thread, on its cadence, until `stop`.  Returns
 /// the threads and the metrics handles.
-pub fn spawn(
-    host: Arc<dyn Host>,
-    jobs: Vec<Job>,
-    stop: Arc<AtomicBool>,
-) -> std::io::Result<Spawned> {
+pub fn spawn(host: Arc<dyn Host>, jobs: Vec<Job>, stop: Arc<AtomicBool>) -> std::io::Result<Spawned> {
     let mut handles = Vec::new();
     let mut metrics = Vec::new();
     let started = host.now_ms();
