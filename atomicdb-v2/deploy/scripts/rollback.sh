@@ -91,6 +91,9 @@ wait_until 120 "v2 queue empty" v2_idle || log "WARNING: v2 queue not empty afte
 last=$(admin GET /status | json_get last_seq)
 "$AV2_SYSTEMCTL" stop atomicdb-v2
 log "v2 stopped at seq $last"
+# The writer was also the site (atomicdb-v2.service.d/20-site-api.conf):
+# reads go back to v1 now (writes stay 503) while its queue is replayed.
+"$here/switch-nginx.sh" maint-v1 || log "WARNING: could not switch nginx to maint-v1"
 
 log "3/8 export the payloads accepted after seq $v2_seq"
 "$AV2_BIN/av2-ops" rollback-export --store "$AV2_DB" --after-seq "$v2_seq" \

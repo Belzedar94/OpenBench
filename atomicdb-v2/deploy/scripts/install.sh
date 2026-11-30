@@ -71,6 +71,15 @@ for f in /opt/openbench/db.sqlite3-wal /opt/openbench/db.sqlite3-shm; do
   [ -e "$f" ] && setfacl -m u:atomicdb-v2:r "$f"
 done
 echo "setfacl -x u:atomicdb-v2 /opt/openbench /opt/openbench/Config /opt/openbench/db.sqlite3 /opt/openbench/Config/secret.key 2>/dev/null" >> "$undo"
+# The perf sink appends to v1's daily files (root, 0644): write access on the
+# directory (mask included), on today's files, and by default on new ones.
+perf=/var/lib/atomicdb-perf
+if [ -d "$perf" ]; then
+  setfacl -m u:atomicdb-v2:rwx,m::rwx "$perf"
+  setfacl -d -m u:atomicdb-v2:rw,m::rw "$perf"
+  find "$perf" -maxdepth 1 -type f -name 'events-*.jsonl' -newermt '2 days ago' -exec setfacl -m u:atomicdb-v2:rw,m::rw {} +
+  echo "setfacl -x u:atomicdb-v2 $perf 2>/dev/null; setfacl -k $perf 2>/dev/null" >> "$undo"
+fi
 
 mkdir -p /etc/atomicdb-v2/nginx
 if [ ! -f /etc/atomicdb-v2/atomicdb-v2.env ]; then
@@ -85,6 +94,13 @@ fi
 for u in "$d"/systemd/*.service "$d"/systemd/*.timer; do
   save "/etc/systemd/system/$(basename "$u")"
   install -D -m 0644 "$u" "/etc/systemd/system/$(basename "$u")"
+done
+# Drop-ins shipped with the release (e.g. atomicdb-v2.service.d/20-site-api.conf).
+for f in "$d"/systemd/*.d/*.conf; do
+  [ -e "$f" ] || continue
+  t="/etc/systemd/system/$(basename "$(dirname "$f")")/$(basename "$f")"
+  save "$t"
+  install -D -m 0644 "$f" "$t"
 done
 systemctl daemon-reload
 echo "systemctl daemon-reload" >> "$undo"

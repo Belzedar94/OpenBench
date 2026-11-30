@@ -117,10 +117,22 @@ record="$AV2_CUTOVER_DIR/cutover-$stamp.json"
 stopped=""
 switched=0
 writer_started=0
+web_stopped=0
+# The writer serves the site and the API on AV2_WEB_LISTEN itself
+# (atomicdb-v2.service.d/20-site-api.conf), the address atomicdb-v2-web holds
+# until then: that unit stops just before the writer starts, and starts again
+# whenever the writer is stopped to hand the store back to the follower.
+web_back() {
+  if [ "$web_stopped" = 1 ]; then
+    "$AV2_SYSTEMCTL" start atomicdb-v2-web || log "could not restart atomicdb-v2-web"
+    web_stopped=0
+  fi
+}
 abort() {
   if [ "$rehearsal" = 1 ]; then
     log "rehearsal failed: writer stopped, follower started again (v1 and nginx were never touched)"
     "$AV2_SYSTEMCTL" stop atomicdb-v2 || true
+    web_back
     "$AV2_SYSTEMCTL" start atomicdb-v2-follow || log "could not restart the follower"
     return
   fi
@@ -130,6 +142,7 @@ abort() {
   for u in $stopped; do "$AV2_SYSTEMCTL" start "$u" || log "could not start $u"; done
   if [ "$writer_started" = 1 ]; then
     "$AV2_SYSTEMCTL" stop atomicdb-v2 || true
+    web_back
     "$AV2_SYSTEMCTL" start atomicdb-v2-follow || log "could not restart the follower"
   fi
 }
@@ -177,8 +190,20 @@ writer_started=1
 # The follower runs as root (it needs `sudo -u postgres psql`), the writer as
 # atomicdb-v2: hand it the store (a few dozen files).
 chown -R atomicdb-v2:atomicdb-v2 "$AV2_DB"
+# api/map/v1 until the writer's first daily rebuild: v1's last snapshot.
+if [ -n "${AV2_MAP_SNAPSHOT:-}" ] && [ ! -f "$AV2_MAP_SNAPSHOT" ] && [ -f "${V1_MAP_SNAPSHOT:-}" ]; then
+  install -o atomicdb-v2 -g atomicdb-v2 -m 0640 "$V1_MAP_SNAPSHOT" "$AV2_MAP_SNAPSHOT" || log "could not seed $AV2_MAP_SNAPSHOT"
+fi
+if "$AV2_SYSTEMCTL" is-active --quiet atomicdb-v2-web; then
+  "$AV2_SYSTEMCTL" stop atomicdb-v2-web
+  web_stopped=1
+fi
 "$AV2_SYSTEMCTL" start atomicdb-v2
 wait_until 120 "the writer answers /status" sh -c "$AV2_CURL -fsS http://$AV2_ADMIN_LISTEN/status >/dev/null"
+if [ "$rehearsal" = 0 ]; then
+  wait_until 120 "the writer serves /atomicdb/ on ${AV2_WEB_LISTEN:-127.0.0.1:8090}" \
+    sh -c "$AV2_CURL -fsS -o /dev/null --max-time 10 http://${AV2_WEB_LISTEN:-127.0.0.1:8090}/atomicdb/"
+fi
 v2_seq=$(admin GET /status | json_get last_seq)
 log "6/8 record $record (v2 seq $v2_seq)"
 python3 - "$record" <<EOF
@@ -195,6 +220,7 @@ if [ "$rehearsal" = 1 ]; then
   log "7/8 rehearsal: no switch. /status: $(admin GET /status | tr -d '\n')"
   "$AV2_SYSTEMCTL" stop atomicdb-v2
   writer_started=0
+  web_back
   "$AV2_SYSTEMCTL" start atomicdb-v2-follow
   log "rehearsal done: record $record; the writer stopped, the follower follows again"
   exit 0
