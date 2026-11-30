@@ -81,6 +81,9 @@ pub struct ReconcileInput {
     /// The cut-over's seq: a position written after it is v2's own.
     pub mark: u64,
     pub rows: Vec<Row>,
+    /// The second pass ([`decide_closure`]): closures only, whatever wrote
+    /// the position since `mark`.
+    pub closure_only: bool,
 }
 
 /// What a batch did (or would do).
@@ -132,6 +135,8 @@ pub enum Decision {
         core: Core,
         ext: Ext,
         gaps: Vec<&'static str>,
+        /// Which of the row's blobs (analysis, passes, won line) go in.
+        blobs: [bool; 3],
     },
 }
 
@@ -256,7 +261,58 @@ pub fn decide(g: &dyn GraphRead, row: &Row, mark: u64) -> Decision {
     if real.is_empty() {
         return Decision::Equal;
     }
-    Decision::Write { id, core, ext, gaps }
+    Decision::Write { id, core, ext, gaps, blobs: [true; 3] }
+}
+
+/// How much a proof grade assures, for "never downgrade" (DISPUTED and
+/// none assure nothing).
+fn proof_rank(p: av2_model::Proof) -> u8 {
+    use av2_model::Proof;
+    match p {
+        Proof::AndOr => 3,
+        Proof::TbLine => 2,
+        Proof::Engine => 1,
+        Proof::None | Proof::Disputed => 0,
+    }
+}
+
+/// The second pass (30-Nov, coordinator): v1's closure onto a position v2
+/// may have written since the cut-over, closure fields only (status,
+/// closure, proof, mate distance, clock slack, best move, won line), and
+/// only where
+/// - v1 is closed and v2 still open (`closure`), or
+/// - both are closed the same way and v1's proof grade is strictly
+///   stronger (`closure_grade`).
+///
+/// Never a downgrade, never a flip: v2 closed the other way is a
+/// `conflict`, v2 closed with an equal or stronger grade is `equal`, v2
+/// closed while v1 is open is `v2_ahead`.  Everything else of the position
+/// (eval, backed, counters, analysis, flags) stays v2's.
+pub fn decide_closure(g: &dyn GraphRead, row: &Row) -> Decision {
+    let Some(id) = g.lookup(&row.fp) else { return Decision::Missing };
+    let old = g.core(id);
+    let v1 = &row.data.core;
+    let (s2, s1) = (old.status(), v1.status());
+    if s1 == Status::Unknown {
+        return if s2 == Status::Unknown { Decision::Equal } else { Decision::V2Ahead };
+    }
+    if s2 != Status::Unknown && s2 != s1 {
+        return Decision::Conflict;
+    }
+    let gap = if s2 == Status::Unknown {
+        "closure"
+    } else if proof_rank(v1.proof()) > proof_rank(old.proof()) {
+        "closure_grade"
+    } else {
+        return Decision::Equal;
+    };
+    let mut core = old;
+    core.set_status(s1, v1.closure(), v1.proof());
+    core.mate_in = v1.mate_in;
+    core.clock_slack = v1.clock_slack;
+    core.best_move = v1.best_move;
+    let ext = g.ext(id).unwrap_or_default();
+    Decision::Write { id, core, ext, gaps: vec![gap], blobs: [false, false, row.data.blobs[2].is_some()] }
 }
 
 /// Parse a reconcile file (COPY text, [`COLS`] order).
@@ -296,16 +352,23 @@ pub struct AdminQuery {
     pub mark: u64,
     pub dry: bool,
     pub chunk: usize,
+    /// `mode=closure`: the second pass ([`decide_closure`]).
+    pub closure: bool,
 }
 
 pub fn parse_query(q: &str) -> Result<AdminQuery, String> {
-    let (mut file, mut mark, mut dry, mut chunk) = (None, None, false, 200usize);
+    let (mut file, mut mark, mut dry, mut chunk, mut closure) = (None, None, false, 200usize, false);
     for kv in q.split('&').filter(|s| !s.is_empty()) {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         match k {
             "file" => file = Some(v.to_string()),
             "mark" => mark = Some(v.parse::<u64>().map_err(|_| format!("mark {v:?}"))?),
             "dry" => dry = matches!(v, "1" | "true"),
+            "mode" => match v {
+                "closure" => closure = true,
+                "full" => closure = false,
+                _ => return Err(format!("mode {v:?}: full or closure")),
+            },
             "chunk" => chunk = v.parse::<usize>().map_err(|_| format!("chunk {v:?}"))?.clamp(1, 2_000),
             _ => return Err(format!("unknown parameter {k:?}")),
         }
@@ -314,14 +377,19 @@ pub fn parse_query(q: &str) -> Result<AdminQuery, String> {
     if file.is_empty() || file.contains('/') || file.contains('\\') || file.starts_with('.') {
         return Err("file must be a plain name inside the reconcile directory".into());
     }
-    Ok(AdminQuery { file, mark: mark.ok_or("mark= is required")?, dry, chunk })
+    Ok(AdminQuery { file, mark: mark.ok_or("mark= is required")?, dry, chunk, closure })
+}
+
+/// The decision of one row in the pass `closure_only` names.
+pub fn decide_in(g: &dyn GraphRead, row: &Row, mark: u64, closure_only: bool) -> Decision {
+    if closure_only { decide_closure(g, row) } else { decide(g, row, mark) }
 }
 
 /// Classify `rows` on a read view (the dry run).
-pub fn dry_run(g: &dyn GraphRead, rows: &[Row], mark: u64) -> ReconcileOutput {
+pub fn dry_run(g: &dyn GraphRead, rows: &[Row], mark: u64, closure_only: bool) -> ReconcileOutput {
     let mut o = ReconcileOutput { rows: rows.len() as u64, ..Default::default() };
     for r in rows {
-        let d = decide(g, r, mark);
+        let d = decide_in(g, r, mark, closure_only);
         *o.outcome.entry(d.name().into()).or_default() += 1;
         if let Decision::Write { gaps, .. } = &d {
             for gp in gaps {
@@ -348,13 +416,13 @@ pub fn admin(
     let text = std::fs::read_to_string(&path).map_err(|e| (404, format!("{}: {e}", path.display())))?;
     let rows = parse_copy(&text).map_err(|e| (400, e))?;
     if q.dry {
-        let o = svc.reader().read(|g| dry_run(g, &rows, q.mark));
+        let o = svc.reader().read(|g| dry_run(g, &rows, q.mark, q.closure));
         return Ok(json!({"dry": true, "file": q.file, "result": o.json()}));
     }
     let mut total = ReconcileOutput::default();
     let t = std::time::Instant::now();
     for chunk in rows.chunks(q.chunk) {
-        let input = PipelineInput::Reconcile(Box::new(ReconcileInput { now, mark: q.mark, rows: chunk.to_vec() }));
+        let input = PipelineInput::Reconcile(Box::new(ReconcileInput { now, mark: q.mark, rows: chunk.to_vec(), closure_only: q.closure }));
         match svc.submit_wait(input) {
             Ok(ack) => match ack.output {
                 PipelineOutput::Reconciled(o) => total.absorb(&o),
@@ -489,7 +557,7 @@ mod tests {
         f.set(parent, |c| c.set_flag(F_EXPANDED, true));
         let mut rules = PipelineRules::with_defaults(parent);
         let mut facts = Vec::new();
-        let input = ReconcileInput { now: 1_000, mark: 10, rows: vec![row("child", won(true, 3, 97), None)] };
+        let input = ReconcileInput { now: 1_000, mark: 10, rows: vec![row("child", won(true, 3, 97), None)], closure_only: false };
         let out = rules.apply(&mut f.g, &[PipelineInput::Reconcile(Box::new(input))], &mut facts).unwrap();
         let PipelineOutput::Reconciled(o) = &out[0] else { panic!("{out:?}") };
         assert_eq!(o.outcome.get("written"), Some(&1));
@@ -500,7 +568,7 @@ mod tests {
         assert_eq!(o.climb_closed, 1);
         assert!(facts.iter().any(|x| matches!(x, av2_facts::Fact::Opaque(op) if op.kind == FACT_KIND)));
         // A second pass finds nothing to do.
-        let again = ReconcileInput { now: 2_000, mark: u64::MAX, rows: vec![row("child", won(true, 3, 97), None)] };
+        let again = ReconcileInput { now: 2_000, mark: u64::MAX, rows: vec![row("child", won(true, 3, 97), None)], closure_only: false };
         let out = rules.apply(&mut f.g, &[PipelineInput::Reconcile(Box::new(again))], &mut facts).unwrap();
         let PipelineOutput::Reconciled(o) = &out[0] else { panic!() };
         assert_eq!(o.outcome.get("equal"), Some(&1));
@@ -532,11 +600,68 @@ mod tests {
         assert_eq!(decide(&f.g, &r, 10), Decision::Equal);
     }
 
+    /// The second pass: v1's closure onto a position v2 wrote since the
+    /// mark, closure fields only; never a downgrade, never a flip.
+    #[test]
+    fn the_closure_pass_upgrades_only() {
+        let mut f = Fixture::new();
+        let open = f.named("open", true);
+        let weaker = f.named("weaker", true);
+        let stronger = f.named("stronger", true);
+        let flipped = f.named("flipped", true);
+        let ahead = f.named("ahead", true);
+        f.set(open, |c| c.eval_cp = 321);
+        f.closed(weaker, Status::WhiteWin, Closure::Minimax, Proof::Engine, Some(9), Some(80), "");
+        f.closed(stronger, Status::WhiteWin, Closure::Minimax, Proof::AndOr, Some(9), Some(80), "");
+        f.closed(flipped, Status::BlackWin, Closure::Minimax, Proof::Engine, Some(9), Some(80), "");
+        f.closed(ahead, Status::WhiteWin, Closure::Minimax, Proof::Engine, Some(9), Some(80), "");
+        let mut andor = won(true, 3, 97);
+        andor.set_status(Status::WhiteWin, Closure::MatePv, Proof::AndOr);
+        let mut r_open = row("open", won(true, 3, 97), None);
+        r_open.data.blobs = [Some(b"[1]".to_vec()), None, Some(b"e7e5 d1h5".to_vec())];
+        // Even written after any mark, an open position takes v1's closure,
+        // and nothing else: its eval and analysis stay v2's.
+        let view = Bumped { g: &f.g, id: open, version: u64::MAX };
+        match decide_closure(&view, &r_open) {
+            Decision::Write { core, gaps, blobs, .. } => {
+                assert_eq!((core.status(), core.closure(), core.mate_in, core.clock_slack), (Status::WhiteWin, Closure::MatePv, 3, 97));
+                assert_eq!(core.eval_cp, 321);
+                assert_eq!(gaps, vec!["closure"]);
+                assert_eq!(blobs, [false, false, true]);
+            }
+            d => panic!("{d:?}"),
+        }
+        match decide_closure(&f.g, &row("weaker", andor, None)) {
+            Decision::Write { core, gaps, .. } => {
+                assert_eq!(core.proof(), Proof::AndOr);
+                assert_eq!(gaps, vec!["closure_grade"]);
+            }
+            d => panic!("{d:?}"),
+        }
+        assert_eq!(decide_closure(&f.g, &row("stronger", won(true, 3, 97), None)), Decision::Equal);
+        assert_eq!(decide_closure(&f.g, &row("flipped", andor, None)), Decision::Conflict);
+        let mut v1_open = Core::default();
+        v1_open.set_flag(F_BLACK_TO_MOVE, true);
+        assert_eq!(decide_closure(&f.g, &row("ahead", v1_open, None)), Decision::V2Ahead);
+        assert_eq!(decide_closure(&f.g, &row("nowhere", andor, None)), Decision::Missing);
+        // Through the writer: the won line goes in, the analysis does not.
+        let mut rules = PipelineRules::with_defaults(open);
+        let mut facts = Vec::new();
+        let input = ReconcileInput { now: 1_000, mark: 0, rows: vec![r_open], closure_only: true };
+        let out = rules.apply(&mut f.g, &[PipelineInput::Reconcile(Box::new(input))], &mut facts).unwrap();
+        let PipelineOutput::Reconciled(o) = &out[0] else { panic!("{out:?}") };
+        assert_eq!(o.outcome.get("written"), Some(&1));
+        let e = f.ext(open);
+        assert!(e.analysis.is_none());
+        assert_eq!(f.g.blob(e.won_line).as_deref(), Some(&b"e7e5 d1h5"[..]));
+        assert_eq!(f.core(open).status(), Status::WhiteWin);
+    }
+
     #[test]
     fn the_query_is_checked() {
         assert_eq!(
             parse_query("file=b-0001.copy&mark=10006&dry=1").unwrap(),
-            AdminQuery { file: "b-0001.copy".into(), mark: 10006, dry: true, chunk: 200 }
+            AdminQuery { file: "b-0001.copy".into(), mark: 10006, dry: true, chunk: 200, closure: false }
         );
         assert!(parse_query("file=../etc/passwd&mark=1").is_err());
         assert!(parse_query("file=a").is_err());
