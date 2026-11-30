@@ -24,7 +24,7 @@
 # A failure in steps 2-6 aborts by itself: nginx back to v1, v1's units
 # restarted.  After step 7 the way back is rollback.sh with the record.
 #
-#   cutover.sh [--execute] [--yes] [--no-follow-check] [--drain-timeout 1800] [--no-projection]
+#   cutover.sh [--execute] [--yes] [--no-follow-check] [--drain-timeout 1800] [--follow-timeout 900] [--no-projection]
 #   cutover.sh --rehearsal [--yes]
 #
 # The projection (meta.sqlite: task history, leaderboards, names, notices,
@@ -45,7 +45,7 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 
-execute=0; follow_check=1; drain_timeout=1800; rehearsal=0; projection=1
+execute=0; follow_check=1; drain_timeout=1800; rehearsal=0; projection=1; follow_timeout=900
 while [ $# -gt 0 ]; do
   case "$1" in
     --execute) execute=1; shift ;;
@@ -54,6 +54,7 @@ while [ $# -gt 0 ]; do
     --yes) export AV2_YES=1; shift ;;
     --no-follow-check) follow_check=0; shift ;;
     --drain-timeout) drain_timeout=$2; shift 2 ;;
+    --follow-timeout) follow_timeout=$2; shift 2 ;;
     *) die "unknown option $1" ;;
   esac
 done
@@ -218,7 +219,9 @@ if [ "$follow_check" = 1 ]; then
     [ "$(cursor edge)" -ge "$max_edge" ] 2>/dev/null &&
     [ "$(cursor event)" -ge "$max_event" ] 2>/dev/null
   }
-  wait_until 900 "v2 follower caught up" caught_up
+  # --follow-timeout: 15 min after a short pause; hours when v1 is frozen with
+  # a backlog the follower still has to land (the pause is the catch-up).
+  wait_until "$follow_timeout" "v2 follower caught up" caught_up
 else
   log "5/8 follower check skipped (--no-follow-check)"
 fi
