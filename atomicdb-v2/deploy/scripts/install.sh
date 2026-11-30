@@ -65,7 +65,10 @@ save /etc/tmpfiles.d/atomicdb-v2.conf; install -D -m 0644 "$d/tmpfiles/atomicdb-
 systemd-sysusers /etc/sysusers.d/atomicdb-v2.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/atomicdb-v2.conf
 # The site's session bridge reads Django's SQLite (and its WAL index) and the key.
-setfacl -m u:atomicdb-v2:x /opt/openbench /opt/openbench/Config
+setfacl -m u:atomicdb-v2:x /opt/openbench/Config
+# rwx on the directory: Django's SQLite is in WAL mode, and a reader must be
+# able to create its -wal/-shm files (atomicdb-v2.service.d/40-django-wal.conf).
+setfacl -m u:atomicdb-v2:rwx,m::rwx /opt/openbench
 setfacl -m u:atomicdb-v2:r /opt/openbench/db.sqlite3 /opt/openbench/Config/secret.key
 for f in /opt/openbench/db.sqlite3-wal /opt/openbench/db.sqlite3-shm; do
   [ -e "$f" ] && setfacl -m u:atomicdb-v2:r "$f"
