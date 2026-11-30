@@ -346,7 +346,7 @@ so they are off the critical path: first paint never waits for WASM.
 
 - On the server, it renders v1's board `div` with its data attributes.
 - In the browser, it mounts Chessground through a 60-line JS glue
-  (`board_glue.js`) on v1's vendored build. Chessground is a JS library;
+  (`chessground_glue.js`; renamed from `board_glue.js` on 30-Nov so browsers holding a 30-day-cached copy load the new one) on v1's vendored build. Chessground is a JS library;
   there is no Rust equivalent worth the weight.
 - The island owns the decisions: `from → [to]` destinations, promotion (queen
   by default, as in v1), the `goto` URL with the route, orientation in

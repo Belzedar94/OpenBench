@@ -22,6 +22,8 @@ mkdir -p "$T"/{conf.d,modes,sites,snippets,logs,tmp,ssl,openbench-static/atomicd
 ln -s "$T/openbench-static" "$T/v1-static-root/static"
 echo "v1 css" > "$T/openbench-static/atomicdb/atomicdb.css"
 echo "v2 css" > "$T/v2-site/static/atomicdb/atomicdb.css"
+mkdir -p "$T/v2-site/static/atomicdb/pkg"
+echo "v2 bundle" > "$T/v2-site/static/atomicdb/pkg/av2_web.js"
 echo "engine" > "$T/engines/manifest.json"
 echo "ob css" > "$T/openbench-static/other.css"
 : > "$T/snippets/arrels-api.conf"
@@ -111,6 +113,14 @@ for m in v1 v2; do
   check "$m: /static/atomicdb/ follows"       "$m css" "$(body /static/atomicdb/atomicdb.css)"
   check "$m: static engines path"             "engine" "$(body /atomicdb/engines/manifest.json)"
 done
+
+# v2's islands bundle keeps its names across releases: revalidated on every
+# use, never cached for 30 days (the board glue of #469 stayed stale).
+switch v2
+check "v2: pkg served"                        "v2 bundle" "$(body /static/atomicdb/pkg/av2_web.js)"
+check "v2: pkg revalidated"                   "no-cache" "$(header /static/atomicdb/pkg/av2_web.js Cache-Control)"
+check "v2: pkg has no 30-day Expires"         "" "$(header /static/atomicdb/pkg/av2_web.js Expires)"
+check "v2: pkg backend header"                "v2" "$(header /static/atomicdb/pkg/av2_web.js X-AtomicDB-Backend)"
 
 for m in maint-v1 maint-v2; do
   switch "$m"
