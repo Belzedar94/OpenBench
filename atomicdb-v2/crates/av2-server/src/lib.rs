@@ -17,6 +17,7 @@ pub mod door;
 pub mod explain;
 pub mod follow;
 pub mod http;
+pub mod ladder_backfill;
 pub mod landing;
 pub mod maintenance;
 pub mod measure;

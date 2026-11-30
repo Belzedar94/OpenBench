@@ -64,6 +64,7 @@ impl QueueState {
                 let (closed, shadowed) = self.backfill(*now, env);
                 Output::Backfill { closed, shadowed }
             }
+            Input::AbsorbCovered { now, tasks } => Output::Absorbed { count: self.absorb_covered(tasks, *now, env) },
             Input::PositionClosed { now, pos } => {
                 // CAS-7: every closure absorbs all PENDING tasks of the position.
                 let ids: Vec<u64> = self.live_tasks_of(*pos).iter().map(|t| t.id).collect();

@@ -233,6 +233,29 @@ fn main() {
                 }),
             );
         }
+        // The one-off v1 ladder backfill (`ladder_backfill.rs`): files under
+        // `<store>/../ladder-backfill/`, `POST /admin/ladder-backfill` and
+        // `POST /admin/absorb-covered` on the listener.
+        {
+            let dir = db.parent().map(|p| p.join("ladder-backfill")).unwrap_or_else(|| db.join("ladder-backfill"));
+            let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            let (weak, d) = (Arc::downgrade(&svc), dir.clone());
+            svc.add_admin(
+                "/admin/ladder-backfill",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    av2_server::ladder_backfill::admin(&s, &d, q, now_ms() as _)
+                }),
+            );
+            let weak = Arc::downgrade(&svc);
+            svc.add_admin(
+                "/admin/absorb-covered",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    av2_server::ladder_backfill::admin_absorb(&s, &dir, q, now_ms() as _)
+                }),
+            );
+        }
         let _rebuild = rebuild_slot.map(|s| av2_server::proof_rebuild::spawn(svc.reader(), proofs.clone(), s));
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();

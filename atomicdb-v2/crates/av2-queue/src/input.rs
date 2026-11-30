@@ -671,6 +671,15 @@ pub enum Input {
         #[serde(default)]
         note: String,
     },
+    /// Operator repair of 30-Nov-2026 (`docs/queue.md` section 16): absorb
+    /// (Q-1.11) the listed PENDING USER/AUTO rows that a search of their
+    /// position already covers (`searched_budget >= budget`, the
+    /// `only_if_missing` test of Q-6.12).  A row LEASED, of another source,
+    /// or not covered is left alone, so the list may be stale.
+    AbsorbCovered {
+        now: Ms,
+        tasks: Vec<u64>,
+    },
 }
 
 impl Input {
@@ -721,7 +730,8 @@ impl Input {
             | Input::AccountCap { now, .. }
             | Input::RequestReceipt { now, .. }
             | Input::LabelRoute { now, .. }
-            | Input::Import { now, .. } => *now,
+            | Input::Import { now, .. }
+            | Input::AbsorbCovered { now, .. } => *now,
         }
     }
 }
