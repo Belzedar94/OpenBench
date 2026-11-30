@@ -6,8 +6,10 @@ name: AtomicDB v2 release (static Linux binaries, site, ops checks)
 #           av2-server (with --web) av2-follow av2-web av2-ops av2-compat
 #           av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
 #           av2-queue-import av2-v1prio (cut-over queue import, docs/queue.md 15)
+#           av2-projection (the cut-over import of v1's tables: projection.md 7.1)
 #   site/   the assembled site (v1's static files + v2's islands)
 #   deploy/ systemd units, nginx modes and site, env file, ops scripts
+#   sql/    the v1 export queries (projection-import.sh reads projection_*.sql)
 #   tests/golden/  the recordings av2-compat's live check replays
 #   docs/ops.md, VERSION, SHA256SUMS
 # deploy/scripts/install.sh installs it on the box without starting anything.
@@ -72,14 +74,14 @@ jobs:
           # and mimalloc for the whole binary (musl's malloc serialises the
           # preparers: docs/ops.md 11.2).
           cargo build --release --locked --target "$TARGET" \
-            -p av2-server -p av2-ops -p av2-tools -p av2-compat -p av2-web --bins --features av2-server/web,av2-server/mimalloc-override
+            -p av2-server -p av2-ops -p av2-tools -p av2-compat -p av2-web -p av2-projection --bins --features av2-server/web,av2-server/mimalloc-override,av2-projection/mimalloc-override
       - name: C++ readiness (av2-chess links statically against musl)
         continue-on-error: true
         run: cargo test --release --locked --target "$TARGET" -p av2-chess --no-run
       - name: Collect, check static, smoke
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out/bin"
-          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb av2-queue-import av2-v1prio; do
+          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb av2-queue-import av2-v1prio av2-projection; do
             cp "target/$TARGET/release/$b" "$GITHUB_WORKSPACE/out/bin/"
           done
           cd "$GITHUB_WORKSPACE/out/bin"
@@ -89,10 +91,12 @@ jobs:
           done
           ls -l
           # The preparers need mimalloc for the whole binary (docs/ops.md 11.2).
-          for b in av2-server av2-follow; do grep -q mi_malloc "$b" || { echo "$b is not built with mimalloc"; exit 1; }; done
+          # av2-projection: the cut-over import (tens of millions of rows) runs on the box too.
+          for b in av2-server av2-follow av2-projection; do grep -q mi_malloc "$b" || { echo "$b is not built with mimalloc"; exit 1; }; done
           ./av2-ops create --db /tmp/smoke --rehearsal
           ./av2-server --db /tmp/smoke --listen 127.0.0.1:0 --bench-secs 2 --clients 4
           ./av2-ops restore-verify --db /tmp/smoke --structure --digest
+          ./av2-projection bench --dir /tmp/smoke-proj --tasks 2000 --iters 3
       - uses: actions/upload-artifact@v4
         with:
           name: av2-bins
@@ -221,8 +225,64 @@ jobs:
       - name: manage.py atomicdb_v2_replay (v1's side of the rollback)
         run: python manage.py test atomicdb.test_v2_rollback_replay --noinput -v 2
 
+  # The cut-over import of the projection (docs/projection.md 7.1) end to
+  # end on v1's real schema: projection-import.sh bulk -> refresh -> delta ->
+  # install -> check against Django's migrations on Postgres 16.
+  projection-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: openbench_test
+          POSTGRES_USER: openbench
+          POSTGRES_PASSWORD: openbench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openbench -d openbench_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OPENBENCH_POSTGRES_DB: openbench_test
+      OPENBENCH_POSTGRES_USER: openbench
+      OPENBENCH_POSTGRES_PASSWORD: openbench
+      OPENBENCH_POSTGRES_HOST: 127.0.0.1
+      OPENBENCH_POSTGRES_PORT: 5432
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: openbench
+      PGPASSWORD: openbench
+      PGDATABASE: openbench_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python manage.py migrate --noinput
+      - name: Toolchain
+        working-directory: atomicdb-v2
+        run: rustup show active-toolchain || rustup install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            atomicdb-v2/target
+          key: av2-projection-${{ runner.os }}-${{ hashFiles('atomicdb-v2/Cargo.lock') }}
+          restore-keys: av2-projection-${{ runner.os }}-
+      - name: av2-projection
+        working-directory: atomicdb-v2
+        run: cargo build --locked -p av2-projection --bin av2-projection
+      - name: bulk, refresh, delta, install, check
+        run: AV2_PROJ_BIN=atomicdb-v2/target/debug/av2-projection bash atomicdb-v2/deploy/test/projection_import_check.sh
+
   package:
-    needs: [bins, site, ops-checks, rollback-replay]
+    needs: [bins, site, ops-checks, rollback-replay, projection-import]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -241,6 +301,7 @@ jobs:
           mv rel "$name"
           chmod +x "$name"/bin/*
           cp -a atomicdb-v2/deploy "$name/deploy"
+          cp -a atomicdb-v2/sql "$name/sql"
           chmod +x "$name"/deploy/scripts/*.sh
           mkdir -p "$name/tests/golden/v1-20261128" "$name/docs"
           cp atomicdb-v2/tests/golden/normalize.json "$name/tests/golden/"

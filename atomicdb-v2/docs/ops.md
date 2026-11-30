@@ -26,8 +26,10 @@ tags `av2-*`), the artifact `atomicdb-v2-<sha12>-x86_64-linux-musl.tar.gz`:
 bin/            static x86_64-unknown-linux-musl binaries (no interpreter, no NEEDED):
                 av2-server (built with --features web) av2-follow av2-web av2-ops
                 av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
+                av2-projection (mimalloc, like av2-server and av2-follow: the cut-over import)
 site/           the assembled site (av2-web assemble: v1's static files + v2's islands)
 deploy/         this directory's units, nginx files, env file and scripts
+sql/            the v1 export queries (projection-import.sh: projection_*.sql)
 tests/golden/   normalize.json + v1-20261128/responses.jsonl.gz (av2-compat's live check)
 docs/ops.md     this file
 VERSION         commit and ref
@@ -287,24 +289,35 @@ also its dry run):
   cap, or plan the next box, first);
 - not in the pg_dump window (04:30-07:15 UTC) nor in minutes :02-:08;
 - the owner's go (plan 9, phase 6), and the API changes announced on
-  Discord (decisions listed in api-contract.md 10).
+  Discord (decisions listed in api-contract.md 10);
+- **the projection's bulk** (`projection-import.sh status`): v1's task
+  history, events, provenance, notifications, names, campaigns and Alice
+  games exported from the live v1 and imported into the staged
+  `meta.import.sqlite`, at most 12 h old (projection.md 7.1). Run it hours
+  before, outside 04:30-07:15:
+  `deploy/scripts/projection-import.sh bulk` (asks "yes"). Without it the
+  writer starts with empty leaderboards, history and notices; `--no-projection`
+  accepts that explicitly.
 
 ```
+deploy/scripts/projection-import.sh bulk  # hours before: the live v1, read-only snapshot
 deploy/scripts/cutover.sh                 # preflight only
 deploy/scripts/cutover.sh --execute       # asks "yes"; --yes for unattended
 ```
 
 | Step | What | Expected time |
 |---|---|---|
+| 0 | projection, **before the pause**: `projection-import.sh refresh-until` (the delta of step 5b on the live v1, committed; repeated until one takes under a minute) | one refresh: ~N x 3.5 min after a bulk N hours old, then under a minute (projection.md 7.1); before the pause |
 | 1 | nginx -> `maint-v1`: reads on v1, writes 503 | seconds |
 | 2 | v1's other writers stop (`V1_OTHER_WRITERS`: selector, planner, the timers that write), then v1 drains: open `IngestJob`s and `PropagationSeed`s to 0, its ingest units and drainer still running | the queue's tail: the baseline's p99 is ~30 s |
 | 3 | the ingest units and the drainer stop (`V1_INGEST_UNITS`); which units were active is recorded | seconds |
 | 4 | v1's marks: max ids of `ingestjob`, `analysistask`, `edge`, `dbevent` (primary-key reads) | ms |
 | 5 | the follower's cursor (`av2-ops follow-cursor`: `edge`, `job`, `event`) reaches the marks | seconds (it polls every 2 s) |
+| 5b | projection, **in the pause**: `projection-import.sh delta --seq <follower's last_seq>` (rows changed since step 0, v1's exact counts) into the staged file in one transaction, then `install` as `AV2_META` (the old file to `cutover/meta-before-*`), before the writer starts; a failure aborts like steps 2-6 | ~30-60 s: delta export ~11 s measured on production for a 5-minute window, import ~20-40 s |
 | 6 | the follower stops, `atomicdb-v2` starts on the same store (recovery: well under a second), then the record `cutover/cutover-<stamp>.json` (+ `latest.json`): v2's `last_seq` (the rollback's starting point: the follower's frames, whose `SearchLanded` facts carry v1's job payloads, are all before it), the marks, the units | seconds |
 | 6a | v1's queue (docs/queue.md 15): `v1-queue-export.sh` (read-only; one sequential scan of `atomicdb_analysistask`, ~3.5 GB), `av2-queue-import --dry-run` then the import into the stopped store (`Delta::Reset` + v1's rows, verified through the restart load), v1's live PENDING/LEASED counts compared with the imported ones (abort if different); files in `cutover/queue-<stamp>/`. Needs `<store>/v1prio.col` (preflight) | the export's scan (tens of seconds) + a few seconds
 | 7 | nginx -> `v2`, checked through nginx | seconds |
-| 8 | `av2-compat replay --mode live --rate 2 --limit 60` against the public host; first worker inputs on v2 within 10 min | minutes |
+| 8 | `av2-compat replay --mode live --rate 2 --limit 60` against the public host; first worker inputs on v2 within 10 min; then `projection-import.sh check` (v1 frozen: its event, provenance and first-request counts against the import; a difference is a warning, pages only) | minutes |
 
 A failure in steps 2-6 aborts by itself: nginx back to `v1`, the stopped
 units started again (and, if the writer had started, the writer stopped and

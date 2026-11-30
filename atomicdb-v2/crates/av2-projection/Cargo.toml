@@ -21,6 +21,13 @@ csv.workspace = true
 sha2.workspace = true
 hex.workspace = true
 crc32fast.workspace = true
+# The release's allocator for the whole binary (feature mimalloc-override).
+mimalloc = { version = "0.1", optional = true, default-features = false }
+
+[features]
+# mimalloc replaces malloc/free for the whole binary, as in av2-server
+# (docs/ops.md 11.2): the release builds it; Windows builds leave it off.
+mimalloc-override = ["dep:mimalloc", "mimalloc/override"]
 
 [dev-dependencies]
 tempfile = "3"

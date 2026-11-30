@@ -24,7 +24,16 @@ pub enum ImportError {
     Io(std::io::Error),
     Csv(String),
     Sql(rusqlite::Error),
-    Bad { file: String, line: u64, col: String, value: String, why: &'static str },
+    Bad {
+        file: String,
+        line: u64,
+        col: String,
+        value: String,
+        why: &'static str,
+    },
+    /// A precondition or a row-count check of the delta failed (nothing was
+    /// committed).
+    Check(String),
 }
 impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -33,6 +42,7 @@ impl std::fmt::Display for ImportError {
             ImportError::Csv(e) => write!(f, "csv: {e}"),
             ImportError::Sql(e) => write!(f, "sqlite: {e}"),
             ImportError::Bad { file, line, col, value, why } => write!(f, "{file}:{line}: column {col} = {value:?}: {why}"),
+            ImportError::Check(e) => write!(f, "check: {e}"),
         }
     }
 }
@@ -522,8 +532,21 @@ pub struct Report {
     pub loaded: Vec<(String, u64)>,
     /// Files not found (optional tables of an older export).
     pub missing: Vec<String>,
+    /// `(file, table, rows in the file, rows in the table)` where the two
+    /// differ (a duplicate key in the export): empty on a clean import.
+    pub row_diffs: Vec<(String, String, u64, i64)>,
     pub seconds: f64,
 }
+
+/// The per-account totals, recomputed from the tasks (the same GROUP BY the
+/// projector then maintains).
+const RECOMPUTE_CONTRIB: &str = "DELETE FROM contrib_total; DELETE FROM contrib_day;
+     INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds)
+         SELECT machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds) FROM task
+         WHERE state = 'COMPLETED' GROUP BY machine, delivered_by;
+     INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+         SELECT completed / 86400000, machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds), MIN(completed) FROM task
+         WHERE state = 'COMPLETED' AND completed IS NOT NULL GROUP BY completed / 86400000, machine, delivered_by;";
 
 /// Load every known file of `dir` into the (empty) projection `conn`.
 /// `seq`: the sequence number the v2 log continues after.
@@ -537,31 +560,28 @@ pub fn import_dir(conn: &mut Connection, dir: &Path, seq: u64, mut progress: imp
             report.missing.push(spec.file.to_string());
             continue;
         }
-        let n = load_file(conn, spec, &path, &mut progress)?;
+        let tx = conn.transaction()?;
+        let n = load_rows(&tx, spec, &path, None, &mut progress)?;
+        tx.commit()?;
         report.loaded.push((spec.file.to_string(), n));
+        let in_table = table_rows(conn, spec.table)?;
+        if in_table != n as i64 {
+            report.row_diffs.push((spec.file.to_string(), spec.table.to_string(), n, in_table));
+        }
     }
     // ProgressSnapshot: every column into the row JSON.
     let path = dir.join("progresssnapshot.csv");
     if path.exists() {
-        let n = load_progress(conn, &path)?;
+        let tx = conn.transaction()?;
+        let n = load_progress(&tx, &path)?;
+        tx.commit()?;
         report.loaded.push(("progresssnapshot.csv".into(), n));
     } else {
         report.missing.push("progresssnapshot.csv".into());
     }
     let tx = conn.transaction()?;
-    // Event keys and sources for the feeds and the attribution counts.
-    tx.execute_batch(
-        "UPDATE db_event SET key = json_extract(payload, '$.key') WHERE json_valid(payload) AND json_type(payload, '$.key') = 'text';
-         UPDATE db_event SET source = json_extract(payload, '$.source') WHERE json_valid(payload) AND json_type(payload, '$.source') = 'text';
-         DELETE FROM contrib_total; DELETE FROM contrib_day;
-         INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds)
-             SELECT machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds) FROM task
-             WHERE state = 'COMPLETED' GROUP BY machine, delivered_by;
-         INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
-             SELECT completed / 86400000, machine, delivered_by, SUM(nodes_searched), COUNT(*), SUM(elapsed_seconds), MIN(completed) FROM task
-             WHERE state = 'COMPLETED' AND completed IS NOT NULL GROUP BY completed / 86400000, machine, delivered_by;
-         UPDATE task SET backers = json_array_length(also_requested_by) WHERE json_valid(also_requested_by);",
-    )?;
+    tx.execute_batch(RECOMPUTE_CONTRIB)?;
+    tx.execute_batch("UPDATE task SET backers = json_array_length(also_requested_by) WHERE json_valid(also_requested_by);")?;
     schema::set(&tx, "applied_seq", &seq.to_string())?;
     schema::set(&tx, "import_seq", &seq.to_string())?;
     let clock: Option<i64> = tx.query_row("SELECT MAX(ts) FROM db_event", [], |r| r.get(0))?;
@@ -574,7 +594,363 @@ pub fn import_dir(conn: &mut Connection, dir: &Path, seq: u64, mut progress: imp
     Ok(report)
 }
 
-fn load_file(conn: &mut Connection, spec: &Spec, path: &Path, progress: &mut impl FnMut(&str, u64)) -> Result<u64, ImportError> {
+// ------------------------------------------------------------------ delta
+
+/// The files of a cut-over delta (`sql/projection_delta.sql`) that carry only
+/// the rows changed since the bulk export: upserted by primary key.
+pub const DELTA_UPSERT: &[&str] = &["analysistask.csv", "dbevent.csv", "closureprovenance.csv", "requestnotification.csv"];
+/// The first request of each position requested since the bulk: kept as the
+/// minimum of the two.
+pub const DELTA_MIN: &str = "requestfirst.csv";
+/// Notifications seen since the previous export.  `seen` only goes from false
+/// to true and rows below the notification watermark are never added, so
+/// the delta compares v1's unseen counts per (account, block of 65,536 ids)
+/// below the watermark with the projection's (`meta_unseen.csv`, written by
+/// `projection-import.sh` from the staged file) and lists the blocks that
+/// differ (`username,lo,hi`: ids in `[lo, hi)`) ...
+pub const DELTA_CHANGED: &str = "notification_changed.csv";
+/// ... and the ids still unseen inside those blocks.  Every other row of a
+/// listed block that the projection has unseen is marked seen.  Rows above
+/// the watermark come whole in `requestnotification.csv`.
+pub const DELTA_UNSEEN: &str = "notification_unseen.csv";
+/// Every other file of `SPECS` (and `progresssnapshot.csv`) is a small table
+/// exported whole by the delta: its table is emptied and reloaded.
+pub const DELTA_REQUIRED: &[&str] = &[
+    "analysistask.csv",
+    "dbevent.csv",
+    "closureprovenance.csv",
+    "requestnotification.csv",
+    "requestfirst.csv",
+    "notification_changed.csv",
+    "notification_unseen.csv",
+];
+
+/// The block size of `notification_changed.csv` (ids per block).
+pub const UNSEEN_BLOCK: i64 = 65_536;
+
+/// The projection's unseen notifications below `floor`, per (account,
+/// block): what `projection-import.sh` hands the delta as `meta_unseen.csv`.
+pub fn meta_unseen_blocks(conn: &Connection, floor: i64) -> Result<Vec<(String, i64, i64)>, ImportError> {
+    let mut st = conn.prepare(
+        "SELECT username, id / ?2 AS b, COUNT(*) FROM notification WHERE seen = 0 AND id < ?1 GROUP BY username, b ORDER BY username, b",
+    )?;
+    let rows = st.query_map([floor, UNSEEN_BLOCK], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// v1's row count of one table at the delta (`counts.csv`), against the
+/// projection's after the delta.
+#[derive(Clone, Debug)]
+pub struct CountCheck {
+    pub file: String,
+    pub table: String,
+    pub v1: i64,
+    pub meta: i64,
+    /// The projection may hold more rows (checked after the switch).
+    pub at_least: bool,
+}
+impl CountCheck {
+    pub fn ok(&self) -> bool {
+        if self.at_least { self.meta >= self.v1 } else { self.v1 == self.meta }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DeltaOptions {
+    /// The v2 log's sequence number the projector continues after (the
+    /// follower's last frame at the cut-over).
+    pub seq: u64,
+    /// `counts.csv` of the delta (`table,rows`, v1's exact counts in the same
+    /// snapshot): checked inside the transaction; a mismatch rolls back.
+    pub counts: Option<std::path::PathBuf>,
+    /// Do everything, check, then roll back (rehearsals; the file is untouched).
+    pub dry_run: bool,
+}
+
+/// What one delta did.
+#[derive(Clone, Debug, Default)]
+pub struct DeltaReport {
+    /// `(file, rows)`, in load order.
+    pub loaded: Vec<(String, u64)>,
+    /// Small-table files the delta did not carry (their tables kept the bulk).
+    pub missing: Vec<String>,
+    /// Open tasks (PENDING/LEASED in the bulk) that v1 deleted since.
+    pub deleted_tasks: u64,
+    /// Notifications unseen in the bulk and seen since.
+    pub seen_marked: u64,
+    pub checks: Vec<CountCheck>,
+    pub committed: bool,
+    pub seconds: f64,
+}
+
+/// Apply a cut-over delta (`sql/projection_delta.sql`, v1 quiescent) onto a
+/// projection built by [`import_dir`] from the bulk export
+/// (`sql/projection_bulk.sql`, taken on the live v1 before the pause).  One
+/// transaction: on any error or failed count check nothing is written.
+///
+/// Idempotent: a second delta (a cut-over attempted again) taken later
+/// against the same bulk converges to v1's later state, because every step
+/// is an upsert, a whole-table reload or a set computed from v1's current
+/// state (open tasks, unseen notifications).
+pub fn import_delta(
+    conn: &mut Connection,
+    dir: &Path,
+    opt: &DeltaOptions,
+    mut progress: impl FnMut(&str, u64),
+) -> Result<DeltaReport, ImportError> {
+    let t0 = Instant::now();
+    schema::migrate(conn)?;
+    if schema::get(conn, "import_seq")?.is_none() {
+        return Err(ImportError::Check(
+            "no bulk import in this file (meta import_seq unset): run `import` on the bulk export first".into(),
+        ));
+    }
+    let applied = schema::get_u64(conn, "applied_seq")?.unwrap_or(0);
+    if opt.seq < applied {
+        return Err(ImportError::Check(format!(
+            "--seq {} is below the file's applied_seq {applied}: the projector already applied later frames; rebuild from the bulk",
+            opt.seq
+        )));
+    }
+    for f in DELTA_REQUIRED {
+        if !dir.join(f).exists() {
+            return Err(ImportError::Check(format!("{}: missing from the delta", dir.join(f).display())));
+        }
+    }
+    let task_ids = read_ids(&dir.join("analysistask.csv"))?;
+    let unseen = read_ids(&dir.join(DELTA_UNSEEN))?;
+    let changed = read_changed(&dir.join(DELTA_CHANGED))?;
+    let counts = match &opt.counts {
+        Some(p) => read_counts(p)?,
+        None => Vec::new(),
+    };
+
+    let mut report = DeltaReport::default();
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS av2_delta_task(id INTEGER PRIMARY KEY); DELETE FROM av2_delta_task;
+         CREATE TEMP TABLE IF NOT EXISTS av2_unseen(id INTEGER PRIMARY KEY); DELETE FROM av2_unseen;",
+    )?;
+    {
+        let mut st = tx.prepare("INSERT OR IGNORE INTO av2_delta_task(id) VALUES (?1)")?;
+        for id in &task_ids {
+            st.execute([id])?;
+        }
+        let mut st = tx.prepare("INSERT OR IGNORE INTO av2_unseen(id) VALUES (?1)")?;
+        for id in &unseen {
+            st.execute([id])?;
+        }
+    }
+    // The per-account totals move by the delta's tasks only (old
+    // contribution out, new in, as the projector does), not by a GROUP BY
+    // of the whole history inside the pause.
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS av2_contrib(machine TEXT, delivered_by TEXT, nodes INTEGER, tasks INTEGER, seconds REAL, completed INTEGER);
+         DELETE FROM av2_contrib;
+         INSERT INTO av2_contrib SELECT t.machine, t.delivered_by, -t.nodes_searched, -1, -t.elapsed_seconds, t.completed
+             FROM temp.av2_delta_task d CROSS JOIN task t ON t.id = d.id WHERE t.state = 'COMPLETED';",
+    )?;
+    for spec in SPECS {
+        let path = dir.join(spec.file);
+        if DELTA_UPSERT.contains(&spec.file) {
+            let n = load_rows(&tx, spec, &path, None, &mut progress)?;
+            report.loaded.push((spec.file.to_string(), n));
+        } else if spec.file == DELTA_MIN {
+            let sql =
+                "INSERT INTO request_first(key, first) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET first = MIN(first, excluded.first)";
+            let n = load_rows(&tx, spec, &path, Some(sql), &mut progress)?;
+            report.loaded.push((spec.file.to_string(), n));
+        } else if path.exists() {
+            tx.execute(&format!("DELETE FROM {}", spec.table), [])?;
+            let n = load_rows(&tx, spec, &path, None, &mut progress)?;
+            report.loaded.push((spec.file.to_string(), n));
+        } else {
+            report.missing.push(spec.file.to_string());
+        }
+    }
+    let path = dir.join("progresssnapshot.csv");
+    if path.exists() {
+        tx.execute("DELETE FROM progress_snapshot", [])?;
+        let n = load_progress(&tx, &path)?;
+        report.loaded.push(("progresssnapshot.csv".into(), n));
+    } else {
+        report.missing.push("progresssnapshot.csv".into());
+    }
+    // Every task open in the bulk is in the delta unless v1 deleted it
+    // (`sweep.withdraw_pending`): the delta selects them by id.
+    report.deleted_tasks =
+        tx.execute("DELETE FROM task WHERE state IN ('PENDING', 'LEASED') AND id NOT IN (SELECT id FROM temp.av2_delta_task)", [])? as u64;
+    {
+        let mut st = tx.prepare(
+            // A rowid range (`+` keeps the planner off the (username, seen)
+            // index, which would walk all of a large account's unseen rows).
+            "UPDATE notification SET seen = 1 WHERE id >= ?2 AND id < ?3 AND +seen = 0 AND +username = ?1
+                 AND id NOT IN (SELECT id FROM temp.av2_unseen)",
+        )?;
+        for (user, lo, hi) in &changed {
+            report.seen_marked += st.execute(rusqlite::params![user, lo, hi])? as u64;
+        }
+    }
+    // Deleted tasks were open: they never contributed.
+    tx.execute_batch(
+        "INSERT INTO av2_contrib SELECT t.machine, t.delivered_by, t.nodes_searched, 1, t.elapsed_seconds, t.completed
+             FROM temp.av2_delta_task d CROSS JOIN task t ON t.id = d.id WHERE t.state = 'COMPLETED';
+         INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds)
+             SELECT machine, delivered_by, SUM(nodes), SUM(tasks), SUM(seconds) FROM av2_contrib WHERE true GROUP BY machine, delivered_by
+             ON CONFLICT(machine, delivered_by) DO UPDATE SET nodes = nodes + excluded.nodes, tasks = tasks + excluded.tasks,
+                 seconds = seconds + excluded.seconds;
+         INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+             SELECT completed / 86400000, machine, delivered_by, SUM(nodes), SUM(tasks), SUM(seconds), MIN(CASE WHEN tasks > 0 THEN completed END)
+             FROM av2_contrib WHERE completed IS NOT NULL GROUP BY completed / 86400000, machine, delivered_by
+             ON CONFLICT(day, machine, delivered_by) DO UPDATE SET nodes = nodes + excluded.nodes, tasks = tasks + excluded.tasks,
+                 seconds = seconds + excluded.seconds,
+                 first_completed = CASE WHEN excluded.first_completed IS NOT NULL
+                     THEN MIN(COALESCE(first_completed, excluded.first_completed), excluded.first_completed) ELSE first_completed END;
+         DELETE FROM contrib_total WHERE tasks = 0 AND (machine, delivered_by) IN (SELECT machine, delivered_by FROM av2_contrib);
+         DELETE FROM contrib_day WHERE tasks = 0 AND (machine, delivered_by) IN (SELECT machine, delivered_by FROM av2_contrib);
+         UPDATE task SET backers = json_array_length(also_requested_by)
+             WHERE id IN (SELECT id FROM temp.av2_delta_task) AND json_valid(also_requested_by);",
+    )?;
+    for (stem, v1) in counts {
+        let table = table_of(&stem).ok_or_else(|| ImportError::Check(format!("counts.csv: unknown table {stem}")))?;
+        let meta = table_rows(&tx, table)?;
+        report.checks.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta, at_least: false });
+    }
+    let bad: Vec<String> = report.checks.iter().filter(|c| !c.ok()).map(|c| format!("{} v1 {} meta {}", c.table, c.v1, c.meta)).collect();
+    if !bad.is_empty() {
+        return Err(ImportError::Check(format!("row counts differ from v1: {}", bad.join(", "))));
+    }
+    schema::set(&tx, "applied_seq", &opt.seq.to_string())?;
+    schema::set(&tx, "import_seq", &opt.seq.to_string())?;
+    let clock: Option<i64> = tx.query_row("SELECT MAX(ts) FROM db_event", [], |r| r.get(0))?;
+    schema::set(&tx, "clock_ms", &clock.unwrap_or(0).to_string())?;
+    let n_deltas = schema::get_u64(&tx, "import_deltas")?.unwrap_or(0) + 1;
+    schema::set(&tx, "import_deltas", &n_deltas.to_string())?;
+    for (f, n) in &report.loaded {
+        schema::set(&tx, &format!("import_delta:{f}"), &n.to_string())?;
+    }
+    if opt.dry_run {
+        tx.rollback()?;
+    } else {
+        tx.commit()?;
+        report.committed = true;
+    }
+    report.seconds = t0.elapsed().as_secs_f64();
+    Ok(report)
+}
+
+/// The projection table of a CSV stem (`analysistask` -> `task`).
+pub fn table_of(stem: &str) -> Option<&'static str> {
+    if stem == "progresssnapshot" {
+        return Some("progress_snapshot");
+    }
+    SPECS.iter().find(|s| s.file.strip_suffix(".csv") == Some(stem)).map(|s| s.table)
+}
+
+/// An event payload's `key` and `source` when they are JSON strings, as
+/// `json_extract` with `json_type = 'text'` gives them; NULL otherwise.
+fn event_key_source(payload: &str) -> (Value, Value) {
+    #[derive(serde::Deserialize)]
+    struct KeySource {
+        key: Option<serde_json::Value>,
+        source: Option<serde_json::Value>,
+    }
+    let text = |v: Option<serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) => Value::Text(s),
+        _ => Value::Null,
+    };
+    match serde_json::from_str::<KeySource>(payload) {
+        Ok(ks) => (text(ks.key), text(ks.source)),
+        Err(_) => (Value::Null, Value::Null),
+    }
+}
+
+/// `counts.csv`: `table,rows` (the table is the CSV stem).
+pub fn read_counts(path: &Path) -> Result<Vec<(String, i64)>, ImportError> {
+    let mut rd = csv::ReaderBuilder::new().has_headers(true).from_path(path)?;
+    let mut out = Vec::new();
+    for rec in rd.records() {
+        let rec = rec?;
+        let (Some(t), Some(n)) = (rec.get(0), rec.get(1)) else { continue };
+        let n: i64 = n.trim().parse().map_err(|_| ImportError::Check(format!("{}: {t}: not a count: {n:?}", path.display())))?;
+        out.push((t.trim().to_string(), n));
+    }
+    Ok(out)
+}
+
+/// `notification_changed.csv`: `username,lo,hi`.
+fn read_changed(path: &Path) -> Result<Vec<(String, i64, i64)>, ImportError> {
+    let mut rd = csv::ReaderBuilder::new().has_headers(true).from_path(path)?;
+    let mut out = Vec::new();
+    for rec in rd.records() {
+        let rec = rec?;
+        let num = |i: usize| -> Result<i64, ImportError> {
+            rec.get(i).and_then(|v| v.parse().ok()).ok_or_else(|| ImportError::Check(format!("{}: bad row {:?}", path.display(), rec)))
+        };
+        out.push((rec.get(0).unwrap_or("").to_string(), num(1)?, num(2)?));
+    }
+    Ok(out)
+}
+
+/// The `id` column of a CSV file.
+fn read_ids(path: &Path) -> Result<Vec<i64>, ImportError> {
+    let mut rd = csv::ReaderBuilder::new().has_headers(true).from_path(path)?;
+    let i = rd.headers()?.iter().position(|h| h == "id").ok_or_else(|| ImportError::Csv(format!("{}: no column id", path.display())))?;
+    let mut out = Vec::new();
+    let mut rec = csv::StringRecord::new();
+    while rd.read_record(&mut rec)? {
+        let raw = rec.get(i).unwrap_or("");
+        out.push(raw.parse().map_err(|_| ImportError::Bad {
+            file: path.display().to_string(),
+            line: rec.position().map(|p| p.line()).unwrap_or(0),
+            col: "id".into(),
+            value: raw.chars().take(80).collect(),
+            why: "not an integer",
+        })?);
+    }
+    Ok(out)
+}
+
+fn table_rows(conn: &Connection, table: &str) -> Result<i64, ImportError> {
+    Ok(conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+}
+
+/// Compare v1's counts (`counts.csv`: `table,rows[,max_id]`) with the
+/// projection.  With `max_id` only the rows with `id <= max_id` are counted
+/// (events after the switch: the projector's own rows lie above v1's ids).
+/// With `at_least` the projection may hold more rows than v1 (after the
+/// switch, for tables the projector keeps adding to by key).
+pub fn verify_counts(conn: &Connection, counts: &Path, at_least: bool) -> Result<Vec<CountCheck>, ImportError> {
+    let mut rd = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(counts)?;
+    let mut out = Vec::new();
+    for rec in rd.records() {
+        let rec = rec?;
+        let stem = rec.get(0).unwrap_or("").trim().to_string();
+        let num = |i: usize| rec.get(i).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.parse::<i64>());
+        let v1 = match num(1) {
+            Some(Ok(n)) => n,
+            _ => return Err(ImportError::Check(format!("{}: {stem}: not a count", counts.display()))),
+        };
+        let table = table_of(&stem).ok_or_else(|| ImportError::Check(format!("counts.csv: unknown table {stem}")))?;
+        let meta = match num(2) {
+            Some(Ok(max)) => conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE id <= ?1"), [max], |r| r.get(0))?,
+            Some(Err(_)) => return Err(ImportError::Check(format!("{}: {stem}: bad max_id", counts.display()))),
+            None => table_rows(conn, table)?,
+        };
+        out.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta, at_least });
+    }
+    Ok(out)
+}
+
+/// Load the rows of one file into `spec.table` inside the caller's
+/// transaction: `INSERT OR REPLACE`, or `insert` (with the same `?N` order).
+fn load_rows(
+    tx: &Connection,
+    spec: &Spec,
+    path: &Path,
+    insert: Option<&str>,
+    progress: &mut impl FnMut(&str, u64),
+) -> Result<u64, ImportError> {
     let mut rd = csv::ReaderBuilder::new().has_headers(true).flexible(false).from_path(path)?;
     let headers: HashMap<String, usize> = rd.headers()?.iter().enumerate().map(|(i, h)| (h.to_string(), i)).collect();
     let mut idx: Vec<Option<usize>> = Vec::new();
@@ -587,8 +963,23 @@ fn load_file(conn: &mut Connection, spec: &Spec, path: &Path, progress: &mut imp
     }
     let names: Vec<&str> = spec.cols.iter().map(|c| c.0).collect();
     let marks: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
-    let sql = format!("INSERT OR REPLACE INTO {} ({}) VALUES ({})", spec.table, names.join(", "), marks.join(", "));
-    let tx = conn.transaction()?;
+    // Events: `key` and `source` copied out of the payload while loading
+    // (the feeds and the attribution counts read them), rather than an
+    // UPDATE of every row afterwards.
+    let event_keys = spec.table == "db_event" && insert.is_none();
+    let payload_at = spec.cols.iter().position(|c| c.0 == "payload");
+    let sql = match insert {
+        Some(s) => s.to_string(),
+        None if event_keys => format!(
+            "INSERT OR REPLACE INTO {} ({}, key, source) VALUES ({}, ?{}, ?{})",
+            spec.table,
+            names.join(", "),
+            marks.join(", "),
+            names.len() + 1,
+            names.len() + 2
+        ),
+        None => format!("INSERT OR REPLACE INTO {} ({}) VALUES ({})", spec.table, names.join(", "), marks.join(", ")),
+    };
     let mut n = 0u64;
     {
         let mut st = tx.prepare(&sql)?;
@@ -612,6 +1003,14 @@ fn load_file(conn: &mut Connection, spec: &Spec, path: &Path, progress: &mut imp
                 };
                 vals.push(v);
             }
+            if event_keys {
+                let (key, source) = match payload_at.map(|i| &vals[i]) {
+                    Some(Value::Text(p)) => event_key_source(p),
+                    _ => (Value::Null, Value::Null),
+                };
+                vals.push(key);
+                vals.push(source);
+            }
             st.execute(params_from_iter(vals.iter()))?;
             n += 1;
             if n.is_multiple_of(500_000) {
@@ -619,15 +1018,13 @@ fn load_file(conn: &mut Connection, spec: &Spec, path: &Path, progress: &mut imp
             }
         }
     }
-    tx.commit()?;
     progress(spec.file, n);
     Ok(n)
 }
 
-fn load_progress(conn: &mut Connection, path: &Path) -> Result<u64, ImportError> {
+fn load_progress(tx: &Connection, path: &Path) -> Result<u64, ImportError> {
     let mut rd = csv::ReaderBuilder::new().has_headers(true).from_path(path)?;
     let headers: Vec<String> = rd.headers()?.iter().map(str::to_string).collect();
-    let tx = conn.transaction()?;
     let mut n = 0;
     {
         let mut st = tx.prepare("INSERT OR REPLACE INTO progress_snapshot(bucket_start, row) VALUES (?1, ?2)")?;
@@ -667,7 +1064,6 @@ fn load_progress(conn: &mut Connection, path: &Path) -> Result<u64, ImportError>
             n += 1;
         }
     }
-    tx.commit()?;
     Ok(n)
 }
 

@@ -405,6 +405,86 @@ the last digits (summation order).
    - sets `applied_seq = N`.
 3. The projector continues from `N + 1`.
 
+That path suits a rebuild. At the cut-over the store is not loaded from a
+backup: it follows v1 (plan 7.4) up to the pause. The projection's tables
+then come from the live v1 in two parts, section 7.1.
+
+## 7.1 The cut-over import (bulk before the pause, delta in it)
+
+`deploy/scripts/projection-import.sh`, wired into `cutover.sh`. None of its
+queries reads `atomicdb_position` or `atomicdb_edge`.
+
+| When | Command | What |
+|---|---|---|
+| hours before (manual) | `projection-import.sh bulk` | `sql/projection_bulk.sql` on the **live** v1: one `REPEATABLE READ READ ONLY` snapshot, backend at nice 10 / ionice 7. The whole of the five large tables, the small tables, the snapshot's **watermarks** and its open tasks go into `$AV2_V1_EXPORT/bulk`. Then `av2-projection import --seq 0` writes the staged file `$AV2_HOME/meta.import.sqlite`, not `AV2_META`. |
+| preflight / dry run | `projection-import.sh status` | Checks that the bulk and the staged file exist and that the snapshot is at most `AV2_PROJ_MAX_AGE_H` (12) hours old. Prints what the delta would carry now. |
+| `cutover.sh` step 0, before the pause | `projection-import.sh refresh-until` | `refresh` runs the delta SQL below on the live v1 and commits it with seq 0, which moves the watermarks to its own snapshot. It repeats, up to 3 times, until one export takes at most 60 s. |
+| step 5b, in the pause | `projection-import.sh delta --seq N` then `install` | Runs after v1 has drained and its writers have stopped, once the follower has reached v1's marks. `sql/projection_delta.sql` exports the rows changed since the watermarks plus v1's exact counts. Then `av2-projection import-delta` applies them to the staged file in **one SQLite transaction**. It checks the counts inside that transaction and sets `applied_seq = N`, the follower's last frame. `install` moves the staged file to `AV2_META`; any existing file goes to `cutover/meta-before-*`. This happens **before the writer starts**, so `PeopleState::load` reads v1's campaigns, trust, names and Alice games. |
+| after step 8 | `projection-import.sh check` | Once v1 is frozen, compares its exact counts with `AV2_META`: events up to v1's last id must be equal; provenance and first requests, which the projector keeps adding to by key, must be at least v1's. It logs only; nothing waits for it. |
+
+In a rehearsal, step 5b runs the same delta with `--dry-run`: everything,
+including the count checks, then a rollback. `--no-projection` skips the
+steps above.
+
+**What the delta carries.** Per table, where `margin_ts` is two minutes
+before the previous snapshot, or before the oldest transaction that was
+writing then (`pg_stat_activity.backend_xid`), whichever is earlier:
+
+| v1 table | Delta | Why it is exact |
+|---|---|---|
+| `analysistask` | ids from the last one created before `margin_ts`, plus rows open now, rows finished (`completed`) since `margin_ts`, and rows open in the previous snapshot (by id) | A task changes while open; finishing stamps `completed` (cancel too; undo reopens it). An open row of the previous snapshot that is absent was deleted (`withdraw_pending`), and the import deletes it. |
+| `dbevent` | ids from the watermark | Insert-only; no v1 code deletes events. |
+| `closureprovenance` | the rows of the keys of the new `NODE_CLOSED` events (one primary-key probe each, `LATERAL`) | Its only writer, `_record_provenance`, runs right after the closure's `NODE_CLOSED` in the same transaction (`_emit_closure_events`). It has no id and no index on `closed_at`. |
+| `requestnotification` | ids from the watermark; below it, the blocks of 65,536 ids whose unseen count per account differs from the staged file's (`av2-projection meta-unseen`), and the ids still unseen in them | Below the watermark rows are never added and `seen` only goes from false to true. |
+| `requestlog` -> `request_first` | `MIN(created)` per position over ids from the watermark | Insert-only; the import keeps the earlier time. |
+| the 21 small tables | whole; the import empties and reloads each one | Deletions are carried too. |
+
+Rows of a transaction that commits after the snapshot are stamped after
+it began, so they lie past the watermark. The two minutes cover a stamp
+taken in Python before the transaction's first statement. A row already
+finished when the snapshot was taken changes again without touching
+`completed` in only two places: `views.py` sets `route` on a task that had
+none, and the offline command `rekey_en_passant` moves rows. Neither runs
+during the cut-over.
+
+**Idempotent.** Every step is an upsert, a reload of a whole table, or a set
+computed from v1's current state (open tasks, unseen counts). Applying a
+second delta, as a second cut-over attempt would, converges to v1's later
+state (tested). After `install` the staged file is gone, so a new attempt
+starts with `bulk`.
+
+**Sizes on production** (30-Nov-2026 ~08:20 UTC, `pg_class` estimates, read
+during the nightly `pg_dump`):
+
+| v1 table | Rows | Heap | With indexes | Growth |
+|---|---:|---:|---:|---|
+| `atomicdb_dbevent` | 25.6M | 6.0 GB | 10.0 GB | +3.35M a day (3.06M `NODE_CLOSED`) |
+| `atomicdb_closureprovenance` | 27.7M | 6.1 GB | 9.5 GB | one upsert per closure (~2,100 a minute) |
+| `atomicdb_analysistask` | 7.0M | 3.5 GB | 8.0 GB | ~200k created, 377k finished a day; 1.8k-6.5k open |
+| `atomicdb_requestnotification` | 4.6M | 0.87 GB | 2.1 GB | +293k a day; 2.56M unseen in 45 accounts |
+| `atomicdb_requestlog` | 3.9M | 0.97 GB | 1.8 GB | +362k a day (exported as 0.6-0.7M first requests) |
+| `atomicdb_backlogitem` | 454k | 75 MB | 204 MB | whole in every delta (70 MB of CSV) |
+| the other 20 small tables | < 30k each | | | |
+
+**Durations.**
+
+| Part | Where | Measured | Expected at the cut-over |
+|---|---|---|---|
+| bulk export (`projection_bulk.sql`) | live v1, before the pause | not timed whole yet (the nightly dump ran past 09:45); extrapolated from samples taken during the dump: tasks 60k rows/s, events 109k rows/s, so ~12 min | the same; ~12 GB of CSV in `$AV2_V1_EXPORT/bulk` |
+| bulk import (`av2-projection import`, ~68M rows) | the box, before the pause | 9.8M rows (1/7 of production, synthetic, production's row shapes) in 244-546 s on the tower, whose disks other builds were saturating: 18-40k rows/s | 30-60 min; staged file ~18 GB (2.6 GB at 1/7) |
+| delta export, ~5 min of changes | in the pause | **11.4 s** on production, read-only, 30-Nov 08:51: 9.7k tasks, 10.8k events, 9.1k provenance probes (1.1 s warm), unseen blocks 4.4 s (1 block changed, 19k ids), 0.5k notifications, 3.1k first requests, small tables 3 s (`backlogitem` 70 MB), counts 2.2 s | ~10-20 s |
+| delta import (`import-delta`) | in the pause | 18-19 s on the 1/7 file, mostly reloading `backlogitem` (454k rows) | ~20-40 s |
+| `refresh` | live v1, before the pause | one provenance probe per position closed since the watermark: 1.7 ms each cold (100k probes = 170 s during the dump), plus 4 s for the unseen blocks | the first refresh after a bulk N hours old costs ~N x 3.5 min; the next one, a minute or less |
+
+The first test, with a 30-minute margin and every unseen id exported,
+took 332 s during the nightly dump. That led to the refresh step, the
+two-minute margin and the unseen blocks.
+
+So the pause gains **~30-60 s** for the projection, between the follower
+catching up (step 5) and the writer's start (step 6). Run `bulk` a few
+hours before. `cutover.sh` refreshes on its own before the pause, and a
+manual `refresh` shortly before shortens that step.
+
 ## 8. Numbers
 
 `av2-projection bench` writes a synthetic log with production's shape and

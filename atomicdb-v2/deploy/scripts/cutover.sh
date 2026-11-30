@@ -24,8 +24,16 @@
 # A failure in steps 2-6 aborts by itself: nginx back to v1, v1's units
 # restarted.  After step 7 the way back is rollback.sh with the record.
 #
-#   cutover.sh [--execute] [--yes] [--no-follow-check] [--drain-timeout 1800]
+#   cutover.sh [--execute] [--yes] [--no-follow-check] [--drain-timeout 1800] [--no-projection]
 #   cutover.sh --rehearsal [--yes]
+#
+# The projection (meta.sqlite: task history, leaderboards, names, notices,
+# campaigns, Alice games) is imported by projection-import.sh: its bulk runs
+# on the live v1 BEFORE this script (`projection-import.sh bulk`, checked by
+# the preflight), and step 5b, in the pause, exports the delta, imports it
+# into the staged file and installs it as AV2_META before the writer starts
+# (docs/projection.md 7.1).  --no-projection skips both (the writer then
+# starts with an empty projection).
 #
 # --rehearsal runs on the real store and follower but never touches v1 or
 # nginx: no maintenance mode, no drain, no v1 unit stopped, no switch.  It
@@ -37,10 +45,11 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 
-execute=0; follow_check=1; drain_timeout=1800; rehearsal=0
+execute=0; follow_check=1; drain_timeout=1800; rehearsal=0; projection=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --execute) execute=1; shift ;;
+    --no-projection) projection=0; shift ;;
     --rehearsal) rehearsal=1; execute=1; shift ;;
     --yes) export AV2_YES=1; shift ;;
     --no-follow-check) follow_check=0; shift ;;
@@ -113,6 +122,11 @@ if [ "$execute" = 0 ] && [ -x "$AV2_BIN/av2-queue-import" ]; then
   fi
   rm -rf "$qdry"
 fi
+# ---- projection: the bulk must be ready (projection-import.sh, docs/projection.md 7.1)
+if [ "$projection" = 1 ]; then
+  "$here/projection-import.sh" status || problems+=("projection: the bulk is not ready (above): run projection-import.sh bulk first, or --no-projection")
+fi
+# ---- end projection
 log "preflight: v2 last_seq=$(echo "$status" | json_get last_seq) follower job cursor=${follow:-none}; v1 open jobs=$(v1_open_jobs) seeds=$(v1_seeds); nginx mode=${mode##*/}"
 if [ ${#problems[@]} -gt 0 ]; then
   for p in "${problems[@]}"; do log "preflight: $p"; done
@@ -165,6 +179,14 @@ abort() {
 on_exit() { [ "$1" -eq 0 ] || abort; }
 trap 'on_exit $?' EXIT
 
+# ---- projection, before the pause: refresh the staged file from the live v1
+# until one refresh takes under a minute, so that the delta in the pause
+# (5b) carries minutes of changes (projection-import.sh, docs/projection.md 7.1).
+if [ "$projection" = 1 ]; then
+  log "0/8 projection: refresh the staged meta.sqlite from the live v1 (before the pause)"
+  "$here/projection-import.sh" refresh-until
+fi
+# ---- end projection
 ingest_active=$(active_units "$V1_INGEST_UNITS")
 other_active=$(active_units "$V1_OTHER_WRITERS")
 if [ "$rehearsal" = 1 ]; then
@@ -200,6 +222,29 @@ if [ "$follow_check" = 1 ]; then
 else
   log "5/8 follower check skipped (--no-follow-check)"
 fi
+# ==== 5b/8 projection (meta.sqlite): in-pause delta + import, before the writer ====
+# projection-import.sh, docs/projection.md 7.1.  v1 is quiescent here (drained,
+# its writers stopped) and the follower holds v1's last rows: the delta
+# (rows since the bulk's watermarks) is final.  It goes into the staged file
+# in one SQLite transaction, checked against v1's exact counts, with
+# applied_seq = the follower's last frame (the writer projects what comes
+# after it); then the staged file becomes AV2_META.  A failure aborts like
+# any step before 6 (the staged file is unchanged).  In a rehearsal v1 is
+# live: the same delta, imported with --dry-run (rolled back), for the timings.
+if [ "$projection" = 1 ]; then
+  proj_seq=$(admin GET /status | json_get last_seq)
+  if [ "$rehearsal" = 1 ]; then
+    log "5b/8 rehearsal: projection delta export + import --dry-run (seq $proj_seq)"
+    "$here/projection-import.sh" delta --seq "$proj_seq" --dry-run
+  else
+    log "5b/8 projection: delta export and import (applied_seq $proj_seq), install as ${AV2_META:-meta.sqlite}"
+    "$here/projection-import.sh" delta --seq "$proj_seq"
+    "$here/projection-import.sh" install
+  fi
+else
+  log "5b/8 projection skipped (--no-projection): the writer starts with an empty ${AV2_META:-meta.sqlite}"
+fi
+# ==== end 5b/8 projection ====
 log "6/8 the follower stops, the writer starts on the same store"
 "$AV2_SYSTEMCTL" stop atomicdb-v2-follow
 writer_started=1
@@ -287,4 +332,13 @@ if wait_until 600 "first worker inputs on v2" sh -c "[ \"\$($AV2_CURL -fsS http:
 else
   log "WARNING: no worker input on v2 in 10 minutes: check the worker protocol, consider rollback.sh $record"
 fi
+# ---- projection: the big tables' counts, now that v1 is frozen (docs/projection.md 7.1)
+if [ "$projection" = 1 ]; then
+  if "$here/projection-import.sh" check > "$AV2_CUTOVER_DIR/projection-check-$stamp.txt" 2>&1; then
+    log "projection check: v1's event, provenance and first-request counts equal the import"
+  else
+    log "WARNING: projection check differs, see $AV2_CUTOVER_DIR/projection-check-$stamp.txt (pages only; the writer does not read these tables)"
+  fi
+fi
+# ---- end projection
 log "cut-over done.  Record: $record.  Rollback: $here/rollback.sh --record $record --execute"
