@@ -210,7 +210,11 @@ pub fn dry_run(g: &dyn GraphRead, rows: &[Row]) -> LadderOutput {
 /// The writer's side of one batch: decide each row on the graph as it
 /// stands and write the grown ladders.  Only ext records change; the queue
 /// reads the ladder from them (`QueueEnv::ladder`), so it needs no input.
-pub fn apply(g: &mut dyn av2_model::GraphWrite, r: &LadderInput, facts: &mut Vec<av2_facts::Fact>) -> Result<LadderOutput, av2_rules::RulesError> {
+pub fn apply(
+    g: &mut dyn av2_model::GraphWrite,
+    r: &LadderInput,
+    facts: &mut Vec<av2_facts::Fact>,
+) -> Result<LadderOutput, av2_rules::RulesError> {
     let mut o = LadderOutput { rows: r.rows.len() as u64, ..Default::default() };
     for row in &r.rows {
         let d = decide(&*g, row);
