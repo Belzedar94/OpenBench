@@ -484,6 +484,11 @@ fn recertify_grades_revokes_and_resumes_from_its_history() {
     }
     let fens: Vec<String> = [proved, refuted].iter().map(|&k| f.g.fen(k).unwrap()).collect();
     let host = TestHost::new(f.g, true);
+    // The windowed selection is the library's (CMD-2 order), minus the fleet's debt.
+    let library = av2_closure::regrade::regrade_candidates(&host.g(), Proof::Engine);
+    assert_eq!(recertify::engine_candidates(&host, &Default::default()), library);
+    assert_eq!(library.len(), 2);
+    assert_eq!(recertify::engine_candidates(&host, &[library[0].0].into_iter().collect()), vec![library[1]]);
     let calls = Arc::new(AtomicU64::new(0));
     let prover = stub(vec![(fens[0].clone(), MateVerdict::Proven), (fens[1].clone(), MateVerdict::NoMate)], calls.clone());
     let mut r = recertify::Recertify::new(recertify::RecertifyConfig::default(), prover);

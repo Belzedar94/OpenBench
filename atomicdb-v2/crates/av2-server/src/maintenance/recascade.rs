@@ -29,7 +29,7 @@ impl Default for RecascadeConfig {
 }
 
 /// Ids read per look at the store while collecting a chunk.
-const SCAN: u64 = 1 << 20;
+const SCAN: u64 = super::SCAN_WINDOW;
 
 /// The next chunk of seeds from `cursor`: positions with edges (and open,
 /// with `open_only`), and where the scan stopped.

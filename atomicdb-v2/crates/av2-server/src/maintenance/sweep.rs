@@ -26,7 +26,7 @@
 //! the closure check of those merge points (CAS-6 backstop) and the hold-off
 //! of positions whose ingest is in flight (Q-4.20): v1 races only.
 
-use super::{Ctx, LoggedEvent, MaintInput, MaintOutput, chunks, hex_of, id_of, read};
+use super::{Ctx, LoggedEvent, MaintInput, MaintOutput, chunks, hex_of, id_of, read, scan};
 use av2_model::{Edge, GraphRead, PosId, Status};
 use av2_rules::backed::Backed;
 use serde_json::{Value, json};
@@ -222,15 +222,10 @@ pub fn spine(g: &dyn GraphRead) -> (Vec<PosId>, Value, Value) {
     (dedup(all), spine_summary, side_summary)
 }
 
-/// Feed 3: ids `[start, stop)` that are open and expanded or backed.
-pub fn rotation_slice(g: &dyn GraphRead, start: u64, stop: u64) -> Vec<PosId> {
-    (start..stop.min(g.len()))
-        .map(PosId)
-        .filter(|&id| {
-            let c = g.core(id);
-            c.status() == Status::Unknown && (c.expanded() || c.backed().is_some())
-        })
-        .collect()
+/// Feed 3's filter: open, and expanded or backed.
+pub fn rotation_candidate(g: &dyn GraphRead, id: PosId) -> bool {
+    let c = g.core(id);
+    c.status() == Status::Unknown && (c.expanded() || c.backed().is_some())
 }
 
 impl Sweep {
@@ -297,7 +292,7 @@ impl Sweep {
                 (total as f64 * since / (days * 86_400.0)).ceil() as u64
             };
             let stop = total.min(start + units.max(1));
-            rotation = if total > 0 { read(host, |g| rotation_slice(g, start, stop)) } else { Vec::new() };
+            rotation = if total > 0 { scan(host, start, stop, |g, id| rotation_candidate(g, id).then_some(id)) } else { Vec::new() };
             summary
                 .insert("rotation".into(), json!({"unit": "id", "from": start, "to": stop, "total": total, "candidates": rotation.len()}));
             new_cursors.insert("rotation".into(), json!(if stop < total { stop } else { 0 }));

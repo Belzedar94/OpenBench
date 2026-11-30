@@ -373,15 +373,35 @@ pub trait Host: Send + Sync {
 }
 
 /// `f` on the committed graph, returning its value.
-pub fn read<R>(host: &dyn Host, f: impl FnOnce(&dyn GraphRead) -> R) -> R {
-    let mut f = Some(f);
+///
+/// The store's reader is a seqlock: it runs the closure again when a batch
+/// was applied meanwhile, so `f` must be re-runnable (the last run's value
+/// is the consistent one) and short: a long read under a busy writer would
+/// be retried for ever.  Whole-table work goes through [`scan`].
+pub fn read<R>(host: &dyn Host, mut f: impl FnMut(&dyn GraphRead) -> R) -> R {
     let mut out = None;
-    host.read(&mut |g| {
-        if let Some(f) = f.take() {
-            out = Some(f(g));
+    host.read(&mut |g| out = Some(f(g)));
+    out.expect("Host::read calls its closure")
+}
+
+/// Ids read per look at the store by [`scan`] (a few milliseconds).
+pub const SCAN_WINDOW: u64 = 1 << 16;
+
+/// `f` on every id of `[start, stop)` (clipped to the store), in windows of
+/// [`SCAN_WINDOW`] ids, each window one short read; the `Some` values in id
+/// order.
+pub fn scan<T>(host: &dyn Host, start: u64, stop: u64, mut f: impl FnMut(&dyn GraphRead, PosId) -> Option<T>) -> Vec<T> {
+    let mut out = Vec::new();
+    let mut lo = start;
+    loop {
+        let n = read(host, |g| g.len());
+        let hi = stop.min(n).min(lo.saturating_add(SCAN_WINDOW));
+        if lo >= hi {
+            return out;
         }
-    });
-    out.expect("Host::read calls its closure once")
+        out.extend(read(host, |g| (lo..hi.min(g.len())).filter_map(|i| f(g, PosId(i))).collect::<Vec<T>>()));
+        lo = hi;
+    }
 }
 
 pub fn wall_ms() -> i64 {

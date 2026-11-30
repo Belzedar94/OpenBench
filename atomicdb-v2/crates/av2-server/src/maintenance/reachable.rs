@@ -29,7 +29,7 @@ impl Default for ReachableConfig {
     }
 }
 
-const SCAN: u64 = 1 << 20;
+const SCAN: u64 = super::SCAN_WINDOW;
 
 /// Marked ids from `cursor`, up to `batch`, and where the scan stopped.
 fn marked_from(g: &dyn GraphRead, cursor: u64, batch: usize) -> (Vec<PosId>, u64) {
@@ -127,7 +127,7 @@ pub fn run(cfg: &ReachableConfig, ctx: &Ctx) -> Result<String, String> {
         fresh.sort_unstable();
         frontier = fresh;
     }
-    let left = read(ctx.host, |g| (0..g.len()).filter(|&i| !g.core(PosId(i)).flag(F_REACHABLE)).count());
+    let left = super::scan(ctx.host, 0, u64::MAX, |g, id| (!g.core(id).flag(F_REACHABLE)).then_some(())).len();
     let root_hex = read(ctx.host, |g| super::hex_of(g, root));
     Ok(format!(r#"{{"cleared": {cleared}, "marked": {marked}, "root": "{root_hex}", "unreachable_rows_left": {left}}}"#))
 }

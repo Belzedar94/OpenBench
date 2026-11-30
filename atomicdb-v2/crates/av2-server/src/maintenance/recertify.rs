@@ -17,7 +17,6 @@
 use super::{Ctx, MaintInput, MaintOutput, hex_of, read};
 use av2_closure::regrade::{
     MateRegrade, MateVerdict, RegradeKind, RegradeOutcome, Snapshot, already_certified_budget, budget_for_witness, recover_witness,
-    regrade_candidates,
 };
 use av2_model::{Closure, GraphRead, PosId, Proof, Status};
 use serde_json::Value;
@@ -75,16 +74,29 @@ fn row_of(g: &dyn GraphRead, pos: PosId) -> Row {
     Row { fen: g.fen(pos).unwrap_or_default(), hex: hex_of(g, pos), snapshot: Snapshot::of(g, pos), analysis }
 }
 
+/// `_next_batch`'s selection, the whole of it: `MATE_PV`, proof `ENGINE`, a
+/// witness, the fleet's debt left out, in `(Length(won_line), key)` order
+/// (`av2_closure::regrade::regrade_candidates`, read in short windows).
+pub fn engine_candidates(host: &dyn super::Host, fleet: &HashSet<u64>) -> Vec<PosId> {
+    let mut v: Vec<(usize, String, PosId)> = super::scan(host, 0, u64::MAX, |g, id| {
+        let c = g.core(id);
+        if c.closure() != Closure::MatePv || c.proof() != Proof::Engine || fleet.contains(&id.0) {
+            return None;
+        }
+        let w = av2_closure::won_line_text(g, id);
+        (!w.is_empty()).then(|| (w.chars().count(), hex_of(g, id), id))
+    });
+    v.sort();
+    v.into_iter().map(|t| t.2).collect()
+}
+
 /// `_unwitnessed`: `MATE_PV`, proof NULL, no witness, in key order.
-pub fn unwitnessed_candidates(g: &dyn GraphRead) -> Vec<PosId> {
-    let mut v: Vec<(String, PosId)> = (0..g.len())
-        .map(PosId)
-        .filter(|&id| {
-            let c = g.core(id);
-            c.closure() == Closure::MatePv && c.proof() == Proof::None && av2_closure::won_line_text(g, id).is_empty()
-        })
-        .map(|id| (hex_of(g, id), id))
-        .collect();
+pub fn unwitnessed_candidates(host: &dyn super::Host) -> Vec<PosId> {
+    let mut v: Vec<(String, PosId)> = super::scan(host, 0, u64::MAX, |g, id| {
+        let c = g.core(id);
+        (c.closure() == Closure::MatePv && c.proof() == Proof::None && av2_closure::won_line_text(g, id).is_empty())
+            .then(|| (hex_of(g, id), id))
+    });
     v.sort();
     v.into_iter().map(|t| t.1).collect()
 }
@@ -174,8 +186,7 @@ impl Recertify {
             MaintOutput::Fleet(v) => v.into_iter().collect(),
             other => return Err(format!("unexpected output {other:?}")),
         };
-        let candidates: Vec<PosId> =
-            read(ctx.host, |g| regrade_candidates(g, Proof::Engine)).into_iter().filter(|p| !fleet.contains(&p.0)).collect();
+        let candidates = engine_candidates(ctx.host, &fleet);
         ctx.metrics.checked.inc(candidates.len() as u64);
         let mut cursor = (None::<usize>, String::new());
         for pos in candidates {
@@ -211,7 +222,7 @@ impl Recertify {
             }
         }
         if self.cfg.include_missing || self.cfg.revoke_unwitnessed {
-            let rows = read(ctx.host, unwitnessed_candidates);
+            let rows = unwitnessed_candidates(ctx.host);
             for pos in rows {
                 if !room(processed) {
                     break;
@@ -255,23 +266,20 @@ impl Recertify {
                 revoked_nodes += nodes;
             }
         }
-        let totals = read(ctx.host, |g| {
-            let mut t: BTreeMap<&str, u64> = [("ANDOR", 0), ("ENGINE", 0), ("DISPUTED", 0), ("UNCLASSIFIED", 0)].into_iter().collect();
-            for i in 0..g.len() {
-                let c = g.core(PosId(i));
-                if c.closure() != Closure::MatePv {
-                    continue;
-                }
-                let k = match c.proof() {
-                    Proof::AndOr => "ANDOR",
-                    Proof::Engine => "ENGINE",
-                    Proof::Disputed => "DISPUTED",
-                    _ => "UNCLASSIFIED",
-                };
-                *t.get_mut(k).unwrap() += 1;
-            }
-            t
+        let mut totals: BTreeMap<&str, u64> = [("ANDOR", 0), ("ENGINE", 0), ("DISPUTED", 0), ("UNCLASSIFIED", 0)].into_iter().collect();
+        let proofs = super::scan(ctx.host, 0, u64::MAX, |g, id| {
+            let c = g.core(id);
+            (c.closure() == Closure::MatePv).then(|| c.proof())
         });
+        for p in proofs {
+            let k = match p {
+                Proof::AndOr => "ANDOR",
+                Proof::Engine => "ENGINE",
+                Proof::Disputed => "DISPUTED",
+                _ => "UNCLASSIFIED",
+            };
+            *totals.get_mut(k).unwrap() += 1;
+        }
         let run: Vec<String> = COUNTS.iter().map(|k| format!("{k}={}", counts[k])).collect();
         let tot: Vec<String> = totals.iter().map(|(k, v)| format!("{k}={v}")).collect();
         Ok(format!(
