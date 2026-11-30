@@ -1,0 +1,12 @@
+# AtomicDB queue-empty notice on Discord, from AtomicDB v2 (30-Nov-2026):
+# the USER request queue as v2's projection has it (queue_ping.py).
+[Unit]
+Description=AtomicDB: aviso en Discord cuando la cola de peticiones se vacia (encuesta del 15-oct-2026)
+After=network-online.target atomicdb-v2.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/lib/atomicdb-v2-feeds/queue_ping.py
+TimeoutStartSec=90
+Nice=10

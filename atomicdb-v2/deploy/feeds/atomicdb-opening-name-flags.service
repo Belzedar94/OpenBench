@@ -1,0 +1,15 @@
+# AtomicDB opening names under review -> Discord polls in #opening-names,
+# from AtomicDB v2 (30-Nov-2026): name_flags.py reads v2's projection
+# read-only and keeps what it posted in /var/lib/atomicdb-v2-feeds/.
+# The bot token is read from /etc/openbench/discord-bot.token, never printed.
+[Unit]
+Description=Post AtomicDB opening names under review to Discord (v2)
+After=network-online.target atomicdb-v2.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/lib/atomicdb-v2-feeds/name_flags.py
+TimeoutStartSec=5min
+Nice=10
+MemoryMax=1G
