@@ -470,7 +470,7 @@ during the nightly `pg_dump`):
 
 | Part | Where | Measured | Expected at the cut-over |
 |---|---|---|---|
-| bulk export (`projection_bulk.sql`) | live v1, before the pause | not timed whole yet (the nightly dump ran past 09:45); extrapolated from samples taken during the dump: tasks 60k rows/s, events 109k rows/s, so ~12 min | the same; ~12 GB of CSV in `$AV2_V1_EXPORT/bulk` |
+| bulk export (`projection_bulk.sql`) | live v1, before the pause | not timed whole yet. Samples taken during the dump ran at ~19 MB/s (tasks 60k rows/s, events 109k rows/s), so ~12 min. A run started at 10:25, with the dump still running past its 09:45 slot (load 44 on 12 cores, backend at nice 10 / ionice 7), wrote 273 MB in about 2 min (~2.3 MB/s) and was stopped. | 12-20 min on a quiet box; up to ~90 min if it overlaps the dump or a load like that one: start it well outside 04:30-07:15 and check `pgrep pg_dump` first | the same; ~12 GB of CSV in `$AV2_V1_EXPORT/bulk` |
 | bulk import (`av2-projection import`, ~68M rows) | the box, before the pause | 9.8M rows (1/7 of production, synthetic, production's row shapes) in 244-546 s on the tower, whose disks other builds were saturating: 18-40k rows/s | 30-60 min; staged file ~18 GB (2.6 GB at 1/7) |
 | delta export, ~5 min of changes | in the pause | **11.4 s** on production, read-only, 30-Nov 08:51: 9.7k tasks, 10.8k events, 9.1k provenance probes (1.1 s warm), unseen blocks 4.4 s (1 block changed, 19k ids), 0.5k notifications, 3.1k first requests, small tables 3 s (`backlogitem` 70 MB), counts 2.2 s | ~10-20 s |
 | delta import (`import-delta`) | in the pause | 18-19 s on the 1/7 file, mostly reloading `backlogitem` (454k rows) | ~20-40 s |
