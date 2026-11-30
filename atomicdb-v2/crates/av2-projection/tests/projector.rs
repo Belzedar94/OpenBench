@@ -567,6 +567,10 @@ fn queries_port_the_contributor_numbers() {
     assert_eq!(boards[2].unclaimed, 500);
     let me = r.contributor("bob", now, false).unwrap();
     assert_eq!(me.nodes_all, 3_000_003_500); // box#1 + shared (its pings)
+    // The fleet totals the profile's per-worker shares are taken against.
+    assert_eq!((me.fleet_nodes_24h, me.fleet_nodes_all), (4_200, 3_000_004_200));
+    let box1 = me.workers.iter().find(|w| w.ping.machine == "box#1").unwrap();
+    assert_eq!((box1.nodes_24h, box1.tasks_24h, box1.nodes_all, box1.tasks_all), (3_000, 2, 3_000_003_000, 3));
     assert_eq!(me.badges, vec!["1B club"]);
     // bob made no request: his first contribution is box#1's first completion.
     assert_eq!(me.first_at, Some(now - 3 * 86_400_000));

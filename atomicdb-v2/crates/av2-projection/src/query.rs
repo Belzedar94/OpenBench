@@ -391,6 +391,9 @@ pub struct Contributor {
     pub nodes_all: u64,
     pub tasks_all: u64,
     pub fleet_nodes_24h: u64,
+    /// Nodes the whole fleet searched, all time (the denominator of each
+    /// worker's all-time share on the profile).
+    pub fleet_nodes_all: u64,
     /// Percent of the fleet's last 24 hours, one decimal.
     pub fleet_share: f64,
     pub rank_24h: Option<Rank>,
@@ -876,6 +879,7 @@ impl MetaReader {
                 nodes_all,
                 tasks_all,
                 fleet_nodes_24h: f.nodes_24h,
+                fleet_nodes_all: f.nodes_all,
                 fleet_share: share,
                 rank_24h: rank_of(&f.users_24h, username),
                 rank_all: rank_of(&f.users_all, username),

@@ -674,6 +674,11 @@ pub struct ContributorView {
     pub nodes_all: u64,
     pub tasks_all: u64,
     pub fleet_nodes_24h: u64,
+    /// Nodes the whole fleet searched, all time: with `fleet_nodes_24h`,
+    /// the denominators of each worker's share in the workers table
+    /// (0 when unknown; the table then shows no share).
+    #[serde(default)]
+    pub fleet_nodes_all: u64,
     /// Percent of the fleet's last 24 hours, one decimal.
     pub fleet_share: f64,
     pub rank_24h: Option<Rank>,
