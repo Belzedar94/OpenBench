@@ -193,6 +193,8 @@ fn main() {
         #[cfg(feature = "api")]
         let api = api_main::prepare(&mut rules);
         let (proofs, people_state) = (rules.proofs.clone(), rules.people.clone());
+        #[cfg(feature = "api")]
+        let lander_people = rules.people.clone();
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         register_projection(&svc, _projection.as_ref());
@@ -200,7 +202,7 @@ fn main() {
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
-        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending);
+        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending, lander_people);
         #[cfg(not(feature = "api"))]
         if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
@@ -895,6 +897,7 @@ mod api_main {
         prepared: Prepared,
         meta: Option<Arc<av2_projection::MetaReader>>,
         pending: &av2_server::recovery::PendingLandings,
+        people: av2_server::people::SharedPeople,
     ) -> Option<axum::Router> {
         let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else {
             if !pending.pending.is_empty() {
@@ -974,7 +977,9 @@ mod api_main {
         }
         if !super::flag("--no-land") {
             let threads = arg("--land-threads").and_then(|v| v.parse().ok()).unwrap_or(2);
-            let mut lander = av2_server::landing::Lander::new(svc.reader());
+            // REV-2.1 / TB-2.2 trust from the writer's people tables, read at
+            // every preparation (a trust change is seen by the next landing).
+            let mut lander = av2_server::landing::Lander::new(svc.reader()).with_people(people);
             // The server's own tables (TB-2.2, TB-2.3), memory-mapped:
             // v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
             if let Some(paths) = arg("--tb-paths") {
@@ -985,8 +990,9 @@ mod api_main {
                     lander.tables = Some(Arc::new(av2_prepare::tb::ServerTables::new(tb, max_men)));
                 }
             }
-            let trusted = st.tb_trusted.clone();
-            lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u));
+            // `--tb-trusted` adds to the people tables' staff and TB-trusted.
+            let (trusted, people_tb) = (st.tb_trusted.clone(), lander.tb_trusted.clone());
+            lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u) || people_tb(u));
             // Restart safety (landing.md section 8): what the queue accepted
             // and did not land or fail before the stop lands now, in task
             // order, before the API takes new submits.

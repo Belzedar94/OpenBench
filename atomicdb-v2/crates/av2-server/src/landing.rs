@@ -73,6 +73,26 @@ impl Lander {
         Lander { reader, tables: None, trust: Arc::new(|_| false), tb_trusted: Arc::new(|_| false), budget: ProofBudget::Default }
     }
 
+    /// Answer trust from the writer's people tables (REV-2.1
+    /// `account_trusted`: the `TrustedAccount` list and the gate; TB-2.2
+    /// `trusted_submitter`: staff and `ATOMICDB_TB_TRUSTED`).  `people` is
+    /// the same `Arc` the writer applies `TrustAdd` / `TrustRemove` /
+    /// `TrustGate` / `TbTrusted` / `StaffFlag` to, and it is read at every
+    /// preparation, so a change is seen by the next landing prepared after
+    /// its commit (v1 reads `TrustedAccount` when it applies the job).
+    pub fn with_people(mut self, people: crate::people::SharedPeople) -> Lander {
+        let p = people.clone();
+        self.trust = Arc::new(move |account: &str| {
+            let s = p.read().unwrap_or_else(|e| e.into_inner());
+            !s.trust_gate || (!account.is_empty() && s.trusted.contains(account))
+        });
+        self.tb_trusted = Arc::new(move |account: &str| {
+            let s = people.read().unwrap_or_else(|e| e.into_inner());
+            s.staff.contains(account) || s.tb_trusted.contains(account)
+        });
+        self
+    }
+
     /// Prepare a search of `pos` at `now` (outside the writer).
     pub fn prepare(&self, pos: PosId, search: &Search, task: &TaskContext, now: Ms) -> Result<PreparedLanding, PrepareError> {
         let snap = self.reader.read(|v| Snapshot::read(v, pos))?;
