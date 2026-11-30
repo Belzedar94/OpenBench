@@ -27,6 +27,9 @@ pub mod tail;
 
 pub use project::{FnResolver, NoResolver, ProjError, Projector, Resolver, Stats, key_from_graph};
 pub use query::MetaReader;
+/// The SQLite crate the reader's `with` hands a connection of (av2-server's
+/// maintenance jobs read `db_event` through it).
+pub use rusqlite;
 pub use tail::LogTail;
 
 use std::sync::atomic::{AtomicBool, Ordering};

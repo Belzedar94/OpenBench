@@ -1,0 +1,662 @@
+//! v1's scheduled maintenance jobs, as writer inputs on a schedule
+//! (docs/ops.md section 15).
+//!
+//! | v1 job | v1 schedule | here |
+//! |---|---|---|
+//! | `sweep_stale_backed` (BKD-12.2) | every 15 min (`atomicdb-backed-sweep.timer`) | [`sweep`], on by default |
+//! | `recertify_mates` (CMD-2) | root's crontab, 03:10 UTC, `flock` | [`recertify`], on by default |
+//! | `backfill_reachable` (POS-5.1) | 03:30 UTC (`atomicdb-backfill-reachable.timer`), **stopped since 5-Oct-2026** | [`reachable`], off by default |
+//! | `recascade_backed --chunk 2000` (BKD-12.3) | 04:30 UTC (`atomicdb-recascade.timer`), **stopped since 5-Oct-2026** | [`recascade`], off by default |
+//!
+//! Each job runs on its own thread, as each v1 job was its own process: the
+//! expensive reading (checks, candidate scans, the mate prover) happens on
+//! the store's lock-free reader, and only the writes go to the writer, as
+//! [`MaintInput`]s of bounded size (`PipelineInput::Maint`).  Between two
+//! inputs a job sleeps at least as long as the last one took, so maintenance
+//! never holds the writer more than half the time, and no job starts an
+//! input while a backup (`POST /admin/backup`, 03:30 UTC) is copying the
+//! store.  A run never overlaps itself (v1's advisory lock and `flock`): the
+//! next one is scheduled when it ends.
+//!
+//! What v2 does not port, because v2's single writer makes it provably
+//! redundant (tests in `tests.rs`): the sweep's merge points of overlapping
+//! ingests (feed 2), its closure check of those merge points, and its hold-off
+//! of positions with an ingest in flight.  All three exist for READ COMMITTED
+//! races between v1's five ingest writers (lost updates, write skew, a repair
+//! racing an ingest); in v2 every input is applied after the previous one, on
+//! what it committed.
+
+pub mod reachable;
+pub mod recascade;
+pub mod recertify;
+pub mod sweep;
+#[cfg(test)]
+mod tests;
+
+use crate::metrics::Counter;
+use crate::pipeline::{Ms, PipelineRules};
+use av2_facts::Fact;
+use av2_model::{GraphRead, GraphWrite, Key, PosId};
+use av2_rules::RulesError;
+use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
+use av2_rules::effects::{Attribution, GuardReason, Recorder};
+use av2_rules::proofs::ProofCalls;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ------------------------------------------------------------ writer inputs
+
+/// What a maintenance job asks the writer to do.  Each input is bounded by
+/// the job that builds it (a chunk of keys, a batch of ids, one position).
+#[derive(Clone, Debug)]
+pub enum MaintInput {
+    /// One backed ascent (BKD-7.1 `backup_backed_evals(seeds, open_only,
+    /// generation)`): a sweep repair, a sweep continuation of a cut ascent,
+    /// a recascade chunk.
+    Ascent { now: Ms, seeds: Vec<PosId>, open_only: bool, generation: u32 },
+    /// `backfill_reachable`'s clearing: the ids among these whose mark is set
+    /// lose it.
+    ClearReachable { now: Ms, ids: Vec<PosId> },
+    /// `backfill_reachable`'s marking: the ids among these not yet marked are
+    /// marked; the output lists them (the mark is the visited set).
+    MarkReachable { now: Ms, ids: Vec<PosId> },
+    /// One `recertify_mates` verdict (CMD-2, `av2_closure::regrade`).
+    Regrade { now: Ms, regrade: Box<av2_closure::regrade::MateRegrade> },
+    /// `recertify_mates --revoke-unwitnessed`: `revoke_closure(key,
+    /// reason='mate-witness-unrecoverable')` if the row is still as read.
+    RevokeUnwitnessed { now: Ms, pos: PosId, snapshot: av2_closure::regrade::Snapshot },
+    /// `recertify_mates._fleet_owned`: the positions with a debt solve task
+    /// PENDING or LEASED.  Reads the queue; writes nothing.
+    FleetOwned { now: Ms },
+    /// A `DBEvent` of the job itself (the sweep's `BACKED_SWEEP` receipt).
+    Record { now: Ms, kind: String, payload: Value },
+}
+
+impl MaintInput {
+    pub fn now(&self) -> Ms {
+        match self {
+            MaintInput::Ascent { now, .. }
+            | MaintInput::ClearReachable { now, .. }
+            | MaintInput::MarkReachable { now, .. }
+            | MaintInput::Regrade { now, .. }
+            | MaintInput::RevokeUnwitnessed { now, .. }
+            | MaintInput::FleetOwned { now }
+            | MaintInput::Record { now, .. } => *now,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MaintOutput {
+    Ascent {
+        changed: u64,
+        processed: u64,
+        guard: Option<&'static str>,
+    },
+    Cleared(u64),
+    Marked(Vec<PosId>),
+    Regraded(av2_closure::regrade::RegradeOutcome),
+    /// The positions a revocation reopened (`None`: the row had changed).
+    Revoked(Option<usize>),
+    Fleet(Vec<u64>),
+    Recorded,
+}
+
+fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
+    move |id: PosId| g.fen(id).map(|f| Key::of_canonical_fen(&f).to_hex()).unwrap_or_else(|| format!("id:{}", id.0))
+}
+
+fn opaque(kind: &str, data: &Value) -> Fact {
+    Fact::Opaque(av2_facts::Opaque { kind: kind.into(), data: av2_facts::RawJson(data.to_string()) })
+}
+
+impl PipelineRules {
+    /// The writer half of [`MaintInput`].
+    pub(crate) fn maint_step(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        input: &MaintInput,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<MaintOutput, RulesError> {
+        let n = g.len();
+        match input {
+            MaintInput::Ascent { now, seeds, open_only, generation } => {
+                let seeds: Vec<PosId> = seeds.iter().copied().filter(|p| p.0 < n).collect();
+                let mut rec = Recorder::default();
+                let (report, purchases) = {
+                    let mut pc = ProofCalls::new(&mut rec);
+                    let mut buyer = self.queue.quality_buyer(*now);
+                    let r = {
+                        let mut env = AscentEnv { cfg: &self.cfg, effects: &mut pc, tasks: &mut buyer, loops: &mut self.loops };
+                        let opts = AscentOpts { max_plies: None, open_only: *open_only, generation: *generation };
+                        backup_backed_evals(g, &seeds, opts, &mut env)?
+                    };
+                    calls.extend(pc.calls);
+                    (r, buyer.finish_fact())
+                };
+                facts.extend(purchases);
+                {
+                    let key = key_of(g);
+                    for c in &rec.closed {
+                        facts.push(crate::projection::closure_fact(c, &key));
+                    }
+                    facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
+                }
+                self.closures(g, &rec, *now, facts);
+                let guard = report.guard.map(GuardReason::v1);
+                Ok(MaintOutput::Ascent { changed: report.changed, processed: report.processed, guard })
+            }
+            MaintInput::ClearReachable { ids, .. } => {
+                let mut cleared = 0;
+                for &id in ids.iter().filter(|p| p.0 < n) {
+                    let mut c = g.core(id);
+                    if c.flag(av2_model::record::F_REACHABLE) {
+                        c.set_flag(av2_model::record::F_REACHABLE, false);
+                        g.put_core(id, c)?;
+                        cleared += 1;
+                    }
+                }
+                Ok(MaintOutput::Cleared(cleared))
+            }
+            MaintInput::MarkReachable { ids, .. } => {
+                let mut marked = Vec::new();
+                for &id in ids.iter().filter(|p| p.0 < n) {
+                    let mut c = g.core(id);
+                    if !c.flag(av2_model::record::F_REACHABLE) {
+                        c.set_flag(av2_model::record::F_REACHABLE, true);
+                        g.put_core(id, c)?;
+                        marked.push(id);
+                    }
+                }
+                Ok(MaintOutput::Marked(marked))
+            }
+            MaintInput::Regrade { now, regrade } => {
+                if regrade.pos.0 >= n {
+                    return Err(RulesError::Rejected(format!("no position {}", regrade.pos)));
+                }
+                let mut out = av2_closure::Out::default();
+                let o = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    av2_closure::regrade::apply_mate_regrade(g, env, out, regrade)
+                })?;
+                Ok(MaintOutput::Regraded(o))
+            }
+            MaintInput::RevokeUnwitnessed { now, pos, snapshot } => {
+                if pos.0 >= n {
+                    return Err(RulesError::Rejected(format!("no position {pos}")));
+                }
+                // The compare-and-swap of the command: only the row it read.
+                if av2_closure::regrade::Snapshot::of(&*g, *pos) != *snapshot {
+                    return Ok(MaintOutput::Revoked(None));
+                }
+                let mut out = av2_closure::Out::default();
+                let rep = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    av2_closure::revoke::revoke_closure(g, env, out, *pos, "mate-witness-unrecoverable", true, false)
+                })?;
+                Ok(MaintOutput::Revoked(Some(rep.revoked.len())))
+            }
+            MaintInput::FleetOwned { .. } => {
+                use av2_queue::{SolveState, consts::ARM_DEBT};
+                let mut v: Vec<u64> = self
+                    .queue
+                    .solves()
+                    .filter(|s| s.arm == ARM_DEBT && matches!(s.state, SolveState::Pending | SolveState::Leased))
+                    .map(|s| s.pos)
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                Ok(MaintOutput::Fleet(v))
+            }
+            MaintInput::Record { kind, payload, .. } => {
+                facts.push(opaque(kind, payload));
+                Ok(MaintOutput::Recorded)
+            }
+        }
+    }
+
+    /// A closure door run as the commands run it (no ingest context: source
+    /// `NONE`, no provenance), with its events, intents, closures and proof
+    /// calls handled as for a solver result (`pipeline::solve`).
+    fn with_door<T>(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        now: Ms,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+        out: &mut av2_closure::Out,
+        door: impl FnOnce(&mut dyn GraphWrite, &mut av2_rules::climb::ClimbEnv, &mut av2_closure::Out) -> av2_closure::Result<T>,
+    ) -> Result<T, RulesError> {
+        let attribution = Attribution::default();
+        let mut rec = Recorder::default();
+        let r = {
+            let mut pc = ProofCalls::new(&mut rec);
+            let mut buyer = self.queue.quality_buyer(now);
+            let mut z = av2_prepare::FsfZeroing;
+            let r = {
+                let mut env = av2_rules::climb::ClimbEnv {
+                    cfg: &self.cfg,
+                    effects: &mut pc,
+                    zeroing: &mut z,
+                    tasks: &mut buyer,
+                    loops: &mut self.loops,
+                    attribution: &attribution,
+                };
+                door(g, &mut env, out).map_err(|e| match e {
+                    av2_closure::DoorError::Graph(g) => RulesError::Graph(g),
+                    other => RulesError::Rejected(other.to_string()),
+                })?
+            };
+            calls.extend(pc.calls);
+            facts.extend(buyer.finish_fact());
+            r
+        };
+        self.apply_intents(g, out, None, now, facts);
+        {
+            let key = key_of(g);
+            for c in &rec.closed {
+                facts.push(crate::projection::closure_fact(c, &key));
+            }
+            for e in &out.events {
+                facts.push(opaque(e.kind, &e.payload));
+            }
+            facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
+        }
+        self.closures(g, &rec, now, facts);
+        Ok(r)
+    }
+}
+
+// ------------------------------------------------------------ the host
+
+/// A logged `DBEvent` (the projection's `db_event` row).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoggedEvent {
+    pub id: i64,
+    /// Milliseconds since the epoch.
+    pub ts: i64,
+    pub payload: Value,
+}
+
+/// The event log the jobs read their history from, as v1 reads `DBEvent`:
+/// the sweep's last receipt and the guard frontiers since, the mate
+/// recertifications of a key.
+pub trait EventLog: Send + Sync {
+    /// The newest event of `kind` whose payload has `field`.
+    fn last_with(&self, kind: &str, field: &str) -> Result<Option<LoggedEvent>, String>;
+    /// Events of `kind` with `id > after` (all when `None`) and `from_ts <=
+    /// ts <= until_ts`, in id order.
+    fn since(&self, kind: &str, after: Option<i64>, from_ts: i64, until_ts: i64) -> Result<Vec<LoggedEvent>, String>;
+    /// The time of event `id`, if it exists.
+    fn ts_of(&self, id: i64) -> Result<Option<i64>, String>;
+    /// Payloads of the events of `kind` about `key`.
+    fn payloads_for_key(&self, kind: &str, key: &str) -> Result<Vec<Value>, String>;
+}
+
+/// The relational projection's `db_event` table (`--meta FILE`): v1's
+/// events imported at the cut-over and every event v2 logged since.
+pub struct MetaLog(pub Arc<av2_projection::MetaReader>);
+
+fn row_event(r: &av2_projection::rusqlite::Row<'_>) -> av2_projection::rusqlite::Result<LoggedEvent> {
+    let text: String = r.get(2)?;
+    Ok(LoggedEvent { id: r.get(0)?, ts: r.get(1)?, payload: serde_json::from_str(&text).unwrap_or(Value::Null) })
+}
+
+impl EventLog for MetaLog {
+    fn last_with(&self, kind: &str, field: &str) -> Result<Option<LoggedEvent>, String> {
+        let path = format!("$.{field}");
+        self.0
+            .with(|c| {
+                let mut st = c.prepare_cached(
+                    "SELECT id, ts, payload FROM db_event WHERE kind = ?1 AND json_extract(payload, ?2) IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1",
+                )?;
+                let mut rows = st.query_map(av2_projection::rusqlite::params![kind, path], row_event)?;
+                rows.next().transpose()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn since(&self, kind: &str, after: Option<i64>, from_ts: i64, until_ts: i64) -> Result<Vec<LoggedEvent>, String> {
+        self.0
+            .with(|c| {
+                let mut st = c.prepare_cached(
+                    "SELECT id, ts, payload FROM db_event WHERE kind = ?1 AND ts >= ?2 AND ts <= ?3 AND id > ?4 ORDER BY id",
+                )?;
+                let rows =
+                    st.query_map(av2_projection::rusqlite::params![kind, from_ts, until_ts, after.unwrap_or(i64::MIN)], row_event)?;
+                rows.collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn ts_of(&self, id: i64) -> Result<Option<i64>, String> {
+        self.0
+            .with(|c| {
+                let mut st = c.prepare_cached("SELECT ts FROM db_event WHERE id = ?1")?;
+                let mut rows = st.query_map([id], |r| r.get::<_, i64>(0))?;
+                rows.next().transpose()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn payloads_for_key(&self, kind: &str, key: &str) -> Result<Vec<Value>, String> {
+        self.0
+            .with(|c| {
+                let mut st = c.prepare_cached("SELECT payload FROM db_event WHERE key = ?1 AND kind = ?2")?;
+                let rows = st.query_map(av2_projection::rusqlite::params![key, kind], |r| r.get::<_, String>(0))?;
+                let texts = rows.collect::<Result<Vec<_>, _>>()?;
+                Ok(texts.iter().map(|t| serde_json::from_str(t).unwrap_or(Value::Null)).collect())
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// What a job runs against: the store's reader, the writer, the event log
+/// and the clock.  The service is one host ([`ServiceHost`]); tests use an
+/// in-memory one.
+pub trait Host: Send + Sync {
+    /// `f` on the committed graph.
+    fn read(&self, f: &mut dyn FnMut(&dyn GraphRead));
+    /// One input through the writer, durable when it returns.
+    fn submit(&self, input: MaintInput) -> Result<MaintOutput, String>;
+    /// A backup is copying the store: start no input.
+    fn backup_running(&self) -> bool {
+        false
+    }
+    fn log(&self) -> Option<&dyn EventLog> {
+        None
+    }
+    fn now_ms(&self) -> i64;
+    /// Sleep `d` unless asked to stop; false when stopping.
+    fn sleep(&self, d: Duration, stop: &AtomicBool) -> bool;
+}
+
+/// `f` on the committed graph, returning its value.
+pub fn read<R>(host: &dyn Host, f: impl FnOnce(&dyn GraphRead) -> R) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    host.read(&mut |g| {
+        if let Some(f) = f.take() {
+            out = Some(f(g));
+        }
+    });
+    out.expect("Host::read calls its closure once")
+}
+
+pub fn wall_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Sleep in short steps so that a stop is seen within a second.
+pub fn sleep_unless_stopped(d: Duration, stop: &AtomicBool) -> bool {
+    let end = Instant::now() + d;
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= end {
+            return true;
+        }
+        std::thread::sleep((end - now).min(Duration::from_secs(1)));
+    }
+    false
+}
+
+type Svc = crate::Service<crate::pipeline::PipelineInput, crate::pipeline::PipelineOutput>;
+
+/// The running service as a host.
+pub struct ServiceHost {
+    svc: std::sync::Weak<Svc>,
+    reader: av2_store::Reader,
+    log: Option<MetaLog>,
+}
+
+impl ServiceHost {
+    pub fn new(svc: &Arc<Svc>, meta: Option<Arc<av2_projection::MetaReader>>) -> ServiceHost {
+        ServiceHost { svc: Arc::downgrade(svc), reader: svc.reader(), log: meta.map(MetaLog) }
+    }
+}
+
+impl Host for ServiceHost {
+    fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
+        self.reader.read(|v| f(v));
+    }
+    fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
+        let svc = self.svc.upgrade().ok_or("service stopped")?;
+        match svc.submit_wait(crate::pipeline::PipelineInput::Maint(Box::new(input)))?.output {
+            crate::pipeline::PipelineOutput::Maint(o) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    }
+    fn backup_running(&self) -> bool {
+        self.svc.upgrade().is_some_and(|s| s.backup_running())
+    }
+    fn log(&self) -> Option<&dyn EventLog> {
+        self.log.as_ref().map(|l| l as &dyn EventLog)
+    }
+    fn now_ms(&self) -> i64 {
+        wall_ms()
+    }
+    fn sleep(&self, d: Duration, stop: &AtomicBool) -> bool {
+        sleep_unless_stopped(d, stop)
+    }
+}
+
+// ------------------------------------------------------------ pacing
+
+/// What every job shares while it runs: the stop flag, the pacing of its
+/// writer inputs and its counters.
+pub struct Ctx<'a> {
+    pub host: &'a dyn Host,
+    pub stop: &'a AtomicBool,
+    pub metrics: &'a JobMetrics,
+}
+
+impl Ctx<'_> {
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// One writer input, off the hot path: wait while a backup copies the
+    /// store, submit, then rest at least as long as the input took (the
+    /// writer spends at most half its time on maintenance).
+    pub fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
+        while self.host.backup_running() {
+            if !self.host.sleep(Duration::from_secs(5), self.stop) {
+                return Err("stopping".into());
+            }
+        }
+        if self.stopping() {
+            return Err("stopping".into());
+        }
+        let t = Instant::now();
+        let r = self.host.submit(input);
+        let took = t.elapsed();
+        self.metrics.inputs.inc(1);
+        self.metrics.writer_us.inc(took.as_micros() as u64);
+        self.host.sleep(took.max(Duration::from_millis(1)), self.stop);
+        r
+    }
+}
+
+// ------------------------------------------------------------ schedule
+
+/// When a job runs (systemd timers and cron lines of v1, UTC).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cadence {
+    /// `OnBootSec=first`, `OnUnitActiveSec=every` (from the previous start).
+    Every { first: Duration, every: Duration },
+    /// `OnCalendar=*-*-* HH:MM:00 UTC` / `MM HH * * *`.
+    Daily { hour: u32, minute: u32 },
+}
+
+impl Cadence {
+    /// Parse `HH:MM`.
+    pub fn daily(at: &str) -> Option<Cadence> {
+        let (h, m) = at.split_once(':')?;
+        let (hour, minute) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+        (hour < 24 && minute < 60).then_some(Cadence::Daily { hour, minute })
+    }
+
+    /// Milliseconds from `now_ms` to the next start.  `last_start`: when the
+    /// previous run started (`None` before the first one).
+    pub fn wait_ms(&self, now_ms: i64, started_ms: i64, last_start: Option<i64>) -> i64 {
+        match *self {
+            Cadence::Every { first, every } => {
+                let due = match last_start {
+                    None => started_ms + first.as_millis() as i64,
+                    Some(t) => t + every.as_millis() as i64,
+                };
+                (due - now_ms).max(0)
+            }
+            Cadence::Daily { hour, minute } => {
+                const DAY: i64 = 86_400_000;
+                let target = (hour as i64 * 3600 + minute as i64 * 60) * 1000;
+                let mut wait = (target - now_ms.rem_euclid(DAY)).rem_euclid(DAY);
+                // A run that started this very minute (or a clock step back)
+                // does not run twice.
+                if wait == 0 && last_start.is_some_and(|t| now_ms - t < 60_000) {
+                    wait = DAY;
+                }
+                wait
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ metrics
+
+/// Per-job counters for `/metrics` (`av2_maint_*{job="..."}`).
+#[derive(Default)]
+pub struct JobMetrics {
+    pub runs: Counter,
+    pub failures: Counter,
+    /// Writer inputs sent and the time the writer spent on them.
+    pub inputs: Counter,
+    pub writer_us: Counter,
+    /// Rows the job wrote (backed rows, marks, proofs graded or revoked).
+    pub written: Counter,
+    /// Positions the job looked at.
+    pub checked: Counter,
+    pub running: AtomicBool,
+    pub last_start_ms: AtomicU64,
+    pub last_seconds_ms: AtomicU64,
+    /// The last run's one-line summary (logged and on `/status`).
+    pub last_summary: Mutex<String>,
+}
+
+/// A job's body: one run, its one-line summary or why it failed.
+type RunFn = Box<dyn FnMut(&Ctx) -> Result<String, String> + Send>;
+
+/// One metric family of the jobs: name, type, help, value.
+type Family = (&'static str, &'static str, &'static str, fn(&JobMetrics) -> f64);
+
+/// The jobs' threads and their metrics handles.
+pub type Spawned = (Vec<std::thread::JoinHandle<()>>, Vec<(&'static str, Arc<JobMetrics>)>);
+
+pub struct Job {
+    pub name: &'static str,
+    pub cadence: Cadence,
+    pub metrics: Arc<JobMetrics>,
+    run: RunFn,
+}
+
+impl Job {
+    pub fn new(name: &'static str, cadence: Cadence, run: impl FnMut(&Ctx) -> Result<String, String> + Send + 'static) -> Job {
+        Job { name, cadence, metrics: Arc::new(JobMetrics::default()), run: Box::new(run) }
+    }
+
+    /// One run now (the scheduler's body; tests call it directly).
+    pub fn run_once(&mut self, host: &dyn Host, stop: &AtomicBool) -> Result<String, String> {
+        let m = self.metrics.clone();
+        m.running.store(true, Ordering::Relaxed);
+        m.last_start_ms.store(host.now_ms().max(0) as u64, Ordering::Relaxed);
+        let t = Instant::now();
+        let r = (self.run)(&Ctx { host, stop, metrics: &m });
+        m.last_seconds_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        m.running.store(false, Ordering::Relaxed);
+        m.runs.inc(1);
+        match &r {
+            Ok(s) => *m.last_summary.lock().unwrap() = s.clone(),
+            Err(e) => {
+                m.failures.inc(1);
+                *m.last_summary.lock().unwrap() = format!("failed: {e}");
+            }
+        }
+        r
+    }
+}
+
+/// The Prometheus text of the jobs.
+pub fn metrics_text(jobs: &[(&'static str, Arc<JobMetrics>)]) -> String {
+    let mut s = String::new();
+    let fams: [Family; 9] = [
+        ("av2_maint_runs_total", "counter", "Maintenance runs finished", |m| m.runs.get() as f64),
+        ("av2_maint_failures_total", "counter", "Maintenance runs that failed", |m| m.failures.get() as f64),
+        ("av2_maint_inputs_total", "counter", "Writer inputs sent by maintenance", |m| m.inputs.get() as f64),
+        ("av2_maint_writer_seconds_total", "counter", "Writer time spent on maintenance inputs", |m| m.writer_us.get() as f64 / 1e6),
+        ("av2_maint_written_total", "counter", "Rows maintenance wrote", |m| m.written.get() as f64),
+        ("av2_maint_checked_total", "counter", "Positions maintenance looked at", |m| m.checked.get() as f64),
+        ("av2_maint_running", "gauge", "1 while the job runs", |m| m.running.load(Ordering::Relaxed) as u8 as f64),
+        ("av2_maint_last_start_seconds", "gauge", "Start of the last run (unix time)", |m| {
+            m.last_start_ms.load(Ordering::Relaxed) as f64 / 1e3
+        }),
+        ("av2_maint_last_duration_seconds", "gauge", "Duration of the last run", |m| {
+            m.last_seconds_ms.load(Ordering::Relaxed) as f64 / 1e3
+        }),
+    ];
+    for (name, kind, help, f) in fams {
+        s.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+        for (job, m) in jobs {
+            s.push_str(&format!("{name}{{job=\"{job}\"}} {}\n", f(m)));
+        }
+    }
+    s
+}
+
+/// Run every job on its own thread, on its cadence, until `stop`.  Returns
+/// the threads and the metrics handles.
+pub fn spawn(
+    host: Arc<dyn Host>,
+    jobs: Vec<Job>,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<Spawned> {
+    let mut handles = Vec::new();
+    let mut metrics = Vec::new();
+    let started = host.now_ms();
+    for mut job in jobs {
+        metrics.push((job.name, job.metrics.clone()));
+        let (host, stop) = (host.clone(), stop.clone());
+        handles.push(std::thread::Builder::new().name(format!("av2-maint-{}", job.name)).spawn(move || {
+            let mut last: Option<i64> = None;
+            loop {
+                let wait = job.cadence.wait_ms(host.now_ms(), started, last);
+                if !host.sleep(Duration::from_millis(wait as u64), &stop) {
+                    return;
+                }
+                last = Some(host.now_ms());
+                match job.run_once(&*host, &stop) {
+                    Ok(s) => eprintln!("av2-server: maintenance {}: {s}", job.name),
+                    Err(e) => eprintln!("av2-server: maintenance {} failed: {e}", job.name),
+                }
+            }
+        })?);
+    }
+    Ok((handles, metrics))
+}
+
+// ------------------------------------------------------------ helpers
+
+/// The v1 key of a position (hex), as the events carry it.
+pub fn hex_of(g: &dyn GraphRead, id: PosId) -> String {
+    key_of(g)(id)
+}
+
+/// A v1 key (hex) back to the position, if the store has it.
+pub fn id_of(g: &dyn GraphRead, hex: &str) -> Option<PosId> {
+    let key = Key::from_hex(hex).ok()?;
+    g.lookup(&key.fingerprint())
+}
+
+pub fn chunks<T: Clone>(items: &[T], size: usize) -> Vec<Vec<T>> {
+    items.chunks(size.max(1)).map(|c| c.to_vec()).collect()
+}
