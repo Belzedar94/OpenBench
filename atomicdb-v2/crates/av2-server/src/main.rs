@@ -200,6 +200,12 @@ fn main() {
         // AUTO/FILL leases.  `--no-selector` leaves both off.
         let selector_on = !flag("--no-selector");
         rules.selector = selector_on;
+        // The startup rebuild of the proof tables, in the background (`proof_rebuild`).
+        let rebuild_slot = (!flag("--no-proof-rebuild")).then(|| {
+            let s: av2_server::proof_rebuild::SharedRebuild = Default::default();
+            rules.rebuild = Some(s.clone());
+            s
+        });
         match av2_queue::V1Priority::open(&db) {
             Ok(p) if db.join(av2_model::record::V1PRIO_FILE).exists() => rules.v1prio = Some(Arc::new(p)),
             Ok(_) => eprintln!("av2-server: no v1prio.col: AUTO/FILL leases ordered without v1's stored priorities"),
@@ -223,6 +229,7 @@ fn main() {
                 }),
             );
         }
+        let _rebuild = rebuild_slot.map(|s| av2_server::proof_rebuild::spawn(svc.reader(), proofs.clone(), s));
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();
             let secs = |name: &str, dflt: Duration| arg(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(dflt);
