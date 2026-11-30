@@ -14,6 +14,7 @@
 //!            [--backup-root DIR]   (POST /admin/backup on the --metrics listener, docs/ops.md)
 //!            [--mode hybrid|b|a] [--preparers 6] [--snapshot-secs 600] [--rewind-edges-to N]
 //!            [--catchup-edges 12000] [--statement-timeout 5]
+//!            [--queue-positions-secs 0]   (copy positions of v1's live queue rows the store lacks)
 //! ```
 //!
 //! **Mode (b)** (the default): v1's ingest jobs land through the real
@@ -509,6 +510,14 @@ fn main() {
     // edge reads its child's v1 row, so on a busy disk a smaller batch keeps
     // the poll under --statement-timeout.
     let catchup_edges = a.n("catchup-edges", 12_000).max(100);
+    // Positions referenced by v1's live queue (the rows the cut-over imports:
+    // pending, leased and cancelled tasks, those completed in the last hour,
+    // pending solves) that the store lacks, copied every N seconds (0: off).
+    // v1 creates some positions without an edge and with no job yet (a request
+    // on a new FEN); the structure copy never sees them, and the queue import
+    // refuses rows whose position is missing.
+    let queue_positions_every = a.n("queue-positions-secs", 0);
+    let mut queue_positions_at: Option<Instant> = None;
     // Holes from a cursor written before the horizon rule keep the old timeout.
     let hole_ttl = a.n("hole-secs", 120);
     let hole_max = a.n("hole-max-secs", 6 * 3600);
@@ -904,6 +913,61 @@ fn main() {
                         }
                     }
                 }
+            }
+        }
+        if hybrid
+            && queue_positions_every > 0
+            && !catching
+            && queue_positions_at.is_none_or(|t| t.elapsed().as_secs() >= queue_positions_every)
+        {
+            queue_positions_at = Some(Instant::now());
+            let sql = format!(
+                "COPY (SELECT DISTINCT position_id FROM atomicdb_analysistask WHERE state IN ('PENDING', 'LEASED', 'CANCELLED') OR (state = 'COMPLETED' AND completed >= now() - interval '1 hour') UNION SELECT position_id FROM atomicdb_solvetask WHERE state IN ('PENDING', 'LEASED')) TO STDOUT;\n{}",
+                mark()
+            );
+            match v1.run(&sql) {
+                Ok(p) if p.len() == 1 => {
+                    let mut queued: HashSet<Fingerprint> = input.positions.iter().map(|p| p.fp).collect();
+                    queued.extend(input.edges.iter().map(|e| e.child.fp));
+                    let mut missing: Vec<String> = p[0]
+                        .lines()
+                        .map(str::trim)
+                        .filter(|k| is_hex_key(k))
+                        .filter(|k| {
+                            let fp = Fingerprint::from_hex(k).unwrap();
+                            !queued.contains(&fp) && !reader.read(|v| v.lookup(&fp).is_some())
+                        })
+                        .map(str::to_string)
+                        .collect();
+                    missing.sort();
+                    missing.dedup();
+                    let mut copied = 0usize;
+                    for chunk in missing.chunks(2_000) {
+                        let sql = format!(
+                            "COPY (SELECT {} FROM atomicdb_position WHERE key = ANY(ARRAY[{}])) TO STDOUT;\n{}",
+                            POS_COLS.join(", "),
+                            sql_quote_keys(chunk),
+                            mark()
+                        );
+                        match v1.run(&sql) {
+                            Ok(p) if p.len() == 1 => {
+                                for line in p[0].lines() {
+                                    pgdump::decode_line(line.as_bytes(), &mut rec, &mut scratch).unwrap_or_else(|e| die(&e.to_string()));
+                                    if let (Some(k), Some(d)) = (pcols.get(&rec, "key").map(str::to_string), pos_data(&pcols, &rec)) {
+                                        input.positions.push(PosRef { fp: Fingerprint::from_hex(&k).unwrap(), key: k, data: Some(d) });
+                                        copied += 1;
+                                    }
+                                }
+                            }
+                            _ => eprintln!("queue positions: fetching {} rows failed", chunk.len()),
+                        }
+                    }
+                    if !missing.is_empty() {
+                        tot.seeded += copied as u64;
+                        eprintln!("queue positions: {} referenced by v1's queue and missing here, {copied} copied", missing.len());
+                    }
+                }
+                _ => eprintln!("queue positions: the key query failed"),
             }
         }
         input.cursor = next.json();
