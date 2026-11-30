@@ -143,3 +143,81 @@ fn the_build_graph_hides_positions_created_after_it_started() {
     }
     drop(svc.shutdown());
 }
+
+/// Production's shape (30-Nov): the start position has parents, so the
+/// loader did not give it id 0 and id 0 is another orphan.  The default
+/// campaign's root must be the start position by key (`start_root`), and the
+/// startup rebuild then covers its whole open subtree: one row per expanded
+/// open position and per closed position reached, as `Scope::Below` counts.
+#[test]
+fn the_campaign_root_is_the_start_position_by_key_and_the_rebuild_covers_its_tree() {
+    use av2_model::{Closure, Core, Edge, GraphWrite, Key, Move, Proof, Status};
+    let d = tempfile::tempdir().unwrap();
+    let mut store = Store::create(d.path(), cfg(1 << 16)).unwrap();
+    let fp = |i: u64| Key::from_hex(&format!("{:016x}{:048x}", (i + 7).wrapping_mul(0x9E37_79B9_7F4A_7C15), i)).unwrap().fingerprint();
+    let mut b = store.batch();
+    // id 0: an orphan endgame with two children (what production's id 0 is).
+    let orphan = b.create(fp(1), None, Core::default()).unwrap();
+    let o1 = b.create(fp(2), None, Core::default()).unwrap();
+    let o2 = b.create(fp(3), None, Core::default()).unwrap();
+    b.set_children(orphan, &[Edge { child: o1, mv: Move::parse("e7e5").unwrap() }, Edge { child: o2, mv: Move::parse("e7e6").unwrap() }])
+        .unwrap();
+    // The start position, 20 children, each with 5 grandchildren; every
+    // third grandchild closed.
+    let start = b.create(Key::from_hex(av2_server::pipeline::START_KEY).unwrap().fingerprint(), None, Core::default()).unwrap();
+    let moves = [
+        "a2a3", "b2b3", "c2c3", "d2d3", "e2e3", "f2f3", "g2g3", "h2h3", "a2a4", "b2b4", "c2c4", "d2d4", "e2e4", "f2f4", "g2g4", "h2h4",
+        "b1a3", "b1c3", "g1f3", "g1h3",
+    ];
+    let replies = ["a7a6", "b7b6", "c7c6", "d7d6", "e7e6"];
+    let (mut next, mut kids, mut closed) = (10u64, Vec::new(), 0u64);
+    for mv in moves {
+        let c = b.create(fp(next), None, Core::default()).unwrap();
+        next += 1;
+        let mut grand = Vec::new();
+        for (j, r) in replies.iter().enumerate() {
+            let mut core = Core::default();
+            if (next + j as u64).is_multiple_of(3) {
+                core.set_status(Status::WhiteWin, Closure::Terminal, Proof::None);
+                closed += 1;
+            }
+            let gc = b.create(fp(next * 10 + j as u64), None, core).unwrap();
+            grand.push(Edge { child: gc, mv: Move::parse(r).unwrap() });
+        }
+        b.set_children(c, &grand).unwrap();
+        kids.push(Edge { child: c, mv: Move::parse(mv).unwrap() });
+    }
+    // A position leading back to the start (the start is not an orphan).
+    let back = b.create(fp(999), None, Core::default()).unwrap();
+    b.set_children(back, &[Edge { child: start, mv: Move::parse("g8f6").unwrap() }]).unwrap();
+    b.set_children(start, &kids).unwrap();
+    store.commit(b, &[]).unwrap();
+    let root = store.reader().read(|v| av2_server::pipeline::start_root(v));
+    assert_eq!(root, start);
+    assert_ne!(root, PosId(0), "id 0 is the orphan, not the start position");
+    let slot: SharedRebuild = Default::default();
+    let mut rules = PipelineRules::with_defaults(root);
+    rules.rebuild = Some(slot.clone());
+    let proofs = rules.proofs.clone();
+    let svc: Svc = Service::start(store, rules, ServiceConfig::default()).unwrap();
+    spawn(svc.reader(), proofs.clone(), slot.clone()).join().unwrap();
+    wait_installed(&slot, &svc, 1_000_000);
+    // The start (1) + its 20 expanded children + the closed grandchildren.
+    let expected = 1 + 20 + closed;
+    let rows = slot.lock().unwrap().installed.clone().unwrap().0[0].1;
+    assert_eq!(rows, expected, "{closed} closed grandchildren");
+    // With id 0 as the root (the bug) the table is the orphan's: one row.
+    let wrong = svc.reader().read(|v| {
+        rebuild(
+            v,
+            &av2_proof::Campaign::default_for(1, PosId(0)),
+            av2_proof::gate::GateConfig { enabled: false },
+            Scope::Below(PosId(0)),
+            0,
+        )
+        .0
+        .len()
+    });
+    assert_eq!(wrong, 1);
+    drop(svc.shutdown());
+}

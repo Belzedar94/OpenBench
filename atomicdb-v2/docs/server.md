@@ -101,3 +101,13 @@ minutes**, freed once installed.  The installed table is ~52 MB plus 40 B per
 explicit row (~0.4 to 0.5 GB).  The writer's unit has `MemoryHigh=24G`;
 watch `MemoryCurrent` during the first restart with the rebuild (file pages
 are reclaimed first).
+
+**The campaign root (fixed 30-Nov, after the first live rebuild).**  The
+writer took `PosId(0)` as the default campaign's root.  `av2-load` gives the
+start position id 0 only when it has no parent; production's start position
+has four (edges back into it), so it is id 417,828 and id 0 is an orphan
+endgame: the first live rebuild built that orphan's 352-row subtree and the
+home page showed its numbers.  The root is now the start position by key
+(`pipeline::START_KEY`, v1's `root-white-win` `root_id`; `start_root`), in the
+writer and in the follower, and the selector descends from it and from the
+ACTIVE community campaigns (v1 `ATOMICDB_CAMPAIGN_DESCENT`, default on).

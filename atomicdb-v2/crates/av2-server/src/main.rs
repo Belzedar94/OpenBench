@@ -162,7 +162,9 @@ fn main() {
         perf_dir: arg("--perf-dir").map(std::path::PathBuf::from),
     };
     if arg("--rules").as_deref() == Some("landing") {
-        let root = av2_model::PosId(0);
+        // The default campaign's root: the start position by key (`start_root`).
+        let root = store.reader().read(|v| av2_server::pipeline::start_root(v));
+        eprintln!("av2-server: campaign root (start position) is id {}", root.0);
         // Restart sequence (`av2_server::restart`): the writer's state outside
         // the graph from the newest snapshot plus the frames after it.
         let _projection = open_projection(&store, &db);
@@ -178,7 +180,9 @@ fn main() {
         }
         run_landing(svc);
     } else if arg("--rules").as_deref() == Some("pipeline") || arg("--api").is_some() {
-        let root = av2_model::PosId(0);
+        // The default campaign's root: the start position by key (`start_root`).
+        let root = store.reader().read(|v| av2_server::pipeline::start_root(v));
+        eprintln!("av2-server: campaign root (start position) is id {}", root.0);
         #[allow(unused_mut)]
         let _projection = open_projection(&store, &db);
         let (mut rules, pending, _snapshots) = restored_rules(&db, &store, root, _projection.as_deref());

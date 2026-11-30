@@ -238,7 +238,7 @@ pub fn position_exists(g: &dyn av2_model::GraphRead, key: &str) -> bool {
     position_of(g, key).is_some()
 }
 
-fn position_of(g: &dyn av2_model::GraphRead, key: &str) -> Option<av2_model::PosId> {
+pub fn position_of(g: &dyn av2_model::GraphRead, key: &str) -> Option<av2_model::PosId> {
     let k = av2_model::Key::from_hex(key).ok()?;
     g.lookup(&k.fingerprint())
 }
