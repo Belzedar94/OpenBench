@@ -29,8 +29,9 @@
 # install: the current AV2_META (if any, e.g. left by a rehearsal) moves to
 #   $AV2_CUTOVER_DIR/meta-before-<stamp>.sqlite; the staged file takes its place.
 # check: v1's exact counts of dbevent, closureprovenance and the first
-#   requests against the totals the delta recorded (`av2-projection verify
-#   --recorded`).  Only meaningful once v1 no longer writes.
+#   requests against AV2_META (`av2-projection verify`): events exactly up to
+#   v1's last id, the other two at least v1's.  Only meaningful once v1 no
+#   longer writes.
 #
 # Every step is idempotent: bulk replaces the previous bulk and staged file;
 # a delta can be applied again (a second cut-over attempt) on the same staged
@@ -286,13 +287,20 @@ check)
   [ -f "$AV2_META" ] || die "no $AV2_META"
   out="$AV2_CUTOVER_DIR/projection-check-$(date -u +%Y%m%dT%H%M%SZ).csv"
   mkdir -p "$AV2_CUTOVER_DIR"
+  # Events: exactly v1's rows up to v1's last id (the projector's own events
+  # lie above it).  Provenance and first requests are kept by key and only
+  # grow after the switch: at least v1's rows.
+  {
+    echo "table,rows,max_id"
+    echo "dbevent,$(v1_sql_long "SELECT count(*) FROM atomicdb_dbevent"),$(v1_sql "SELECT coalesce(max(id),0) FROM atomicdb_dbevent")"
+  } > "$out"
   {
     echo "table,rows"
-    echo "dbevent,$(v1_sql_long "SELECT count(*) FROM atomicdb_dbevent")"
     echo "closureprovenance,$(v1_sql_long "SELECT count(*) FROM atomicdb_closureprovenance")"
     echo "requestfirst,$(v1_sql_long "SELECT count(DISTINCT position_id) FROM atomicdb_requestlog")"
-  } > "$out"
-  "$bin" verify --db "$AV2_META" --counts "$out" --recorded
+  } > "$out.ge"
+  "$bin" verify --db "$AV2_META" --counts "$out"
+  "$bin" verify --db "$AV2_META" --counts "$out.ge" --at-least
   ;;
 
 *)

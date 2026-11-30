@@ -646,10 +646,12 @@ pub struct CountCheck {
     pub table: String,
     pub v1: i64,
     pub meta: i64,
+    /// The projection may hold more rows (checked after the switch).
+    pub at_least: bool,
 }
 impl CountCheck {
     pub fn ok(&self) -> bool {
-        self.v1 == self.meta
+        if self.at_least { self.meta >= self.v1 } else { self.v1 == self.meta }
     }
 }
 
@@ -739,6 +741,15 @@ pub fn import_delta(
             st.execute([id])?;
         }
     }
+    // The per-account totals move by the delta's tasks only (old
+    // contribution out, new in, as the projector does), not by a GROUP BY
+    // of the whole history inside the pause.
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS av2_contrib(machine TEXT, delivered_by TEXT, nodes INTEGER, tasks INTEGER, seconds REAL, completed INTEGER);
+         DELETE FROM av2_contrib;
+         INSERT INTO av2_contrib SELECT t.machine, t.delivered_by, -t.nodes_searched, -1, -t.elapsed_seconds, t.completed
+             FROM temp.av2_delta_task d CROSS JOIN task t ON t.id = d.id WHERE t.state = 'COMPLETED';",
+    )?;
     for spec in SPECS {
         let path = dir.join(spec.file);
         if DELTA_UPSERT.contains(&spec.file) {
@@ -771,22 +782,39 @@ pub fn import_delta(
         tx.execute("DELETE FROM task WHERE state IN ('PENDING', 'LEASED') AND id NOT IN (SELECT id FROM temp.av2_delta_task)", [])? as u64;
     {
         let mut st = tx.prepare(
-            "UPDATE notification SET seen = 1 WHERE seen = 0 AND username = ?1 AND id >= ?2 AND id < ?3
+            // A rowid range (`+` keeps the planner off the (username, seen)
+            // index, which would walk all of a large account's unseen rows).
+            "UPDATE notification SET seen = 1 WHERE id >= ?2 AND id < ?3 AND +seen = 0 AND +username = ?1
                  AND id NOT IN (SELECT id FROM temp.av2_unseen)",
         )?;
         for (user, lo, hi) in &changed {
             report.seen_marked += st.execute(rusqlite::params![user, lo, hi])? as u64;
         }
     }
-    tx.execute_batch(RECOMPUTE_CONTRIB)?;
+    // Deleted tasks were open: they never contributed.
     tx.execute_batch(
-        "UPDATE task SET backers = json_array_length(also_requested_by)
+        "INSERT INTO av2_contrib SELECT t.machine, t.delivered_by, t.nodes_searched, 1, t.elapsed_seconds, t.completed
+             FROM temp.av2_delta_task d CROSS JOIN task t ON t.id = d.id WHERE t.state = 'COMPLETED';
+         INSERT INTO contrib_total(machine, delivered_by, nodes, tasks, seconds)
+             SELECT machine, delivered_by, SUM(nodes), SUM(tasks), SUM(seconds) FROM av2_contrib WHERE true GROUP BY machine, delivered_by
+             ON CONFLICT(machine, delivered_by) DO UPDATE SET nodes = nodes + excluded.nodes, tasks = tasks + excluded.tasks,
+                 seconds = seconds + excluded.seconds;
+         INSERT INTO contrib_day(day, machine, delivered_by, nodes, tasks, seconds, first_completed)
+             SELECT completed / 86400000, machine, delivered_by, SUM(nodes), SUM(tasks), SUM(seconds), MIN(CASE WHEN tasks > 0 THEN completed END)
+             FROM av2_contrib WHERE completed IS NOT NULL GROUP BY completed / 86400000, machine, delivered_by
+             ON CONFLICT(day, machine, delivered_by) DO UPDATE SET nodes = nodes + excluded.nodes, tasks = tasks + excluded.tasks,
+                 seconds = seconds + excluded.seconds,
+                 first_completed = CASE WHEN excluded.first_completed IS NOT NULL
+                     THEN MIN(COALESCE(first_completed, excluded.first_completed), excluded.first_completed) ELSE first_completed END;
+         DELETE FROM contrib_total WHERE tasks = 0 AND (machine, delivered_by) IN (SELECT machine, delivered_by FROM av2_contrib);
+         DELETE FROM contrib_day WHERE tasks = 0 AND (machine, delivered_by) IN (SELECT machine, delivered_by FROM av2_contrib);
+         UPDATE task SET backers = json_array_length(also_requested_by)
              WHERE id IN (SELECT id FROM temp.av2_delta_task) AND json_valid(also_requested_by);",
     )?;
     for (stem, v1) in counts {
         let table = table_of(&stem).ok_or_else(|| ImportError::Check(format!("counts.csv: unknown table {stem}")))?;
         let meta = table_rows(&tx, table)?;
-        report.checks.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta });
+        report.checks.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta, at_least: false });
     }
     let bad: Vec<String> = report.checks.iter().filter(|c| !c.ok()).map(|c| format!("{} v1 {} meta {}", c.table, c.v1, c.meta)).collect();
     if !bad.is_empty() {
@@ -800,12 +828,6 @@ pub fn import_delta(
     schema::set(&tx, "import_deltas", &n_deltas.to_string())?;
     for (f, n) in &report.loaded {
         schema::set(&tx, &format!("import_delta:{f}"), &n.to_string())?;
-    }
-    // The totals at the hand-over, for the check after the switch (v1 is
-    // frozen then; the projection has moved on).
-    for t in SPECS.iter().map(|s| s.table).chain(["progress_snapshot"]) {
-        let n = table_rows(&tx, t)?;
-        schema::set(&tx, &format!("import_total:{t}"), &n.to_string())?;
     }
     if opt.dry_run {
         tx.rollback()?;
@@ -893,21 +915,29 @@ fn table_rows(conn: &Connection, table: &str) -> Result<i64, ImportError> {
     Ok(conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
 }
 
-/// Compare v1's counts (`counts.csv`) with the projection: its live tables,
-/// or with `recorded` the totals the last delta recorded at the hand-over
-/// (`import_total:<table>`), for the check after the switch.
-pub fn verify_counts(conn: &Connection, counts: &Path, recorded: bool) -> Result<Vec<CountCheck>, ImportError> {
+/// Compare v1's counts (`counts.csv`: `table,rows[,max_id]`) with the
+/// projection.  With `max_id` only the rows with `id <= max_id` are counted
+/// (events after the switch: the projector's own rows lie above v1's ids).
+/// With `at_least` the projection may hold more rows than v1 (after the
+/// switch, for tables the projector keeps adding to by key).
+pub fn verify_counts(conn: &Connection, counts: &Path, at_least: bool) -> Result<Vec<CountCheck>, ImportError> {
+    let mut rd = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(counts)?;
     let mut out = Vec::new();
-    for (stem, v1) in read_counts(counts)? {
-        let table = table_of(&stem).ok_or_else(|| ImportError::Check(format!("counts.csv: unknown table {stem}")))?;
-        let meta = if recorded {
-            schema::get(conn, &format!("import_total:{table}"))?
-                .and_then(|v| v.parse().ok())
-                .ok_or_else(|| ImportError::Check(format!("no import_total:{table} recorded (no delta imported)")))?
-        } else {
-            table_rows(conn, table)?
+    for rec in rd.records() {
+        let rec = rec?;
+        let stem = rec.get(0).unwrap_or("").trim().to_string();
+        let num = |i: usize| rec.get(i).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.parse::<i64>());
+        let v1 = match num(1) {
+            Some(Ok(n)) => n,
+            _ => return Err(ImportError::Check(format!("{}: {stem}: not a count", counts.display()))),
         };
-        out.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta });
+        let table = table_of(&stem).ok_or_else(|| ImportError::Check(format!("counts.csv: unknown table {stem}")))?;
+        let meta = match num(2) {
+            Some(Ok(max)) => conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE id <= ?1"), [max], |r| r.get(0))?,
+            Some(Err(_)) => return Err(ImportError::Check(format!("{}: {stem}: bad max_id", counts.display()))),
+            None => table_rows(conn, table)?,
+        };
+        out.push(CountCheck { file: format!("{stem}.csv"), table: table.to_string(), v1, meta, at_least });
     }
     Ok(out)
 }

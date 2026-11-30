@@ -3,7 +3,7 @@
 //! ```text
 //! av2-projection import   --csv DIR --db meta.sqlite [--seq N]
 //! av2-projection import-delta --csv DIR --db meta.sqlite --seq N [--counts DIR/counts.csv] [--dry-run]
-//! av2-projection verify   --db meta.sqlite --counts counts.csv [--recorded]
+//! av2-projection verify   --db meta.sqlite --counts counts.csv [--at-least]
 //! av2-projection catch-up --store DIR --db meta.sqlite [--frames-per-tx 512] [--follow] [--poll-ms 500]
 //! av2-projection stats    --db meta.sqlite
 //! av2-projection bench    --dir SCRATCH [--tasks 200000] [--accounts 120] [--machines 300] [--events-per-task 2]
@@ -16,7 +16,7 @@
 //! cut-over's delta (`sql/projection_delta.sql`, v1 quiescent) onto such a
 //! file in one transaction, checks v1's row counts and sets `applied_seq`
 //! (docs/projection.md 7).  `verify` compares v1's counts with the file
-//! (`--recorded`: with the totals the delta recorded at the hand-over).
+//! (`table,rows[,max_id]`; `--at-least`: the file may hold more rows, after the switch).
 //! `catch-up` reads `log/` and `archive/` of a
 //! store directory without opening the store (keys of v2 ids then come only
 //! from `PositionCreated` facts and the import).  `bench` writes a synthetic
@@ -211,7 +211,7 @@ fn cmd_verify(args: &[String]) -> Res {
     let db = PathBuf::from(need(args, "--db")?);
     let counts = PathBuf::from(need(args, "--counts")?);
     let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let checks = av2_projection::import::verify_counts(&c, &counts, flag(args, "--recorded"))?;
+    let checks = av2_projection::import::verify_counts(&c, &counts, flag(args, "--at-least"))?;
     if print_checks(&checks) {
         println!("all {} counts equal", checks.len());
         Ok(())

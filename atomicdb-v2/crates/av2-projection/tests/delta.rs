@@ -199,10 +199,9 @@ fn bulk_then_delta() {
     // Small tables reloaded whole.
     assert_eq!(count(&conn, "SELECT votes FROM campaign WHERE id = 4"), 3);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM worker_ping"), 2);
-    // Hand-over: applied_seq and the recorded totals.
+    // Hand-over: applied_seq.
     let get = |n: &str| av2_projection::schema::get(&conn, n).unwrap();
     assert_eq!(get("applied_seq").as_deref(), Some("99"));
-    assert_eq!(get("import_total:db_event").as_deref(), Some("3"));
     assert_eq!(get("import_deltas").as_deref(), Some("1"));
     drop(conn);
 
@@ -215,12 +214,16 @@ fn bulk_then_delta() {
     assert_eq!(p.applied_seq(), 99);
     drop(p);
 
-    // After the switch: v1's frozen counts against the recorded totals.
-    write(&fx.delta, "counts_after.csv", "table,rows\ndbevent,3\nclosureprovenance,2\nrequestfirst,2\n");
+    // After the switch: v1's frozen counts; events up to v1's last id, the
+    // other two may only have grown.
+    write(&fx.delta, "counts_after.csv", "table,rows,max_id\ndbevent,2,2\n");
     let c = rusqlite::Connection::open(&fx.db).unwrap();
-    assert!(verify_counts(&c, &fx.delta.join("counts_after.csv"), true).unwrap().iter().all(|c| c.ok()));
-    write(&fx.delta, "counts_bad.csv", "table,rows\ndbevent,4\n");
+    assert!(verify_counts(&c, &fx.delta.join("counts_after.csv"), false).unwrap().iter().all(|c| c.ok()));
+    write(&fx.delta, "counts_ge.csv", "table,rows\nclosureprovenance,1\nrequestfirst,2\n");
+    assert!(verify_counts(&c, &fx.delta.join("counts_ge.csv"), true).unwrap().iter().all(|c| c.ok()));
+    write(&fx.delta, "counts_bad.csv", "table,rows\nclosureprovenance,3\n");
     assert!(!verify_counts(&c, &fx.delta.join("counts_bad.csv"), true).unwrap()[0].ok());
+    assert!(!verify_counts(&c, &fx.delta.join("counts_ge.csv"), false).unwrap()[0].ok());
 }
 
 #[test]
