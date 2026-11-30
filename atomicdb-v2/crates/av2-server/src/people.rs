@@ -60,6 +60,11 @@ pub enum PeopleInput {
     /// (`staff` is the session's `is_staff`), `unknown-campaign`,
     /// `bad-action`.
     CampaignAction { now: Ms, campaign: u64, action: String, staff: bool },
+    /// `community_campaign.rotate` (Q-11.3, v1's 10-minute timer): the
+    /// most-voted open campaign on an unsolved root becomes ACTIVE, the
+    /// others PAUSED (`campaign_rotation.rs`): `ok` (`data` is v1's
+    /// summary), `unchanged`.
+    RotateCampaigns { now: Ms },
     /// `views.suggest_opening_name` (`suggest/<key>/`): the `suggested=`
     /// outcome (`moderation::suggestion_message`); `missing` when the
     /// position is not in the tree (v1's 404).
@@ -173,6 +178,7 @@ impl PeopleInput {
             | PeopleInput::ProposeCampaign { now, .. }
             | PeopleInput::VoteCampaign { now, .. }
             | PeopleInput::CampaignAction { now, .. }
+            | PeopleInput::RotateCampaigns { now }
             | PeopleInput::Suggest { now, .. }
             | PeopleInput::Moderate { now, .. }
             | PeopleInput::ReviewFlag { now, .. }
@@ -379,7 +385,7 @@ impl PeopleState {
 
     /// The state change of an op already validated (or replayed); `at` is
     /// the op's time (the rows it creates are stamped with it).
-    fn change(&mut self, at: Ms, op: &MetaOp) {
+    pub(crate) fn change(&mut self, at: Ms, op: &MetaOp) {
         self.names.change(at, op);
         match op {
             MetaOp::CampaignPropose { id, name, root, state, proposed_token, proposed_ip, .. } => {
@@ -510,6 +516,7 @@ impl PeopleState {
                 )
             }
             PeopleInput::CampaignAction { now, campaign, action, staff } => self.campaign_action(g, *now, *campaign, action, *staff),
+            PeopleInput::RotateCampaigns { now } => crate::campaign_rotation::decide(self, g, *now),
             PeopleInput::Alice(r) => crate::alice::decide(&mut self.alice, r),
             PeopleInput::WithLine { .. } => unreachable!("handled above"),
         }

@@ -1,0 +1,15 @@
+# AtomicDB events -> #events (Belzedar Labs), from AtomicDB v2 (30-Nov-2026).
+# Reads v2's projection read-only (events_feed.py); state in
+# /root/events_feed_state.json, webhook in /root/events_webhook.
+[Unit]
+Description=Eventos de AtomicDB a Discord (v2)
+After=network-online.target atomicdb-v2.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/lib/atomicdb-v2-feeds/events_feed.py
+TimeoutStartSec=600
+Nice=10
+MemoryMax=1G

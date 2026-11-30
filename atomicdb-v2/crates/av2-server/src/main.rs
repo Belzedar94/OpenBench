@@ -199,6 +199,7 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         register_projection(&svc, _projection.as_ref());
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
+        let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
@@ -270,6 +271,27 @@ fn start_measurer(
     let m = Arc::new(Measurer::new(svc.reader(), p.reader(), proofs, people, submit));
     eprintln!("av2-server: measuring the hourly capture and the root extremes");
     spawn(m, Arc::new(AtomicBool::new(false))).expect("measure thread")
+}
+
+/// `--rotate-campaigns`: v1's `atomicdb-community-campaign.timer` (Q-11.3,
+/// `campaign_rotation.rs`), a writer input every `--rotate-campaigns-secs`
+/// (default 600).  Only once v2 owns the campaign table (after the cut-over):
+/// while the v1 follower mirrors v1's rows, v1's own timer rotates.
+fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>) -> std::thread::JoinHandle<()> {
+    use av2_server::campaign_rotation::{ROTATE_EVERY, spawn};
+    use av2_server::pipeline::PipelineOutput;
+    let weak = Arc::downgrade(svc);
+    let submit = Box::new(move |i: av2_server::people::PeopleInput| -> Result<av2_server::people::PeopleOutput, String> {
+        let s = weak.upgrade().ok_or("service stopped")?;
+        match s.submit_wait(PipelineInput::People(Box::new(i)))?.output {
+            PipelineOutput::People(o) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    });
+    let every = arg("--rotate-campaigns-secs").and_then(|v| v.parse().ok()).map_or(ROTATE_EVERY, Duration::from_secs);
+    let clock = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
+    eprintln!("av2-server: rotating the community campaign every {} s", every.as_secs());
+    spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
 }
 
 /// The projection's gauges on `/metrics` (`projection.rs`).

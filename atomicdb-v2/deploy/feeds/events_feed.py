@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""AtomicDB events to #events (Belzedar Labs), with anti-spam: v2 sources.
+
+Port of /root/discord_events_feed.py (v1, Django models) to AtomicDB v2,
+30-Nov-2026: the same messages, rules, budget and state file
+(/root/events_feed_state.json), read from v2's projection (``meta.sqlite``,
+read-only) and the writer's ``/explain``.  v2's ``db_event`` ids continue
+v1's, so the cursor carries over.  Run by discord-events-feed.timer every 15
+minutes.  The webhook URL lives in /root/events_webhook (never printed).
+
+Not ported: the "new longest proven mate" record.  It read ``mate_in`` of
+every closed position (~4,000 closures per run); v2's NODE_CLOSED payload
+does not carry it and ``/explain`` per closure is too slow, so the record
+stays sealed at its last value until the payload carries ``mate_in``.
+"""
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import av2meta as m  # noqa: E402
+
+STATE = os.environ.get('EVENTS_FEED_STATE', '/root/events_feed_state.json')
+HOOK_FILE = os.environ.get('EVENTS_WEBHOOK_FILE', '/root/events_webhook')
+DRY_RUN = '--dry-run' in sys.argv
+
+EVENT_BUDGET_PER_RUN = 3       # at most, per 15-minute pass
+SURGE_COOLDOWN_H = 12
+SURGE_FACTOR = 2.0
+DIGEST_HOUR_UTC = 18
+STALE_HOURS = 2                # an older unread backlog is skipped
+EVENTS_PER_RUN = 20000
+NODE_GOAL_STEP = 100 * 10 ** 12
+CLUB_FLOOR = 10 ** 12
+
+COLOR = {'solve': 0xE8A33D, 'campaign': 0x7FA650, 'record': 0xB07FE8,
+         'fleet': 0x4D91D9, 'milestone': 0x8F8A83, 'digest': 0x67615A,
+         'revoke': 0xF03A3A, 'club': 0xD4AF37}
+
+
+def load():
+    try:
+        with open(STATE) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
+def save(s):
+    tmp = STATE + '.tmp'
+    with open(tmp, 'w') as fh:
+        json.dump(s, fh)
+    os.replace(tmp, STATE)
+
+
+def send(kind, title, desc, url=None):
+    e = {'title': title, 'description': desc, 'color': COLOR[kind]}
+    if url:
+        e['url'] = url
+    if DRY_RUN:
+        print('DRY evento [%s] %s | %s | %s' % (kind, title, desc, url or ''))
+        return
+    with open(HOOK_FILE) as fh:
+        hook = fh.read().strip()
+    req = urllib.request.Request(
+        hook, data=json.dumps({'embeds': [e]}).encode(), method='POST',
+        headers={'Content-Type': 'application/json',
+                 'User-Agent': 'atomicdb-events (belzedar.duckdns.org, 2.0)'})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        resp.read()
+    print('evento [%s] %s' % (kind, title))
+
+
+def explore(key):
+    return '%s/atomicdb/explore/%s/' % (m.SITE, key)
+
+
+def utc(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc)
+
+
+def _md(text):
+    for ch in '\\*_~|`>':
+        text = text.replace(ch, '\\' + ch)
+    return text
+
+
+def club_crossings(club_rows, sealed):
+    now_of = {}
+    for club in club_rows:                 # highest club first, exclusive
+        threshold = m.CLUB_BY_SLUG[club['slug']][0]
+        if threshold < CLUB_FLOOR:
+            continue
+        for nodes, _tasks, name in club['members']:
+            now_of.setdefault(name, (threshold, club['label'], club['slug'],
+                                     nodes))
+    new = sorted(((row, name) for name, row in now_of.items()
+                  if sealed is not None and row[0] > sealed.get(name, 0)),
+                 key=lambda item: (-item[0][0], -item[0][3], item[1].lower()))
+    return now_of, new
+
+
+def club_message(new):
+    site = m.SITE + '/atomicdb/clubs/%s/'
+
+    def club(label):
+        return label.replace(' club', ' Club')
+    if len(new) == 1:
+        (threshold, label, slug, nodes), name = new[0]
+        return ('\U0001F389 %s just joined the %s!' % (_md(name), club(label)),
+                '%.1fT engine nodes searched for AtomicDB. Thank you!'
+                % (nodes / 1e12), site % slug)
+    lines = ['**%s** just joined the %s (%.1fT nodes)'
+             % (_md(name), club(label), nodes / 1e12)
+             for (threshold, label, slug, nodes), name in new]
+    return ('\U0001F389 New club members!', '\n'.join(lines) +
+            '\nThank you all!', m.SITE + '/atomicdb/clubs/')
+
+
+def main():
+    conn = m.connect()
+    names = m.Names(conn)
+    now = m.now_ms()
+    state = load()
+    first_run = not state
+    budget = EVENT_BUDGET_PER_RUN
+
+    # ---------- 1) closures of NAMED positions, from the db_event stream
+    last_ev = state.get('last_dbevent', 0)
+    newest = m.one(conn, "SELECT MAX(id) FROM db_event")
+    if first_run:
+        state['last_dbevent'] = newest or 0
+    else:
+        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND kind IN "
+                             "('NODE_CLOSED', 'CLOSURE_REVOKED') "
+                             "ORDER BY id LIMIT 1", last_ev)
+        if oldest is not None and now - oldest > STALE_HOURS * 3600_000:
+            print('saltado: sin leer desde %s, cursor %d -> %d' % (
+                utc(oldest).strftime('%Y-%m-%d %H:%M'), last_ev, newest or 0))
+            last_ev = newest or last_ev
+            state['last_dbevent'] = last_ev
+        evs = conn.execute(
+            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND kind "
+            "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
+            (last_ev, EVENTS_PER_RUN)).fetchall()
+        for ev_id, kind, key, payload in evs:
+            state['last_dbevent'] = ev_id
+            if not key:
+                try:
+                    key = json.loads(payload or '{}').get('key') or ''
+                except ValueError:
+                    key = ''
+            if not key:
+                continue
+            name = names.named(key)
+            if not name:
+                continue
+            if kind == 'CLOSURE_REVOKED' and budget > 0:
+                send('revoke', '%s: closure revoked' % name,
+                     'New evidence contradicted the previous verdict; the '
+                     'position is open again. That is the system working.',
+                     explore(key))
+                budget -= 1
+            elif kind == 'NODE_CLOSED' and budget > 0:
+                pos = m.explain(key)
+                if pos is None:
+                    try:
+                        pos = json.loads(payload or '{}')
+                    except ValueError:
+                        pos = {}
+                if (pos.get('status') or 'UNKNOWN') == 'UNKNOWN':
+                    continue   # reopened since (v1 read the row as it is now)
+                mate = (' (mate in %d plies)' % pos['mate_in']
+                        if pos.get('mate_in') else '')
+                send('solve', '%s is SOLVED: %s' % (name, pos['status']),
+                     'Proven via %s%s.' % (pos.get('closure'), mate),
+                     explore(key))
+                budget -= 1
+
+    # ---------- 1b) the start position's record (Torom, 1-Nov-2026)
+    row = conn.execute("SELECT best_value, best_status, best_at "
+                       "FROM root_extreme WHERE key = ?",
+                       (m.START_KEY,)).fetchone()
+    if row is not None:
+        best_value, best_status, best_at = row
+        announced = state.get('start_best')
+        rose = announced is not None and best_value > announced
+        if rose and budget > 0:
+            send('record',
+                 'New record for the start position: %s'
+                 % m.value_text(best_value, best_status),
+                 'Up from %s, the record since %s UTC. The roots page has the '
+                 'history.' % (m.value_text(announced,
+                                            state.get('start_best_status',
+                                                      'UNKNOWN')),
+                               state.get('start_best_at', '?')),
+                 m.SITE + '/atomicdb/roots/')
+            budget -= 1
+            seal = True
+        elif rose:
+            seal = False      # no room left this run: the next one announces it
+        else:
+            seal = best_value != announced
+        if seal:
+            state['start_best'] = best_value
+            state['start_best_status'] = best_status
+            state['start_best_at'] = utc(best_at).strftime('%Y-%m-%d %H:%M')
+
+    # ---------- 2) campaign transitions
+    snap = state.get('campaigns', {})
+    fresh = {}
+    for cid, cname, cstate, proposed_by, votes, root in conn.execute(
+            "SELECT id, name, state, proposed_by, votes, root_key "
+            "FROM campaign ORDER BY id"):
+        fresh[str(cid)] = cstate
+        old = snap.get(str(cid))
+        if first_run or old == cstate:
+            continue
+        title = cname or ('campaign %d' % cid)
+        if cstate == 'PROPOSED' and old is None and budget > 0:
+            who = (' by %s' % proposed_by) if proposed_by else ''
+            send('campaign', 'Campaign proposed: %s' % title,
+                 'Proposed%s — vote for it on the proposals page: '
+                 '%s/atomicdb/campaigns/' % (who, m.SITE), explore(root))
+            budget -= 1
+        elif cstate == 'ACTIVE' and budget > 0:
+            send('campaign', 'Campaign ACTIVE: %s' % title,
+                 'The solver is now digging this line with %d votes behind '
+                 'it.' % (votes or 0), explore(root))
+            budget -= 1
+        elif cstate == 'DONE' and budget > 0:
+            send('campaign', 'Campaign completed: %s' % title,
+                 'Its root is closed. Thanks to everyone who voted and '
+                 'lent cores.', explore(root))
+            budget -= 1
+    state['campaigns'] = fresh
+
+    # ---------- 3) fleet surge (hysteresis + cooldown)
+    an10 = m.completed_since(conn, now - 600_000)
+    samples = (state.get('an10_samples', []) + [an10])[-96:]
+    state['an10_samples'] = samples
+    med = sorted(samples)[len(samples) // 2] if samples else 0
+    last_surge = state.get('last_surge_ts', 0)
+    if (not first_run and len(samples) >= 24 and med >= 5
+            and an10 >= SURGE_FACTOR * med
+            and (now / 1000 - last_surge) > SURGE_COOLDOWN_H * 3600
+            and budget > 0):
+        send('fleet', 'The fleet is surging',
+             '%d analyses in the last 10 minutes (recent norm: ~%d). '
+             'Someone plugged in serious hardware — thank you, whoever you '
+             'are.' % (an10, med))
+        state['last_surge_ts'] = now / 1000
+        budget -= 1
+
+    # ---------- 4) totals from the hourly progress capture
+    last = (m.snapshots(conn) or [None])[0]
+    total = (last or {}).get('positions_total') or 0
+
+    # ---------- 4b) node goals, every 100T engine nodes
+    if last is not None:
+        reached = (last.get('engine_nodes_total') or 0) // NODE_GOAL_STEP
+        sealed = state.get('node_goal')
+        if sealed is None or reached < sealed:
+            state['node_goal'] = reached
+        elif reached > sealed and budget > 0:
+            send('milestone', '%dT nodes searched' % (reached * 100),
+                 'AtomicDB has now searched %.1fT engine nodes in total. '
+                 'Thanks to everyone lending cores.'
+                 % (last['engine_nodes_total'] / 1e12))
+            state['node_goal'] = reached
+            budget -= 1
+
+    # ---------- 4c) node clubs per account, 1T upward (first run seals)
+    try:
+        sealed = state.get('club_of')
+        now_of, new = club_crossings(m.clubs(conn), sealed)
+        if sealed is None:
+            if now_of:            # an empty read must not seal 'nobody'
+                state['club_of'] = {n: row[0] for n, row in now_of.items()}
+                print('clubes sellados: %d cuentas' % len(now_of))
+        elif new and budget > 0:
+            send('club', *club_message(new))
+            for row, name in new:
+                sealed[name] = row[0]
+            budget -= 1
+    except Exception as exc:          # the rest of the feed must still run
+        print('clubes: error %r' % (exc,))
+
+    # ---------- 5) daily digest (one a day, fixed hour, only with activity)
+    now_dt = utc(now)
+    today = now_dt.strftime('%Y-%m-%d')
+    if (not first_run and now_dt.hour >= DIGEST_HOUR_UTC
+            and state.get('last_digest') != today):
+        day_ago = now - m.DAY_MS
+        d_analyses = m.completed_since(conn, day_ago)
+        d_closed, nodes_text = 0, ''
+        if last is not None:
+            before = (m.snapshots(conn, before=last['bucket_start'] - m.DAY_MS)
+                      or [None])[0]
+            if before is not None:
+                d_closed = max(0, (last.get('positions_closed') or 0)
+                               - (before.get('positions_closed') or 0))
+                day = ((last.get('engine_nodes_total') or 0)
+                       - (before.get('engine_nodes_total') or 0))
+                nodes_text = ' · %.1fT nodes searched (%.1fT in total)' % (
+                    day / 1e12, (last.get('engine_nodes_total') or 0) / 1e12)
+        d_served = m.one(conn, "SELECT COUNT(*) FROM notification "
+                               "WHERE created >= ?", day_ago) or 0
+        if d_analyses >= 50:
+            send('digest', 'Today in AtomicDB',
+                 '%s analyses served · %s positions proven · %s visitor '
+                 'requests delivered · %s positions in the tree%s'
+                 % (format(d_analyses, ','), format(d_closed, ','),
+                    format(d_served, ','), format(total, ','), nodes_text))
+        state['last_digest'] = today
+
+    if DRY_RUN:
+        print('DRY state: cursor %s -> %s' % (last_ev, state.get('last_dbevent')))
+        return
+    save(state)
+    if first_run:
+        print('estado inicial sellado')
+
+
+if __name__ == '__main__':
+    main()
