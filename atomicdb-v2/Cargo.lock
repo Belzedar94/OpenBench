@@ -307,6 +307,7 @@ dependencies = [
  "crc32fast",
  "csv",
  "hex",
+ "mimalloc",
  "rusqlite",
  "serde",
  "serde_json",
