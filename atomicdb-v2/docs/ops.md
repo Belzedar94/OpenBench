@@ -307,13 +307,13 @@ deploy/scripts/cutover.sh --execute       # asks "yes"; --yes for unattended
 
 | Step | What | Expected time |
 |---|---|---|
-| 0 | projection, **before the pause**: `projection-import.sh refresh-until` (the delta of step 5b on the live v1, committed; repeated until one takes under a minute) | PROJ_STEP0 |
+| 0 | projection, **before the pause**: `projection-import.sh refresh-until` (the delta of step 5b on the live v1, committed; repeated until one takes under a minute) | one refresh: ~N x 3.5 min after a bulk N hours old, then under a minute (projection.md 7.1); before the pause |
 | 1 | nginx -> `maint-v1`: reads on v1, writes 503 | seconds |
 | 2 | v1's other writers stop (`V1_OTHER_WRITERS`: selector, planner, the timers that write), then v1 drains: open `IngestJob`s and `PropagationSeed`s to 0, its ingest units and drainer still running | the queue's tail: the baseline's p99 is ~30 s |
 | 3 | the ingest units and the drainer stop (`V1_INGEST_UNITS`); which units were active is recorded | seconds |
 | 4 | v1's marks: max ids of `ingestjob`, `analysistask`, `edge`, `dbevent` (primary-key reads) | ms |
 | 5 | the follower's cursor (`av2-ops follow-cursor`: `edge`, `job`, `event`) reaches the marks | seconds (it polls every 2 s) |
-| 5b | projection, **in the pause**: `projection-import.sh delta --seq <follower's last_seq>` (rows changed since step 0, v1's exact counts) into the staged file in one transaction, then `install` as `AV2_META` (the old file to `cutover/meta-before-*`), before the writer starts; a failure aborts like steps 2-6 | PROJ_STEP5B |
+| 5b | projection, **in the pause**: `projection-import.sh delta --seq <follower's last_seq>` (rows changed since step 0, v1's exact counts) into the staged file in one transaction, then `install` as `AV2_META` (the old file to `cutover/meta-before-*`), before the writer starts; a failure aborts like steps 2-6 | ~30-60 s: delta export ~11 s measured on production for a 5-minute window, import ~20-40 s |
 | 6 | the follower stops, `atomicdb-v2` starts on the same store (recovery: well under a second), then the record `cutover/cutover-<stamp>.json` (+ `latest.json`): v2's `last_seq` (the rollback's starting point: the follower's frames, whose `SearchLanded` facts carry v1's job payloads, are all before it), the marks, the units | seconds |
 | 6a | v1's queue (docs/queue.md 15): `v1-queue-export.sh` (read-only; one sequential scan of `atomicdb_analysistask`, ~3.5 GB), `av2-queue-import --dry-run` then the import into the stopped store (`Delta::Reset` + v1's rows, verified through the restart load), v1's live PENDING/LEASED counts compared with the imported ones (abort if different); files in `cutover/queue-<stamp>/`. Needs `<store>/v1prio.col` (preflight) | the export's scan (tens of seconds) + a few seconds
 | 7 | nginx -> `v2`, checked through nginx | seconds |

@@ -466,7 +466,24 @@ during the nightly `pg_dump`):
 | `atomicdb_backlogitem` | 454k | 75 MB | 204 MB | whole in every delta (70 MB of CSV) |
 | the other 20 small tables | < 30k each | | | |
 
-PROJ_TIMINGS_PLACEHOLDER
+**Durations.**
+
+| Part | Where | Measured | Expected at the cut-over |
+|---|---|---|---|
+| bulk export (`projection_bulk.sql`) | live v1, before the pause | not timed whole yet (the nightly dump ran past 09:45); extrapolated from samples taken during the dump: tasks 60k rows/s, events 109k rows/s, so ~12 min | the same; ~12 GB of CSV in `$AV2_V1_EXPORT/bulk` |
+| bulk import (`av2-projection import`, ~68M rows) | the box, before the pause | 9.8M rows (1/7 of production, synthetic, production's row shapes) in 244-546 s on the tower, whose disks other builds were saturating: 18-40k rows/s | 30-60 min; staged file ~18 GB (2.6 GB at 1/7) |
+| delta export, ~5 min of changes | in the pause | **11.4 s** on production, read-only, 30-Nov 08:51: 9.7k tasks, 10.8k events, 9.1k provenance probes (1.1 s warm), unseen blocks 4.4 s (1 block changed, 19k ids), 0.5k notifications, 3.1k first requests, small tables 3 s (`backlogitem` 70 MB), counts 2.2 s | ~10-20 s |
+| delta import (`import-delta`) | in the pause | 18-19 s on the 1/7 file, mostly reloading `backlogitem` (454k rows) | ~20-40 s |
+| `refresh` | live v1, before the pause | one provenance probe per position closed since the watermark: 1.7 ms each cold (100k probes = 170 s during the dump), plus 4 s for the unseen blocks | the first refresh after a bulk N hours old costs ~N x 3.5 min; the next one, a minute or less |
+
+The first test, with a 30-minute margin and every unseen id exported,
+took 332 s during the nightly dump. That led to the refresh step, the
+two-minute margin and the unseen blocks.
+
+So the pause gains **~30-60 s** for the projection, between the follower
+catching up (step 5) and the writer's start (step 6). Run `bulk` a few
+hours before. `cutover.sh` refreshes on its own before the pause, and a
+manual `refresh` shortly before shortens that step.
 
 ## 8. Numbers
 
