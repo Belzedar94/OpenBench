@@ -27,6 +27,7 @@ pub mod people;
 pub mod perf;
 pub mod pipeline;
 pub mod projection;
+pub mod proof_rebuild;
 pub mod queue_import;
 pub mod reconcile;
 pub mod recovery;

@@ -257,6 +257,8 @@ pub struct PipelineRules {
     /// v1's stored priorities (`<store>/v1prio.col`): the AUTO/FILL lease
     /// order and the tombstones the queue reads through `GraphEnv`.
     pub v1prio: Option<Arc<av2_queue::V1Priority>>,
+    /// The background startup rebuild of the proof tables (`proof_rebuild`).
+    pub rebuild: Option<crate::proof_rebuild::SharedRebuild>,
 }
 
 /// See `PipelineRules::publish`.
@@ -276,6 +278,7 @@ impl PipelineRules {
             claim_book: av2_closure::claims::ClaimBook::new(),
             selector: false,
             v1prio: None,
+            rebuild: None,
         }
     }
 
@@ -1156,11 +1159,13 @@ impl Rules for PipelineRules {
             publish(&self.queue, seq);
         }
         let Some((calls, now)) = self.pending.pop_front() else { return };
-        if calls.is_empty() {
-            return;
+        if !calls.is_empty() {
+            let mut p = self.proofs.write().unwrap();
+            p.after_batch(committed, &calls, seq, now as f64 / 1000.0);
         }
-        let mut p = self.proofs.write().unwrap();
-        p.after_batch(committed, &calls, seq, now as f64 / 1000.0);
+        if let Some(slot) = &self.rebuild {
+            crate::proof_rebuild::on_commit(slot, &self.proofs, committed, &calls, seq, now as f64 / 1000.0);
+        }
     }
 
     fn abandoned(&mut self) {

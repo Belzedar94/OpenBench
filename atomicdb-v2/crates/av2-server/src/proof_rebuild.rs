@@ -1,0 +1,169 @@
+//! The startup rebuild of the proof tables (D5, docs/proofs-perf.md /
+//! docs/server.md "Proof tables at start").
+//!
+//! Proof numbers live in memory (owner decision D5): the writer keeps them
+//! current from each batch's proof calls (`Proofs::after_batch`), but after a
+//! start the tables are empty, so the root shows PN 1 / DN 1 and the pn
+//! selector (`selector.rs`) has nothing to descend until landings have
+//! rebuilt them piece by piece.  This module rebuilds each active campaign's
+//! table from scratch (`av2_proof::rebuild::rebuild`, scope: the campaign
+//! root's open subtree, stored numbers gate-off) **in the background**, so the
+//! writer serves at once:
+//!
+//! 1. before the build reads anything, the slot starts *collecting*: every
+//!    batch's proof calls committed from then on are kept (`after_commit`);
+//! 2. a thread rebuilds over [`LiveGraph`], the committed graph read one
+//!    record at a time (each read consistent; the whole walk is not one
+//!    snapshot, which is why step 1 exists);
+//! 3. the next commit after the build finishes installs the tables
+//!    (`Proofs::set_table`) and replays the collected calls on the committed
+//!    graph (`Proofs::after_batch`), so every position written while the build
+//!    ran is refreshed with its ancestors, as the incremental path would have.
+//!
+//! Until the install the tables are the incremental ones (empty after a start,
+//! then whatever the landings refreshed): the selector descends those, so it
+//! mints less well for a few minutes but does not stop.
+
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, PosId};
+use av2_proof::rebuild::{RebuildReport, Scope};
+use av2_proof::{ProofTable, SharedProofs};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// The committed graph through a store reader, one consistent read per call,
+/// limited to the positions that existed when it was made (`n`): the build
+/// sizes its arrays from `len`, and positions created while it runs are
+/// hidden (the batches that created them are among the replayed calls).
+pub struct LiveGraph(pub av2_store::Reader, pub u64);
+
+impl LiveGraph {
+    pub fn new(reader: av2_store::Reader) -> LiveGraph {
+        let n = reader.read(|v| v.len());
+        LiveGraph(reader, n)
+    }
+}
+
+impl GraphRead for LiveGraph {
+    fn len(&self) -> u64 {
+        self.1
+    }
+    fn core(&self, id: PosId) -> Core {
+        self.0.read(|v| v.core(id))
+    }
+    fn ext(&self, id: PosId) -> Option<Ext> {
+        self.0.read(|v| v.ext(id))
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        let got = self.0.read(|v| {
+            let mut t = Vec::new();
+            v.children(id, &mut t);
+            t
+        });
+        out.extend(got.into_iter().filter(|e| e.child.0 < self.1));
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        let got = self.0.read(|v| {
+            let mut t = Vec::new();
+            v.parents(id, &mut t);
+            t
+        });
+        out.extend(got.into_iter().filter(|p| p.0 < self.1));
+    }
+    fn lookup(&self, fp: &Fingerprint) -> Option<PosId> {
+        self.0.read(|v| v.lookup(fp)).filter(|p| p.0 < self.1)
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        self.0.read(|v| v.fen(id))
+    }
+    fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
+        self.0.read(|v| v.blob(r))
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.0.read(|v| v.claims_on_edges())
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        let got = self.0.read(|v| {
+            let mut t = Vec::new();
+            v.claims(parent, &mut t);
+            t
+        });
+        out.extend(got);
+    }
+}
+
+/// One finished campaign table.
+pub struct Built {
+    pub campaign: u32,
+    pub table: ProofTable,
+    pub report: RebuildReport,
+    pub secs: f64,
+}
+
+/// One committed batch's proof calls, its sequence number and its time.
+pub type CommittedCalls = (Vec<Vec<PosId>>, u64, f64);
+
+/// What the writer and the build thread share.
+#[derive(Default)]
+pub struct RebuildSlot {
+    /// Proof calls of the batches committed since the build started.
+    pub collecting: Option<Vec<CommittedCalls>>,
+    /// The tables, once built (installed by the next commit).
+    pub ready: Option<Vec<Built>>,
+    /// Set once installed: (rows per campaign, calls replayed).
+    pub installed: Option<(Vec<(u32, u64)>, usize)>,
+}
+
+pub type SharedRebuild = Arc<Mutex<RebuildSlot>>;
+
+/// Called by the writer after each commit (`PipelineRules::after_commit`),
+/// after the batch's own incremental refresh: keep the batch's calls while
+/// collecting, and install the tables if they are ready.
+pub fn on_commit(slot: &SharedRebuild, proofs: &SharedProofs, committed: &dyn GraphRead, calls: &[Vec<PosId>], seq: u64, now: f64) {
+    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = s.collecting.as_mut()
+        && !calls.is_empty()
+    {
+        c.push((calls.to_vec(), seq, now));
+    }
+    let Some(built) = s.ready.take() else { return };
+    let collected = s.collecting.take().unwrap_or_default();
+    let t = Instant::now();
+    let mut p = proofs.write().unwrap_or_else(|e| e.into_inner());
+    let mut rows = Vec::new();
+    for b in built {
+        rows.push((b.campaign, b.report.rows));
+        p.set_table(b.campaign, b.table);
+    }
+    for (calls, seq, now) in &collected {
+        p.after_batch(committed, calls, *seq, *now);
+    }
+    eprintln!(
+        "av2-server: proof tables installed ({rows:?} rows), {} batches of proof calls replayed in {:.2} s",
+        collected.len(),
+        t.elapsed().as_secs_f64()
+    );
+    s.installed = Some((rows, collected.len()));
+}
+
+/// Start collecting and spawn the build of every active campaign's table.
+pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuild) -> std::thread::JoinHandle<()> {
+    slot.lock().unwrap().collecting = Some(Vec::new());
+    let campaigns: Vec<av2_proof::Campaign> = proofs.read().unwrap().campaigns.iter().filter(|c| c.active).cloned().collect();
+    std::thread::Builder::new()
+        .name("av2-proof-rebuild".into())
+        .spawn(move || {
+            let g = LiveGraph::new(reader);
+            let seq = g.0.applied_seq();
+            let mut out = Vec::new();
+            for c in &campaigns {
+                let t = Instant::now();
+                let (table, report) =
+                    av2_proof::rebuild::rebuild(&g, c, av2_proof::gate::GateConfig { enabled: false }, Scope::Below(c.root), seq);
+                let secs = t.elapsed().as_secs_f64();
+                eprintln!("av2-server: proof table of campaign {} rebuilt: {report:?} in {secs:.1} s", c.id);
+                out.push(Built { campaign: c.id, table, report, secs });
+            }
+            slot.lock().unwrap_or_else(|e| e.into_inner()).ready = Some(out);
+        })
+        .expect("proof rebuild thread")
+}

@@ -64,3 +64,40 @@ phase 0). Numbers are in the PR and `docs/store.md`.
 
 `mirror::MirrorRules` applies one poll of `av2-follow` (v1's new edges with positions they reach, ingest jobs, events, and the follower's cursor) as input, so a poll and its cursor share a log frame.  See
 `docs/fullscale.md` section 4.
+
+## Proof tables at start (the startup rebuild of D5)
+
+Proof numbers live only in memory (D5).  The writer keeps them current from
+each batch's proof calls, but after a start the tables are empty (the home
+page shows the root at PN 1 / DN 1 and the pn selector has little to
+descend).  `av2-server` (`--rules pipeline` / `--api`) now rebuilds every
+active campaign's table in the background right after it starts serving
+(`proof_rebuild.rs`; `--no-proof-rebuild` turns it off):
+
+1. the writer starts collecting every batch's proof calls;
+2. a thread runs `av2_proof::rebuild::rebuild` (scope: the campaign root's
+   open subtree, stored numbers gate-off) over `LiveGraph`, the committed
+   graph read one record at a time;
+3. the next commit after the build installs the tables (`Proofs::set_table`)
+   and replays the collected calls, so whatever changed during the build is
+   refreshed with its ancestors.
+
+Until the install the selector descends the incremental tables (empty after
+a start, then what landings refreshed): it mints less well for a few
+minutes but does not stop or wait.
+
+**Cost at production scale (estimate, 30-Nov).**  v1's `ProofNode` table holds
+47.2M rows (`pg_class` estimate) for 231M positions, one campaign
+(`root-white-win`).  Measured rates on the tower: 212k rows/s through a plain
+view and 145k rows/s through `LiveGraph` (synthetic store, 1.74M positions),
+and 280k rows/s on the production slice of 28-Nov through a view
+(docs/queue.md section 10).  At 145k to 280k rows/s, the build takes
+**about 3 to 6 minutes** on one thread.  Peak extra memory, from the build's
+own structures at 47M rows and 231M positions: the row list and queue
+(~0.8 GB), the cycle detection's successor lists, slot map and Tarjan arrays
+(~3 GB), the per-position recompute counter (`u16` per position, ~0.46 GB)
+and bit sets (~0.1 GB): **about 4 to 5 GB of anonymous memory for those
+minutes**, freed once installed.  The installed table is ~52 MB plus 40 B per
+explicit row (~0.4 to 0.5 GB).  The writer's unit has `MemoryHigh=24G`;
+watch `MemoryCurrent` during the first restart with the rebuild (file pages
+are reclaimed first).
