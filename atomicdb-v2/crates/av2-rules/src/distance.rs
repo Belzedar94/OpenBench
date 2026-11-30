@@ -105,7 +105,7 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
     if !from_child
         && new_mate != stored
         && own.plies.is_some()
-        && let Some(first) = own.line_first
+        && let Some(first) = own.line_first(g, id)
     {
         return (new_mate, first);
     }
@@ -168,8 +168,11 @@ pub fn loser_distance(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], o
         });
         mv = if source.is_some_and(|s| Some(len(s)) == value) {
             source.unwrap().mv
-        } else if own.plies.is_some() && own.plies == value && own.line_first.is_some() {
-            own.line_first.unwrap()
+        } else if own.plies.is_some()
+            && own.plies == value
+            && let Some(first) = own.line_first(g, id)
+        {
+            first
         } else {
             Move::NONE
         };

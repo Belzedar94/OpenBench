@@ -1,8 +1,8 @@
 //! A hash of the logical content of a graph, independent of how it is stored.
 //!
 //! Two graphs have the same digest when they have the same positions with
-//! the same records (store-managed `ext` pointers left out, blob references
-//! replaced by the blobs' content), the same edges in the same order, the
+//! the same records (store-managed `ext` pointers and derived words left out,
+//! blob references replaced by the blobs' content), the same edges in the same order, the
 //! same parents, the same FENs and the same key map.  The crash test and the
 //! backup test compare the store against an independent in-memory model
 //! (`mem::MemGraph`) with it.
@@ -52,6 +52,10 @@ pub fn digest(g: &dyn GraphRead, mut pairs: Vec<(Fingerprint, PosId)>) -> u128 {
             e.analysis = BlobRef(a);
             e.passes = BlobRef(p);
             e.won_line = BlobRef(w);
+            // The rule diet's words are derived from the blobs (store-managed,
+            // like the ext pointer): the blobs' content already counts.
+            e.showcase_word = 0;
+            e.witness_word = 0;
             h.update(&[1]);
             h.update(&e.to_bytes());
         } else {

@@ -363,7 +363,8 @@ pub const V1PRIO_FILE: &str = "v1prio.col";
 /// | 24 | 4 | `depth_invested` | `depth_invested` |
 /// | 28 | 4 | `visits` | `visits` |
 /// | 32 | 4 | `campaign` | `campaign_id` (0 = NULL) |
-/// | 36 | 4 | reserved | TODO(rules): showcase bound (budget / width of the search the page stands behind) |
+/// | 36 | 2 | `showcase_word` | derived by the store from the `analysis` blob when it is written: the showcase bound (BKD-4.1), see [`derived`]; 0 = not derived (readers read the text) |
+/// | 38 | 2 | `witness_word` | derived by the store from the `won_line` blob: the witness length in plies (DTM-4.1), see [`derived`]; 0 = not derived |
 /// | 40 | 8 | `analysis` | blob: `last_analysis` JSON as v1 stores it |
 /// | 48 | 8 | `passes` | blob: `analysis_passes` JSON |
 /// | 56 | 8 | `won_line` | blob: `won_line` text |
@@ -374,9 +375,12 @@ pub const V1PRIO_FILE: &str = "v1prio.col";
 /// The two ladder fields are written by the writer for the queue
 /// (`av2-queue`, rows that no revive path can reach again) and by the loader
 /// (`ladder_bought`/`ladder_searched` columns of the export).
-/// TODO(rules): the plan wants the showcase's line heads here so that
-/// seeding does not have to parse the analysis blob; decide in the stage (a)
-/// port.  Blob references are opaque to the rules: they are written with
+/// The two derived words are the rule diet (docs/rule-diet.md): the numbers
+/// the value rules read on every climb, so that only rare branches read the
+/// text.  They are a function of the blob they derive from, kept by the
+/// store (`Batch::put_ext`), never set by a caller; a graph that does not
+/// derive them leaves 0 and its readers parse the text, with the same
+/// result.  Blob references are opaque to the rules: they are written with
 /// `GraphWrite::put_blob` and read with `GraphRead::blob`.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Ext {
@@ -386,6 +390,10 @@ pub struct Ext {
     pub depth_invested: i32,
     pub visits: i32,
     pub campaign: u32,
+    /// Derived from `analysis` by the store ([`derived`]); 0 = not derived.
+    pub showcase_word: u16,
+    /// Derived from `won_line` by the store ([`derived`]); 0 = not derived.
+    pub witness_word: u16,
     pub analysis: crate::graph::BlobRef,
     pub passes: crate::graph::BlobRef,
     pub won_line: crate::graph::BlobRef,
@@ -404,7 +412,8 @@ impl Ext {
         b[24..28].copy_from_slice(&self.depth_invested.to_le_bytes());
         b[28..32].copy_from_slice(&self.visits.to_le_bytes());
         b[32..36].copy_from_slice(&self.campaign.to_le_bytes());
-        b[36..40].fill(0);
+        b[36..38].copy_from_slice(&self.showcase_word.to_le_bytes());
+        b[38..40].copy_from_slice(&self.witness_word.to_le_bytes());
         b[40..48].copy_from_slice(&self.analysis.0.to_le_bytes());
         b[48..56].copy_from_slice(&self.passes.0.to_le_bytes());
         b[56..64].copy_from_slice(&self.won_line.0.to_le_bytes());
@@ -424,6 +433,8 @@ impl Ext {
             depth_invested: u32_at(24) as i32,
             visits: u32_at(28) as i32,
             campaign: u32_at(32),
+            showcase_word: u16::from_le_bytes([b[36], b[37]]),
+            witness_word: u16::from_le_bytes([b[38], b[39]]),
             analysis: crate::graph::BlobRef(u64_at(40)),
             passes: crate::graph::BlobRef(u64_at(48)),
             won_line: crate::graph::BlobRef(u64_at(56)),
@@ -460,6 +471,50 @@ impl Ext {
     /// ext record).
     pub fn is_default(&self) -> bool {
         self.to_bytes() == [0u8; EXT_SIZE]
+    }
+}
+
+/// The encoding of the two derived words of [`Ext`] (the rule diet,
+/// docs/rule-diet.md).  0 always means "not derived": the reader reads the
+/// text, so a record written before the words existed, or by a graph that
+/// does not derive them, gives the same result.
+pub mod derived {
+    /// Neither word has been derived.
+    pub const NOT_DERIVED: u16 = 0;
+    /// `showcase_word`: the showcase has no bound (BKD-4.1: fewer than two
+    /// current lines, or a last line with no integer `eval_cp`).
+    pub const NO_BOUND: u16 = 1;
+    const BOUND_BIAS: i32 = 32_768;
+    /// The bounds a word can hold; a bound outside (no worker sends one) is
+    /// left not derived and read from the text.
+    pub const BOUND_RANGE: std::ops::RangeInclusive<i32> = -30_000..=30_000;
+
+    /// The word for a showcase bound.
+    pub fn bound_word(bound: Option<i32>) -> u16 {
+        match bound {
+            None => NO_BOUND,
+            Some(b) if BOUND_RANGE.contains(&b) => (b + BOUND_BIAS) as u16,
+            Some(_) => NOT_DERIVED,
+        }
+    }
+
+    /// The showcase bound a word holds: `None` when not derived.
+    pub fn bound_of(word: u16) -> Option<Option<i32>> {
+        match word {
+            NOT_DERIVED => None,
+            NO_BOUND => Some(None),
+            w => Some(Some(w as i32 - BOUND_BIAS)),
+        }
+    }
+
+    /// The word for a witness line of `plies` moves (0 = an empty line).
+    pub fn witness_word(plies: usize) -> u16 {
+        if plies < u16::MAX as usize { plies as u16 + 1 } else { NOT_DERIVED }
+    }
+
+    /// The witness length a word holds: `None` when not derived.
+    pub fn witness_of(word: u16) -> Option<usize> {
+        (word != NOT_DERIVED).then(|| word as usize - 1)
     }
 }
 
@@ -504,6 +559,8 @@ mod tests {
             depth_invested: 52,
             visits: 13,
             campaign: 7,
+            showcase_word: derived::bound_word(Some(-1234)),
+            witness_word: derived::witness_word(11),
             analysis: crate::graph::BlobRef(99),
             passes: crate::graph::BlobRef(0),
             won_line: crate::graph::BlobRef(1 << 40),
@@ -516,6 +573,22 @@ mod tests {
         assert_eq!(Ext { searched_exact: 0, ..e }.searched_nodes(), Some(128_897_000), "units only: floored");
         assert!(Ext::default().is_default());
         assert!(!e.is_default());
+    }
+
+    #[test]
+    fn derived_words() {
+        use derived::*;
+        for b in [None, Some(0), Some(-1), Some(1), Some(10_000), Some(-10_000), Some(30_000), Some(-30_000)] {
+            assert_eq!(bound_of(bound_word(b)), Some(b), "{b:?}");
+        }
+        assert_eq!(bound_word(Some(30_001)), NOT_DERIVED);
+        assert_eq!(bound_word(Some(-32_767)), NOT_DERIVED);
+        assert_eq!(bound_of(NOT_DERIVED), None);
+        for n in [0usize, 1, 11, 400, 65_534] {
+            assert_eq!(witness_of(witness_word(n)), Some(n));
+        }
+        assert_eq!(witness_word(65_535), NOT_DERIVED);
+        assert_eq!(witness_of(NOT_DERIVED), None);
     }
 
     #[test]

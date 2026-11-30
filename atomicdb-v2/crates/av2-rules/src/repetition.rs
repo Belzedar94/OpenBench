@@ -15,7 +15,7 @@
 //! valuation stops where v1's clock would: when the count passes the budget
 //! of the same name.  The check sits exactly where v1 reads the clock.
 
-use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with, showcase_from_graph};
+use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, children_of_with};
 use crate::conv::better_for_mover;
 use crate::loops::LevelChildren;
 use av2_model::{Edge, GraphRead, Move, PosId, Status};
@@ -324,9 +324,9 @@ pub fn value_on_line_via(ctx: &mut LineCtx, key: PosId, via: Option<(PosId, Move
     let costs = ctx.costs;
     draw_cycling_children(ctx.g, &mut children, ctx.cache, played, None, Some((&mut ctx.clock, &costs)));
     resolve_returning_children(ctx, &mut children, played, Some(budget), None, None);
-    let show = showcase_from_graph(ctx.g, key);
     let mut none = Vec::new();
     let kids = children.get_mut(&key).unwrap_or(&mut none);
+    let show = crate::derived::showcase_for_row(ctx.g, key, kids, crate::conv::stm_white(&row.core));
     let v = line_verdict(&row, kids, played, &show);
     if let Some(vs) = ctx.verdicts.as_deref_mut() {
         vs.insert((key, sorted_set(played)), (v.mv, v.value, v.repeats));

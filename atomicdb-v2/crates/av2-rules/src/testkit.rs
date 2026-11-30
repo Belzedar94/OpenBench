@@ -30,6 +30,10 @@ pub struct TestGraph {
     claims_on_edges: bool,
     /// Number of `put_core` / `put_ext` calls (for tests that count writes).
     pub writes: u64,
+    /// Skip the rule diet's derived words in `put_ext` (the store derives
+    /// them, `derived::derive_words`; a graph that does not leaves them 0 and
+    /// the rules read the text).  `TestGraph::new` derives, like the store.
+    pub no_derived_words: bool,
 }
 
 impl TestGraph {
@@ -98,9 +102,14 @@ impl GraphWrite for TestGraph {
         *c = Core { ext: c.ext, version: c.version, claims: c.claims, ..core };
         Ok(())
     }
-    fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
+    fn put_ext(&mut self, id: PosId, mut ext: Ext) -> Result<(), GraphError> {
         self.check(id)?;
         self.writes += 1;
+        if !self.no_derived_words {
+            let old = self.exts.get(&id.0).copied().unwrap_or_default();
+            let blobs = &self.blobs;
+            crate::derived::derive_words(&mut ext, &old, &|r| blobs.get(&r.0).cloned());
+        }
         self.cores[id.index()].ext = 1;
         self.exts.insert(id.0, ext);
         Ok(())
@@ -341,6 +350,19 @@ impl Fixture {
     pub fn set_analysis(&mut self, id: PosId, json: &str) {
         let r = self.g.put_blob(json.as_bytes()).unwrap();
         self.set_ext(id, |e| e.analysis = r);
+    }
+    /// Forget the rule diet's derived words on every ext record and stop
+    /// deriving them (a store loaded before the words existed): the rules
+    /// read the text instead, with the same result.
+    pub fn forget_derived_words(&mut self) {
+        self.g.no_derived_words = true;
+        for i in 0..self.g.len() {
+            let id = PosId(i);
+            let Some(mut e) = self.g.ext(id) else { continue };
+            e.showcase_word = 0;
+            e.witness_word = 0;
+            self.g.put_ext(id, e).unwrap();
+        }
     }
     pub fn edge_child(&self, parent: PosId, uci: &str) -> PosId {
         let mut v = Vec::new();
