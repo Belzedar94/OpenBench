@@ -224,7 +224,8 @@ fn production_size() {
         id += 1;
         let pos = 10_000 + i;
         if i < 67_000 {
-            writeln!(s, "{id},{},0,CANCELLED,USER,,128000000,5,,f,carol,[],0,,{id},f,,,,,,0,0,0,,,,2026-11-30 08:00:00+00,,", key(pos)).unwrap();
+            writeln!(s, "{id},{},0,CANCELLED,USER,,128000000,5,,f,carol,[],0,,{id},f,,,,,,0,0,0,,,,2026-11-30 08:00:00+00,,", key(pos))
+                .unwrap();
         } else {
             writeln!(s, "{id},{},0,COMPLETED,AUTO,cascade,128000000,5,,f,,[],0,,0,f,box#2,2026-11-30 07:50:00+00,,,,1,128000000,30.5,w,abc,def,2026-11-30 07:40:00+00,,2026-11-30 08:10:00+00", key(pos)).unwrap();
         }

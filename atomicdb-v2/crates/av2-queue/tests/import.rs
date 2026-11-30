@@ -252,7 +252,6 @@ fn twelve_thousand_user_requests_keep_requesters_order_and_fairness() {
     }
     assert_eq!(a, b);
     assert!(a.iter().filter(|x| x.is_some()).count() >= 290);
-    let served: std::collections::BTreeSet<&str> =
-        a.iter().flatten().map(|id| v2.q.task(*id).unwrap().requested_by.as_str()).collect();
+    let served: std::collections::BTreeSet<&str> = a.iter().flatten().map(|id| v2.q.task(*id).unwrap().requested_by.as_str()).collect();
     assert!(served.contains(sooth) && served.contains(gannet), "fair share reaches the small accounts: {served:?}");
 }

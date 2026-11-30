@@ -30,8 +30,8 @@
 
 use crate::queue_seed::{SeedReport, iso_ms, seed_arms};
 use av2_queue::{
-    BacklogItem, BacklogSub, ItemState, Ms, Ping, Pref, QueueState, ServeOrder, Serving, SolveState, SolveTask, Source, TState,
-    Task, WorkerMode,
+    BacklogItem, BacklogSub, ItemState, Ms, Ping, Pref, QueueState, ServeOrder, Serving, SolveState, SolveTask, Source, TState, Task,
+    WorkerMode,
 };
 use std::collections::BTreeMap;
 use std::path::Path;

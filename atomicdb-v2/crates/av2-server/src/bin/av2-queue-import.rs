@@ -21,9 +21,10 @@ use av2_tools::{Args, emit};
 
 fn main() {
     let a = Args::parse();
-    let now = a.get("now-ms").and_then(|s| s.parse().ok()).unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-    });
+    let now = a
+        .get("now-ms")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
     let o = Options {
         csv: a.path("csv"),
         state_dir: a.get("state-dir").map(Into::into),

@@ -713,3 +713,17 @@ it is given to `revived`, tombstone or not, and `queue_rank` answers 0.0 for
 a revived position; v1 only rewrites `priority <= DEAD / 2`.  After the
 import that matters as soon as the writer sends `Revive` for expansion
 children with a non-zero stored priority.
+
+**v1's deferred climbs (`PropagationSeed`, Q-4).** At the cut-over none is
+owed: step 2 waits until v1's seed table is empty (its drainer keeps running
+until then).  The gap is at the other end: the archive `av2-load` reads holds
+landed values whose climb was still waiting (30-Nov: ~39,000 seeds, the
+oldest ~2.5 h); v1 climbs them after the archive, rewriting existing rows the
+follower does not read.  `av2-follow --start-dump FILE`, at its first start
+(no cursor in the store), now reads the archive's `atomicdb_propagationseed`
+rows (`av2_server::seeds`: merged by source then position as the drainer's
+`_merge` does) and submits each as `PipelineInput::Climb` (the climb from the
+landing's seeds under its closure source, then the producers riding on the
+landing, as after a search) before the first job after the archive lands.
+`--no-dump-seeds` skips it.  One climb per merged landing instead of v1's
+multi-landing batch (equal at rest, Q-4.21, D2/D3).

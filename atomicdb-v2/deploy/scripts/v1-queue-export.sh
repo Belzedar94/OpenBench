@@ -29,6 +29,8 @@ mkdir -p "$out/state"
 copy() {  # FILE TIMEOUT SELECT
   local file=$1 timeout=$2 sql=$3
   if [ -n "${AV2_PSQL_COPY:-}" ]; then "$AV2_PSQL_COPY" "$sql" > "$out/$file"; return; fi
+  # The file is written by this (root) shell on purpose: postgres only reads.
+  # shellcheck disable=SC2024
   sudo -u postgres psql -d atomicdb -AqX -v ON_ERROR_STOP=1 \
     -c "SET default_transaction_read_only = on" -c "SET statement_timeout = '$timeout'" -c "SET TIME ZONE 'UTC'" \
     -c "\\copy ($sql) TO STDOUT WITH (FORMAT csv, HEADER true)" > "$out/$file"
