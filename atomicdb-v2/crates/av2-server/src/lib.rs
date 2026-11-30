@@ -18,6 +18,7 @@ pub mod explain;
 pub mod follow;
 pub mod http;
 pub mod landing;
+pub mod maintenance;
 pub mod measure;
 pub mod metrics;
 pub mod mirror;
@@ -189,6 +190,12 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
     /// Where `/metrics` is served, if it is.
     pub fn metrics_addr(&self) -> Option<SocketAddr> {
         *self.metrics_addr.lock().unwrap()
+    }
+
+    /// A `POST /admin/backup` is copying the store right now (maintenance
+    /// waits for it before writing).
+    pub fn backup_running(&self) -> bool {
+        self.backup_lock.try_lock().is_err()
     }
 
     /// A lock-free reader of the committed graph.

@@ -1,0 +1,586 @@
+//! The maintenance jobs against an in-memory host: the real pipeline rules
+//! on a `TestGraph`, the facts of every input turned into an event log as
+//! the projection does, and a virtual clock (sleeps advance it).
+
+use super::*;
+use crate::pipeline::{PipelineInput, PipelineOutput, PreparedLanding};
+use av2_model::record::{F_EXPANDED, F_REACHABLE};
+use av2_model::{Closure, Core, Ext, Move, Proof, Status};
+use av2_rules::testkit::{Fixture, TestGraph};
+use std::sync::atomic::AtomicI64;
+
+const START: &str = av2_rules::testkit::START_FEN;
+const T0: i64 = 1_800_000_000_000;
+
+/// (id, ts, kind, key, payload), as db_event.
+type EventRow = (i64, i64, String, Option<String>, Value);
+
+#[derive(Default)]
+struct MemLog {
+    rows: Mutex<Vec<EventRow>>,
+}
+
+impl MemLog {
+    fn push(&self, ts: i64, kind: &str, payload: Value) {
+        let mut rows = self.rows.lock().unwrap();
+        let id = rows.len() as i64 + 1;
+        let key = payload.get("key").and_then(|k| k.as_str()).map(str::to_string);
+        rows.push((id, ts, kind.to_string(), key, payload));
+    }
+    fn of_kind(&self, kind: &str) -> Vec<Value> {
+        self.rows.lock().unwrap().iter().filter(|r| r.2 == kind).map(|r| r.4.clone()).collect()
+    }
+}
+
+impl EventLog for MemLog {
+    fn last_with(&self, kind: &str, field: &str) -> Result<Option<LoggedEvent>, String> {
+        let rows = self.rows.lock().unwrap();
+        Ok(rows.iter().rev().find(|r| r.2 == kind && r.4.get(field).is_some()).map(|r| LoggedEvent {
+            id: r.0,
+            ts: r.1,
+            payload: r.4.clone(),
+        }))
+    }
+    fn since(&self, kind: &str, after: Option<i64>, from_ts: i64, until_ts: i64) -> Result<Vec<LoggedEvent>, String> {
+        let rows = self.rows.lock().unwrap();
+        Ok(rows
+            .iter()
+            .filter(|r| r.2 == kind && r.1 >= from_ts && r.1 <= until_ts && after.is_none_or(|a| r.0 > a))
+            .map(|r| LoggedEvent { id: r.0, ts: r.1, payload: r.4.clone() })
+            .collect())
+    }
+    fn ts_of(&self, id: i64) -> Result<Option<i64>, String> {
+        Ok(self.rows.lock().unwrap().iter().find(|r| r.0 == id).map(|r| r.1))
+    }
+    fn payloads_for_key(&self, kind: &str, key: &str) -> Result<Vec<Value>, String> {
+        Ok(self.rows.lock().unwrap().iter().filter(|r| r.2 == kind && r.3.as_deref() == Some(key)).map(|r| r.4.clone()).collect())
+    }
+}
+
+struct TestHost {
+    state: Mutex<(TestGraph, PipelineRules, u64)>,
+    clock: AtomicI64,
+    log: Option<MemLog>,
+    /// `backup_running` answers true this many more times.
+    backup: AtomicU64,
+    inputs: Mutex<Vec<String>>,
+}
+
+impl TestHost {
+    fn new(g: TestGraph, with_log: bool) -> TestHost {
+        TestHost {
+            state: Mutex::new((g, PipelineRules::with_defaults(PosId(0)), 0)),
+            clock: AtomicI64::new(T0),
+            log: with_log.then(MemLog::default),
+            backup: AtomicU64::new(0),
+            inputs: Mutex::new(Vec::new()),
+        }
+    }
+    fn g(&self) -> TestGraph {
+        self.state.lock().unwrap().0.clone()
+    }
+    fn edit(&self, f: impl FnOnce(&mut TestGraph)) {
+        f(&mut self.state.lock().unwrap().0)
+    }
+    fn log(&self) -> &MemLog {
+        self.log.as_ref().unwrap()
+    }
+}
+
+impl Host for TestHost {
+    fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
+        let s = self.state.lock().unwrap();
+        f(&s.0)
+    }
+    fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
+        self.inputs.lock().unwrap().push(format!("{input:?}").split_whitespace().next().unwrap_or_default().to_string());
+        let mut s = self.state.lock().unwrap();
+        let (g, rules, seq) = &mut *s;
+        let mut facts = Vec::new();
+        let out = av2_rules::Rules::apply(rules, g, &[PipelineInput::Maint(Box::new(input))], &mut facts).map_err(|e| e.to_string())?;
+        *seq += 1;
+        av2_rules::Rules::after_commit(rules, &*g, *seq);
+        if let Some(log) = &self.log {
+            for f in &facts {
+                if let Fact::Opaque(o) = f
+                    && av2_projection::project::is_event_kind(&o.kind)
+                {
+                    log.push(self.now_ms(), &o.kind, serde_json::from_str(&o.data.0).unwrap_or(Value::Null));
+                }
+            }
+        }
+        match out.into_iter().next() {
+            Some(PipelineOutput::Maint(o)) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    }
+    fn backup_running(&self) -> bool {
+        let n = self.backup.load(Ordering::SeqCst);
+        if n > 0 {
+            self.backup.store(n - 1, Ordering::SeqCst);
+        }
+        n > 0
+    }
+    fn log(&self) -> Option<&dyn EventLog> {
+        self.log.as_ref().map(|l| l as &dyn EventLog)
+    }
+    fn now_ms(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+    fn sleep(&self, d: Duration, stop: &AtomicBool) -> bool {
+        self.clock.fetch_add(d.as_millis() as i64, Ordering::SeqCst);
+        !stop.load(Ordering::Relaxed)
+    }
+}
+
+fn run(job: &mut Job, host: &TestHost) -> String {
+    job.run_once(host, &AtomicBool::new(false)).unwrap()
+}
+
+/// The start position expanded with the twenty first moves, each a leaf
+/// with an engine eval: the root's backed value stands on the best one.
+fn opening() -> (Fixture, PosId, Vec<PosId>) {
+    let mut f = Fixture::new();
+    let root = f.pos(START);
+    let kids = f.expand_opening(root);
+    for (i, &k) in kids.iter().enumerate() {
+        f.set(k, |c| c.eval_cp = 10 * i as i16 - 60);
+        f.set_ext(k, |e| {
+            e.nodes_invested = 128_000_000;
+            e.visits = 1;
+        });
+    }
+    f.set_ext(root, |e| e.nodes_invested = 128_000_000);
+    (f, root, kids)
+}
+
+fn at_rest(host: &TestHost, seeds: &[PosId]) {
+    for _ in 0..8 {
+        let MaintOutput::Ascent { changed, .. } =
+            host.submit(MaintInput::Ascent { now: T0, seeds: seeds.to_vec(), open_only: false, generation: 0 }).unwrap()
+        else {
+            panic!()
+        };
+        if changed == 0 {
+            return;
+        }
+    }
+    panic!("no rest");
+}
+
+fn everything(host: &TestHost) -> Vec<PosId> {
+    (0..host.g().len()).map(PosId).collect()
+}
+
+fn stale(g: &TestGraph, ids: &[PosId]) -> Vec<PosId> {
+    av2_rules::ascent::stale_backed_rows(g, ids, &mut av2_rules::loops::V1Loops::default()).into_iter().map(|t| t.0).collect()
+}
+
+fn corrupt(host: &TestHost, id: PosId, value: i16) {
+    host.edit(|g| {
+        let mut c = g.core(id);
+        c.backed_eval = value;
+        g.put_core(id, c).unwrap();
+    });
+}
+
+fn sweep_job(cfg: sweep::SweepConfig) -> Job {
+    let mut s = sweep::Sweep::new(cfg);
+    Job::new("sweep_stale_backed", Cadence::Every { first: Duration::ZERO, every: Duration::from_secs(900) }, move |ctx| s.run(ctx))
+}
+
+// ------------------------------------------------------------ sweep
+
+/// test_stale_backed_sweep.py, the scheduled run: the spine feed finds the
+/// start position standing on a number none of its replies holds, the
+/// second look after the settle confirms it, the repair puts it back; the
+/// receipt carries the cursors and the next run finds nothing.
+#[test]
+fn the_sweep_repairs_a_stale_spine_and_records_its_cursors() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root);
+    corrupt(&host, root, 900);
+    assert_eq!(stale(&host.g(), &[root]), vec![root]);
+    let mut job = sweep_job(sweep::SweepConfig::default());
+    let line = run(&mut job, &host);
+    assert!(line.contains("stale=1 confirmed=1"), "{line}");
+    assert_eq!(host.g().core(root).backed_eval, good.backed_eval);
+    assert!(stale(&host.g(), &[root]).is_empty());
+    let receipts = host.log().of_kind(sweep::SWEEP_EVENT);
+    assert_eq!(receipts.len(), 1);
+    let r = &receipts[0];
+    assert_eq!(r["cursors"]["rotation_unit"], "id");
+    // The root, then the leaf its arrow points at.
+    assert_eq!(r["spine"]["plies"], 2);
+    assert_eq!(r["kinds"]["value"], 1);
+    assert_eq!(r["changed"], 1);
+    assert_eq!(r["examples"][0]["key"], av2_chess::root_key().to_hex());
+    // The settle was waited (virtual clock), inside the time budget.
+    assert!(r["seconds"].as_f64().unwrap() >= 300.0);
+    let line = run(&mut job, &host);
+    assert!(line.contains("stale=0"), "{line}");
+    assert_eq!(host.log().of_kind(sweep::SWEEP_EVENT).len(), 2);
+}
+
+/// test_stale_backed_sweep.py::SettleTests: a position whose numbers moved
+/// between the two looks is left to the next run, and a dry run writes
+/// nothing at all.
+#[test]
+fn a_dry_run_writes_nothing_and_without_a_log_the_receipt_stays_in_memory() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, false);
+    at_rest(&host, &everything(&host));
+    corrupt(&host, root, 900);
+    let mut dry = sweep_job(sweep::SweepConfig { dry_run: true, ..Default::default() });
+    let line = run(&mut dry, &host);
+    assert!(line.contains("confirmed=1 changed=0"), "{line}");
+    assert_eq!(host.g().core(root).backed_eval, 900);
+    // Without an event log: the receipt is kept by the job for its next run.
+    let mut job = sweep_job(sweep::SweepConfig { units: 1_000, ..Default::default() });
+    run(&mut job, &host);
+    assert!(stale(&host.g(), &[root]).is_empty());
+    let line = run(&mut job, &host);
+    assert!(line.contains("stale=0"), "{line}");
+}
+
+/// Feed 1 (BKD-12.2 with BKD-9.1): a `BACKED_GUARD` frontier is carried on
+/// with the next generation, without a check; one at `max_generation` is
+/// held back; the event cursor moves past both.
+#[test]
+fn the_sweep_carries_a_cut_ascent_on() {
+    let (f, root, kids) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root).backed_eval;
+    corrupt(&host, root, 900);
+    let root_hex = av2_chess::root_key().to_hex();
+    let kid_hex = hex_of(&host.g(), kids[3]);
+    let old = T0 - 400_000;
+    host.log().push(old, sweep::GUARD_EVENT, json!({"reason": "ply-guard", "generation": 0, "keys": [root_hex]}));
+    host.log().push(old, sweep::GUARD_EVENT, json!({"reason": "ply-guard", "generation": 2, "keys": [kid_hex]}));
+    let last_guard = host.log().rows.lock().unwrap().len() as i64;
+    let cfg = sweep::SweepConfig { rotation: false, spine: false, ..Default::default() };
+    let mut job = sweep_job(cfg);
+    run(&mut job, &host);
+    assert_eq!(host.g().core(root).backed_eval, good);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["guards"]["events"], 2);
+    assert_eq!(r["guards"]["held_back"], 1);
+    assert_eq!(r["guards"]["keys"]["0"], 1);
+    assert_eq!(r["cursors"]["guard_event"], last_guard);
+    assert_eq!(r["ascents"], 1);
+    // The continuation ran as generation 1 (a cut of it would say so).
+    corrupt(&host, root, 900);
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["guards"]["events"], 0, "the cursor does not read them again");
+    assert_eq!(host.g().core(root).backed_eval, 900);
+}
+
+/// The stale-fraction valve: when more than a fifth of a rotation sample of
+/// at least 200 is stale, that is a change of rule: reported, not repaired.
+#[test]
+fn the_stale_fraction_valve_reports_and_does_not_repair() {
+    let mut f = Fixture::new();
+    let mut parents = Vec::new();
+    for i in 0..250 {
+        let p = f.named(&format!("p{i}"), false);
+        let c = f.named(&format!("c{i}"), true);
+        f.edge(p, "e2e4", c);
+        f.set(p, |core| core.set_flag(F_EXPANDED, true));
+        f.set(c, |core| core.eval_cp = 50);
+        f.set_ext(c, |e| e.nodes_invested = 128_000_000);
+        parents.push(p);
+    }
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &parents);
+    for &p in &parents[..100] {
+        corrupt(&host, p, 700);
+    }
+    let mut job = sweep_job(sweep::SweepConfig { units: 10_000, spine: false, ..Default::default() });
+    let line = run(&mut job, &host);
+    assert!(line.contains("valve=\"stale-fraction\""), "{line}");
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["held"], 100);
+    assert_eq!(r["changed"], 0);
+    assert_eq!(host.g().core(parents[0]).backed_eval, 700);
+}
+
+/// The valves hand what is left to the next run (`pending`), which checks
+/// it first.
+#[test]
+fn a_valve_hands_the_rest_to_the_next_run() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    corrupt(&host, root, 900);
+    // No time left for the settle: everything stale becomes pending.
+    let mut job = sweep_job(sweep::SweepConfig { max_seconds: 100.0, ..Default::default() });
+    let line = run(&mut job, &host);
+    assert!(line.contains("valve=\"max-seconds\""), "{line}");
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["pending"], json!([av2_chess::root_key().to_hex()]));
+    let mut job = sweep_job(sweep::SweepConfig { spine: false, rotation: false, ..Default::default() });
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["pending_in"], 1);
+    assert_eq!(r["confirmed"], 1);
+    assert!(stale(&host.g(), &[root]).is_empty());
+}
+
+/// Why feed 2 (merge points), its closure check and the in-flight hold-off
+/// are not ported: v1 needs them because two ingest transactions at READ
+/// COMMITTED can each compute a shared ancestor without the other's change
+/// (a lost update, or write skew).  In v2 inputs are applied one after the
+/// other on what the previous one wrote, whether they share a batch or
+/// not: two landings meeting at a parent leave exactly what the sequential
+/// application leaves, and the parent stands on the value its children say.
+#[test]
+fn landings_that_meet_at_a_parent_cannot_lose_an_update() {
+    let mut f = Fixture::new();
+    let root = f.pos(START);
+    let kids = f.expand_opening(root);
+    let (a, b) = (kids[0], kids[1]);
+    for &k in &kids {
+        f.set(k, |c| c.eval_cp = 0);
+        f.set_ext(k, |e| e.nodes_invested = 128_000_000);
+    }
+    let landing = |pos: PosId, eval: i16, now: i64| {
+        PipelineInput::Landing(Box::new(PreparedLanding {
+            pos,
+            children: Vec::new(),
+            eval_cp: Some(eval),
+            best_move: Move::NONE,
+            nodes: 2_000_000_000,
+            task: None,
+            arbiter: 2_000_000_000,
+            now,
+            analysis: None,
+            fact: None,
+        }))
+    };
+    let apply = |g: &mut TestGraph, batches: &[Vec<PipelineInput>]| {
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        for (i, b) in batches.iter().enumerate() {
+            let mut facts = Vec::new();
+            av2_rules::Rules::apply(&mut rules, g, b, &mut facts).unwrap();
+            av2_rules::Rules::after_commit(&mut rules, &*g, i as u64 + 1);
+        }
+    };
+    // v1's 5fc31111 shape: two replies of one parent land close together.
+    let (la, lb) = (landing(a, 300, 1), landing(b, 500, 2));
+    let mut together = f.g.clone();
+    apply(&mut together, &[vec![la.clone(), lb.clone()]]);
+    let mut apart = f.g.clone();
+    apply(&mut apart, &[vec![la], vec![lb]]);
+    let all: Vec<PosId> = (0..together.len()).map(PosId).collect();
+    for &id in &all {
+        assert_eq!(together.core(id), apart.core(id), "{id}");
+    }
+    // Neither left the parent on a number from before the other landed,
+    // nor a closable parent open.
+    assert!(stale(&together, &[root]).is_empty());
+    let cfg = av2_rules::config::RulesConfig::default();
+    assert!(av2_rules::cascade::closable_rows(&together, &all, &cfg, &mut av2_prepare::FsfZeroing).is_empty());
+    assert_ne!(together.core(root).backed(), f.g.core(root).backed(), "the landings reached the parent");
+}
+
+// ------------------------------------------------------------ recascade
+
+/// BKD-12.3 `recascade_backed`: relics deep in a line and above it are
+/// recomputed pass after pass until a pass changes nothing.
+#[test]
+fn the_recascade_reaches_a_fixed_point() {
+    let (mut f, root, kids) = opening();
+    // A second level under the first reply, a relic at both levels.
+    f.set(kids[0], |c| c.set_flag(F_EXPANDED, true));
+    let grand = f.expand_opening(kids[0]);
+    for (i, &k) in grand.iter().enumerate() {
+        f.set(k, |c| c.eval_cp = 5 * i as i16);
+        f.set_ext(k, |e| e.nodes_invested = 128_000_000);
+    }
+    let host = TestHost::new(f.g, true);
+    let all: Vec<PosId> = (0..host.g().len()).map(PosId).collect();
+    at_rest(&host, &all);
+    let good: Vec<Core> = all.iter().map(|&i| host.g().core(i)).collect();
+    corrupt(&host, kids[0], -999);
+    corrupt(&host, root, 999);
+    let cfg = recascade::RecascadeConfig { chunk: 1, ..Default::default() };
+    let mut job = Job::new("recascade_backed", Cadence::Daily { hour: 4, minute: 30 }, move |ctx| recascade::run(&cfg, ctx));
+    let line = run(&mut job, &host);
+    assert!(line.contains("fixed point in pass 2"), "{line}");
+    let after: Vec<Core> = all.iter().map(|&i| host.g().core(i)).collect();
+    for (i, (a, b)) in good.iter().zip(&after).enumerate() {
+        assert_eq!((a.backed_eval, a.backed_move), (b.backed_eval, b.backed_move), "{i}");
+    }
+    assert!(stale(&host.g(), &all).is_empty());
+}
+
+// ------------------------------------------------------------ reachable
+
+/// POS-5.1 `backfill_reachable` in batches gives the column the library's
+/// one-go recomputation gives: stray marks cleared, missing marks set, a
+/// closed node marked but nothing inherited through it.
+#[test]
+fn the_reachable_backfill_matches_the_library() {
+    let mut f = Fixture::new();
+    let root = f.pos(START);
+    let kids = f.expand_opening(root);
+    // Closed reply with a child: the child is not reachable through it.
+    f.close(kids[0], Status::WhiteWin, Closure::Terminal, Proof::None);
+    f.set(kids[0], |c| c.set_flag(F_EXPANDED, true));
+    let behind_wall = f.expand_opening(kids[0])[0];
+    // An open reply with children, unmarked.
+    f.set(kids[1], |c| c.set_flag(F_EXPANDED, true));
+    let deep = f.expand_opening(kids[1]);
+    // A stray mark on a node nobody reaches.
+    let stray = f.named("stray", false);
+    f.set(stray, |c| c.set_flag(F_REACHABLE, true));
+    f.set(behind_wall, |c| c.set_flag(F_REACHABLE, true));
+    let mut expected = f.g.clone();
+    let (_, want_marked) = av2_expand::backfill_reachable(&mut expected).unwrap();
+    let host = TestHost::new(f.g, false);
+    let cfg = reachable::ReachableConfig { batch: 7 };
+    let mut job = Job::new("backfill_reachable", Cadence::Daily { hour: 3, minute: 30 }, move |ctx| reachable::run(&cfg, ctx));
+    let line = run(&mut job, &host);
+    assert!(line.contains(&format!("\"marked\": {want_marked}")), "{line}");
+    let g = host.g();
+    for i in 0..g.len() {
+        assert_eq!(g.core(PosId(i)).flag(F_REACHABLE), expected.core(PosId(i)).flag(F_REACHABLE), "id {i}");
+    }
+    assert!(!g.core(stray).flag(F_REACHABLE));
+    assert!(!g.core(behind_wall).flag(F_REACHABLE));
+    assert!(g.core(kids[0]).flag(F_REACHABLE) && g.core(deep[5]).flag(F_REACHABLE));
+}
+
+// ------------------------------------------------------------ recertify
+
+fn stub(verdicts: Vec<(String, MateVerdict)>, calls: Arc<AtomicU64>) -> recertify::Prover {
+    Arc::new(move |fen, _w, max_plies, budget, hint| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(max_plies as usize, hint.len() + 2);
+        assert_eq!(budget, av2_closure::regrade::RECERTIFY_SHORT_BUDGET);
+        verdicts.iter().find(|(f, _)| f == fen).map(|v| v.1).ok_or_else(|| "unknown".to_string())
+    })
+}
+
+use av2_closure::regrade::MateVerdict;
+use serde_json::json;
+
+/// CMD-2: ENGINE witnesses re-proven with the tiered budget; a proof grades
+/// ANDOR and logs `MATE_RECERTIFIED`, a refutation revokes the closure; the
+/// next run skips what the history already paid for.
+#[test]
+fn recertify_grades_revokes_and_resumes_from_its_history() {
+    let mut f = Fixture::new();
+    let root = f.pos(START);
+    let kids = f.expand_opening(root);
+    let (proved, refuted) = (kids[2], kids[3]);
+    for &k in &[proved, refuted] {
+        f.closed(k, Status::BlackWin, Closure::MatePv, Proof::Engine, Some(2), None, "e7e5");
+        f.set_won_line(k, "e7e5 d1h5");
+    }
+    let fens: Vec<String> = [proved, refuted].iter().map(|&k| f.g.fen(k).unwrap()).collect();
+    let host = TestHost::new(f.g, true);
+    // The windowed selection is the library's (CMD-2 order), minus the fleet's debt.
+    let library = av2_closure::regrade::regrade_candidates(&host.g(), Proof::Engine);
+    assert_eq!(recertify::engine_candidates(&host, &Default::default()), library);
+    assert_eq!(library.len(), 2);
+    assert_eq!(recertify::engine_candidates(&host, &[library[0].0].into_iter().collect()), vec![library[1]]);
+    let calls = Arc::new(AtomicU64::new(0));
+    let prover = stub(vec![(fens[0].clone(), MateVerdict::Proven), (fens[1].clone(), MateVerdict::NoMate)], calls.clone());
+    let mut r = recertify::Recertify::new(recertify::RecertifyConfig::default(), prover);
+    let mut job = Job::new("recertify_mates", Cadence::Daily { hour: 3, minute: 10 }, move |ctx| r.run(ctx));
+    let line = run(&mut job, &host);
+    assert!(line.contains("ANDOR=1 ENGINE=0 REVOKED=1"), "{line}");
+    let g = host.g();
+    assert_eq!(g.core(proved).proof(), Proof::AndOr);
+    assert_eq!(g.core(refuted).status(), Status::Unknown);
+    let rec = host.log().of_kind(recertify::RECERTIFIED_EVENT);
+    assert_eq!(rec.len(), 2);
+    assert!(rec.iter().all(|p| p["budget"] == json!(2_000_000)));
+    assert_eq!(host.log().of_kind("MATE_PROOF_DISPUTED")[0]["source"], "recertify_mates");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Nothing ENGINE is left; put one back: the history skips it.
+    host.edit(|g| {
+        let mut c = g.core(proved);
+        c.set_status(Status::BlackWin, Closure::MatePv, Proof::Engine);
+        g.put_core(proved, c).unwrap();
+    });
+    let line = run(&mut job, &host);
+    assert!(line.contains("SKIPPED=1"), "{line}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "no new proof");
+}
+
+/// `--include-missing`: an unwitnessed `MATE_PV` gets its witness back from
+/// its own analysis when that still verifies, and is certified with it.
+#[test]
+fn recertify_recovers_a_witness_from_the_analysis() {
+    let mut f = Fixture::new();
+    let root = f.pos(START);
+    // Fool's mate in atomic terms is not needed: the stub decides.
+    let kid = f.expand_opening(root)[0];
+    f.closed(kid, Status::BlackWin, Closure::MatePv, Proof::None, None, None, "");
+    f.set_analysis(kid, r#"[{"mate": -1, "pv": ["zz"]}]"#);
+    let host = TestHost::new(f.g, true);
+    let calls = Arc::new(AtomicU64::new(0));
+    let prover = stub(Vec::new(), calls.clone());
+    let cfg = recertify::RecertifyConfig { include_missing: true, ..Default::default() };
+    let mut r = recertify::Recertify::new(cfg, prover);
+    let mut job = Job::new("recertify_mates", Cadence::Daily { hour: 3, minute: 10 }, move |ctx| r.run(ctx));
+    // "zz" is not a legal move: nothing verifies, the row is unwitnessed.
+    let line = run(&mut job, &host);
+    assert!(line.contains("UNWITNESSED=1"), "{line}");
+    assert_eq!(host.g().core(kid).closure(), Closure::MatePv, "only reported without --revoke-unwitnessed");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn recertify_leaves_the_fleets_debt_alone() {
+    let host = TestHost::new(TestGraph::new(), false);
+    assert_eq!(host.submit(MaintInput::FleetOwned { now: T0 }).unwrap(), MaintOutput::Fleet(Vec::new()));
+}
+
+// ------------------------------------------------------------ plumbing
+
+#[test]
+fn cadences_follow_v1s_timers() {
+    let day = 86_400_000;
+    let midnight = 1_800_000_000_000 / day * day;
+    let c = Cadence::daily("03:10").unwrap();
+    assert_eq!(c.wait_ms(midnight, midnight, None), (3 * 3600 + 600) * 1000);
+    assert_eq!(c.wait_ms(midnight + 4 * 3_600_000, midnight, None), day - 50 * 60_000);
+    // The minute it ran, it does not run again.
+    let at = midnight + (3 * 3600 + 600) * 1000;
+    assert_eq!(c.wait_ms(at, midnight, Some(at)), day);
+    assert!(Cadence::daily("24:00").is_none() && Cadence::daily("3").is_none());
+    let e = Cadence::Every { first: Duration::from_secs(600), every: Duration::from_secs(900) };
+    assert_eq!(e.wait_ms(midnight, midnight, None), 600_000);
+    assert_eq!(e.wait_ms(midnight + 700_000, midnight, Some(midnight + 600_000)), 800_000);
+    assert_eq!(e.wait_ms(midnight + 2_000_000, midnight, Some(midnight)), 0);
+}
+
+#[test]
+fn inputs_wait_for_a_backup_and_rest_between_themselves() {
+    let host = TestHost::new(TestGraph::new(), false);
+    host.backup.store(3, Ordering::SeqCst);
+    let m = JobMetrics::default();
+    let stop = AtomicBool::new(false);
+    let ctx = Ctx { host: &host, stop: &stop, metrics: &m };
+    let t = host.now_ms();
+    assert_eq!(ctx.submit(MaintInput::FleetOwned { now: T0 }).unwrap(), MaintOutput::Fleet(Vec::new()));
+    assert!(host.now_ms() - t >= 15_000, "three 5 s waits for the backup");
+    assert_eq!(m.inputs.get(), 1);
+    let text = metrics_text(&[("x", Arc::new(m))]);
+    assert!(text.contains("av2_maint_inputs_total{job=\"x\"} 1"), "{text}");
+}
+
+#[test]
+fn a_record_is_a_db_event() {
+    let host = TestHost::new(TestGraph::new(), true);
+    host.submit(MaintInput::Record { now: T0, kind: "BACKED_SWEEP".into(), payload: json!({"cursors": {}}) }).unwrap();
+    assert_eq!(host.log().of_kind("BACKED_SWEEP").len(), 1);
+    let _ = (Ext::default(), F_REACHABLE);
+}

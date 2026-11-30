@@ -136,6 +136,9 @@ pub enum PipelineInput {
         seed: u64,
         now: Ms,
     },
+    /// A scheduled maintenance job's write (`maintenance`): a backed
+    /// ascent, a reachability batch, a mate regrade, its receipt.
+    Maint(Box<crate::maintenance::MaintInput>),
 }
 
 /// One v1 `PropagationSeed` (Q-4.1) mapped to v2 ids: the landing's lists
@@ -171,6 +174,8 @@ pub enum PipelineOutput {
     Done,
     /// What a hybrid-mode structure copy did.
     Mirrored(crate::mirror::MirrorOutput),
+    /// What a maintenance input did.
+    Maint(crate::maintenance::MaintOutput),
 }
 
 /// A solver submission as the submit door hands it to the writer.
@@ -1066,6 +1071,10 @@ impl Rules for PipelineRules {
                 PipelineInput::People(p) => {
                     now = now.max(p.now());
                     PipelineOutput::People(self.people_step(g, p, facts, &mut calls)?)
+                }
+                PipelineInput::Maint(m) => {
+                    now = now.max(m.now());
+                    PipelineOutput::Maint(self.maint_step(g, m, facts, &mut calls)?)
                 }
             };
             out.push(o);

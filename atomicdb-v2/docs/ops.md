@@ -672,3 +672,50 @@ Nothing here is posted by an agent.
 > way.
 >
 > The House always wins. It just moved to a bigger building.
+
+## 15. Scheduled maintenance (v1's timers and cron, inside the writer)
+
+v1 ran four maintenance commands on timers and cron; v2 runs the same work
+inside `av2-server` (`crates/av2-server/src/maintenance/`), each job on its
+own thread, its reads on the store's reader and its writes as bounded writer
+inputs (`PipelineInput::Maint`).  Between two inputs a job rests at least as
+long as the last one took (maintenance holds the writer at most half the
+time), no job starts an input while `POST /admin/backup` is copying the store,
+and a run never overlaps itself (v1: advisory lock, `flock`).
+
+| Job | v1 | v2 default | Flags |
+|---|---|---|---|
+| `sweep_stale_backed` (BKD-12.2) | `atomicdb-backed-sweep.timer`: 10 min after boot, then every 15 min | on, same cadence | `--no-maint-sweep`, `--maint-sweep-every-secs 900`, `--maint-sweep-first-secs 600`, `--maint-sweep-dry-run` |
+| `recertify_mates` (CMD-2) | root's crontab, 03:10 UTC, `flock` | on, 03:10 UTC | `--no-maint-recertify`, `--maint-recertify-at HH:MM`, `--maint-recertify-budget N`, `--maint-recertify-limit N`, `--maint-recertify-include-missing`, `--maint-recertify-revoke-unwitnessed` |
+| `backfill_reachable` (POS-5.1) | `atomicdb-backfill-reachable.timer`, 03:30 UTC, stopped since 5-Oct-2026 | off | `--maint-reachable`, `--maint-reachable-at HH:MM` |
+| `recascade_backed --chunk 2000` (BKD-12.3) | `atomicdb-recascade.timer`, 04:30 UTC, stopped since 5-Oct-2026 | off | `--maint-recascade`, `--maint-recascade-at HH:MM` |
+
+`--no-maint` turns every job off; a run with `--bench-secs` starts none.
+The jobs read their history from the projection's `db_event` (`--meta`): the
+sweep's last `BACKED_SWEEP` receipt (cursors and pending keys, v1's events
+included), the `BACKED_GUARD` frontiers since it, the `MATE_RECERTIFIED`
+budgets of a key.  Without `--meta` the history is the process's own.
+
+What each run writes: the sweep, one `BACKED_SWEEP` event and backed rows
+(`open_only` ascents of at most 50 confirmed keys, or 2,000 frontier keys);
+`recertify_mates`, the proof column, `MATE_RECERTIFIED` /
+`MATE_PROOF_DISPUTED` / `CLOSURE_REVOKED` and the cascade of what it proves;
+`backfill_reachable`, the `reachable` flag in batches of 4,096 ids;
+`recascade_backed`, backed rows, 2,000 seeds per ascent.  Each run logs one
+line (`journalctl -u atomicdb-v2 | grep maintenance`), and `/metrics` has
+`av2_maint_{runs,failures,inputs,written,checked}_total`,
+`av2_maint_writer_seconds_total`, `av2_maint_running`,
+`av2_maint_last_start_seconds` and `av2_maint_last_duration_seconds`, all with
+`job="..."`.
+
+Not ported, because the single writer makes them provably redundant
+(`maintenance/tests.rs`, `landings_that_meet_at_a_parent_cannot_lose_an_update`):
+the sweep's feed 2 (merge points of overlapping ingests), its closure check of
+those merge points, and its hold-off of positions with an ingest in flight;
+all three answer READ COMMITTED races between v1's ingest writers.  The
+sweep's `--keys` mode (a person's request) and `recascade_proof` (PN-10.5,
+never on a timer in v1) are not wired.
+
+After the cut-over v1's own timers and cron line must stay off: `cutover.sh`
+stops the timers (`V1_OTHER_WRITERS`); the `recertify_mates` crontab line is
+root's and is not in that list.

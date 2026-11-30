@@ -206,7 +206,8 @@ fn main() {
             Err(e) => eprintln!("av2-server: v1prio.col: {e}"),
         }
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
-            Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
+            Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_) | PipelineInput::Maint(_)))
+                .expect("start");
         register_projection(&svc, _projection.as_ref());
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();
@@ -226,6 +227,8 @@ fn main() {
         });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
+        // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
+        let _maintenance = (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref()));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
@@ -318,6 +321,63 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
     let clock = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
     eprintln!("av2-server: rotating the community campaign every {} s", every.as_secs());
     spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
+}
+
+/// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
+/// on its own thread, on v1's schedule.  On by default: the stale-backed
+/// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
+/// UTC; `--no-maint-recertify`).  Off by default, as v1 has had them stopped
+/// since 5-Oct-2026: `--maint-reachable` (03:30 UTC) and `--maint-recascade`
+/// (04:30 UTC).  `--no-maint` turns them all off.
+fn start_maintenance(
+    svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
+    projection: Option<&Arc<av2_server::projection::Projection>>,
+) -> Arc<AtomicBool> {
+    use av2_server::maintenance::{self as m, Cadence, Job};
+    let secs = |name: &str, default: u64| Duration::from_secs(arg(name).and_then(|v| v.parse().ok()).unwrap_or(default));
+    let daily = |name: &str, default: &str| {
+        let at = arg(name).unwrap_or_else(|| default.into());
+        Cadence::daily(&at).unwrap_or_else(|| {
+            eprintln!("error: {name} wants HH:MM (UTC), got {at}");
+            std::process::exit(2)
+        })
+    };
+    let mut jobs = Vec::new();
+    if !flag("--no-maint-sweep") {
+        let cfg = m::sweep::SweepConfig { dry_run: flag("--maint-sweep-dry-run"), ..Default::default() };
+        let mut sweep = m::sweep::Sweep::new(cfg);
+        let cadence = Cadence::Every { first: secs("--maint-sweep-first-secs", 600), every: secs("--maint-sweep-every-secs", 900) };
+        jobs.push(Job::new("sweep_stale_backed", cadence, move |ctx| sweep.run(ctx)));
+    }
+    if !flag("--no-maint-recertify") {
+        let cfg = m::recertify::RecertifyConfig {
+            budget_positions: arg("--maint-recertify-budget").and_then(|v| v.parse().ok()),
+            limit: arg("--maint-recertify-limit").and_then(|v| v.parse().ok()),
+            include_missing: flag("--maint-recertify-include-missing"),
+            revoke_unwitnessed: flag("--maint-recertify-revoke-unwitnessed"),
+            ..Default::default()
+        };
+        let mut job = m::recertify::Recertify::new(cfg, m::recertify::engine_prover());
+        jobs.push(Job::new("recertify_mates", daily("--maint-recertify-at", "03:10"), move |ctx| job.run(ctx)));
+    }
+    if flag("--maint-reachable") {
+        let cfg = m::reachable::ReachableConfig::default();
+        jobs.push(Job::new("backfill_reachable", daily("--maint-reachable-at", "03:30"), move |ctx| m::reachable::run(&cfg, ctx)));
+    }
+    if flag("--maint-recascade") {
+        let cfg = m::recascade::RecascadeConfig::default();
+        jobs.push(Job::new("recascade_backed", daily("--maint-recascade-at", "04:30"), move |ctx| m::recascade::run(&cfg, ctx)));
+    }
+    let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
+    if projection.is_none() {
+        eprintln!("av2-server: maintenance without --meta: no event history (guard frontiers, sweep cursors, recertifications)");
+    }
+    let host: Arc<dyn m::Host> = Arc::new(m::ServiceHost::new(svc, projection.map(|p| p.reader())));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (_threads, metrics) = m::spawn(host, jobs, stop.clone()).expect("maintenance threads");
+    svc.add_metrics(Box::new(move || m::metrics_text(&metrics)));
+    eprintln!("av2-server: maintenance jobs: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+    stop
 }
 
 /// The projection's gauges on `/metrics` (`projection.rs`).
