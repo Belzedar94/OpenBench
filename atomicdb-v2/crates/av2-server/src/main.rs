@@ -195,9 +195,35 @@ fn main() {
         let (proofs, people_state) = (rules.proofs.clone(), rules.people.clone());
         #[cfg(feature = "api")]
         let lander_people = rules.people.clone();
+        // The selector (PRI-4.3/4.4, `selector.rs`): the lease's refill and
+        // the pool mint through the pn selector; v1's stored priorities order
+        // AUTO/FILL leases.  `--no-selector` leaves both off.
+        let selector_on = !flag("--no-selector");
+        rules.selector = selector_on;
+        match av2_queue::V1Priority::open(&db) {
+            Ok(p) if db.join(av2_model::record::V1PRIO_FILE).exists() => rules.v1prio = Some(Arc::new(p)),
+            Ok(_) => eprintln!("av2-server: no v1prio.col: AUTO/FILL leases ordered without v1's stored priorities"),
+            Err(e) => eprintln!("av2-server: v1prio.col: {e}"),
+        }
         let svc: Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>> =
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_))).expect("start");
         register_projection(&svc, _projection.as_ref());
+        let _selector = selector_on.then(|| {
+            let d = av2_server::selector::SelectorConfig::default();
+            let secs = |name: &str, dflt: Duration| arg(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(dflt);
+            let cfg = av2_server::selector::SelectorConfig {
+                interval: secs("--selector-interval", d.interval),
+                tick_every: secs("--selector-tick", d.tick_every),
+                pool_target: arg("--pool-target").and_then(|v| v.parse().ok()).unwrap_or(d.pool_target),
+                sweep16: !flag("--no-sweep16"),
+                backfill_every: secs("--backfill-every", d.backfill_every),
+            };
+            eprintln!("av2-server: selector on: {cfg:?}");
+            let stats = Arc::new(av2_server::selector::SelectorStats::default());
+            let weak = Arc::downgrade(&stats);
+            svc.add_metrics(Box::new(move || weak.upgrade().map(|s| s.metrics_text()).unwrap_or_default()));
+            (av2_server::selector::spawn(svc.clone(), cfg, stats.clone(), Arc::new(AtomicBool::new(false))), stats)
+        });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).

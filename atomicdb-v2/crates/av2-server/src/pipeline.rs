@@ -237,6 +237,15 @@ pub struct PipelineRules {
     /// changes are the projection's `claim_stored` / `claim_refuted` ops, see
     /// `claim_facts` and `recovery::replay_claim_book`).
     pub claim_book: av2_closure::claims::ClaimBook,
+    /// The queue's selector (PRI-4.3/4.4, v1 `ATOMICDB_SELECTOR=pn`): when on,
+    /// the lease's refill (Q-2) and `Input::Pool` mint through `PnSelector`
+    /// over the proof tables (`ProofDescent`); off, nothing is minted
+    /// (`NoRefill`, tests).  The production writer turns it on
+    /// (`av2-server`, `--no-selector` to turn it off).
+    pub selector: bool,
+    /// v1's stored priorities (`<store>/v1prio.col`): the AUTO/FILL lease
+    /// order and the tombstones the queue reads through `GraphEnv`.
+    pub v1prio: Option<Arc<av2_queue::V1Priority>>,
 }
 
 /// See `PipelineRules::publish`.
@@ -254,6 +263,8 @@ impl PipelineRules {
             tables: None,
             people: Default::default(),
             claim_book: av2_closure::claims::ClaimBook::new(),
+            selector: false,
+            v1prio: None,
         }
     }
 
@@ -394,12 +405,25 @@ pub fn synthetic(g: &mut dyn GraphWrite, seed: u64, now: Ms) -> Result<PreparedL
 
 impl PipelineRules {
     pub(crate) fn queue_apply(&mut self, g: &dyn GraphWrite, input: &av2_queue::Input, facts: &mut Vec<Fact>) -> av2_queue::Output {
-        let env = GraphEnv::new(g);
-        let applied = self.queue.apply(input, &env, &mut NoRefill);
+        let applied = self.queue_apply_raw(g, input);
         if !applied.deltas.is_empty() || !applied.events.is_empty() {
             facts.push(av2_queue::fact::record(input, &applied));
         }
         applied.output
+    }
+
+    /// Apply a queue input with the writer's environment: the graph, v1's
+    /// stored priorities, and (selector on) the pn selector as the refill.
+    pub(crate) fn queue_apply_raw(&mut self, g: &dyn GraphRead, input: &av2_queue::Input) -> av2_queue::Applied {
+        let prio = self.v1prio.clone();
+        let env = GraphEnv { graph: g, priority: prio.as_deref().map(|p| p as &dyn av2_queue::StoredPriority) };
+        if !self.selector {
+            return self.queue.apply(input, &env, &mut NoRefill);
+        }
+        let proofs = self.proofs.read().unwrap_or_else(|e| e.into_inner());
+        let descent = av2_queue::ProofDescent::new(g, &proofs, &[]);
+        let mut sel = av2_queue::PnSelector { descent: &descent };
+        self.queue.apply(input, &env, &mut sel)
     }
 
     fn landing(
@@ -1108,7 +1132,7 @@ impl av2_landing::verify::WalkEnv for VerifyWalk<'_> {
         use av2_landing::verify::Buy;
         use av2_queue::VerifyState;
         let input = av2_queue::Input::VerifyBuy { now: self.now, account: self.account.clone(), pos: child.0, route: route.to_string() };
-        let applied = self.rules.queue.apply(&input, &GraphEnv::new(g), &mut NoRefill);
+        let applied = self.rules.queue_apply_raw(g, &input);
         if !applied.deltas.is_empty() || !applied.events.is_empty() {
             self.facts.push(av2_queue::fact::record(&input, &applied));
         }

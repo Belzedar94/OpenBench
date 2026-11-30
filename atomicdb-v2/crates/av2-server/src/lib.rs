@@ -29,6 +29,7 @@ pub mod queue_import;
 pub mod recovery;
 pub mod restart;
 pub mod seeds;
+pub mod selector;
 pub mod site_door;
 pub mod stub;
 #[cfg(feature = "web")]
