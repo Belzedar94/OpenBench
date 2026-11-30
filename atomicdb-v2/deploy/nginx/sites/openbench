@@ -56,7 +56,8 @@ map $cookie_sessionid $atomicdb_anon {
     default  '';
     ''       anon;
 }
-limit_req_zone $atomicdb_anon zone=tree_anon:1m rate=4r/s;
+# 30-Nov-2026 (v2 live): v2 renders a tree page in ~5 ms; 40/s, burst 80 (was 4/s, 12).
+limit_req_zone $atomicdb_anon zone=tree_anon:1m rate=40r/s;
 
 server {
     server_name belzedar.duckdns.org 178.104.66.19;
@@ -87,6 +88,15 @@ server {
     }
     # AtomicDB's own static files follow the active backend (v1: the same
     # collected files as /static/; v2: the assembled v2 site).
+    # The islands' loader asks for wasm-bindgen's default name (av2_web_bg.wasm);
+    # the release ships it as av2_web.wasm (production fix of 30-Nov-2026).
+    location = /static/atomicdb/pkg/av2_web_bg.wasm {
+        alias /opt/atomicdb-v2/current/site/static/atomicdb/pkg/av2_web.wasm;
+        types { application/wasm wasm; }
+        default_type application/wasm;
+        expires 1h;
+        add_header X-AtomicDB-Backend $atomicdb_backend_name always;
+    }
     location ^~ /static/atomicdb/ {
         root $atomicdb_static_root;
         expires 30d;
@@ -102,7 +112,7 @@ server {
     # ignora); sin sesion si cuentan para el tope global tree_anon.
     location ~ ^/atomicdb/(goto|explore|lite|backed-source|proven-line-end)/ {
         limit_req zone=crawlers burst=12 nodelay;
-        limit_req zone=tree_anon burst=12 nodelay;
+        limit_req zone=tree_anon burst=80 nodelay;
         limit_req_status 429;
         error_page 429 = @atomicdb_busy;
         # Sin esto cada rechazo escribe una linea en error.log: con Meta
