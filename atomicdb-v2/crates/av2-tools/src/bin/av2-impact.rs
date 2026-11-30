@@ -171,6 +171,163 @@ fn main() {
     if !a.flag("no-diet") {
         diet(&v, &candidates, offset, stop, every, keep, &out);
     }
+    if a.flag("repair") {
+        repair(&v, &candidates, batch, a.n("repair-batch", 50) as usize, a.n("repair-rows", 2_000) as usize, keep, &out);
+    }
+}
+
+/// An in-memory overlay over the read-only view: the ascent writes into it,
+/// nothing reaches the store.  Counts every write and what it changed.
+struct Overlay<'a> {
+    base: &'a View<'a>,
+    cores: std::collections::HashMap<u64, av2_model::Core>,
+    exts: std::collections::HashMap<u64, av2_model::Ext>,
+    writes: std::collections::HashMap<u64, u32>,
+    kinds: BTreeMap<&'static str, u64>,
+}
+
+impl av2_model::GraphRead for Overlay<'_> {
+    fn len(&self) -> u64 {
+        self.base.len()
+    }
+    fn core(&self, id: PosId) -> av2_model::Core {
+        self.cores.get(&id.0).copied().unwrap_or_else(|| self.base.core(id))
+    }
+    fn ext(&self, id: PosId) -> Option<av2_model::Ext> {
+        self.exts.get(&id.0).copied().or_else(|| self.base.ext(id))
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        self.base.children(id, out)
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        self.base.parents(id, out)
+    }
+    fn lookup(&self, fp: &av2_model::Fingerprint) -> Option<PosId> {
+        self.base.lookup(fp)
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        self.base.fen(id)
+    }
+    fn blob(&self, r: av2_model::BlobRef) -> Option<Vec<u8>> {
+        self.base.blob(r)
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.base.claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<av2_model::Claim>) {
+        self.base.claims(parent, out)
+    }
+}
+
+impl av2_model::GraphWrite for Overlay<'_> {
+    fn create(&mut self, _: av2_model::Fingerprint, _: Option<&str>, _: av2_model::Core) -> Result<PosId, av2_model::graph::GraphError> {
+        Err(av2_model::graph::GraphError::Store("read-only overlay".into()))
+    }
+    fn put_core(&mut self, id: PosId, core: av2_model::Core) -> Result<(), av2_model::graph::GraphError> {
+        let old = av2_model::GraphRead::core(self, id);
+        let k = if old.backed_eval != core.backed_eval {
+            "value"
+        } else if old.backed_move != core.backed_move {
+            "move"
+        } else if old.backed_plies != core.backed_plies {
+            if core.backed_plies > 64 { "plies only, > 64" } else { "plies only, <= 64" }
+        } else if old == core {
+            "core unchanged (support only or no-op)"
+        } else {
+            "other core field"
+        };
+        *self.kinds.entry(k).or_default() += 1;
+        *self.writes.entry(id.0).or_default() += 1;
+        self.cores.insert(id.0, core);
+        Ok(())
+    }
+    fn put_ext(&mut self, id: PosId, ext: av2_model::Ext) -> Result<(), av2_model::graph::GraphError> {
+        self.exts.insert(id.0, ext);
+        Ok(())
+    }
+    fn set_children(&mut self, _: PosId, _: &[Edge]) -> Result<(), av2_model::graph::GraphError> {
+        Err(av2_model::graph::GraphError::Store("read-only overlay".into()))
+    }
+    fn put_blob(&mut self, _: &[u8]) -> Result<av2_model::BlobRef, av2_model::graph::GraphError> {
+        Err(av2_model::graph::GraphError::Store("read-only overlay".into()))
+    }
+}
+
+/// Probe `repair`: what the sweep's repairs do, replayed in memory.  The
+/// stale rows among the sampled candidates (up to `rows`) are repaired as
+/// the sweep repairs them (open-only ascents of `repair_batch` seeds, each
+/// on the state the previous one left), and every write is counted: how
+/// many distinct rows, how often each, and what changed.
+fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, rows: usize, keep: usize, out: &Option<std::path::PathBuf>) {
+    use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
+    let t0 = Instant::now();
+    let mut stale: Vec<PosId> = Vec::new();
+    for chunk in candidates.chunks(batch) {
+        stale.extend(av2_rules::ascent::stale_backed_rows(v, chunk, &mut V1Loops::default()).into_iter().map(|(id, _, _)| id));
+        if stale.len() >= rows {
+            break;
+        }
+    }
+    stale.truncate(rows);
+    let mut g =
+        Overlay { base: v, cores: Default::default(), exts: Default::default(), writes: Default::default(), kinds: BTreeMap::new() };
+    let cfg = av2_rules::config::RulesConfig::default();
+    let mut ascents = Vec::new();
+    let mut guards: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut changed, mut processed) = (0u64, 0u64);
+    for seeds in stale.chunks(repair_batch.max(1)) {
+        let mut rec = av2_rules::effects::Recorder::default();
+        let mut tasks = av2_rules::purchase::MemTasks::default();
+        let mut loops = V1Loops::default();
+        let before = g.writes.clone();
+        let mut env = AscentEnv { cfg: &cfg, effects: &mut rec, tasks: &mut tasks, loops: &mut loops };
+        let r = match backup_backed_evals(&mut g, seeds, AscentOpts { open_only: true, ..AscentOpts::default() }, &mut env) {
+            Ok(r) => r,
+            Err(e) => die(&e.to_string()),
+        };
+        changed += r.changed;
+        processed += r.processed;
+        if let Some(gr) = r.guard {
+            *guards.entry(format!("{gr:?}")).or_default() += 1;
+        }
+        let distinct = g.writes.iter().filter(|(k, n)| before.get(k).copied().unwrap_or(0) < **n).count();
+        if ascents.len() < keep * 4 {
+            ascents.push(json!({"seeds": seeds.len(), "levels": r.levels, "processed": r.processed, "changed": r.changed, "distinct_rows": distinct, "guard": r.guard.map(|x| format!("{x:?}")), "left": r.left}));
+        }
+    }
+    let mut hist: BTreeMap<u32, u64> = BTreeMap::new();
+    for n in g.writes.values() {
+        *hist.entry((*n).min(64)).or_default() += 1;
+    }
+    let mut top: Vec<(u64, u32)> = g.writes.iter().map(|(k, n)| (*k, *n)).collect();
+    top.sort_by_key(|(k, n)| (std::cmp::Reverse(*n), *k));
+    let top: Vec<Value> = top
+        .iter()
+        .take(keep)
+        .map(|(k, n)| {
+            let c = av2_model::GraphRead::core(&g, PosId(*k));
+            json!({"key": key_of(v, PosId(*k)), "writes": n, "now": [c.backed().map(i32::from), c.backed_move.to_uci(), c.backed_plies], "was_plies": v.core(PosId(*k)).backed_plies})
+        })
+        .collect();
+    emit(
+        out,
+        &json!({
+            "stage": "repair",
+            "stale_rows_repaired": stale.len(),
+            "repair_batch": repair_batch,
+            "ascents": stale.len().div_ceil(repair_batch.max(1)),
+            "changed_reported": changed,
+            "processed": processed,
+            "distinct_rows_written": g.writes.len(),
+            "writes_by_kind": g.kinds,
+            "writes_per_row_histogram": hist,
+            "guards": guards,
+            "most_rewritten": top,
+            "first_ascents": ascents,
+            "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        })
+        .to_string(),
+    );
 }
 
 /// Probe `diet` (docs/rule-diet.md): for each rule that reads text, how
