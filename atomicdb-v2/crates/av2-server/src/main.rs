@@ -809,15 +809,18 @@ mod web {
                     let app = match api {
                         Some(api) => {
                             #[allow(unused_mut)]
-                            let mut app = axum::Router::new().route_service("/atomicdb/api/{*rest}", api.clone());
+                            // axum 0.8 refuses a `Router` in `route_service` (it panics at
+                            // startup); a method router wrapping it keeps the prefix.
+                            let mount = |api: &axum::Router| axum::routing::any_service(api.clone());
+                            let mut app = axum::Router::new().route("/atomicdb/api/{*rest}", mount(&api));
                             // The site's request doors (`api/site.rs`): the
                             // API's handler answers them on this listener.
                             #[cfg(feature = "api")]
                             for door in av2_server::api::site::DOOR_PREFIXES {
                                 app = if door == "fen" {
-                                    app.route_service("/atomicdb/fen/", api.clone())
+                                    app.route("/atomicdb/fen/", mount(&api))
                                 } else {
-                                    app.route_service(&format!("/atomicdb/{door}/{{*rest}}"), api.clone())
+                                    app.route(&format!("/atomicdb/{door}/{{*rest}}"), mount(&api))
                                 };
                             }
                             app.fallback_service(site)
