@@ -10,7 +10,7 @@ from django.db.models import Count, Min, Q, Sum
 from django.db.models.fields.json import KT
 from django.utils import timezone
 
-from . import revalidate
+from . import bounded, revalidate
 from .models import (AnalysisTask, Campaign, DBEvent, Position,
                      ProgressSnapshot, RequestLog, WorkerPing)
 
@@ -264,20 +264,36 @@ CAMPAIGN_PROGRESS_KEY = 'atomicdb.campaign-progress.v1'
 # espera a nadie — vieja se sirve y se renueva por detras — pero el numero
 # se queda en 90 porque sigue siendo lo que decide cuando SE MIDE otra vez.
 PUBLIC_FRESH_SECONDS = 90
-# How old the hourly capture may be and still stand in for a full count of
-# the position table.  Its bucket is stamped on the hour but lands when the
-# :05 capture finishes (~15 min at 133M rows), so this must cover one whole
-# hour plus that lag with room to spare (§ _measure_tree_totals).
+# How old the hourly capture may be before the counters log that they are
+# being served from an old capture.  Its bucket is stamped on the hour but
+# lands when the :05 capture finishes (~15 min at 133M rows), so this covers
+# one whole hour plus that lag with room to spare.  Since 30-nov-2026 it no
+# longer triggers a count of the table (§ _measure_tree_totals).
 SEED_MAX_AGE_SECONDS = 135 * 60
 # Vida DURA de la entrada.  Muy por encima de la frescura: entre las dos hay
 # una ventana en la que se sirve un valor viejo mientras alguien lo renueva,
 # que es justo lo que impide que una portada sin trafico deje a la siguiente
 # visita pagando el barrido entero.
-PUBLIC_TTL_SECONDS = 3600
+#
+# UN DIA, no una hora (30-nov-2026).  Con una hora, una base lenta que hiciera
+# fallar las renovaciones durante una hora vaciaba la cache, y a partir de ahi
+# CADA visita sin entrada medía en su peticion: es exactamente como la web se
+# sumo al apilamiento de esa manana.  Lo viejo se sirve con su hora al lado
+# (``measured_at``), asi que alargar la vida no esconde la edad de nada.
+PUBLIC_TTL_SECONDS = 24 * 3600
 # El cerrojo dura mas que el calculo que protege (medido en ~2 s sobre la
 # base real) y menos que la frescura, para que un proceso muerto a media
 # medicion no bloquee el refresco mas de un ciclo.
+#
+# Este cerrojo es solo el filtro barato de cada proceso (no lanzar un hilo
+# por visita).  El que GARANTIZA un medidor a la vez es el de Postgres
+# (§ bounded.single_flight), que dura lo que dura la medida y no 60 s.
 PUBLIC_LOCK_SECONDS = 60
+# Plazo de CADA sentencia de una medida compartida (§ bounded).  Medido: el
+# calentador entero tarda 20-33 s con la base sana.  Una medida que pase de
+# aqui no es lenta, es una que se va a apilar: falla, se sirve lo que hubiera
+# y la reintenta el siguiente ciclo.
+SNAPSHOT_STATEMENT_TIMEOUT_MS = 90_000
 
 
 def shared_snapshot(key, *, build, seed=None, required=False, now=None,
@@ -337,6 +353,9 @@ def shared_snapshot(key, *, build, seed=None, required=False, now=None,
     if cache.add(key + '.lock', 1, PUBLIC_LOCK_SECONDS):
         try:
             return refresh_shared(key, build=build, now=now, ttl=ttl)
+        except bounded.Busy:
+            # Otro proceso lo esta midiendo ya: el respaldo, o esperarle.
+            pass
         except Exception:                # noqa: BLE001
             # Un contador que no se puede medir no puede tumbar la portada:
             # se sirve lo que hubiera y se reintenta al vencer el cerrojo.
@@ -346,7 +365,10 @@ def shared_snapshot(key, *, build, seed=None, required=False, now=None,
     seeded = None if seed is None else seed(now)
     if seeded is not None or not required:
         return seeded
-    return refresh_shared(key, build=build, now=now, ttl=ttl)
+    # Nada que servir y un numero obligatorio: se ESPERA al que ya mide (con
+    # el mismo plazo) y se usa lo que publique, en vez de lanzar el mismo
+    # barrido otra vez a su lado (30-nov-2026).
+    return refresh_shared(key, build=build, now=now, ttl=ttl, wait=True)
 
 
 def _revalidate(key, *, build, ttl):
@@ -363,6 +385,10 @@ def _revalidate(key, *, build, ttl):
     def work():
         try:
             refresh_shared(key, build=build, ttl=ttl)
+        except bounded.Busy:
+            # Lo mide otro proceso (el calentador, el selector, otro
+            # gunicorn): lo publicara el, y aqui se sigue sirviendo lo viejo.
+            logger.info('atomicdb: %s is being measured elsewhere', key)
         except Exception:                # noqa: BLE001
             # Nadie la espera: se anota, se suelta el cerrojo y lo reintenta
             # el siguiente lector que la encuentre vieja.
@@ -374,10 +400,23 @@ def _revalidate(key, *, build, ttl):
     return True
 
 
-def refresh_shared(key, *, build, now=None, ttl=PUBLIC_TTL_SECONDS):
-    """Mide y publica.  Lo que llama el servicio del selector."""
+def refresh_shared(key, *, build, now=None, ttl=PUBLIC_TTL_SECONDS,
+                   wait=False):
+    """Mide y publica.  Lo que llama el servicio del selector.
+
+    UN medidor por clave en todo el sitio, y cada sentencia con plazo
+    (§ bounded.single_flight).  Si otro proceso ya la esta midiendo, lanza
+    ``bounded.Busy`` sin tocar la base; con ``wait`` le espera y devuelve lo
+    que el haya publicado.
+    """
     now = now or timezone.now()
-    entry = dict(build(now))
+    with bounded.single_flight(key, timeout_ms=SNAPSHOT_STATEMENT_TIMEOUT_MS,
+                               wait=wait):
+        if wait:
+            published = cache.get(key)
+            if published is not None:
+                return published
+        entry = dict(build(now))
     entry['measured_at'] = now
     cache.set(key, entry, ttl)
     return entry
@@ -411,12 +450,25 @@ def _measure_tree_totals(now):
     # selector y la web barrian los 40 GB de la tabla, cada hora (vistos
     # tres barridos a la vez, dos de ellos huerfanos de peticiones web ya
     # cortadas).  El margen tiene que cubrir una captura entera de retraso.
+    #
+    # 30-nov-2026: LA CAPTURA, TENGA LA EDAD QUE TENGA.  La red de seguridad
+    # era el barrido de 227M de filas, y la red se convirtio en el problema:
+    # con la captura retrasada por el pg_dump (la de las 05:05 aterrizo a las
+    # 07:09), cada pagador barria la tabla entera a la vez — 28 copias de
+    # hasta 108 minutos.  Un conteo exacto de hace tres horas con su hora al
+    # lado sigue siendo la verdad de entonces; un barrido que no termina no
+    # es ninguna.  Si la captura envejece se dice en el log, y la portada
+    # ensena su hora como siempre.  El barrido queda SOLO para cuando no hay
+    # ninguna captura (una base nueva).
     reciente = _seed_tree_totals(now)
     if reciente is not None:
         edad = (now - reciente['measured_at']).total_seconds()
-        if edad < SEED_MAX_AGE_SECONDS:
-            reciente['bucket_start'] = reciente['measured_at']
-            return reciente
+        if edad >= SEED_MAX_AGE_SECONDS:
+            logger.warning('atomicdb: tree counters served from a capture '
+                           '%d min old (%s)', edad // 60,
+                           reciente['measured_at'].isoformat())
+        reciente['bucket_start'] = reciente['measured_at']
+        return reciente
     row = Position.objects.aggregate(
         total=Count('key'),
         closed=Count('key', filter=~Q(status='UNKNOWN')),
@@ -609,12 +661,27 @@ def refresh_public_snapshot(*, now=None):
     """
     now = now or timezone.now()
     keys = []
-    for key, build in PUBLIC_SNAPSHOTS:
-        refresh_shared(key, build=build(), now=now)
+    failed = []
+    targets = [(key, build()) for key, build in PUBLIC_SNAPSHOTS]
+    targets.append(_fleet_snapshot())
+    for key, build in targets:
+        # Una por una y sin que la que falle se lleve a las demas: antes la
+        # primera medida que reventaba (o que systemd mataba esperando)
+        # dejaba sin renovar todas las de detras (30-nov-2026).
+        try:
+            refresh_shared(key, build=build, now=now)
+        except bounded.Busy:
+            # La esta midiendo otro proceso; la publicara el.
+            logger.info('atomicdb: %s is being measured elsewhere', key)
+            continue
+        except Exception as exc:         # noqa: BLE001
+            logger.exception('atomicdb: could not refresh %s', key)
+            failed.append(f'{key}: {type(exc).__name__}: {exc}')
+            continue
         keys.append(key)
-    fleet_key, fleet_build = _fleet_snapshot()
-    refresh_shared(fleet_key, build=fleet_build, now=now)
-    keys.append(fleet_key)
+    if failed:
+        raise RuntimeError('%d of %d entries failed (%s)'
+                           % (len(failed), len(targets), '; '.join(failed)))
     return tuple(keys)
 
 

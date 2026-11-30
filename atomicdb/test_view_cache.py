@@ -276,10 +276,20 @@ class QueuePageCostTests(TestCase):
         (7-Nov-2026) and the one of the propagation backlog (8-Nov-2026),
         all inside the snapshot, plus the cached SUM of the nodes searched
         in the last hour (13-Nov-2026), and the cached GROUP BY of the
-        community backlog box (15-Nov-2026)."""
-        cache.clear()
+        community backlog box (15-Nov-2026).
 
-        self.assertLessEqual(self._queries(), 6)
+        On PostgreSQL the snapshot is measured under its single-flight turn
+        (30-Nov-2026, § bounded.single_flight): one statement that takes the
+        advisory lock and sets the statement timeout, plus — only because a
+        TestCase already holds a transaction — the SAVEPOINT, the timeout
+        restore and the RELEASE.  In production (autocommit) it is one."""
+        from django.db import connections
+
+        cache.clear()
+        guard = (4 if connections[settings.ATOMICDB_DATABASE_ALIAS].vendor
+                 == 'postgresql' else 0)
+
+        self.assertLessEqual(self._queries(), 6 + guard)
 
     def test_with_the_snapshot_built_the_page_reads_nothing(self):
         cache.clear()

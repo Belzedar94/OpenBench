@@ -11,7 +11,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import BigIntegerField, Case, Count, F, Q, Sum, Value, When
 from django.utils import timezone
 
-from atomicdb import ingest, proof, roots
+from atomicdb import bounded, ingest, proof, roots
 from atomicdb.database import atomic
 from atomicdb.metrics import (closure_attribution_totals,
                               human_close_latency, worker_metrics)
@@ -45,6 +45,18 @@ BREAKDOWN_FIELDS = (
     'trust_unclassified',
 )
 FULL_BREAKDOWN_EVERY = timedelta(hours=24)
+
+# UNA captura a la vez, y ninguna sentencia de mas de 50 minutos
+# (30-nov-2026).  Va por cron cada hora sin ``flock``: la de las 05:05 de ese
+# dia tardo dos horas bajo el pg_dump, y las de las 06:05 y 07:05 arrancaron
+# encima con el mismo ``GROUP BY status`` sobre 227M de filas.  Una captura
+# que dura mas que su periodo se solapa siempre con la siguiente; con el
+# cerrojo, la segunda ve que la primera sigue y sale sin tocar nada, y con el
+# plazo ninguna sentencia llega a la hora siguiente.  Una hora que no se pudo
+# medir se queda sin fila, que es lo que la tabla ya dice de una hora no
+# medida (§ BREAKDOWN_FIELDS).
+CAPTURE_LOCK = 'atomicdb.progress-capture'
+CAPTURE_STATEMENT_TIMEOUT_MS = 50 * 60 * 1000
 
 
 def needs_full_breakdown(bucket):
@@ -205,12 +217,15 @@ def capture_progress(*, now=None, full=None):
     existing = ProgressSnapshot.objects.filter(bucket_start=bucket).first()
     if existing is not None:
         return existing, False
-    if full is None:
-        full = needs_full_breakdown(bucket)
-    return ProgressSnapshot.objects.get_or_create(
-        bucket_start=bucket,
-        defaults=_snapshot_values(observed_at, full=full),
-    )
+    # ``bounded.Busy`` si otra captura sigue midiendo (§ CAPTURE_LOCK).
+    with bounded.single_flight(CAPTURE_LOCK,
+                               timeout_ms=CAPTURE_STATEMENT_TIMEOUT_MS):
+        if full is None:
+            full = needs_full_breakdown(bucket)
+        return ProgressSnapshot.objects.get_or_create(
+            bucket_start=bucket,
+            defaults=_snapshot_values(observed_at, full=full),
+        )
 
 
 def _payload(snapshot, created):
@@ -283,8 +298,14 @@ class Command(BaseCommand):
                 sort_keys=True, separators=(',', ':'), default=str))
             return
         now = timezone.now()
-        snapshot, created = capture_progress(
-            now=now, full=True if options['full'] else None)
+        try:
+            snapshot, created = capture_progress(
+                now=now, full=True if options['full'] else None)
+        except bounded.Busy:
+            # La captura anterior sigue: ella hara tambien la linea principal
+            # y los extremos.  Codigo 0, que no es un fallo de nadie.
+            self.stdout.write('another capture is still running; skipped')
+            return
         # After the progress row has committed, and in its own transactions:
         # whatever happens to the main line cannot cost this hour's counters.
         line, line_created, folded, added = roots.capture(now=now)
