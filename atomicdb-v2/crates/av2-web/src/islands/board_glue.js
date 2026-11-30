@@ -39,6 +39,17 @@ export function mountBoard(el, fen, orientation, turn, destsJson, colour, bestMo
       events: { after(from, to) { onMove(from, to); } },
     },
   });
+  // Chessground maps a pointer to a square through the board's bounds,
+  // which it caches and forgets only on a window scroll or resize, or when
+  // the board itself changes size.  In v2 the board stays mounted while the
+  // page moves around it (the in-place navigation swaps the line box, the
+  // opening name and the tools above it; the request and live lines come
+  // and go), so the cache went stale and a click landed rows away from the
+  // cursor (Eclipsia, 30-Nov-2026).  Forget the bounds as each press starts,
+  // before Chessground's own handler reads them: one getBoundingClientRect.
+  const fresh = () => ground.state.dom.bounds.clear();
+  el.addEventListener('mousedown', fresh, { capture: true, passive: true });
+  el.addEventListener('touchstart', fresh, { capture: true, passive: true });
   return ground;
 }
 

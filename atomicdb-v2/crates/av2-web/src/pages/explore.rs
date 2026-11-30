@@ -275,15 +275,18 @@ fn opening_line(e: &ExplorerView) -> Option<AnyView> {
     if let Some(o) = &e.opening {
         let margin = if e.line.is_empty() { "0" } else { "-.45rem" };
         let style = format!("margin:{margin} 0 .2rem;{BOX};overflow-wrap:anywhere");
-        let name = match &o.position_key {
-            Some(k) => {
-                let mut title = "This opening on the start position and openings page: its value now, best and worst".to_string();
-                if let Some(c) = &o.catalog_name {
-                    title.push_str(&format!(" \u{b7} previously \u{201c}{c}\u{201d}"));
-                }
+        let previously = o.catalog_name.as_ref().map(|c| format!(" \u{b7} previously \u{201c}{c}\u{201d}")).unwrap_or_default();
+        let name = match (&o.url, &o.position_key) {
+            // An inherited name (v1 `opening_url`): the position it belongs to.
+            (Some(url), _) => {
+                let title = format!("Open the position this name belongs to{previously}");
+                view! { <a href=url.clone() style="color:inherit" title=title>{o.name.clone()}</a> }.into_any()
+            }
+            (None, Some(k)) => {
+                let title = format!("This opening on the start position and openings page: its value now, best and worst{previously}");
                 view! { <a href=format!("/atomicdb/roots/#op-{k}") style="color:inherit" title=title>{o.name.clone()}</a> }.into_any()
             }
-            None => o.name.clone().into_any(),
+            (None, None) => o.name.clone().into_any(),
         };
         let credit = o.community.then(|| {
             let by = o.named_by.clone().unwrap_or_default();
@@ -381,7 +384,9 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
             </details>
         }
     });
-    let current = e.opening.as_ref().map(|o| o.name.clone());
+    // v1 `suggest_current_name` (`_named_right_here`): the position's own
+    // name only, never one inherited from up the route (which has a `url`).
+    let current = e.opening.as_ref().filter(|o| o.url.is_none()).map(|o| o.name.clone());
     let has_name = current.is_some();
     // v1 `suggest_pending`: the account's own pending suggestion prefills
     // the form, and sending again replaces it.
@@ -723,7 +728,15 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         },
         main_class: "",
         body: body.to_html(),
-        scripts: if multi { vec!["explore.js", "explore-nav.js", "multiselect.js"] } else { vec!["explore.js", "explore-nav.js"] },
+        // multiselect.js for every signed-in visitor, not only on an open
+        // position: the in-place navigation (explore-nav.js) can move from a
+        // closed position to an open one, whose bar must then come to life.
+        // On a page without a bar it does nothing.
+        scripts: if viewer.is_some() {
+            vec!["explore.js", "explore-nav.js", "multiselect.js"]
+        } else {
+            vec!["explore.js", "explore-nav.js"]
+        },
     }
 }
 

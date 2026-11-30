@@ -258,6 +258,34 @@ impl StoreSite {
         if cat.hidden(key) { None } else { cat.catalog_name(key).map(str::to_string) }
     }
 
+    /// v1 `explore`'s `opening` (`_navigation_opening` +
+    /// `_route_community_opening`): the position's own name, else the name
+    /// of the deepest named position of the page's route (the validated
+    /// `?play=` or the canonical line from the start position: `line`, one
+    /// `(fen, uci, child key)` per ply), so the name stays on every page of
+    /// the opening and not only on the named position.  An inherited name
+    /// links to the position that bears it, along the route up to its ply
+    /// (v1 `_opening_name_url`).  Without a route from the start position,
+    /// only the position's own name (v1's exact lookup).
+    fn route_opening(&self, key: &str, line: Option<&[(String, String, String)]>) -> Option<Opening> {
+        let own = |name| Opening { name, position_key: Some(key.to_string()), ..Default::default() };
+        if let Some(name) = self.opening_name(key) {
+            return Some(own(name));
+        }
+        let line = line?;
+        let root = self.root_key();
+        // keys[i] is the position after i plies of the route.
+        let keys: Vec<&str> = std::iter::once(root.as_str()).chain(line.iter().map(|s| s.2.as_str())).collect();
+        let (ply, named) = keys.iter().enumerate().rev().skip(1).find_map(|(i, k)| self.opening_name(k).map(|n| (i, n)))?;
+        let ucis: Vec<String> = line[..ply].iter().map(|s| s.1.clone()).collect();
+        let url = if ucis.is_empty() {
+            format!("/atomicdb/explore/{}/", keys[ply])
+        } else {
+            format!("/atomicdb/explore/{}/?play={}", keys[ply], crate::pages::shell::play_param(&ucis))
+        };
+        Some(Opening { name: named, position_key: Some(keys[ply].to_string()), url: Some(url), ..Default::default() })
+    }
+
     /// The names in force now: the catalogue (with its reference lines,
     /// from `with_names`) and the projection's community layer and hides.
     fn names_now(&self, m: &MetaReader) -> Option<(av2_view::openings::Catalog, av2_projection::query::CommunityNames)> {
@@ -1002,7 +1030,7 @@ impl SiteRead for StoreSite {
             line,
             line_from_root,
             line_top_key: None,
-            opening: self.opening_name(key).map(|name| Opening { name, position_key: Some(key.to_string()), ..Default::default() }),
+            opening: self.route_opening(key, raw.line.as_deref()),
             parents: raw
                 .parents
                 .iter()
@@ -1894,6 +1922,57 @@ mod tests {
         assert!(page.body.contains("<a href=\"/atomicdb/explore/cc/\">Unnamed position</a>"), "{}", page.body);
         assert!(page.body.contains("?play=g1f3\">Open the last position of the line"), "{}", page.body);
         done((site, reader), s, dir);
+    }
+
+    /// bmanbj / Torom, 30-Nov-2026: v1 names every page of an opening after
+    /// the deepest named position of its route (`_navigation_opening`), not
+    /// only the named position itself; the inherited name links to the
+    /// position that bears it, along the route (`_opening_name_url`).
+    #[test]
+    fn the_opening_name_is_inherited_along_the_route() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let e3 = kid(&k, "e2e3");
+        let e3_fen = reader.read(|v| v.fen(e3).unwrap());
+        let reply = av2_chess::expansion(&e3_fen).unwrap().into_iter().find(|c| c.uci == "e7e5").unwrap();
+        let mut b = s.batch();
+        let e5 = b.create(av2_chess::key_of(&reply.fen).fingerprint(), Some(&reply.fen), Core::default()).unwrap();
+        b.set_children(e3, &[Edge { child: e5, mv: Move::parse("e7e5").unwrap() }]).unwrap();
+        s.commit(b, &[]).unwrap();
+        let (e3k, e5k) = (key_hex(&reader, e3), key_hex(&reader, e5));
+        let mut cat = av2_view::openings::Catalog::default();
+        cat.names.insert(e3k.clone(), "Zed Opening".into());
+        let cat = Arc::new(cat);
+        let names = cat.clone();
+        let site = StoreSite::new(reader.clone(), None, None).with_names(Arc::new(move || names.clone()));
+        // On the named position: its own name, linked to the roots page.
+        let own = site.explorer(&e3k, &["e2e3".into()]).unwrap().opening.unwrap();
+        assert_eq!((own.name.as_str(), own.position_key.as_deref(), own.url.as_deref()), ("Zed Opening", Some(e3k.as_str()), None));
+        // One move later, along `?play=` and along the canonical line alike.
+        let want = format!("/atomicdb/explore/{e3k}/?play=e2e3");
+        for route in [vec!["e2e3".to_string(), "e7e5".to_string()], vec![]] {
+            let e = site.explorer(&e5k, &route).unwrap();
+            let o = e.opening.clone().unwrap_or_else(|| panic!("no inherited name with route {route:?}"));
+            assert_eq!(
+                (o.name.as_str(), o.position_key.as_deref(), o.url.as_deref()),
+                ("Zed Opening", Some(e3k.as_str()), Some(want.as_str()))
+            );
+            let page = crate::pages::explore::render(e, &route);
+            assert!(
+                page.body.contains(&format!(
+                    "<a href=\"{want}\" title=\"Open the position this name belongs to\" style=\"color:inherit;\">Zed Opening</a>"
+                )),
+                "{}",
+                page.body
+            );
+            assert!(page.meta.title.starts_with("Zed Opening \u{b7} "), "{}", page.meta.title);
+            // The suggestion box names this position, which has no name of its own.
+            assert!(!page.body.contains("Suggest correction"), "{}", page.body);
+        }
+        // The start position has no name and no route to inherit one from.
+        assert!(site.explorer(&site.root_key(), &[]).unwrap().opening.is_none());
+        done((site, reader, cat), s, dir);
     }
 
     /// The home's counters, progress, proof health, attribution and running

@@ -1086,9 +1086,13 @@ cargo test -p av2-web
 cargo clippy -p av2-web --lib --target wasm32-unknown-unknown --no-default-features --features hydrate
 ```
 
-The server can also be built without cargo-leptos (`cargo build -p av2-web`),
-but its hydration script then expects `av2_web_bg.wasm`. Use the binary that
-cargo-leptos builds.
+The server can also be built without cargo-leptos (`cargo build -p av2-web`,
+or av2-server with `--features web`, as the release does). Leptos would then
+ask for `av2_web_bg.wasm`; `server::hydration_scripts` pins the name to
+`av2_web.wasm`, the file cargo-leptos writes, whatever built the server
+(test `hydration_asks_for_the_wasm_file_the_build_writes`). The nginx alias
+from `av2_web_bg.wasm` to `av2_web.wasm` on the box (PR #462) is no longer
+needed but harmless: pages served before the fix may still ask for it.
 
 On its first run, cargo-leptos downloads the `wasm-bindgen` CLI that matches
 `Cargo.lock` (0.2.130) and `wasm-opt` (binaryen version_123).

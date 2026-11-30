@@ -354,20 +354,43 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
     if route.policy == Policy::PerAccount {
         ckey.push_str(&format!("#u{}", req.user.as_ref().map(|u| u.id).unwrap_or(0)));
     }
+    let version_ms = ms(started.elapsed());
     let current = state.cache.get(&ckey);
     if let Some(c) = &current {
         if c.version == version {
-            return respond(state, h, uri, c, started);
+            return timed(respond(state, h, uri, c, started), &format!("version;dur={version_ms:.3}, cache;desc=hit"));
         }
         if route.policy == Policy::StaleWhileRevalidate && c.built.elapsed() < STALE_MAX {
             rebuild_in_background(state, ckey, route, req, version);
-            return respond(state, h, uri, c, started);
+            return timed(respond(state, h, uri, c, started), &format!("version;dur={version_ms:.3}, cache;desc=stale"));
         }
     }
+    let t = Instant::now();
     let (p, status) = (route.render)(state, &req);
+    let render_ms = ms(t.elapsed());
+    let t = Instant::now();
     let c = Arc::new(build(state, p, version, status, &req.path, route.output));
+    let build_ms = ms(t.elapsed());
     state.cache.put(ckey, c.clone());
-    respond(state, h, uri, &c, started)
+    // A miss says where its time went (render: the site's reads and the
+    // HTML; build: the shell and the brotli/gzip copies), so a slow page
+    // can be located from a browser or curl without a profiler.
+    timed(
+        respond(state, h, uri, &c, started),
+        &format!("version;dur={version_ms:.3}, render;dur={render_ms:.3}, build;dur={build_ms:.3}, cache;desc=miss"),
+    )
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+/// Add Server-Timing entries next to the `app` one `respond` writes.
+fn timed(mut r: Response<Body>, entries: &str) -> Response<Body> {
+    if let Ok(v) = HeaderValue::from_str(entries) {
+        r.headers_mut().append("Server-Timing", v);
+    }
+    r
 }
 
 fn rebuild_in_background(state: &Shared, ckey: String, route: Route, req: Req, version: u64) {
@@ -1486,11 +1509,26 @@ pub fn state_with_writer(
     })
 }
 
+/// The islands bundle in the release: cargo-leptos writes
+/// `static/atomicdb/pkg/av2_web.js` and `av2_web.wasm`.
+pub const WASM_NAME: &str = "av2_web";
+
 /// Leptos's `<HydrationScripts islands=true>` for our package path.
+///
+/// Leptos names the WASM file `<output-name>.wasm` only when the crate was
+/// compiled by cargo-leptos (`LEPTOS_OUTPUT_NAME` set at compile time);
+/// otherwise it asks for `<output-name>_bg.wasm`.  The release builds
+/// av2-server (the site in the writer's process) with plain cargo, so the
+/// page asked for `av2_web_bg.wasm` while the site ships `av2_web.wasm`
+/// (prod survived on an nginx alias, PR #462).  The file name is pinned here
+/// so every build asks for the file cargo-leptos writes.
 pub fn hydration_scripts() -> String {
     use leptos::prelude::*;
-    let options = leptos::config::LeptosOptions::builder().output_name("av2_web").site_pkg_dir("static/atomicdb/pkg").build();
+    let options = leptos::config::LeptosOptions::builder().output_name(WASM_NAME).site_pkg_dir("static/atomicdb/pkg").build();
     let html = pages::html(move || view! { <leptos::hydration::HydrationScripts options=options islands=true/> });
+    let bg = format!("{WASM_NAME}_bg");
+    let html =
+        html.replace(&format!("/{bg}.wasm"), &format!("/{WASM_NAME}.wasm")).replace(&format!("\"{bg}\""), &format!("\"{WASM_NAME}\""));
     format!("<style>leptos-island{{display:contents}}</style>\n{html}\n")
 }
 
@@ -1597,6 +1635,22 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK, "a new epoch is a new ETag");
         let r = get(&app, "/atomicdb/queue/", &[("accept-encoding", "gzip")]).await;
         assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+    }
+
+    /// A miss says where its time went; a hit says it was one.
+    #[tokio::test]
+    async fn server_timing_breaks_a_miss_down() {
+        let (app, _) = app();
+        let timing = |r: &Response<Body>| {
+            r.headers().get_all("server-timing").iter().map(|v| v.to_str().unwrap().to_string()).collect::<Vec<_>>().join(", ")
+        };
+        let uri = format!("/atomicdb/explore/{ROOT}/");
+        let miss = timing(&get(&app, &uri, &[]).await);
+        for part in ["app;dur=", "version;dur=", "render;dur=", "build;dur=", "cache;desc=miss"] {
+            assert!(miss.contains(part), "{miss}");
+        }
+        let hit = timing(&get(&app, &uri, &[]).await);
+        assert!(hit.contains("cache;desc=hit") && !hit.contains("render;dur="), "{hit}");
     }
 
     #[tokio::test]
@@ -1755,6 +1809,54 @@ mod tests {
         // The in-place navigation JSON is the account's page too.
         let nav = text(get(&app, &format!("/atomicdb/nav/explore/{ROOT}/"), &[("cookie", "sessionid=mod")]).await).await;
         assert!(nav.contains("msbar") && nav.contains("queue/bump/4242"));
+        // A closed position has no bar, but a signed-in page still loads
+        // multiselect.js: the in-place navigation can go on to an open one.
+        let closed = "44f2d0896f686292aa2f8786c74e2c1a9553508683ed96f3ac86d6a90cb9f6d6";
+        let page = text(get(&app, &format!("/atomicdb/explore/{closed}/"), &[("cookie", "sessionid=plain")]).await).await;
+        assert!(!page.contains("id=\"msbar\"") && page.contains("/static/atomicdb/v2/multiselect.js"));
+    }
+
+    /// arcg3, 30-Nov-2026: after a move clicked in place, the new position's
+    /// multi-select bar stayed hidden and "Request N selected" stuck at 0,
+    /// because explore-nav.js re-ran explore.js's per-position block but not
+    /// multiselect.js's.  Every per-position script ends by calling its own
+    /// `window.atomicdbX()`; the in-place navigation must call each of them.
+    #[test]
+    fn in_place_navigation_reruns_every_per_position_script() {
+        let nav = include_str!("../assets/explore-nav.js");
+        for (file, src) in
+            [("explore.js", include_str!("../assets/explore.js")), ("multiselect.js", include_str!("../assets/multiselect.js"))]
+        {
+            let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
+            let name =
+                last.strip_prefix("window.").and_then(|l| l.strip_suffix("();")).unwrap_or_else(|| panic!("{file} ends with {last}"));
+            assert!(src.contains(&format!("window.{name} = function")), "{file} defines {name}");
+            assert!(nav.contains(&format!("window.{name}();")), "explore-nav.js apply() must call {name} ({file})");
+        }
+    }
+
+    /// Eclipsia, 30-Nov-2026: the board stays mounted while the page moves
+    /// around it, so Chessground's cached bounds must be dropped as each
+    /// press starts (capture phase, before Chessground's handler), or a
+    /// click lands rows away from the cursor.
+    #[test]
+    fn the_board_refreshes_its_bounds_on_every_press() {
+        let glue = include_str!("islands/board_glue.js");
+        assert!(glue.contains("ground.state.dom.bounds.clear()"));
+        for ev in ["'mousedown'", "'touchstart'"] {
+            assert!(glue.contains(&format!("el.addEventListener({ev}, fresh, {{ capture: true, passive: true }})")), "{ev}");
+        }
+    }
+
+    /// The page's hydration script and the release agree on the WASM file:
+    /// cargo-leptos writes `pkg/av2_web.wasm`, and a plain `cargo test`
+    /// (no `LEPTOS_OUTPUT_NAME`, like the release's av2-server) is exactly
+    /// the build that used to ask for `av2_web_bg.wasm`.
+    #[test]
+    fn hydration_asks_for_the_wasm_file_the_build_writes() {
+        let h = hydration_scripts();
+        assert!(h.contains("\"av2_web\"") && h.contains("/static/atomicdb/pkg/av2_web.wasm"), "{h}");
+        assert!(!h.contains("av2_web_bg"), "{h}");
     }
 
     #[derive(Default)]
