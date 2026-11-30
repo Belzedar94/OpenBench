@@ -434,18 +434,39 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     // The suggestion box's answer (`suggest/<key>/` comes back with it).
     let suggested = r.query.get("suggested").map(String::as_str).unwrap_or("");
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
-        Some(e) => match &r.user {
-            // A signed-in visitor's own parts (`pages::viewer`).
-            Some(u) => {
-                let viewer = pages::explore::Viewer {
-                    v: s.site.viewer(k, &u.username, u.is_staff),
-                    receipt: pages::contributor::queue_receipt(&r.query, true),
-                };
-                (pages::explore::render_full(e, &route, Some(&viewer), suggested), StatusCode::OK)
-            }
-            None => (pages::explore::render_full(e, &route, None, suggested), StatusCode::OK),
-        },
+        Some(e) => {
+            // v1 `active_ucis`: the links of the page (rows, board, goto,
+            // play-a-line, jumps) carry the route the page stands on, which
+            // is the validated `?play=` or else the canonical line from the
+            // start position (the line box shows it), never a raw `?play=`
+            // that does not replay.  Passing the raw one on made every link
+            // carry a broken route, and `goto` then refused the move with
+            // "move path contains an illegal Atomic move" (opabinia, 30-Nov).
+            let route = active_route(&e);
+            render_explore_with(s, r, e, &route, suggested)
+        }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
+    }
+}
+
+/// The route an explorer page stands on (v1 `active_ucis`): its line when
+/// that line starts at the start position, else none.
+fn active_route(e: &crate::read::ExplorerView) -> Vec<String> {
+    if e.line_from_root { e.line.iter().map(|s| s.uci.clone()).collect() } else { Vec::new() }
+}
+
+fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, route: &[String], suggested: &str) -> (Page, StatusCode) {
+    let k = r.param(0);
+    match &r.user {
+        // A signed-in visitor's own parts (`pages::viewer`).
+        Some(u) => {
+            let viewer = pages::explore::Viewer {
+                v: s.site.viewer(k, &u.username, u.is_staff),
+                receipt: pages::contributor::queue_receipt(&r.query, true),
+            };
+            (pages::explore::render_full(e, route, Some(&viewer), suggested), StatusCode::OK)
+        }
+        None => (pages::explore::render_full(e, route, None, suggested), StatusCode::OK),
     }
 }
 
@@ -1635,6 +1656,21 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK, "a new epoch is a new ETag");
         let r = get(&app, "/atomicdb/queue/", &[("accept-encoding", "gzip")]).await;
         assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+    }
+
+    /// opabinia, 30-Nov-2026: a `?play=` that does not replay from the
+    /// start position must not be copied into the page's links (goto then
+    /// refuses the move); a valid one is.
+    #[tokio::test]
+    async fn an_explorer_link_never_carries_a_route_that_does_not_replay() {
+        let (app, site) = app();
+        let nf3 = site.explorer(ROOT, &[]).unwrap().rows.iter().find(|r| r.uci == "g1f3").unwrap().key.clone();
+        let bad = text(get(&app, &format!("/atomicdb/explore/{nf3}/?play=f7f6"), &[]).await).await;
+        // The page's own URL may still name it (the sign-in link's `next`);
+        // no link to a move (`<route>,<move>`) and not the board's route.
+        assert!(!bad.contains("play=f7f6%2C") && !bad.contains("&quot;play&quot;:&quot;f7f6"), "a broken route leaked into the links");
+        let good = text(get(&app, &format!("/atomicdb/explore/{nf3}/?play=g1f3"), &[]).await).await;
+        assert!(good.contains("?play=g1f3%2C"), "the valid route is carried on");
     }
 
     /// A miss says where its time went; a hit says it was one.

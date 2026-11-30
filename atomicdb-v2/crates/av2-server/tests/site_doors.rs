@@ -454,6 +454,33 @@ fn following_a_move() {
     assert_eq!(header(&r, "cache-control"), Some("no-store"));
 }
 
+/// opabinia, 30-Nov-2026: on this explorer page (`?play=` without its first
+/// three plies, which the page used to copy into every link), ...d4 went to
+/// `goto/<key>/d5d4/` with that route and got "move path contains an illegal
+/// Atomic move".  Every move of the line is legal (castling `e1g1`
+/// included): with the page's real route from the start position the move
+/// is followed; the truncated route is refused as v1 refuses it.  The page
+/// side (links carry the route the page stands on) is av2-web's
+/// `an_explorer_link_never_carries_a_route_that_does_not_replay`.
+#[test]
+fn following_d5d4_on_the_reported_line() {
+    let t = server();
+    const REPORTED: &str =
+        "f7f6,b1c3,g8h6,g2g4,c7c6,d2d4,e7e6,e2e4,f6f5,h2h4,f8b4,g4g5,e6e5,f1h3,d7d5,e1g1,e5d4,c2c3,d8c7,f3e5,h6g4,g1h1,f5e4,f1e1,c7e5,e1e5";
+    let reported: Vec<&str> = REPORTED.split(',').collect();
+    // The page's own line from the start position: 1. Nf3 first.
+    let mut full = vec!["g1f3"];
+    full.extend(&reported);
+    let key = t.walk(&full);
+    assert_eq!(key, "09c0564b322a13ab815ba515199c2ecf1ff0ab1bc30a7505084fe981812ae7e3");
+    let play = full.join(",");
+    let r = t.send(&get(&format!("/atomicdb/goto/{key}/d5d4/"), &[("play", play.as_str())]));
+    let child = t.edge(&key, "d5d4").expect("goto follows d5d4");
+    assert_eq!(location(&r), format!("/atomicdb/explore/{child}/?play={play},d5d4"));
+    let r = t.send(&get(&format!("/atomicdb/goto/{key}/d5d4/"), &[("play", REPORTED)]));
+    assert_eq!((r.status, text(&r)), (400, "move path contains an illegal Atomic move".to_string()));
+}
+
 /// Django's signing, as `_signed_opening_anchor` writes it and
 /// `_validated_opening_anchor` reads it.
 #[test]
