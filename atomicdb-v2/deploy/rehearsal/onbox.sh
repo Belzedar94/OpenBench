@@ -56,11 +56,18 @@ step_fetch() {
   if [ -f "$DUMP" ] && [ "$(stat -c %s "$DUMP")" = "$size" ]; then log "fetch: $DUMP already there ($size B)"; return; fi
   log "fetch: snapshot $snap, $size bytes -> $DUMP"
   local t0; t0=$(date +%s)
-  timeout 14400 systemd-run --scope --quiet -p MemoryMax=1G nice -n 19 ionice -c3 \
-    restic -o sftp.command="$SFTP_CMD" --no-lock dump "$snap" /atomicdb-pg.dump > "$DUMP.part"
-  [ "$(stat -c %s "$DUMP.part")" = "$size" ] || die "fetched $(stat -c %s "$DUMP.part") bytes, restic says $size"
-  [ "$(head -c 5 "$DUMP.part")" = "PGDMP" ] || die "not a pg_dump archive"
-  mv "$DUMP.part" "$DUMP"
+  # `restic restore` fetches packs over several SFTP connections: ~50 MB/s from
+  # the Storage Box on 30-Nov against ~9 MB/s for the single stream of
+  # `restic dump` (a 100 GB dump: ~35 min instead of ~3 h).
+  local part="$R/fetch-part"
+  rm -rf "$part"; mkdir -p "$part"
+  timeout 14400 systemd-run --scope --quiet -p MemoryMax=2G nice -n 19 ionice -c3 \
+    restic -o sftp.command="$SFTP_CMD" -o sftp.connections="${AV2_FETCH_CONNECTIONS:-8}" --no-lock \
+    restore "$snap" --target "$part" --include /atomicdb-pg.dump
+  [ "$(stat -c %s "$part/atomicdb-pg.dump")" = "$size" ] || die "fetched $(stat -c %s "$part/atomicdb-pg.dump") bytes, restic says $size"
+  [ "$(head -c 5 "$part/atomicdb-pg.dump")" = "PGDMP" ] || die "not a pg_dump archive"
+  mv "$part/atomicdb-pg.dump" "$DUMP"
+  rm -rf "$part"
   echo "{\"stage\":\"fetch\",\"snapshot\":\"$snap\",\"bytes\":$size,\"secs\":$(( $(date +%s) - t0 ))}" | tee "$R/fetch.json"
 }
 
