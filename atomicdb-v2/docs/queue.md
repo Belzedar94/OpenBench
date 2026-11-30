@@ -723,3 +723,33 @@ landing's seeds under its closure source, then the producers riding on the
 landing, as after a search) before the first job after the archive lands.
 `--no-dump-seeds` skips it.  One climb per merged landing instead of v1's
 multi-landing batch (equal at rest, Q-4.21, D2/D3).
+
+## 16. The selector inside the writer (v1 `atomicdb-selector`)
+
+v1 filled the queue from separate processes (the selector service every
+120 s, timers); v2 went live (30-Nov 17:21) with the writer's queue on
+`NoRefill` and nothing sending `Tick`, `Pool` or the drip, so no AUTO/FILL
+task was minted once the imported queue emptied.  Now (`av2-server`,
+`selector.rs`, on by default in the production writer; `--no-selector`
+turns it off):
+
+- `PipelineRules::selector`: the lease's refill (Q-2) and `Input::Pool`
+  mint through `PnSelector` over the proof tables (`ProofDescent`, campaign
+  descent off), as production's `ATOMICDB_SELECTOR=pn`.
+- `PipelineRules::v1prio`: the writer's `GraphEnv` reads `<store>/v1prio.col`,
+  so AUTO/FILL leases are ordered by v1's stored priority (before, the
+  writer read 0.0 everywhere).
+- A thread runs v1's production pass (PRI-6.2) every `--selector-interval`
+  (120 s): `Tick` (solve-lease recycle, retention), the sweep16 drip
+  (`SweepOp::drip_default`), `Pool` to `--pool-target` (64); a `Tick` every
+  30 s between passes; `Backfill` hourly (the `atomicdb-absorb-zombies`
+  cron).  One JSON line per pass on stderr; `av2_selector_*` on `/metrics`.
+- Analysis leases of dead workers are recycled by the next lease after
+  `LEASE_MINUTES` (Q-2.5), as in v1 (not by a timer).
+
+Not wired yet (follow-ups): the debt arm (`enqueue_engine_debt`, cap 500:
+its scan reads every position and needs a sliced reader so a 230M-position
+scan does not hold the seqlock or flood a frame), the repair-backlog history
+walk (needs the projection's history rows for `WalkStep`), the backlog
+top-up (`BacklogTopUp`, needs the active subscribers), and v1's other timers
+outside the queue.
