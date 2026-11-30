@@ -50,8 +50,13 @@ pub fn test_config() -> av2_store::Config {
     }
 }
 
+/// A fresh directory per call: tests run in parallel and several share a
+/// fixture name (every `api_fixture()` is "api"), so a name plus the process
+/// id alone let one test delete another's open store.
 pub fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("av2-map-{name}-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("av2-map-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
 }
