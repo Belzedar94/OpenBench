@@ -243,12 +243,48 @@ fn main() {
                 pool_target: arg("--pool-target").and_then(|v| v.parse().ok()).unwrap_or(d.pool_target),
                 sweep16: !flag("--no-sweep16"),
                 backfill_every: secs("--backfill-every", d.backfill_every),
+                debt: !flag("--no-debt"),
+                debt_slice: arg("--debt-slice").and_then(|v| v.parse().ok()).unwrap_or(d.debt_slice),
+                debt_budget: arg("--debt-scan-budget").and_then(|v| v.parse().ok()).unwrap_or(d.debt_budget),
+                repair_backlog: !flag("--no-repair-backlog"),
+                backlog_top_up_every: (!flag("--no-backlog-top-up"))
+                    .then(|| secs("--backlog-top-up-every", d.backlog_top_up_every.unwrap_or(Duration::from_secs(300)))),
+                backlog_top_up_first: d.backlog_top_up_first,
             };
             eprintln!("av2-server: selector on: {cfg:?}");
+            // What the arms read besides the queue (`selector::ArmSources`).
+            #[allow(unused_mut)]
+            let mut sources = av2_server::selector::ArmSources { reader: Some(svc.reader()), ..Default::default() };
+            if let Some(p) = _projection.as_ref() {
+                sources.history = Some(av2_server::selector::history_from_meta(p.reader(), svc.reader()));
+            }
+            #[cfg(feature = "api")]
+            {
+                if let Some((q, _)) = api.as_ref() {
+                    let q = q.clone();
+                    sources.queue = Some(Arc::new(move |f: &mut dyn FnMut(&av2_queue::QueueState)| match q.read() {
+                        Ok(c) => {
+                            f(&c.state);
+                            true
+                        }
+                        Err(_) => false,
+                    }));
+                }
+                if let Some(db) = arg("--django-db") {
+                    sources.accounts = Some(Arc::new(move || av2_server::api::django::active_usernames(&db).map_err(|e| e.to_string())));
+                }
+            }
+            eprintln!(
+                "av2-server: selector arms: graph reader, queue copy {}, task history {}, accounts {}",
+                sources.queue.is_some(),
+                sources.history.is_some(),
+                sources.accounts.is_some()
+            );
             let stats = Arc::new(av2_server::selector::SelectorStats::default());
             let weak = Arc::downgrade(&stats);
             svc.add_metrics(Box::new(move || weak.upgrade().map(|s| s.metrics_text()).unwrap_or_default()));
-            (av2_server::selector::spawn(svc.clone(), cfg, stats.clone(), Arc::new(AtomicBool::new(false))), stats)
+            let arms = av2_server::selector::Arms::new(sources);
+            (av2_server::selector::spawn_with(svc.clone(), cfg, stats.clone(), arms, Arc::new(AtomicBool::new(false))), stats)
         });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));

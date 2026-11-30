@@ -8,10 +8,11 @@ read-only) and the writer's ``/explain``.  v2's ``db_event`` ids continue
 v1's, so the cursor carries over.  Run by discord-events-feed.timer every 15
 minutes.  The webhook URL lives in /root/events_webhook (never printed).
 
-Not ported: the "new longest proven mate" record.  It read ``mate_in`` of
-every closed position (~4,000 closures per run); v2's NODE_CLOSED payload
-does not carry it and ``/explain`` per closure is too slow, so the record
-stays sealed at its last value until the payload carries ``mate_in``.
+The "new longest proven mate" record (v1 read ``Position.mate_in`` of every
+closed key) reads ``mate_in`` from the NODE_CLOSED payload, which the writer
+carries since 1-Dec-2026 (the position's value as the closing input left
+it).  Events logged before that have none: the record stays sealed at its
+last value until a longer mate closes.
 """
 import json
 import os
@@ -146,39 +147,54 @@ def main():
             "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND kind "
             "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
             (last_ev, EVENTS_PER_RUN)).fetchall()
+        record_mate = state.get('record_mate_plies', 0)
         for ev_id, kind, key, payload in evs:
             state['last_dbevent'] = ev_id
+            try:
+                body = json.loads(payload or '{}')
+            except ValueError:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
             if not key:
-                try:
-                    key = json.loads(payload or '{}').get('key') or ''
-                except ValueError:
-                    key = ''
+                key = body.get('key') or ''
             if not key:
                 continue
             name = names.named(key)
-            if not name:
-                continue
-            if kind == 'CLOSURE_REVOKED' and budget > 0:
+            if kind == 'CLOSURE_REVOKED' and name and budget > 0:
                 send('revoke', '%s: closure revoked' % name,
                      'New evidence contradicted the previous verdict; the '
                      'position is open again. That is the system working.',
                      explore(key))
                 budget -= 1
-            elif kind == 'NODE_CLOSED' and budget > 0:
-                pos = m.explain(key)
-                if pos is None:
-                    try:
-                        pos = json.loads(payload or '{}')
-                    except ValueError:
-                        pos = {}
-                if (pos.get('status') or 'UNKNOWN') == 'UNKNOWN':
-                    continue   # reopened since (v1 read the row as it is now)
-                mate = (' (mate in %d plies)' % pos['mate_in']
-                        if pos.get('mate_in') else '')
-                send('solve', '%s is SOLVED: %s' % (name, pos['status']),
-                     'Proven via %s%s.' % (pos.get('closure'), mate),
-                     explore(key))
-                budget -= 1
+            elif kind == 'NODE_CLOSED':
+                if name and budget > 0:
+                    pos = m.explain(key)
+                    if pos is None:
+                        pos = body
+                    if (pos.get('status') or 'UNKNOWN') != 'UNKNOWN':
+                        mate = (' (mate in %d plies)' % pos['mate_in']
+                                if pos.get('mate_in') else '')
+                        send('solve', '%s is SOLVED: %s' % (name, pos['status']),
+                             'Proven via %s%s.' % (pos.get('closure'), mate),
+                             explore(key))
+                        budget -= 1
+                    # else: reopened since (v1 read the row as it is now)
+                # The longest proven mate (v1): from the payload's mate_in,
+                # which the writer adds to every NODE_CLOSED since 1-Dec-2026
+                # (older events have none and count for nothing).  The first
+                # value seen only seals the record.
+                mate_in = body.get('mate_in')
+                if (isinstance(mate_in, int) and not isinstance(mate_in, bool)
+                        and mate_in > record_mate):
+                    state['record_mate_plies'] = mate_in
+                    if record_mate and budget > 0:
+                        send('record',
+                             'New longest proven mate: %d plies' % mate_in,
+                             'Previous record: %d plies.' % record_mate,
+                             explore(key))
+                        budget -= 1
+                    record_mate = max(record_mate, mate_in)
 
     # ---------- 1b) the start position's record (Torom, 1-Nov-2026)
     row = conn.execute("SELECT best_value, best_status, best_at "
