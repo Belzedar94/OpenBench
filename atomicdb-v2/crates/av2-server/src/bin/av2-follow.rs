@@ -618,7 +618,7 @@ fn main() {
             st.pending.pending.len(),
             st.claim_book.claims.len()
         );
-        let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
+        let mut rules = PipelineRules::with_defaults(store.reader().read(|v| av2_server::pipeline::start_root(v)));
         st.install(&mut rules);
         // The people tables (trust, campaigns, moderation, Alice games): no
         // projection here, so every frame from empty.

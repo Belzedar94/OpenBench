@@ -261,6 +261,18 @@ pub struct PipelineRules {
     pub rebuild: Option<crate::proof_rebuild::SharedRebuild>,
 }
 
+/// v1's `root-white-win` ProofCampaign root (`atomicdb_proofcampaign.root_id`):
+/// the start position's key.
+pub const START_KEY: &str = "b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879";
+
+/// The id of the start position, the default campaign's root.  It is not
+/// always id 0: `av2-load` gives id 0 to the start position only when it has
+/// no parent, and production's has four (30-Nov), so id 0 is another orphan.
+/// `PosId(0)` only for a graph without the start position (tests, benches).
+pub fn start_root(g: &dyn GraphRead) -> PosId {
+    crate::people::position_of(g, START_KEY).unwrap_or(PosId(0))
+}
+
 /// See `PipelineRules::publish`.
 pub type QueuePublisher = Box<dyn FnMut(&QueueState, u64) + Send>;
 
@@ -435,7 +447,21 @@ impl PipelineRules {
             return self.queue.apply(input, &env, &mut NoRefill);
         }
         let proofs = self.proofs.read().unwrap_or_else(|e| e.into_inner());
-        let descent = av2_queue::ProofDescent::new(g, &proofs, &[]);
+        // Campaign descent (v1 `ATOMICDB_CAMPAIGN_DESCENT`, default on): the
+        // community campaigns, roots by key (`campaign_roots` keeps the
+        // ACTIVE ones with an open root, weighted by votes).
+        let community: Vec<av2_proof::descent::CommunityCampaign> = self
+            .people
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .campaigns
+            .iter()
+            .filter_map(|(&id, c)| {
+                let root = crate::people::position_of(g, &c.root)?;
+                Some(av2_proof::descent::CommunityCampaign { id, root, active: c.state == "ACTIVE", votes: c.voters.len() as i64 })
+            })
+            .collect();
+        let descent = av2_queue::ProofDescent::new(g, &proofs, &community);
         let mut sel = av2_queue::PnSelector { descent: &descent };
         self.queue.apply(input, &env, &mut sel)
     }
