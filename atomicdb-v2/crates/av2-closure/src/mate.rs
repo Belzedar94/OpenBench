@@ -230,7 +230,7 @@ fn certify_line(
     parent: PosId,
     p: &Line,
     tables: Option<&ServerTables>,
-    event: &str,
+    event: &'static str,
 ) -> Result<Vec<PosId>> {
     let c = g.core(child);
     let was_proof = proof_json(c.proof());
