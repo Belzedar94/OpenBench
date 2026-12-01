@@ -65,6 +65,9 @@ pub struct AscentReport {
     pub bought: u64,
     /// Children read as loop echoes ([`loop_echo_child`]).
     pub loop_echoes: u64,
+    /// Rows not rewritten because the value would return to one they
+    /// already left in this ascent (`RulesConfig::hold_oscillations`).
+    pub oscillations: u64,
 }
 
 /// The early echo (v2, 1-Dec-2026: the equal-value loop churn).  BKD-1.3
@@ -94,6 +97,10 @@ pub fn loop_echo_child(g: &dyn GraphRead, id: PosId, kids: &[ChildValue], d: &Ba
     // members stand 240 plies and more from their source).
     pointer_chain_loops(g, id, d.mv, echo_plies.saturating_mul(4)).then_some(i)
 }
+
+/// `RulesConfig::hold_oscillations`: value changes a row may make in one
+/// ascent before a return to a value it already left counts as a cycle.
+pub const OSCILLATION_WRITES: usize = 8;
 
 /// Stickiness on a distance-only tie (v2, 1-Dec-2026, with the early echo):
 /// when the decision would leave the stored `backed_move` for a child that
@@ -177,7 +184,14 @@ fn stored_of(g: &dyn GraphRead, id: PosId) -> Backed {
 
 /// BKD-7.2 `_decide_level`: what one level writes for `rows`, without
 /// writing or buying anything.
-pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, echo_plies: u16, early_echo: bool) -> LevelDecision {
+pub fn decide_level(
+    g: &dyn GraphRead,
+    rows: &[Row],
+    loops: &mut dyn LoopRules,
+    echo_plies: u16,
+    early_echo: bool,
+    sticky: bool,
+) -> LevelDecision {
     let mut buf: Vec<Edge> = Vec::new();
     let mut children: LevelChildren = BTreeMap::new();
     for r in rows {
@@ -241,9 +255,9 @@ pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, 
                 picks.clear();
                 d = backed_for(r, kids, Some(&mut disc), show, Some(&mut picks));
             }
-            if let Some(stuck) = sticky_tie(r, kids, &d, show) {
-                d = stuck;
-            }
+        }
+        if sticky && let Some(stuck) = sticky_tie(r, kids, &d, show) {
+            d = stuck;
         }
         discrepancies.extend(disc);
         cycle_picks.extend(picks);
@@ -386,6 +400,7 @@ pub fn backup_backed_evals(
     let max_plies = opts.max_plies.unwrap_or(cfg.backed_max_plies);
     let mut frontier: Vec<PosId> = dedup_in_order(seeds.iter().copied());
     let mut visits: HashMap<PosId, u32> = HashMap::new();
+    let mut left_values: HashMap<PosId, Vec<Option<i32>>> = HashMap::new();
     let mut report = AscentReport::default();
     let mut dropped: Vec<PosId> = Vec::new();
     let mut returning: BTreeSet<PosId> = BTreeSet::new();
@@ -415,7 +430,7 @@ pub fn backup_backed_evals(
             break;
         }
         report.processed += rows.len() as u64;
-        let mut level = decide_level(&*g, &rows, &mut *env.loops, env.cfg.echo_plies, env.cfg.early_loop_echo);
+        let mut level = decide_level(&*g, &rows, &mut *env.loops, env.cfg.echo_plies, env.cfg.early_loop_echo, env.cfg.sticky_long_ties);
         report.loop_echoes += level.loop_echoes;
         if !env.cfg.waiting {
             level.waiting.clear();
@@ -432,6 +447,22 @@ pub fn backup_backed_evals(
             if stored == d {
                 report.rested_keys.push(r.id);
                 continue;
+            }
+            if cfg.hold_oscillations && d.value != stored.value {
+                // A value this row already left in this ascent: the climb
+                // is going round a cycle of values (see `RulesConfig::
+                // hold_oscillations`); the row keeps what it stores.
+                let left = left_values.entry(r.id).or_default();
+                // A few returns are a level-by-level climb settling (a row
+                // decided from a child before another child's news arrives);
+                // a cycle comes back again and again.
+                if left.len() >= OSCILLATION_WRITES && left.contains(&d.value) {
+                    report.oscillations += 1;
+                    env.loops.wrote(r.id, r.core.backed_move);
+                    report.rested_keys.push(r.id);
+                    continue;
+                }
+                left.push(stored.value);
             }
             env.loops.wrote(r.id, d.mv);
             dirty.push((r.id, d));
@@ -534,7 +565,7 @@ pub fn stale_backed_rows_with(
         return Vec::new();
     }
     loops.begin_ascent();
-    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES, early_loop_echo);
+    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES, early_loop_echo, true);
     rows.iter()
         .filter_map(|r| {
             let stored = stored_of(g, r.id);
