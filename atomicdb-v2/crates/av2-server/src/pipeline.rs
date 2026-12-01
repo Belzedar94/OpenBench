@@ -812,6 +812,26 @@ impl PipelineRules {
             self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
             self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior_a) }, facts);
         }
+        // "Request ... then verify its line" (`ingest_queue._verify_after`,
+        // MPV-6.6): once the search has landed and climbed, the Verify-PV
+        // walk of the line it found, for the requester and under their queue
+        // cap, on a position still open; not on a refused tablebase result.
+        if p.then_verify
+            && !o.tb_rejected
+            && o.landing.is_some()
+            && g.core(p.pos).is_open()
+            && !self.cap_reached(g, now, &p.verify_by, facts)
+        {
+            let mut prepared = av2_landing::verify::PreparedWalk::default();
+            let v = {
+                let mut env = VerifyWalk { rules: self, facts, calls, now, account: p.verify_by.clone() };
+                av2_landing::verify::enqueue_pv_verification(g, &mut env, &mut prepared, p.pos, "", 0)?
+            };
+            facts.push(opaque(
+                "THEN_VERIFY",
+                serde_json::json!({"position": p.key.to_hex(), "task": p.task, "account": p.verify_by, "queued": v.queued, "line": v.line}),
+            ));
+        }
         Ok(PipelineOutput::Searched(SearchSummary {
             pos: p.pos,
             summary: av2_landing::apply::summary(&o, absorbed),

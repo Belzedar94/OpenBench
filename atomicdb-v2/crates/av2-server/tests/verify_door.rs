@@ -45,3 +45,94 @@ fn the_verify_door_walks_the_line_and_buys_through_the_queue() {
     // The purchases travel in the log.
     assert!(!facts.is_empty());
 }
+
+/// "Request 128M, then verify its line" end to end: the request stamps the
+/// task, the search that answers it lands, and the landing walks the line it
+/// found for the requester (`ingest_queue._verify_after`); the same search
+/// without the flag buys nothing more.
+#[test]
+fn a_request_with_then_verify_walks_the_line_after_its_search_lands() {
+    for then_verify in [true, false] {
+        let mut g = av2_store::mem::MemGraph::new();
+        let mut rules = PipelineRules::with_defaults(PosId(0));
+        let mut facts = Vec::new();
+        let start = NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
+        rules
+            .apply(
+                &mut g,
+                &[PipelineInput::Door(Box::new(Door::Create { now: 1, new: start, campaign: None, moves: Vec::new() }))],
+                &mut facts,
+            )
+            .unwrap();
+        let root = PosId(0);
+        let req = av2_queue::RequestReq {
+            now: 2,
+            account: "ana".into(),
+            pos: root.0,
+            ip: "127.0.0.1".into(),
+            route: String::new(),
+            budget_floor: None,
+            only_if_missing: false,
+            one_search: false,
+            only_unexplored: false,
+            background: false,
+            then_verify,
+            with_place: false,
+        };
+        rules.apply(&mut g, &[PipelineInput::Queue(Box::new(av2_queue::Input::Request(req)))], &mut facts).unwrap();
+        let tasks = rules.queue.live_tasks_of(root.0);
+        assert_eq!(tasks.len(), 1, "the request queued one task");
+        assert_eq!(tasks[0].then_verify, then_verify);
+        let task = av2_landing::TaskContext {
+            task: Some(tasks[0].id),
+            source: Some("USER".into()),
+            requested_by: "ana".into(),
+            budget_nodes: Some(tasks[0].budget as i64),
+            route: String::new(),
+            then_verify: tasks[0].then_verify,
+            delivered_by: "worker".into(),
+            engine_sha: String::new(),
+        };
+        let search = av2_landing::Search {
+            lines: vec![serde_json::json!({"move": LINE[0], "eval_cp": 42, "mate": null, "pv": LINE})],
+            nodes: 128_000_000,
+            elapsed: 10.0,
+            ..Default::default()
+        };
+        let ctx = av2_landing::PrepareCtx {
+            tables: None,
+            trusted: true,
+            submitter_trusted_beyond_tables: false,
+            budget: av2_landing::ProofBudget::Default,
+            recorded_tb: None,
+            now: 3_000_000,
+        };
+        let p = av2_landing::prepare(&g, root, &search, &task, &ctx).unwrap();
+        facts.clear();
+        let out = rules.apply(&mut g, &[PipelineInput::Search(Box::new(p))], &mut facts).unwrap();
+        assert!(matches!(&out[0], PipelineOutput::Searched(_)), "{out:?}");
+        // The positions of the line after the root, each with its USER task
+        // for the requester when the flag was set, none otherwise.
+        let mut node = root;
+        let mut bought = 0;
+        for uci in LINE {
+            let mut edges = Vec::new();
+            g.children(node, &mut edges);
+            let Some(e) = edges.iter().find(|e| e.mv.to_uci() == uci) else { break };
+            node = e.child;
+            let tasks = rules.queue.live_tasks_of(node.0);
+            if let Some(t) = tasks.first() {
+                assert_eq!((t.source, t.requested_by.as_str()), (av2_queue::Source::User, "ana"));
+                bought += 1;
+            }
+        }
+        let logged = facts.iter().any(|f| matches!(f, av2_facts::Fact::Opaque(o) if o.kind == "THEN_VERIFY"));
+        if then_verify {
+            assert!(bought > 0, "the walk bought the line's searches");
+            assert!(logged);
+        } else {
+            assert_eq!(bought, 0);
+            assert!(!logged);
+        }
+    }
+}
