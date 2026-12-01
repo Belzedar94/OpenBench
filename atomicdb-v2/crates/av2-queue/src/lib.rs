@@ -21,6 +21,7 @@ pub mod apply;
 pub mod arms;
 pub mod backlog;
 pub mod backlog_load;
+pub mod backlog_refill;
 pub mod budget;
 pub mod config;
 pub mod consts;
