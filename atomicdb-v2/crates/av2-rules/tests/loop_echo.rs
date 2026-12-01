@@ -22,7 +22,7 @@ const RING: usize = 40;
 /// distance counted round the ring (as production stores them, one member
 /// behind the others), plus an optional searched exit from the first.
 fn ring(exit: Option<i16>) -> (Fixture, Vec<PosId>) {
-    assert!(RING > BACKED_CYCLE_MAX_PLIES);
+    const { assert!(RING > BACKED_CYCLE_MAX_PLIES) };
     let mut f = Fixture::new();
     let ids: Vec<PosId> = (0..RING).map(|i| f.named(&format!("R{i}"), i % 2 == 1)).collect();
     for i in 0..RING {
