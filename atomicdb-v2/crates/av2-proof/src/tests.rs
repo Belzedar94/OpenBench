@@ -64,6 +64,10 @@ impl T {
         self.g.children(parent, &mut es);
         es.push(Edge { child, mv: m });
         self.g.set_children(parent, &es).unwrap();
+        // A fixture's edges stand for a complete move list (`expanded`).
+        let mut c = self.g.core(parent);
+        c.set_flag(av2_model::record::F_EXPANDED, true);
+        self.g.put_core(parent, c).unwrap();
     }
     fn set_eval(&mut self, id: PosId, eval: Option<i16>) {
         let mut c = self.g.core(id);
@@ -1213,4 +1217,49 @@ fn property_table_matches_a_plain_map() {
         assert_eq!(t.get(PosId(k)), Some(*r));
     }
     assert_eq!(t.ids().map(|i| i.0).collect::<Vec<_>>(), m.keys().copied().collect::<Vec<_>>());
+}
+
+/// Owner, 1-Dec (production: g6 after 52a88beb..., 71d55f7e...): an open
+/// Black-to-move position that is NOT expanded, whose few existing replies
+/// (Na4, Nb5, Qd3) are all WHITE_WIN, is a frontier leaf, not "proved"
+/// (v1 PN-4.1 step 3 gave 0 / INF from those replies).  Once its move list
+/// is complete (`expanded`), the replies make its numbers.
+#[test]
+fn an_unexpanded_open_position_is_a_leaf_whatever_replies_exist() {
+    let mut t = T::new();
+    let root = t.pos(false, Status::Unknown, Some(150));
+    let x = t.pos(true, Status::Unknown, Some(300));
+    t.edge(root, x, mv("g7g6"));
+    let mut replies = Vec::new();
+    for m in ["b2a4", "b2b5", "d1d3"] {
+        let c = t.pos(false, Status::WhiteWin, None);
+        replies.push(Edge { child: c, mv: mv(m) });
+    }
+    // Replies that exist without the move list being complete.
+    t.g.set_children(x, &replies).unwrap();
+    assert!(!t.g.core(x).expanded());
+    let c = Campaign::default_for(1, root);
+    let gate = crate::gate::GateConfig { enabled: false };
+    let (table, _) = crate::rebuild::rebuild(&t.g, &c, gate, crate::rebuild::Scope::Below(root), 0);
+    let r = table.get(x).expect("x has a row");
+    assert!(r.pn > 0 && r.dn > 0 && r.dn < INF, "a frontier leaf, not proved: {r:?}");
+    assert!(!r.expanded);
+    let leaf = crate::numbers::leaf_numbers(
+        crate::numbers::LeafInput { black_to_move: true, status: Status::Unknown, eval_cp: Some(300) },
+        c.goal,
+        None,
+        None,
+        true,
+    )
+    .0;
+    assert_eq!((r.pn, r.dn), leaf, "the leaf numbers of its own eval");
+    let root_unexpanded_x = table.get(root).unwrap().numbers();
+    assert_ne!(root_unexpanded_x.0, 0, "the root is not proved through it");
+    // Expanded: the three replies are its whole move list, all won: proved.
+    let mut core = t.g.core(x);
+    core.set_flag(av2_model::record::F_EXPANDED, true);
+    t.g.put_core(x, core).unwrap();
+    let (table, _) = crate::rebuild::rebuild(&t.g, &c, gate, crate::rebuild::Scope::Below(root), 0);
+    assert_eq!(table.get(x).unwrap().numbers(), (0, INF));
+    assert_eq!(table.get(root).unwrap().numbers(), (0, INF));
 }

@@ -264,6 +264,12 @@ fn replay(sc: &Value) -> Vec<Value> {
                     g.children(parent, &mut es);
                     es.push(Edge { child, mv: Move::parse(op[2].as_str().unwrap()).unwrap() });
                     g.set_children(parent, &es).unwrap();
+                    // v1's scenarios do not model `expanded` (v1's PN-4.1 ignored it):
+                    // a position with replies is a complete one here, so the
+                    // owner's unexpanded-leaf rule (1-Dec) does not apply.
+                    let mut pc = g.core(parent);
+                    pc.set_flag(av2_model::record::F_EXPANDED, true);
+                    g.put_core(parent, pc).unwrap();
                 }
                 "set" => {
                     let id = id_of[op[1].as_str().unwrap()];

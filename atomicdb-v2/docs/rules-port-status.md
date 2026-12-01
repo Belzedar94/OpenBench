@@ -690,3 +690,18 @@ ported together with the rule it changes.
 - **Port impact if accepted.** BKD-1 (child contribution carries `claim`),
   BKD-3.3, the gap-row read of BKD-7.2 (`_decide_level`), BKD-12.1 through it.
   The rest of BKD-5 and the explorer are unchanged.
+
+## Owner change of 1-Dec-2026: an unexpanded open position is a proof leaf
+
+PN-4.1 `compute_numbers` (v1 `proof.py`, step 3) built an open position's
+numbers from whatever replies it had, expanded or not, so an unexpanded
+Black-to-move position whose one to three existing replies were WHITE_WIN read
+`pn 0 / dn INF` ("proved") while `backup_status` kept it open (production: g6,
+`71d55f7e...`, through Na4/Nb5/Qd3).  Changed with the owner's approval: an
+open position that is not `expanded` gets its leaf numbers (its own eval, as
+any frontier leaf); its existing replies count once its move list is complete.
+`ProofGraph::is_expanded` (`Core::expanded` for a store), `refresh.rs`
+`compute_numbers`; test `an_unexpanded_open_position_is_a_leaf_whatever_replies_exist`.
+The v1-differential scenarios (`v1diff`) do not model `expanded`; a position
+there is complete once it has replies, so they still compare every other rule
+with v1.
