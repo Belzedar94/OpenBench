@@ -398,8 +398,15 @@ impl MemEnv {
     pub fn info(&mut self, pos: u64) -> &mut PosInfo {
         self.add(pos)
     }
+    /// Close a position.  A win closed here carries a distance, as a search's
+    /// closure does; an unmeasured win (no distance, owner 1-Dec-2026) is
+    /// set explicitly with `info(pos).mate_in = None`.
     pub fn close(&mut self, pos: u64, status: Status) {
-        self.add(pos).status = status;
+        let p = self.add(pos);
+        p.status = status;
+        if matches!(status, Status::WhiteWin | Status::BlackWin) && p.mate_in.is_none() {
+            p.mate_in = Some(1);
+        }
     }
     pub fn edge(&mut self, parent: u64, mv: &str, child: u64) {
         self.add(parent);
