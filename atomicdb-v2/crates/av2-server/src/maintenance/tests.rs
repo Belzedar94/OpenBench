@@ -615,3 +615,77 @@ fn the_boost_ends_by_itself() {
     );
     assert_eq!(base.at(T0).rotation_days, base.rotation_days);
 }
+
+// ------------------------------------------------------------ catch-up
+
+#[test]
+fn a_missed_daily_slot_is_owed_once() {
+    let day = 86_400_000;
+    let midnight = 1_800_000_000_000 / day * day;
+    let slot = midnight + (3 * 3600 + 600) * 1000; // 03:10
+    let c = Cadence::daily("03:10").unwrap();
+    let runs = |started_ms, finished_ms| Some(JobRuns { started_ms, finished_ms });
+    // Never ran under a record: nothing owed (the first deploy waits for its slot).
+    assert!(!c.missed(slot + 3_600_000, None));
+    // Last finished run yesterday, the process came up after today's slot.
+    assert!(c.missed(slot + 3_600_000, runs(slot - day, slot - day)));
+    // Today's run started and a restart cut it short (05:15 on 1-Dec).
+    assert!(c.missed(slot + 7_500_000, runs(slot, slot - day)));
+    // Today's run finished.
+    assert!(!c.missed(slot + 7_500_000, runs(slot, slot)));
+    // Before today's slot, yesterday's run finished: nothing owed yet.
+    assert!(!c.missed(slot - 3_600_000, runs(slot - day, slot - day)));
+    // Interval jobs never owe a run.
+    let e = Cadence::Every { first: Duration::from_secs(600), every: Duration::from_secs(900) };
+    assert!(!e.missed(slot, runs(0, 0)));
+}
+
+#[test]
+fn the_run_record_survives_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("maint-runs.json");
+    let r = RunLog::open(path.clone());
+    r.started("recertify_mates", 10);
+    r.finished("recertify_mates", 10);
+    r.started("recertify_mates", 20);
+    let again = RunLog::open(path);
+    assert_eq!(again.get("recertify_mates"), Some(JobRuns { started_ms: 20, finished_ms: 10 }));
+    assert_eq!(again.get("sweep_stale_backed"), None);
+}
+
+/// 1-Dec-2026: the daily recertification was cut short by a restart at
+/// 05:15 and nothing ran it again.  With the record it is caught up after
+/// the next start, on its own thread, while another job is busy the whole
+/// time (a sweep running back to back cannot hold a daily job back).
+#[test]
+fn a_daily_job_catches_up_on_its_own_thread_while_another_job_is_busy() {
+    let host: Arc<dyn Host> = Arc::new(TestHost::new(TestGraph::new(), false));
+    let record = Arc::new(RunLog::memory());
+    let now = host.now_ms();
+    record.started("daily", now - 3_600_000);
+    record.finished("daily", now - 2 * 86_400_000);
+    let stop = Arc::new(AtomicBool::new(false));
+    let daily_ran = Arc::new(AtomicBool::new(false));
+    let (flag, flag2) = (daily_ran.clone(), daily_ran.clone());
+    let stop2 = stop.clone();
+    let busy = Job::new("busy", Cadence::Every { first: Duration::ZERO, every: Duration::from_secs(1) }, move |_| {
+        // Holds its thread until the daily job has run (at most 10 s).
+        let t = Instant::now();
+        while !flag2.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stop2.store(true, Ordering::SeqCst);
+        Ok("busy".into())
+    });
+    let daily = Job::new("daily", Cadence::daily("03:10").unwrap(), move |_| {
+        flag.store(true, Ordering::SeqCst);
+        Ok("daily".into())
+    });
+    let (threads, _) = spawn_with(host, vec![busy, daily], stop, record.clone()).unwrap();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert!(daily_ran.load(Ordering::SeqCst), "the daily job ran while the other job was busy");
+    let r = record.get("daily").unwrap();
+    assert_eq!(r.finished_ms, r.started_ms, "the catch-up run is recorded as finished");
+}

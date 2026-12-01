@@ -633,25 +633,126 @@ pub fn metrics_text(jobs: &[(&'static str, Arc<JobMetrics>)]) -> String {
     s
 }
 
-/// Run every job on its own thread, on its cadence, until `stop`.  Returns
-/// the threads and the metrics handles.
+/// Run every job on its own thread, on its cadence, until `stop`, without
+/// a run record (no catch-up after a restart).  See [`spawn_with`].
 pub fn spawn(host: Arc<dyn Host>, jobs: Vec<Job>, stop: Arc<AtomicBool>) -> std::io::Result<Spawned> {
+    spawn_with(host, jobs, stop, Arc::new(RunLog::memory()))
+}
+
+/// How long after the start a missed daily slot is caught up (the proof
+/// tables rebuild and the projection catches up first).
+pub const CATCH_UP_DELAY: Duration = Duration::from_secs(300);
+
+/// When each job last started and last finished a run, kept across
+/// restarts (`maint-runs.json` next to the store) so that a daily slot the
+/// process missed, or a daily run a restart cut short, is caught up once
+/// after the next start: systemd's `Persistent=true`, which v1's nightly
+/// timers had.
+pub struct RunLog {
+    path: Option<std::path::PathBuf>,
+    runs: Mutex<std::collections::BTreeMap<String, JobRuns>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JobRuns {
+    /// Start of the last run (ms).
+    pub started_ms: i64,
+    /// Start of the last run that finished (ms; 0 = none).
+    pub finished_ms: i64,
+}
+
+impl RunLog {
+    pub fn memory() -> RunLog {
+        RunLog { path: None, runs: Mutex::new(Default::default()) }
+    }
+
+    /// The record in `path` (an unreadable or missing file is an empty one).
+    pub fn open(path: std::path::PathBuf) -> RunLog {
+        let runs = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        RunLog { path: Some(path), runs: Mutex::new(runs) }
+    }
+
+    pub fn get(&self, job: &str) -> Option<JobRuns> {
+        self.runs.lock().unwrap().get(job).copied()
+    }
+
+    fn update(&self, job: &str, f: impl FnOnce(&mut JobRuns)) {
+        let mut runs = self.runs.lock().unwrap();
+        f(runs.entry(job.to_string()).or_default());
+        if let Some(path) = &self.path {
+            let tmp = path.with_extension("json.tmp");
+            let ok = serde_json::to_vec_pretty(&*runs)
+                .ok()
+                .and_then(|b| std::fs::write(&tmp, b).ok())
+                .and_then(|_| std::fs::rename(&tmp, path).ok());
+            if ok.is_none() {
+                eprintln!("av2-server: maintenance: could not write {}", path.display());
+            }
+        }
+    }
+
+    pub fn started(&self, job: &str, at: i64) {
+        self.update(job, |r| r.started_ms = at);
+    }
+
+    pub fn finished(&self, job: &str, started: i64) {
+        self.update(job, |r| r.finished_ms = started);
+    }
+}
+
+impl Cadence {
+    /// A daily slot was missed: the job has run before (it has a record),
+    /// and no run that started at or after the most recent slot finished.
+    /// A run a restart cut short counts as missed.  Interval jobs never
+    /// owe a run (v1's `OnUnitActiveSec` timers had no `Persistent=`).
+    pub fn missed(&self, now_ms: i64, runs: Option<JobRuns>) -> bool {
+        let Cadence::Daily { hour, minute } = *self else { return false };
+        let Some(r) = runs else { return false };
+        const DAY: i64 = 86_400_000;
+        let target = (hour as i64 * 3600 + minute as i64 * 60) * 1000;
+        let today = now_ms - now_ms.rem_euclid(DAY) + target;
+        let slot = if today <= now_ms { today } else { today - DAY };
+        r.finished_ms < slot
+    }
+}
+
+/// [`spawn`] with a run record: each job on its own thread (no job waits
+/// for another: a sweep that runs back to back never delays a daily job),
+/// on its cadence, plus one catch-up run [`CATCH_UP_DELAY`] after the start
+/// for a daily slot that was missed.
+pub fn spawn_with(host: Arc<dyn Host>, jobs: Vec<Job>, stop: Arc<AtomicBool>, record: Arc<RunLog>) -> std::io::Result<Spawned> {
     let mut handles = Vec::new();
     let mut metrics = Vec::new();
     let started = host.now_ms();
     for mut job in jobs {
         metrics.push((job.name, job.metrics.clone()));
-        let (host, stop) = (host.clone(), stop.clone());
+        let (host, stop, record) = (host.clone(), stop.clone(), record.clone());
         handles.push(std::thread::Builder::new().name(format!("av2-maint-{}", job.name)).spawn(move || {
             let mut last: Option<i64> = None;
+            let mut catch_up = job.cadence.missed(started, record.get(job.name));
             loop {
-                let wait = job.cadence.wait_ms(host.now_ms(), started, last);
+                let wait = if catch_up {
+                    (started + CATCH_UP_DELAY.as_millis() as i64 - host.now_ms()).max(0)
+                } else {
+                    job.cadence.wait_ms(host.now_ms(), started, last)
+                };
                 if !host.sleep(Duration::from_millis(wait as u64), &stop) {
                     return;
                 }
-                last = Some(host.now_ms());
+                let at = host.now_ms();
+                last = Some(at);
+                record.started(job.name, at);
+                eprintln!(
+                    "av2-server: maintenance {}: started{}",
+                    job.name,
+                    if catch_up { " (catch-up of a missed daily slot)" } else { "" }
+                );
+                catch_up = false;
                 match job.run_once(&*host, &stop) {
-                    Ok(s) => eprintln!("av2-server: maintenance {}: {s}", job.name),
+                    Ok(s) => {
+                        record.finished(job.name, at);
+                        eprintln!("av2-server: maintenance {}: {s}", job.name)
+                    }
                     Err(e) => eprintln!("av2-server: maintenance {} failed: {e}", job.name),
                 }
             }
