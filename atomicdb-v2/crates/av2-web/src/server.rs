@@ -1149,7 +1149,10 @@ async fn workers(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Bo
     fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
         (pages::workers::render(s.site.workers()), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Workers, render, output: Output::Html, policy: Policy::Fresh };
+    // An outdated copy is served while one background thread rebuilds it:
+    // the page labels every live worker's task, and a visitor never waits
+    // for that (v1 cached it for 15 s).
+    let route = Route { kind: PageKind::Workers, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
 }
 
@@ -1187,9 +1190,12 @@ async fn contributor(
     let user = username_param(&user);
     let viewer = identity(&s, &h, &uri).user;
     let is_self = viewer.as_ref().is_some_and(|v| v.username == user);
+    // The account lookup first: building the whole contributor view on every
+    // request (cache hits included) just to know it is empty cost 0.3 to
+    // 1.4 s per profile view on production.
     if !is_self
-        && s.site.contributor(&user, false).is_none()
         && let Some(canonical) = s.site.account_named_any_case(&user).filter(|c| *c != user)
+        && s.site.contributor(&user, false).is_none()
     {
         return redirect(StatusCode::FOUND, &format!("/atomicdb/user/{canonical}/"));
     }

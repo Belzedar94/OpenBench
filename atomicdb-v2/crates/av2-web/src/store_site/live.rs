@@ -707,7 +707,7 @@ impl StoreSite {
                         build: r.p.worker_build,
                         task: t.map(|t| {
                             let key = key_of(v, t.pos);
-                            let l = label(v, &key, &t.route, "start position", None);
+                            let l = self.label_cached(v, &key, &t.route, "start position");
                             let (requester, requested_by, more, reason) = requester(t);
                             FleetTask {
                                 key,
