@@ -184,7 +184,15 @@ fn main() {
             None => candidates.clone(),
         };
         let from_keys = a.get("repair-keys").is_some();
-        repair(&v, &seeds, if from_keys { usize::MAX } else { batch }, a.n("repair-batch", 50) as usize, a.n("repair-rows", 2_000) as usize, keep, &out);
+        repair(
+            &v,
+            &seeds,
+            if from_keys { usize::MAX } else { batch },
+            a.n("repair-batch", 50) as usize,
+            a.n("repair-rows", 2_000) as usize,
+            keep,
+            &out,
+        );
     }
 }
 
