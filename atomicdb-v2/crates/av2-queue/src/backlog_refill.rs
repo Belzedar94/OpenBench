@@ -1,0 +1,457 @@
+//! Refilling the community backlogs on a schedule: what v1's
+//! `atomicdb_backlog` command did by hand with the loaders of
+//! [`crate::backlog_load`], as one run a maintenance job repeats.
+//!
+//! v1 ran the loaders as one-off commands (`tier-clear-wins`,
+//! `load-clear-wins`, `scan-shallow --state-file`, `load-deep-wins
+//! --state-file`), so once a list was adopted to the end nobody refilled it.
+//! A run here does, in this order and with the same rules:
+//!
+//! 1. **tier the clear wins** (`tier-clear-wins`): every OPEN and HELD
+//!    clear-wins row, by id, in chunks of [`LOAD_CHUNK`]; held rows that
+//!    climbed to the floor are opened, open rows under it are held, held rows
+//!    that no longer qualify are dropped (`done`).  A whole pass every run: it
+//!    is a read of the queue copy plus one position read per row.
+//! 2. **load the sweep's list** (`load-clear-wins`): the +16 sweep's plan
+//!    held in the queue (`ArmState::plan`), once per `build_id`; a new key
+//!    under the floor starts held.  Idempotent: what is already listed stays.
+//! 3. **the shallow scan** (`scan-shallow`): down the completed searches, a
+//!    window of [`SCAN_BATCH`] task ids per step; each step's finds are loaded
+//!    at once, as v1's steps did.
+//! 4. **the deep scan** (`load-deep-wins` without `--tree`): the same walk;
+//!    the finds are kept and loaded when the lap reaches its floor, ordered by
+//!    [`order_deep_wins`] (highest value first), as v1 loaded at the end.
+//!
+//! # Laps (the scans' cursors)
+//!
+//! v1's scan was a single walk from the newest task id down to 0, its cursor
+//! in a state file, and a finished file "starts nothing".  Here a scan goes
+//! in laps: the first lap walks from the newest task down to 0; each later
+//! lap walks from the newest task down to where the previous lap started
+//! (`stop_below`, v1's own parameter), so every completed search is read
+//! once, the new ones on the next run.  The cursors are the caller's
+//! ([`RefillState`], a small file next to the store), not writer state, as
+//! the loaders' module says.
+//!
+//! # Bounds
+//!
+//! Reads go through [`RefillIo::read`] (the store's reader, a short read per
+//! chunk or step) over a private copy of the queue taken once per run.
+//! Writes are queue inputs of at most one chunk each.  A run stops at about
+//! `max_writes` rows written (tier moves plus rows added) and after
+//! `scan_steps` steps per scan; the next run goes on from there.  Before
+//! every input the run asks [`RefillIo::hold`] (stopping, a quiet window)
+//! and stops without moving the cursor past what it did not write.
+
+use crate::backlog::{CLEAR_WINS, DEEP_WINS, SHALLOW};
+use crate::backlog_load::*;
+use crate::env::QueueEnv;
+use crate::history_walk::HistoryRow;
+use crate::{Input, Ms, Output, QueueState};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// What a run reads and writes through.  The service implements it over the
+/// store's reader, the published queue copy, the projection's task history
+/// and the writer; tests over the queue harness.
+pub trait RefillIo {
+    /// A private copy of the queue as last committed.
+    fn queue(&mut self) -> Result<QueueState, String>;
+    /// `f` over the committed graph.  `f` may run more than once (a seqlock
+    /// retry) and must be short: one chunk or one step.
+    fn read(&mut self, f: &mut dyn FnMut(&dyn QueueEnv));
+    /// COMPLETED task rows with `floor <= id < cursor` the queue may have
+    /// folded out of memory (the projection).
+    fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String>;
+    /// One queue input through the writer.
+    fn submit(&mut self, input: Input) -> Result<Output, String>;
+    fn now(&self) -> Ms;
+    /// `Some(reason)`: send no more inputs now (stopping, quiet window).
+    fn hold(&self) -> Option<String> {
+        None
+    }
+    /// The state after a scan step, for the caller to save when it likes
+    /// (a run cut short resumes there).
+    fn checkpoint(&mut self, _state: &RefillState) {}
+}
+
+fn read_env<R>(io: &mut dyn RefillIo, mut f: impl FnMut(&dyn QueueEnv) -> R) -> R {
+    let mut out = None;
+    io.read(&mut |env| out = Some(f(env)));
+    out.expect("RefillIo::read calls its closure")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefillConfig {
+    /// Rows written per run, about (tier moves plus rows added; a chunk in
+    /// flight finishes).
+    pub max_writes: usize,
+    /// Steps per scan per run.
+    pub scan_steps: usize,
+    /// Task ids per scan step (v1 `--batch`).
+    pub batch: u64,
+    /// Rows per input and per tier read (v1 `chunk=2_000`).
+    pub chunk: usize,
+    pub tier: bool,
+    pub clear_wins_plan: bool,
+    pub shallow: bool,
+    pub deep: bool,
+    /// v1 `load-deep-wins --below-mate`.
+    pub below_mate: bool,
+    /// Read only: count what would be written, send nothing (v1 `--dry-run`).
+    /// The caller runs it on a copy of the state and drops it.
+    pub dry_run: bool,
+}
+
+impl Default for RefillConfig {
+    fn default() -> RefillConfig {
+        RefillConfig {
+            max_writes: 50_000,
+            scan_steps: 5_000,
+            batch: SCAN_BATCH,
+            chunk: LOAD_CHUNK,
+            tier: true,
+            clear_wins_plan: true,
+            shallow: true,
+            deep: true,
+            below_mate: false,
+            dry_run: false,
+        }
+    }
+}
+
+/// One scan's laps down the completed searches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lap {
+    /// Task ids below this were read by a finished lap (0: none yet).
+    #[serde(default)]
+    pub done_below: u64,
+    /// The lap in progress: its first id above the window (`1 + max task
+    /// id` when it began); `None` between laps.
+    #[serde(default)]
+    pub top: Option<u64>,
+    /// Where the lap in progress stands: the next step reads below it.
+    #[serde(default)]
+    pub cursor: u64,
+    #[serde(default)]
+    pub laps: u64,
+}
+
+impl Lap {
+    /// Begin a lap if there are searches above the last one.
+    fn begin(&mut self, start: u64) {
+        if self.top.is_none() && start > self.done_below {
+            self.top = Some(start);
+            self.cursor = start;
+        }
+    }
+
+    fn floor(&self, batch: u64) -> u64 {
+        self.done_below.max(self.cursor.saturating_sub(batch))
+    }
+
+    /// The step ended at `next`: finish the lap when it reached its floor.
+    /// True when it did.
+    fn advance(&mut self, next: u64) -> bool {
+        self.cursor = next;
+        match self.top {
+            Some(top) if next <= self.done_below => {
+                self.done_below = top;
+                self.top = None;
+                self.cursor = 0;
+                self.laps += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What the runs keep between them (the caller's file).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RefillState {
+    #[serde(default)]
+    pub shallow: Lap,
+    #[serde(default)]
+    pub deep: Lap,
+    /// The deep lap's finds so far: position -> (value, priority), later
+    /// finds winning (v1's `PATH.found.jsonl`).
+    #[serde(default)]
+    pub deep_found: BTreeMap<u64, (i32, f64)>,
+    /// A finished deep lap's list, in load order, not loaded yet (a run
+    /// stopped by its cap or a hold).
+    #[serde(default)]
+    pub deep_pending: Vec<u64>,
+    /// The sweep list last loaded to the end (`build_id`).
+    #[serde(default)]
+    pub clear_wins_plan: Option<String>,
+    /// How far into the current sweep list a cut-short load got.
+    #[serde(default)]
+    pub clear_wins_at: usize,
+    #[serde(default)]
+    pub runs: u64,
+}
+
+/// One run's counts (the log line and the metrics).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RefillReport {
+    pub dry_run: bool,
+    /// Clear-wins rows read by the tier pass, and the moves made.
+    pub tier_read: usize,
+    pub tier_held: usize,
+    pub tier_opened: usize,
+    pub tier_dropped: usize,
+    /// The sweep list: keys read, rows added, keys left out.
+    pub plan_read: usize,
+    pub plan_added: usize,
+    pub plan_left_out: usize,
+    pub shallow_steps: usize,
+    pub shallow_read: usize,
+    pub shallow_added: usize,
+    pub shallow_cursor: u64,
+    pub shallow_laps: u64,
+    pub deep_steps: usize,
+    pub deep_read: usize,
+    pub deep_found: usize,
+    pub deep_added: usize,
+    pub deep_pending: usize,
+    pub deep_cursor: u64,
+    pub deep_laps: u64,
+    /// Rows written (or that would be).
+    pub written: usize,
+    /// Why the run stopped early (`cap`, a hold), if it did.
+    pub stopped: Option<String>,
+}
+
+struct Run<'a> {
+    cfg: &'a RefillConfig,
+    io: &'a mut dyn RefillIo,
+    rep: RefillReport,
+    now: Ms,
+}
+
+enum Gate {
+    Go,
+    Stop,
+}
+
+impl Run<'_> {
+    /// May the run send another input?  Sets `stopped` when not.
+    fn gate(&mut self) -> Gate {
+        if self.rep.stopped.is_some() {
+            return Gate::Stop;
+        }
+        if self.rep.written >= self.cfg.max_writes {
+            self.rep.stopped = Some("cap".into());
+            return Gate::Stop;
+        }
+        if !self.cfg.dry_run
+            && let Some(why) = self.io.hold()
+        {
+            self.rep.stopped = Some(why);
+            return Gate::Stop;
+        }
+        Gate::Go
+    }
+
+    /// `load_keys(backlog, positions)`; rows added.
+    fn load(&mut self, backlog: &str, positions: Vec<u64>) -> Result<usize, String> {
+        if self.cfg.dry_run {
+            return Ok(positions.len());
+        }
+        match self.io.submit(Input::BacklogLoad { now: self.now, backlog: backlog.into(), positions })? {
+            Output::Loaded { added, .. } => Ok(added),
+            o => Err(format!("{backlog}: unexpected output {o:?}")),
+        }
+    }
+
+    fn tier(&mut self, q: &QueueState) -> Result<(), String> {
+        let mut after = 0;
+        loop {
+            if let Gate::Stop = self.gate() {
+                return Ok(());
+            }
+            let chunk = self.cfg.chunk;
+            let c = read_env(self.io, |env| tier_chunk(q, env, after, chunk));
+            let Some(last) = c.last else { return Ok(()) };
+            after = last;
+            self.rep.tier_read += c.read;
+            if c.moves.is_empty() {
+                continue;
+            }
+            let (held, opened, dropped) = if self.cfg.dry_run {
+                let n = |from: crate::ItemState, to: crate::ItemState| c.moves.iter().filter(|m| m.from == from && m.to == to).count();
+                use crate::ItemState::*;
+                (n(Open, Held), n(Held, Open), n(Held, Dropped))
+            } else {
+                match self.io.submit(Input::BacklogTier { now: self.now, moves: c.moves })? {
+                    Output::Tiered { held, opened, dropped } => (held, opened, dropped),
+                    o => return Err(format!("tier: unexpected output {o:?}")),
+                }
+            };
+            self.rep.tier_held += held;
+            self.rep.tier_opened += opened;
+            self.rep.tier_dropped += dropped;
+            self.rep.written += held + opened + dropped;
+        }
+    }
+
+    fn plan(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        let Some(plan) = q.arm_state().plan.as_ref().map(|p| p.0.clone()) else { return Ok(()) };
+        if state.clear_wins_plan.as_deref() == Some(plan.build_id.as_str()) {
+            return Ok(());
+        }
+        // A cut-short load of another list starts this one from its head.
+        let mut at = state.clear_wins_at.min(plan.keys.len());
+        while at < plan.keys.len() {
+            if let Gate::Stop = self.gate() {
+                state.clear_wins_at = at;
+                return Ok(());
+            }
+            let part = &plan.keys[at..(at + self.cfg.chunk.max(1)).min(plan.keys.len())];
+            let read = read_env(self.io, |env| read_clear_wins(env, part));
+            self.rep.plan_read += part.len();
+            self.rep.plan_left_out += read.left_out;
+            let fresh: Vec<ClearWinRow> = read.rows.into_iter().filter(|r| !q.backlog_has(CLEAR_WINS, r.pos)).collect();
+            if !fresh.is_empty() {
+                let added = if self.cfg.dry_run {
+                    fresh.len()
+                } else {
+                    match self.io.submit(Input::BacklogLoadClearWins { now: self.now, rows: fresh })? {
+                        Output::Loaded { added, .. } => added,
+                        o => return Err(format!("load-clear-wins: unexpected output {o:?}")),
+                    }
+                };
+                self.rep.plan_added += added;
+                self.rep.written += added;
+            }
+            at += part.len();
+        }
+        state.clear_wins_plan = Some(plan.build_id.clone());
+        state.clear_wins_at = 0;
+        Ok(())
+    }
+
+    fn shallow(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        state.shallow.begin(scan_start(q));
+        let mut steps = 0;
+        while let Some(_top) = state.shallow.top {
+            if steps >= self.cfg.scan_steps {
+                break;
+            }
+            if let Gate::Stop = self.gate() {
+                break;
+            }
+            let (cursor, stop_below, batch) = (state.shallow.cursor, state.shallow.done_below, self.cfg.batch.max(1));
+            let history = self.io.history(state.shallow.floor(batch), cursor)?;
+            let s = read_env(self.io, |env| scan_shallow_step(q, env, &history, cursor, batch, stop_below));
+            steps += 1;
+            self.rep.shallow_steps += 1;
+            self.rep.shallow_read += s.read;
+            let fresh: Vec<u64> = s.found.into_iter().filter(|p| !q.backlog_has(SHALLOW, *p)).collect();
+            if !fresh.is_empty() {
+                let added = self.load(SHALLOW, fresh)?;
+                self.rep.shallow_added += added;
+                self.rep.written += added;
+            }
+            state.shallow.advance(s.next);
+            self.io.checkpoint(state);
+        }
+        self.rep.shallow_cursor = state.shallow.cursor;
+        self.rep.shallow_laps = state.shallow.laps;
+        Ok(())
+    }
+
+    /// Load the finished lap's list, as far as the cap and the holds allow.
+    fn drain_deep(&mut self, state: &mut RefillState) -> Result<(), String> {
+        while !state.deep_pending.is_empty() {
+            if let Gate::Stop = self.gate() {
+                break;
+            }
+            let n = self.cfg.chunk.max(1).min(state.deep_pending.len());
+            let part: Vec<u64> = state.deep_pending[..n].to_vec();
+            let added = self.load(DEEP_WINS, part)?;
+            state.deep_pending.drain(..n);
+            self.rep.deep_added += added;
+            self.rep.written += added;
+            self.io.checkpoint(state);
+        }
+        Ok(())
+    }
+
+    fn deep(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        self.drain_deep(state)?;
+        if !state.deep_pending.is_empty() {
+            self.rep.deep_pending = state.deep_pending.len();
+            return Ok(());
+        }
+        state.deep.begin(scan_start(q));
+        let mut steps = 0;
+        while state.deep.top.is_some() {
+            if steps >= self.cfg.scan_steps || self.rep.stopped.is_some() {
+                break;
+            }
+            // The scan itself writes nothing: only a hold stops it.
+            if !self.cfg.dry_run
+                && let Some(why) = self.io.hold()
+            {
+                self.rep.stopped = Some(why);
+                break;
+            }
+            let (cursor, stop_below, batch) = (state.deep.cursor, state.deep.done_below, self.cfg.batch.max(1));
+            let history = self.io.history(state.deep.floor(batch), cursor)?;
+            let s = read_env(self.io, |env| scan_deep_step(q, env, &history, cursor, batch, stop_below));
+            steps += 1;
+            self.rep.deep_steps += 1;
+            self.rep.deep_read += s.read;
+            self.rep.deep_found += s.found.len();
+            for f in s.found {
+                let priority = if f.priority.is_finite() {
+                    f.priority
+                } else if f.priority > 0.0 {
+                    f64::MAX
+                } else {
+                    f64::MIN
+                };
+                state.deep_found.insert(f.pos, (f.value, priority));
+            }
+            if state.deep.advance(s.next) {
+                // v1: the list is loaded when the walk reaches the oldest search.
+                let keys = order_deep_wins(&state.deep_found, &[], self.cfg.below_mate);
+                state.deep_pending = keys.into_iter().filter(|p| !q.backlog_has(DEEP_WINS, *p)).collect();
+                state.deep_found.clear();
+                self.io.checkpoint(state);
+                self.drain_deep(state)?;
+                break;
+            }
+            self.io.checkpoint(state);
+        }
+        self.rep.deep_pending = state.deep_pending.len();
+        self.rep.deep_cursor = state.deep.cursor;
+        self.rep.deep_laps = state.deep.laps;
+        Ok(())
+    }
+}
+
+/// One refill run: tier, the sweep's list, the shallow scan, the deep scan
+/// (module doc).  `state` is updated in place; with `dry_run` the caller
+/// gives a copy and drops it.
+pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -> Result<RefillReport, String> {
+    let q = io.queue()?;
+    let now = io.now();
+    let mut r = Run { cfg, io, rep: RefillReport { dry_run: cfg.dry_run, ..Default::default() }, now };
+    if cfg.tier {
+        r.tier(&q)?;
+    }
+    if cfg.clear_wins_plan {
+        r.plan(&q, state)?;
+    }
+    if cfg.shallow {
+        r.shallow(&q, state)?;
+    }
+    if cfg.deep {
+        r.deep(&q, state)?;
+    }
+    state.runs += 1;
+    Ok(r.rep)
+}

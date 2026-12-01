@@ -298,7 +298,13 @@ fn main() {
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
-        let _maintenance = (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref()));
+        // The backlog refill reads the queue through the API's published copy.
+        #[cfg(feature = "api")]
+        let maint_queue = api.as_ref().map(|(q, _)| av2_server::api::queue_look(q));
+        #[cfg(not(feature = "api"))]
+        let maint_queue = None;
+        let _maintenance =
+            (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue));
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
@@ -399,9 +405,19 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
 /// UTC; `--no-maint-recertify`).  Off by default, as v1 has had them stopped
 /// since 5-Oct-2026: `--maint-reachable` (03:30 UTC) and `--maint-recascade`
 /// (04:30 UTC).  `--no-maint` turns them all off.
+///
+/// The community backlogs' refill (`maintenance::backlog`), off by default:
+/// `--maint-backlog` runs it every `--maint-backlog-every-secs` (3600), the
+/// first `--maint-backlog-first-secs` (900) after the start, at most
+/// `--maint-backlog-max-writes` (50,000) rows and `--maint-backlog-scan-steps`
+/// (5,000) steps per scan per run, no input inside `--maint-backlog-quiet`
+/// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
+/// `load-deep-wins --below-mate`.  With it on, `POST /admin/backlog-refill`
+/// starts a run now and `?dry_run=1` says what one would write.
 fn start_maintenance(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
     projection: Option<&Arc<av2_server::projection::Projection>>,
+    queue: Option<av2_server::selector::QueueLook>,
 ) -> Arc<AtomicBool> {
     use av2_server::maintenance::{self as m, Cadence, Job};
     let secs = |name: &str, default: u64| Duration::from_secs(arg(name).and_then(|v| v.parse().ok()).unwrap_or(default));
@@ -461,12 +477,50 @@ fn start_maintenance(
         let cfg = m::recascade::RecascadeConfig::default();
         jobs.push(Job::new("recascade_backed", daily("--maint-recascade-at", "04:30"), move |ctx| m::recascade::run(&cfg, ctx)));
     }
+    let host: Arc<dyn m::Host> = Arc::new(m::ServiceHost::new(svc, projection.map(|p| p.reader())));
+    let stop = Arc::new(AtomicBool::new(false));
+    if flag("--maint-backlog") {
+        use m::backlog as b;
+        let db = std::path::PathBuf::from(arg("--db").unwrap_or_default());
+        let quiet = b::parse_quiet(&arg("--maint-backlog-quiet").unwrap_or_else(|| b::DEFAULT_QUIET.into())).unwrap_or_else(|e| {
+            eprintln!("error: --maint-backlog-quiet: {e}");
+            std::process::exit(2)
+        });
+        let d = av2_queue::backlog_refill::RefillConfig::default();
+        let cfg = b::BacklogRefillConfig {
+            refill: av2_queue::backlog_refill::RefillConfig {
+                max_writes: arg("--maint-backlog-max-writes").and_then(|v| v.parse().ok()).unwrap_or(d.max_writes),
+                scan_steps: arg("--maint-backlog-scan-steps").and_then(|v| v.parse().ok()).unwrap_or(d.scan_steps),
+                below_mate: flag("--maint-backlog-below-mate"),
+                ..d
+            },
+            quiet,
+            state_path: db.join(b::STATE_FILE),
+        };
+        if queue.is_none() {
+            eprintln!("av2-server: backlog refill without a queue copy (no --api): its runs will fail");
+        }
+        let history = projection.map(|p| av2_server::selector::history_from_meta(p.reader(), svc.reader()));
+        let prio = match av2_queue::V1Priority::open(&db) {
+            Ok(p) => Some(Arc::new(p)),
+            Err(e) => {
+                eprintln!("av2-server: backlog refill: v1prio.col: {e}");
+                None
+            }
+        };
+        eprintln!("av2-server: backlog refill on: {:?}", cfg);
+        let refill = Arc::new(b::BacklogRefill::new(cfg, queue, history, prio));
+        let cadence = Cadence::Every { first: secs("--maint-backlog-first-secs", 900), every: secs("--maint-backlog-every-secs", 3600) };
+        let r = refill.clone();
+        let job = Job::new("backlog_refill", cadence, move |ctx| r.run(ctx));
+        let (h, s, metrics) = (host.clone(), stop.clone(), job.metrics.clone());
+        svc.add_admin("/admin/backlog-refill", Box::new(move |q: &str| b::admin(&refill, &h, &s, &metrics, q)));
+        jobs.push(job);
+    }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
         eprintln!("av2-server: maintenance without --meta: no event history (guard frontiers, sweep cursors, recertifications)");
     }
-    let host: Arc<dyn m::Host> = Arc::new(m::ServiceHost::new(svc, projection.map(|p| p.reader())));
-    let stop = Arc::new(AtomicBool::new(false));
     // When each job last ran, so a daily slot missed by a restart is caught up.
     let record = Arc::new(m::RunLog::open(std::path::PathBuf::from(arg("--db").unwrap_or_default()).join("maint-runs.json")));
     let (_threads, metrics) = m::spawn_with(host, jobs, stop.clone(), record).expect("maintenance threads");

@@ -7,6 +7,7 @@
 //! | `recertify_mates` (CMD-2) | root's crontab, 03:10 UTC, `flock` | [`recertify`], on by default |
 //! | `backfill_reachable` (POS-5.1) | 03:30 UTC (`atomicdb-backfill-reachable.timer`), **stopped since 5-Oct-2026** | [`reachable`], off by default |
 //! | `recascade_backed --chunk 2000` (BKD-12.3) | 04:30 UTC (`atomicdb-recascade.timer`), **stopped since 5-Oct-2026** | [`recascade`], off by default |
+//! | `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins` (Q-10) | by hand | [`backlog`], hourly with `--maint-backlog`, off by default |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
 //! expensive reading (checks, candidate scans, the mate prover) happens on
@@ -26,6 +27,7 @@
 //! racing an ingest); in v2 every input is applied after the previous one, on
 //! what it committed.
 
+pub mod backlog;
 pub mod reachable;
 pub mod recascade;
 pub mod recertify;
@@ -360,6 +362,11 @@ pub trait Host: Send + Sync {
     fn read(&self, f: &mut dyn FnMut(&dyn GraphRead));
     /// One input through the writer, durable when it returns.
     fn submit(&self, input: MaintInput) -> Result<MaintOutput, String>;
+    /// One queue input through the writer (the backlog refill), durable
+    /// when it returns.
+    fn submit_queue(&self, _input: av2_queue::Input) -> Result<av2_queue::Output, String> {
+        Err("this host has no queue".into())
+    }
     /// A backup is copying the store: start no input.
     fn backup_running(&self) -> bool {
         false
@@ -447,6 +454,13 @@ impl Host for ServiceHost {
             other => Err(format!("unexpected output {other:?}")),
         }
     }
+    fn submit_queue(&self, input: av2_queue::Input) -> Result<av2_queue::Output, String> {
+        let svc = self.svc.upgrade().ok_or("service stopped")?;
+        match svc.submit_wait(crate::pipeline::PipelineInput::Queue(Box::new(input)))?.output {
+            crate::pipeline::PipelineOutput::Queue(o) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    }
     fn backup_running(&self) -> bool {
         self.svc.upgrade().is_some_and(|s| s.backup_running())
     }
@@ -480,6 +494,15 @@ impl Ctx<'_> {
     /// store, submit, then rest at least as long as the input took (the
     /// writer spends at most half its time on maintenance).
     pub fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
+        self.paced(|| self.host.submit(input))
+    }
+
+    /// [`submit`](Self::submit) for a queue input (the backlog refill).
+    pub fn submit_queue(&self, input: av2_queue::Input) -> Result<av2_queue::Output, String> {
+        self.paced(|| self.host.submit_queue(input))
+    }
+
+    fn paced<T>(&self, send: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         while self.host.backup_running() {
             if !self.host.sleep(Duration::from_secs(5), self.stop) {
                 return Err("stopping".into());
@@ -489,7 +512,7 @@ impl Ctx<'_> {
             return Err("stopping".into());
         }
         let t = Instant::now();
-        let r = self.host.submit(input);
+        let r = send();
         let took = t.elapsed();
         self.metrics.inputs.inc(1);
         self.metrics.writer_us.inc(took.as_micros() as u64);

@@ -13,6 +13,7 @@ use av2_model::{Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, Move, PosId
 use av2_queue::arm_state::WalkArm;
 use av2_queue::backlog::*;
 use av2_queue::backlog_load::*;
+use av2_queue::backlog_refill::{self as refill, RefillConfig, RefillIo, RefillState};
 use av2_queue::consts::*;
 use av2_queue::history_walk::{HistoryRow, WalkStep};
 use av2_queue::sweep::{
@@ -655,4 +656,216 @@ fn resetting_forgets_where_the_walk_stands() {
     // The walk starts over: the newest three again.
     walk(&mut h, WalkArm::Repair, 3);
     assert_eq!(h.q.arm_state().repair_cursor, Some(top - 2));
+}
+
+// ------------------------------------------------------------ the scheduled refill (backlog_refill)
+
+/// The refill's reads and writes over the queue harness: the queue copy is a
+/// clone, the graph the harness's environment (or a `MemGraph`), every input
+/// through `H::apply`.
+struct HIo<'a> {
+    h: &'a mut H,
+    graph: Option<&'a MemGraph>,
+    hold: Option<String>,
+    checkpoints: usize,
+}
+
+impl<'a> HIo<'a> {
+    fn new(h: &'a mut H) -> HIo<'a> {
+        HIo { h, graph: None, hold: None, checkpoints: 0 }
+    }
+}
+
+impl RefillIo for HIo<'_> {
+    fn queue(&mut self) -> Result<QueueState, String> {
+        Ok(self.h.q.clone())
+    }
+    fn read(&mut self, f: &mut dyn FnMut(&dyn QueueEnv)) {
+        match self.graph {
+            Some(g) => f(&GraphEnv::new(g)),
+            None => f(&self.h.env),
+        }
+    }
+    fn history(&mut self, _floor: u64, _cursor: u64) -> Result<Vec<HistoryRow>, String> {
+        Ok(Vec::new())
+    }
+    fn submit(&mut self, input: Input) -> Result<Output, String> {
+        Ok(self.h.apply(input).output)
+    }
+    fn now(&self) -> Ms {
+        self.h.now
+    }
+    fn hold(&self) -> Option<String> {
+        self.hold.clone()
+    }
+    fn checkpoint(&mut self, _state: &RefillState) {
+        self.checkpoints += 1;
+    }
+}
+
+fn refill_run(h: &mut H, cfg: &RefillConfig, state: &mut RefillState) -> refill::RefillReport {
+    refill::run(cfg, state, &mut HIo::new(h)).unwrap()
+}
+
+/// The held clear wins whose value climbed to the floor come back OPEN on the
+/// next run (the tier pass), the rest as `tier_clear_wins` moves them; a dry
+/// run counts the same moves and writes nothing.
+#[test]
+fn the_refill_opens_the_held_clear_wins_that_climbed() {
+    let mut h = H::new();
+    let fell = win(&mut h, 3500, 1);
+    let rose = win(&mut h, 2500, 1);
+    let gone = win(&mut h, 2500, 1);
+    let stays = win(&mut h, 2500, 1);
+    assert_eq!(load_clear_wins(&mut h, &[fell, rose, gone, stays]), (4, 0, 0));
+    let (open, _, _, held) = h.q.backlog_counts()[CLEAR_WINS];
+    assert_eq!((open, held), (1, 3));
+    h.env.info(fell).eval_cp = Some(2000);
+    h.env.info(rose).eval_cp = Some(4000);
+    h.env.info(gone).visits = 2;
+
+    let cfg = RefillConfig::default();
+    let mut state = RefillState::default();
+    let mut copy = state.clone();
+    let dry = refill_run(&mut h, &RefillConfig { dry_run: true, ..cfg.clone() }, &mut copy);
+    assert_eq!((dry.tier_read, dry.tier_held, dry.tier_opened, dry.tier_dropped, dry.written), (4, 1, 1, 1, 3));
+    assert_eq!(h.q.backlog_counts()[CLEAR_WINS].3, 3, "a dry run moves nothing");
+
+    let rep = refill_run(&mut h, &cfg, &mut state);
+    assert_eq!((rep.tier_held, rep.tier_opened, rep.tier_dropped, rep.stopped.clone()), (1, 1, 1, None));
+    assert_eq!(state_of(&h, CLEAR_WINS, rose), ItemState::Open);
+    assert_eq!(state_of(&h, CLEAR_WINS, fell), ItemState::Held);
+    assert_eq!(state_of(&h, CLEAR_WINS, gone), ItemState::Dropped);
+    assert_eq!(state_of(&h, CLEAR_WINS, stays), ItemState::Held);
+    // The OPEN row is what the box offers: a batch adopts it.
+    let Output::Adoption(o) =
+        h.apply(Input::BacklogAdopt { now: h.now, account: "moky".into(), backlog: CLEAR_WINS.into(), size: 25 }).output
+    else {
+        panic!()
+    };
+    assert_eq!(o.task_ids.iter().map(|id| h.t(*id).pos).collect::<Vec<_>>(), vec![rose]);
+    // The next run moves nothing.
+    let rep = refill_run(&mut h, &cfg, &mut state);
+    assert_eq!((rep.tier_read, rep.written), (2, 0));
+}
+
+/// The per-run cap and the holds (quiet window, stopping): the run stops
+/// before the input that would pass them, and the next run goes on.
+#[test]
+fn the_refill_keeps_its_cap_and_its_holds() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..3).map(|_| win(&mut h, 2500, 1)).collect();
+    load_clear_wins(&mut h, &ps);
+    for &p in &ps {
+        h.env.info(p).eval_cp = Some(4000);
+    }
+    let mut state = RefillState::default();
+    // A hold sends nothing.
+    let mut io = HIo::new(&mut h);
+    io.hold = Some("quiet window".into());
+    let rep = refill::run(&RefillConfig::default(), &mut state, &mut io).unwrap();
+    assert_eq!((rep.written, rep.stopped.as_deref()), (0, Some("quiet window")));
+    assert_eq!(h.q.backlog_counts()[CLEAR_WINS].0, 0);
+    // A cap of one row, one row per input: one move per run.
+    let cfg = RefillConfig { max_writes: 1, chunk: 1, ..Default::default() };
+    let rep = refill_run(&mut h, &cfg, &mut state);
+    assert_eq!((rep.tier_opened, rep.stopped.as_deref()), (1, Some("cap")));
+    assert_eq!(h.q.backlog_counts()[CLEAR_WINS].0, 1);
+    refill_run(&mut h, &cfg, &mut state);
+    refill_run(&mut h, &cfg, &mut state);
+    assert_eq!(h.q.backlog_counts()[CLEAR_WINS].0, 3);
+}
+
+/// The sweep's list is loaded once per build (`load-clear-wins`), a key
+/// under the floor added held.
+#[test]
+fn the_refill_loads_the_sweep_list_once_per_build() {
+    let mut h = H::new();
+    let high = win(&mut h, 3500, 1);
+    let low = win(&mut h, 2500, 1);
+    save_plan(&mut h, vec![high, low]);
+    let mut state = RefillState::default();
+    let rep = refill_run(&mut h, &RefillConfig::default(), &mut state);
+    assert_eq!((rep.plan_read, rep.plan_added), (2, 2));
+    assert_eq!((state_of(&h, CLEAR_WINS, high), state_of(&h, CLEAR_WINS, low)), (ItemState::Open, ItemState::Held));
+    assert_eq!(state.clear_wins_plan.as_deref(), Some("b1"));
+    let rep = refill_run(&mut h, &RefillConfig::default(), &mut state);
+    assert_eq!(rep.plan_read, 0, "the same build is not read again");
+}
+
+/// The shallow scan adds the shallow showcases OPEN, in laps: the first lap
+/// reads every search, the next one only the searches since.
+#[test]
+fn the_refill_scans_the_shallow_showcases_in_laps() {
+    let mut s = shallow_setup();
+    let top = s.h.q.max_task_id();
+    let cfg = RefillConfig { batch: 2, ..Default::default() };
+    let mut state = RefillState::default();
+    let mut io = HIo::new(&mut s.h);
+    let rep = refill::run(&cfg, &mut state, &mut io).unwrap();
+    assert!(io.checkpoints >= 4, "a checkpoint after every step");
+    assert_eq!((rep.shallow_steps, rep.shallow_read, rep.shallow_added, rep.shallow_laps), (4, 4, 1, 1));
+    assert_eq!(listed(&s.h, SHALLOW), vec![s.shallow]);
+    assert_eq!(state_of(&s.h, SHALLOW, s.shallow), ItemState::Open);
+    assert_eq!((state.shallow.done_below, state.shallow.top), (top + 1, None));
+
+    // Nothing new: no step.
+    let rep = refill_run(&mut s.h, &cfg, &mut state);
+    assert_eq!((rep.shallow_steps, rep.shallow_added), (0, 0));
+
+    // A new shallow search: the next lap reads it, and only it.
+    let fresh = s.h.pos();
+    s.h.env.info(fresh).visits = 1;
+    s.h.env.analysis.insert(fresh, lines(5, 15, SEARCHED));
+    s.h.row(B128, |t| {
+        t.pos = fresh;
+        t.state = TState::Completed;
+        t.nodes_searched = SEARCHED;
+        t.machine = "m1".into();
+    });
+    let rep = refill_run(&mut s.h, &cfg, &mut state);
+    assert_eq!((rep.shallow_steps, rep.shallow_read, rep.shallow_added, rep.shallow_laps), (1, 1, 1, 2));
+    assert_eq!(listed(&s.h, SHALLOW), vec![s.shallow, fresh]);
+    assert_eq!(state_of(&s.h, SHALLOW, fresh), ItemState::Open);
+
+    // A step budget cuts a lap; the next run resumes it.
+    let mut s = shallow_setup();
+    let mut state = RefillState::default();
+    let cut = RefillConfig { batch: 1, scan_steps: 2, ..Default::default() };
+    let rep = refill_run(&mut s.h, &cut, &mut state);
+    assert_eq!((rep.shallow_steps, rep.shallow_laps), (2, 0));
+    assert!(state.shallow.top.is_some());
+    while state.shallow.top.is_some() {
+        refill_run(&mut s.h, &cut, &mut state);
+    }
+    assert_eq!(listed(&s.h, SHALLOW), vec![s.shallow]);
+}
+
+/// The deep scan keeps its finds until the lap reaches the oldest search,
+/// then loads them OPEN, the highest value first (`load-deep-wins`).
+#[test]
+fn the_refill_loads_the_deep_wins_when_the_lap_ends() {
+    let mut d = deep_setup();
+    let cfg = RefillConfig { batch: 1, scan_steps: 3, ..Default::default() };
+    let mut state = RefillState::default();
+    let run = |d: &mut Deep, state: &mut RefillState| {
+        let mut io = HIo { h: &mut d.h, graph: Some(&d.g.g), hold: None, checkpoints: 0 };
+        refill::run(&cfg, state, &mut io).unwrap()
+    };
+    let rep = run(&mut d, &mut state);
+    assert_eq!((rep.deep_steps, rep.deep_added, rep.deep_laps), (3, 0, 0));
+    assert!(listed(&d.h, DEEP_WINS).is_empty(), "nothing loaded before the lap ends");
+    let mut added = 0;
+    while state.deep.laps == 0 {
+        added += run(&mut d, &mut state).deep_added;
+    }
+    assert_eq!(added, 3);
+    assert_eq!(listed(&d.h, DEEP_WINS), vec![d.mate, d.black, d.white]);
+    for p in [d.mate, d.black, d.white] {
+        assert_eq!(state_of(&d.h, DEEP_WINS, p), ItemState::Open);
+    }
+    assert!(state.deep_found.is_empty() && state.deep_pending.is_empty());
+    // The state survives a round trip through its file.
+    let back: RefillState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert_eq!(back, state);
 }
