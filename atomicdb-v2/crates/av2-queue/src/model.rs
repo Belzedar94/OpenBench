@@ -98,6 +98,10 @@ pub struct Task {
     pub route: String,
     #[serde(default)]
     pub then_verify: bool,
+    /// The "improve distance" request (owner, 1-Dec-2026): a user's task
+    /// that may run on a measured win so a shorter proven line replaces it.
+    #[serde(default)]
+    pub improve: bool,
     #[serde(default)]
     pub requested_by: String,
     #[serde(default)]
@@ -151,6 +155,7 @@ impl Task {
             multipv: 5,
             route: String::new(),
             then_verify: false,
+            improve: false,
             requested_by: String::new(),
             also: Vec::new(),
             lane_account: String::new(),

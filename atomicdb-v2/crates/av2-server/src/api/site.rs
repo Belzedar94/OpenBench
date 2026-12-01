@@ -465,6 +465,7 @@ fn request(st: &ApiState, req: &Req, key: &str) -> Resp {
             only_unexplored: false,
             background: false,
             then_verify: f.get("then_verify") == Some("1"),
+            improve: f.get("improve") == Some("1"),
             with_place: true,
         },
         target,

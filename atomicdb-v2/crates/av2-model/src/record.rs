@@ -267,6 +267,16 @@ impl Core {
         // tables, never yields a mate line, so it is not "unmeasured".
         matches!(self.status(), Status::WhiteWin | Status::BlackWin) && self.mate_in == NO_MATE && self.closure() != Closure::Tb
     }
+    /// A proven win with a mate distance that a search could still shorten
+    /// (not a terminal position, not a TB closure).  The "improve distance"
+    /// request (owner, 1-Dec-2026, behind the writer's switch) works on these.
+    #[inline]
+    pub fn measured_win(&self) -> bool {
+        matches!(self.status(), Status::WhiteWin | Status::BlackWin)
+            && self.mate_in != NO_MATE
+            && self.mate_in > 0
+            && !matches!(self.closure(), Closure::Tb | Closure::Terminal)
+    }
     /// What a user's request may be served on: open, or an unmeasured win.
     #[inline]
     pub fn user_servable(&self) -> bool {

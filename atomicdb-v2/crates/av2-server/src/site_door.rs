@@ -251,7 +251,10 @@ impl PipelineRules {
         req: &RequestReq,
         facts: &mut Vec<Fact>,
     ) -> Result<RequestOut, RulesError> {
-        let input = Input::Request(req.clone());
+        let mut sanitized = req.clone();
+        // The "improve distance" request only with the writer's switch on.
+        sanitized.improve &= self.improve_distance;
+        let input = Input::Request(sanitized);
         for _ in 0..EXPAND_ROUNDS {
             match self.queue_apply(g, &input, facts) {
                 Output::Request(o) => return Ok(o),
@@ -401,6 +404,7 @@ impl PipelineRules {
                 only_unexplored: false,
                 background: false,
                 then_verify: false,
+                improve: false,
                 with_place: false,
             };
             let out = self.request_expanding(g, &req, facts)?;

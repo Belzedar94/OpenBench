@@ -265,6 +265,11 @@ pub struct PipelineRules {
     pub v1prio: Option<Arc<av2_queue::V1Priority>>,
     /// The background startup rebuild of the proof tables (`proof_rebuild`).
     pub rebuild: Option<crate::proof_rebuild::SharedRebuild>,
+    /// The "improve distance" request (owner, 1-Dec-2026): a user may ask for
+    /// a search of a measured win so a shorter proven line replaces its
+    /// distance.  Off by default (`av2-server --improve-distance`); off, a
+    /// request's `improve` is dropped before the queue sees it.
+    pub improve_distance: bool,
 }
 
 /// v1's `root-white-win` ProofCampaign root (`atomicdb_proofcampaign.root_id`):
@@ -297,6 +302,7 @@ impl PipelineRules {
             selector: false,
             v1prio: None,
             rebuild: None,
+            improve_distance: false,
         }
     }
 

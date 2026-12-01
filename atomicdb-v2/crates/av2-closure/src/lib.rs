@@ -135,7 +135,7 @@ pub fn won_line_text(g: &dyn GraphRead, id: PosId) -> String {
 }
 
 /// Write `Position.won_line` (`None`: NULL).
-pub(crate) fn set_won_line(g: &mut dyn GraphWrite, id: PosId, line: Option<&str>) -> Result<()> {
+pub fn set_won_line(g: &mut dyn GraphWrite, id: PosId, line: Option<&str>) -> Result<()> {
     let mut ext: Ext = g.ext(id).unwrap_or_default();
     if line.is_none() && ext.won_line.is_none() {
         return Ok(());

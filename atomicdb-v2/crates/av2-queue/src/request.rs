@@ -140,7 +140,7 @@ impl QueueState {
                 continue;
             }
             if let Some(ids) = self.idx.user_by_author.get(n) {
-                let s: u64 = ids.iter().map(|id| &self.tasks[id]).filter(|t| env.serves(t.pos, t.source)).map(|t| t.budget).sum();
+                let s: u64 = ids.iter().map(|id| &self.tasks[id]).filter(|t| env.serves_task(t)).map(|t| t.budget).sum();
                 out.insert(n.clone(), s);
             }
         }
@@ -292,7 +292,7 @@ impl QueueState {
         if !ok || account.is_empty() {
             return "nothing-to-undo";
         }
-        if !env.serves(self.tasks[&id].pos, Source::User) {
+        if !env.serves_task(&self.tasks[&id]) {
             return "cannot-restore";
         }
         self.update_task(id, |t| {
@@ -535,6 +535,62 @@ impl QueueState {
         }
     }
 
+    /// The "improve distance" request on a measured win: one USER search at
+    /// the next rung (or the asked one), marked `improve`.  No ladder
+    /// exhaustion and no walk: the user asks for this position's line.
+    fn request_improve(&mut self, r: &RequestReq, now: Ms, env: &dyn QueueEnv) -> Outcome {
+        let pos = r.pos;
+        let p = env.pos(pos);
+        let mut floor = next_rung(self.completed_max_budget(pos, env)).max(budget_for(&p));
+        if let Some(b) = r.budget_floor.filter(|&b| b > 0) {
+            floor = floor.max(b);
+        }
+        let generation = p.visits;
+        let user = r.account.clone();
+        let Some(existing) = self.slot(pos, generation).map(|t| t.id) else {
+            let id = self.new_task_on_slot(pos, generation, floor, now);
+            self.update_task(id, |t| {
+                t.source = Source::User;
+                t.requested_by = user.clone();
+                t.route = r.route.clone();
+                t.requested_at = Some(now);
+                t.background = r.background;
+                t.multipv = multipv_for(generation, Some(floor), false, None);
+                t.improve = true;
+            });
+            self.apply_lifo(id, &user);
+            return Outcome::Queued;
+        };
+        let t = self.tasks[&existing].clone();
+        if t.state == TState::Cancelled || t.is_absorbed() {
+            self.revive_withdrawn(
+                existing,
+                floor,
+                multipv_for(generation, Some(floor), false, None),
+                &user,
+                &r.route,
+                Source::User,
+                r.background,
+                now,
+            );
+            self.update_task(existing, |t| t.improve = true);
+            self.apply_lifo(existing, &user);
+            return Outcome::Queued;
+        }
+        if t.state == TState::Pending {
+            self.update_task(existing, |t| {
+                t.budget = t.budget.max(floor);
+                t.source = Source::User;
+                t.improve = true;
+                if t.requested_by.is_empty() {
+                    t.requested_by = user.clone();
+                }
+            });
+            self.add_requester(existing, &user, now, env);
+        }
+        Outcome::AlreadyQueued { adopted: false }
+    }
+
     /// `request_analysis` (Q-6.22): the breadth swap (Q-7.6 -> Q-7.5) and
     /// the subtree request (Q-7.10) are in `frontier`.  Nothing here writes
     /// before a walk, so `NeedsExpansion` leaves the queue untouched.
@@ -604,7 +660,7 @@ impl QueueState {
             .flatten()
             .filter(|id| {
                 let t = &self.tasks[id];
-                t.state == TState::Pending && env.serves(t.pos, t.source)
+                t.state == TState::Pending && env.serves_task(t)
             })
             .count();
         n >= REQUEST_QUEUE_MAX
@@ -692,6 +748,14 @@ impl QueueState {
             detail.insert("retry_after".into(), json!(QUEUE_FULL_RETRY_AFTER_SECONDS));
             self.task_fields(r, &mut detail);
             return Ok(RequestOut { status: "queue-full-account".into(), detail });
+        }
+        // The "improve distance" request (owner, 1-Dec-2026): a user's search
+        // of a measured win, marked so the lease keeps serving it and the
+        // landing lets a shorter proven line replace the distance.  The
+        // writer sets `improve` only when its switch is on.
+        if r.improve && !r.account.is_empty() && p.measured_win() {
+            let o = self.request_improve(r, now, env);
+            return Ok(self.with_then_verify(r, o.status(), detail));
         }
         let o = self.request_analysis(
             r.pos,
@@ -787,7 +851,7 @@ impl QueueState {
     /// when the task is not a PENDING USER row.
     pub fn queue_ahead(&self, id: u64, now: Ms, env: &dyn QueueEnv) -> Option<(usize, usize)> {
         let t = self.tasks.get(&id)?;
-        if t.state != TState::Pending || t.source != Source::User || !env.serves(t.pos, t.source) {
+        if t.state != TState::Pending || t.source != Source::User || !env.serves_task(t) {
             return None;
         }
         let ctx = crate::lease::ServeCtx {

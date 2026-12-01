@@ -114,6 +114,8 @@ pub struct TaskContext {
     pub budget_nodes: Option<i64>,
     pub route: String,
     pub then_verify: bool,
+    /// The task's `improve` (the "improve distance" request).
+    pub improve: bool,
     pub delivered_by: String,
     pub engine_sha: String,
 }
@@ -130,6 +132,7 @@ impl TaskContext {
             budget_nodes: r.get("budget_nodes").and_then(Value::as_i64),
             route: s("route"),
             then_verify: crate::showcase::truthy(r.get("then_verify")),
+            improve: crate::showcase::truthy(r.get("improve")),
             delivered_by: s("delivered_by"),
             engine_sha: s("engine_sha"),
         }

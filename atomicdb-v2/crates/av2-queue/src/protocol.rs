@@ -279,6 +279,7 @@ impl QueueState {
             requested_by: t.requested_by.clone(),
             also: t.also.clone(),
             then_verify: t.then_verify,
+            improve: t.improve,
             lines: r.lines.clone(),
             nodes,
             elapsed: r.elapsed,

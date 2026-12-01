@@ -77,6 +77,7 @@ fn a_request_with_then_verify_walks_the_line_after_its_search_lands() {
             only_unexplored: false,
             background: false,
             then_verify,
+            improve: false,
             with_place: false,
         };
         rules.apply(&mut g, &[PipelineInput::Queue(Box::new(av2_queue::Input::Request(req)))], &mut facts).unwrap();
@@ -90,6 +91,7 @@ fn a_request_with_then_verify_walks_the_line_after_its_search_lands() {
             budget_nodes: Some(tasks[0].budget as i64),
             route: String::new(),
             then_verify: tasks[0].then_verify,
+            improve: false,
             delivered_by: "worker".into(),
             engine_sha: String::new(),
         };

@@ -197,7 +197,7 @@ impl QueueState {
             .copied()
             .filter(|id| {
                 let t = &self.tasks[id];
-                !env.serves(t.pos, t.source)
+                !env.serves_task(t)
             })
             .collect();
         self.absorb(&ids, now)
@@ -291,7 +291,7 @@ impl QueueState {
                 return false;
             }
         }
-        env.serves(t.pos, t.source)
+        env.serves_task(t)
     }
 
     /// The ordered PENDING candidates of Q-2.15/Q-2.16 for this worker.
@@ -441,7 +441,7 @@ impl QueueState {
             if r.max_budget.map(|m| t.budget > m).unwrap_or(false) {
                 return None;
             }
-            if !env.serves(t.pos, t.source) || t.generation > env.visits(t.pos) {
+            if !env.serves_task(t) || t.generation > env.visits(t.pos) {
                 return None;
             }
             if t.budget >= DEEP_TASK_NODES && t.source == Source::User && capped.contains(&t.requested_by) {
