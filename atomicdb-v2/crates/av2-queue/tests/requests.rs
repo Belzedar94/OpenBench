@@ -528,6 +528,58 @@ fn ip_and_position_dedup() {
     assert_eq!(h.request("", p, |_| {}).status, "already-queued");
 }
 
+/// Owner, 1-Dec-2026: an account on the trusted list keeps up to
+/// `TRUSTED_REQUEST_QUEUE_MAX` requests pending, everyone else
+/// `REQUEST_QUEUE_MAX`; the receipt reports the account's own cap.  `H::apply`
+/// rebuilds the state from each input's deltas alone (no env, so no trusted
+/// list): the cap decision is in the log, a replay never takes it again.
+#[test]
+fn trusted_account_cap() {
+    let mut h = H::new();
+    h.env.trusted.insert("crawler".into());
+    for _ in 0..REQUEST_QUEUE_MAX {
+        h.user("crawler", 1);
+        h.user("plain", 1);
+    }
+    let req = |h: &mut H, account: &str, pos: u64| {
+        h.apply(Input::Request(RequestReq { now: h.now, account: account.into(), pos, ip: format!("ip-{account}"), ..Default::default() }))
+    };
+    let cap = |h: &mut H, account: &str| h.status(Input::AccountCap { now: h.now, account: account.into() });
+    // Untrusted: stops at 10k, as before.
+    let p = h.pos();
+    let a = req(&mut h, "plain", p);
+    let Output::Request(o) = &a.output else { panic!("{a:?}") };
+    assert_eq!(o.status, "queue-full-account");
+    assert_eq!(a.events[0].kind, "LANE_CAP_HIT");
+    assert_eq!(a.events[0].payload["waiting"], serde_json::json!(REQUEST_QUEUE_MAX));
+    assert_eq!(cap(&mut h, "plain"), "queue-full-account");
+    // Trusted: passes 10k.
+    assert_eq!(cap(&mut h, "crawler"), "ok");
+    let a = req(&mut h, "crawler", p);
+    let Output::Request(o) = &a.output else { panic!("{a:?}") };
+    assert_eq!(o.status, "queued");
+    assert!(!a.deltas.is_empty(), "the accepted request is in the deltas");
+    // ... up to 50k: the 50,000th is accepted, the next one refused.
+    for _ in REQUEST_QUEUE_MAX + 1..TRUSTED_REQUEST_QUEUE_MAX - 1 {
+        h.user("crawler", 1);
+    }
+    let q = h.pos();
+    let a = req(&mut h, "crawler", q);
+    let Output::Request(o) = &a.output else { panic!("{a:?}") };
+    assert_eq!(o.status, "queued", "the 50,000th request");
+    assert_eq!(cap(&mut h, "crawler"), "queue-full-account");
+    let r = h.pos();
+    h.advance(2 * MINUTE);
+    let a = req(&mut h, "crawler", r);
+    let Output::Request(o) = &a.output else { panic!("{a:?}") };
+    assert_eq!(o.status, "queue-full-account");
+    assert_eq!(a.events[0].kind, "LANE_CAP_HIT");
+    assert_eq!(a.events[0].payload["account"], "crawler");
+    assert_eq!(a.events[0].payload["waiting"], serde_json::json!(TRUSTED_REQUEST_QUEUE_MAX));
+    // The untrusted account is still refused.
+    assert_eq!(cap(&mut h, "plain"), "queue-full-account");
+}
+
 /// test_lanes.py::AccountQueueCapTests (refused, blocks nobody else, anonymous shares one allowance,
 /// running work does not spend it, receipt once per account and minute)
 #[test]

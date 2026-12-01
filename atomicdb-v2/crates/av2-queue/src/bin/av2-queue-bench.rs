@@ -99,7 +99,7 @@ fn main() {
             println!("{{\"stage\":\"stored_priority_file\",\"non_zero\":{}}}", file.non_zero());
         }
         let prio: &dyn StoredPriority = if stored.is_empty() { &file } else { &stored };
-        let env = GraphEnv { graph: view, priority: Some(prio) };
+        let env = GraphEnv { graph: view, priority: Some(prio), trusted: None };
         // The real descents (av2-proof PN-6.5 / PN-9.11 through ProofDescent):
         // the campaign's table rebuilt from scratch (stored numbers are
         // gate-off), the children ranked gate-on (owner, 28-Nov).

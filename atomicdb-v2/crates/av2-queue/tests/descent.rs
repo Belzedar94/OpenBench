@@ -114,7 +114,7 @@ fn value_config(on: bool) -> QueueConfig {
 /// `ingest._next_tasks_by_proof(n)`.
 fn mint(w: &W, p: &Proofs, n: usize, value: bool) -> Vec<MintTask> {
     let q = QueueState::new(value_config(value));
-    let env = GraphEnv { graph: &w.g, priority: None };
+    let env = GraphEnv { graph: &w.g, priority: None, trusted: None };
     let d = ProofDescent::new(&w.g, p, &[]);
     let mut sel = PnSelector { descent: &d };
     sel.next_tasks(&q, &env, n, 1_000).tasks
@@ -204,7 +204,7 @@ fn clamps_still_win_tests() {
     w.edge(root, tip, m0);
     let p = proofs(root);
     let tasks = mint(&w, &p, 1, true);
-    let env = GraphEnv { graph: &w.g, priority: None };
+    let env = GraphEnv { graph: &w.g, priority: None, trusted: None };
     let clamp = short_mate_clamp(&env.pos(tip)).expect("a short mate claim");
     assert_eq!(tasks[0].pos, tip);
     assert!(tasks[0].budget < VALUE_SPINE_NODES);
@@ -256,7 +256,7 @@ fn community_campaign_roots_reach_the_walk() {
     let p = proofs(nodes[0]);
     let community = [av2_proof::descent::CommunityCampaign { id: 3, root: PosId(camp), active: true, votes: 4 }];
     let q = QueueState::new(value_config(true));
-    let env = GraphEnv { graph: &w.g, priority: None };
+    let env = GraphEnv { graph: &w.g, priority: None, trusted: None };
     let d = ProofDescent::new(&w.g, &p, &community);
     assert_eq!(d.campaign_roots(), vec![(camp, 5f64.ln())]);
     let mut sel = PnSelector { descent: &d };

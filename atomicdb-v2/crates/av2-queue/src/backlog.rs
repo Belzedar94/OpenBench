@@ -642,9 +642,13 @@ impl QueueState {
             return Adoption::new("bad-request");
         }
         let lim = self.config.limits.clone();
-        let room = lim.backlog_queue_max as i64 - self.user_waiting(user, env) as i64;
+        // A raised per-account cap (a trusted account) replaces the limit;
+        // otherwise the configured `views.REQUEST_QUEUE_MAX` stands.
+        let account_cap = env.request_queue_cap(user);
+        let cap = if account_cap > crate::consts::REQUEST_QUEUE_MAX { account_cap } else { lim.backlog_queue_max };
+        let room = cap as i64 - self.user_waiting(user, env) as i64;
         if room <= 0 {
-            self.lane_cap_receipt(user, now);
+            self.lane_cap_receipt(user, cap, now);
             return Adoption::new("queue-full");
         }
         let free = lim.adopt_waiting_max - self.adopted_waiting(user, env);
