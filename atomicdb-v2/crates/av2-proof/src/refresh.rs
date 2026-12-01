@@ -173,7 +173,10 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     if let Some((pn, dn)) = numbers::terminal_numbers(node.status, goal) {
         return (Computed { pn, dn, expanded: false, selected: Move::NONE }, None);
     }
-    if children.is_empty() {
+    // An open position whose move list is not complete is a frontier leaf:
+    // the replies that happen to exist (requests, links) do not make its
+    // numbers (owner, 1-Dec; v1 PN-4.1 step 3 built them from those replies).
+    if children.is_empty() || !g.is_expanded(id) {
         let annoyance = gate.full(|| g.gate_row(id));
         let ((pn, dn), why) = numbers::leaf_numbers(leaf_of(node), goal, None, annoyance, true);
         return (Computed { pn, dn, expanded: false, selected: Move::NONE }, why);

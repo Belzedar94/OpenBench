@@ -34,6 +34,12 @@ pub trait ProofGraph {
     }
     /// Out-edges in v1 edge-id order (the order the store keeps).
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>);
+    /// Whether the position's move list is complete (`Position.expanded`).
+    /// An open position that is not expanded is a frontier leaf for its
+    /// numbers, whatever replies exist (owner, 1-Dec: PN-4.1 changed).
+    fn is_expanded(&self, _id: PosId) -> bool {
+        true
+    }
     /// Parents, each once.
     fn in_parents(&self, id: PosId, out: &mut Vec<PosId>);
     /// The order of rows inside one refresh level and the tie-break of the
@@ -84,6 +90,10 @@ impl<G: GraphRead + ?Sized> ProofGraph for G {
     #[inline]
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         self.children(id, out)
+    }
+    #[inline]
+    fn is_expanded(&self, id: PosId) -> bool {
+        self.core(id).expanded()
     }
     #[inline]
     fn in_parents(&self, id: PosId, out: &mut Vec<PosId>) {
@@ -140,6 +150,9 @@ impl<G: ProofGraph + ?Sized> ProofGraph for KeyOrdered<'_, G> {
     }
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         self.graph.out_edges(id, out)
+    }
+    fn is_expanded(&self, id: PosId) -> bool {
+        self.graph.is_expanded(id)
     }
     fn in_parents(&self, id: PosId, out: &mut Vec<PosId>) {
         self.graph.in_parents(id, out)

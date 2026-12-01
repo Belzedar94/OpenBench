@@ -225,6 +225,9 @@ impl<G: GraphRead + ?Sized> ProofGraph for ByKey<'_, G> {
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         ProofGraph::out_edges(self.0, id, out)
     }
+    fn is_expanded(&self, id: PosId) -> bool {
+        ProofGraph::is_expanded(self.0, id)
+    }
     fn in_parents(&self, id: PosId, out: &mut Vec<PosId>) {
         ProofGraph::in_parents(self.0, id, out)
     }
