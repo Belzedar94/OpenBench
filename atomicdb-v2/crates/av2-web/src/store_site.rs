@@ -142,8 +142,11 @@ pub struct StoreSite {
     /// Rebuild outdated snapshots on a background thread (tests: inline).
     background: bool,
     /// The line labels of positions (see [`StoreSite::label_cached`]).
-    labels: std::sync::Mutex<std::collections::HashMap<(String, String, String), (std::time::Instant, Label)>>,
+    labels: std::sync::Mutex<LabelCache>,
 }
+
+/// (key, route, fallback) -> (when computed, label).
+type LabelCache = std::collections::HashMap<(String, String, String), (std::time::Instant, Label)>;
 
 /// The opening names in force (catalogue + approved community names -
 /// hides), as av2-server's `api::openings::Openings::current` hands them.
