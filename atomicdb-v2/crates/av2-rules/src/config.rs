@@ -51,6 +51,11 @@ pub struct RulesConfig {
     /// than this many plies is read as the child's own eval.  The loop rules
     /// read the same cut from `LoopCosts::echo_plies`.
     pub echo_plies: u16,
+    /// `ascent::loop_echo_child`: a borrowed child whose pointer chain loops
+    /// is read as an echo (BKD-1.3) as soon as the loop is seen, instead of
+    /// after its distance has crept past the cut (v2, 1-Dec-2026).  Off
+    /// reproduces the creep (the replay probe compares both).
+    pub early_loop_echo: bool,
 }
 
 impl Default for RulesConfig {
@@ -66,6 +71,7 @@ impl Default for RulesConfig {
             backed_max_nodes: BACKED_MAX_NODES,
             waiting: true,
             echo_plies: BACKED_ECHO_PLIES,
+            early_loop_echo: true,
         }
     }
 }

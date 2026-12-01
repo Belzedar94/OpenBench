@@ -279,19 +279,67 @@ impl av2_model::GraphWrite for Overlay<'_> {
 /// on the state the previous one left), and every write is counted: how
 /// many distinct rows, how often each, and what changed.
 fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, rows: usize, keep: usize, out: &Option<std::path::PathBuf>) {
-    use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
     let t0 = Instant::now();
     let mut stale: Vec<PosId> = Vec::new();
     for chunk in candidates.chunks(batch) {
-        stale.extend(av2_rules::ascent::stale_backed_rows(v, chunk, &mut V1Loops::default()).into_iter().map(|(id, _, _)| id));
+        stale.extend(av2_rules::ascent::stale_backed_rows_with(v, chunk, &mut V1Loops::default(), false).into_iter().map(|(id, _, _)| id));
         if stale.len() >= rows {
             break;
         }
     }
     stale.truncate(rows);
+    // The same seeds with the churn fix off (as production runs until the
+    // next restart) and on, each on a fresh overlay; then the value outcomes
+    // compared row by row.
+    let off = av2_rules::config::RulesConfig { early_loop_echo: false, ..Default::default() };
+    let on = av2_rules::config::RulesConfig::default();
+    let (j_off, g_off) = replay(v, &stale, repair_batch, keep, &off);
+    let (j_on, g_on) = replay(v, &stale, repair_batch, keep, &on);
+    let mut rows_seen: Vec<u64> = g_off.cores.keys().chain(g_on.cores.keys()).copied().collect();
+    rows_seen.sort_unstable();
+    rows_seen.dedup();
+    let mut cmp = Tally::default();
+    for k in rows_seen {
+        let id = PosId(k);
+        let (a, b) = (av2_model::GraphRead::core(&g_off, id), av2_model::GraphRead::core(&g_on, id));
+        let what = if a.backed_eval != b.backed_eval {
+            "value differs"
+        } else if a.backed_move != b.backed_move {
+            "same value, move differs"
+        } else if a.backed_plies != b.backed_plies {
+            "same value and move, plies differ"
+        } else {
+            "same"
+        };
+        cmp.add(
+            what,
+            || {
+                json!({"key": key_of(v, id), "off": [a.backed().map(i32::from), a.backed_move.to_uci(), a.backed_plies],
+                "on": [b.backed().map(i32::from), b.backed_move.to_uci(), b.backed_plies],
+                "stored": [v.core(id).backed().map(i32::from), v.core(id).backed_move.to_uci(), v.core(id).backed_plies]})
+            },
+            keep,
+        );
+    }
+    emit(
+        out,
+        &json!({"stage": "repair", "stale_rows_repaired": stale.len(), "repair_batch": repair_batch, "fix_off": j_off, "fix_on": j_on,
+            "off_vs_on": cmp.json(1), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+fn replay<'a>(
+    v: &'a View<'a>,
+    stale: &[PosId],
+    repair_batch: usize,
+    keep: usize,
+    cfg: &av2_rules::config::RulesConfig,
+) -> (Value, Overlay<'a>) {
+    use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
     let mut g =
         Overlay { base: v, cores: Default::default(), exts: Default::default(), writes: Default::default(), kinds: BTreeMap::new() };
-    let cfg = av2_rules::config::RulesConfig::default();
+    let mut held = 0u64;
     let mut ascents = Vec::new();
     let mut guards: BTreeMap<String, u64> = BTreeMap::new();
     let (mut changed, mut processed) = (0u64, 0u64);
@@ -300,13 +348,14 @@ fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, row
         let mut tasks = av2_rules::purchase::MemTasks::default();
         let mut loops = V1Loops::default();
         let before = g.writes.clone();
-        let mut env = AscentEnv { cfg: &cfg, effects: &mut rec, tasks: &mut tasks, loops: &mut loops };
+        let mut env = AscentEnv { cfg, effects: &mut rec, tasks: &mut tasks, loops: &mut loops };
         let r = match backup_backed_evals(&mut g, seeds, AscentOpts { open_only: true, ..AscentOpts::default() }, &mut env) {
             Ok(r) => r,
             Err(e) => die(&e.to_string()),
         };
         changed += r.changed;
         processed += r.processed;
+        held += r.loop_echoes;
         if let Some(gr) = r.guard {
             *guards.entry(format!("{gr:?}")).or_default() += 1;
         }
@@ -329,25 +378,19 @@ fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, row
             json!({"key": key_of(v, PosId(*k)), "writes": n, "now": [c.backed().map(i32::from), c.backed_move.to_uci(), c.backed_plies], "was_plies": v.core(PosId(*k)).backed_plies})
         })
         .collect();
-    emit(
-        out,
-        &json!({
-            "stage": "repair",
-            "stale_rows_repaired": stale.len(),
-            "repair_batch": repair_batch,
-            "ascents": stale.len().div_ceil(repair_batch.max(1)),
-            "changed_reported": changed,
-            "processed": processed,
-            "distinct_rows_written": g.writes.len(),
-            "writes_by_kind": g.kinds,
-            "writes_per_row_histogram": hist,
-            "guards": guards,
-            "most_rewritten": top,
-            "first_ascents": ascents,
-            "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        })
-        .to_string(),
-    );
+    let j = json!({
+        "ascents": stale.len().div_ceil(repair_batch.max(1)),
+        "changed_reported": changed,
+        "loop_echoes": held,
+        "processed": processed,
+        "distinct_rows_written": g.writes.len(),
+        "writes_by_kind": g.kinds,
+        "writes_per_row_histogram": hist,
+        "guards": guards,
+        "most_rewritten": top,
+        "first_ascents": ascents,
+    });
+    (j, g)
 }
 
 /// Probe `diet` (docs/rule-diet.md): for each rule that reads text, how

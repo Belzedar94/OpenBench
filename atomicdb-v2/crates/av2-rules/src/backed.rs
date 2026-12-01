@@ -109,6 +109,18 @@ pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, ech
     c
 }
 
+/// `c`, a child of `parent`, read as an echo (BKD-1.3): its own eval, or
+/// nothing, as if its borrowed number had been carried past the echo cut
+/// (`ascent::loop_echo_child`).  The loop marks of `c` are kept.
+pub fn echo_read(g: &dyn GraphRead, parent: PosId, c: &ChildValue) -> ChildValue {
+    let e = av2_model::Edge { child: c.id, mv: c.mv };
+    let mut r = child_contribution_with(c.mv, c.id, &g.edge_core(parent, &e), &g.ext(c.id).unwrap_or_default(), 0);
+    r.cycles = c.cycles;
+    r.returns = c.returns;
+    r.circular = c.circular;
+    r
+}
+
 /// The children of `id` as the backed decision reads them, in edge order
 /// (v1 `_backed_children_by_parent`; its order is the database's and only
 /// orders the discrepancies, see `docs/rules-port-status.md`).
