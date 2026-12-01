@@ -341,10 +341,11 @@ fn land_unmeasured(
         }
         let o = av2_closure::mate::apply_prepared_line(g, climb, &mut out.out, p.pos, child, proof, p.trusted, env.tables).map_err(door)?;
         out.revoked += o.revoked.len() as u32;
+        let measured_child = !o.closed_keys.is_empty();
         closed_keys.extend(o.closed_keys);
         out.closed_children += o.closed as u32;
         out.certified += o.certified as u32;
-        if improving && !o.closed_keys.is_empty() {
+        if improving && measured_child {
             adopt_shorter_own_line(g, p.pos, mv, child)?;
         }
     }
