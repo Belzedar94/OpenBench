@@ -770,3 +770,31 @@ turns it off):
     subscription off).  `av2_selector_backlog_top_up_{checked,adopted}`.
 
 Not wired yet: v1's other timers outside the queue.
+
+## 17. The v1 ladder backfill of 30-Nov-2026 (`ladder_backfill.rs`)
+
+The ext ladder (`ladder_bought`, `ladder_searched`, `searched_exact`, Q-6.2) is
+how the queue remembers the COMPLETED rows it no longer holds. The CSV export
+derives it (`sql/export.sql`). `av2-load --pgdump` reads `atomicdb_position`,
+which has no such columns, and the cut-over imported only v1's live queue
+(section 15). So every position v1 had searched came over with an empty ladder.
+The explorer's DEPTH column, `only_if_missing`, the next rung and the exhausted
+ladder then read "never searched", and the doors queued those positions again
+(prod, 30-Nov: 6.57M positions; about 2,900 USER searches between 17:21 and
+23:00 repeated a v1 search).
+
+Repair, on the service listener (loopback only), with files under
+`<home>/ladder-backfill/`:
+
+- `POST /admin/ladder-backfill?file=NAME[&dry=1][&chunk=2000][&pause_ms=20]`:
+  each line is one v1 COMPLETED task (`key, generation, budget_nodes,
+  searched`). Rows with `generation < visits` are folded by the export's rule
+  and merged into the ext ladder by max. A ladder only grows, and a second
+  pass writes nothing. Only ext records change, and the queue reads them.
+- `POST /admin/absorb-covered?file=NAME`: task ids, one per line.
+  `Input::AbsorbCovered` absorbs (Q-1.11) the ones that are still PENDING
+  (USER, AUTO or FILL) and that a search covers (`searched_budget >= budget`). Run it
+  after the backfill; it rechecks every row, so a stale list is harmless.
+
+A future `--pgdump` load must derive the ladder from `atomicdb_analysistask`
+(or run this backfill afterwards).
