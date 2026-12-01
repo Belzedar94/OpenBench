@@ -82,6 +82,10 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
     // v1 tests mock `_rows_that_wait` out with `return_value=set()`.
     if ctx.stubbed("ingest", "_rows_that_wait") {
         cfg.waiting = false;
+        // Those tests take the wheel's protections away to show it turning
+        // (`test_the_wheel_of_the_report_in_miniature`); the hold of value
+        // cycles (v2, 1-Dec-2026) is one more of them.
+        cfg.hold_oscillations = false;
     }
     cfg.echo_plies = echo_plies(ctx);
     // A test that lifts the echo cut above its value switches the echo rule
