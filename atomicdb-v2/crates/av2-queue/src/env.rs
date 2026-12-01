@@ -45,7 +45,9 @@ impl PosInfo {
     /// standing on one).  Owner, 1-Dec-2026: a user may still ask for
     /// analysis of it, so that a proven mate line can give it a distance.
     pub fn unmeasured(&self) -> bool {
-        matches!(self.status, Status::WhiteWin | Status::BlackWin) && self.mate_in.is_none()
+        // Inside the tables' range a worker answers with the tables, never
+        // with a mate line, so there is nothing a search could measure.
+        matches!(self.status, Status::WhiteWin | Status::BlackWin) && self.mate_in.is_none() && !self.tb_applicable
     }
     /// What a USER request may be served on: an open position, or an
     /// unmeasured win.

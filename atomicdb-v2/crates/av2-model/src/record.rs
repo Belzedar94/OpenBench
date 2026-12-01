@@ -263,7 +263,9 @@ impl Core {
     /// may still ask for analysis of it, so a proven mate line can measure it.
     #[inline]
     pub fn unmeasured(&self) -> bool {
-        matches!(self.status(), Status::WhiteWin | Status::BlackWin) && self.mate_in == NO_MATE
+        // A TB closure is the tables' own answer: a search there probes the
+        // tables, never yields a mate line, so it is not "unmeasured".
+        matches!(self.status(), Status::WhiteWin | Status::BlackWin) && self.mate_in == NO_MATE && self.closure() != Closure::Tb
     }
     /// What a user's request may be served on: open, or an unmeasured win.
     #[inline]

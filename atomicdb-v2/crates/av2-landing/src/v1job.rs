@@ -120,7 +120,7 @@ mod tests {
         let (s, t) = job_inputs(&job, None).unwrap();
         assert_eq!((s.nodes, s.elapsed, t.task, t.budget_nodes), (1000, 1.5, Some(42), Some(128_000_000)));
         let fen = av2_chess::start_fen();
-        let snap = Snapshot { pos: av2_model::PosId(0), fen, open: true, expanded: false };
+        let snap = Snapshot { pos: av2_model::PosId(0), fen, open: true, expanded: false, unmeasured: false };
         let p = prepare_job(&snap, &job, None, false, None, 7).unwrap();
         assert_eq!((p.task, p.nodes, p.now), (Some(42), 1000, 7));
         assert!(p.expansion.is_some());
