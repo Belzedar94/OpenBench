@@ -160,6 +160,23 @@ pub trait QueueEnv {
     fn legal_move_count(&self, pos: u64) -> Option<usize> {
         if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
     }
+    /// The account's cap of pending requests (Q-5.10): `REQUEST_QUEUE_MAX`,
+    /// or `TRUSTED_REQUEST_QUEUE_MAX` for an account on v1's
+    /// `TrustedAccount` list (owner, 1-Dec-2026).  Like every other read
+    /// here, the decision taken from it lands in the deltas, so a replay of
+    /// the log never asks again.
+    fn request_queue_cap(&self, _account: &str) -> usize {
+        crate::consts::REQUEST_QUEUE_MAX
+    }
+}
+
+/// The cap of `account` given the trusted accounts (`request_queue_cap`).
+pub fn queue_cap_for(trusted: &std::collections::BTreeSet<String>, account: &str) -> usize {
+    if !account.is_empty() && trusted.contains(account) {
+        crate::consts::TRUSTED_REQUEST_QUEUE_MAX
+    } else {
+        crate::consts::REQUEST_QUEUE_MAX
+    }
 }
 
 /// The lines list of a stored `last_analysis` blob (a JSON list, or the
@@ -217,16 +234,19 @@ impl StoredPriority for V1Priority {
     }
 }
 
-/// A [`QueueEnv`] over a graph, with optional overrides for the two values
-/// the graph does not hold (server tables, imported priority).
+/// A [`QueueEnv`] over a graph, with optional overrides for the values the
+/// graph does not hold (imported priority, the trusted accounts).
 pub struct GraphEnv<'a, G: GraphRead + ?Sized> {
     pub graph: &'a G,
     pub priority: Option<&'a dyn StoredPriority>,
+    /// v1's `TrustedAccount` usernames (the writer's people state); `None`
+    /// gives every account `REQUEST_QUEUE_MAX`.
+    pub trusted: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 impl<'a, G: GraphRead + ?Sized> GraphEnv<'a, G> {
     pub fn new(graph: &'a G) -> Self {
-        GraphEnv { graph, priority: None }
+        GraphEnv { graph, priority: None, trusted: None }
     }
 }
 
@@ -383,6 +403,13 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
         let m = self.graph.core(PosId(pos)).best_move;
         if m.is_none() { None } else { Some(m.to_uci()) }
     }
+
+    fn request_queue_cap(&self, account: &str) -> usize {
+        match self.trusted {
+            Some(t) => queue_cap_for(t, account),
+            None => crate::consts::REQUEST_QUEUE_MAX,
+        }
+    }
 }
 
 /// An in-memory environment for tests and the shadow: positions are plain
@@ -401,6 +428,8 @@ pub struct MemEnv {
     pub best_moves: std::collections::BTreeMap<u64, String>,
     /// Legal-move counts of positions whose edges a test does not build.
     pub legal_counts: std::collections::BTreeMap<u64, usize>,
+    /// Trusted accounts (`request_queue_cap`).
+    pub trusted: std::collections::BTreeSet<String>,
 }
 
 impl MemEnv {
@@ -470,5 +499,8 @@ impl QueueEnv for MemEnv {
             return Some(*n);
         }
         if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
+    }
+    fn request_queue_cap(&self, account: &str) -> usize {
+        queue_cap_for(&self.trusted, account)
     }
 }

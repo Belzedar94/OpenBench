@@ -650,7 +650,9 @@ impl QueueState {
 
     // ------------------------------------------------------------ the door (Q-6.24..Q-6.27, Q-5.10)
 
-    /// Q-5.10 `_account_queue_full`.
+    /// Q-5.10 `_account_queue_full`, against the account's own cap
+    /// ([`QueueEnv::request_queue_cap`]: `REQUEST_QUEUE_MAX`, or
+    /// `TRUSTED_REQUEST_QUEUE_MAX` for a trusted account).
     pub fn account_queue_full(&self, account: &str, env: &dyn QueueEnv) -> bool {
         let n = self
             .idx
@@ -663,11 +665,12 @@ impl QueueState {
                 t.state == TState::Pending && env.serves_task(t)
             })
             .count();
-        n >= REQUEST_QUEUE_MAX
+        n >= env.request_queue_cap(account)
     }
 
-    /// Q-5.11: the receipt, at most one per account and minute.
-    pub(crate) fn lane_cap_receipt(&mut self, account: &str, now: Ms) {
+    /// Q-5.11: the receipt, at most one per account and minute.  `cap` is
+    /// the cap the account hit (its own, `QueueEnv::request_queue_cap`).
+    pub(crate) fn lane_cap_receipt(&mut self, account: &str, cap: usize, now: Ms) {
         let key = format!("lane_cap:{account}");
         if self.receipts.get(&key).map(|&at| at >= now - LANE_CAP_RECEIPT_WINDOW).unwrap_or(false) {
             return;
@@ -675,7 +678,7 @@ impl QueueState {
         self.receipts.insert(key.clone(), now);
         self.tx.receipts.insert(key);
         let shown = if account.is_empty() { "(anonymous)" } else { account };
-        self.event("LANE_CAP_HIT", json!({"account": shown, "waiting": REQUEST_QUEUE_MAX}));
+        self.event("LANE_CAP_HIT", json!({"account": shown, "waiting": cap}));
     }
 
     /// One hour of `RequestLog(ip, position)` (Q-6.25), kept in receipts.
@@ -744,7 +747,7 @@ impl QueueState {
         }
         // Q-5.10 / Q-5.11
         if self.account_queue_full(&r.account, env) {
-            self.lane_cap_receipt(&r.account, now);
+            self.lane_cap_receipt(&r.account, env.request_queue_cap(&r.account), now);
             detail.insert("retry_after".into(), json!(QUEUE_FULL_RETRY_AFTER_SECONDS));
             self.task_fields(r, &mut detail);
             return Ok(RequestOut { status: "queue-full-account".into(), detail });

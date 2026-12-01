@@ -156,7 +156,7 @@ impl QueueState {
             Input::AccountCap { now, account } => {
                 let full = self.account_queue_full(account, env);
                 if full {
-                    self.lane_cap_receipt(account, *now);
+                    self.lane_cap_receipt(account, env.request_queue_cap(account), *now);
                 }
                 Output::Status { status: if full { "queue-full-account" } else { "ok" }.into() }
             }

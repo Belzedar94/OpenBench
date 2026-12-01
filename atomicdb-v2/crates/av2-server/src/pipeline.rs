@@ -451,10 +451,14 @@ impl PipelineRules {
     }
 
     /// Apply a queue input with the writer's environment: the graph, v1's
-    /// stored priorities, and (selector on) the pn selector as the refill.
+    /// stored priorities, the trusted accounts (their larger request cap),
+    /// and (selector on) the pn selector as the refill.
     pub(crate) fn queue_apply_raw(&mut self, g: &dyn GraphRead, input: &av2_queue::Input) -> av2_queue::Applied {
         let prio = self.v1prio.clone();
-        let env = GraphEnv { graph: g, priority: prio.as_deref().map(|p| p as &dyn av2_queue::StoredPriority) };
+        // A copy (a dozen names), so no people lock is held while the queue
+        // runs.  The cap it decides lands in the deltas like any env read.
+        let trusted = self.people.read().unwrap_or_else(|e| e.into_inner()).trusted.clone();
+        let env = GraphEnv { graph: g, priority: prio.as_deref().map(|p| p as &dyn av2_queue::StoredPriority), trusted: Some(&trusted) };
         if !self.selector {
             return self.queue.apply(input, &env, &mut NoRefill);
         }

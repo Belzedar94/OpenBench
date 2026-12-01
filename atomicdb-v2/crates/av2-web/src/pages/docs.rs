@@ -24,6 +24,8 @@ pub const SUBTREE_CAP: u32 = 78;
 pub const MULTI_REQUEST_CAP: u32 = 64;
 pub const CHILDREN_CAP: u32 = 64;
 pub const QUEUE_CAP: &str = "10000";
+/// `av2_queue::consts::TRUSTED_REQUEST_QUEUE_MAX`: the cap of a trusted account.
+pub const TRUSTED_QUEUE_CAP: &str = "50000";
 
 fn body(slug: &str) -> Option<&'static str> {
     Some(match slug {
@@ -49,6 +51,7 @@ pub fn render(slug: &str, static_v: &str) -> Option<Page> {
         .replace("__SUBTREE_CAP__", &SUBTREE_CAP.to_string())
         .replace("__MULTI_REQUEST_CAP__", &MULTI_REQUEST_CAP.to_string())
         .replace("__CHILDREN_CAP__", &CHILDREN_CAP.to_string())
+        .replace("__TRUSTED_QUEUE_CAP__", TRUSTED_QUEUE_CAP)
         .replace("__QUEUE_CAP__", QUEUE_CAP)
         .replace("__V__", static_v);
     let current = PAGES.iter().position(|(s, _)| *s == slug);

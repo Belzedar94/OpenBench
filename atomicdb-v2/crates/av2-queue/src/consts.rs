@@ -76,6 +76,10 @@ pub const SERVED_WINDOW: Ms = HOUR;
 pub const CONTRIBUTOR_WINDOW: Ms = 7 * DAY;
 /// `views.REQUEST_QUEUE_MAX` (Q-5.10).
 pub const REQUEST_QUEUE_MAX: usize = 10_000;
+/// The cap of an account on v1's `TrustedAccount` list (owner, 1-Dec-2026:
+/// trusted crawler operators keep enough queued while their crawlers are
+/// down).  Read through `QueueEnv::request_queue_cap`.
+pub const TRUSTED_REQUEST_QUEUE_MAX: usize = 50_000;
 /// `views.LANE_CAP_RECEIPT_WINDOW` (Q-5.11).
 pub const LANE_CAP_RECEIPT_WINDOW: Ms = MINUTE;
 /// `views.QUEUE_FULL_RETRY_AFTER` seconds (Q-5.11).

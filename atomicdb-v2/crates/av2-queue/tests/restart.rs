@@ -144,7 +144,7 @@ fn stored_priority_file() {
     let none = V1Priority::open(&dir.join("missing")).unwrap();
     assert_eq!(none.get(1), 0.0);
     let g = av2_store::mem::MemGraph::new();
-    let env = GraphEnv { graph: &g, priority: Some(&p) };
+    let env = GraphEnv { graph: &g, priority: Some(&p), trusted: None };
     assert_eq!(QueueEnv::queue_rank(&env, 1), 7.5);
     let _ = std::fs::remove_dir_all(&dir);
 }
