@@ -648,7 +648,8 @@ Two further tools are worth a pilot, not a commitment:
 9. The clear-wins arm: only if the solver beats the engine by a factor of two per CPU-hour on the closing bench, as proposed, or run it anyway on idle capacity?
 10. Tower compute for the backlog and the tables: the standing rule is 8 threads for workers. A temporary allowance for this, and how much?
 11. The engine-versus-solver split: the engine stays judged by Elo (decision of 18 November), and mate-specific search ideas move to the solver. Confirm.
-12. Announcements: the worker API change (hint, stage, solver in the default mix) and the first certificate closures should be announced before they go live. The draft of this plan was promised in #general; publish it as is, or a short version?
+12. Exact distances for tablebase and unmeasured wins (jean, 2-Dec-2026). A win standing on a table hit shows 10000 with no mate number. The engine probes the same tables, so it reports a table win and never "mate in N"; atomic Syzygy has no DTM set. Proposal: a solver certificate whose depth gives the distance becomes the route to an exact mate number for these positions. Meanwhile, an optional "Improve" variant searches with table probing off, which only works for short wins. Make this an explicit solver target, and allow the table-off experiment?
+13. Announcements: the worker API change (hint, stage, solver in the default mix) and the first certificate closures should be announced before they go live. The draft of this plan was promised in #general; publish it as is, or a short version?
 
 ---
 
