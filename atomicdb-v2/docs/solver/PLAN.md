@@ -444,33 +444,35 @@ jean's proposal and Belzedar's follow-up asked for this to be concrete. The conc
 
 - Full pawn-only tables are feasible to **7 men** (about 3 GB), plausible at **8 men** with volunteers (about 45 GB, about 120 core-days), and out of reach as full tables from 9 men up (jean's example position has 11 men: 5 x 10^15 positions).
 - The win needs the positions *after promotion*, which are not pawn-only. Exact values for those exist only up to 6 men (Syzygy). At 7 men the generator needs a **one-queen auxiliary class**, and the tables are **win-only bounds**, not exact WDL.
-- "Independent of the kings" is true where one side has no pawns or a clear majority, and false in balanced races, where the kings decide about one position in five. A summary-plus-exceptions format is right, but most of the compression comes from ordering and entropy coding, as Syzygy shows.
+- "Independent of the kings" is true where one side has no pawns, and where Black's pawn is held on its file by a white pawn (jean's blocked structures, section 5.2.1: 85 to 100% of such structures with two or three pawns against one). It is false wherever a black pawn is free to run, majority or not, and in balanced races, where the kings decide about one position in five. A summary-plus-exceptions format is right, but most of the compression comes from ordering and entropy coding, as Syzygy shows.
 - The lasting value at 9 to 14 men is as **leaves of the proof search**: every capture removes two men, so deep pawn endings fall into table range within two exchanges.
 
 ### 5.1 What is special about atomic pawn endings
 
 - **Kings cannot capture.** A king can only block a pawn, never win it. Every capture is pawn takes pawn (en passant included), removes both, and explodes any king next to the capture square: fatal for the enemy king, illegal next to one's own. So a capture either ends the game or lands in a strictly smaller pawn-only class.
-- **Touching kings cannot be checked**, and neither can be exploded without the other. That is the drawing mechanism: with K+P against K, White wins only 23.5% of positions with the move and 11.5% without (measured below), because the lone king reaches the other king.
+- **Touching kings cannot be checked**, and neither can be exploded without the other. That is the drawing mechanism: with K+P against K, White wins only 21.6% of positions with the move and 11.5% without (measured below), because the lone king reaches the other king.
 - **Checkmate and stalemate exist** (the mate is a check with no escape that involves no capture).
 - **Promotion leaves the class.** Underpromotion matters: in the sample probe of Pa7 against a far king, only the queen wins.
 - **The only reversible moves are king moves.** Every pawn move resets the 50-move clock. Inside one pawn structure the game is two kings walking, with exits; the 50-move rule becomes "reach a winning exit within 100 plies", which a per-structure iteration enforces by construction.
 
 ### 5.2 Measured today: how far does king-independence go?
 
-Read-only experiment on the local atomic Syzygy tables (`data/kp_independence.py`): for random pawn configurations of each pawn-only class, every valid placement of the two kings was probed for both sides to move (1.4 to 1.5M positions per class and side; cursed wins and blessed losses counted as draws, as AtomicDB reads them).
+Read-only experiment on the local atomic Syzygy tables (`data/kp_independence.py`): for random pawn configurations of each pawn-only class, every legal placement of the two kings was probed for both sides to move (1.3 to 1.5M positions per class and side; cursed wins and blessed losses counted as draws, as AtomicDB reads them).
 
 | Class | Configurations sampled | Fully king-independent (White to move / Black to move) | Positions that differ from their configuration's majority result | White win / draw / loss, White to move |
 |---|---|---|---|---|
 | KPPvK | 400 | 99.3% / 99.3% | 0.003% / 0.014% | 100.0 / 0.0 / 0 |
-| KPPPvK | 400 | 98.3% / 95.8% | 0.012% / 0.077% | 99.99 / 0.01 / 0 |
-| KPPPPvK | 400 | 96.5% / 91.3% | 0.037% / 0.21% | 99.96 / 0.04 / 0 |
-| KPPPvKP | 400 | 59.0% / 0% | 6.1% / 13.1% | 90.2 / 1.0 / 8.8 |
-| KPPvKP | 400 | 16.5% / 0% | 17.9% / 23.0% | 72.2 / 15.5 / 12.4 |
-| KPPvKPP | 400 | 2.8% / 2.3% | 22.0% / 22.9% | 55.5 / 15.6 / 29.0 |
-| KPvKP | 400 | 0% / 0% | 22.1% / 21.8% | 46.4 / 21.9 / 31.7 |
-| KPvK | all 48 | 0% / 33% | 20.0% / 11.5% | 23.5 / 76.5 / 0 |
+| KPPPvK | 400 | 98.3% / 95.8% | 0.013% / 0.077% | 99.99 / 0.01 / 0 |
+| KPPPPvK | 400 | 96.5% / 91.3% | 0.041% / 0.21% | 99.96 / 0.04 / 0 |
+| KPPPvKP | 400 | 59.0% / 35.0% | 5.9% / 11.5% | 89.4 / 1.1 / 9.5 |
+| KPPvKP | 400 | 17.3% / 15.8% | 17.7% / 21.9% | 70.7 / 16.3 / 13.0 |
+| KPPvKPP | 400 | 5.3% / 5.0% | 21.1% / 21.9% | 53.2 / 16.4 / 30.5 |
+| KPvKP | 400 | 5.3% / 5.8% | 21.4% / 21.2% | 45.1 / 22.5 / 32.5 |
+| KPvK | all 48 | 0% / 33% | 18.4% / 11.5% | 21.6 / 78.4 / 0 |
 
 Restricting to placements where both kings stand at least three squares from every pawn raises full independence only to 27 to 42% in the two-sided classes (64 to 75% in KPPPvKP). So the kings matter mostly through what they can reach, not only where they stand.
+
+*Correction (1 December, second run).* The first version of this table counted king placements in which the side that is not to move stands in check. python-chess accepts those for atomic and Syzygy scores each as an immediate win for the mover, but they cannot arise in play. They were about 3% of the placements per attacking pawn. Leaving them out changes nothing for the one-sided classes and raises the other figures: with Black to move KPPPvKP goes from 0% to 35.0% and KPPvKP from 0% to 15.8%, and the balanced classes go from 0 to 3% to 5 to 6%. The share of positions in which the kings decide is unchanged, about one in five in balanced races.
 
 And what Syzygy's own compression achieves on the same classes (file size over the number of pawn configurations, WDL):
 
@@ -482,6 +484,51 @@ And what Syzygy's own compression achieves on the same classes (file size over t
 | KPPvKP, KPvKP | 8.9 MB, 0.24 MB | 171, 106 |
 
 Each configuration covers about 7,000 positions, so the two-sided classes cost between 0.07 and 0.19 bits per position and the one-sided ones about 0.003. All pawn-only classes of 3 to 6 men together are 187.5 MB, and their DTZ files are tiny (KPPvKPP: 8.5 MB) because wins convert within a few plies.
+
+### 5.2.1 Follow-up: structures with a White majority (asked by jean, 1 December)
+
+jean's objection to the table above: "in practical endgames (winning for white) it will not be balanced", and the request to check "2v1 pawns with pawns in the same files", "And then 3v1" (G:1577234672952283188, G:1577234943304532080, G:1577235023520600086).
+
+**Method** (`data/kp_structures.py`, results in `data/kp_structures_results.json`). Each pawn configuration is classed by how the black pawn stands relative to the white pawns:
+
+- *ram*: a white pawn stands directly in front of the black pawn on its file, so both are blocked;
+- *opposed*: a white pawn stands on the black pawn's file and faces it, with at least one empty square between;
+- *passed-by*: white pawns stand on the black pawn's file, but all of them are already past it;
+- *no shared file*: no white pawn on the black pawn's file.
+
+For KPPvKP the ram and opposed classes are exhaustive (1,840 and 3,520 configurations, 3.5% and 6.8% of the 51,888 in the class) and the other two are samples of 800. For KPPPvKP (6-man WDL) all four are samples (1,000, 1,000, 500, 500; ram and opposed are 5.0% and 9.7% of the class). Every legal placement of the kings, both sides to move: 9,960 configurations, between 65 and 70 million probes, no probe errors. A structure is called White-winning when White wins in most king placements.
+
+**Two pawns against one (KPPvKP).** Each cell is White to move / Black to move.
+
+| Structure | Configurations | Result independent of the kings | King placements that disagree with the structure's result | White-winning structures | of those, independent of the kings | of those, placements not won |
+|---|---|---|---|---|---|---|
+| ram | 1,840 (all) | 88.2% / 88.0% | 1.5% / 1.7% | 88.4% / 84.6% | 94.8% / 99.0% | 0.27% / 0.21% |
+| opposed | 3,520 (all) | 85.0% / 88.3% | 0.9% / 1.2% | 85.8% / 81.8% | 95.4% / 99.7% | 0.12% / 0.00% |
+| ram, spare pawn on a file apart | 1,260 | 99.8% / 99.7% | 0.00% / 0.01% | 100% / 100% | 99.8% / 99.7% | 0.00% / 0.01% |
+| opposed, spare pawn on a file apart | 2,520 | 100% / 100% | 0.00% / 0.00% | 100% / 100% | 100% / 100% | 0.00% / 0.00% |
+| ram, all pawns on one file or two adjacent files | 580 | 62.8% / 62.8% | 4.8% / 5.4% | 63.1% / 51.0% | 77.6% / 95.9% | 1.2% / 1.1% |
+| opposed, all pawns on one file or two adjacent files | 1,000 | 47.2% / 58.8% | 3.1% / 4.2% | 50.0% / 36.0% | 72.0% / 97.8% | 0.7% / 0.0% |
+| passed-by | 800 (sample) | 5.8% / 2.9% | 24.5% / 28.0% | 66.1% / 43.0% | 8.7% / 6.7% | 18.0% / 22.5% |
+| no shared file | 800 (sample) | 7.8% / 3.4% | 18.7% / 23.8% | 74.5% / 53.5% | 10.4% / 5.8% | 14.3% / 19.9% |
+
+**Three pawns against one (KPPPvKP).**
+
+| Structure | Configurations (sample) | Result independent of the kings | King placements that disagree | White-winning structures | of those, independent of the kings | of those, placements not won |
+|---|---|---|---|---|---|---|
+| ram | 1,000 | 98.5% / 90.1% | 0.01% / 0.58% | 99.8% / 99.8% | 98.5% / 90.1% | 0.01% / 0.58% |
+| opposed | 1,000 | 99.4% / 90.8% | 0.00% / 0.70% | 100% / 100% | 99.4% / 90.8% | 0.00% / 0.70% |
+| ram and opposed, files contiguous | 300 | 96.1 to 98.6% / 74.7 to 78.1% | 0.02% / 1.8% | 98.7 to 100% | 96.1 to 98.6% / 74.3 to 78.1% | 0.02% / 1.8% |
+| passed-by | 500 | 36.8% / 18.2% | 9.4% / 17.9% | 88.6% / 69.2% | 41.5% / 26.3% | 7.4% / 15.3% |
+| no shared file | 500 | 51.0% / 28.8% | 6.8% / 12.0% | 91.0% / 75.4% | 56.0% / 38.2% | 4.7% / 7.4% |
+
+**Reading.**
+
+1. jean is right for the structures he named. Where a white pawn holds the black pawn on its file, the result is a property of the pawns: with three pawns against one, 98.5 to 99.4% of those structures give one result for every king placement with White to move and about 90% with Black to move, and fewer than one placement in 140 disagrees. With two against one it is exact when the spare pawn stands apart: 3,780 structures, White wins wherever the kings are.
+2. Two limits inside that class. With two against one and all pawns on one file or two adjacent files (a contiguous cluster), about half of the structures are draws, not wins, and independence falls to 47 to 63%: a White majority is not yet a White win. And with Black to move in three against one, one structure in ten has some king placement that escapes.
+3. The dividing line is not balanced against unbalanced; it is whether Black's pawn is held by a pawn. Where the black pawn is free (no white pawn facing it: 90% of all KPPvKP configurations and 85% of KPPPvKP), the kings decide a great deal even among White-winning structures: 6 to 10% of them are independent of the kings with two against one and 26 to 56% with three against one, and 5 to 22% of the king placements are not won.
+4. What the exceptions are. In blocked structures with three against one and White to move, the few placements that are not won have the black king standing in front of a white pawn on its file in 98% of cases (ram) and 65% (opposed); in the opposed case nearly all the rest have the white king next to the black pawn. With Black to move they are more scattered (40 to 50% fall under none of the simple patterns tested).
+
+**Consequence for a king-free cluster table** (jean's 5.48M-position proposal, G:1577230699499364403). With a per-entry flag that says the result holds whatever the kings do, the flag would be set for about 85 to 88% of blocked two-against-one structures and 90 to 99% of blocked three-against-one structures, and it would be exact: those entries need no kings at all. For structures with a free black pawn the flag would mostly be off (two against one) or set about half the time (three against one), so those need the kings in the index, which is the slice format of section 5.5. Both can live in one table: the summary bits of section 5.5 are that flag.
 
 ### 5.3 Sizes
 
@@ -528,7 +575,7 @@ A new crate, `av2-egtb`, with a binary `av2-egtb-gen` and a probing library used
 **Index.** Slice number = combinatorial rank of the two pawn sets (left-right mirrored to a canonical form; colours flipped for asymmetric classes). Inside a slice: rank of the white king among free squares, rank of the black king among the rest, side to move. En passant is resolved at probe time by one ply of search, as Syzygy does.
 
 **Format and compression: using king-independence.**
-- A directory entry per slice with a 2-bit summary per side to move: all won for White, all won for Black, all unknown or drawn, or mixed. A constant slice stores nothing else. By the measurement above this covers 91 to 99% of one-sided slices and about 60% of majority slices with the stronger side to move.
+- A directory entry per slice with a 2-bit summary per side to move: all won for White, all won for Black, all unknown or drawn, or mixed. A constant slice stores nothing else. By the measurements above this covers 91 to 99% of one-sided slices, 85 to 100% of slices where the black pawn is held by a white pawn (section 5.2.1), and about 60% of three-against-one slices overall with the stronger side to move.
 - A mixed slice stores its states ordered with the attacker's king as the major key (results cluster by what that king can reach), coded with an adaptive range coder or zstd with a per-class dictionary, in blocks of slices. Target: Syzygy's 60 to 120 bytes per configuration or better.
 - Distances in a separate stream, so the win/loss probe never touches them.
 - Probe cost: rank the configuration, binary-search the block, decode one slice into the cache, index: microseconds warm.
@@ -633,7 +680,7 @@ First proven closures of long mates: end of week 2. Backlog gone: week 3. Everyt
 ## Annex B. Data and reproducibility
 
 - Proof calibration: `D:\ob-pub\proofcal-data\done.jsonl` (104 landings, 7 budgets), `claims.jsonl`, `v1claims.jsonl` (250 sampled v1 claims), aggregation `agg2.py`.
-- King-independence experiment: `D:\ob-pub\atomicdb-solver-plan\data\kp_independence.py` (needs python-chess and the local tables in `D:\atomic-syzygy`), its output `kp_indep_400_stdout.txt` (seed 20261201, 400 configurations per class, about 5 minutes per class), `kp_kpvk_all48.json`, and `kp_sizes.py` for the size table.
+- King-independence experiments, in `data/` next to this file (they need python-chess and the local tables in `D:\atomic-syzygy`): `kp_independence.py` and its output `kp_indep_400_stdout.txt` (seed 20261201, 400 configurations per class, all 48 for KPvK; corrected run without unreachable placements); `kp_structures.py` and `kp_structures_results.json` for section 5.2.1 (seed 20261201, 9,960 configurations, 20 minutes on 6 processes; the script stops by itself when the machine runs short of memory); `kp_sizes.py` for the size table.
 - Existing solver: `C:\AtomicTune\dfpn-solver` (branch `fix/dfpn-cert-extraction`). Suites: `D:\ob-pub\atomic-matetrack` (3,451 proven mates), `D:\ob-pub\atomic-pr58\oracle`, the closing bench in the audit worktree, `D:\ob-pub\atomic-pseudosolver` (the 23-position measurement).
 - v2 rules for proofs, certificates, claims and tables: `atomicdb-v2/docs/rules-spec-proofs.md` (MPV, SOL, TB, CMD), `stage-a.md`, `queue.md` section 9, `ops.md` section 15.
 

@@ -72,6 +72,12 @@ def run_class(args):
                     board.turn = turn
                     if board.status() != chess.STATUS_VALID:
                         continue
+                    # python-chess does not flag "the side that is NOT to move is in check" for atomic, but
+                    # such a position cannot arise in play (the mover would simply take the king): leave it
+                    # out.  (The first run of 1-Dec-2026 counted them; they were about 3% of the placements
+                    # per attacking pawn, and Syzygy scores each as an immediate win for the side to move.)
+                    if board.was_into_check():
+                        continue
                     try:
                         wdl = tb.probe_wdl(board)
                     except Exception:
