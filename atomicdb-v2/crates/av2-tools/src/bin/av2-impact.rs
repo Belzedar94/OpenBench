@@ -291,10 +291,14 @@ fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, row
     // The same seeds with the churn fix off (as production runs until the
     // next restart) and on, each on a fresh overlay; then the value outcomes
     // compared row by row.
-    let off = av2_rules::config::RulesConfig { early_loop_echo: false, ..Default::default() };
+    let off =
+        av2_rules::config::RulesConfig { early_loop_echo: false, sticky_long_ties: false, hold_oscillations: false, ..Default::default() };
+    let pr484 =
+        av2_rules::config::RulesConfig { early_loop_echo: true, sticky_long_ties: true, hold_oscillations: false, ..Default::default() };
     let on = av2_rules::config::RulesConfig::default();
     let (j_off, g_off) = replay(v, &stale, repair_batch, keep, &off);
     let (j_on, g_on) = replay(v, &stale, repair_batch, keep, &on);
+    let (j_484, _) = replay(v, &stale, repair_batch, keep, &pr484);
     let mut rows_seen: Vec<u64> = g_off.cores.keys().chain(g_on.cores.keys()).copied().collect();
     rows_seen.sort_unstable();
     rows_seen.dedup();
@@ -323,7 +327,7 @@ fn repair(v: &View, candidates: &[PosId], batch: usize, repair_batch: usize, row
     }
     emit(
         out,
-        &json!({"stage": "repair", "stale_rows_repaired": stale.len(), "repair_batch": repair_batch, "fix_off": j_off, "fix_on": j_on,
+        &json!({"stage": "repair", "stale_rows_repaired": stale.len(), "repair_batch": repair_batch, "fix_off": j_off, "fix_on": j_on, "pr484": j_484,
             "off_vs_on": cmp.json(1), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
@@ -340,6 +344,7 @@ fn replay<'a>(
     let mut g =
         Overlay { base: v, cores: Default::default(), exts: Default::default(), writes: Default::default(), kinds: BTreeMap::new() };
     let mut held = 0u64;
+    let mut osc = 0u64;
     let mut ascents = Vec::new();
     let mut guards: BTreeMap<String, u64> = BTreeMap::new();
     let (mut changed, mut processed) = (0u64, 0u64);
@@ -356,6 +361,7 @@ fn replay<'a>(
         changed += r.changed;
         processed += r.processed;
         held += r.loop_echoes;
+        osc += r.oscillations;
         if let Some(gr) = r.guard {
             *guards.entry(format!("{gr:?}")).or_default() += 1;
         }
@@ -382,6 +388,7 @@ fn replay<'a>(
         "ascents": stale.len().div_ceil(repair_batch.max(1)),
         "changed_reported": changed,
         "loop_echoes": held,
+        "oscillations_held": osc,
         "processed": processed,
         "distinct_rows_written": g.writes.len(),
         "writes_by_kind": g.kinds,

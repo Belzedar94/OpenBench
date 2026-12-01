@@ -43,7 +43,7 @@ fn ring(exit: Option<i16>) -> (Fixture, Vec<PosId>) {
 }
 
 fn climb(f: &mut Fixture, seeds: &[PosId], fix: bool) -> AscentReport {
-    let cfg = RulesConfig { early_loop_echo: fix, ..RulesConfig::default() };
+    let cfg = RulesConfig { early_loop_echo: fix, hold_oscillations: false, ..RulesConfig::default() };
     f.ascent_loops_with(&cfg, seeds, AscentOpts::default(), &mut MemTasks::default(), &mut V1Loops::default()).0
 }
 
@@ -142,12 +142,139 @@ fn a_distance_only_tie_keeps_the_stored_move() {
     });
     let cfg_on = RulesConfig::default();
     let rows = |f: &Fixture| vec![av2_rules::backed::Row { id: p, core: f.core(p), nodes_invested: 0 }];
-    let d_on = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, true).decided[&p];
-    let d_off = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, false).decided[&p];
+    let d_on = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, false, true).decided[&p];
+    let d_off = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, false, false).decided[&p];
     assert_eq!((d_off.value, d_off.mv.to_uci().as_str(), d_off.plies), (Some(1274), "b1b2", 246), "BKD-6.1: the shorter wins");
     assert_eq!((d_on.value, d_on.mv.to_uci().as_str(), d_on.plies), (Some(1274), "c1c2", 248), "the stored move stays");
     // A better challenger still wins.
     f.set(a, |x| x.backed_eval = 1290);
-    let d = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, true).decided[&p];
+    let d = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, false, true).decided[&p];
     assert_eq!((d.value, d.mv.to_uci().as_str()), (Some(1290), "b1b2"));
+}
+
+// ------------------------------------------------------------ oscillations
+
+mod oscillation {
+    use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED, NO_CP};
+    use av2_model::{Core, Edge, Ext, GraphRead, GraphWrite, Key, Move, PosId};
+    use av2_rules::ascent::AscentOpts;
+    use av2_rules::config::RulesConfig;
+    use av2_rules::loops::V1Loops;
+    use av2_rules::purchase::MemTasks;
+    use av2_rules::testkit::Fixture;
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    type Spec = Vec<(bool, bool, Option<i16>, u8, Option<i16>, u16, Vec<usize>)>;
+
+    fn spec() -> impl Strategy<Value = Spec> {
+        (3usize..16).prop_flat_map(|n| {
+            proptest::collection::vec(
+                (
+                    any::<bool>(),
+                    any::<bool>(),
+                    proptest::option::of(-40i16..40),
+                    0u8..3,
+                    proptest::option::of(-40i16..40),
+                    0u16..6,
+                    proptest::collection::vec(0..n, 1..4),
+                ),
+                n,
+            )
+        })
+    }
+
+    fn build(s: &Spec, acyclic: bool) -> Fixture {
+        let mut f = Fixture::new();
+        for (i, (black, expanded, eval, nodes, backed, plies, _)) in s.iter().enumerate() {
+            let mut c = Core::default();
+            if *black {
+                c.flags |= F_BLACK_TO_MOVE;
+            }
+            c.set_flag(F_EXPANDED, *expanded);
+            c.eval_cp = eval.unwrap_or(NO_CP);
+            c.backed_eval = backed.unwrap_or(NO_CP);
+            c.backed_plies = *plies;
+            let id = f.g.create(Key::of_canonical_fen(&format!("o{i}")).fingerprint(), None, c).unwrap();
+            let n = [0u64, 8_000_000, 128_000_000][*nodes as usize];
+            if n > 0 {
+                f.g.put_ext(id, Ext { nodes_invested: n, visits: 1, ..Ext::default() }).unwrap();
+            }
+        }
+        for (i, (.., edges)) in s.iter().enumerate() {
+            let mut es: Vec<Edge> = Vec::new();
+            for (j, &t) in edges.iter().enumerate() {
+                if t == i || (acyclic && t < i) || es.iter().any(|e| e.child.0 == t as u64) {
+                    continue;
+                }
+                es.push(Edge { child: PosId(t as u64), mv: Move::new((j % 8) as u8, (16 + j) as u8, 0) });
+            }
+            if !es.is_empty() {
+                f.g.set_children(PosId(i as u64), &es).unwrap();
+            }
+        }
+        // Stored backed moves pointing at real children (else they are noise).
+        for i in 0..f.g.len() {
+            let id = PosId(i);
+            let mut es = Vec::new();
+            f.g.children(id, &mut es);
+            let first = es.first().map(|e| e.mv).unwrap_or(Move::NONE);
+            f.set(id, |c| {
+                if c.backed().is_some() {
+                    c.backed_move = first;
+                }
+            });
+        }
+        f
+    }
+
+    fn run(f: &mut Fixture, hold: bool, echo: u16) -> av2_rules::ascent::AscentReport {
+        let cfg = RulesConfig { hold_oscillations: hold, echo_plies: echo, ..RulesConfig::default() };
+        let all: Vec<PosId> = (0..f.g.len()).map(PosId).collect();
+        f.ascent_loops_with(&cfg, &all, AscentOpts::default(), &mut MemTasks::default(), &mut V1Loops::default()).0
+    }
+
+    fn cols(f: &Fixture) -> Vec<(i16, Move, u16)> {
+        (0..f.g.len()).map(|i| f.core(PosId(i))).map(|c| (c.backed_eval, c.backed_move, c.backed_plies)).collect()
+    }
+
+    /// On DAGs nothing oscillates: the hold never fires and the state is
+    /// the same as without it.
+    #[test]
+    fn on_dags_the_hold_changes_nothing() {
+        let mut runner = TestRunner::deterministic();
+        for _ in 0..400 {
+            let s = spec().new_tree(&mut runner).unwrap().current();
+            let (mut a, mut b) = (build(&s, true), build(&s, true));
+            let ra = run(&mut a, true, 256);
+            run(&mut b, false, 256);
+            assert_eq!(ra.oscillations, 0);
+            assert_eq!(cols(&a), cols(&b));
+        }
+    }
+
+    /// On graphs with cycles and a short echo cut (values that come back
+    /// round a loop and die at the cut, as the 1-Dec production cluster
+    /// did), climbs do go round cycles of values; the hold stops each at
+    /// its first return, so it writes less, and it never writes a value the
+    /// row already left in that ascent.
+    #[test]
+    fn on_cycles_the_hold_stops_value_cycles() {
+        let mut runner = TestRunner::deterministic();
+        let (mut fired, mut with, mut without) = (0u64, 0u64, 0u64);
+        for _ in 0..1500 {
+            let s = spec().new_tree(&mut runner).unwrap().current();
+            let (mut a, mut b) = (build(&s, false), build(&s, false));
+            let ra = run(&mut a, true, 3);
+            let rb = run(&mut b, false, 3);
+            fired += ra.oscillations;
+            with += ra.changed;
+            without += rb.changed;
+            assert!(ra.changed <= rb.changed + ra.oscillations * 64, "{ra:?} vs {rb:?}");
+        }
+        eprintln!("value cycles held: {fired}; writes with the hold {with}, without {without}");
+        assert!(fired > 0, "the generator must produce value cycles");
+        assert!(with < without);
+    }
 }

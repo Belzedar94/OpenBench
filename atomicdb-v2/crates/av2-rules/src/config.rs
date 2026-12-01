@@ -54,8 +54,21 @@ pub struct RulesConfig {
     /// `ascent::loop_echo_child`: a borrowed child whose pointer chain loops
     /// is read as an echo (BKD-1.3) as soon as the loop is seen, instead of
     /// after its distance has crept past the cut (v2, 1-Dec-2026).  Off
-    /// reproduces the creep (the replay probe compares both).
+    /// reproduces the creep (the replay probe compares both).  Off since
+    /// 1-Dec-2026: it depends on the row's stored distance, and on production
+    /// it fed a value oscillation (the replay: 7,056 echoes, twice the
+    /// writes, rows at the revisit cap).
     pub early_loop_echo: bool,
+    /// `ascent::sticky_tie`: keep the stored move on a distance-only tie of
+    /// two borrowed chains longer than the repetition walk (#484).
+    pub sticky_long_ties: bool,
+    /// In one ascent, a row whose decided value is one it already left in
+    /// that ascent keeps what it stores: the climb is going round a cycle of
+    /// values.  Without v1's noise cut (D2) a few-cp oscillation in a loop
+    /// the loop rules do not catch rewrote its rows up to the revisit cap,
+    /// 64 times each (production, 1-Dec 04:41).  The next ascent may write
+    /// the row again: at most one lap of the cycle per ascent.
+    pub hold_oscillations: bool,
 }
 
 impl Default for RulesConfig {
@@ -71,7 +84,9 @@ impl Default for RulesConfig {
             backed_max_nodes: BACKED_MAX_NODES,
             waiting: true,
             echo_plies: BACKED_ECHO_PLIES,
-            early_loop_echo: true,
+            early_loop_echo: false,
+            sticky_long_ties: true,
+            hold_oscillations: true,
         }
     }
 }
