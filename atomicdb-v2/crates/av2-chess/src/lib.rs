@@ -223,12 +223,32 @@ pub fn legal_moves(fen: &str) -> Result<Vec<String>> {
     pf::legal_moves(fen)
 }
 
-/// `logic._fen_after`: the movegen's FEN after one move, counters included.
-/// The move in SAN (`pyffish.get_san`), as v1's pages print it.
+/// The move in SAN (`pyffish.get_san`), as v1's pages print it: no check
+/// marks.  What the pages show now is [`san_plus`]; this stays for parsing
+/// and for parity with pyffish.
 pub fn san(fen: &str, uci: &str) -> Result<String> {
     pf::san(fen, uci)
 }
 
+/// The move in atomic SAN with its check suffix (Lichess / python-chess):
+/// `#` when the game is over after it (the opponent's king exploded or is
+/// checkmated), `+` when the opponent's king is attacked and the kings do
+/// not touch.  What every page and API field that shows SAN prints.
+pub fn san_plus(fen: &str, uci: &str) -> Result<String> {
+    pf::san_plus(fen, uci)
+}
+
+/// The check suffix of [`san_plus`] alone (`""`, `"+"`, `"#"`).
+pub fn check_suffix(fen: &str, uci: &str) -> Result<&'static str> {
+    pf::check_suffix(fen, uci)
+}
+
+/// [`check_suffix`] of several moves of one position (`None`: not legal).
+pub fn check_suffixes(fen: &str, ucis: &[&str]) -> Result<Vec<Option<&'static str>>> {
+    pf::check_suffixes(fen, ucis)
+}
+
+/// `logic._fen_after`: the movegen's FEN after one move, counters included.
 pub fn fen_after(fen: &str, uci: &str) -> Result<String> {
     pf::get_fen(fen, &[uci])
 }

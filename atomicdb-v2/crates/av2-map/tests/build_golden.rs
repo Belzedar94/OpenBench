@@ -62,7 +62,16 @@ fn v1_builds_are_reproduced_from_the_store() {
         let src = Source { g, priority: &priority, tasks: &open };
         for b in &builds {
             let budget = b["max_positions"].as_u64().unwrap();
-            let prior = b["prior_snapshot"].as_str().map(|t| Snapshot::parse_unchecked(t.as_bytes()).unwrap());
+            let prior = b["prior_snapshot"].as_str().map(|t| {
+                let mut p = Snapshot::parse_unchecked(t.as_bytes()).unwrap();
+                // v2 reuses a prior's SAN only when the prior was written with
+                // check marks (`build::prior_has_check_marks`); v1's prior
+                // predates them.  A mark on the root's SAN (never read: the
+                // root has no parent edge) keeps v1's reuse under test.
+                let root = p.meta.root as usize;
+                p.nodes[root].san = Some("+".into());
+                p
+            });
             let snap = build_from_source(&src, prior.as_ref(), generated_at, budget).unwrap();
             let label = format!("{} {budget}", b["kind"]);
             assert_eq!(snap.meta.positions, b["positions"].as_u64().unwrap(), "{label}: positions");

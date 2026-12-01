@@ -220,3 +220,63 @@ pub fn san(fen: &str, uci: &str) -> Result<String> {
         _ => Err(ChessError::Engine("san")),
     }
 }
+
+/// [`san`] with the atomic check suffix appended, as Lichess and python-chess
+/// write atomic SAN: `#` when the game is over after the move (the opponent's
+/// king exploded, or it is checkmated), `+` when the opponent's king is
+/// attacked and the two kings do not touch, nothing otherwise.  pyffish never
+/// writes either in atomic (its check test only knows a royal KING).
+pub fn san_plus(fen: &str, uci: &str) -> Result<String> {
+    init();
+    let c = cstr(fen)?;
+    let u = cstr(uci)?;
+    let mut p: *const c_char = std::ptr::null();
+    let mut len = 0usize;
+    match unsafe { ffi::av2fsf_san_plus(c.as_ptr(), u.as_ptr(), &mut p, &mut len) } {
+        0 => Ok(take(p, len)),
+        1 => Err(ChessError::IllegalMove { index: 0, uci: uci.to_string() }),
+        _ => Err(ChessError::Engine("san_plus")),
+    }
+}
+
+/// The atomic check suffix of a legal move alone (`""`, `"+"` or `"#"`, as in
+/// [`san_plus`]), for SAN written by other means.
+pub fn check_suffix(fen: &str, uci: &str) -> Result<&'static str> {
+    init();
+    let c = cstr(fen)?;
+    let u = cstr(uci)?;
+    match unsafe { ffi::av2fsf_check_suffix(c.as_ptr(), u.as_ptr()) } {
+        0 => Ok(""),
+        43 => Ok("+"),
+        35 => Ok("#"),
+        1 => Err(ChessError::IllegalMove { index: 0, uci: uci.to_string() }),
+        _ => Err(ChessError::Engine("check_suffix")),
+    }
+}
+
+/// [`check_suffix`] for several moves of one position, set up once (an
+/// explorer page names every move of a position): `None` for a move that is
+/// not legal there.
+pub fn check_suffixes(fen: &str, ucis: &[&str]) -> Result<Vec<Option<&'static str>>> {
+    init();
+    if ucis.iter().any(|u| u.is_empty() || u.contains(char::is_whitespace)) {
+        return Err(ChessError::Engine("check_suffixes"));
+    }
+    let c = cstr(fen)?;
+    let m = cstr(&ucis.join(" "))?;
+    let mut p: *const c_char = std::ptr::null();
+    let mut len = 0usize;
+    let n = unsafe { ffi::av2fsf_check_suffixes(c.as_ptr(), m.as_ptr(), &mut p, &mut len) };
+    if n < 0 || n as usize != ucis.len() {
+        return Err(ChessError::Engine("check_suffixes"));
+    }
+    Ok(take(p, len)
+        .bytes()
+        .map(|b| match b {
+            b'+' => Some("+"),
+            b'#' => Some("#"),
+            b'-' => Some(""),
+            _ => None,
+        })
+        .collect())
+}

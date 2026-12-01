@@ -601,12 +601,28 @@ fn test_rebuild_reuses_the_san_of_unchanged_display_edges() {
     let first = f.build(600_000, &HashMap::new(), None);
     assert_eq!(node(&first, &f.keys["g1f3"]).san.as_deref(), Some("Nf3"));
     // A prior whose SAN of the g1f3 edge is a marker: the rebuild takes it.
+    // (The marker carries a check mark: a prior with none anywhere predates
+    // check marks and is not reused, see the next test.)
+    let mut prior = first.clone();
+    let i = prior.find(&f.keys["g1f3"]).unwrap();
+    prior.nodes[i as usize].san = Some("PRIOR+".into());
+    let second = f.build(600_000, &HashMap::new(), Some(&prior));
+    assert_eq!(node(&second, &f.keys["g1f3"]).san.as_deref(), Some("PRIOR+"));
+    assert_eq!(node(&second, &f.keys["e2e3"]).san.as_deref(), Some("e3"));
+    f.close();
+}
+
+#[test]
+fn test_a_prior_without_check_marks_is_not_reused() {
+    let f = store_fixture("san-old", &|_, _| {});
+    let first = f.build(600_000, &HashMap::new(), None);
+    // A snapshot written before SAN carried check marks: its SAN is ignored.
     let mut prior = first.clone();
     let i = prior.find(&f.keys["g1f3"]).unwrap();
     prior.nodes[i as usize].san = Some("PRIOR".into());
+    assert!(!av2_map::build::prior_has_check_marks(&prior));
     let second = f.build(600_000, &HashMap::new(), Some(&prior));
-    assert_eq!(node(&second, &f.keys["g1f3"]).san.as_deref(), Some("PRIOR"));
-    assert_eq!(node(&second, &f.keys["e2e3"]).san.as_deref(), Some("e3"));
+    assert_eq!(node(&second, &f.keys["g1f3"]).san.as_deref(), Some("Nf3"));
     f.close();
 }
 
