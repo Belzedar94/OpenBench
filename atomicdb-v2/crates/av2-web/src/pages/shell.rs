@@ -670,8 +670,6 @@ mod tests {
         assert!(nav.contains(&format!("<a href=\"{START_EXPLORE_URL}\">Analyze</a>")));
     }
 
-    /// The start position's key, as the store computes it.
-    #[cfg(feature = "store")]
     #[test]
     fn check_marks_are_a_browser_setting() {
         let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
@@ -684,6 +682,8 @@ mod tests {
         assert!(page.contains(r#"localStorage.setItem("atomicdb-checkmarks", "off")"#));
     }
 
+    /// The start position's key, as the store computes it.
+    #[cfg(feature = "store")]
     #[test]
     fn analyze_opens_the_start_position() {
         assert_eq!(START_EXPLORE_URL, format!("/atomicdb/explore/{}/", av2_chess::root_key().to_hex()));
