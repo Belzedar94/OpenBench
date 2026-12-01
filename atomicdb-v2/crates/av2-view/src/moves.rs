@@ -258,6 +258,13 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
                 mate = Some(if status == win { n } else { -n });
                 let step = if status == win { 999 - n.min(999) } else { n.min(999) };
                 rank += step as f64 * 1e-3;
+            } else {
+                // A proven result with no mate distance (a tablebase line,
+                // or anything standing on one: WDL tables give no count)
+                // sorts as the weakest mate of its winner (owner, 1-Dec,
+                // seaside_cliff): a win just after the longest known mate,
+                // a loss just before it, both still beyond every engine eval.
+                rank += if status == win { -0.0005 } else { 999.5e-3 };
             }
         }
         let returning = if returns {
