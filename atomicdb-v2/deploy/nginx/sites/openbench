@@ -42,7 +42,7 @@ limit_req_zone $atomicdb_crawler zone=crawlers:1m rate=6r/m;
 # sostenidos, picos de 52) y otro llego a 247 por segundo; la web entera
 # iba a remolque. 5 por segundo sostenidas con rafaga de 50 no rozan a
 # una persona con el explorador abierto (sondea cada 10-20 s, <1/s).
-limit_req_zone $binary_remote_addr zone=atomicdb_api:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=atomicdb_api:10m rate=20r/s;
 
 # Tope GLOBAL para las paginas del arbol pedidas sin sesion. El 29-oct-2026
 # a las 04:01 UTC llegaron 33.000 peticiones en 9 minutos desde 30.000
