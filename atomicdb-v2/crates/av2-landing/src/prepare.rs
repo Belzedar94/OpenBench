@@ -63,6 +63,9 @@ pub struct PreparedLanding {
     pub task: Option<u64>,
     /// The task's `then_verify` (MPV-6.6 rides with the climb).
     pub then_verify: bool,
+    /// The task's `requested_by`: whose line verification `then_verify`
+    /// buys, under whose queue cap (`ingest_queue._verify_after`).
+    pub verify_by: String,
     /// The landing's logical time (the pass history's `at`).
     pub now: Micros,
     /// Events the preparers would have written (`TB_REJECTED`, `TB_LINE_REJECTED`).
@@ -274,6 +277,7 @@ pub fn prepare_from(snap: &Snapshot, search: &Search, task: &TaskContext, ctx: &
         attribution: task.attribution(search),
         task: task.task,
         then_verify: task.then_verify,
+        verify_by: task.requested_by.clone(),
         now: ctx.now,
         events,
         proof_steps: steps,
