@@ -109,6 +109,18 @@ pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, ech
     c
 }
 
+/// `c`, a child of `parent`, read as an echo (BKD-1.3): its own eval, or
+/// nothing, as if its borrowed number had been carried past the echo cut
+/// (`ascent::loop_echo_child`).  The loop marks of `c` are kept.
+pub fn echo_read(g: &dyn GraphRead, parent: PosId, c: &ChildValue) -> ChildValue {
+    let e = av2_model::Edge { child: c.id, mv: c.mv };
+    let mut r = child_contribution_with(c.mv, c.id, &g.edge_core(parent, &e), &g.ext(c.id).unwrap_or_default(), 0);
+    r.cycles = c.cycles;
+    r.returns = c.returns;
+    r.circular = c.circular;
+    r
+}
+
 /// The children of `id` as the backed decision reads them, in edge order
 /// (v1 `_backed_children_by_parent`; its order is the database's and only
 /// orders the discrepancies, see `docs/rules-port-status.md`).
@@ -278,6 +290,20 @@ pub fn defence_moves(c: &ChildValue, stm_white: bool) -> Option<i64> {
 }
 
 type TieKey = (i64, i64, (i64, i64), u64, i64, bool);
+
+/// `a` and `b` tie in BKD-6.1's order on everything before the distance:
+/// the same value, grounding, proof rank and support, neither a defence
+/// count (not mate values).  Then only the distance (shorter first) and the
+/// own move separate them.
+pub fn ties_before_distance(a: &ChildValue, b: &ChildValue, stm_white: bool) -> bool {
+    a.value.is_some()
+        && a.value == b.value
+        && defence_moves(a, stm_white).is_none()
+        && defence_moves(b, stm_white).is_none()
+        && grounding(a) == grounding(b)
+        && proof_rank(a, stm_white) == proof_rank(b, stm_white)
+        && a.quality == b.quality
+}
 
 /// BKD-6.1 `_best_child`: the index (into `children`) of the child the side
 /// to move stands on, among informed `children` (all must be informed).

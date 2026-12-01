@@ -63,6 +63,87 @@ pub struct AscentReport {
     pub carry: Vec<PosId>,
     /// Purchases that counted (BKD-11).
     pub bought: u64,
+    /// Children read as loop echoes ([`loop_echo_child`]).
+    pub loop_echoes: u64,
+}
+
+/// The early echo (v2, 1-Dec-2026: the equal-value loop churn).  BKD-1.3
+/// reads a backed value carried further than `BACKED_ECHO_PLIES` (256) as no
+/// value, because a real pointer chain never repeats a position.  A pointer
+/// loop longer than the repetition walk (`BACKED_CYCLE_MAX_PLIES` = 32) is
+/// not caught by the loop rules, so its members, decided again level after
+/// level, lengthened their distance by the loop's length on each lap (and
+/// swapped between equal moves, the shorter distance winning the tie,
+/// BKD-6.1) until the cut fired: up to the revisit cap of rewrites per row,
+/// at one value.  Production, 1-Dec: 61% of the sweep's writes were such
+/// move swaps, 29% distance-only changes above 64 plies, 7% value changes.
+///
+/// So the cut fires as soon as the loop is seen: when the decision would
+/// stand on a borrowed child (not exact, with a pointer) with a distance
+/// longer than both the repetition walk and what the row stores, and the
+/// pointer chain from that move repeats a position within `echo_plies`
+/// steps, that child is the echo.  Its index is returned; the caller reads
+/// it as BKD-1.3 does (its own eval, or nothing) and decides the row again.
+/// The values are the ones the creep ended in, reached in one climb.
+pub fn loop_echo_child(g: &dyn GraphRead, id: PosId, kids: &[ChildValue], d: &Backed, stored_plies: i64, echo_plies: u16) -> Option<usize> {
+    if d.value.is_none() || d.mv.is_none() || d.plies <= stored_plies || d.plies <= crate::repetition::BACKED_CYCLE_MAX_PLIES as i64 {
+        return None;
+    }
+    let i = kids.iter().position(|c| c.mv == d.mv && !c.exact && !c.spine.is_none())?;
+    // Walk up to four times the cut: the loops that churn are long (their
+    // members stand 240 plies and more from their source).
+    pointer_chain_loops(g, id, d.mv, echo_plies.saturating_mul(4)).then_some(i)
+}
+
+/// Stickiness on a distance-only tie (v2, 1-Dec-2026, with the early echo):
+/// when the decision would leave the stored `backed_move` for a child that
+/// ties with it on everything before the distance (BKD-6.1: value,
+/// grounding, proof rank, support), and both stand on borrowed chains longer
+/// than the repetition walk, the row keeps its stored move.  Distances of
+/// such chains are counted round loops the walk does not see; the shorter
+/// one changes side lap after lap, and the row swapped moves each time
+/// (61% of the boosted sweep's writes, 1-Dec).  D3's tie by id stays the
+/// rule everywhere else; values never change (the tie is on the value).
+pub fn sticky_tie(r: &Row, kids: &[ChildValue], d: &Backed, show: &Showcase) -> Option<Backed> {
+    let stands = r.core.backed_move;
+    if d.value.is_none() || d.mv.is_none() || stands.is_none() || stands == d.mv {
+        return None;
+    }
+    let stm = crate::conv::stm_white(&r.core);
+    let walk = crate::repetition::BACKED_CYCLE_MAX_PLIES as i64;
+    let chosen = kids.iter().find(|c| c.mv == d.mv)?;
+    let kept = kids.iter().find(|c| c.mv == stands)?;
+    if kept.cycles || chosen.plies <= walk || kept.plies <= walk || !crate::backed::ties_before_distance(kept, chosen, stm) {
+        return None;
+    }
+    if crate::backed::beats_certificate(kept.floor, kept.value?, kept.mv, show, stm) {
+        return None;
+    }
+    Some(Backed { value: d.value, mv: stands, plies: 1 + kept.plies, quality: d.quality })
+}
+
+/// Does the pointer chain that leaves `id` by `mv` come back to `id` or to
+/// any position it already went through, within `max` steps?
+pub fn pointer_chain_loops(g: &dyn GraphRead, id: PosId, mv: Move, max: u16) -> bool {
+    let mut seen: Vec<PosId> = vec![id];
+    let mut buf: Vec<Edge> = Vec::new();
+    let (mut at, mut m) = (id, mv);
+    for _ in 0..max {
+        buf.clear();
+        g.children(at, &mut buf);
+        let Some(next) = buf.iter().find(|e| e.mv == m).map(|e| e.child) else { return false };
+        if seen.contains(&next) {
+            return true;
+        }
+        let c = g.core(next);
+        if c.status() != Status::Unknown || c.backed_move.is_none() || c.backed().is_none() {
+            return false;
+        }
+        seen.push(next);
+        at = next;
+        m = c.backed_move;
+    }
+    false
 }
 
 /// Everything an ascent needs besides the graph.
@@ -82,6 +163,8 @@ pub struct LevelDecision {
     pub returning: Vec<PosId>,
     pub discrepancies: Vec<Discrepancy>,
     pub cycle_picks: Vec<Discrepancy>,
+    /// Children read as loop echoes (`loop_echo_child`).
+    pub loop_echoes: u64,
 }
 
 fn row_of(g: &dyn GraphRead, id: PosId) -> Row {
@@ -94,7 +177,7 @@ fn stored_of(g: &dyn GraphRead, id: PosId) -> Backed {
 
 /// BKD-7.2 `_decide_level`: what one level writes for `rows`, without
 /// writing or buying anything.
-pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, echo_plies: u16) -> LevelDecision {
+pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, echo_plies: u16, early_echo: bool) -> LevelDecision {
     let mut buf: Vec<Edge> = Vec::new();
     let mut children: LevelChildren = BTreeMap::new();
     for r in rows {
@@ -137,12 +220,33 @@ pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, 
     let mut cycle_picks = Vec::new();
     let mut decided: BTreeMap<PosId, Backed> = BTreeMap::new();
     let empty = Showcase::default();
+    let mut loop_echoes = 0u64;
     for r in rows {
         loops.wrote(r.id, r.core.backed_move);
         let show = showcases.get(&r.id).unwrap_or(&empty);
         let mut none: Vec<ChildValue> = Vec::new();
         let kids = children.get_mut(&r.id).unwrap_or(&mut none);
-        let d = backed_for(r, kids, Some(&mut discrepancies), show, Some(&mut cycle_picks));
+        let (mut disc, mut picks) = (Vec::new(), Vec::new());
+        let mut d = backed_for(r, kids, Some(&mut disc), show, Some(&mut picks));
+        if early_echo {
+            // A loop echo (see `loop_echo_child`): the child is read as an
+            // echo now, as BKD-1.3 would read it once its distance passed
+            // the cut, and the row is decided again.
+            let stored_plies = r.core.backed_plies as i64;
+            for _ in 0..kids.len() {
+                let Some(i) = loop_echo_child(g, r.id, kids, &d, stored_plies, echo_plies) else { break };
+                kids[i] = crate::backed::echo_read(g, r.id, &kids[i]);
+                loop_echoes += 1;
+                disc.clear();
+                picks.clear();
+                d = backed_for(r, kids, Some(&mut disc), show, Some(&mut picks));
+            }
+            if let Some(stuck) = sticky_tie(r, kids, &d, show) {
+                d = stuck;
+            }
+        }
+        discrepancies.extend(disc);
+        cycle_picks.extend(picks);
         loops.wrote(r.id, d.mv);
         decided.insert(r.id, d);
     }
@@ -152,7 +256,7 @@ pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, 
     // Step 8: rows that wait (BKD-7.3).
     let stored: HashMap<PosId, Backed> = rows.iter().map(|r| (r.id, stored_of(g, r.id))).collect();
     let waiting = rows_that_wait(rows, &children, &decided, &stored, &ruled);
-    LevelDecision { children, decided, waiting, wake: verdict.wake, returning, discrepancies, cycle_picks }
+    LevelDecision { children, decided, waiting, wake: verdict.wake, returning, discrepancies, cycle_picks, loop_echoes }
 }
 
 /// BKD-7.3 `_rows_that_wait`.
@@ -311,7 +415,8 @@ pub fn backup_backed_evals(
             break;
         }
         report.processed += rows.len() as u64;
-        let mut level = decide_level(&*g, &rows, &mut *env.loops, env.cfg.echo_plies);
+        let mut level = decide_level(&*g, &rows, &mut *env.loops, env.cfg.echo_plies, env.cfg.early_loop_echo);
+        report.loop_echoes += level.loop_echoes;
         if !env.cfg.waiting {
             level.waiting.clear();
         }
@@ -411,6 +516,17 @@ pub fn backup_backed_evals(
 /// of the ascent would rewrite now, as `(key, stored, decided)` in id order.
 /// Writes and buys nothing.
 pub fn stale_backed_rows(g: &dyn GraphRead, keys: &[PosId], loops: &mut dyn LoopRules) -> Vec<(PosId, Backed, Backed)> {
+    stale_backed_rows_with(g, keys, loops, true)
+}
+
+/// [`stale_backed_rows`] with `early_loop_echo` as the ascent's
+/// `RulesConfig::early_loop_echo` (the replay probe compares both).
+pub fn stale_backed_rows_with(
+    g: &dyn GraphRead,
+    keys: &[PosId],
+    loops: &mut dyn LoopRules,
+    early_loop_echo: bool,
+) -> Vec<(PosId, Backed, Backed)> {
     let mut ids: Vec<PosId> = dedup_in_order(keys.iter().copied()).into_iter().filter(|k| k.0 < g.len()).collect();
     ids.sort();
     let rows: Vec<Row> = ids.into_iter().map(|id| row_of(g, id)).filter(|r| r.core.status() == Status::Unknown).collect();
@@ -418,7 +534,7 @@ pub fn stale_backed_rows(g: &dyn GraphRead, keys: &[PosId], loops: &mut dyn Loop
         return Vec::new();
     }
     loops.begin_ascent();
-    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES);
+    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES, early_loop_echo);
     rows.iter()
         .filter_map(|r| {
             let stored = stored_of(g, r.id);
