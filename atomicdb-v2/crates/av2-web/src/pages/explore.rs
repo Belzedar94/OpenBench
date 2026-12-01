@@ -650,7 +650,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                 <input type="hidden" name="improve" value="1"/>
                 <input type="hidden" name="back" value=back.clone()/>
-                <button type="submit" title="Queues one more engine search of this solved position, looking for a faster forced mate. A proven shorter line replaces the current mate distance; the result never changes. This uses the volunteers' fleet time: use it where a shorter mate matters.">"Improve mate distance"</button>
+                // bmanbj, 1-Dec-2026: the house button shape (as "Analyze"),
+                // only its outline in the win colour, not a full coloured pill.
+                <button type="submit" class="reqbtn" style="border-color:var(--won)" title="Queues one more engine search of this solved position, looking for a faster forced mate. A proven shorter line replaces the current mate distance; the result never changes. This uses the volunteers' fleet time: use it where a shorter mate matters.">"Improve mate distance"</button>
                 " "<span class="dim">"uses fleet time"</span>
             </form>
         }
@@ -703,7 +705,6 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <Board props=board_props/>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 {request}
-                {improve}
                 {own_row}
                 {receipt}
                 {open.then(|| view! { <p class="dim" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
@@ -719,6 +720,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line"
                     </span>
                 </p>
+                // Below the verdict with the other "play best" buttons
+                // (bmanbj, 1-Dec-2026).
+                {improve}
                 <script type="application/json" id="atomicdb-playline" inner_html=json_script(&playline_json)></script>
                 {fen_box(&p.fen)}
                 <p class="dim" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
