@@ -69,9 +69,11 @@ fi
 if [ "$restic" = 1 ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
+  # R() in restic_env.sh is a shell function: nice/ionice cannot exec it, so call
+  # restic with the same sftp command (first nightly run on production, 1-Dec).
   if [ -d "$AV2_DB/archive" ]; then
     log "restic: facts archive"
-    nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-archive \
+    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-archive \
       --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_DB/archive"
   fi
   last_ship="$AV2_BACKUP_ROOT/.last-graph-ship"
@@ -83,7 +85,7 @@ if [ "$restic" = 1 ]; then
   fi
   if [ "$due" = 1 ]; then
     log "restic: graph copy $name"
-    nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-graph \
+    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-graph \
       --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest"
     touch "$last_ship"
   fi
@@ -91,7 +93,7 @@ fi
 
 if [ "$restic" = 1 ] && [ -f "$dest/meta.sqlite" ]; then
   log "restic: meta.sqlite"
-  nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-meta \
+  nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-meta \
     --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest/meta.sqlite"
 fi
 # The v1 export of the migration, once (and again only if its listing changes).
@@ -100,7 +102,7 @@ if [ "$restic" = 1 ] && [ -n "${AV2_V1_EXPORT:-}" ] && [ -d "$AV2_V1_EXPORT" ]; 
   listing=$(cd "$AV2_V1_EXPORT" && find . -type f -printf '%p %s %T@\n' | sort | sha256sum | cut -c1-64)
   if [ "$(cut -d' ' -f1 "$mark" 2>/dev/null)" != "$listing" ]; then
     log "restic: the v1 export $AV2_V1_EXPORT (once)"
-    nice -n 10 ionice -c2 -n7 R backup --quiet --tag av2-v1-export --tag av2-keep \
+    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-v1-export --tag av2-keep \
       --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_V1_EXPORT"
     echo "$listing $(date -u +%FT%TZ)" > "$mark"
   fi
