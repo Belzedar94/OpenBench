@@ -83,7 +83,8 @@ pub trait QueueEnv {
     /// ([`PosInfo::unmeasured`]).
     fn serves(&self, pos: u64, source: crate::model::Source) -> bool {
         let s = self.status(pos);
-        s == Status::Unknown || (source == crate::model::Source::User && matches!(s, Status::WhiteWin | Status::BlackWin) && self.pos(pos).unmeasured())
+        s == Status::Unknown
+            || (source == crate::model::Source::User && matches!(s, Status::WhiteWin | Status::BlackWin) && self.pos(pos).unmeasured())
     }
     /// Materialised out-edges `(move uci, child)` in edge order.
     fn children(&self, pos: u64) -> Vec<(String, u64)>;

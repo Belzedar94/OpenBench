@@ -66,7 +66,12 @@ fn land_proven_line(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph,
     let mut proofs = BTreeMap::new();
     proofs.insert(
         0usize,
-        PreparedLine::Mate { winner_white: true, pv_rest: PV.iter().map(|s| s.to_string()).collect(), verdict: Verdict::Proven, worst_run: Some(3) },
+        PreparedLine::Mate {
+            winner_white: true,
+            pv_rest: PV.iter().map(|s| s.to_string()).collect(),
+            verdict: Verdict::Proven,
+            worst_run: Some(3),
+        },
     );
     let ctx = av2_landing::PrepareCtx {
         tables: None,
