@@ -467,7 +467,9 @@ fn start_maintenance(
     }
     let host: Arc<dyn m::Host> = Arc::new(m::ServiceHost::new(svc, projection.map(|p| p.reader())));
     let stop = Arc::new(AtomicBool::new(false));
-    let (_threads, metrics) = m::spawn(host, jobs, stop.clone()).expect("maintenance threads");
+    // When each job last ran, so a daily slot missed by a restart is caught up.
+    let record = Arc::new(m::RunLog::open(std::path::PathBuf::from(arg("--db").unwrap_or_default()).join("maint-runs.json")));
+    let (_threads, metrics) = m::spawn_with(host, jobs, stop.clone(), record).expect("maintenance threads");
     svc.add_metrics(Box::new(move || m::metrics_text(&metrics)));
     eprintln!("av2-server: maintenance jobs: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
     stop

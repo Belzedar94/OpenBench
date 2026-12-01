@@ -693,6 +693,7 @@ and a run never overlaps itself (v1: advisory lock, `flock`).
 | `recascade_backed --chunk 2000` (BKD-12.3) | `atomicdb-recascade.timer`, 04:30 UTC, stopped since 5-Oct-2026 | off | `--maint-recascade`, `--maint-recascade-at HH:MM` |
 
 `--no-maint` turns every job off; a run with `--bench-secs` starts none.
+Each job has its own thread: no job waits for another, so a sweep running back to back never delays a daily job.  `maint-runs.json` next to the store records when each job last started and finished a run.  A daily slot the process missed, or a daily run a restart cut short (1-Dec-2026: `recertify_mates` started at 03:10 and the 05:15 restart cut it short), is caught up once, 5 minutes after the next start (systemd's `Persistent=true`).  A job with no record yet waits for its slot.  The journal says `maintenance <job>: started` at the start of every run, and `recertify_mates` logs its progress every 20,000 witnesses.
 The jobs read their history from the projection's `db_event` (`--meta`): the
 sweep's last `BACKED_SWEEP` receipt (cursors and pending keys, v1's events
 included), the `BACKED_GUARD` frontiers since it, the `MATE_RECERTIFIED`

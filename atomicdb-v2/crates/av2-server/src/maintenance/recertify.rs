@@ -189,7 +189,14 @@ impl Recertify {
         let candidates = engine_candidates(ctx.host, &fleet);
         ctx.metrics.checked.inc(candidates.len() as u64);
         let mut cursor = (None::<usize>, String::new());
-        for pos in candidates {
+        let total = candidates.len();
+        eprintln!("av2-server: recertify_mates: {total} ENGINE witnesses to look at ({} left to the fleet)", fleet.len());
+        for (i, pos) in candidates.into_iter().enumerate() {
+            // A run takes hours: say where it is (the summary comes at the end).
+            if i > 0 && i % 20_000 == 0 {
+                let c: Vec<String> = COUNTS.iter().map(|k| format!("{k}={}", counts[k])).collect();
+                eprintln!("av2-server: recertify_mates: {i}/{total} looked at, {}", c.join(" "));
+            }
             if !room(processed) {
                 break;
             }
