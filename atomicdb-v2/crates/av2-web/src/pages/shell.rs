@@ -172,6 +172,11 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
+      root.dataset.checkmarks = "off";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-wdl-hidden") === "1") {
       var was = (window.localStorage.getItem("atomicdb-hidecols") || "")
         .split(" ").filter(Boolean);
@@ -252,6 +257,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-notation" value="uci"><span>UCI</span></label>
           </div>
         </fieldset>
+        <fieldset class="settings-row" title="The + or # after a move that gives check or ends the game">
+          <legend>Check marks</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-checkmarks" value="on" checked><span>Shown</span></label>
+            <label><input type="radio" name="settings-checkmarks" value="off"><span>Hidden</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row" title="Centipawns from the side to move, or pawns from White's side">
           <legend>Eval</legend>
           <div class="settings-choice">
@@ -323,6 +335,29 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       delete root.dataset.notation;
     }
     root.classList.add("notation-ready");
+    window.atomicdbMarks();
+  };
+  // Display-only: with check marks hidden, the + / # after a SAN move goes
+  // from the page (data-san keeps the marked SAN; the API is unchanged).
+  var SAN_MARK = /((?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h](?:x[a-h])?[1-8](?:=[QRBN])?|O-O(?:-O)?))[+#](?=$|[^\w])/g;
+  window.atomicdbMarks = function () {
+    if (root.dataset.checkmarks !== "off") return;
+    if (root.dataset.notation !== "uci") {
+      Array.prototype.forEach.call(document.querySelectorAll("[data-san]"), function (node) {
+        var bare = node.getAttribute("data-san").replace(/[+#]$/, "");
+        if (node.textContent !== bare) node.textContent = bare;
+      });
+    }
+    var scope = document.querySelector("main") || document.body;
+    var walk = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (var t = walk.nextNode(); t; t = walk.nextNode()) {
+      var tag = t.parentNode && t.parentNode.nodeName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA") continue;
+      var v = t.nodeValue;
+      if (v.indexOf("+") < 0 && v.indexOf("#") < 0) continue;
+      var bare2 = v.replace(SAN_MARK, "$1");
+      if (bare2 !== v) t.nodeValue = bare2;
+    }
   };
   window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
   var navToggle = document.getElementById("nav-toggle");
@@ -397,6 +432,24 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
+  var marks = document.querySelectorAll('input[name="settings-checkmarks"]');
+  Array.prototype.forEach.call(marks, function (input) {
+    input.checked = input.value === (root.dataset.checkmarks === "off" ? "off" : "on");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "off") window.localStorage.setItem("atomicdb-checkmarks", "off");
+        else window.localStorage.removeItem("atomicdb-checkmarks");
+      } catch (_error) {}
+      if (input.value === "off") {
+        root.dataset.checkmarks = "off";
+        if (window.atomicdbMarks) window.atomicdbMarks();
+      } else {
+        // The marks were taken out of the page's text: put them back.
+        window.location.reload();
+      }
+    });
+  });
   Array.prototype.forEach.call(boxes, function (box) {
     box.addEventListener("change", function () {
       var list = [];
@@ -619,6 +672,18 @@ mod tests {
 
     /// The start position's key, as the store computes it.
     #[cfg(feature = "store")]
+    #[test]
+    fn check_marks_are_a_browser_setting() {
+        let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
+        let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
+        // Default on; "off" kept in localStorage, applied before paint and
+        // by the panel's radio; the SAN served stays marked.
+        assert!(page.contains(r#"name="settings-checkmarks" value="on" checked"#));
+        assert!(page.contains(r#"localStorage.getItem("atomicdb-checkmarks") === "off""#));
+        assert!(page.contains("window.atomicdbMarks = function"));
+        assert!(page.contains(r#"localStorage.setItem("atomicdb-checkmarks", "off")"#));
+    }
+
     #[test]
     fn analyze_opens_the_start_position() {
         assert_eq!(START_EXPLORE_URL, format!("/atomicdb/explore/{}/", av2_chess::root_key().to_hex()));
