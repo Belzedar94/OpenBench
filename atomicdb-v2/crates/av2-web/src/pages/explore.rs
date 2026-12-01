@@ -609,7 +609,11 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     };
     let playline_json = serde_json::to_string(&playline).unwrap_or_default();
 
-    let request = open.then(|| {
+    // Owner, 1-Dec-2026: a win proven with no mate distance (a tablebase
+    // line, or a closure standing on one) keeps its request row, so a
+    // proven mate line can still measure it.
+    let unmeasured = matches!(p.status, Status::WhiteWin | Status::BlackWin) && p.mate_in.is_none() && !terminal;
+    let request = (open || unmeasured).then(|| {
         let props = RequestProps {
             key: p.key.clone(),
             fen: p.fen.clone(),

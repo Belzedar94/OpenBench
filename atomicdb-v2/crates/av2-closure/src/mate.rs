@@ -182,7 +182,13 @@ fn adopt_certified_line(
     tables: Option<&ServerTables>,
 ) -> Result<Vec<PosId>> {
     let c = g.core(child);
-    if c.status() != winner_status(p.winner_white) || c.closure() != Closure::MatePv || c.proof() == Proof::AndOr || p.pv_rest.is_empty() {
+    // v1: an uncertified MATE_PV witness of the same sign.  Owner, 1-Dec-2026:
+    // also any win of the same sign that has no mate distance (a tablebase
+    // line, or a MINIMAX closure standing on one): the proven line measures
+    // it.  The status never changes; a closure that has its distance and
+    // an AND/OR certificate is never touched.
+    let uncertified = c.closure() == Closure::MatePv && c.proof() != Proof::AndOr;
+    if c.status() != winner_status(p.winner_white) || !(uncertified || c.unmeasured()) || p.pv_rest.is_empty() {
         return Ok(vec![]);
     }
     let was_proof = proof_json(c.proof());
@@ -191,7 +197,10 @@ fn adopt_certified_line(
     let n = p.pv_rest.len() as i64;
     let line = p.pv_rest.join(" ");
     let mut c2 = c;
-    c2.set_status(c.status(), c.closure(), Proof::AndOr);
+    // The certified line is the position's own witness now: a MINIMAX
+    // closure measured this way becomes MATE_PV, so the distance refresh
+    // reads the line (v1's adoption only ever met MATE_PV, unchanged).
+    c2.set_status(c.status(), Closure::MatePv, Proof::AndOr);
     c2.mate_in = n.min(i64::from(u16::MAX) - 1) as u16;
     c2.best_move = mv(&p.pv_rest[0]);
     c2.clock_slack = match p.extra {

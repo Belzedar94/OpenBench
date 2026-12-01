@@ -551,7 +551,12 @@ fn synthetic_fortress_does_not_close() {
 fn ingest_skips_a_closed_position() {
     let mut g = MemGraph::new();
     let r = root(&mut g);
-    set_core(&mut g, r, |c| c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine));
+    // A measured closure (owner, 1-Dec-2026: an unmeasured win, with no
+    // mate distance, is no longer skipped; see av2-server tests/unmeasured.rs).
+    set_core(&mut g, r, |c| {
+        c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+        c.mate_in = 5;
+    });
     let before = (g.core(r), g.ext(r));
     let o = ingest_with(&mut g, r, vec![json!({"move": "e2e4", "eval_cp": 10, "pv": ["e2e4"]})], 1_000, Opts::default());
     assert!(o.skipped);

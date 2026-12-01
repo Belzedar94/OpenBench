@@ -223,6 +223,12 @@ fn position(st: &ApiState, key: &str) -> Option<(PosId, String, Status)> {
     })
 }
 
+/// A user's request door stays open on an unmeasured win (owner, 1-Dec):
+/// `already-solved` only for a closed position that has its distance.
+fn solved_for_requests(st: &ApiState, pos: PosId, status: Status) -> bool {
+    status != Status::Unknown && !st.reader.read(|g| g.core(pos).user_servable())
+}
+
 // ------------------------------------------------------------ routes (`?play=`)
 
 /// Why `_validated_play_route` refused a route.
@@ -498,7 +504,7 @@ fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
         return Resp::error(405, "POST only");
     }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
-    if status != Status::Unknown {
+    if solved_for_requests(st, pos, status) {
         return status_only(200, "already-solved");
     }
     let account = session_user(st, req).map(|u| u.username).unwrap_or_default();
@@ -546,7 +552,7 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     }
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
     let Some((pos, fen, status)) = position(st, key) else { return status_only(404, "unknown-position") };
-    if status != Status::Unknown {
+    if solved_for_requests(st, pos, status) {
         return status_only(200, "already-solved");
     }
     let f = req.form();
@@ -730,7 +736,7 @@ fn pv_verify(st: &ApiState, req: &Req, key: &str) -> Resp {
         return Resp::error(405, "POST only");
     }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
-    if status != Status::Unknown {
+    if solved_for_requests(st, pos, status) {
         return status_only(200, "already-solved");
     }
     let account = session_user(st, req).map(|u| u.username).unwrap_or_default();

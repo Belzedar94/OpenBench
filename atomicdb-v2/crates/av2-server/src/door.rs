@@ -502,7 +502,7 @@ impl PipelineRules {
             skipped: Vec::new(),
             counts: Vec::new(),
         };
-        if g.core(pos).status() != av2_model::Status::Unknown {
+        if !g.core(pos).user_servable() {
             out.status = "already-solved".into();
             return Ok(out);
         }

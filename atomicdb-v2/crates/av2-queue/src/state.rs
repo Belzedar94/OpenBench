@@ -992,7 +992,7 @@ impl QueueState {
         let mut shadowed = Vec::new();
         for &id in &self.idx.pending {
             let t = &self.tasks[&id];
-            if env.status(t.pos) != av2_model::Status::Unknown {
+            if !env.serves(t.pos, t.source) {
                 closed.push(id);
                 continue;
             }

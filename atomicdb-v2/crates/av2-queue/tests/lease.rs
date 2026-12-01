@@ -409,6 +409,9 @@ fn a_follow_up_waits_for_its_visit() {
     h2.complete(s);
     h2.env.info(p).visits = 1;
     h2.env.close(p, Status::WhiteWin);
+    // A measured closure (owner, 1-Dec-2026: a user's task on a win with no
+    // mate distance is still served, so a proven line can measure it).
+    h2.env.info(p).mate_in = Some(5);
     assert_eq!(h2.lease("w", "b"), None);
 }
 
@@ -609,4 +612,28 @@ fn lease_stores_the_worker_build() {
     h.lease_with("w", "m", |r| r.telemetry.threads = 4096);
     assert_eq!(h.q.ping("m", "w").unwrap().threads, MAX_REPORTED_THREADS);
     assert_eq!(h.q.ping("m", "w").unwrap().current_task, None);
+}
+
+/// Owner, 1-Dec-2026: a user's task on a win with no mate distance is still
+/// served (a proven line can measure it); an AUTO task there is not.
+#[test]
+fn a_users_task_on_an_unmeasured_win_is_served_an_auto_one_is_not() {
+    let mut h = H::new();
+    let auto = h.auto(B128);
+    let p = h.t(auto).pos;
+    h.env.close(p, Status::WhiteWin);
+    h.env.info(p).mate_in = None;
+    assert_eq!(h.lease("w", "a"), None, "AUTO waits on no closed position");
+    let mut h2 = H::new();
+    let user = h2.user("sea", B128);
+    let q = h2.t(user).pos;
+    h2.env.close(q, Status::WhiteWin);
+    h2.env.info(q).mate_in = None;
+    assert_eq!(h2.lease("w", "a"), Some(user));
+    // Measured: not served.
+    let mut h3 = H::new();
+    let user = h3.user("sea", B128);
+    let r = h3.t(user).pos;
+    h3.env.close(r, Status::WhiteWin);
+    assert_eq!(h3.lease("w", "a"), None);
 }

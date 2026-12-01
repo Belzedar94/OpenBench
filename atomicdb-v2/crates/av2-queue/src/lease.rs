@@ -190,7 +190,16 @@ impl QueueState {
     /// Q-2.8 `_absorb_requeued`: every PENDING row that once had a lease and
     /// sits on a closed position is absorbed (global, OQ-18 kept as in v1).
     pub(crate) fn absorb_requeued(&mut self, now: Ms, env: &dyn QueueEnv) -> usize {
-        let ids: Vec<u64> = self.idx.requeued.iter().copied().filter(|id| env.status(self.tasks[id].pos) != Status::Unknown).collect();
+        let ids: Vec<u64> = self
+            .idx
+            .requeued
+            .iter()
+            .copied()
+            .filter(|id| {
+                let t = &self.tasks[id];
+                !env.serves(t.pos, t.source)
+            })
+            .collect();
         self.absorb(&ids, now)
     }
 
@@ -282,7 +291,7 @@ impl QueueState {
                 return false;
             }
         }
-        env.status(t.pos) == Status::Unknown
+        env.serves(t.pos, t.source)
     }
 
     /// The ordered PENDING candidates of Q-2.15/Q-2.16 for this worker.
@@ -432,7 +441,7 @@ impl QueueState {
             if r.max_budget.map(|m| t.budget > m).unwrap_or(false) {
                 return None;
             }
-            if env.status(t.pos) != Status::Unknown || t.generation > env.visits(t.pos) {
+            if !env.serves(t.pos, t.source) || t.generation > env.visits(t.pos) {
                 return None;
             }
             if t.budget >= DEEP_TASK_NODES && t.source == Source::User && capped.contains(&t.requested_by) {

@@ -181,6 +181,9 @@ pub struct Snapshot {
     pub fen: String,
     pub open: bool,
     pub expanded: bool,
+    /// An unmeasured win (owner, 1-Dec-2026): expanded and searched like an
+    /// open position, its mate lines applied to the children.
+    pub unmeasured: bool,
 }
 
 impl Snapshot {
@@ -190,7 +193,7 @@ impl Snapshot {
         }
         let fen = g.fen(pos).ok_or(PrepareError::NoFen(pos))?;
         let core = g.core(pos);
-        Ok(Snapshot { pos, fen, open: core.is_open(), expanded: core.expanded() })
+        Ok(Snapshot { pos, fen, open: core.is_open(), expanded: core.expanded(), unmeasured: core.unmeasured() })
     }
 }
 
@@ -254,7 +257,7 @@ pub fn prepare_from(snap: &Snapshot, search: &Search, task: &TaskContext, ctx: &
             }
         }
     }
-    let expansion = if open && !snap.expanded && tb == TbPlan::None {
+    let expansion = if (open || snap.unmeasured) && !snap.expanded && tb == TbPlan::None {
         Some(av2_expand::prepare(&fen).map_err(|e| PrepareError::Chess(e.to_string()))?)
     } else {
         None

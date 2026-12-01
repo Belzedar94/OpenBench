@@ -181,7 +181,7 @@ fn live_request(st: &ApiState, req: &Req, key: &str) -> Resp {
     let now = st.now();
     let resp = st.reader.read(|g| {
         let Some(id) = by_key(g, key) else { return Resp::error(404, "unknown position") };
-        if g.core(id).status() != Status::Unknown {
+        if !g.core(id).user_servable() {
             return Resp::json(200, &obj(vec![("live", Json::Bool(false))]));
         }
         let Some(t) = q.state.live_tasks_of(id.0).into_iter().filter(|t| t.source == Source::User).min_by_key(|t| t.id).cloned() else {
