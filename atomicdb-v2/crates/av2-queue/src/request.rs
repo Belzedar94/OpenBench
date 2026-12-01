@@ -140,7 +140,7 @@ impl QueueState {
                 continue;
             }
             if let Some(ids) = self.idx.user_by_author.get(n) {
-                let s: u64 = ids.iter().map(|id| &self.tasks[id]).filter(|t| env.status(t.pos) == Status::Unknown).map(|t| t.budget).sum();
+                let s: u64 = ids.iter().map(|id| &self.tasks[id]).filter(|t| env.serves(t.pos, t.source)).map(|t| t.budget).sum();
                 out.insert(n.clone(), s);
             }
         }
@@ -292,7 +292,7 @@ impl QueueState {
         if !ok || account.is_empty() {
             return "nothing-to-undo";
         }
-        if env.status(self.tasks[&id].pos) != Status::Unknown {
+        if !env.serves(self.tasks[&id].pos, Source::User) {
             return "cannot-restore";
         }
         self.update_task(id, |t| {
@@ -381,7 +381,7 @@ impl QueueState {
         env: &dyn QueueEnv,
     ) -> Outcome {
         let p = env.pos(pos);
-        if p.status != Status::Unknown {
+        if !p.user_servable() {
             return Outcome::AlreadySolved;
         }
         if only_unexplored && !is_unexplored(&p) {
@@ -604,7 +604,7 @@ impl QueueState {
             .flatten()
             .filter(|id| {
                 let t = &self.tasks[id];
-                t.state == TState::Pending && env.status(t.pos) == Status::Unknown
+                t.state == TState::Pending && env.serves(t.pos, t.source)
             })
             .count();
         n >= REQUEST_QUEUE_MAX
@@ -787,7 +787,7 @@ impl QueueState {
     /// when the task is not a PENDING USER row.
     pub fn queue_ahead(&self, id: u64, now: Ms, env: &dyn QueueEnv) -> Option<(usize, usize)> {
         let t = self.tasks.get(&id)?;
-        if t.state != TState::Pending || t.source != Source::User || env.status(t.pos) != Status::Unknown {
+        if t.state != TState::Pending || t.source != Source::User || !env.serves(t.pos, t.source) {
             return None;
         }
         let ctx = crate::lease::ServeCtx {

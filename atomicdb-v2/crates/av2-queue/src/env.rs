@@ -41,6 +41,17 @@ impl PosInfo {
     pub fn open(&self) -> bool {
         self.status == Status::Unknown
     }
+    /// A proven win with no mate distance (a tablebase line, or a closure
+    /// standing on one).  Owner, 1-Dec-2026: a user may still ask for
+    /// analysis of it, so that a proven mate line can give it a distance.
+    pub fn unmeasured(&self) -> bool {
+        matches!(self.status, Status::WhiteWin | Status::BlackWin) && self.mate_in.is_none()
+    }
+    /// What a USER request may be served on: an open position, or an
+    /// unmeasured win.
+    pub fn user_servable(&self) -> bool {
+        self.open() || self.unmeasured()
+    }
     /// PRI-1.2 `known_eval_of`.
     pub fn known_eval(&self) -> Option<i32> {
         match self.status {
@@ -66,6 +77,13 @@ pub trait QueueEnv {
     }
     fn tb_applicable(&self, pos: u64) -> bool {
         self.pos(pos).tb_applicable
+    }
+    /// A task of `source` on `pos` is still worth serving: the position is
+    /// open, or it is an unmeasured win and the task is a user's
+    /// ([`PosInfo::unmeasured`]).
+    fn serves(&self, pos: u64, source: crate::model::Source) -> bool {
+        let s = self.status(pos);
+        s == Status::Unknown || (source == crate::model::Source::User && matches!(s, Status::WhiteWin | Status::BlackWin) && self.pos(pos).unmeasured())
     }
     /// Materialised out-edges `(move uci, child)` in edge order.
     fn children(&self, pos: u64) -> Vec<(String, u64)>;

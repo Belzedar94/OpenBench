@@ -258,6 +258,18 @@ impl Core {
     pub fn is_open(&self) -> bool {
         self.status() == Status::Unknown
     }
+    /// A proven win with no mate distance (a tablebase line, or a closure
+    /// standing on one; terminal wins carry 0).  Owner, 1-Dec-2026: users
+    /// may still ask for analysis of it, so a proven mate line can measure it.
+    #[inline]
+    pub fn unmeasured(&self) -> bool {
+        matches!(self.status(), Status::WhiteWin | Status::BlackWin) && self.mate_in == NO_MATE
+    }
+    /// What a user's request may be served on: open, or an unmeasured win.
+    #[inline]
+    pub fn user_servable(&self) -> bool {
+        self.is_open() || self.unmeasured()
+    }
     #[inline]
     pub fn flag(&self, f: u16) -> bool {
         self.flags & f != 0

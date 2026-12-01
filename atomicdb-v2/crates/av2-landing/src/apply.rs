@@ -166,6 +166,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         TbPlan::None => {}
     }
     let snapshot = g.core(p.pos);
+    if snapshot.unmeasured() {
+        return land_unmeasured(g, p, env, climb, out);
+    }
     if !snapshot.is_open() {
         // EXP-2.7: nothing is written but `time_invested`.
         out.skipped = true;
@@ -293,6 +296,44 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
 
     // EXP-6.1
     out.landing = Some(Landing::of(g, p.pos, &closed_keys, &out.reseeded, p.attribution.source));
+    add_time(g, p)?;
+    Ok(out)
+}
+
+/// A search of an unmeasured win (owner, 1-Dec-2026: a tablebase-line
+/// closure, or a closure standing on one, which a user may still have
+/// analysed so that a proven mate line measures it).  Only the mate lines
+/// act, on the children, as in any landing: MPV-2.6 closes an open child on
+/// a proven line, MPV-4.1 measures a closed one.  The position keeps its
+/// status, closure, eval and best move; its distance, and its ancestors',
+/// come from the climb's distance refresh.  Counters move as for a landing.
+fn land_unmeasured(
+    g: &mut dyn GraphWrite,
+    p: &PreparedLanding,
+    env: &mut LandEnv,
+    climb: &mut ClimbEnv,
+    mut out: LandOutcome,
+) -> Result<LandOutcome, RulesError> {
+    if let Some(prep) = &p.expansion {
+        out.expansion = av2_expand::expand(g, p.pos, prep).map_err(|e| RulesError::Rejected(e.to_string()))?;
+    }
+    let mut closed_keys: Vec<PosId> = Vec::new();
+    let mut buf = Vec::new();
+    for (index, ln) in p.lines.iter().enumerate() {
+        let Some(proof) = p.proofs.get(&index) else { continue };
+        let Some(uci) = ln.get("move").and_then(Value::as_str) else { continue };
+        let Some(child) = Move::parse(uci).ok().and_then(|mv| edge_child(g, p.pos, mv, &mut buf)) else { continue };
+        let o = av2_closure::mate::apply_prepared_line(g, climb, &mut out.out, p.pos, child, proof, p.trusted, env.tables).map_err(door)?;
+        out.revoked += o.revoked.len() as u32;
+        closed_keys.extend(o.closed_keys);
+        out.closed_children += o.closed as u32;
+        out.certified += o.certified as u32;
+    }
+    let mut ext = g.ext(p.pos).unwrap_or_default();
+    ext.visits = ext.visits.wrapping_add(1);
+    ext.nodes_invested = ext.nodes_invested.wrapping_add(p.nodes);
+    g.put_ext(p.pos, ext)?;
+    out.landing = Some(Landing::of(g, p.pos, &closed_keys, &[], p.attribution.source));
     add_time(g, p)?;
     Ok(out)
 }

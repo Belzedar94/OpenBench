@@ -325,7 +325,7 @@ impl PipelineRules {
     /// `request-unexplored/<key>/`.
     pub(crate) fn site_unexplored(&mut self, g: &mut dyn GraphWrite, s: &SiteUnexplored, facts: &mut Vec<Fact>) -> UnexploredOut {
         let answer = |status: &str| UnexploredOut { status: status.into(), queued: 0, candidates: 0 };
-        if g.core(s.pos).status() != Status::Unknown {
+        if !g.core(s.pos).user_servable() {
             return answer("already-solved");
         }
         if self.cap_reached(g, s.now, &s.account, facts) {
