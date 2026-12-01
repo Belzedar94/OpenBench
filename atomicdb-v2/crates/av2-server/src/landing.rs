@@ -48,6 +48,7 @@ pub fn search_of(claim: &av2_queue::Claim) -> (Search, TaskContext) {
         budget_nodes: i64::try_from(claim.budget).ok(),
         route: String::new(),
         then_verify: claim.then_verify,
+        improve: claim.improve,
         delivered_by: claim.username.clone(),
         engine_sha: claim.engine_sha.clone(),
     };

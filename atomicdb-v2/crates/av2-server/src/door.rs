@@ -619,6 +619,7 @@ impl PipelineRules {
                 only_unexplored: !named,
                 background: c.background,
                 then_verify: false,
+                improve: false,
                 with_place: false,
             };
             let ro = self.request_expanding(g, &req, facts)?;

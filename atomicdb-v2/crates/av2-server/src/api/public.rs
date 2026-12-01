@@ -477,6 +477,7 @@ fn request(st: &ApiState, req: &Req) -> Resp {
             only_unexplored: false,
             background,
             then_verify: false,
+            improve: false,
             with_place: true,
         },
         via: "api".into(),

@@ -204,6 +204,11 @@ fn main() {
         // AUTO/FILL leases.  `--no-selector` leaves both off.
         let selector_on = !flag("--no-selector");
         rules.selector = selector_on;
+        // The "improve distance" request (owner, 1-Dec-2026), off by default.
+        rules.improve_distance = flag("--improve-distance") || std::env::var("AV2_IMPROVE_DISTANCE").is_ok_and(|v| v == "1");
+        if rules.improve_distance {
+            eprintln!("av2-server: improve-distance requests on");
+        }
         // The startup rebuild of the proof tables, in the background (`proof_rebuild`).
         let rebuild_slot = (!flag("--no-proof-rebuild")).then(|| {
             let s: av2_server::proof_rebuild::SharedRebuild = Default::default();

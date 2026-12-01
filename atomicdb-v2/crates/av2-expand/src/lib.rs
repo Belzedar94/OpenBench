@@ -243,7 +243,7 @@ pub fn expand(g: &mut dyn GraphWrite, pos: PosId, prepared: &PreparedExpansion) 
     let core = g.core(pos);
     // An unmeasured win (owner, 1-Dec-2026) expands like an open position:
     // the mate lines of its search name moves whose edges must exist.
-    if core.expanded() || (core.status() != Status::Unknown && !core.unmeasured()) {
+    if core.expanded() || (core.status() != Status::Unknown && !core.unmeasured() && !core.measured_win()) {
         return Ok(Expansion::default());
     }
     let fen = g.fen(pos).ok_or(ExpandError::NoFen(pos))?;

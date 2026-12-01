@@ -155,6 +155,9 @@ pub struct Claim {
     pub requested_by: String,
     pub also: Vec<String>,
     pub then_verify: bool,
+    /// The task's `improve` (the "improve distance" request).
+    #[serde(default)]
+    pub improve: bool,
     pub lines: String,
     /// Clamped to twice the authoritative budget (Q-2.42).
     pub nodes: u64,
@@ -359,6 +362,11 @@ pub struct RequestReq {
     /// POST `then_verify == '1'` (Q-6.27).
     #[serde(default)]
     pub then_verify: bool,
+    /// The "improve distance" request (owner, 1-Dec-2026): ask for a search
+    /// of a measured win so a shorter proven line can replace its distance.
+    /// The writer sets it only when its switch is on.
+    #[serde(default)]
+    pub improve: bool,
     /// Q-6.26 `with_place`: the HTTP layer adds `ahead` after the commit
     /// (`QueueState::user_queue_ahead` on a read copy); logged for the audit.
     #[serde(default)]

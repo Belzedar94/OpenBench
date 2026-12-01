@@ -167,7 +167,10 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     }
     let snapshot = g.core(p.pos);
     if snapshot.unmeasured() {
-        return land_unmeasured(g, p, env, climb, out);
+        return land_unmeasured(g, p, env, climb, out, false);
+    }
+    if p.improve && snapshot.measured_win() {
+        return land_unmeasured(g, p, env, climb, out, true);
     }
     if !snapshot.is_open() {
         // EXP-2.7: nothing is written but `time_invested`.
@@ -313,6 +316,7 @@ fn land_unmeasured(
     env: &mut LandEnv,
     climb: &mut ClimbEnv,
     mut out: LandOutcome,
+    improving: bool,
 ) -> Result<LandOutcome, RulesError> {
     if let Some(prep) = &p.expansion {
         out.expansion = av2_expand::expand(g, p.pos, prep).map_err(|e| RulesError::Rejected(e.to_string()))?;
@@ -322,12 +326,27 @@ fn land_unmeasured(
     for (index, ln) in p.lines.iter().enumerate() {
         let Some(proof) = p.proofs.get(&index) else { continue };
         let Some(uci) = ln.get("move").and_then(Value::as_str) else { continue };
-        let Some(child) = Move::parse(uci).ok().and_then(|mv| edge_child(g, p.pos, mv, &mut buf)) else { continue };
+        let Some(mv) = Move::parse(uci).ok() else { continue };
+        let Some(child) = edge_child(g, p.pos, mv, &mut buf) else { continue };
+        // The "improve distance" request: a shorter proven line replaces a
+        // closed child's distance (and then the position's own line).
+        if improving {
+            let improved = av2_closure::mate::improve_with_line(g, climb, &mut out.out, p.pos, child, proof, env.tables).map_err(door)?;
+            if !improved.is_empty() {
+                out.certified += 1;
+                closed_keys.extend(improved);
+                adopt_shorter_own_line(g, p.pos, mv, child)?;
+                continue;
+            }
+        }
         let o = av2_closure::mate::apply_prepared_line(g, climb, &mut out.out, p.pos, child, proof, p.trusted, env.tables).map_err(door)?;
         out.revoked += o.revoked.len() as u32;
         closed_keys.extend(o.closed_keys);
         out.closed_children += o.closed as u32;
         out.certified += o.certified as u32;
+        if improving && !o.closed_keys.is_empty() {
+            adopt_shorter_own_line(g, p.pos, mv, child)?;
+        }
     }
     let mut ext = g.ext(p.pos).unwrap_or_default();
     ext.visits = ext.visits.wrapping_add(1);
@@ -336,6 +355,39 @@ fn land_unmeasured(
     out.landing = Some(Landing::of(g, p.pos, &closed_keys, &[], p.attribution.source));
     add_time(g, p)?;
     Ok(out)
+}
+
+/// The "improve distance" request: when the child through `mv` now proves
+/// a shorter mate than the position's own line, the position's line becomes
+/// `mv` followed by the child's line (status and closure kind unchanged
+/// unless the position's own witness was MATE_PV, which stays MATE_PV with
+/// an AND/OR grade).  Only a winner to move has a line of its own here.
+fn adopt_shorter_own_line(g: &mut dyn GraphWrite, pos: PosId, mv: Move, child: PosId) -> Result<(), RulesError> {
+    let c = g.core(pos);
+    let kid = g.core(child);
+    let winner_to_move = (c.status() == av2_model::Status::WhiteWin) != c.black_to_move();
+    if !winner_to_move || kid.status() != c.status() {
+        return Ok(());
+    }
+    let (Some(own), Some(k)) = (c.mate(), kid.mate()) else { return Ok(()) };
+    let new = k as u32 + 1;
+    if new >= own as u32 {
+        return Ok(());
+    }
+    let tail = av2_closure::won_line_text(&*g, child);
+    if tail.is_empty() {
+        return Ok(());
+    }
+    let line = format!("{} {tail}", mv.to_uci());
+    let mut c2 = c;
+    c2.mate_in = new.min(u32::from(u16::MAX) - 1) as u16;
+    c2.best_move = mv;
+    if c.closure() == av2_model::Closure::MatePv {
+        c2.set_status(c.status(), c.closure(), av2_model::Proof::AndOr);
+    }
+    g.put_core(pos, c2)?;
+    av2_closure::set_won_line(g, pos, Some(&line)).map_err(door)?;
+    Ok(())
 }
 
 fn door(e: av2_closure::DoorError) -> RulesError {

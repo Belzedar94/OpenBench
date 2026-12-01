@@ -191,6 +191,48 @@ fn adopt_certified_line(
     if c.status() != winner_status(p.winner_white) || !(uncertified || c.unmeasured()) || p.pv_rest.is_empty() {
         return Ok(vec![]);
     }
+    certify_line(g, env, out, child, parent, p, tables, "MATE_WITNESS_CERTIFIED")
+}
+
+/// The "improve distance" request (owner, 1-Dec-2026, behind the writer's
+/// switch): a PROVEN line shorter than a closed child's distance replaces
+/// it, whatever the child's grade (an AND/OR witness included).  The status
+/// never changes, a child closed the other way is never touched, and a
+/// tablebase closure or a terminal position is left alone.
+pub fn improve_with_line(
+    g: &mut dyn GraphWrite,
+    env: &mut ClimbEnv,
+    out: &mut Out,
+    parent: PosId,
+    child: PosId,
+    prepared: &PreparedLine,
+    tables: Option<&ServerTables>,
+) -> Result<Vec<PosId>> {
+    let p = view(prepared);
+    let c = g.core(child);
+    if p.verdict != Verdict::Proven.v1() || c.status() != winner_status(p.winner_white) || p.pv_rest.is_empty() {
+        return Ok(vec![]);
+    }
+    if matches!(c.closure(), Closure::Tb | Closure::Terminal) || !c.mate().is_some_and(|m| (p.pv_rest.len() as u64) < u64::from(m)) {
+        return Ok(vec![]);
+    }
+    certify_line(g, env, out, child, parent, &p, tables, "MATE_DISTANCE_IMPROVED")
+}
+
+/// Write `p` as `child`'s certified witness (MATE_PV, AND/OR, its distance,
+/// slack and line), log `event`, materialise the chain.
+#[allow(clippy::too_many_arguments)]
+fn certify_line(
+    g: &mut dyn GraphWrite,
+    env: &mut ClimbEnv,
+    out: &mut Out,
+    child: PosId,
+    parent: PosId,
+    p: &Line,
+    tables: Option<&ServerTables>,
+    event: &str,
+) -> Result<Vec<PosId>> {
+    let c = g.core(child);
     let was_proof = proof_json(c.proof());
     let was_mate_in = mate_json(c.mate_in);
     let was_line = won_line_text(g, child);
@@ -210,7 +252,7 @@ fn adopt_certified_line(
     g.put_core(child, c2)?;
     crate::set_won_line(g, child, Some(&line))?;
     out.event(
-        "MATE_WITNESS_CERTIFIED",
+        event,
         obj(vec![
             ("key", json!(key_hex(g, child))),
             ("parent", json!(key_hex(g, parent))),

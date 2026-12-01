@@ -44,6 +44,7 @@ fn request(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, pos: Pos
         only_unexplored: false,
         background: false,
         then_verify: false,
+        improve: false,
         with_place: false,
     };
     let mut facts = Vec::new();
