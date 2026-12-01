@@ -150,7 +150,7 @@ fn the_old_read_order_lost_a_segment_moved_between_its_two_passes() {
     let moved = live_segments(d.path())[0].clone();
     let mut q = QueueState::new(QueueConfig::default());
     let mut last = 0u64;
-    let mut read = |dir: &Path, q: &mut QueueState, last: &mut u64| {
+    let read = |dir: &Path, q: &mut QueueState, last: &mut u64| {
         av2_store::log::for_each_frame(dir, |_, fr| {
             if fr.seq > *last {
                 *last = fr.seq;
