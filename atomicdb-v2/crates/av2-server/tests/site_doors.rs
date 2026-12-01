@@ -588,3 +588,18 @@ fn door_timings() {
     eprintln!("request-unexplored (8 children): {unexplored:.2} ms");
     eprintln!("backed-source (8-ply route revalidated): p50 {j50:.3} ms, max {jmax:.3} ms");
 }
+
+/// The explorer's plain "Improve mate distance" form: it names the page to
+/// come back to and gets a redirect there; any other `back` is ignored.
+#[test]
+fn a_plain_form_request_comes_back_to_the_explorer() {
+    let t = server();
+    let start = t.start();
+    let page = format!("/atomicdb/explore/{start}/");
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[("improve", "1"), ("back", page.as_str())], Some("ana-session")));
+    assert_eq!(r.status, 302);
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && *v == page), "{:?}", r.headers);
+    // Off the explorer: the usual JSON answer.
+    let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[("back", "https://evil.example/")], Some("boss-session")));
+    assert_eq!(r.status, 200);
+}

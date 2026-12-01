@@ -635,6 +635,26 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let back = if play.is_empty() { format!("/atomicdb/explore/{}/", p.key) } else { format!("/atomicdb/explore/{}/?play={play}", p.key) };
     let own_row = viewer.filter(|_| open).and_then(|v| v.v.own.as_ref()).map(|own| super::viewer::own_request_row(own, &back));
     let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
+    // The "improve distance" request (owner, 1-Dec-2026): on a win that
+    // already has a mate distance, a signed-in visitor may ask for one more
+    // search looking for a faster forced mate.  The writer honours it only
+    // with its switch on (`--improve-distance`); off, the answer is
+    // "already solved".
+    let measured = matches!(p.status, Status::WhiteWin | Status::BlackWin)
+        && p.mate_in.is_some_and(|m| m > 0)
+        && !terminal
+        && p.closure.as_deref() != Some("TB");
+    let improve = (measured && viewer.is_some()).then(|| {
+        view! {
+            <form class="reqrow improve-distance" method="post" action=format!("/atomicdb/request/{}/", p.key)>
+                <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                <input type="hidden" name="improve" value="1"/>
+                <input type="hidden" name="back" value=back.clone()/>
+                <button type="submit" title="Queues one more engine search of this solved position, looking for a faster forced mate. A proven shorter line replaces the current mate distance; the result never changes. This uses the volunteers' fleet time: use it where a shorter mate matters.">"Improve mate distance"</button>
+                " "<span class="dim">"uses fleet time"</span>
+            </form>
+        }
+    });
     // v1 `multi_request`: a signed-in visitor on an open position.
     let multi = viewer.is_some() && open;
     let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose)));
@@ -683,6 +703,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <Board props=board_props/>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 {request}
+                {improve}
                 {own_row}
                 {receipt}
                 {open.then(|| view! { <p class="dim" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}

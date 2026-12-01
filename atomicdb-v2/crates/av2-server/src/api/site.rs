@@ -476,6 +476,11 @@ fn request(st: &ApiState, req: &Req, key: &str) -> Resp {
         Err(r) => return r,
     };
     let status = out.out.status.clone();
+    // A plain form (the explorer's "Improve mate distance") names the page
+    // to come back to; only a page of the explorer is accepted.
+    if let Some(back) = f.get("back").filter(|b| b.starts_with("/atomicdb/explore/") && !b.contains("//") && !b.contains('\\')) {
+        return no_store(redirect(back));
+    }
     if status == "queue-full-account" {
         return queue_full();
     }
