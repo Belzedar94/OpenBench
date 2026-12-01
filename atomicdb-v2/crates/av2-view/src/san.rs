@@ -1,7 +1,10 @@
 //! `atomicdb/san.py`: SAN read off the FEN, the move generator asked only
-//! to tell apart two pieces that reach the same square.  Atomic SAN as
-//! pyffish writes it has no check marks.  A move this cannot read keeps its
-//! UCI (no piece on its square, or not among the legal moves given).
+//! to tell apart two pieces that reach the same square.  A move this cannot
+//! read keeps its UCI (no piece on its square, or not among the legal moves
+//! given).  Unlike v1 (pyffish writes atomic SAN without check marks), the
+//! named moves carry the atomic check suffix of `av2_chess::san_plus`: `+`
+//! when the opponent's king is attacked and the kings do not touch, `#` when
+//! the game is over (checkmate, or the opponent's king exploded).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -162,6 +165,23 @@ pub fn sans(fen: &str, ucis: &[&str], legal: Option<&[String]>) -> BTreeMap<Stri
         }
         named.insert(uci.to_string(), san.unwrap_or_else(|| uci.to_string()));
     }
+    // Check marks (Lichess / python-chess atomic SAN): one movegen call for
+    // every move named here, the position set up once.
+    let read: Vec<String> = named.iter().filter(|(u, s)| u != s).map(|(u, _)| u.clone()).collect();
+    let refs: Vec<&str> = read.iter().map(String::as_str).collect();
+    let marks = match refs.len() {
+        0 => Ok(Vec::new()),
+        // One move: the single call skips naming every legal move.
+        1 => av2_chess::check_suffix(fen, refs[0]).map(|m| vec![Some(m)]),
+        _ => av2_chess::check_suffixes(fen, &refs),
+    };
+    if let Ok(marks) = marks {
+        for (u, m) in read.iter().zip(marks) {
+            if let (Some(m), Some(s)) = (m, named.get_mut(u)) {
+                s.push_str(m);
+            }
+        }
+    }
     named
 }
 
@@ -188,7 +208,9 @@ mod tests {
         assert_eq!(s["e2e5"], "e2e5", "not among the legal moves: kept in UCI");
         assert_eq!(san("8/8/8/8/8/8/4P3/4K2R w K - 0 1", "e1g1", None), "O-O");
         assert_eq!(san("8/8/8/8/8/8/4P3/4K2R w K - 0 1", "e1h1", None), "O-O");
-        assert_eq!(san("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "b7b8q", None), "b8=Q");
+        assert_eq!(san("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "b7b8q", None), "b8=Q+");
+        assert_eq!(san("3k4/1P6/8/8/8/8/8/4K3 w - - 0 1", "b7b8q", None), "b8=Q+");
+        assert_eq!(san("8/1P6/8/8/8/8/k7/4K3 w - - 0 1", "b7b8q", None), "b8=Q");
         assert_eq!(san("not a fen", "e2e4", None), "e2e4");
         assert_eq!(san(START, "", None), "");
     }
@@ -206,5 +228,18 @@ mod tests {
         // Only one of the two is legal: no disambiguation.
         let only: Vec<String> = vec!["a1a3".into()];
         assert_eq!(san(fen, "a1a3", Some(&only)), "Ra3");
+    }
+
+    #[test]
+    fn named_moves_carry_atomic_check_marks() {
+        let fen = "4k3/4p3/8/8/8/8/8/R3R1K1 w - - 0 1";
+        let s = sans(fen, &["a1a8", "e1e7", "a1a2"], None);
+        assert_eq!(s["a1a8"], "Ra8+");
+        assert_eq!(s["e1e7"], "Rxe7#", "the capture explodes the king");
+        assert_eq!(s["a1a2"], "Ra2");
+        // Kings touching: no check although the rook attacks the king.
+        assert_eq!(san("8/8/8/8/8/8/3k4/R2K4 w - - 0 1", "a1a2", None), "Ra2");
+        // Back-rank mate.
+        assert_eq!(san("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "a1a8", None), "Ra8#");
     }
 }

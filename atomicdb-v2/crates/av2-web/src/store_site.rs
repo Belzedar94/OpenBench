@@ -76,7 +76,7 @@ fn san_text(line: &str) -> String {
     let mut fen = av2_chess::start_fen();
     let mut sans = Vec::new();
     for u in line.split(',') {
-        let (Ok(s), Ok(next)) = (av2_chess::san(&fen, u), av2_chess::apply_move(&fen, u)) else { return String::new() };
+        let (Ok(s), Ok(next)) = (av2_chess::san_plus(&fen, u), av2_chess::apply_move(&fen, u)) else { return String::new() };
         sans.push(s);
         fen = next;
     }
@@ -868,7 +868,7 @@ fn for_mover(white_value: Option<i32>, mover_white: bool) -> Option<i32> {
 }
 
 fn san(fen: &str, uci: &str) -> String {
-    av2_chess::san(fen, uci).unwrap_or_else(|_| uci.to_string())
+    av2_chess::san_plus(fen, uci).unwrap_or_else(|_| uci.to_string())
 }
 
 /// v1 `_numbered_line` numbering.

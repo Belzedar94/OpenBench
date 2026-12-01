@@ -649,7 +649,7 @@ fn move_san(fen: &str, mv: &str) -> String {
         return mv.to_string();
     }
     let black = fen.split_whitespace().nth(1) == Some("b");
-    let san = av2_chess::san(fen, mv).unwrap_or_else(|_| mv.to_string());
+    let san = av2_chess::san_plus(fen, mv).unwrap_or_else(|_| mv.to_string());
     if black { format!("...{san}") } else { san }
 }
 

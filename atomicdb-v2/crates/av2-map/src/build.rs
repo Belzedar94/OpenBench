@@ -97,10 +97,10 @@ pub struct Projection {
     pub complete: bool,
 }
 
-/// The SAN of a display edge (`_san_for_edge`): `pyffish.get_san`, the
-/// move's UCI when it raises.
+/// The SAN of a display edge (`_san_for_edge`): `pyffish.get_san` with the
+/// atomic check suffix (`av2_chess::san_plus`), the move's UCI when it raises.
 pub fn san_for_edge(parent_fen: &str, uci: &str) -> String {
-    av2_chess::san(parent_fen, uci).unwrap_or_else(|_| uci.to_string())
+    av2_chess::san_plus(parent_fen, uci).unwrap_or_else(|_| uci.to_string())
 }
 
 /// `_validate_position`.
@@ -345,13 +345,14 @@ pub fn build_snapshot_data(
     // Nodes in (depth, key) order; indices follow that order.
     let node_index: HashMap<Key32, u32> = ordered.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect();
     let mut nodes: Vec<Node> = Vec::with_capacity(ordered.len());
+    let san_prior = opts.prior.filter(|p| prior_has_check_marks(p));
     for key in &ordered {
         let p = row(key);
         let parent = display_parent.get(key).copied();
         let reachable_incoming = in_of(key).iter().filter(|(pk, _)| depth.contains_key(pk)).count() as u64;
         let alternate = if *key == root_key { reachable_incoming } else { reachable_incoming.saturating_sub(1) };
         let (active, queued) = task_counts.get(key).copied().unwrap_or((0, 0));
-        let san = parent.map(|(pk, uci)| prior_san(opts.prior, key, &pk, uci).unwrap_or_else(|| (opts.san)(&row(&pk).fen, uci)));
+        let san = parent.map(|(pk, uci)| prior_san(san_prior, key, &pk, uci).unwrap_or_else(|| (opts.san)(&row(&pk).fen, uci)));
         nodes.push(Node {
             key: *key,
             fen: p.fen.clone().into_boxed_str(),
@@ -424,7 +425,17 @@ pub fn build_snapshot_data(
     Ok(snapshot)
 }
 
-/// `_prior_san`: the SAN of the same display edge in the prior snapshot.
+/// Can the prior snapshot's SAN be reused?  Not when it was written before
+/// SAN carried check marks (v1 and the first v2 maps): such a snapshot has
+/// no SAN ending in `+` or `#` anywhere, and reusing it would keep the marks
+/// off every unchanged edge for good.  A map with no check at all only loses
+/// the cache for one build.
+pub fn prior_has_check_marks(prior: &Snapshot) -> bool {
+    prior.nodes.iter().any(|n| n.san.as_deref().is_some_and(|s| s.ends_with(['+', '#'])))
+}
+
+/// `_prior_san`: the SAN of the same display edge in the prior snapshot
+/// (`prior` already passed [`prior_has_check_marks`]).
 fn prior_san(prior: Option<&Snapshot>, key: &Key32, parent: &Key32, uci: &str) -> Option<String> {
     let prior = prior?;
     let node = prior.node(prior.find(key)?);

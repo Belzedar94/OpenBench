@@ -85,6 +85,27 @@ inline const char* hand_out(size_t* len) {
     return outBuf.data();
 }
 
+// The check suffix of a legal move in atomic SAN, as Lichess and python-chess
+// write it (FSF's own move_to_san never adds one in atomic: its gives_check
+// only looks for a KING, and atomic's king is a pseudo-royal COMMONER).
+//   '#'  the game is over after the move: the opponent's king exploded, or it
+//        is attacked and the opponent has no legal move;
+//   '+'  the opponent's king is attacked and the kings do not touch
+//        (Position::checked_pseudo_royals: FSF's own atomic check);
+//   0    otherwise (no extra mark for explosion threats).
+inline char atomic_check_suffix(Position& pos, Move m) {
+    StateInfo st;
+    pos.do_move(m, st);
+    Color them = pos.side_to_move();
+    char s = 0;
+    if (!pos.count<COMMONER>(them))
+        s = '#';
+    else if (pos.checked_pseudo_royals(them))
+        s = MoveList<LEGAL>(pos).size() ? '+' : '#';
+    pos.undo_move(m);
+    return s;
+}
+
 } // namespace
 
 extern "C" {
@@ -270,6 +291,88 @@ int av2fsf_san(const char* fen, const char* uci, const char** out, size_t* len) 
         outBuf = SAN::move_to_san(pos, m, default_notation(pos.variant()));
         *out = hand_out(len);
         return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// av2fsf_san with the atomic check suffix ('+' or '#', atomic_check_suffix)
+// appended: the SAN the pages show.  Same return codes as av2fsf_san.
+int av2fsf_san_plus(const char* fen, const char* uci, const char** out, size_t* len) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        std::string move(uci);
+        Move m = UCI::to_move(pos, move);
+        if (m == MOVE_NONE)
+            return 1;
+        outBuf = SAN::move_to_san(pos, m, default_notation(pos.variant()));
+        if (char s = atomic_check_suffix(pos, m))
+            outBuf.push_back(s);
+        *out = hand_out(len);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// The atomic check suffixes of several moves of one position (the position is
+// set up once): moves separated by single spaces; one byte per move out, '+',
+// '#', '-' (none) or '?' (not legal here).  Returns the number of moves, or -1
+// on an exception.
+int av2fsf_check_suffixes(const char* fen, const char* moves, const char** out, size_t* len) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        outBuf.clear();
+        // The legal moves once (UCI::to_move would generate them per move).
+        std::vector<std::pair<std::string, Move>> legal;
+        for (const auto& m : MoveList<LEGAL>(pos))
+            legal.emplace_back(UCI::move(pos, m), m);
+        std::istringstream ss{std::string(moves)};
+        std::string token;
+        while (ss >> token) {
+            // UCI::to_move's normalisation (atomic has no pass moves).
+            if (token.length() == 5) {
+                if (token[4] == '=')
+                    token.pop_back();
+                else
+                    token[4] = char(tolower(token[4]));
+            }
+            Move m = MOVE_NONE;
+            for (const auto& [u, lm] : legal)
+                if (u == token) {
+                    m = lm;
+                    break;
+                }
+            if (m == MOVE_NONE)
+                outBuf.push_back('?');
+            else {
+                char s = atomic_check_suffix(pos, m);
+                outBuf.push_back(s ? s : '-');
+            }
+        }
+        *out = hand_out(len);
+        return int(outBuf.size());
+    } catch (...) {
+        return -1;
+    }
+}
+
+// The atomic check suffix alone: returns '+' or '#' (as an int), 0 for none,
+// 1 when the move is not legal here, or -1 on an exception.
+int av2fsf_check_suffix(const char* fen, const char* uci) {
+    try {
+        StateInfo st;
+        Position pos;
+        set_position(pos, st, fen);
+        std::string move(uci);
+        Move m = UCI::to_move(pos, move);
+        if (m == MOVE_NONE)
+            return 1;
+        return int(atomic_check_suffix(pos, m));
     } catch (...) {
         return -1;
     }

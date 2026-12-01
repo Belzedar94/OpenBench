@@ -145,7 +145,7 @@ pub fn san_text(ucis: &[String]) -> String {
     let mut fen = av2_chess::start_fen();
     let mut sans = Vec::with_capacity(ucis.len());
     for u in ucis {
-        let (Ok(s), Ok(next)) = (av2_chess::san(&fen, u), av2_chess::apply_move(&fen, u)) else { return String::new() };
+        let (Ok(s), Ok(next)) = (av2_chess::san_plus(&fen, u), av2_chess::apply_move(&fen, u)) else { return String::new() };
         sans.push(s);
         fen = next;
     }

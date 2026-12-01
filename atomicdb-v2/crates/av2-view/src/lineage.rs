@@ -260,7 +260,7 @@ impl Lineage {
         let mut out = Vec::with_capacity(self.steps.len());
         for ((mv, child), key) in self.steps.iter().zip(&self.keys) {
             let uci = mv.to_uci();
-            let san = av2_chess::san(&fen, &uci).unwrap_or_else(|_| uci.clone());
+            let san = av2_chess::san_plus(&fen, &uci).unwrap_or_else(|_| uci.clone());
             out.push(Step { uci, san, key: key.clone(), white });
             white = !white;
             fen = g.fen(*child).unwrap_or_default();
@@ -385,7 +385,7 @@ pub fn validated_route(g: &dyn GraphRead, raw: &str, target_key: &str) -> Option
         if !av2_chess::legal_moves(&fen).ok()?.iter().any(|m| m == uci) {
             return None;
         }
-        let san = av2_chess::san(&fen, uci).ok()?;
+        let san = av2_chess::san_plus(&fen, uci).ok()?;
         fen = av2_chess::apply_move(&fen, uci).ok()?;
         let key = av2_chess::key_of(&fen).to_hex();
         if !seen.insert(key.clone()) {
