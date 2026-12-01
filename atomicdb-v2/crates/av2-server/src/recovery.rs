@@ -98,27 +98,90 @@ impl PendingLandings {
 }
 
 /// Every frame with a sequence number above `after`, oldest first, from the
-/// archive then the live log (a frame present in both is read once).
-pub fn for_each_fact_frame(dir: &Path, after: u64, mut f: impl FnMut(u64, &[Fact])) -> Result<(), String> {
-    let mut last = after;
-    for d in [dir.join("archive"), dir.join("log")] {
-        if !d.exists() {
-            continue;
-        }
-        av2_store::log::for_each_frame(&d, |_, fr| {
-            if fr.seq > last {
-                last = fr.seq;
-                let facts = av2_facts::decode_all(fr.facts)
-                    .map_err(|e| av2_store::StoreError::Corrupt(format!("facts of frame {}: {e}", fr.seq)))?;
-                f(fr.seq, &facts);
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+/// archive and the live log (a frame present in both is read once).
+///
+/// Safe while the writer runs (the snapshot thread calls it every few
+/// minutes): a checkpoint moves a segment from `log/` to `archive/` at any
+/// moment.  Reading `archive/` and then `log/` could miss a segment moved
+/// between the two reads, silently, because the `seq > last` filter then
+/// skipped its frames; a snapshot written from that state lacked them, and a
+/// restart from it lost every queue change of those frames (30-Nov/1-Dec:
+/// COMPLETED tasks back to LEASED/PENDING, searched twice).  Now both
+/// directories are listed together, frames must follow each other (`seq` is
+/// `last + 1`), and a segment that vanished or a gap means "list again from
+/// `last`" (a few times; a gap that stays is reported and passed).
+pub fn for_each_fact_frame(dir: &Path, after: u64, f: impl FnMut(u64, &[Fact])) -> Result<(), String> {
+    for_each_fact_frame_hooked(dir, after, |_| {}, f)
 }
 
+/// [`for_each_fact_frame`] with a hook called before each segment is read
+/// (tests move segments there, as a checkpoint would).
+pub fn for_each_fact_frame_hooked(
+    dir: &Path,
+    after: u64,
+    mut before_read: impl FnMut(&Path),
+    mut f: impl FnMut(u64, &[Fact]),
+) -> Result<(), String> {
+    const RETRIES: u32 = 8;
+    let mut last = after;
+    let mut tries = 0u32;
+    loop {
+        let mut segs: Vec<(u64, u8, std::path::PathBuf)> = Vec::new();
+        for (rank, d) in [(0u8, dir.join("log")), (1u8, dir.join("archive"))] {
+            if !d.exists() {
+                continue;
+            }
+            match av2_store::log::scan(&d) {
+                Ok(v) => segs.extend(v.into_iter().map(|s| (s.first, rank, s.path))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", d.display())),
+            }
+        }
+        // One entry per first sequence number (the live copy if both exist).
+        segs.sort();
+        segs.dedup_by_key(|s| s.0);
+        let strict = tries < RETRIES;
+        let mut again = false;
+        'segs: for (i, (_, _, path)) in segs.iter().enumerate() {
+            // A segment whose successor starts at or before `last + 1` holds
+            // nothing new.
+            if segs.get(i + 1).is_some_and(|n| n.0 <= last + 1) {
+                continue;
+            }
+            before_read(path);
+            let r = match av2_store::log::read_segment(path) {
+                Ok(r) => r,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && strict => {
+                    again = true;
+                    break 'segs;
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
+            for &(at, len) in &r.frames {
+                let Some(fr) = av2_store::log::parse_body(&r.data[at..at + len]) else {
+                    return Err(format!("bad frame body in {}", path.display()));
+                };
+                if fr.seq <= last {
+                    continue;
+                }
+                if last != 0 && fr.seq != last + 1 {
+                    if strict {
+                        again = true;
+                        break 'segs;
+                    }
+                    eprintln!("recovery: frames {} to {} are in neither log/ nor archive/", last + 1, fr.seq - 1);
+                }
+                let facts = av2_facts::decode_all(fr.facts).map_err(|e| format!("facts of frame {}: {e}", fr.seq))?;
+                f(fr.seq, &facts);
+                last = fr.seq;
+            }
+        }
+        if !again {
+            return Ok(());
+        }
+        tries += 1;
+    }
+}
 /// Rebuild the claim book (CLM-4.1) from the log: the projection's own
 /// `claim_stored` / `claim_refuted` ops the writer logs, and the closures'
 /// `NODE_CLOSED` events (`CONFIRMED` / `CONTRADICTED`, CAS-7.1).  `lookup`
