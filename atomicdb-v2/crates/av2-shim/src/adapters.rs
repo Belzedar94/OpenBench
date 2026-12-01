@@ -84,6 +84,12 @@ pub fn config_from(ctx: &Ctx<'_>) -> RulesConfig {
         cfg.waiting = false;
     }
     cfg.echo_plies = echo_plies(ctx);
+    // A test that lifts the echo cut above its value switches the echo rule
+    // off (`test_without_the_rule_the_echo_holds_and_never_rests`); the early
+    // loop echo is part of that rule (`ascent::loop_echo_child`).
+    if cfg.echo_plies > av2_rules::config::BACKED_ECHO_PLIES {
+        cfg.early_loop_echo = false;
+    }
     cfg
 }
 
