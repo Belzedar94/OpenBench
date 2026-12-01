@@ -113,3 +113,41 @@ fn a_long_line_is_not_an_echo() {
     assert_eq!(on.core(ids[0]).backed_plies as usize, RING - 1);
     assert_eq!(state(&on, &ids), state(&off, &ids));
 }
+
+/// Stickiness on a distance-only tie: two borrowed children at the same
+/// value and support, both longer than the repetition walk; the row keeps
+/// the one it stands on when the other becomes shorter, and moves when the
+/// other becomes better.  Short chains keep BKD-6.1's order (shorter wins).
+#[test]
+fn a_distance_only_tie_keeps_the_stored_move() {
+    let mut f = Fixture::new();
+    let p = f.named("P", false);
+    let a = f.named("A", true);
+    let b = f.named("B", true);
+    for (c, plies) in [(a, 245u16), (b, 247u16)] {
+        let leaf = f.named(&format!("leaf{plies}"), false);
+        f.edge(c, "a1a2", leaf);
+        f.set(c, |x| {
+            x.backed_eval = 1274;
+            x.backed_move = Move::parse("a1a2").unwrap();
+            x.backed_plies = plies;
+        });
+    }
+    f.edge(p, "b1b2", a);
+    f.edge(p, "c1c2", b);
+    f.set(p, |x| {
+        x.backed_eval = 1274;
+        x.backed_move = Move::parse("c1c2").unwrap();
+        x.backed_plies = 248;
+    });
+    let cfg_on = RulesConfig::default();
+    let rows = |f: &Fixture| vec![av2_rules::backed::Row { id: p, core: f.core(p), nodes_invested: 0 }];
+    let d_on = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, true).decided[&p];
+    let d_off = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, false).decided[&p];
+    assert_eq!((d_off.value, d_off.mv.to_uci().as_str(), d_off.plies), (Some(1274), "b1b2", 246), "BKD-6.1: the shorter wins");
+    assert_eq!((d_on.value, d_on.mv.to_uci().as_str(), d_on.plies), (Some(1274), "c1c2", 248), "the stored move stays");
+    // A better challenger still wins.
+    f.set(a, |x| x.backed_eval = 1290);
+    let d = av2_rules::ascent::decide_level(&f.g, &rows(&f), &mut V1Loops::default(), cfg_on.echo_plies, true).decided[&p];
+    assert_eq!((d.value, d.mv.to_uci().as_str()), (Some(1290), "b1b2"));
+}

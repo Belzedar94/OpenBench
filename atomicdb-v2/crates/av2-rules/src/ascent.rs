@@ -90,7 +90,36 @@ pub fn loop_echo_child(g: &dyn GraphRead, id: PosId, kids: &[ChildValue], d: &Ba
         return None;
     }
     let i = kids.iter().position(|c| c.mv == d.mv && !c.exact && !c.spine.is_none())?;
-    pointer_chain_loops(g, id, d.mv, echo_plies).then_some(i)
+    // Walk up to four times the cut: the loops that churn are long (their
+    // members stand 240 plies and more from their source).
+    pointer_chain_loops(g, id, d.mv, echo_plies.saturating_mul(4)).then_some(i)
+}
+
+/// Stickiness on a distance-only tie (v2, 1-Dec-2026, with the early echo):
+/// when the decision would leave the stored `backed_move` for a child that
+/// ties with it on everything before the distance (BKD-6.1: value,
+/// grounding, proof rank, support), and both stand on borrowed chains longer
+/// than the repetition walk, the row keeps its stored move.  Distances of
+/// such chains are counted round loops the walk does not see; the shorter
+/// one changes side lap after lap, and the row swapped moves each time
+/// (61% of the boosted sweep's writes, 1-Dec).  D3's tie by id stays the
+/// rule everywhere else; values never change (the tie is on the value).
+pub fn sticky_tie(r: &Row, kids: &[ChildValue], d: &Backed, show: &Showcase) -> Option<Backed> {
+    let stands = r.core.backed_move;
+    if d.value.is_none() || d.mv.is_none() || stands.is_none() || stands == d.mv {
+        return None;
+    }
+    let stm = crate::conv::stm_white(&r.core);
+    let walk = crate::repetition::BACKED_CYCLE_MAX_PLIES as i64;
+    let chosen = kids.iter().find(|c| c.mv == d.mv)?;
+    let kept = kids.iter().find(|c| c.mv == stands)?;
+    if kept.cycles || chosen.plies <= walk || kept.plies <= walk || !crate::backed::ties_before_distance(kept, chosen, stm) {
+        return None;
+    }
+    if crate::backed::beats_certificate(kept.floor, kept.value?, kept.mv, show, stm) {
+        return None;
+    }
+    Some(Backed { value: d.value, mv: stands, plies: 1 + kept.plies, quality: d.quality })
 }
 
 /// Does the pointer chain that leaves `id` by `mv` come back to `id` or to
@@ -211,6 +240,9 @@ pub fn decide_level(g: &dyn GraphRead, rows: &[Row], loops: &mut dyn LoopRules, 
                 disc.clear();
                 picks.clear();
                 d = backed_for(r, kids, Some(&mut disc), show, Some(&mut picks));
+            }
+            if let Some(stuck) = sticky_tie(r, kids, &d, show) {
+                d = stuck;
             }
         }
         discrepancies.extend(disc);

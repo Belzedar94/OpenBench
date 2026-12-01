@@ -291,6 +291,20 @@ pub fn defence_moves(c: &ChildValue, stm_white: bool) -> Option<i64> {
 
 type TieKey = (i64, i64, (i64, i64), u64, i64, bool);
 
+/// `a` and `b` tie in BKD-6.1's order on everything before the distance:
+/// the same value, grounding, proof rank and support, neither a defence
+/// count (not mate values).  Then only the distance (shorter first) and the
+/// own move separate them.
+pub fn ties_before_distance(a: &ChildValue, b: &ChildValue, stm_white: bool) -> bool {
+    a.value.is_some()
+        && a.value == b.value
+        && defence_moves(a, stm_white).is_none()
+        && defence_moves(b, stm_white).is_none()
+        && grounding(a) == grounding(b)
+        && proof_rank(a, stm_white) == proof_rank(b, stm_white)
+        && a.quality == b.quality
+}
+
 /// BKD-6.1 `_best_child`: the index (into `children`) of the child the side
 /// to move stands on, among informed `children` (all must be informed).
 pub fn best_child(children: &[ChildValue], idx: &[usize], stm_white: bool, own_move: Move) -> usize {
