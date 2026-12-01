@@ -159,7 +159,7 @@ fn main() {
                         vec![serde_json::json!({"move": "a2a3", "eval_cp": 10, "mate": null, "pv": ["a2a3"]})]
                     };
                     let search = Search { lines, nodes: 1_000_000, ..Search::default() };
-                    let snap = Snapshot { pos: PosId(0), fen: fen.clone(), open: true, expanded: false };
+                    let snap = Snapshot { pos: PosId(0), fen: fen.clone(), open: true, expanded: false, unmeasured: false };
                     let ctx = PrepareCtx {
                         tables: None,
                         trusted: false,

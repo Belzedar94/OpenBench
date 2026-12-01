@@ -89,7 +89,7 @@ fn main() {
                     let Some(j) = jobs.get(k) else { break };
                     let search = Search::from_payload(&j.payload).unwrap_or_default();
                     let task = TaskContext { budget_nodes: j.task_budget, ..TaskContext::default() };
-                    let snap = Snapshot { pos: PosId(0), fen: j.fen.clone(), open: true, expanded: false };
+                    let snap = Snapshot { pos: PosId(0), fen: j.fen.clone(), open: true, expanded: false, unmeasured: false };
                     let ctx = PrepareCtx {
                         tables: None,
                         trusted: true,
