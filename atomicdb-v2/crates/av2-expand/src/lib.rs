@@ -241,7 +241,9 @@ pub struct Expansion {
 /// parent is (POS-5.1, one ply), and sets `expanded`.
 pub fn expand(g: &mut dyn GraphWrite, pos: PosId, prepared: &PreparedExpansion) -> Result<Expansion> {
     let core = g.core(pos);
-    if core.expanded() || core.status() != Status::Unknown {
+    // An unmeasured win (owner, 1-Dec-2026) expands like an open position:
+    // the mate lines of its search name moves whose edges must exist.
+    if core.expanded() || (core.status() != Status::Unknown && !core.unmeasured()) {
         return Ok(Expansion::default());
     }
     let fen = g.fen(pos).ok_or(ExpandError::NoFen(pos))?;
