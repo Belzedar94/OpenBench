@@ -141,7 +141,12 @@ pub struct StoreSite {
     live: live::Live,
     /// Rebuild outdated snapshots on a background thread (tests: inline).
     background: bool,
+    /// The line labels of positions (see [`StoreSite::label_cached`]).
+    labels: std::sync::Mutex<LabelCache>,
 }
+
+/// (key, route, fallback) -> (when computed, label).
+type LabelCache = std::collections::HashMap<(String, String, String), (std::time::Instant, Label)>;
 
 /// The opening names in force (catalogue + approved community names -
 /// hides), as av2-server's `api::openings::Openings::current` hands them.
@@ -203,6 +208,7 @@ impl StoreSite {
             catalogue: Arc::new(Vec::new()),
             live: live::Live::default(),
             background: true,
+            labels: Default::default(),
         }
     }
 
@@ -745,6 +751,7 @@ impl StoreSite {
 /// A line's labels as v1 `_presented` gives them: the declared route when
 /// it still validates (and then `play` carries it), else the canonical line
 /// (`av2_view::lineage`); `fallback` when neither has a move.
+#[derive(Clone)]
 struct Label {
     play: String,
     san: String,
@@ -764,7 +771,46 @@ fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Optio
     }
 }
 
-impl StoreSite {}
+/// How long a line label is reused.  Labels without opening names only:
+/// a position's canonical line changes rarely, and a stale label is a label,
+/// never a value.
+const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// Labels kept at most (the live workers, their tasks and the queue pages).
+const LABEL_CAP: usize = 8192;
+
+impl StoreSite {
+    /// [`label`] without opening names, remembered for [`LABEL_TTL`].  The
+    /// canonical line of a position is a lineage walk (`av2_view::lineage`,
+    /// up to 1024 positions and 96 plies) that costs about 0.2 s on the
+    /// production tree; `workers/` labels every live worker's task and took
+    /// 18 to 50 s per render (torom, 1-Dec-2026).
+    fn label_cached(&self, v: &dyn GraphRead, key: &str, route: &str, fallback: &str) -> Label {
+        let k = (key.to_string(), route.to_string(), fallback.to_string());
+        if let Ok(m) = self.labels.lock()
+            && let Some((at, l)) = m.get(&k)
+            && at.elapsed() < LABEL_TTL
+        {
+            return l.clone();
+        }
+        let l = label(v, key, route, fallback, None);
+        if let Ok(mut m) = self.labels.lock() {
+            if m.len() >= LABEL_CAP {
+                m.retain(|_, (at, _)| at.elapsed() < LABEL_TTL);
+                if m.len() >= LABEL_CAP {
+                    m.clear();
+                }
+            }
+            m.insert(k, (std::time::Instant::now(), l.clone()));
+        }
+        l
+    }
+
+    /// Labels computed so far and still kept (tests).
+    #[cfg(test)]
+    fn labels_kept(&self) -> usize {
+        self.labels.lock().map(|m| m.len()).unwrap_or(0)
+    }
+}
 
 /// What the rules read besides the graph (`av2_view::source::ViewSource`):
 /// the deepest search from the queue copy, pn/dn of the active campaign,
@@ -1251,7 +1297,7 @@ impl SiteRead for StoreSite {
             n.rows
                 .iter()
                 .map(|r| {
-                    let l = label(v, &r.key, &r.route, "the start position", None);
+                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
                     Notice {
                         key: r.key.clone(),
                         play: l.play,
@@ -1375,7 +1421,7 @@ impl SiteRead for StoreSite {
                     nps: w.nps,
                     searches: w.searches,
                     searching: w.searching.as_ref().map(|t| {
-                        let l = label(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position", None);
+                        let l = self.label_cached(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position");
                         Searching { key: t.key.clone().unwrap_or_default(), play: l.play, san: l.san, full: l.full, budget: t.budget_nodes }
                     }),
                 })
@@ -1384,7 +1430,7 @@ impl SiteRead for StoreSite {
                 .suggestions
                 .iter()
                 .map(|s| {
-                    let l = label(v, &s.key, "", "the start position", None);
+                    let l = self.label_cached(v, &s.key, "", "the start position");
                     ProfileSuggestion {
                         name: s.proposed_name.clone(),
                         previous: s.previous_name.clone(),
@@ -1845,6 +1891,59 @@ mod tests {
         assert_eq!(keys[1], key_hex(&reader, kid(&k, "h2h4")));
         assert_eq!(keys[2], key_hex(&reader, root), "priority 0, the lowest id");
         assert!(upnext[1].source.is_none());
+        done((site, reader), s, dir);
+    }
+
+    /// torom, 1-Dec-2026: `workers/` took 18 to 50 s to render on production,
+    /// nearly all of it in the lineage walk behind each live worker's task
+    /// label.  With 300 live workers on 20 positions, a render computes each
+    /// position's label once, and the next render computes none (a label
+    /// planted in the cache is what the page shows).
+    #[test]
+    fn worker_labels_are_computed_once() {
+        use av2_queue::{Ping, Task};
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let now = now_ms();
+        let mut q = QueueState::default();
+        for i in 0..300u64 {
+            let machine = format!("box#{i}");
+            let pos = k[(i as usize) % k.len()].1;
+            q.import_ping(
+                &machine,
+                &format!("user{}", i % 37),
+                Ping { threads: 8, last_seen: now - 1000, current_task: Some(1000 + i), ..Default::default() },
+            );
+            let mut t = Task::new(1000 + i, pos.0, 0, 128_000_000, now - 600_000);
+            t.state = TState::Leased;
+            t.machine = machine;
+            t.leased_at = Some(now - 60_000);
+            t.heartbeat_at = Some(now - 1000);
+            t.token = "tok".into();
+            q.import_task(t);
+        }
+        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
+        let t0 = std::time::Instant::now();
+        let w = site.workers();
+        let first = t0.elapsed();
+        assert_eq!(w.workers.len(), 300);
+        assert!(w.workers.iter().all(|w| w.task.is_some()));
+        assert_eq!(site.labels_kept(), k.len(), "one label per position, not per worker");
+        // Plant a label: the next render reads the cache, it walks no line.
+        let nf3 = key_hex(&reader, kid(&k, "g1f3"));
+        for (key, (_, l)) in site.labels.lock().unwrap().iter_mut() {
+            if key.0 == nf3 {
+                l.san = "planted".into();
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let w = site.workers();
+        let second = t0.elapsed();
+        let planted = w.workers.iter().filter_map(|w| w.task.as_ref()).filter(|t| t.key == nf3).collect::<Vec<_>>();
+        assert!(!planted.is_empty() && planted.iter().all(|t| t.san == "planted"));
+        eprintln!("workers/ with 300 live workers: first render {first:?}, second {second:?}");
         done((site, reader), s, dir);
     }
 
