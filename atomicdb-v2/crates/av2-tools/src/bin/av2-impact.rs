@@ -172,7 +172,19 @@ fn main() {
         diet(&v, &candidates, offset, stop, every, keep, &out);
     }
     if a.flag("repair") {
-        repair(&v, &candidates, batch, a.n("repair-batch", 50) as usize, a.n("repair-rows", 2_000) as usize, keep, &out);
+        // `--repair-keys FILE`: repair these keys (hex, one per line; e.g. a
+        // sweep receipt's `pending`) instead of the sample's stale rows.
+        let seeds: Vec<PosId> = match a.get("repair-keys") {
+            Some(p) => std::fs::read_to_string(p)
+                .unwrap_or_else(|e| die(&e.to_string()))
+                .lines()
+                .filter_map(|l| Key::from_hex(l.trim()).ok())
+                .filter_map(|k| v.lookup(&k.fingerprint()))
+                .collect(),
+            None => candidates.clone(),
+        };
+        let from_keys = a.get("repair-keys").is_some();
+        repair(&v, &seeds, if from_keys { usize::MAX } else { batch }, a.n("repair-batch", 50) as usize, a.n("repair-rows", 2_000) as usize, keep, &out);
     }
 }
 
