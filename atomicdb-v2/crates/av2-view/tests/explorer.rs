@@ -163,6 +163,9 @@ impl ViewSource for WithProofs<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
         self.p.entropy_for(self.g, id)
     }
+    fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
+        self.p.row_entropy(self.g, parent, &av2_model::Edge { child, mv })
+    }
     fn serves_entropy(&self) -> bool {
         true
     }
@@ -275,10 +278,17 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         let rows: Vec<f64> = t.rows.iter().map(|x| x.est_bits.unwrap()).collect();
         let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
         for (row, m) in t.rows.iter().zip(moves) {
+            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.unwrap(), "{}: API row vs page row", row.row.uci);
+            // A reply nobody has valued (C's b7b6, and c7c6 valued only by
+            // a claim on its edge) is estimated from this node's eval: its
+            // own page has nothing to price it from.  Every other row is
+            // the child's own value.
+            if ["b7b6", "c7c6"].contains(&row.row.uci.as_str()) {
+                continue;
+            }
             let child = av2_view::query::query(&src, row.row.id, false);
             let child_bits = bits(child.get("entropy_bits"));
             assert_eq!(row.est_bits.unwrap(), child_bits, "{}: row vs the child's own page", row.row.uci);
-            assert_eq!(bits(m.get("entropy_bits")), child_bits, "{}: API row vs the child's block", row.row.uci);
         }
         let want = av2_proof::entropy::internal_bits(attacker, rows.clone());
         if id == r {
@@ -293,12 +303,15 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         let same = (header.is_infinite() && want.is_infinite()) || (header - want).abs() <= 1.0 / 32.0;
         assert!(same, "{id:?}: header {header} vs rows {rows:?} -> {want}");
         if id == c {
-            // The unexplored reply and the claimed one have no eval of
-            // their own: +inf on their rows, on their own pages, and in C.
+            // jean's convention: the unexplored reply takes C's eval (+650),
+            // the claimed one its claim (+1800), on C's rows as in C's H,
+            // which stays finite.
             let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
-            assert_eq!(by_uci("b7b6"), f64::INFINITY);
-            assert_eq!(by_uci("c7c6"), f64::INFINITY);
-            assert_eq!(header, f64::INFINITY);
+            assert!((by_uci("b7b6") - 80_000.0 / 650.0).abs() <= 1.0 / 32.0, "{rows:?}");
+            assert!((by_uci("c7c6") - 80_000.0 / 1_800.0).abs() <= 1.0 / 32.0, "{rows:?}");
+            assert!(header.is_finite(), "{header}");
+            let own = |k| bits(av2_view::query::query(&src, k, false).get("entropy_bits"));
+            assert_eq!((own(c2), own(c3)), (f64::INFINITY, f64::INFINITY), "their own pages have no eval");
         }
     }
 }

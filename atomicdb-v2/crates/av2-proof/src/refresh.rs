@@ -159,12 +159,7 @@ fn leaf_of(n: Node) -> LeafInput {
 }
 
 /// Entropy of a position priced as a leaf: closed by its result, open by
-/// its own eval (`+inf` without one).
-///
-/// It reads the position itself (`ProofGraph::node`), never an edge's
-/// claim or a parent's eval: a position's entropy must be the same number
-/// wherever it is shown (as its own page's header, as a row of each of its
-/// parents, in the API), so it cannot depend on the edge it is reached by.
+/// the eval in `n` (`+inf` without one).
 pub fn leaf_entropy(n: Node, goal: Goal) -> f64 {
     if let Some(h) = entropy::terminal_bits(n.status, goal) {
         return h;
@@ -172,17 +167,48 @@ pub fn leaf_entropy(n: Node, goal: Goal) -> f64 {
     entropy::leaf_bits(goal.attacker_score(n.eval_cp))
 }
 
-/// The entropy a parent reads for one child: the child's row when it has
-/// one, else the child priced as a leaf.  The one definition the
-/// recurrences, the page rows and the API all use ([`Proofs::entropy_for`]).
+/// The entropy the node `parent` reads for its child through `e`: the
+/// child's row when it has one; else the child priced as a leaf by its own
+/// eval (or the claim on the edge when it has no search of its own); else,
+/// for a reply nobody has valued yet, by `parent_eval`, the eval of the
+/// node being computed (jean: "for nodes that weren't searched, use the
+/// eval of the parent").  At the stored resolution.
 ///
-/// [`Proofs::entropy_for`]: crate::maintain::Proofs::entropy_for
-pub fn child_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, row: Option<Row>) -> f64 {
-    match row {
+/// The one definition the recurrences (refresh, rebuild, the entropy pass)
+/// and the move rows of the page and of `api/query` all use
+/// ([`Proofs::row_entropy`]), so a node's entropy is always the min or the
+/// log2-sum of the rows its page shows.
+///
+/// [`Proofs::row_entropy`]: crate::maintain::Proofs::row_entropy
+pub fn child_entropy<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    parent: PosId,
+    parent_eval: Option<i32>,
+    e: &Edge,
+    row: Option<Row>,
+) -> f64 {
+    // An expanded child carries its combined value in its row; any other
+    // child is a leaf, priced from its eval now (its row, if any, holds the
+    // same leaf value without the fallback, so a reply reads the same with
+    // or without a row).
+    if let Some(r) = row.filter(|r| r.expanded) {
+        return entropy::decode(r.h);
+    }
+    let mut n = g.edge_node(parent, e);
+    if n.status == Status::Unknown && n.eval_cp.is_none() {
+        n.eval_cp = parent_eval;
+    }
+    entropy::decode(entropy::encode(leaf_entropy(n, goal)))
+}
+
+/// A position's own entropy, as its own page and its `api/query` block
+/// show it: an expanded position's row, else its own eval priced as a leaf (a position no
+/// engine has valued has nothing to be priced from: `+inf`).
+pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, row: Option<Row>) -> f64 {
+    match row.filter(|r| r.expanded) {
         Some(r) => entropy::decode(r.h),
-        // At the stored resolution, so a position reads the same whether
-        // or not it has a row.
-        None => entropy::decode(entropy::encode(leaf_entropy(g.node(child), goal))),
+        None => entropy::decode(entropy::encode(leaf_entropy(g.node(id), goal))),
     }
 }
 
@@ -229,7 +255,7 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
         let child = child_row(e.child);
         // Display only, and the child's own value even on a cycling edge:
         // the entropy a row shows is the child's, whatever edge leads there.
-        hs.push(child_entropy(g, goal, e.child, child));
+        hs.push(child_entropy(g, goal, id, node.eval_cp, &Edge { child: e.child, mv: e.mv }, child));
         let row = if cycles { None } else { child };
         nums.push(match row {
             Some(r) => (r.pn, r.dn),
@@ -548,7 +574,6 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
     let mut visits: IdMap<u8> = IdMap::default();
     let mut parents: Vec<PosId> = Vec::new();
     let mut buf: Vec<Edge> = Vec::new();
-    let mut edges: Vec<ChildEdge> = Vec::new();
     let mut push_parents = |id: PosId, q: &mut std::collections::VecDeque<PosId>, queued: &mut IdSet, table: &ProofTable| {
         parents.clear();
         g.in_parents(id, &mut parents);
@@ -584,11 +609,9 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
         processed += 1;
         buf.clear();
         g.out_edges(id, &mut buf);
-        edges.clear();
-        edges.extend(buf.iter().map(|e| ChildEdge { mv: e.mv, child: e.child, node: g.edge_node(id, e) }));
         let h = {
             let t: &ProofTable = table;
-            node_entropy(goal, node, edges.iter().map(|e| child_entropy(g, goal, e.child, t.get(e.child))))
+            node_entropy(goal, node, buf.iter().map(|e| child_entropy(g, goal, id, node.eval_cp, e, t.get(e.child))))
         };
         if h != row.h {
             table.set_h(id, h);

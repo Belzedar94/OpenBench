@@ -1379,12 +1379,20 @@ fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
     e.t.set_status(e.a2, Status::Draw);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     assert_eq!(bits(table.get(e.a)), f64::INFINITY);
-    // An unvalued reply is priced by itself, like everywhere it is shown:
-    // no eval, no estimate (+inf), whatever its parent's eval.
+    // An unvalued reply takes the eval of the node being computed, its
+    // parent (+1900 -> 42.1 bits), here and on that node's rows.
     e.t.set_status(e.a2, Status::Unknown);
     e.t.set_eval(e.a2, None);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
+    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
+    assert!((bits(table.get(e.a)) - want).abs() <= 1.0 / 32.0, "{}", bits(table.get(e.a)));
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    let edge = Edge { child: e.a2, mv: moves20()[3] };
+    let row = q.row_entropy(&e.t.g, e.a, &edge).unwrap();
+    assert!((row - 80_000.0 / 1_900.0).abs() <= 1.0 / 32.0, "{row}");
+    // Its own page has nothing to price it from.
+    assert_eq!(q.entropy_for(&e.t.g, e.a2), Some(f64::INFINITY));
 }
 
 /// jean, 2-Dec-2026: a row's entropy must be the child's own, and a node's
@@ -1399,7 +1407,17 @@ fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
         if node.status != Status::Unknown || !r.expanded {
             continue;
         }
-        let rows: Vec<f64> = t_kids(g, id).iter().map(|e| p.entropy_for(g, e.child).unwrap()).collect();
+        let kids = t_kids(g, id);
+        let rows: Vec<f64> = kids.iter().map(|e| p.row_entropy(g, id, e).unwrap()).collect();
+        // A row is the child's own value whenever the child has a row or
+        // an eval of its own (a reply nobody valued is estimated from
+        // this node's eval, which only its parent's page can do).
+        for (e, &row) in kids.iter().zip(&rows) {
+            let own = crate::graph::ProofGraph::node(g, e.child);
+            if p.table(1).unwrap().get(e.child).is_some_and(|r| r.expanded) || own.eval_cp.is_some() || own.status != Status::Unknown {
+                assert_eq!(Some(row), p.entropy_for(g, e.child), "{id:?} -> {:?}", e.child);
+            }
+        }
         let want = crate::entropy::internal_bits(goal.is_or_node(node.black_to_move), rows.clone());
         let have = p.entropy_for(g, id).unwrap();
         let ok = (have.is_infinite() && want.is_infinite()) || (have - want).abs() <= 1.0 / 32.0;

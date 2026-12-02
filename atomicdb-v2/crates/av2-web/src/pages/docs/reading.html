@@ -204,7 +204,7 @@ there instead: the estimated proof nodes until closure, in solver nodes (not
 Stockfish nodes), from a rough entropy H of the proof left (an open position at
 +e cp counts min(200, 80000/e) bits; the attacker takes its cheapest move, the
 defender adds up its unresolved replies): 2^(H &minus; 19.93) millions of nodes.
-&infin; where no proof is expected (eval at or below 0, no eval yet, a draw or a loss). A move's number is that position's own: on its page, the cheapest of its moves when the campaign's side is to move, or all of its unresolved moves added up otherwise. A display-only estimate: it orders and closes
+&infin; where no proof is expected (eval at or below 0, a draw or a loss). A reply with no eval yet is estimated from its parent's eval. Otherwise a move's number is that position's own: on its page, the cheapest of its moves when the campaign's side is to move, or all of its unresolved moves added up otherwise. A display-only estimate: it orders and closes
 nothing. The API gives H itself as <code>entropy_bits</code>.</p>
 
 <h4 id="col-depth">depth</h4>

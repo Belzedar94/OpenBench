@@ -49,6 +49,14 @@ pub trait ViewSource {
         None
     }
 
+    /// The same estimate for the move row `parent -> child` (by `mv`) of
+    /// `parent`'s table: what `parent`'s own estimate is computed from, so a
+    /// reply nobody has valued yet is estimated from `parent`'s eval.  The
+    /// default reads the child's own estimate.
+    fn move_entropy(&self, _parent: PosId, _mv: av2_model::Move, child: PosId) -> Option<f64> {
+        self.proof_entropy(child)
+    }
+
     /// Whether `api/query` carries `entropy_bits` at all: true for a source
     /// backed by the proof tables (the server always is).  A source without
     /// them (the v1 golden replays) answers byte for byte as v1 did.
