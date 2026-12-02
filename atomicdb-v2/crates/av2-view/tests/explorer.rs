@@ -231,7 +231,7 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
     f.edge(a, "e1e2", a3);
     f.edge(a1, "f1f2", a1x);
     f.edge(a1, "g1g2", a1y);
-    for (id, ev) in [(r, 600), (a, 900), (b, 700), (a1, 1_100), (a2, 1_500), (a3, 2_000), (a1x, 1_200), (a1y, 2_500)] {
+    for (id, ev) in [(r, 600), (a, 900), (b, 700), (a1, 1_100), (a2, 300), (a3, 2_000), (a1x, 1_200), (a1y, 2_500)] {
         f.set(id, |c| c.eval_cp = ev);
     }
     for id in [r, a, a1] {
@@ -259,6 +259,15 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             assert_eq!(bits(m.get("entropy_bits")), child_bits, "{}: API row vs the child's block", row.row.uci);
         }
         let want = av2_proof::entropy::internal_bits(attacker, rows.clone());
+        if id == r {
+            // jean's second case: the table is ordered by value, not by
+            // entropy.  Here the top row (A, +900, a hard reply below it)
+            // is not the cheapest: the attacker's H is the min over all
+            // rows, B's (+700), not the top row's.
+            assert_eq!(t.rows[0].row.uci, "a1a2", "A leads by value");
+            assert!(rows[0] > rows[1], "{rows:?}");
+            assert_eq!(header, rows[1]);
+        }
         assert!((header - want).abs() <= 1.0 / 32.0, "{id:?}: header {header} vs rows {rows:?} -> {want}");
     }
 }
