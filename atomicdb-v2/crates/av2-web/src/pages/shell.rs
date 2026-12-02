@@ -508,12 +508,25 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (desc) return n === Infinity ? [0, 0] : [1, -n];
         return n === Infinity ? [1, 0] : [0, n];
       }
+      // data-est is the value the cell shows (log10, one decimal), so two
+      // rows that look tied are tied.  By value, rows of the same score (a
+      // run of the server's order) are ordered by entropy the same way.
+      var byOrd = rows.slice().sort(function (a, b) { return Number(a.dataset.ord) - Number(b.dataset.ord); });
+      var group = {}, g = 0, prev = null;
+      byOrd.forEach(function (r) {
+        var s = r.getAttribute("data-score");
+        if (s === null || s !== prev) g++;
+        prev = s;
+        group[r.dataset.ord] = g;
+      });
       rows.sort(function (a, b) {
-        if (mode === "est") {
-          var ka = key(a), kb = key(b);
-          if (ka[0] !== kb[0]) return ka[0] - kb[0];
-          if (ka[1] !== kb[1]) return ka[1] - kb[1];
+        if (mode === "eval") {
+          var ga = group[a.dataset.ord], gb = group[b.dataset.ord];
+          if (ga !== gb) return ga - gb;
         }
+        var ka = key(a), kb = key(b);
+        if (ka[0] !== kb[0]) return ka[0] - kb[0];
+        if (ka[1] !== kb[1]) return ka[1] - kb[1];
         return Number(a.dataset.ord) - Number(b.dataset.ord);
       });
       tb.dataset.sorted = mode;
@@ -792,5 +805,7 @@ mod est_proof_settings_tests {
         assert!(SETTINGS_START.contains("name=\"settings-movesort\" value=\"est\""));
         assert!(COLUMNS_SCRIPT.contains("atomicdbSortMoves") && COLUMNS_SCRIPT.contains("atomicdb-movesort"));
         assert!(COLUMNS_SCRIPT.contains("data-est") && COLUMNS_SCRIPT.contains("data-entropy-sort"));
+        // By value, a run of equal scores is ordered by entropy.
+        assert!(COLUMNS_SCRIPT.contains("data-score") && COLUMNS_SCRIPT.contains("group[r.dataset.ord]"));
     }
 }
