@@ -281,9 +281,10 @@ fn reply_or_fallback<G: ProofGraph + ?Sized>(
 
 /// The entropy of the expanded open position `id` from its moves:
 ///
-/// - attacker to move: the minimum over its moves that have a value (the
-///   explored defender positions); with none, it stays a leaf priced from
-///   its own best known value, as before it was expanded;
+/// - attacker to move: the minimum of its own leaf estimate (from its best
+///   known value) and its moves that have a value (the explored defender
+///   positions): a White position never exceeds its own estimate, so one
+///   refuted try below cannot make it infinite;
 /// - defender to move: once at least one reply has a search of its own,
 ///   the log2 of the sum of 2^H over its replies (unsearched ones from the
 ///   fallback); before that, no entropy at all: queueing replies changes
@@ -306,9 +307,15 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
     let fallback_cell = std::cell::OnceCell::new();
     let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
     if attacker {
-        let vals: Vec<f64> = edges.iter().filter_map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).collect();
+        // jean, 2-Dec: White minimizes, so one failed try must not make an
+        // unexplored White position infinite: it keeps its own estimate (the
+        // leaf of its best known value, `+inf` only at or below 0, handled
+        // above) and takes an explored Black move only when cheaper.
+        let leaf = leaf_value(g, goal, id, true);
+        let vals: Vec<f64> =
+            edges.iter().filter_map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).chain(leaf).collect();
         if vals.is_empty() {
-            return leaf_value(g, goal, id, true);
+            return None;
         }
         return Some(quantized(entropy::attacker_bits(vals)));
     }

@@ -1344,7 +1344,12 @@ fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
         }
         let have = p.entropy_for(g, id);
         if goal.is_or_node(node.black_to_move) {
-            let vals: Vec<f64> = rows.iter().flatten().copied().collect();
+            // A White position never exceeds its own estimate.
+            let mut vals: Vec<f64> = rows.iter().flatten().copied().collect();
+            if crate::refresh::own_search(g, id) {
+                let known = crate::graph::ProofGraph::known_cp(g, id);
+                vals.push(crate::entropy::decode(crate::entropy::encode(crate::entropy::leaf_bits(goal.attacker_score(known)))));
+            }
             if !vals.is_empty() {
                 assert!(close(have, crate::entropy::attacker_bits(vals.clone())), "{id:?}: {have:?} vs min {vals:?}");
             }
@@ -1431,7 +1436,7 @@ fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
     let mut q = proofs(RefreshConfig::default());
     q.set_table(1, table);
     assert_eq!(q.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
-    assert_eq!(q.entropy_for(&e.t.g, e.root), Some(f64::INFINITY), "A is its only explored move");
+    assert!(close(q.entropy_for(&e.t.g, e.root), 80_000.0 / 900.0), "White keeps its own estimate (+900)");
     e.t.set_eval(e.a2, Some(2_000));
     e.t.set_status(e.a2, Status::Draw);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
@@ -1514,7 +1519,7 @@ fn entropy_follows_the_score_and_skips_unexplored_attacker_moves() {
     p.touch_entropy(&e.t.g, &[e.a]);
     assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.a, mv: moves20()[0] }), Some(f64::INFINITY));
     assert_eq!(p.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(f64::INFINITY), "A is its only explored move");
+    assert!(close(p.entropy_for(&e.t.g, e.root), 80_000.0 / 900.0), "White keeps its own estimate (+900)");
 }
 
 /// jean, 2-Dec-2026: a defender's unsearched reply is priced from the LAST
@@ -1697,7 +1702,7 @@ fn a_single_open_reply_carries_its_value_up() {
 /// becomes +inf even though it has unexplored, promising moves; the +inf
 /// climbs through every Black position above it and reaches the root.
 #[test]
-fn reproduction_509_every_entropy_goes_infinite_in_an_explored_tree() {
+fn reproduction_509_an_explored_tree_stays_finite_with_the_white_cap() {
     let mut t = T::new();
     let m = moves20();
     // A Black position that is +inf: explored, one reply holds for Black.
@@ -1737,16 +1742,16 @@ fn reproduction_509_every_entropy_goes_infinite_in_an_explored_tree() {
     let mut p = proofs(RefreshConfig::default());
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::Below(root), 0);
     p.set_table(1, table);
-    // Under the #509 rules: everything the page shows above the frontier
-    // is +inf (API null), as on production.
+    // With the White cap (jean, 2-Dec: "White's trying to minimize entropy,
+    // so unexplored nodes shouldn't take infinite value by default only
+    // because one try failed"): w1 keeps its own estimate (+490), so 1.e3,
+    // 1.Nf3 and the root stay finite.  Under #509 alone all were +inf.
     assert_eq!(p.entropy_for(&t.g, e1), Some(f64::INFINITY), "one reply holds for Black");
-    assert_eq!(p.entropy_for(&t.g, w1), Some(f64::INFINITY), "its only explored Black move is +inf; e2 (+700) is not counted");
-    assert_eq!(p.entropy_for(&t.g, d_e3), Some(f64::INFINITY));
-    assert_eq!(p.entropy_for(&t.g, d_nf3), Some(f64::INFINITY));
-    assert_eq!(p.entropy_for(&t.g, root), Some(f64::INFINITY), "the root reads null");
+    assert!(close(p.entropy_for(&t.g, w1), 80_000.0 / 490.0), "w1 keeps its own estimate");
+    assert!(close(p.entropy_for(&t.g, d_e3), 80_000.0 / 490.0), "its one open reply");
+    assert!(close(p.entropy_for(&t.g, d_nf3), 80_000.0 / 1_253.0));
+    assert!(close(p.entropy_for(&t.g, root), 80_000.0 / 1_253.0), "the root: min of its own +1176 and its moves");
     let rows: Vec<Option<f64>> = t_kids(&t.g, root).iter().map(|k| p.row_entropy(&t.g, root, k)).collect();
-    assert!(rows.iter().all(|r| *r == Some(f64::INFINITY)), "every row null: {rows:?}");
-    // Under #508 the unexplored e2 counted as a leaf (+700: 114 bits), so
-    // w1, 1.e3 and the root were finite.
-    assert!(crate::entropy::leaf_bits(Some(700)).is_finite());
+    assert!(rows.iter().all(|r| r.is_some_and(f64::is_finite)), "every root row finite: {rows:?}");
+    assert_entropy_invariants(&p, &t.g, &[root, d_e3, w1, e1, e2, d_nf3, x, ex, ux]);
 }
