@@ -16,6 +16,9 @@ pub enum Outcome {
     Queued,
     AlreadyQueued {
         adopted: bool,
+        /// The caller's own waiting request, asked for again, went to the
+        /// front of their queue (promise to bmanbj, 1-Dec-2026).
+        moved: bool,
     },
     AlreadySolved,
     AlreadyAnalyzed {
@@ -43,7 +46,8 @@ impl Outcome {
     pub fn status(&self) -> &'static str {
         match self {
             Outcome::Queued => "queued",
-            Outcome::AlreadyQueued { .. } => "already-queued",
+            Outcome::AlreadyQueued { moved: true, .. } => "moved-to-front",
+            Outcome::AlreadyQueued { moved: false, .. } => "already-queued",
             Outcome::AlreadySolved => "already-solved",
             Outcome::AlreadyAnalyzed { .. } => "already-analyzed",
             Outcome::LadderSpent => "ladder-spent",
@@ -222,6 +226,26 @@ impl QueueState {
         }
     }
 
+    /// A signed-in account asking again for a USER request it already has
+    /// waiting moves it to the front of its own queue, whatever its
+    /// `lifo_queue` preference (promise to bmanbj, 1-Dec-2026).  The same
+    /// write as the bump door (Q-6.37), so replay is unchanged.  `true` when
+    /// it moved; a request already first stays where it is.
+    fn rerequest_to_front(&mut self, id: u64, user: &str) -> bool {
+        let own =
+            self.tasks.get(&id).map(|t| t.source == Source::User && t.requested_by == user && t.state == TState::Pending).unwrap_or(false);
+        if user.is_empty() || !own {
+            return false;
+        }
+        match self.front_of_own_queue(id) {
+            Some(seq) => {
+                self.update_task(id, |t| t.queue_seq = seq);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Q-6.8 `_revive_withdrawn`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn revive_withdrawn(
@@ -366,7 +390,8 @@ impl QueueState {
         id
     }
 
-    /// `_request_rung`.
+    /// `_request_rung`, as the walks below a position call it: a child the
+    /// walk passes over keeps its place in the queue.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_rung(
         &mut self,
@@ -377,6 +402,25 @@ impl QueueState {
         only_if_missing: bool,
         only_unexplored: bool,
         background: bool,
+        now: Ms,
+        env: &dyn QueueEnv,
+    ) -> Outcome {
+        self.request_rung_at(pos, user, route, budget_floor, only_if_missing, only_unexplored, background, false, now, env)
+    }
+
+    /// `_request_rung`.  `to_front`: the position itself was asked for, so
+    /// the caller's own waiting request moves to the front of their queue.
+    #[allow(clippy::too_many_arguments)]
+    fn request_rung_at(
+        &mut self,
+        pos: u64,
+        user: &str,
+        route: &str,
+        budget_floor: Option<u64>,
+        only_if_missing: bool,
+        only_unexplored: bool,
+        background: bool,
+        to_front: bool,
         now: Ms,
         env: &dyn QueueEnv,
     ) -> Outcome {
@@ -448,6 +492,10 @@ impl QueueState {
             TState::Pending => {
                 let adopted = !user.is_empty() && t.requested_by.is_empty() && t.source == Source::User;
                 let promoted = t.source != Source::User;
+                // Theirs before this call, or theirs now by adoption; never
+                // when server work was just promoted, nor when the caller
+                // only joins someone else's request.
+                let own = to_front && !user.is_empty() && !promoted && (t.requested_by == user || adopted);
                 self.update_task(existing, |t| {
                     t.budget = t.budget.max(floor);
                     t.background = merged_background(t.background, background, promoted);
@@ -466,7 +514,8 @@ impl QueueState {
                 if promoted {
                     return Outcome::Queued;
                 }
-                Outcome::AlreadyQueued { adopted }
+                let moved = own && self.rerequest_to_front(existing, user);
+                Outcome::AlreadyQueued { adopted, moved }
             }
             TState::Leased => {
                 if t.budget < floor {
@@ -528,10 +577,10 @@ impl QueueState {
                     });
                 }
                 self.add_requester(existing, user, now, env);
-                Outcome::AlreadyQueued { adopted: false }
+                Outcome::AlreadyQueued { adopted: false, moved: false }
             }
             // Q-6.12: delivered, not applied yet.
-            _ => Outcome::AlreadyQueued { adopted: false },
+            _ => Outcome::AlreadyQueued { adopted: false, moved: false },
         }
     }
 
@@ -577,7 +626,9 @@ impl QueueState {
             self.apply_lifo(existing, &user);
             return Outcome::Queued;
         }
+        let mut moved = false;
         if t.state == TState::Pending {
+            let own = t.source == Source::User && t.requested_by == user;
             self.update_task(existing, |t| {
                 t.budget = t.budget.max(floor);
                 t.source = Source::User;
@@ -587,8 +638,9 @@ impl QueueState {
                 }
             });
             self.add_requester(existing, &user, now, env);
+            moved = own && self.rerequest_to_front(existing, &user);
         }
-        Outcome::AlreadyQueued { adopted: false }
+        Outcome::AlreadyQueued { adopted: false, moved }
     }
 
     /// `request_analysis` (Q-6.22): the breadth swap (Q-7.6 -> Q-7.5) and
@@ -635,7 +687,7 @@ impl QueueState {
                 _ => {}
             }
         }
-        let o = self.request_rung(pos, user, route, budget_floor, only_if_missing, only_unexplored, background, now, env);
+        let o = self.request_rung_at(pos, user, route, budget_floor, only_if_missing, only_unexplored, background, true, now, env);
         if o != Outcome::LadderExhausted {
             return o;
         }
@@ -742,6 +794,21 @@ impl QueueState {
                         self.update_task(id, |t| t.background = false);
                     }
                 }
+                // Asked again from the same address within the hour: the
+                // account's own waiting request still goes to the front.
+                let own: Option<u64> = if r.account.is_empty() {
+                    None
+                } else {
+                    self.live_tasks_of(r.pos)
+                        .iter()
+                        .find(|t| t.state == TState::Pending && t.source == Source::User && t.requested_by == r.account)
+                        .map(|t| t.id)
+                };
+                if let Some(id) = own
+                    && self.rerequest_to_front(id, &r.account)
+                {
+                    return Ok(self.with_then_verify(r, "moved-to-front", detail));
+                }
                 return Ok(self.with_then_verify(r, "already-requested", detail));
             }
         }
@@ -777,7 +844,7 @@ impl QueueState {
                 debug_assert!(self.tx.tasks.is_empty() && self.tx.events.is_empty(), "a walk asked for expansion after a write");
                 return Err(positions.clone());
             }
-            Outcome::AlreadyQueued { adopted: true } => {
+            Outcome::AlreadyQueued { adopted: true, .. } => {
                 detail.insert("adopted".into(), json!(true));
             }
             Outcome::AlreadyAnalyzed { completed_budget } => {
@@ -810,7 +877,7 @@ impl QueueState {
     }
 
     fn with_then_verify(&mut self, r: &RequestReq, status: &str, mut detail: Map<String, Value>) -> RequestOut {
-        if r.then_verify && matches!(status, "queued" | "already-queued" | "already-requested") {
+        if r.then_verify && matches!(status, "queued" | "already-queued" | "moved-to-front" | "already-requested") {
             let ids: Vec<u64> = self.live_tasks_of(r.pos).iter().filter(|t| t.source == Source::User).map(|t| t.id).collect();
             let mut any = false;
             for id in ids {

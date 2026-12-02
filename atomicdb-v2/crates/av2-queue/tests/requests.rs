@@ -454,6 +454,79 @@ fn move_to_front() {
     assert_eq!(h.q.front_of_own_queue(ahead_in_author), Some(-6));
 }
 
+/// Asking again for your own waiting request moves it to the front of your
+/// queue, whatever the `lifo_queue` preference (promise to bmanbj,
+/// 1-Dec-2026), and says so with `moved-to-front`.
+#[test]
+fn asking_again_for_your_own_waiting_request_moves_it_to_the_front() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..3).map(|_| h.pos()).collect();
+    for p in &ps {
+        assert_eq!(h.request("a", *p, |_| {}).status, "queued");
+    }
+    let ids: Vec<u64> = ps.iter().map(|p| live(&h, *p).id).collect();
+    h.advance(2 * HOUR);
+    let before = h.q.clone();
+    let applied =
+        h.apply(Input::Request(RequestReq { now: h.now, account: "a".into(), pos: ps[2], ip: "10.0.0.1".into(), ..Default::default() }));
+    let Output::Request(o) = &applied.output else { panic!("{:?}", applied.output) };
+    assert_eq!(o.status, "moved-to-front");
+    assert!(h.t(ids[2]).queue_seq < h.t(ids[0]).queue_seq && h.t(ids[2]).queue_seq < h.t(ids[1]).queue_seq);
+    assert_eq!(h.t(ids[2]).queue_seq, -1);
+    assert_eq!((h.t(ids[2]).requested_by.as_str(), h.t(ids[2]).backers()), ("a", 0), "still only yours");
+    // The move is an ordinary task delta: replaying the deltas on the state
+    // before rebuilds the same state (H::apply checks it after every input).
+    let mut rebuilt = before;
+    rebuilt.apply_deltas(&applied.deltas);
+    assert_eq!(rebuilt.digest(), h.q.digest());
+    assert_eq!(h.q.live_tasks_of(ps[2]).len(), 1, "no second task");
+
+    assert_eq!(h.request("a", ps[1], |r| r.ip = "2.2.2.2".into()).status, "moved-to-front");
+    assert_eq!(h.t(ids[1]).queue_seq, -2);
+    // Again from the same address within the hour (Q-6.25): still moved.
+    assert_eq!(h.request("a", ps[2], |_| {}).status, "moved-to-front");
+    assert_eq!(h.t(ids[2]).queue_seq, -3);
+    // Already first: stays where it is, with the answers of before.
+    assert_eq!(h.request("a", ps[2], |_| {}).status, "already-requested");
+    assert_eq!(h.request("a", ps[2], |r| r.ip = "3.3.3.3".into()).status, "already-queued");
+    assert_eq!(h.t(ids[2]).queue_seq, -3);
+    assert_eq!(h.serve("w", 3), vec![ids[2], ids[1], ids[0]]);
+}
+
+/// Someone else's waiting request: you join it as before (`already-queued`).
+#[test]
+fn asking_for_someone_elses_waiting_request_still_joins_it() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+    for p in &ps {
+        h.request("a", *p, |_| {});
+    }
+    let own = h.pos();
+    h.request("b", own, |r| r.ip = "7.7.7.7".into());
+    let o = h.request("b", ps[1], |r| r.ip = "7.7.7.7".into());
+    assert_eq!(o.status, "already-queued");
+    assert_eq!(o.detail["backed"], serde_json::json!(true));
+    let t = live(&h, ps[1]);
+    assert_eq!((t.requested_by.as_str(), t.also.clone()), ("a", vec!["b".to_string()]));
+    // An anonymous caller never moves anything.
+    let seq = live(&h, ps[1]).queue_seq;
+    assert_eq!(h.request("", ps[1], |r| r.ip = "8.8.8.8".into()).status, "already-queued");
+    assert_eq!(live(&h, ps[1]).queue_seq, seq);
+}
+
+/// A leased request keeps today's answer.
+#[test]
+fn asking_again_for_your_running_request_keeps_already_queued() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+    for p in &ps {
+        h.request("a", *p, |_| {});
+    }
+    let id = h.lease("w", "m").unwrap();
+    let p = h.t(id).pos;
+    assert_eq!(h.request("a", p, |r| r.ip = "3.3.3.3".into()).status, "already-queued");
+}
+
 /// test_queue_control.py::QueueApiAndLifoTests::test_lifo_places_each_new_request_at_the_front_of_only_its_queue
 /// ::test_switching_lifo_off_leaves_the_next_request_at_the_tail
 #[test]

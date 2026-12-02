@@ -101,6 +101,8 @@ pub fn request_text(status: &str, adopted: bool, ahead: Option<i64>, completed_b
                 format!("In the queue, waiting for a worker...{inline}")
             }
         }
+        // The caller's own waiting request, asked for again (bmanbj, 1-Dec-2026).
+        "moved-to-front" => format!("Moved to the front of your queue, waiting for a worker...{inline}"),
         "already-requested" => "Already requested, waiting...".into(),
         "rate-limited" => "Hourly limit reached, try later".into(),
         "queue-full" => "Queue is full, try later".into(),
@@ -719,10 +721,10 @@ mod client {
             if status == "saturated" {
                 self.show_cascade();
             }
-            if ["queued", "already-queued", "already-requested"].contains(&status.as_str()) {
+            if ["queued", "already-queued", "moved-to-front", "already-requested"].contains(&status.as_str()) {
                 self.live_watch(true);
             }
-            if ["queued", "already-queued", "already-requested", "expanded"].contains(&status.as_str()) {
+            if ["queued", "already-queued", "moved-to-front", "already-requested", "expanded"].contains(&status.as_str()) {
                 self.poll(36);
             } else if status != "already-analyzed" {
                 self.req_disabled.set(false);
@@ -824,6 +826,11 @@ mod tests {
     fn texts_match_v1() {
         assert_eq!(request_text("queued", false, Some(3), 0, "x"), "Queued, waiting for a worker... (~3 ahead)");
         assert_eq!(request_text("already-queued", true, None, 0, "x"), "Moved to your queue, waiting for a worker...");
+        assert_eq!(request_text("moved-to-front", false, None, 0, "x"), "Moved to the front of your queue, waiting for a worker...");
+        assert_eq!(
+            request_text("moved-to-front", true, Some(0), 0, "x"),
+            "Moved to the front of your queue, waiting for a worker... (~0 ahead)"
+        );
         assert_eq!(request_text("already-analyzed", false, None, 512_000_000, "x"), "Already searched to 512.0M");
         assert_eq!(request_text("saturated", false, None, 0, "Request 78\u{d7}128M"), "Request 78\u{d7}128M");
         assert_eq!(request_text("nonsense", false, None, 0, "x"), "Something went wrong");

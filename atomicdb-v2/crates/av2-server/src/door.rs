@@ -104,7 +104,7 @@ pub struct DoorRequestOut {
     pub pos: u64,
     pub seeded: bool,
     pub out: RequestOut,
-    /// `_user_queue_ahead(pos)` for `queued` / `already-queued`.
+    /// `_user_queue_ahead(pos)` for `queued` / `already-queued` / `moved-to-front`.
     pub ahead: Option<usize>,
     pub task: Option<LiveTask>,
 }
@@ -231,7 +231,7 @@ impl PipelineRules {
         let mut req = r.req.clone();
         req.pos = id.0;
         let out = self.request_expanding(g, &req, facts)?;
-        let ahead = if r.req.with_place && matches!(out.status.as_str(), "queued" | "already-queued") {
+        let ahead = if r.req.with_place && matches!(out.status.as_str(), "queued" | "already-queued" | "moved-to-front") {
             let env = GraphEnv::new(&*g);
             self.queue.user_queue_ahead(id.0, r.req.now, &env)
         } else {
@@ -650,8 +650,9 @@ impl PipelineRules {
                     route,
                 });
             } else {
-                let shows_task = matches!(status.as_str(), "already-queued" | "already-requested");
-                let backed = (status == "already-queued").then(|| task.as_ref().map(|t| t.backed).unwrap_or(false));
+                let shows_task = matches!(status.as_str(), "already-queued" | "moved-to-front" | "already-requested");
+                let backed = matches!(status.as_str(), "already-queued" | "moved-to-front")
+                    .then(|| task.as_ref().map(|t| t.backed).unwrap_or(false));
                 skipped.push(ChildEntry {
                     uci: uci.clone(),
                     key: Some(child_key),
@@ -703,7 +704,7 @@ impl PipelineRules {
     }
 
     /// `_api_moves_outcome`'s write: a live request with no line yet takes
-    /// `route` when the call was `queued`, `already-queued` or
+    /// `route` when the call was `queued`, `already-queued`, `moved-to-front` or
     /// `already-requested`; `task` is the reply's copy, updated too.
     fn label_live(
         &mut self,
@@ -715,7 +716,8 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
     ) {
         let Some((id, shown)) = task else { return };
-        if route.is_empty() || !shown.is_empty() || !matches!(status, "queued" | "already-queued" | "already-requested") {
+        if route.is_empty() || !shown.is_empty() || !matches!(status, "queued" | "already-queued" | "moved-to-front" | "already-requested")
+        {
             return;
         }
         let label = Input::LabelRoute { now, task: id, route: route.to_string() };

@@ -375,7 +375,7 @@ pub struct RequestReq {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RequestOut {
-    /// Wire status (`queued`, `already-queued`, ...).
+    /// Wire status (`queued`, `already-queued`, `moved-to-front`, ...).
     pub status: String,
     /// Extra keys merged into the JSON answer (`adopted`, `completed_budget`,
     /// `ahead`, `then_verify`, `retry_after`...).

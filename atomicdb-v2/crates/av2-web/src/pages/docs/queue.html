@@ -137,6 +137,10 @@ place.</p>
 <li><strong>Move to front</strong> serves that request before the rest of
   yours. It takes the place your own first request already held, so nobody
   else's request moves.</li>
+<li>Asking again for a position you already have waiting does the same: the
+  button, ticking it among several moves, or the API moves your request to
+  the front of your queue instead of ignoring it as a duplicate, and says
+  so. A request already first in your queue stays where it is.</li>
 <li><strong>Withdraw</strong> takes back a request you have not been served
   yet. It sits beside Move to front on the position, and on every waiting row
   of your contributor page.</li>

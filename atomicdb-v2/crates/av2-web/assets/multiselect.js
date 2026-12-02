@@ -121,6 +121,11 @@ window.atomicdbMultiSelect = function () {
     const n = name => Number(counts[name]) || 0;
     const parts = [];
     if (n('queued')) { parts.push('Queued ' + n('queued')); }
+    // Your own waiting requests, asked for again, go to the front of
+    // your queue (bmanbj, 1-Dec-2026).
+    if (n('moved-to-front')) {
+      parts.push(n('moved-to-front') + ' moved to the front of your queue');
+    }
     const waiting = n('already-queued') + n('already-requested');
     if (waiting) { parts.push(waiting + ' already in the queue'); }
     // Skipped by a chosen depth: a search that ran already reached it.
@@ -153,7 +158,8 @@ window.atomicdbMultiSelect = function () {
     'queue-full-account': 'You have too many requests waiting',
     'busy': 'Server busy, try again',
   };
-  const IN_FLIGHT = ['queued', 'already-queued', 'already-requested'];
+  const IN_FLIGHT = ['queued', 'already-queued', 'moved-to-front',
+                     'already-requested'];
   function finish(d, offline) {
     sending = false;
     leftOut = 0;   // the next click of the button counts afresh
