@@ -281,10 +281,11 @@ fn reply_or_fallback<G: ProofGraph + ?Sized>(
 
 /// The entropy of the expanded open position `id` from its moves:
 ///
-/// - attacker to move: the minimum of its own leaf estimate (from its best
-///   known value) and its moves that have a value (the explored defender
-///   positions): a White position never exceeds its own estimate, so one
-///   refuted try below cannot make it infinite;
+/// - attacker to move: while some move has no value (an unexplored defender
+///   position), the minimum of its own leaf estimate (from its best known
+///   value) and its moves that have one: it keeps its own estimate, so one
+///   refuted try below cannot make it infinite; once every move has a
+///   value, the cheapest of them (which may exceed the leaf, or be `+inf`);
 /// - defender to move: once at least one reply has a search of its own,
 ///   the log2 of the sum of 2^H over its replies (unsearched ones from the
 ///   fallback); before that, no entropy at all: queueing replies changes
@@ -311,9 +312,19 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
         // unexplored White position infinite: it keeps its own estimate (the
         // leaf of its best known value, `+inf` only at or below 0, handled
         // above) and takes an explored Black move only when cheaper.
-        let leaf = leaf_value(g, goal, id, true);
-        let vals: Vec<f64> =
-            edges.iter().filter_map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).chain(leaf).collect();
+        //
+        // jean, 3-Dec: "Keep it with the parent guess as long as there are
+        // unexplored moves.  If all moves have been explored, then change the
+        // guess."  Once every move of the (complete) move list has a value
+        // (its Black position explored, proven, or at or below 0), the
+        // position is the cheapest of them, above its own estimate if need
+        // be, and `+inf` when none can win.
+        let moves: Vec<Option<f64>> = edges.iter().map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).collect();
+        let explored: Vec<f64> = moves.iter().flatten().copied().collect();
+        if !moves.is_empty() && explored.len() == moves.len() {
+            return Some(quantized(entropy::attacker_bits(explored)));
+        }
+        let vals: Vec<f64> = explored.into_iter().chain(leaf_value(g, goal, id, true)).collect();
         if vals.is_empty() {
             return None;
         }

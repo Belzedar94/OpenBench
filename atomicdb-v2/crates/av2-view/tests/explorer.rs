@@ -324,12 +324,14 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         }
         let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits;
         if attacker {
-            // A White position never exceeds its own estimate: the leaf of
-            // its best known value (the block's score, White's side here).
+            // A White position keeps its own estimate (the leaf of its best
+            // known value: the block's score, White's side here) while some
+            // move has no value; once every move has one, their minimum.
             let mut vals: Vec<f64> = rows.iter().flatten().copied().collect();
-            let score = block.get("score").and_then(av2_view::json::Json::as_int).map(|s| s as i32);
-            let leaf = av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(score)));
-            vals.push(leaf);
+            if rows.iter().any(Option::is_none) {
+                let score = block.get("score").and_then(av2_view::json::Json::as_int).map(|s| s as i32);
+                vals.push(av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(score))));
+            }
             let want = Some(av2_proof::entropy::internal_bits(true, vals));
             assert!(close(header, want), "{id:?}: header {header:?} vs rows {rows:?}");
         } else {

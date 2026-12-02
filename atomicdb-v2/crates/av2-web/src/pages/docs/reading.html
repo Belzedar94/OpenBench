@@ -221,10 +221,11 @@ combined. One reply at &infin; makes the whole position &infin;.</li>
 <li><strong>Black positions are never estimated on their own.</strong> A
 Black position (the defender) has an entropy only once at least one of its
 replies has been searched by an engine; it is then the sum above. Before that it
-shows none. A White position (the attacker) never exceeds its own estimate (the
-formula above, from its own value): it takes the minimum of that estimate and
-its Black positions that have been explored that way, so one refuted try below
-never makes it infinite. So queueing moves changes
+shows none. A White position (the attacker) keeps its own estimate (the formula
+above, from its own value) while it still has unexplored moves, taking an
+explored Black position only when that is cheaper, so one refuted try below
+never makes it infinite. Once every move has been explored, it takes the
+cheapest one, even above its own estimate, and &infin; when no move can win. So queueing moves changes
 nothing until one of them returns a search; values seeded from lines and
 claims on edges don't count as searches.</li>
 <li><strong>Unsearched moves.</strong> Once a position combines its moves, a
