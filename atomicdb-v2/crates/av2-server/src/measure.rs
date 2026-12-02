@@ -268,18 +268,66 @@ pub struct ProofHeadline {
     pub frontier: Option<frontier::DnStats>,
 }
 
-/// Read under the proofs' read lock: the writer refreshes them after it has
-/// published a batch, so while the lock is held the graph stops moving and
-/// the read is not retried for long.
+/// Frontier candidates per graph read of [`proof_headline`]: short, for the
+/// same reason as [`CENSUS_SLICE`] (a row costs a node read and, on the
+/// frontier, a FEN read and a hash, cold pages on a large store).
+pub const FRONTIER_SLICE: usize = 1 << 12;
+
+/// Something that runs a pure closure on a consistent snapshot of the
+/// committed graph, possibly more than once ([`Reader::read`]).
+pub trait GraphReads {
+    fn read_graph<R>(&self, f: &mut dyn FnMut(&dyn GraphRead) -> R) -> R;
+}
+
+impl GraphReads for Reader {
+    fn read_graph<R>(&self, f: &mut dyn FnMut(&dyn GraphRead) -> R) -> R {
+        self.read(|v| f(v))
+    }
+}
+
+/// The root numbers and the frontier statistics of the headline campaign.
+///
+/// Only the root numbers and a copy of the table's frontier candidates
+/// ([`frontier::dn_candidates`], memory only) are taken under the proofs'
+/// read lock.  The graph half of the statistics runs after the lock is
+/// dropped, [`FRONTIER_SLICE`] candidates per graph read: it is a long run
+/// of cold page faults on the mmapped store, and holding the read lock for
+/// it stalled the writer (it takes the write lock after every batch) and,
+/// behind the waiting writer, every request that reads the proofs.  The
+/// pieces may come from different snapshots: these are display numbers, and
+/// with a graph that did not move between them they are the one-pass ones.
 pub fn proof_headline(reader: &Reader, proofs: &SharedProofs) -> ProofHeadline {
-    let p = proofs.read().unwrap_or_else(|e| e.into_inner());
-    reader.read(|v| {
-        let (root_pn, root_dn) = p.headline_numbers(v);
-        let frontier = av2_proof::campaign::headline_campaign(&p.campaigns).and_then(|c| {
-            p.table(c.id).map(|t| frontier::frontier_dn_stats(&ByKey(v), t, c.goal, DN_REPAIR_FLOOR, frontier::PROOF_FRONTIER_SCAN))
-        });
-        ProofHeadline { root_pn, root_dn, frontier }
-    })
+    proof_headline_by(reader, proofs, FRONTIER_SLICE)
+}
+
+pub fn proof_headline_by<R: GraphReads + ?Sized>(reads: &R, proofs: &SharedProofs, slice: usize) -> ProofHeadline {
+    let (root_pn, root_dn, todo) = {
+        let p = proofs.read().unwrap_or_else(|e| e.into_inner());
+        let (root_pn, root_dn) = reads.read_graph(&mut |v| p.headline_numbers(v));
+        let todo =
+            av2_proof::campaign::headline_campaign(&p.campaigns).and_then(|c| p.table(c.id).map(|t| (c.goal, frontier::dn_candidates(t))));
+        (root_pn, root_dn, todo)
+    };
+    let frontier = todo.map(|(goal, c)| {
+        let slice = slice.max(1);
+        let mut scan = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+        for part in c.finite.chunks(slice) {
+            scan.merge(reads.read_graph(&mut |v| {
+                let mut s = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+                s.add_finite(&ByKey(v), part);
+                s
+            }));
+        }
+        for part in c.impossible.chunks(slice) {
+            scan.merge(reads.read_graph(&mut |v| {
+                let mut s = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+                s.add_impossible(&ByKey(v), part);
+                s
+            }));
+        }
+        scan.finish(goal, DN_REPAIR_FLOOR)
+    });
+    ProofHeadline { root_pn, root_dn, frontier }
 }
 
 // ------------------------------------------------------------------ rows
@@ -793,6 +841,114 @@ mod tests {
         // Same value, new status: a change, not a new best.
         assert!(observe(&mut r, 80, "WHITE_WIN", 6));
         assert_eq!((r.best_status.as_str(), r.last_status.as_str(), r.changes), ("UNKNOWN", "WHITE_WIN", 4));
+    }
+
+    // ------------------------------------------------- proof headline lock
+
+    use av2_proof::frontier::{DnScan, DnStats, Saturation};
+    use av2_proof::{Campaign, Goal, PROOF_INFINITY, Proofs, RefreshConfig};
+    use std::cell::RefCell;
+    use std::sync::RwLock;
+
+    /// `n` positions, black to move on the odd ones, every fifth closed;
+    /// rows of every kind: finite, impossible, proved, refuted.
+    fn proof_fixture(n: u64) -> (MemGraph, SharedProofs) {
+        let mut g = MemGraph::new();
+        for i in 0..n {
+            let s = if i % 5 == 4 { Status::WhiteWin } else { Status::Unknown };
+            let mut c = core(s, Closure::Minimax, Proof::Engine, false);
+            c.set_flag(av2_model::record::F_BLACK_TO_MOVE, i % 2 == 1);
+            let fen = format!("fen {i}");
+            g.create(Key::of_canonical_fen(&fen).fingerprint(), Some(&fen), c).unwrap();
+        }
+        let mut p = Proofs::new(vec![Campaign::default_for(1, PosId(0))], RefreshConfig::default());
+        let t = p.table_mut(1).unwrap();
+        for i in 0..n {
+            let row = match i % 7 {
+                5 => av2_proof::Row { pn: 3, dn: PROOF_INFINITY, ..av2_proof::Row::PROVED },
+                6 if i % 2 == 0 => av2_proof::Row::PROVED,
+                6 => av2_proof::Row::REFUTED,
+                _ => av2_proof::Row { pn: 1 + (i * 37) % 11, dn: 1 + (i * 13) % 9, ..av2_proof::Row::PROVED },
+            };
+            t.put(PosId(i), row);
+        }
+        (g, Arc::new(RwLock::new(p)))
+    }
+
+    /// v1's formula, the one `frontier_dn_stats` had before it was split.
+    fn one_pass(g: &MemGraph, p: &Proofs, limit: usize) -> DnStats {
+        let t = p.table(1).unwrap();
+        let saturated = frontier::saturated_open_count(&ByKey(g), t, Saturation::Impossible);
+        let mut dns: Vec<u64> = frontier::frontier_and_rows(&ByKey(g), t, Goal::WhiteWin, limit).iter().map(|r| r.dn).collect();
+        if dns.is_empty() {
+            return DnStats { and_nodes: 0, dn_median: 0, thin: 0, saturated };
+        }
+        dns.sort_unstable();
+        let m = dns.len() / 2;
+        let median = if dns.len() % 2 == 1 { dns[m] } else { (dns[m - 1] + dns[m]) / 2 };
+        let thin = dns.iter().filter(|&&d| d <= DN_REPAIR_FLOOR).count() as u64;
+        DnStats { and_nodes: dns.len() as u64, dn_median: median, thin, saturated }
+    }
+
+    /// Graph reads that record whether the proofs' lock was held during
+    /// each of them (a writer's `try_write` fails while a reader holds it).
+    struct Probe<'a> {
+        g: &'a MemGraph,
+        proofs: &'a SharedProofs,
+        locked: RefCell<Vec<bool>>,
+    }
+
+    impl GraphReads for Probe<'_> {
+        fn read_graph<R>(&self, f: &mut dyn FnMut(&dyn GraphRead) -> R) -> R {
+            self.locked.borrow_mut().push(self.proofs.try_write().is_err());
+            f(self.g)
+        }
+    }
+
+    /// The hourly stall: the frontier scan used to run inside the proofs'
+    /// read lock.  Only the first (root numbers) read may hold it now; every
+    /// scan read runs without it, and the numbers are the one-pass ones.
+    #[test]
+    fn the_proof_headline_scans_the_graph_without_the_proofs_lock() {
+        let (g, proofs) = proof_fixture(300);
+        let probe = Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) };
+        let h = proof_headline_by(&probe, &proofs, 16);
+        let locked = probe.locked.into_inner();
+        assert!(locked.len() > 10, "{locked:?}");
+        assert!(locked[0], "the root numbers are read under the lock");
+        assert!(locked[1..].iter().all(|l| !l), "a scan read held the proofs' lock: {locked:?}");
+
+        let p = proofs.read().unwrap();
+        let want = one_pass(&g, &p, frontier::PROOF_FRONTIER_SCAN);
+        assert!(want.and_nodes > 0 && want.saturated > 0, "{want:?}");
+        assert_eq!(h.frontier, Some(want));
+        let (pn, dn) = p.headline_numbers(&g);
+        assert_eq!((h.root_pn, h.root_dn), (pn, dn));
+        // One read or many: the same numbers.
+        drop(p);
+        let whole = proof_headline_by(&Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) }, &proofs, usize::MAX);
+        assert_eq!(whole, h);
+    }
+
+    /// The scan in pieces keeps the best `limit` rows, the rows one pass
+    /// selects, also when the pieces are trimmed on the way.
+    #[test]
+    fn the_frontier_scan_in_pieces_matches_one_pass() {
+        let (g, proofs) = proof_fixture(5000);
+        let p = proofs.read().unwrap();
+        let c = frontier::dn_candidates(p.table(1).unwrap());
+        for limit in [0, 1, 5, 400, frontier::PROOF_FRONTIER_SCAN] {
+            let mut scan = DnScan::new(limit);
+            for part in c.finite.chunks(97) {
+                let mut s = DnScan::new(limit);
+                s.add_finite(&ByKey(&g), part);
+                scan.merge(s);
+            }
+            scan.add_impossible(&ByKey(&g), &c.impossible);
+            assert_eq!(scan.finish(Goal::WhiteWin, DN_REPAIR_FLOOR), one_pass(&g, &p, limit), "limit {limit}");
+            let t = p.table(1).unwrap();
+            assert_eq!(frontier::frontier_dn_stats(&ByKey(&g), t, Goal::WhiteWin, DN_REPAIR_FLOOR, limit), one_pass(&g, &p, limit));
+        }
     }
 
     #[test]
