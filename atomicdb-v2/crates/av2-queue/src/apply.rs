@@ -40,9 +40,9 @@ impl QueueState {
             },
             Input::Withdraw { now, account, task } => Output::Status { status: self.withdraw(account, *task, *now, env).into() },
             Input::Undo { account, task, .. } => Output::Status { status: self.undo(account, *task, env).into() },
-            Input::ClearQueue { now, account } => {
-                let (withdrawn, handed) = self.clear_own_queue(account, *now, env);
-                Output::Cleared { withdrawn, handed }
+            Input::ClearQueue { now, account, max } => {
+                let (withdrawn, handed, remaining) = self.clear_own_queue(account, *now, *max, env);
+                Output::Cleared { withdrawn, handed, remaining }
             }
             Input::Bump { account, task, .. } => Output::Status { status: self.bump(account, *task).into() },
             Input::SetPref { account, pref, .. } => {

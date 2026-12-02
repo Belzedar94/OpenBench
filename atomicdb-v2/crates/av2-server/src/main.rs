@@ -847,6 +847,21 @@ mod web {
         fn pref(&self, account: &str) -> av2_queue::Pref {
             self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.state.pref(account))).unwrap_or_default()
         }
+
+        /// "Clear my queue": `ClearQueue` inputs of `CLEAR_CHUNK` each
+        /// (`av2_server::queue_clear`).  `Busy` only when the first one
+        /// fails; a later failure comes back as a partial `Cleared`.
+        fn clear_queue(&self, account: &str) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
+            use av2_server::pipeline::{PipelineInput, PipelineOutput};
+            let r = av2_server::queue_clear::clear_in_chunks(account, av2_queue::CLEAR_CHUNK, now_ms, |input| {
+                match self.svc.submit_wait(PipelineInput::Queue(Box::new(input))).map_err(|e| e.to_string())?.output {
+                    PipelineOutput::Queue(o) => Ok(o),
+                    other => Err(format!("unexpected writer output {other:?}")),
+                }
+            })
+            .map_err(av2_web::write::WriteError::Busy)?;
+            Ok(av2_web::write::QueueAnswer::Cleared { withdrawn: r.withdrawn, handed: r.handed, left: r.left, error: r.error })
+        }
     }
 
     impl av2_web::write::SiteWrite for ServiceWrite {
@@ -858,7 +873,8 @@ mod web {
                 QueueWrite::Bump(task) => Input::Bump { now, account, task },
                 QueueWrite::Withdraw(task) => Input::Withdraw { now, account, task },
                 QueueWrite::Undo(task) => Input::Undo { now, account, task },
-                QueueWrite::Clear => Input::ClearQueue { now, account },
+                // In chunks: one input for a whole queue can outgrow a log frame.
+                QueueWrite::Clear => return self.clear_queue(&account),
                 QueueWrite::Lifo(on) => {
                     let mut pref = self.pref(&account);
                     pref.lifo_queue = on;
@@ -902,8 +918,8 @@ mod web {
                 .map_err(|e| WriteError::Busy(e.to_string()))?;
             Ok(match ack.output {
                 av2_server::pipeline::PipelineOutput::Queue(Output::Status { status }) => QueueAnswer::Status(status),
-                av2_server::pipeline::PipelineOutput::Queue(Output::Cleared { withdrawn, handed }) => {
-                    QueueAnswer::Cleared { withdrawn: withdrawn as u64, handed: handed as u64 }
+                av2_server::pipeline::PipelineOutput::Queue(Output::Cleared { withdrawn, handed, remaining }) => {
+                    QueueAnswer::Cleared { withdrawn: withdrawn as u64, handed: handed as u64, left: remaining as u64, error: None }
                 }
                 av2_server::pipeline::PipelineOutput::Queue(Output::Adoption(a)) => {
                     QueueAnswer::Adopted { status: a.status, adopted: a.adopted as u64, dropped: a.dropped as u64 }

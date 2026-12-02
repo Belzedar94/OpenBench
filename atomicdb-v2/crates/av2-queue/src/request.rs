@@ -326,12 +326,18 @@ impl QueueState {
         "restored"
     }
 
-    /// Q-6.20 `clear_own_queue`: `(withdrawn, handed over)`.
-    pub(crate) fn clear_own_queue(&mut self, account: &str, now: Ms, env: &dyn QueueEnv) -> (usize, usize) {
+    /// Q-6.20 `clear_own_queue`: `(withdrawn, handed over, left waiting)`.
+    ///
+    /// `max` bounds how many waiting requests this one input touches (the
+    /// lowest ids first), so a queue of tens of thousands is cleared in
+    /// several inputs whose records each fit a log frame.  Every request
+    /// of `user_by_author` is USER and the account's own, so each one taken
+    /// is either handed over or cancelled: the rest is exactly what is left.
+    pub(crate) fn clear_own_queue(&mut self, account: &str, now: Ms, max: Option<usize>, env: &dyn QueueEnv) -> (usize, usize, usize) {
         if account.is_empty() {
-            return (0, 0);
+            return (0, 0, 0);
         }
-        let mine: Vec<u64> = self
+        let mut mine: Vec<u64> = self
             .idx
             .user_by_author
             .get(account)
@@ -340,6 +346,14 @@ impl QueueState {
             .copied()
             .filter(|id| self.tasks[id].state == TState::Pending)
             .collect();
+        let left = match max {
+            Some(m) if mine.len() > m => {
+                let left = mine.len() - m;
+                mine.truncate(m);
+                left
+            }
+            _ => 0,
+        };
         let (mut handed, mut by_hand, mut cancelled) = (0, 0, 0);
         for &id in &mine {
             if !self.tasks[&id].also.is_empty() {
@@ -360,7 +374,7 @@ impl QueueState {
                 cancelled += 1;
             }
         }
-        (cancelled + by_hand, handed)
+        (cancelled + by_hand, handed, left)
     }
 
     /// Q-6.37 bump door.

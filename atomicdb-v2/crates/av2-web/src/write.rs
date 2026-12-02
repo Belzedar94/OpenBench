@@ -65,9 +65,15 @@ pub enum QueueAnswer {
     /// `cancelled`, `handed-over`, `not-yours` (withdraw); `restored`,
     /// `cannot-restore`, `nothing-to-undo` (undo).
     Status(String),
+    /// "Clear my queue", done in chunks (`av2_queue::CLEAR_CHUNK`).
+    /// `left` > 0 with `error` set: a later chunk failed after the earlier
+    /// ones committed, so only `withdrawn + handed` of
+    /// `withdrawn + handed + left` went (the page says so; never "done").
     Cleared {
         withdrawn: u64,
         handed: u64,
+        left: u64,
+        error: Option<String>,
     },
     /// v1 `backlog.Adoption`: `adopted`, `empty`, `adopted-full`,
     /// `queue-full`, `bad-request`, `sign-in`.

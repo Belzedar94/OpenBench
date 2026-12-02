@@ -11,6 +11,13 @@ pub const MINUTE: Ms = 60 * SECOND;
 pub const HOUR: Ms = 60 * MINUTE;
 pub const DAY: Ms = 24 * HOUR;
 
+/// Waiting requests one "Clear my queue" input withdraws at most (v2 only:
+/// v1 cleared in one transaction).  A withdrawn request logs about 600
+/// bytes of deltas and events (a 40,000-request clear made a 24.5 MB
+/// record, over the 16 MB a log frame holds), so 2,000 stay near 1.2 MB:
+/// more than ten times under the frame even for rows several times larger.
+pub const CLEAR_CHUNK: usize = 2_000;
+
 // ------------------------------------------------------------ lease (Q-2)
 
 /// `views.LEASE_MINUTES` (Q-2.5): a token lease silent this long is recycled.
