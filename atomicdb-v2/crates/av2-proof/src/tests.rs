@@ -1667,9 +1667,9 @@ fn a_single_open_reply_carries_its_value_up() {
     t.edge(a, b, m[0]);
     t.edge(a, other, m[1]);
     t.edge(b, c, m[2]);
-    for i in 3..10 {
+    for &mv in &m[3..10] {
         let won = t.pos(false, Status::WhiteWin, None);
-        t.edge(b, won, m[i]);
+        t.edge(b, won, mv);
     }
     let o1 = t.pos(false, Status::Unknown, Some(1_600));
     t.edge(other, o1, m[10]);
