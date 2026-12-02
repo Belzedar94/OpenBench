@@ -205,7 +205,7 @@ move, for the active proof campaign's side (White today). The estimator was
 designed by jean_heibig. It is measured in bits H: about 2<sup>H</sup> solver
 leaves are left to prove. These are solver nodes, not Stockfish nodes.</p>
 <ul>
-<li><strong>A position nobody has expanded</strong> counts
+<li><strong>A White position nobody has explored below</strong> counts
 H = min(200, 80000/e) bits, where e is its value in centipawns for the
 campaign's side: its score as the table shows it (the backed value, else its
 own eval). +200 gives 200 bits, +1000 gives 80, +2000 gives 40. At e &le; 0 it
@@ -218,11 +218,20 @@ reply must be refuted, so the leaves add up: H = log2(&Sigma; 2<sup>H</sup>)
 over the replies not already proven. Adding 2<sup>H</sup> rather than H keeps
 the total a count of leaves, so it stays additive wherever positions are
 combined. One reply at &infin; makes the whole position &infin;.</li>
-<li><strong>Unexplored moves.</strong> A defender's reply with no value yet
+<li><strong>Black positions are never estimated on their own.</strong> A
+Black position (the defender) has an entropy only once at least one of its
+replies has been searched by an engine; it is then the sum above. Before that it
+shows none. A White position (the attacker) takes the minimum over its Black
+positions that have been explored that way, and stays its own estimate (the
+formula above, from its own value) until one has. So queueing moves changes
+nothing until one of them returns a search; values seeded from lines and
+claims on edges don't count as searches.</li>
+<li><strong>Unsearched moves.</strong> Once a position combines its moves, a
+defender's reply nobody has searched yet
 takes the eval of the last line of the defender's MultiPV analysis: no move
 outside the lines shown is better for the defender than the worst line shown.
 A mate line counts as a near-certain win. Without an analysis, the reply takes
-the defender's own value. An attacker's move with no value yet is ignored,
+the defender's own value. An attacker's move to a Black position nobody has explored is ignored,
 so it never wins the minimum.</li>
 </ul>
 <p><strong>Display.</strong> The cell shows log10 of the estimated solver nodes,
