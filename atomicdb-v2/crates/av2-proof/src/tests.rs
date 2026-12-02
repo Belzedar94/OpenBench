@@ -1621,3 +1621,33 @@ fn queueing_replies_changes_nothing_until_one_is_searched() {
     assert_eq!(q.entropy_for(&t.g, p), pr.entropy_for(&t.g, p));
     assert_eq!(q.entropy_for(&t.g, root), pr.entropy_for(&t.g, root));
 }
+
+/// #509 rollback, 2-Dec-2026: on production every entropy came back null.
+/// A position imported from v1 may carry its eval (and analysis) with no
+/// search weight recorded: it still counts as searched, so its Black parent
+/// is explored and the tree gets finite values.
+#[test]
+fn an_imported_position_with_an_eval_counts_as_searched() {
+    let mut e = entropy_tree();
+    for id in [e.root, e.a, e.a1, e.a2, e.b] {
+        e.t.set_searched(id, false); // no nodes_invested on the record
+    }
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    assert!(crate::refresh::own_search(&e.t.g, e.a1), "an own eval is an own search");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0), "A is explored by its evaluated replies");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}
+
+/// Before the startup rebuild is installed the table is (nearly) empty:
+/// the page still shows finite values, and the header agrees with its rows.
+#[test]
+fn before_the_tables_are_built_the_page_combines_live() {
+    let e = entropy_tree();
+    let p = proofs(RefreshConfig::default());
+    let rows: Vec<Option<f64>> = t_kids(&e.t.g, e.root).iter().map(|k| p.row_entropy(&e.t.g, e.root, k)).collect();
+    assert_eq!(rows, vec![Some(41.0), None], "A combined live, B unexplored");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0), "the min of the rows shown");
+}
