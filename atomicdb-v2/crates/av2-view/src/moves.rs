@@ -172,6 +172,14 @@ pub fn arrow_move_with(rows: &[MoveRow], p: &Pos, blocked: &[&str]) -> Option<St
     (!blocked.contains(&best.as_str())).then_some(best)
 }
 
+/// Whether a reply from `child` lands on a position of the route (the
+/// current position included): the opponent can repeat one ply deeper.
+fn opponent_can_repeat(g: &dyn GraphRead, child: PosId, route: &[PosId]) -> bool {
+    let mut replies: Vec<Edge> = Vec::new();
+    g.children(child, &mut replies);
+    replies.iter().any(|r| route.contains(&r.child))
+}
+
 /// `_child_moves(pos, route_keys)`: the rows, sorted.  `route` is the line
 /// the visitor came by, the position included (empty for the API).
 pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut LineBudget) -> Vec<MoveRow> {
@@ -235,6 +243,19 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             backed_plies = 0;
             walked = false;
             line_value = Some(v);
+        } else if !on_route.is_empty()
+            && status == Status::Unknown
+            && score.is_some_and(|s| s > 0)
+            && opponent_can_repeat(g, c.id, on_route)
+        {
+            // jean, 2-Dec-2026: the line walk follows stored best moves, so
+            // a reply that steps back onto the route was missed when it is
+            // not the child's stored best.  The opponent can take that
+            // repetition, so the move is worth at most 0 to the mover.
+            (score, rank, tier) = (Some(0), 0.0, 2);
+            backed_plies = 0;
+            walked = false;
+            line_value = Some(0);
         }
         let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv);
         let foreign = walked
