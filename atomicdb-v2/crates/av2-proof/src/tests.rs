@@ -1681,3 +1681,72 @@ fn a_single_open_reply_carries_its_value_up() {
     assert_eq!(p.entropy_for(&t.g, a), Some(hc), "the min comes through that move");
     assert_entropy_invariants(&p, &t.g, &[a, b, other, c]);
 }
+
+/// Reproduction of production's "every entropy_bits null" under the #509
+/// rules (2-Dec-2026, rolled back twice).  Shape taken from production's
+/// own answers (public `api/query`, #508 rules): after 1.Nf3 Black has
+/// three open replies, one of which (1...e5) is already +inf under #508,
+/// and the root is finite only through a move (1.e3) whose subtree is
+/// rescued by White positions that still have an unexplored Black move.
+///
+/// The mechanism: a Black position is +inf as soon as one reply is +inf,
+/// and a White position is +inf when every move it counts is +inf.  #508
+/// counted an unexplored Black move as a leaf priced from its own value,
+/// which kept such White positions finite.  #509 counts only explored
+/// Black moves, so a White position whose explored moves are all +inf
+/// becomes +inf even though it has unexplored, promising moves; the +inf
+/// climbs through every Black position above it and reaches the root.
+#[test]
+fn reproduction_509_every_entropy_goes_infinite_in_an_explored_tree() {
+    let mut t = T::new();
+    let m = moves20();
+    // A Black position that is +inf: explored, one reply holds for Black.
+    let lost_black = |t: &mut T| {
+        let d = t.pos(true, Status::Unknown, Some(300));
+        let good = t.pos(false, Status::Unknown, Some(-150));
+        let fine = t.pos(false, Status::Unknown, Some(900));
+        t.edge(d, good, moves20()[0]);
+        t.edge(d, fine, moves20()[1]);
+        d
+    };
+    let root = t.pos(false, Status::Unknown, Some(1_176));
+    // 1.e3: Black's position after it has one open reply, a White position
+    // w1 with one explored (+inf) and one unexplored (+700) Black move.
+    let d_e3 = t.pos(true, Status::Unknown, Some(490));
+    let w1 = t.pos(false, Status::Unknown, Some(490));
+    let e1 = lost_black(&mut t);
+    let e2 = t.pos(true, Status::Unknown, Some(700));
+    t.edge(root, d_e3, m[0]);
+    t.edge(d_e3, w1, m[1]);
+    t.edge(w1, e1, m[2]);
+    t.edge(w1, e2, m[3]);
+    for &mv in &m[4..8] {
+        let won = t.pos(false, Status::WhiteWin, None);
+        t.edge(d_e3, won, mv);
+    }
+    // 1.Nf3: one open reply leads to a White position whose only explored
+    // Black move is +inf (1...e5 on production).
+    let d_nf3 = t.pos(true, Status::Unknown, Some(1_176));
+    let x = t.pos(false, Status::Unknown, Some(1_253));
+    let ex = lost_black(&mut t);
+    let ux = t.pos(true, Status::Unknown, Some(1_253));
+    t.edge(root, d_nf3, m[8]);
+    t.edge(d_nf3, x, m[9]);
+    t.edge(x, ex, m[10]);
+    t.edge(x, ux, m[11]);
+    let mut p = proofs(RefreshConfig::default());
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::Below(root), 0);
+    p.set_table(1, table);
+    // Under the #509 rules: everything the page shows above the frontier
+    // is +inf (API null), as on production.
+    assert_eq!(p.entropy_for(&t.g, e1), Some(f64::INFINITY), "one reply holds for Black");
+    assert_eq!(p.entropy_for(&t.g, w1), Some(f64::INFINITY), "its only explored Black move is +inf; e2 (+700) is not counted");
+    assert_eq!(p.entropy_for(&t.g, d_e3), Some(f64::INFINITY));
+    assert_eq!(p.entropy_for(&t.g, d_nf3), Some(f64::INFINITY));
+    assert_eq!(p.entropy_for(&t.g, root), Some(f64::INFINITY), "the root reads null");
+    let rows: Vec<Option<f64>> = t_kids(&t.g, root).iter().map(|k| p.row_entropy(&t.g, root, k)).collect();
+    assert!(rows.iter().all(|r| *r == Some(f64::INFINITY)), "every row null: {rows:?}");
+    // Under #508 the unexplored e2 counted as a leaf (+700: 114 bits), so
+    // w1, 1.e3 and the root were finite.
+    assert!(crate::entropy::leaf_bits(Some(700)).is_finite());
+}
