@@ -66,6 +66,10 @@ pub struct ExplorerRow {
     /// `pn_h`, `dn_h` (`proof.format_number`), `None` without a `ProofNode`.
     pub pn_h: Option<String>,
     pub dn_h: Option<String>,
+    /// Display-only proof entropy of the move's position, in bits
+    /// (`ViewSource::proof_entropy`): `None` without a campaign, `+inf`
+    /// where no proof is expected.
+    pub est_bits: Option<f64>,
     /// `_line_numbers`: which current engine line of this position the move
     /// heads, 1-based.
     pub line_no: Option<usize>,
@@ -325,6 +329,7 @@ pub fn explorer_table(
     let mut rows: Vec<ExplorerRow> = Vec::with_capacity(base.len());
     for r in base {
         let pn_dn = src.proof_numbers(r.id);
+        let est_bits = src.proof_entropy(r.id);
         let pending = src.pending(r.id);
         let claim_kind = if r.status == Status::Unknown { src.open_claim(r.id) } else { None };
         let line_no = numbers.get(&r.uci).copied();
@@ -342,6 +347,7 @@ pub fn explorer_table(
             dn: pn_dn.map(|x| x.1),
             pn_h: pn_dn.map(|x| text::format_proof_number(Some(x.0))),
             dn_h: pn_dn.map(|x| text::format_proof_number(Some(x.1))),
+            est_bits,
             line_no,
             claim,
             css: move_css(r.status, r.score, win),

@@ -233,6 +233,9 @@ pub struct ApiState {
     pub opening_index: Option<Arc<site::OpeningIndex>>,
     /// The site's shell for the doors' HTML pages (the website, same process).
     pub pages: Option<Arc<dyn site::SitePages>>,
+    /// The proof tables, read only for the display-only entropy of
+    /// `api/query` (`est_proof_mn`, `entropy_bits`); `None`: those are null.
+    pub proofs: Option<av2_proof::SharedProofs>,
 }
 
 impl ApiState {
@@ -258,6 +261,7 @@ impl ApiState {
             secret: String::new(),
             opening_index: None,
             pages: None,
+            proofs: None,
         }
     }
 

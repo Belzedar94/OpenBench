@@ -131,7 +131,7 @@ fn production_root_tests() {
     w.edge(root, nf3, mnf3);
     let mut p = proofs(root);
     let t = p.table_mut(5).unwrap();
-    let row = |pn, dn| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0 };
+    let row = |pn, dn| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0, h: 0 };
     t.put(PosId(root), row(94, 2));
     t.put(PosId(e3), row(119, 1));
     t.put(PosId(nf3), row(475, 1));

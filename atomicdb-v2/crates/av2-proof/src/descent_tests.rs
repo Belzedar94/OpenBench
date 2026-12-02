@@ -322,9 +322,9 @@ fn test_the_descent_follows_the_sticky_primary() {
     let (mb, mh) = (t.mv(), t.mv());
     t.edge(root, best, mb);
     t.edge(root, held, mh);
-    t.table.put(root, Row { pn: 5, dn: 9, expanded: true, selected: mh, born: 0 });
-    t.table.put(best, Row { pn: 5, dn: 1, expanded: false, selected: Move::NONE, born: 0 });
-    t.table.put(held, Row { pn: 8, dn: 1, expanded: false, selected: Move::NONE, born: 0 });
+    t.table.put(root, Row { pn: 5, dn: 9, expanded: true, selected: mh, born: 0, h: 0 });
+    t.table.put(best, Row { pn: 5, dn: 1, expanded: false, selected: Move::NONE, born: 0, h: 0 });
+    t.table.put(held, Row { pn: 8, dn: 1, expanded: false, selected: Move::NONE, born: 0, h: 0 });
     let c = campaign(root, primary_only());
     assert_eq!(t.pn(&c, 0, &[], None, DESCENT_MAX_PLIES).0, Some(held));
     let c = campaign(root, json!({"primary": 0.0, "backup": 1.0, "explore": 0.0}));
@@ -341,7 +341,7 @@ fn production_root_tests() {
     let nf3 = t.pos(P { black: true, eval: Some(812), ..P::default() });
     t.edge(root, e3, me3);
     t.edge(root, nf3, mnf3);
-    let row = |pn, dn| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0 };
+    let row = |pn, dn| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0, h: 0 };
     t.table.put(root, row(94, 2));
     t.table.put(e3, row(119, 1));
     t.table.put(nf3, row(475, 1));

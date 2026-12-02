@@ -411,6 +411,7 @@ The query block (`_query_block`), keys in this order:
 | `history_scope` | `"COUNTERS_AND_REPETITION_IGNORED"` | |
 | `visits` | int | |
 | `nodes` | int | `nodes_invested` |
+| `entropy_bits` | float or null | **prototype, display only**: the proof entropy H for the active campaign's side (log2 of the estimated solver leaves: an open leaf at `+e` cp from the campaign side counts `min(200, 80000/e)`, the attacker takes its cheapest child, the defender `log2(sum 2^H)` over unresolved replies); `null` for +inf (eval at or below 0, a draw or a loss) or without a campaign. Pages show it as estimated proof nodes until closure, `2^(H - 19.93)` millions of solver nodes, converted at render time. It decides no closure, value, priority or selection |
 | `moves` | list | one row per edge of the tree, sorted by value (below) |
 | `analysis` | object or null | the engine's own lines (below); `null` when the position has neither stored lines nor pass history |
 | `opening`, `opening_named_by` | string or null | only with `opening=1` (exactly `"1"`): the last named opening on the canonical line to the position and, when it is a community name, who proposed it |
@@ -435,6 +436,7 @@ absent), keys in this order:
 | `returns` | bool | the move's line comes back and somebody on it leaves the loop |
 | `returns_line` | list of UCI or null | when `returns` |
 | `returns_exit` | object or null | when `returns`: `{"index": int, "uci": str, "score": int or null}` (side to move of this position) |
+| `entropy_bits` | float or null | as in the block, for the child |
 
 Order: by `rank` descending (proven win first, then values clamped to
 `[-9999, 9999]`, unsearched at `-9999.5`, proven loss last; mate distance

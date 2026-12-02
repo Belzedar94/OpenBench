@@ -237,7 +237,7 @@ fn selected(t: &T, root: PosId, numbers: &[(u64, u64)], previous: Option<Move>) 
     let rows: Vec<(PosId, Row)> = children
         .iter()
         .zip(numbers)
-        .map(|(c, &(pn, dn))| (c.child, Row { pn, dn, expanded: false, selected: Move::NONE, born: 0 }))
+        .map(|(c, &(pn, dn))| (c.child, Row { pn, dn, expanded: false, selected: Move::NONE, born: 0, h: 0 }))
         .collect();
     let (c, _) = compute_numbers(
         &t.g,
@@ -305,8 +305,8 @@ fn test_proof_manager__an_and_node_is_not_sticky() {
     let children: Vec<ChildEdge> =
         edges[..2].iter().map(|e| ChildEdge { mv: e.mv, child: e.child, node: crate::graph::ProofGraph::node(&t.g, e.child) }).collect();
     let rows = [
-        (replies[0], Row { pn: 5, dn: 60, expanded: false, selected: Move::NONE, born: 0 }),
-        (replies[1], Row { pn: 5, dn: 30, expanded: false, selected: Move::NONE, born: 0 }),
+        (replies[0], Row { pn: 5, dn: 60, expanded: false, selected: Move::NONE, born: 0, h: 0 }),
+        (replies[1], Row { pn: 5, dn: 30, expanded: false, selected: Move::NONE, born: 0, h: 0 }),
     ];
     let (c, _) = compute_numbers(
         &t.g,
@@ -418,7 +418,7 @@ fn shuttle() -> Shuttle {
 impl Shuttle {
     fn poison(&self, p: &mut Proofs) {
         for (n, s) in [(self.a, "e8f7"), (self.b, "e6d7"), (self.c, "f7e8"), (self.d, "d7e6")] {
-            p.table_mut(1).unwrap().put(n, Row { pn: 1, dn: INF, expanded: true, selected: mv(s), born: 0 });
+            p.table_mut(1).unwrap().put(n, Row { pn: 1, dn: INF, expanded: true, selected: mv(s), born: 0, h: 0 });
         }
     }
     fn seeds(&self) -> Vec<PosId> {
@@ -541,11 +541,11 @@ fn chain_fixture(len: usize) -> (T, PosId, ProofTable) {
     let chain: Vec<PosId> = (0..len).map(|i| t.pos(i % 2 == 0, Status::Unknown, None)).collect();
     t.edge(parent, chain[0], mv("a1a2"));
     let mut table = ProofTable::new();
-    table.put(parent, Row { pn: 1, dn: 1, expanded: false, selected: mv("a1a2"), born: 0 });
-    table.put(chain[0], Row { pn: 1, dn: 1, expanded: false, selected: mv("b1b2"), born: 0 });
+    table.put(parent, Row { pn: 1, dn: 1, expanded: false, selected: mv("a1a2"), born: 0, h: 0 });
+    table.put(chain[0], Row { pn: 1, dn: 1, expanded: false, selected: mv("b1b2"), born: 0, h: 0 });
     for i in 0..len - 1 {
         t.edge(chain[i], chain[i + 1], mv("b1b2"));
-        table.put(chain[i + 1], Row { pn: 1, dn: 1, expanded: false, selected: mv("b1b2"), born: 0 });
+        table.put(chain[i + 1], Row { pn: 1, dn: 1, expanded: false, selected: mv("b1b2"), born: 0, h: 0 });
     }
     t.edge(chain[len - 1], parent, mv("b1b2"));
     (t, parent, table)
@@ -595,7 +595,7 @@ fn test_proof_cycles__the_columns_are_counted_separately() {
 fn test_proof_cycles__a_proved_node_awaiting_its_closure_is_not_an_anomaly() {
     let s = shuttle();
     let mut p = proofs(RefreshConfig::default());
-    p.table_mut(1).unwrap().put(s.c, Row { pn: 0, dn: INF, expanded: true, selected: Move::NONE, born: 0 });
+    p.table_mut(1).unwrap().put(s.c, Row { pn: 0, dn: INF, expanded: true, selected: Move::NONE, born: 0, h: 0 });
     let c = |k| frontier::saturated_open_count(&s.t.g, p.table(1).unwrap(), k);
     assert_eq!((c(Saturation::Dn), c(Saturation::Impossible)), (1, 0));
 }
@@ -711,7 +711,7 @@ fn frontier_order_is_pn_then_key_and_skips_closed_rows() {
     for (i, &id) in ids.iter().enumerate() {
         let pn = [0, 1, 1, 2, 3][i % 5];
         let dn = if i % 7 != 0 { 5 } else { INF };
-        table.put(id, Row { pn, dn, expanded: true, selected: Move::NONE, born: 0 });
+        table.put(id, Row { pn, dn, expanded: true, selected: Move::NONE, born: 0, h: 0 });
     }
     for &id in ids.iter().skip(1).step_by(3) {
         t.set_status(id, Status::WhiteWin);
@@ -929,7 +929,7 @@ fn a_level_reads_updated_rows_but_not_created_ones() {
         t.edge(x, leaf, mv("b1b2"));
         let mut pr = proofs(RefreshConfig { max_plies: 1, ..RefreshConfig::default() });
         if x_has_row {
-            pr.table_mut(1).unwrap().put(x, Row { pn: 77, dn: 77, expanded: true, selected: mv("b1b2"), born: 0 });
+            pr.table_mut(1).unwrap().put(x, Row { pn: 77, dn: 77, expanded: true, selected: mv("b1b2"), born: 0, h: 0 });
         }
         pr.refresh(&t.g, &[p, x], 1, 0.0);
         let r = row(&pr, p).unwrap();
@@ -1204,10 +1204,12 @@ fn property_table_matches_a_plain_map() {
                         expanded: rng.chance(0.5),
                         selected: if rng.chance(0.5) { Move::NONE } else { Move(rng.below(4096) as u16 + 1) },
                         born: rng.below(1000),
+                        h: rng.below(32_000) as u16,
                     },
                 };
                 t.put(id, r);
-                let implicit = r.same_values(&Row::PROVED) || r.same_values(&Row::REFUTED);
+                let implicit = (r.same_values(&Row::PROVED) && r.h == Row::PROVED.h)
+                    || (r.same_values(&Row::REFUTED) && r.h == Row::REFUTED.h);
                 m.insert(id.0, if implicit { Row { born: 0, ..r } } else { r });
             }
         }
@@ -1262,4 +1264,137 @@ fn an_unexpanded_open_position_is_a_leaf_whatever_replies_exist() {
     let (table, _) = crate::rebuild::rebuild(&t.g, &c, gate, crate::rebuild::Scope::Below(root), 0);
     assert_eq!(table.get(x).unwrap().numbers(), (0, INF));
     assert_eq!(table.get(root).unwrap().numbers(), (0, INF));
+}
+
+// ---------------------------------------------------------------- display-only entropy (solver PLAN section 3)
+
+/// root (White) -> A (Black, expanded: a1 +2000, a2 +2000, a3 proven) and
+/// B (Black leaf, +1000).
+struct EntropyTree {
+    t: T,
+    root: PosId,
+    a: PosId,
+    a1: PosId,
+    a2: PosId,
+    a3: PosId,
+    b: PosId,
+}
+
+fn entropy_tree() -> EntropyTree {
+    let mut t = T::new();
+    let root = t.pos(false, Status::Unknown, Some(900));
+    let a = t.pos(true, Status::Unknown, Some(1_900));
+    let b = t.pos(true, Status::Unknown, Some(1_000));
+    let a1 = t.pos(false, Status::Unknown, Some(2_000));
+    let a2 = t.pos(false, Status::Unknown, Some(2_000));
+    let a3 = t.pos(false, Status::WhiteWin, None);
+    let m = moves20();
+    t.edge(root, a, m[0]);
+    t.edge(root, b, m[1]);
+    t.edge(a, a1, m[2]);
+    t.edge(a, a2, m[3]);
+    t.edge(a, a3, m[4]);
+    EntropyTree { t, root, a, a1, a2, a3, b }
+}
+
+fn bits(r: Option<Row>) -> f64 {
+    crate::entropy::decode(r.unwrap().h)
+}
+
+#[test]
+fn entropy_is_computed_by_the_refresh_next_to_the_numbers() {
+    let e = entropy_tree();
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    assert_eq!(bits(row(&p, e.a1)), 40.0, "+2000 -> 40 bits");
+    assert_eq!(bits(row(&p, e.b)), 80.0, "+1000 -> 80 bits");
+    assert_eq!(bits(row(&p, e.a3)), 0.0, "a proven win");
+    // Defender: 2^40 + 2^40, the proven reply left out.
+    assert_eq!(bits(row(&p, e.a)), 41.0);
+    // Attacker: the cheaper child.
+    assert_eq!(bits(row(&p, e.root)), 41.0);
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+}
+
+#[test]
+fn the_rebuild_gives_the_same_entropy() {
+    let e = entropy_tree();
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    assert_eq!(bits(table.get(e.a)), 41.0);
+    assert_eq!(bits(table.get(e.root)), 41.0);
+    let (below, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::Below(e.root), 0);
+    assert_eq!(bits(below.get(e.root)), 41.0);
+}
+
+#[test]
+fn entropy_never_changes_the_numbers() {
+    let e = entropy_tree();
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    for id in [e.root, e.a, e.a1, e.a2, e.a3, e.b] {
+        if let (Some(x), Some(y)) = (row(&p, id), table.get(id)) {
+            assert_eq!(x.numbers(), y.numbers(), "{id:?}");
+        }
+    }
+    // The same rows with every entropy wiped compute the same numbers.
+    let mut q = proofs(RefreshConfig::default());
+    q.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    let ids: Vec<PosId> = q.table(1).unwrap().ids().collect();
+    for id in ids {
+        q.table_mut(1).unwrap().set_h(id, 0);
+    }
+    q.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 2, 0.0);
+    for id in [e.root, e.a] {
+        assert_eq!(row(&p, id).unwrap().numbers(), row(&q, id).unwrap().numbers());
+    }
+}
+
+/// An eval that moves inside one eval band leaves pn/dn as they were, so the
+/// numbers' refresh stops at once; the entropy still reaches the ancestors.
+#[test]
+fn an_eval_change_inside_a_band_still_reaches_the_ancestors() {
+    let mut e = entropy_tree();
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    let before = (row(&p, e.a).unwrap().numbers(), row(&p, e.root).unwrap().numbers());
+    e.t.set_eval(e.a1, Some(1_600));
+    let rep = p.refresh(&e.t.g, &[e.a1], 2, 0.0);
+    assert_eq!(rep.written, 0, "no number changed");
+    assert_eq!((row(&p, e.a).unwrap().numbers(), row(&p, e.root).unwrap().numbers()), before);
+    assert_eq!(bits(row(&p, e.a1)), 50.0, "+1600 -> 50 bits");
+    let want = (50f64.exp2() + 40f64.exp2()).log2();
+    assert!((bits(row(&p, e.a)) - want).abs() <= 1.0 / 64.0, "{}", bits(row(&p, e.a)));
+    assert!((bits(row(&p, e.root)) - want).abs() <= 1.0 / 64.0);
+}
+
+#[test]
+fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
+    let mut e = entropy_tree();
+    e.t.set_eval(e.a2, Some(0));
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
+    assert_eq!(bits(table.get(e.root)), 80.0, "the attacker switches to B");
+    e.t.set_eval(e.a2, Some(2_000));
+    e.t.set_status(e.a2, Status::Draw);
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
+    // An unvalued reply takes its parent's eval (+1900 -> 42.1 bits).
+    e.t.set_status(e.a2, Status::Unknown);
+    e.t.set_eval(e.a2, None);
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
+    assert!((bits(table.get(e.a)) - want).abs() <= 1.0 / 64.0, "{}", bits(table.get(e.a)));
+}
+
+#[test]
+fn a_position_without_a_row_is_priced_as_a_leaf_for_the_page() {
+    let e = entropy_tree();
+    let p = proofs(RefreshConfig::default());
+    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(80.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a3), Some(0.0));
+    assert_eq!(p.entropy_for(&e.t.g, PosId(10_000)), None);
+    let mut off = campaign();
+    off.active = false;
+    assert_eq!(Proofs::new(vec![off], RefreshConfig::default()).entropy_for(&e.t.g, e.b), None);
 }

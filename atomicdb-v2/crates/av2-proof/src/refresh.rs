@@ -24,6 +24,7 @@
 //! itself (with one writer every number the cache holds equals the table's).
 
 use crate::campaign::Campaign;
+use crate::entropy;
 use crate::gate::{GateConfig, GateLog, py_round};
 use crate::graph::{Node, ProofGraph};
 use crate::numbers::{self, Disagreement, Goal, LeafInput, PROOF_MAX_LEAF};
@@ -145,6 +146,9 @@ pub struct Computed {
     pub dn: u64,
     pub expanded: bool,
     pub selected: Move,
+    /// Display-only proof entropy code ([`entropy`]); never read by the
+    /// numbers.
+    pub h: u16,
 }
 
 /// Edges `(parent, move)` whose value comes back into the parent (PN-3.1).
@@ -152,6 +156,39 @@ pub type Cycling = HashSet<(u64, u16)>;
 
 fn leaf_of(n: Node) -> LeafInput {
     LeafInput { black_to_move: n.black_to_move, status: n.status, eval_cp: n.eval_cp }
+}
+
+/// Entropy of a position priced as a leaf: closed by its result, open by
+/// its eval.  An open reply no engine has valued yet (no eval of its own,
+/// no claim on its edge) takes `fallback_cp`, its parent's eval: the
+/// defender's best reply is worth about the parent's value, the others are
+/// at least as good for the attacker, so this never makes the reply look
+/// cheaper than the parent.
+pub fn leaf_entropy(n: Node, goal: Goal, fallback_cp: Option<i32>) -> f64 {
+    if let Some(h) = entropy::terminal_bits(n.status, goal) {
+        return h;
+    }
+    entropy::leaf_bits(goal.attacker_score(n.eval_cp.or(fallback_cp)))
+}
+
+/// Entropy of an expanded open node from its children (each child's row
+/// when it has one and its edge does not cycle back, else its leaf value),
+/// with what `pn` already decides (`pn = 0`: proven, `pn = INF`: refuted).
+pub fn node_entropy(
+    goal: Goal,
+    node: Node,
+    pn: u64,
+    children: &[ChildEdge],
+    child_h: impl Fn(usize, &ChildEdge) -> Option<u16>,
+) -> u16 {
+    if let Some(h) = entropy::bits_from_pn(pn) {
+        return entropy::encode(h);
+    }
+    let bits = children.iter().enumerate().map(|(i, e)| match child_h(i, e) {
+        Some(code) => entropy::decode(code),
+        None => leaf_entropy(e.node, goal, node.eval_cp),
+    });
+    entropy::encode(entropy::internal_bits(goal.is_or_node(node.black_to_move), bits))
 }
 
 /// PN-4.1 `compute_numbers`.
@@ -171,7 +208,8 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     cycling: &Cycling,
 ) -> (Computed, Option<Disagreement>) {
     if let Some((pn, dn)) = numbers::terminal_numbers(node.status, goal) {
-        return (Computed { pn, dn, expanded: false, selected: Move::NONE }, None);
+        let h = entropy::encode(leaf_entropy(node, goal, None));
+        return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, None);
     }
     // An open position whose move list is not complete is a frontier leaf:
     // the replies that happen to exist (requests, links) do not make its
@@ -179,12 +217,15 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     if children.is_empty() || !g.is_expanded(id) {
         let annoyance = gate.full(|| g.gate_row(id));
         let ((pn, dn), why) = numbers::leaf_numbers(leaf_of(node), goal, None, annoyance, true);
-        return (Computed { pn, dn, expanded: false, selected: Move::NONE }, why);
+        let h = entropy::encode(leaf_entropy(node, goal, None));
+        return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, why);
     }
     let mut nums: Vec<(u64, u64)> = Vec::with_capacity(children.len());
+    let mut hs: Vec<Option<u16>> = Vec::with_capacity(children.len());
     for e in children {
         let cycles = !cycling.is_empty() && cycling.contains(&(id.0, e.mv.0));
         let row = if cycles { None } else { child_row(e.child) };
+        hs.push(row.map(|r| r.h));
         nums.push(match row {
             Some(r) => (r.pn, r.dn),
             None => {
@@ -206,7 +247,9 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     } else {
         argmin(&nums, |n| n.1)
     };
-    (Computed { pn, dn, expanded: true, selected: children[index].mv }, None)
+    // Display only: computed from the same child rows, after the numbers.
+    let h = node_entropy(goal, node, pn, children, |i, _| hs[i]);
+    (Computed { pn, dn, expanded: true, selected: children[index].mv, h }, None)
 }
 
 /// `min(range(n), key=lambda i: (v_i, i))`: the first minimum.
@@ -366,6 +409,7 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
     let mut offsets: Vec<usize> = Vec::new();
     let mut propagate: Vec<PosId> = Vec::new();
     let mut parents_buf: Vec<PosId> = Vec::new();
+    let mut h_dirty: Vec<PosId> = Vec::new();
     let mut broke = false;
     while !frontier.is_empty() && rep.plies < cfg.max_plies {
         rep.plies += 1;
@@ -402,7 +446,7 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
                 )
             };
             disagreement_event(ctx, id, why, &mut rep.events);
-            let row = Row { pn: c.pn, dn: c.dn, expanded: c.expanded, selected: c.selected, born: ctx.seq };
+            let row = Row { pn: c.pn, dn: c.dn, expanded: c.expanded, selected: c.selected, born: ctx.seq, h: c.h };
             match old {
                 None => {
                     table.put(id, row);
@@ -411,7 +455,15 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
                     rep.written += 1;
                     propagate.push(id);
                 }
-                Some(o) if o.same_values(&row) => {}
+                Some(o) if o.same_values(&row) => {
+                    // Display only: a new entropy with the same numbers is
+                    // neither a write nor a reason to visit the parents
+                    // here; `propagate_entropy` carries it up afterwards.
+                    if o.h != row.h {
+                        table.set_h(id, row.h);
+                        h_dirty.push(id);
+                    }
+                }
                 Some(o) => {
                     table.put(id, Row { born: o.born, ..row });
                     rep.updated += 1;
@@ -452,6 +504,9 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
     if !broke && !frontier.is_empty() {
         rep.guard = Some(GuardReason::PlyGuard);
     }
+    if !h_dirty.is_empty() {
+        propagate_entropy(g, goal, table, &h_dirty, cfg.max_revisits.saturating_add(1), cfg.max_nodes);
+    }
     if let Some(reason) = rep.guard {
         rep.events.push(ProofEvent::Guard {
             campaign: campaign.name.clone(),
@@ -462,4 +517,73 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
         });
     }
     rep
+}
+
+/// Display only: carry entropy changes that left `pn`/`dn` unchanged up to
+/// the parents (the numbers' refresh stops where the numbers stop changing,
+/// so without this a leaf whose eval moves inside one eval band would never
+/// update its ancestors' entropy).  Writes nothing but `h`, never creates a
+/// row, and never touches the numbers.  Caps: `max_visits` recomputations
+/// per node (cycles), `max_nodes` in total.  Returns the nodes recomputed.
+pub fn propagate_entropy<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    table: &mut ProofTable,
+    changed: &[PosId],
+    max_visits: u8,
+    max_nodes: u64,
+) -> u64 {
+    let mut q: std::collections::VecDeque<PosId> = std::collections::VecDeque::new();
+    let mut queued = IdSet::default();
+    let mut visits: IdMap<u8> = IdMap::default();
+    let mut parents: Vec<PosId> = Vec::new();
+    let mut buf: Vec<Edge> = Vec::new();
+    let mut edges: Vec<ChildEdge> = Vec::new();
+    let mut push_parents = |id: PosId, q: &mut std::collections::VecDeque<PosId>, queued: &mut IdSet, table: &ProofTable| {
+        parents.clear();
+        g.in_parents(id, &mut parents);
+        for &p in parents.iter() {
+            if table.has(p) && queued.insert(p.0) {
+                q.push_back(p);
+            }
+        }
+    };
+    for &c in changed {
+        push_parents(c, &mut q, &mut queued, table);
+    }
+    let mut processed = 0u64;
+    while let Some(id) = q.pop_front() {
+        queued.remove(&id.0);
+        if processed >= max_nodes {
+            break;
+        }
+        let Some(row) = table.get(id) else { continue };
+        // Leaf rows and closed rows do not read their children.
+        if !row.expanded {
+            continue;
+        }
+        let node = g.node(id);
+        if node.status != Status::Unknown {
+            continue;
+        }
+        let v = visits.entry(id.0).or_insert(0);
+        if *v >= max_visits {
+            continue;
+        }
+        *v += 1;
+        processed += 1;
+        buf.clear();
+        g.out_edges(id, &mut buf);
+        edges.clear();
+        edges.extend(buf.iter().map(|e| ChildEdge { mv: e.mv, child: e.child, node: g.edge_node(id, e) }));
+        let h = {
+            let t: &ProofTable = table;
+            node_entropy(goal, node, row.pn, &edges, |_, e| t.get(e.child).map(|r| r.h))
+        };
+        if h != row.h {
+            table.set_h(id, h);
+            push_parents(id, &mut q, &mut queued, table);
+        }
+    }
+    processed
 }

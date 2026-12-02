@@ -199,6 +199,13 @@ the numbers.</p>
 much work is left to prove the campaign's goal from that move (pn) or to refute
 it (dn). Smaller means closer, &infin; means it can no longer be done. They are
 not probabilities. Empty when the campaign has no estimate for that move.</p>
+<p id="col-estproof">Settings &rarr; "Proof column" can show <strong>est. proof</strong>
+there instead: the estimated proof nodes until closure, in solver nodes (not
+Stockfish nodes), from a rough entropy H of the proof left (an open position at
++e cp counts min(200, 80000/e) bits; the attacker takes its cheapest move, the
+defender adds up its unresolved replies): 2^(H &minus; 19.93) millions of nodes.
+&infin; where no proof is expected. A display-only estimate: it orders and closes
+nothing. The API gives H itself as <code>entropy_bits</code>.</p>
 
 <h4 id="col-depth">depth</h4>
 <p>The node budget of the deepest search the move's position has had, or a dash

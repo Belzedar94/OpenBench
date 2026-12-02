@@ -25,6 +25,14 @@ const SUGGEST_COMMENT_MAX: u32 = 280;
 const CAMPAIGN_TITLE_MAX: u32 = 64;
 const CAMPAIGN_NAME_MAX: u32 = 64;
 
+/// The proof column switch (Settings, "Proof column"): pn / dn by default;
+/// with `data-proofcol="est"` the estimate takes its place.  The "pn"
+/// checkbox of "Explorer columns" hides whichever of the two is shown.
+pub const EST_COL_CSS: &str = ".movecols .estcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"] .movecols .estcol{display:table-cell}:root[data-proofcol=\"est\"][data-hidecols~=\"pn\"] .movecols .estcol{display:none}";
+
+/// The "est. proof" column's tooltip: solver nodes, not engine nodes.
+pub const EST_PROOF_TITLE: &str = "Estimated proof nodes until closure (MN = millions of solver nodes, not Stockfish nodes), for the active campaign's side: 2^(H - 19.93) MN from a rough entropy H of the proof left (an open leaf at +e cp counts min(200, 80000/e) bits; the attacker takes its cheapest move, the defender adds up its unresolved replies). A display-only estimate: it orders nothing and closes nothing.";
+
 fn stm_name(white: bool) -> &'static str {
     if white { "White" } else { "Black" }
 }
@@ -193,6 +201,15 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
         view! { <span class="backed-mark light claim-mark" title=tip>{label}</span> }
     });
     let proof = r.proof.map(|(pn, dn)| format!("{} / {}", proof_number(Some(pn)), proof_number(Some(dn)))).unwrap_or_default();
+    // Display only (solver PLAN section 3): never feeds anything else.
+    let est = r.est_bits.map(est_proof_nodes).unwrap_or_else(|| "-".to_string());
+    let est_title = r.est_bits.map(|h| {
+        if h.is_finite() {
+            format!("{EST_PROOF_TITLE} \u{b7} entropy {h:.1} bits")
+        } else {
+            format!("{EST_PROOF_TITLE} \u{b7} no proof expected from here (eval at or below 0, a draw or a loss)")
+        }
+    });
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
         None => ("-".to_string(), None),
@@ -218,6 +235,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
             {eval}
             <td class="dim proofnums">{proof}</td>
             <td class="dim" title=depth_title>{depth}</td>
+            <td class="dim estproof estcol" title=est_title>{est}</td>
         </tr>
     }
 }
@@ -235,6 +253,7 @@ fn offtree_row(m: LegalMove, key: &str, play: &str, multi: bool) -> impl IntoVie
             <td><span class="dim" data-fold="">"-"</span></td>
             <td class="dim proofnums"></td>
             <td class="dim">"-"</td>
+            <td class="dim estproof estcol"></td>
         </tr>
     }
 }
@@ -712,7 +731,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     });
 
     let rows_view = if terminal {
-        view! { <tr><td colspan="6" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
+        view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
         let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, multi)).collect_view();
         let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, multi)).collect_view();
@@ -764,6 +783,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             </div>
             <div>
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
+                <style inner_html=EST_COL_CSS></style>
                 <div class="table-scroll movecols">
                     <table aria-labelledby="moves-heading">
                         <tbody>
@@ -774,6 +794,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                                 {col_head("eval", "eval", None)}
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
                                 {col_head("depth", "depth", Some("The node budget of the deepest search each move's position has had, a dash where none has yet. Hover a cell for its visits."))}
+                                <th class="estcol" title=EST_PROOF_TITLE>"est. proof"</th>
                             </tr>
                             {rows_view}
                         </tbody>
@@ -845,6 +866,44 @@ mod row_chip_tests {
         let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
+    }
+}
+
+#[cfg(test)]
+mod est_proof_tests {
+    use super::*;
+
+    /// The display-only "est. proof" column: a header with its tooltip, the
+    /// row's node count with the entropy in its title, `∞` when no proof is
+    /// expected, a dash without a campaign.
+    #[test]
+    fn the_column_shows_the_estimate() {
+        let r = ChildRow {
+            uci: "e2e4".into(),
+            san: "e4".into(),
+            key: "k".into(),
+            score: Some(1_000),
+            est_bits: Some(40.0),
+            ..Default::default()
+        };
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
+        assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
+        assert!(html.contains(">1.10T</td>"), "{html}");
+        assert!(html.contains("entropy 40.0 bits"), "{html}");
+        let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
+        let html = tree_row(inf, Status::WhiteWin, "w", &[], false).to_html();
+        assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
+        let none = ChildRow { est_bits: None, ..r };
+        let html = tree_row(none, Status::WhiteWin, "w", &[], false).to_html();
+        assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
+
+        let pos = PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
+        let rows = vec![ChildRow { uci: "a1a8".into(), key: "k".into(), est_bits: Some(30.0), ..Default::default() }];
+        let page = render_for(ExplorerView { pos, rows, ..Default::default() }, &[], None).body;
+        assert!(page.contains(">est. proof</th>") && page.contains("not Stockfish nodes"), "{page}");
+        assert!(page.contains(">1.07B</td>"), "{page}");
+        // Hidden by default: pn / dn keeps the place unless Settings switch it.
+        assert!(page.contains(".movecols .estcol{display:none}") && page.contains("data-proofcol"), "{page}");
     }
 }
 

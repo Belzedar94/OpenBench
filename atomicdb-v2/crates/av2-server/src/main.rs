@@ -295,7 +295,7 @@ fn main() {
             let arms = av2_server::selector::Arms::new(sources);
             (av2_server::selector::spawn_with(svc.clone(), cfg, stats.clone(), arms, Arc::new(AtomicBool::new(false))), stats)
         });
-        let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs, people_state));
+        let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs.clone(), people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
@@ -308,7 +308,7 @@ fn main() {
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
-        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending, lander_people);
+        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending, lander_people, proofs.clone());
         #[cfg(not(feature = "api"))]
         if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
@@ -1155,6 +1155,7 @@ mod api_main {
         meta: Option<Arc<av2_projection::MetaReader>>,
         pending: &av2_server::recovery::PendingLandings,
         people: av2_server::people::SharedPeople,
+        proofs: av2_proof::SharedProofs,
     ) -> Option<axum::Router> {
         let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else {
             if !pending.pending.is_empty() {
@@ -1163,6 +1164,8 @@ mod api_main {
             return None;
         };
         let mut st = ApiState::new(svc.clone(), queue);
+        // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
+        st.proofs = Some(proofs);
         // Opening names (query?opening=1, roots): the committed catalogue plus
         // the projection's community layer (--meta).
         let catalogue = arg("--openings").unwrap_or_else(|| "/opt/openbench/atomicdb/data/atomic_openings_v1.json".into());

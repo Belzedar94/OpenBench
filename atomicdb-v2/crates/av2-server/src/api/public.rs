@@ -84,9 +84,18 @@ struct StoreSource<'a> {
     q: &'a QueueState,
     /// Opening names in force (`query?opening=1`), when configured.
     names: Option<&'a av2_view::openings::Catalog>,
+    /// Display-only proof entropy (`api/query`'s `est_proof_mn`,
+    /// `entropy_bits`): nothing else reads it.
+    proofs: Option<&'a av2_proof::Proofs>,
 }
 
 impl ViewSource for StoreSource<'_> {
+    fn proof_entropy(&self, id: PosId) -> Option<f64> {
+        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+    }
+    fn serves_entropy(&self) -> bool {
+        self.proofs.is_some()
+    }
     fn graph(&self) -> &dyn GraphRead {
         self.g
     }
@@ -104,8 +113,11 @@ fn read_view(st: &ApiState, req: &Req) -> Resp {
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
     let names = st.openings.as_ref().map(|o| o.current());
+    // As the site does (`store_site.rs`): the writer publishes the queue copy
+    // before it takes the proofs' write lock, never inside it.
+    let proofs = st.proofs.as_ref().map(|p| p.read().unwrap_or_else(|e| e.into_inner()));
     let answer = st.reader.read(|v| {
-        let src = StoreSource { g: v, q: &q.state, names: names.as_deref() };
+        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: proofs.as_deref() };
         av2_view::api::get(&src, &req.path, &req.query)
     });
     match answer {

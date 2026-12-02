@@ -142,7 +142,7 @@ pub fn analysis_block(g: &dyn GraphRead, p: &Pos) -> Json {
     ])
 }
 /// The API's view of one move row.
-fn api_move(r: &MoveRow, white: bool) -> Json {
+fn api_move(src: &dyn ViewSource, r: &MoveRow, white: bool) -> Json {
     let returns_line = match &r.returning {
         Some(ret) => Json::Arr(ret.ucis.iter().map(|u| Json::str(u.clone())).collect()),
         None => Json::Null,
@@ -155,7 +155,7 @@ fn api_move(r: &MoveRow, white: bool) -> Json {
         ]),
         None => Json::Null,
     };
-    Json::Obj(vec![
+    let mut row = vec![
         ("uci".into(), Json::str(r.uci.clone())),
         ("status".into(), Json::str(r.status.v1())),
         ("closure".into(), opt_v1_closure(r.closure)),
@@ -172,7 +172,21 @@ fn api_move(r: &MoveRow, white: bool) -> Json {
         ("returns".into(), Json::Bool(r.returns)),
         ("returns_line".into(), returns_line),
         ("returns_exit".into(), returns_exit),
-    ])
+    ];
+    if src.serves_entropy() {
+        row.push(("entropy_bits".into(), entropy_bits(src, r.id)));
+    }
+    Json::Obj(row)
+}
+
+/// Display-only proof entropy of `id` in bits (`ViewSource::proof_entropy`),
+/// `null` at +inf or without a campaign.  A prototype for crawlers choosing
+/// between branches; it changes no closure, value, priority or selection.
+fn entropy_bits(src: &dyn ViewSource, id: PosId) -> Json {
+    match src.proof_entropy(id).filter(|h| h.is_finite()) {
+        Some(h) => Json::Float(h),
+        None => Json::Null,
+    }
 }
 
 fn score_of(p: &Pos) -> Json {
@@ -189,7 +203,7 @@ pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Js
     let white = p.white_to_move();
     let rows = child_moves(src, p, &[], budget);
     let best = if p.core.closure() == Closure::Terminal { None } else { arrow_move(&rows, p) };
-    Json::Obj(vec![
+    let mut block = vec![
         ("fen".into(), Json::str(p.fen.clone())),
         ("key".into(), Json::str(p.key.clone())),
         ("status".into(), Json::str(p.core.status().v1())),
@@ -203,9 +217,14 @@ pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Js
         ("history_scope".into(), Json::str("COUNTERS_AND_REPETITION_IGNORED")),
         ("visits".into(), Json::Int(p.ext.visits as i64)),
         ("nodes".into(), Json::Int(p.ext.nodes_invested as i64)),
-        ("moves".into(), Json::Arr(rows.iter().map(|r| api_move(r, white)).collect())),
+        ("moves".into(), Json::Arr(rows.iter().map(|r| api_move(src, r, white)).collect())),
         ("analysis".into(), analysis_block(g, p)),
-    ])
+    ];
+    if src.serves_entropy() {
+        // After `nodes`, before `moves`.
+        block.insert(13, ("entropy_bits".into(), entropy_bits(src, p.id)));
+    }
+    Json::Obj(block)
 }
 
 /// `api_query`'s body: the block, plus the opening when asked (`opening=1`).

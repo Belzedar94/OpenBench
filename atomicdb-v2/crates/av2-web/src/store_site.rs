@@ -835,6 +835,12 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
     fn proof_numbers(&self, id: PosId) -> Option<(u64, u64)> {
         self.proofs.and_then(|p| p.numbers_for(&[id]).into_iter().next().flatten())
     }
+    fn proof_entropy(&self, id: PosId) -> Option<f64> {
+        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+    }
+    fn serves_entropy(&self) -> bool {
+        self.proofs.is_some()
+    }
     fn open_claim(&self, id: PosId) -> Option<av2_view::source::ClaimKind> {
         self.claims.and_then(|f| f(id))
     }
@@ -1001,6 +1007,7 @@ impl SiteRead for StoreSite {
                     returns: m.returns,
                     own_search: (m.nodes_invested > 0).then_some(m.point.map(|p| (p, m.nodes_invested))).flatten(),
                     proof: r.pn.zip(r.dn),
+                    est_bits: r.est_bits,
                     searched_nodes: m.searched_nodes,
                     visits: m.visits.max(0) as u64,
                     pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),

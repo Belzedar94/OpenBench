@@ -18,6 +18,7 @@
 //! | [`descent`] | PN-6 df-pn descent, PN-9 value walker |
 //! | [`rebuild`] | startup rebuild and the lazy (per-epoch) alternative |
 //! | [`priority`] | PRI-1.2 to PRI-1.6, PRI-2.1, PRI-2.3 |
+//! | [`entropy`] | display-only proof entropy (solver PLAN section 3), next to pn/dn |
 //!
 //! The crate reads the graph through [`graph::ProofGraph`], implemented for
 //! every `av2_model::GraphRead`; it does not depend on `av2-rules`.
@@ -25,6 +26,7 @@
 pub mod campaign;
 pub mod clamp;
 pub mod descent;
+pub mod entropy;
 pub mod frontier;
 pub mod gate;
 pub mod graph;
