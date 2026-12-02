@@ -237,16 +237,38 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
     for id in [r, a, a1] {
         f.set(id, |c| c.set_flag(F_EXPANDED, true));
     }
+    // jean's hint: the mismatches sat under unexplored defender replies.  C
+    // has a searched reply, an unexplored one (no eval, no row, never
+    // seeded) and one valued only by a claim on its edge.  All three are
+    // priced by the one rule, their own eval, on the rows as in C's H.
+    let c = f.pos("C b - - 0 1");
+    let c1 = f.pos("C1 w - - 0 1");
+    let c2 = f.pos("C2 w - - 0 1");
+    let c3 = f.pos("C3 w - - 0 1");
+    f.edge(r, "h1h2", c);
+    f.edge(c, "a7a6", c1);
+    f.edge(c, "b7b6", c2);
+    f.edge(c, "c7c6", c3);
+    f.set(c, |x| {
+        x.eval_cp = 650;
+        x.set_flag(F_EXPANDED, true);
+    });
+    f.set(c1, |x| x.eval_cp = 1_600);
+    {
+        use av2_model::GraphWrite;
+        f.g.set_claims_on_edges(true).unwrap();
+        f.g.put_claim(c, av2_model::Move::parse("c7c6").unwrap(), 1_800).unwrap();
+    }
     let campaign = av2_proof::Campaign::default_for(1, r);
     let mut p = av2_proof::Proofs::new(vec![campaign], av2_proof::RefreshConfig::default());
-    p.refresh(&f.g, &[a1x, a1y, a2, a3, b], 1, 0.0);
+    p.refresh(&f.g, &[a1x, a1y, a2, a3, b, c1], 1, 0.0);
     // An eval inside its band moves after the first refresh.
     f.set(a1y, |c| c.eval_cp = 1_700);
     p.refresh(&f.g, &[a1y], 2, 0.0);
     let g: &dyn GraphRead = &f.g;
     let src = WithProofs { g, p };
     let bits = |j: Option<&av2_view::json::Json>| j.and_then(num).unwrap_or(f64::INFINITY);
-    for (id, attacker) in [(r, true), (a, false), (a1, true)] {
+    for (id, attacker) in [(r, true), (a, false), (a1, true), (c, false)] {
         let t = explorer_table(&src, id, None, Some(vec![]), &mut LineBudget::per_table());
         let block = av2_view::query::query(&src, id, false);
         let header = bits(block.get("entropy_bits"));
@@ -268,6 +290,15 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             assert!(rows[0] > rows[1], "{rows:?}");
             assert_eq!(header, rows[1]);
         }
-        assert!((header - want).abs() <= 1.0 / 32.0, "{id:?}: header {header} vs rows {rows:?} -> {want}");
+        let same = (header.is_infinite() && want.is_infinite()) || (header - want).abs() <= 1.0 / 32.0;
+        assert!(same, "{id:?}: header {header} vs rows {rows:?} -> {want}");
+        if id == c {
+            // The unexplored reply and the claimed one have no eval of
+            // their own: +inf on their rows, on their own pages, and in C.
+            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
+            assert_eq!(by_uci("b7b6"), f64::INFINITY);
+            assert_eq!(by_uci("c7c6"), f64::INFINITY);
+            assert_eq!(header, f64::INFINITY);
+        }
     }
 }
