@@ -743,6 +743,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         view! { <details><summary>"raw engine output (last analysis)"</summary><div class="raw">{raw_lines}</div></details> }
     });
 
+    // bmanbj: "sort by entropy" from the side to move: the attacker wants
+    // the cheapest proof first, the defender the hardest (no estimate first).
+    let entropy_sort = if e.entropy_attacker == Some(false) { "desc" } else { "asc" };
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
@@ -798,7 +801,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
                 <div class="table-scroll movecols">
-                    <table aria-labelledby="moves-heading">
+                    <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
                         <tbody>
                             <tr>
                                 <th style=multi.then_some("min-width:3rem;box-sizing:content-box")></th>
@@ -912,7 +915,12 @@ mod est_proof_tests {
 
         let pos = PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
         let rows = vec![ChildRow { uci: "a1a8".into(), key: "k".into(), est_bits: Some(30.0), ..Default::default() }];
-        let page = render_for(ExplorerView { pos, rows, ..Default::default() }, &[], None).body;
+        let page = render_for(ExplorerView { pos: pos.clone(), rows: rows.clone(), ..Default::default() }, &[], None).body;
+        // bmanbj: by entropy, the attacker sorts ascending, the defender
+        // descending (the client-side sort reads the table's attribute).
+        assert!(page.contains("data-entropy-sort=\"asc\""), "{page}");
+        let defender = render_for(ExplorerView { pos, rows, entropy_attacker: Some(false), ..Default::default() }, &[], None).body;
+        assert!(defender.contains("data-entropy-sort=\"desc\""), "{defender}");
         assert!(
             page.contains("entropy") && page.contains("#col-estproof") && page.contains("aria-label=\"About the entropy column\""),
             "{page}"

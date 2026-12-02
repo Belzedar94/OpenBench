@@ -349,6 +349,7 @@ impl SiteRead for FixtureSite {
                 p.legal.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect()
             },
             line_top_key: None,
+            entropy_attacker: None,
             line,
             line_from_root,
             request: RequestState {

@@ -279,6 +279,10 @@ pub struct ExplorerView {
     pub parents: Vec<ParentLink>,
     pub request: RequestState,
     pub live: Option<LiveRequest>,
+    /// The active campaign's target side is to move here (the attacker):
+    /// the "sort by entropy" order (ascending for the attacker, descending
+    /// for the defender).  `None` without a campaign (ascending).
+    pub entropy_attacker: Option<bool>,
 }
 
 // ---------------------------------------------------------------- roots

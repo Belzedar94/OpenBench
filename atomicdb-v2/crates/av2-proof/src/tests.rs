@@ -1542,3 +1542,30 @@ fn the_last_multipv_line_value() {
     assert_eq!(last_line_cp(&serde_json::json!([])), None);
     assert_eq!(last_line_cp(&serde_json::json!({"x": 1})), None);
 }
+
+/// jean, 2-Dec-2026 (rnbNk2r/... w: the block said 22.78 over rows from
+/// 24.06): the writer changes backed values after the cascade without a
+/// proof refresh, and the entropy reads them.  A node's stored entropy then
+/// sits below its live rows until `touch_entropy` recomputes it.
+#[test]
+fn a_backed_change_without_a_refresh_is_caught_by_touch_entropy() {
+    let mut e = entropy_tree();
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    // A (Black to move) combines its rows.
+    let rows_sum =
+        |p: &Proofs, g: &MemGraph| crate::entropy::internal_bits(false, t_kids(g, e.a).iter().map(|k| p.row_entropy(g, e.a, k).unwrap()));
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(rows_sum(&p, &e.t.g)));
+    // a1's backed value drops to +500 (the ascent writes it after the
+    // cascade); no proof refresh is asked for.
+    let mut c = e.t.g.core(e.a1);
+    c.backed_eval = 500;
+    e.t.g.put_core(e.a1, c).unwrap();
+    let live = rows_sum(&p, &e.t.g);
+    let stored = p.entropy_for(&e.t.g, e.a).unwrap();
+    assert!(stored < live - 1.0, "the stale node sits below its rows: {stored} < {live}");
+    // The writer's record of the batch: a1's core changed.
+    p.touch_entropy(&e.t.g, &[e.a1]);
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(rows_sum(&p, &e.t.g)));
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}

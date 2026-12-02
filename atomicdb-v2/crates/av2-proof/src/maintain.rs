@@ -95,6 +95,26 @@ impl Proofs {
         total
     }
 
+    /// Display only: refresh the entropy of the positions whose entropy
+    /// inputs a batch changed without asking for a numbers refresh (backed
+    /// values, analyses, claims: the writer records them), every active
+    /// campaign, after [`Proofs::after_batch`].  Writes nothing but `h`.
+    pub fn touch_entropy<G: ProofGraph + ?Sized>(&mut self, g: &G, touched: &[PosId]) -> u64 {
+        if touched.is_empty() {
+            return 0;
+        }
+        let mut seen = IdSet::default();
+        let touched: Vec<PosId> = touched.iter().copied().filter(|t| seen.insert(t.0)).collect();
+        let (visits, nodes) = (self.cfg.max_revisits.saturating_add(1), self.cfg.max_nodes);
+        let order: Vec<usize> = active_campaigns(&self.campaigns).iter().map(|c| self.index(c.id).unwrap()).collect();
+        let mut done = 0;
+        for i in order {
+            let goal = self.campaigns[i].goal;
+            done += crate::refresh::touch_entropy(g, goal, &mut self.tables[i], &touched, visits, nodes);
+        }
+        done
+    }
+
     /// PN-4.6 `root_numbers`: the root's row, else its leaf numbers (never logs).
     pub fn root_numbers<G: ProofGraph + ?Sized>(&self, g: &G, campaign_id: u32) -> Option<(u64, u64)> {
         let i = self.index(campaign_id)?;
