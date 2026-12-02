@@ -138,12 +138,12 @@ for m in maint-v1 maint-v2; do
   check "$m: OpenBench POST untouched"        "v1" "$(backend POST /api/build/)"
 done
 
-# The API rate limit and its JSON 429 (10 r/s, burst 100), in mode v2.
+# The API rate limit and its JSON 429 (20 r/s, burst 100), in mode v2.
 switch v2
 codes=$(for i in $(seq 1 160); do status GET "/atomicdb/api/query?fen=$i"; echo; done | sort | uniq -c | tr '\n' ' ')
 case "$codes" in *429*) echo "ok   rate limit answers 429 ($codes)";; *) echo "FAIL rate limit: $codes"; fail=1;; esac
 sleep 11
-check "429 body is the JSON one" "rate-limited" "$(for i in $(seq 1 130); do curl "${H[@]}" "$base/atomicdb/api/roots" ; echo; done | python3 -c '
+check "429 body is the JSON one" "rate-limited" "$(for i in $(seq 1 300); do curl "${H[@]}" "$base/atomicdb/api/roots" ; echo; done | python3 -c '
 import json, sys
 seen = ""
 for line in sys.stdin:
