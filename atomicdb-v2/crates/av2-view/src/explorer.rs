@@ -329,7 +329,7 @@ pub fn explorer_table(
     let mut rows: Vec<ExplorerRow> = Vec::with_capacity(base.len());
     for r in base {
         let pn_dn = src.proof_numbers(r.id);
-        let est_bits = src.proof_entropy(r.id);
+        let est_bits = src.move_entropy(id, r.mv, r.id);
         let pending = src.pending(r.id);
         let claim_kind = if r.status == Status::Unknown { src.open_claim(r.id) } else { None };
         let line_no = numbers.get(&r.uci).copied();

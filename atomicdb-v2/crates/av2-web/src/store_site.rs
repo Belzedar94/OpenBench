@@ -838,6 +838,9 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
         self.proofs.and_then(|p| p.entropy_for(self.g, id))
     }
+    fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
+        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+    }
     fn serves_entropy(&self) -> bool {
         self.proofs.is_some()
     }

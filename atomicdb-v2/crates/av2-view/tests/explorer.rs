@@ -163,6 +163,9 @@ impl ViewSource for WithProofs<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
         self.p.entropy_for(self.g, id)
     }
+    fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
+        self.p.row_entropy(self.g, parent, &av2_model::Edge { child, mv })
+    }
     fn serves_entropy(&self) -> bool {
         true
     }
@@ -207,4 +210,108 @@ fn the_entropy_column_and_the_api_fields() {
     assert!(body.get("est_proof_mn").is_none() && ma.get("est_proof_mn").is_none(), "only entropy_bits is served");
     let plain = av2_view::query::query(&Bare(&f.g), r, false);
     assert!(plain.get("entropy_bits").is_none(), "a source without proof tables answers as v1");
+}
+
+/// jean, 2-Dec-2026 (1...f5 showed 1.2e26 while the position after it
+/// showed 1.4e30 on its best row): through the page's table and the API,
+/// a row's entropy is the child's own (its page header / query block), an
+/// attacker's is the min of its rows, a defender's the log2-sum of its rows.
+#[test]
+fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
+    let mut f = Fixture::new();
+    let r = f.pos("R w - - 0 1");
+    let a = f.pos("A b - - 0 1");
+    let b = f.pos("B b - - 0 1");
+    let a1 = f.pos("A1 w - - 0 1");
+    let a2 = f.pos("A2 w - - 0 1");
+    let a3 = f.pos("A3 w - - 0 1");
+    let a1x = f.pos("A1X b - - 0 1");
+    let a1y = f.pos("A1Y b - - 0 1");
+    f.edge(r, "a1a2", a);
+    f.edge(r, "b1b2", b);
+    f.edge(a, "c1c2", a1);
+    f.edge(a, "d1d2", a2);
+    f.edge(a, "e1e2", a3);
+    f.edge(a1, "f1f2", a1x);
+    f.edge(a1, "g1g2", a1y);
+    for (id, ev) in [(r, 600), (a, 900), (b, 700), (a1, 1_100), (a2, 300), (a3, 2_000), (a1x, 1_200), (a1y, 2_500)] {
+        f.set(id, |c| c.eval_cp = ev);
+    }
+    for id in [r, a, a1] {
+        f.set(id, |c| c.set_flag(F_EXPANDED, true));
+    }
+    // jean's hint: the mismatches sat under unexplored defender replies.  C
+    // has a searched reply, an unexplored one (no eval, no row, never
+    // seeded) and one valued only by a claim on its edge.  All three are
+    // priced by the one rule, their own eval, on the rows as in C's H.
+    let c = f.pos("C b - - 0 1");
+    let c1 = f.pos("C1 w - - 0 1");
+    let c2 = f.pos("C2 w - - 0 1");
+    let c3 = f.pos("C3 w - - 0 1");
+    f.edge(r, "h1h2", c);
+    f.edge(c, "a7a6", c1);
+    f.edge(c, "b7b6", c2);
+    f.edge(c, "c7c6", c3);
+    f.set(c, |x| {
+        x.eval_cp = 650;
+        x.set_flag(F_EXPANDED, true);
+    });
+    f.set(c1, |x| x.eval_cp = 1_600);
+    {
+        use av2_model::GraphWrite;
+        f.g.set_claims_on_edges(true).unwrap();
+        f.g.put_claim(c, av2_model::Move::parse("c7c6").unwrap(), 1_800).unwrap();
+    }
+    let campaign = av2_proof::Campaign::default_for(1, r);
+    let mut p = av2_proof::Proofs::new(vec![campaign], av2_proof::RefreshConfig::default());
+    p.refresh(&f.g, &[a1x, a1y, a2, a3, b, c1], 1, 0.0);
+    // An eval inside its band moves after the first refresh.
+    f.set(a1y, |c| c.eval_cp = 1_700);
+    p.refresh(&f.g, &[a1y], 2, 0.0);
+    let g: &dyn GraphRead = &f.g;
+    let src = WithProofs { g, p };
+    let bits = |j: Option<&av2_view::json::Json>| j.and_then(num).unwrap_or(f64::INFINITY);
+    for (id, attacker) in [(r, true), (a, false), (a1, true), (c, false)] {
+        let t = explorer_table(&src, id, None, Some(vec![]), &mut LineBudget::per_table());
+        let block = av2_view::query::query(&src, id, false);
+        let header = bits(block.get("entropy_bits"));
+        let rows: Vec<f64> = t.rows.iter().map(|x| x.est_bits.unwrap()).collect();
+        let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
+        for (row, m) in t.rows.iter().zip(moves) {
+            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.unwrap(), "{}: API row vs page row", row.row.uci);
+            // A reply nobody has valued (C's b7b6, and c7c6 valued only by
+            // a claim on its edge) is estimated from this node's eval: its
+            // own page has nothing to price it from.  Every other row is
+            // the child's own value.
+            if ["b7b6", "c7c6"].contains(&row.row.uci.as_str()) {
+                continue;
+            }
+            let child = av2_view::query::query(&src, row.row.id, false);
+            let child_bits = bits(child.get("entropy_bits"));
+            assert_eq!(row.est_bits.unwrap(), child_bits, "{}: row vs the child's own page", row.row.uci);
+        }
+        let want = av2_proof::entropy::internal_bits(attacker, rows.clone());
+        if id == r {
+            // jean's second case: the table is ordered by value, not by
+            // entropy.  Here the top row (A, +900, a hard reply below it)
+            // is not the cheapest: the attacker's H is the min over all
+            // rows, B's (+700), not the top row's.
+            assert_eq!(t.rows[0].row.uci, "a1a2", "A leads by value");
+            assert!(rows[0] > rows[1], "{rows:?}");
+            assert_eq!(header, rows[1]);
+        }
+        let same = (header.is_infinite() && want.is_infinite()) || (header - want).abs() <= 1.0 / 32.0;
+        assert!(same, "{id:?}: header {header} vs rows {rows:?} -> {want}");
+        if id == c {
+            // jean's convention: the unexplored reply takes C's eval (+650),
+            // the claimed one its claim (+1800), on C's rows as in C's H,
+            // which stays finite.
+            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
+            assert!((by_uci("b7b6") - 80_000.0 / 650.0).abs() <= 1.0 / 32.0, "{rows:?}");
+            assert!((by_uci("c7c6") - 80_000.0 / 1_800.0).abs() <= 1.0 / 32.0, "{rows:?}");
+            assert!(header.is_finite(), "{header}");
+            let own = |k| bits(av2_view::query::query(&src, k, false).get("entropy_bits"));
+            assert_eq!((own(c2), own(c3)), (f64::INFINITY, f64::INFINITY), "their own pages have no eval");
+        }
+    }
 }

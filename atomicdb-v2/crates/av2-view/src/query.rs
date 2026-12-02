@@ -142,7 +142,7 @@ pub fn analysis_block(g: &dyn GraphRead, p: &Pos) -> Json {
     ])
 }
 /// The API's view of one move row.
-fn api_move(src: &dyn ViewSource, r: &MoveRow, white: bool) -> Json {
+fn api_move(src: &dyn ViewSource, parent: PosId, r: &MoveRow, white: bool) -> Json {
     let returns_line = match &r.returning {
         Some(ret) => Json::Arr(ret.ucis.iter().map(|u| Json::str(u.clone())).collect()),
         None => Json::Null,
@@ -174,7 +174,7 @@ fn api_move(src: &dyn ViewSource, r: &MoveRow, white: bool) -> Json {
         ("returns_exit".into(), returns_exit),
     ];
     if src.serves_entropy() {
-        row.push(("entropy_bits".into(), entropy_bits(src, r.id)));
+        row.push(("entropy_bits".into(), entropy_bits(src.move_entropy(parent, r.mv, r.id))));
     }
     Json::Obj(row)
 }
@@ -182,8 +182,8 @@ fn api_move(src: &dyn ViewSource, r: &MoveRow, white: bool) -> Json {
 /// Display-only proof entropy of `id` in bits (`ViewSource::proof_entropy`),
 /// `null` at +inf or without a campaign.  A prototype for crawlers choosing
 /// between branches; it changes no closure, value, priority or selection.
-fn entropy_bits(src: &dyn ViewSource, id: PosId) -> Json {
-    match src.proof_entropy(id).filter(|h| h.is_finite()) {
+fn entropy_bits(h: Option<f64>) -> Json {
+    match h.filter(|h| h.is_finite()) {
         Some(h) => Json::Float(h),
         None => Json::Null,
     }
@@ -217,12 +217,12 @@ pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Js
         ("history_scope".into(), Json::str("COUNTERS_AND_REPETITION_IGNORED")),
         ("visits".into(), Json::Int(p.ext.visits as i64)),
         ("nodes".into(), Json::Int(p.ext.nodes_invested as i64)),
-        ("moves".into(), Json::Arr(rows.iter().map(|r| api_move(src, r, white)).collect())),
+        ("moves".into(), Json::Arr(rows.iter().map(|r| api_move(src, p.id, r, white)).collect())),
         ("analysis".into(), analysis_block(g, p)),
     ];
     if src.serves_entropy() {
         // After `nodes`, before `moves`.
-        block.insert(13, ("entropy_bits".into(), entropy_bits(src, p.id)));
+        block.insert(13, ("entropy_bits".into(), entropy_bits(src.proof_entropy(p.id))));
     }
     Json::Obj(block)
 }

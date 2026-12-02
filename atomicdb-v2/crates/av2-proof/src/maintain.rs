@@ -135,10 +135,22 @@ impl Proofs {
         if id.0 >= g.positions() {
             return None;
         }
-        Some(match self.table(c.id).and_then(|t| t.get(id)) {
-            Some(r) => crate::entropy::decode(r.h),
-            None => crate::refresh::leaf_entropy(g.node(id), c.goal, None),
-        })
+        Some(crate::refresh::own_entropy(g, c.goal, id, self.table(c.id).and_then(|t| t.get(id))))
+    }
+
+    /// The entropy of the move row `parent -> e.child` on `parent`'s page
+    /// and in its `api/query` moves: exactly what `parent`'s own entropy
+    /// is computed from ([`crate::refresh::child_entropy`], `parent`'s eval
+    /// standing in for a reply nobody has valued yet).  Equals
+    /// [`Proofs::entropy_for`] of the child whenever the child has a row or
+    /// an eval of its own.
+    pub fn row_entropy<G: ProofGraph + ?Sized>(&self, g: &G, parent: PosId, e: &av2_model::Edge) -> Option<f64> {
+        let c = crate::campaign::headline_campaign(&self.campaigns)?;
+        if parent.0 >= g.positions() || e.child.0 >= g.positions() {
+            return None;
+        }
+        let t = self.table(c.id);
+        Some(crate::refresh::child_entropy(g, c.goal, parent, g.node(parent).eval_cp, e, t.and_then(|t| t.get(e.child))))
     }
 
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
