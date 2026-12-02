@@ -60,6 +60,32 @@ pub fn proof_number(n: Option<u64>) -> String {
     }
 }
 
+/// The "est. proof" cell (display only, solver PLAN section 3): estimated
+/// proof nodes until closure from the entropy `bits`, i.e. `2^(H - 19.93)`
+/// millions of solver nodes, converted here at render time and written as
+/// a node count (`850`, `12.3k`, `4.5M`, `1.20B`, `3.40T`, then `2.1e18`);
+/// `∞` where no proof is expected.  `H` is clamped to 1000 bits first.
+pub fn est_proof_nodes(bits: f64) -> String {
+    if !bits.is_finite() {
+        return "\u{221e}".into();
+    }
+    let mn = (bits.min(1000.0) - 19.93).exp2();
+    let n = mn * 1e6;
+    if n < 1e3 {
+        format!("{:.0}", n.max(1.0))
+    } else if n < 1e6 {
+        format!("{:.1}k", n / 1e3)
+    } else if n < 1e9 {
+        format!("{:.1}M", n / 1e6)
+    } else if n < 1e12 {
+        format!("{:.2}B", n / 1e9)
+    } else if n < 1e15 {
+        format!("{:.2}T", n / 1e12)
+    } else {
+        format!("{n:.1e}")
+    }
+}
+
 /// v1 explorer `time_str`: `f'{time_invested:,.1f}s'`.
 pub fn seconds(t: f64) -> String {
     let tenths = (t * 10.0).round_ties_even() as i64;
@@ -242,5 +268,22 @@ mod tests {
             lichess_analysis("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
             "https://lichess.org/analysis/atomic/rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-_0_1"
         );
+    }
+}
+
+#[cfg(test)]
+mod est_proof_tests {
+    use super::est_proof_nodes;
+
+    #[test]
+    fn est_proof_node_counts() {
+        assert_eq!(est_proof_nodes(f64::INFINITY), "\u{221e}");
+        assert_eq!(est_proof_nodes(0.0), "1");
+        assert_eq!(est_proof_nodes(10.0), "1.0k");
+        assert_eq!(est_proof_nodes(20.0), "1.0M");
+        assert_eq!(est_proof_nodes(30.0), "1.07B");
+        assert_eq!(est_proof_nodes(40.0), "1.10T");
+        assert_eq!(est_proof_nodes(80.0), "1.2e24");
+        assert!(est_proof_nodes(5_000.0).ends_with("e301"));
     }
 }

@@ -141,3 +141,70 @@ fn real_positions_get_san_off_tree_moves_and_a_route() {
     assert_eq!(t.playable.len(), 20);
     assert_eq!(t.arrow.as_deref(), Some("e2e4"));
 }
+
+fn num(j: &av2_view::json::Json) -> Option<f64> {
+    match j {
+        av2_view::json::Json::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// The display-only proof entropy (solver PLAN section 3) on the page row
+/// and in `api/query`, from a real proof table.
+struct WithProofs<'a> {
+    g: &'a dyn GraphRead,
+    p: av2_proof::Proofs,
+}
+
+impl ViewSource for WithProofs<'_> {
+    fn graph(&self) -> &dyn GraphRead {
+        self.g
+    }
+    fn proof_entropy(&self, id: PosId) -> Option<f64> {
+        self.p.entropy_for(self.g, id)
+    }
+    fn serves_entropy(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_entropy_column_and_the_api_fields() {
+    let mut f = Fixture::new();
+    let r = f.pos("R w - - 0 1");
+    let a = f.pos("A b - - 0 1");
+    let b = f.pos("B b - - 0 1");
+    f.edge(r, "a1a2", a);
+    f.edge(r, "b1b2", b);
+    f.set(r, |c| {
+        c.set_flag(F_EXPANDED, true);
+        c.eval_cp = 900;
+    });
+    f.set(a, |c| c.eval_cp = 1_000);
+    f.set(b, |c| c.eval_cp = -50);
+    let campaign = av2_proof::Campaign::default_for(1, r);
+    let mut p = av2_proof::Proofs::new(vec![campaign.clone()], av2_proof::RefreshConfig::default());
+    let g: &dyn GraphRead = &f.g;
+    let (table, _) = av2_proof::rebuild::rebuild(g, &campaign, Default::default(), av2_proof::rebuild::Scope::All, 0);
+    p.set_table(1, table);
+    let src = WithProofs { g, p };
+    let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
+    let ra = t.rows.iter().find(|x| x.row.uci == "a1a2").unwrap();
+    assert_eq!(ra.est_bits, Some(80.0), "+1000 -> 80 bits");
+    let rb = t.rows.iter().find(|x| x.row.uci == "b1b2").unwrap();
+    assert_eq!(rb.est_bits, Some(f64::INFINITY));
+    // Without a campaign: nothing.
+    let bare = explorer_table(&Bare(&f.g), r, None, Some(vec![]), &mut LineBudget::per_table());
+    assert!(bare.rows.iter().all(|x| x.est_bits.is_none()));
+
+    let body = av2_view::query::query(&src, r, false);
+    assert_eq!(body.get("entropy_bits").and_then(num), Some(80.0), "the attacker's cheapest move");
+    let moves = body.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
+    let ma = moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some("a1a2")).unwrap();
+    assert_eq!(ma.get("entropy_bits").and_then(num), Some(80.0));
+    let mb = moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some("b1b2")).unwrap();
+    assert_eq!(mb.get("entropy_bits"), Some(&av2_view::json::Json::Null), "+inf is null");
+    assert!(body.get("est_proof_mn").is_none() && ma.get("est_proof_mn").is_none(), "only entropy_bits is served");
+    let plain = av2_view::query::query(&Bare(&f.g), r, false);
+    assert!(plain.get("entropy_bits").is_none(), "a source without proof tables answers as v1");
+}

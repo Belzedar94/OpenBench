@@ -181,6 +181,11 @@ pub struct ChildRow {
     pub own_search: Option<(i32, u64)>,
     /// v1 `ProofNode` `(pn, dn)` of the active campaign.
     pub proof: Option<(u64, u64)>,
+    /// Display-only proof entropy of the child in bits (`+inf` where no
+    /// proof is expected, `None` without a campaign); the "est. proof" cell
+    /// converts it at render time (`format::est_proof_nodes`).
+    #[serde(default)]
+    pub est_bits: Option<f64>,
     /// v1 `searched_nodes`: the deepest search of the child.
     pub searched_nodes: Option<u64>,
     pub visits: u64,

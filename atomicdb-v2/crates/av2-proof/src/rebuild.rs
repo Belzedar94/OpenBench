@@ -26,7 +26,7 @@
 use crate::campaign::Campaign;
 use crate::gate::GateConfig;
 use crate::graph::ProofGraph;
-use crate::refresh::{ChildEdge, Cycling, PROOF_CYCLE_MAX_PLIES, compute_numbers, cycling_edges};
+use crate::refresh::{ChildEdge, Cycling, PROOF_CYCLE_MAX_PLIES, compute_numbers, cycling_edges, propagate_entropy};
 use crate::table::{ProofTable, Row};
 use av2_model::{Edge, Move, PosId, Status};
 use std::collections::VecDeque;
@@ -53,6 +53,10 @@ pub struct RebuildReport {
 /// Per-node recomputation cap of the worklist (a safety net: v1's own caps
 /// are 2 re-entries; cycles are already cut by PN-3).
 pub const REBUILD_MAX_RECOMPUTE: u16 = 256;
+
+/// Per-node cap of the display-only entropy pass after the fixpoint (it
+/// only cuts the slow growth of `H` around cycles).
+pub const REBUILD_MAX_ENTROPY_VISITS: u8 = 8;
 
 struct Bits(Vec<u64>);
 impl Bits {
@@ -233,6 +237,7 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
     let mut kids = Vec::new();
     let mut parents = Vec::new();
     let empty = Cycling::new();
+    let mut h_dirty: Vec<PosId> = Vec::new();
     while let Some(id) = q.pop_front() {
         queued.set(id.0, false);
         let c = &mut count[id.index()];
@@ -262,11 +267,17 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
             previous,
             if cycling.is_empty() { &empty } else { &cycling },
         );
-        let row = Row { pn: cmp.pn, dn: cmp.dn, expanded: cmp.expanded, selected: cmp.selected, born: seq };
+        let row = Row { pn: cmp.pn, dn: cmp.dn, expanded: cmp.expanded, selected: cmp.selected, born: seq, h: cmp.h };
         let changed = match old {
             None => true,
             Some(o) => !o.same_values(&row),
         };
+        if !changed && old.is_some_and(|o| o.h != row.h) {
+            // Display only: not a change of the numbers, carried up after
+            // the fixpoint by `propagate_entropy`.
+            table.set_h(id, row.h);
+            h_dirty.push(id);
+        }
         if changed {
             table.put(id, row);
             parents.clear();
@@ -280,6 +291,9 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
         }
     }
     rep.cyclic_nodes = rows.iter().filter(|id| cyc.get(id.0)).count() as u64;
+    if !h_dirty.is_empty() {
+        propagate_entropy(g, goal, &mut table, &h_dirty, REBUILD_MAX_ENTROPY_VISITS, u64::MAX);
+    }
     (table, rep)
 }
 

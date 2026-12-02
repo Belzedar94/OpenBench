@@ -518,7 +518,9 @@ pub fn refresh_proof_numbers(ctx: &mut Ctx<'_>, args: &Args) -> Result<Value, En
                     .and_then(|m| av2_model::Move::parse(m).ok())
                     .unwrap_or(av2_model::Move::NONE),
                 born: 0,
+                h: 0,
             };
+            let row = av2_proof::Row { h: av2_proof::entropy::code_from_pn(row.pn), ..row };
             t.put(id, row);
             before.insert((c.id, id), row);
         }

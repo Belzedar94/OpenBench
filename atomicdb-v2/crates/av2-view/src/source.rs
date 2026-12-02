@@ -42,6 +42,20 @@ pub trait ViewSource {
         None
     }
 
+    /// Display-only proof entropy in bits of the same campaign
+    /// (`av2_proof::entropy`): `None` without one, `+inf` where no proof is
+    /// expected.  Shown as "est. proof"; it changes nothing else.
+    fn proof_entropy(&self, _id: PosId) -> Option<f64> {
+        None
+    }
+
+    /// Whether `api/query` carries `entropy_bits` at all: true for a source
+    /// backed by the proof tables (the server always is).  A source without
+    /// them (the v1 golden replays) answers byte for byte as v1 did.
+    fn serves_entropy(&self) -> bool {
+        false
+    }
+
     /// `views._pending_children` for one position: the states of its work in
     /// flight (PENDING task = queued, LEASED = running, COMPLETED whose ingest
     /// job is not applied yet = writing).

@@ -177,6 +177,11 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    if (window.localStorage.getItem("atomicdb-proofcol") === "est") {
+      root.dataset.proofcol = "est";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-wdl-hidden") === "1") {
       var was = (window.localStorage.getItem("atomicdb-hidecols") || "")
         .split(" ").filter(Boolean);
@@ -269,6 +274,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <div class="settings-choice">
             <label><input type="radio" name="settings-eval" value="stm" checked><span>Centipawns</span></label>
             <label><input type="radio" name="settings-eval" value="white"><span>Pawns</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or an estimate of the proof work left (millions of solver nodes, not Stockfish nodes; display only)">
+          <legend>Proof column</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-proofcol" value="pn" checked><span>pn / dn</span></label>
+            <label><input type="radio" name="settings-proofcol" value="est"><span>est. proof</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
@@ -448,6 +460,21 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         // The marks were taken out of the page's text: put them back.
         window.location.reload();
       }
+    });
+  });
+  // The explorer's proof column: pn / dn (default) or the display-only
+  // estimate of the proof work left ("est. proof").
+  var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
+  Array.prototype.forEach.call(proofcol, function (input) {
+    input.checked = input.value === (root.dataset.proofcol === "est" ? "est" : "pn");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "est") window.localStorage.setItem("atomicdb-proofcol", "est");
+        else window.localStorage.removeItem("atomicdb-proofcol");
+      } catch (_error) {}
+      if (input.value === "est") root.dataset.proofcol = "est";
+      else delete root.dataset.proofcol;
     });
   });
   Array.prototype.forEach.call(boxes, function (box) {

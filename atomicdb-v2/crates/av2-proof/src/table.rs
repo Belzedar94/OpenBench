@@ -36,13 +36,21 @@ pub struct Row {
     /// `ProofNode.updated`, which in practice is the creation time (PN-0.1)
     /// and is only read to order `open_and_obligations` (PN-10.4).
     pub born: u64,
+    /// Display-only proof entropy in 1/32 bits ([`crate::entropy`]),
+    /// `entropy::H_INF` for "no proof expected".  It fits in the row's
+    /// padding (the row stays 32 bytes), is computed by the same refresh
+    /// that computes `pn`/`dn`, and is never read by the numbers, the
+    /// closures, the selector or the queue.
+    pub h: u16,
 }
 
 impl Row {
-    pub const PROVED: Row = Row { pn: 0, dn: PROOF_INFINITY, expanded: false, selected: Move::NONE, born: 0 };
-    pub const REFUTED: Row = Row { pn: PROOF_INFINITY, dn: 0, expanded: false, selected: Move::NONE, born: 0 };
+    pub const PROVED: Row = Row { pn: 0, dn: PROOF_INFINITY, expanded: false, selected: Move::NONE, born: 0, h: 0 };
+    pub const REFUTED: Row = Row { pn: PROOF_INFINITY, dn: 0, expanded: false, selected: Move::NONE, born: 0, h: crate::entropy::H_INF };
 
-    /// The four fields v1 compares to decide "changed" (PN-4.3).
+    /// The four fields v1 compares to decide "changed" (PN-4.3).  The
+    /// display-only `h` is not one of them: it never decides what the
+    /// refresh writes or propagates.
     #[inline]
     pub fn same_values(&self, o: &Row) -> bool {
         self.pn == o.pn && self.dn == o.dn && self.expanded == o.expanded && self.selected == o.selected
@@ -131,9 +139,9 @@ impl ProofTable {
             self.count += 1;
         }
         let implicit = !row.expanded && row.selected.is_none();
-        let k = if implicit && row.pn == 0 && row.dn == PROOF_INFINITY {
+        let k = if implicit && row.pn == 0 && row.dn == PROOF_INFINITY && row.h == Row::PROVED.h {
             K_PROVED
-        } else if implicit && row.pn == PROOF_INFINITY && row.dn == 0 {
+        } else if implicit && row.pn == PROOF_INFINITY && row.dn == 0 && row.h == Row::REFUTED.h {
             K_REFUTED
         } else {
             K_EXPLICIT
@@ -144,6 +152,16 @@ impl ProofTable {
             self.rows.remove(&id.0);
         }
         self.set_kind(id.0, k);
+    }
+
+    /// Change only the display-only entropy of an existing row (no row is
+    /// created, nothing else changes).
+    pub fn set_h(&mut self, id: PosId, h: u16) {
+        if let Some(r) = self.get(id)
+            && r.h != h
+        {
+            self.put(id, Row { h, ..r });
+        }
     }
 
     /// Drop a row (only tests and the poison fixtures need this).
@@ -207,7 +225,7 @@ mod tests {
         t.put(PosId(5), Row::PROVED);
         assert_eq!(t.get(PosId(5)), Some(Row::PROVED));
         assert_eq!(t.explicit_rows(), 0);
-        let open = Row { pn: 3, dn: 9, expanded: true, selected: Move::parse("e2e4").unwrap(), born: 7 };
+        let open = Row { pn: 3, dn: 9, expanded: true, selected: Move::parse("e2e4").unwrap(), born: 7, h: 640 };
         t.put(PosId(5), open);
         assert_eq!(t.get(PosId(5)), Some(open));
         assert_eq!(t.explicit_rows(), 1);
@@ -223,5 +241,23 @@ mod tests {
         t.remove(PosId(5));
         assert_eq!(t.len(), 1);
         assert!(!t.has(PosId(5)));
+    }
+
+    /// The display-only entropy lives in the row's padding: no memory cost.
+    #[test]
+    fn the_entropy_costs_no_row_memory() {
+        assert_eq!(std::mem::size_of::<Row>(), 32);
+    }
+
+    #[test]
+    fn set_h_changes_only_the_entropy() {
+        let mut t = ProofTable::new();
+        t.set_h(PosId(9), 5);
+        assert!(!t.has(PosId(9)), "no row is created");
+        let open = Row { pn: 3, dn: 9, expanded: true, selected: Move::parse("e2e4").unwrap(), born: 7, h: 640 };
+        t.put(PosId(9), open);
+        t.set_h(PosId(9), 320);
+        assert_eq!(t.get(PosId(9)), Some(Row { h: 320, ..open }));
+        assert_eq!(t.len(), 1);
     }
 }

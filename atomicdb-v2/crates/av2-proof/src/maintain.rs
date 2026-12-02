@@ -126,6 +126,21 @@ impl Proofs {
         ids.iter().map(|&id| t.and_then(|t| t.get(id)).map(|r| r.numbers())).collect()
     }
 
+    /// Display-only proof entropy in bits ([`crate::entropy`]) of the
+    /// first active campaign, the campaign `numbers_for` serves: the row's
+    /// value, else the position priced as a leaf (its result or its eval).
+    /// `None` without an active campaign; `+inf` where no proof is expected.
+    pub fn entropy_for<G: ProofGraph + ?Sized>(&self, g: &G, id: PosId) -> Option<f64> {
+        let c = crate::campaign::headline_campaign(&self.campaigns)?;
+        if id.0 >= g.positions() {
+            return None;
+        }
+        Some(match self.table(c.id).and_then(|t| t.get(id)) {
+            Some(r) => crate::entropy::decode(r.h),
+            None => crate::refresh::leaf_entropy(g.node(id), c.goal, None),
+        })
+    }
+
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
     /// writes nothing.  Returns the census before, after, and the passes.
     pub fn recascade<G: ProofGraph + ?Sized>(

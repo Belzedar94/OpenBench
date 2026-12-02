@@ -87,6 +87,7 @@ fn main() {
             expanded: &r[7] == "t",
             selected: Move::parse_opt(&r[8]).unwrap_or(Move::NONE),
             born: 0,
+            h: av2_proof::entropy::code_from_pn(pn),
         });
         subjects.push(Subject { id, depth: r[1].parse().unwrap(), stored });
     }
@@ -125,7 +126,7 @@ fn main() {
         let mut es = Vec::new();
         g.children(s.id, &mut es);
         let kids: Vec<ChildEdge> = es.iter().map(|e| ChildEdge { mv: e.mv, child: e.child, node: ProofGraph::node(&g, e.child) }).collect();
-        let row_of = |id: PosId| info[id.index()].row.map(|(pn, dn)| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0 });
+        let row_of = |id: PosId| info[id.index()].row.map(|(pn, dn)| Row { pn, dn, expanded: false, selected: Move::NONE, born: 0, h: 0 });
         let (c, _) = compute_numbers(
             &g,
             Goal::WhiteWin,
