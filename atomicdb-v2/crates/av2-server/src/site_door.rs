@@ -328,7 +328,13 @@ impl PipelineRules {
     /// `request-unexplored/<key>/`.
     pub(crate) fn site_unexplored(&mut self, g: &mut dyn GraphWrite, s: &SiteUnexplored, facts: &mut Vec<Fact>) -> UnexploredOut {
         let answer = |status: &str| UnexploredOut { status: status.into(), queued: 0, candidates: 0 };
-        if !g.core(s.pos).user_servable() {
+        // A position proven lost for its side to move may still have its
+        // unsearched replies queued (seaside_cliff, 2-Dec-2026): each
+        // defence then gets its mate distance.  Only the children are ever
+        // queued here (`unexplored_children` keeps open, unsearched ones);
+        // the closed parent never is.
+        let core = g.core(s.pos);
+        if !core.user_servable() && !core.lost_to_move() {
             return answer("already-solved");
         }
         if self.cap_reached(g, s.now, &s.account, facts) {

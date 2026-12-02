@@ -74,7 +74,16 @@ pub struct RequestProps {
     /// The depth slider, for an account that may choose a rung.
     #[serde(default)]
     pub depth: Option<DepthProps>,
+    /// A position proven lost for its side to move (seaside_cliff,
+    /// 2-Dec-2026): the row offers only "Request N unanalysed", which
+    /// searches the defences no engine has looked at so each gets its mate
+    /// distance.  No request of the position itself, no PV walk, no slider.
+    #[serde(default)]
+    pub unexplored_only: bool,
 }
+
+/// The words beside "Request N unanalysed" on a lost position.
+pub const UNEXPLORED_ONLY_NOTE: &str = "searches each unanalysed defence so its mate distance can be measured";
 
 pub fn idle_label(p: &RequestProps) -> String {
     if p.exhausted { format!("Request {}\u{d7}128M", p.subtree_cap) } else { format!("Request {}", p.due_label) }
@@ -243,26 +252,35 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let req_title = exhausted.then(|| {
         format!("Searched to the top of the ladder already: this queues up to {} searches of 128M on the lines below it", props.subtree_cap)
     });
+    let only = props.unexplored_only;
     let show_all = props.unexplored > 0;
-    let show_pv = props.pv_verify;
+    let show_pv = props.pv_verify && !only;
     let lines = props.pv_lines.clone();
-    let depth = props.depth.clone();
-    let show_lines = lines.len() > 1;
+    let depth = props.depth.clone().filter(|_| !only);
+    let show_lines = lines.len() > 1 && !only;
+    let all_title = if only {
+        "Queues one engine search for each defence in the table that no engine has searched yet, so each gets its own mate distance. The position itself is already solved and is not searched again"
+    } else {
+        "Queues one engine search for each move in the table that no engine has searched yet"
+    };
     view! {
         <p class="reqrow">
-            <button class="reqbtn" id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
-                {move || req_text.get()}
-            </button>
-            {(!exhausted).then(|| view! {
+            {(!only).then(|| view! {
+                <button class="reqbtn" id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
+                    {move || req_text.get()}
+                </button>
+            })}
+            {(!exhausted && !only).then(|| view! {
                 <label class="then-verify" title="When this search lands, queue analysis along the line it finds, so the whole line gets checked">
                     <input type="checkbox" id="thenverify" autocomplete="off" prop:checked=move || then_verify.get() on:change=on_verify/>
                     " then verify its line"
                 </label>
             })}
             {show_all.then(|| view! {
-                <button class="reqbtn" id="allbtn" title="Queues one engine search for each move in the table that no engine has searched yet"
+                <button class="reqbtn" id="allbtn" title=all_title
                     disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
+            {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
             {show_pv.then(|| view! {
                 <button class="reqbtn" id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
                     disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>

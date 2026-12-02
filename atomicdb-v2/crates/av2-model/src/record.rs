@@ -282,6 +282,15 @@ impl Core {
     pub fn user_servable(&self) -> bool {
         self.is_open() || self.unmeasured()
     }
+    /// Proven lost for the side to move, and not a terminal position
+    /// (seaside_cliff, 2-Dec-2026).  The "Request N unanalysed" button may
+    /// queue the unsearched children of such a position, so every defence
+    /// gets its own mate distance; the position itself is never queued.
+    #[inline]
+    pub fn lost_to_move(&self) -> bool {
+        let loss = if self.black_to_move() { Status::WhiteWin } else { Status::BlackWin };
+        self.status() == loss && self.closure() != Closure::Terminal
+    }
     #[inline]
     pub fn flag(&self, f: u16) -> bool {
         self.flags & f != 0

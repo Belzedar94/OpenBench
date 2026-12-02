@@ -561,6 +561,39 @@ pub fn render_full(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, s
     Owner::new().with(|| render_inner(e, route, viewer, suggested))
 }
 
+/// Which request row the explorer offers on a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestOffer {
+    Nothing,
+    /// The whole row: "Request <budget>", "Request N unanalysed", "Verify PV".
+    Full,
+    /// Only "Request N unanalysed" (seaside_cliff, 2-Dec-2026).
+    UnexploredOnly,
+}
+
+/// The request row of a position with `unexplored` unsearched replies.
+///
+/// An open position has the whole row.  So has a win proven with no mate
+/// distance (owner, 1-Dec-2026: a tablebase line, or a closure standing on
+/// one), so a proven mate line can still measure it.  A position proven
+/// lost for its side to move offers a signed-in visitor only "Request N
+/// unanalysed" (seaside_cliff, 2-Dec-2026): it searches the defences no
+/// engine has looked at, so each gets its own mate distance, for picking a
+/// practical defence or studying how the mate goes; the position itself is
+/// never searched again.
+pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> RequestOffer {
+    let terminal = p.closure.as_deref() == Some("TERMINAL");
+    let unmeasured = matches!(p.status, Status::WhiteWin | Status::BlackWin) && p.mate_in.is_none() && !terminal;
+    if p.status == Status::Unknown || unmeasured {
+        return RequestOffer::Full;
+    }
+    let lost_to_move = p.status == Status::win_for(!p.white_to_move());
+    if lost_to_move && !terminal && unexplored > 0 && signed_in {
+        return RequestOffer::UnexploredOnly;
+    }
+    RequestOffer::Nothing
+}
+
 fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, suggested: &str) -> Page {
     let p = e.pos.clone();
     let white = p.white_to_move();
@@ -609,11 +642,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     };
     let playline_json = serde_json::to_string(&playline).unwrap_or_default();
 
-    // Owner, 1-Dec-2026: a win proven with no mate distance (a tablebase
-    // line, or a closure standing on one) keeps its request row, so a
-    // proven mate line can still measure it.
-    let unmeasured = matches!(p.status, Status::WhiteWin | Status::BlackWin) && p.mate_in.is_none() && !terminal;
-    let request = (open || unmeasured).then(|| {
+    let offer = request_offer(&p, e.request.unexplored_count, viewer.is_some());
+    let request = (offer != RequestOffer::Nothing).then(|| {
         let props = RequestProps {
             key: p.key.clone(),
             fen: p.fen.clone(),
@@ -628,6 +658,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             pv_lines: e.request.pv_verify_lines.clone(),
             live: e.live.as_ref().map(|l| (l.text.clone(), l.chip.clone())),
             depth: viewer.and_then(|v| super::viewer::depth_props(&v.v, open, e.request.subtree_cap)),
+            unexplored_only: offer == RequestOffer::UnexploredOnly,
         };
         view! { <RequestRow props=props/> }
     });
@@ -814,5 +845,87 @@ mod row_chip_tests {
         let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
+    }
+}
+
+#[cfg(test)]
+mod lost_to_move_tests {
+    use super::*;
+
+    /// Black to move, White mates in 12: lost for the side to move.
+    fn lost(unexplored: u32) -> ExplorerView {
+        let pos = PositionView {
+            key: "a".repeat(64),
+            fen: "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into(),
+            status: Status::WhiteWin,
+            closure: Some("MATE_PV".into()),
+            mate_in: Some(12),
+            ..Default::default()
+        };
+        let rows = (0..unexplored)
+            .map(|i| ChildRow { uci: format!("e8d{}", 8 - i), key: format!("k{i}"), unexplored: true, ..Default::default() })
+            .collect();
+        ExplorerView { pos, rows, request: RequestState { unexplored_count: unexplored, ..Default::default() }, ..Default::default() }
+    }
+
+    fn signed_in() -> Viewer {
+        Viewer::default()
+    }
+
+    #[test]
+    fn a_lost_position_offers_only_the_unanalysed_button() {
+        let e = lost(3);
+        assert_eq!(request_offer(&e.pos, 3, true), RequestOffer::UnexploredOnly);
+        let html = render_for(e, &[], Some(&signed_in())).body;
+        assert!(html.contains("id=\"allbtn\""), "{html}");
+        assert!(html.contains("Request 3 unanalysed"), "{html}");
+        assert!(html.contains(crate::islands::request::UNEXPLORED_ONLY_NOTE), "{html}");
+        assert!(!html.contains("id=\"reqbtn\""), "no request of the solved position itself: {html}");
+        assert!(!html.contains("id=\"pvbtn\""), "{html}");
+        assert!(!html.contains("then verify its line"), "{html}");
+    }
+
+    #[test]
+    fn no_button_without_unexplored_children_or_signed_out() {
+        let e = lost(0);
+        assert_eq!(request_offer(&e.pos, 0, true), RequestOffer::Nothing);
+        let html = render_for(e, &[], Some(&signed_in())).body;
+        assert!(!html.contains("id=\"allbtn\"") && !html.contains("id=\"reqbtn\""), "{html}");
+        let e = lost(2);
+        assert_eq!(request_offer(&e.pos, 2, false), RequestOffer::Nothing);
+        let html = render(e, &[]).body;
+        assert!(!html.contains("id=\"allbtn\""), "{html}");
+    }
+
+    #[test]
+    fn no_button_on_a_won_to_move_or_terminal_position() {
+        // White to move and White wins: the winner's position stays shut.
+        let mut e = lost(3);
+        e.pos.fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into();
+        assert_eq!(request_offer(&e.pos, 3, true), RequestOffer::Nothing);
+        let html = render_for(e, &[], Some(&signed_in())).body;
+        assert!(!html.contains("id=\"allbtn\"") && !html.contains("id=\"reqbtn\""), "{html}");
+        // A terminal loss: the game is over, nothing to search.
+        let mut e = lost(3);
+        e.pos.closure = Some("TERMINAL".into());
+        e.pos.mate_in = Some(0);
+        assert_eq!(request_offer(&e.pos, 3, true), RequestOffer::Nothing);
+        // A draw is not a loss.
+        let mut e = lost(3);
+        e.pos.status = Status::Draw;
+        assert_eq!(request_offer(&e.pos, 3, true), RequestOffer::Nothing);
+    }
+
+    #[test]
+    fn open_and_unmeasured_positions_keep_the_whole_row() {
+        let mut e = lost(3);
+        e.pos.status = Status::Unknown;
+        e.pos.mate_in = None;
+        assert_eq!(request_offer(&e.pos, 3, false), RequestOffer::Full);
+        let html = render(e, &[]).body;
+        assert!(html.contains("id=\"reqbtn\"") && html.contains("id=\"allbtn\""), "{html}");
+        let mut e = lost(3);
+        e.pos.mate_in = None;
+        assert_eq!(request_offer(&e.pos, 3, false), RequestOffer::Full);
     }
 }

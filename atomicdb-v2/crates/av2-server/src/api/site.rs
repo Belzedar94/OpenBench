@@ -510,7 +510,9 @@ fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
         return Resp::error(405, "POST only");
     }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
-    if solved_for_requests(st, pos, status) {
+    // A proven loss for the side to move still lets its unsearched replies
+    // be queued (seaside_cliff, 2-Dec-2026); the writer queues children only.
+    if solved_for_requests(st, pos, status) && !st.reader.read(|g| g.core(pos).lost_to_move()) {
         return status_only(200, "already-solved");
     }
     let account = session_user(st, req).map(|u| u.username).unwrap_or_default();
