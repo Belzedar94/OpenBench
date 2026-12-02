@@ -151,7 +151,7 @@ impl Proofs {
         }
         let t = self.table(c.id);
         let or_node = c.goal.is_or_node(g.node(parent).black_to_move);
-        Some(crate::refresh::child_entropy(g, c.goal, parent, g.known_cp(parent), or_node, e, t.and_then(|t| t.get(e.child))))
+        Some(crate::refresh::child_entropy(g, c.goal, parent, &|| g.reply_fallback_cp(parent), or_node, e, t.and_then(|t| t.get(e.child))))
     }
 
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass

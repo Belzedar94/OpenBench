@@ -228,6 +228,9 @@ impl<G: GraphRead + ?Sized> ProofGraph for ByKey<'_, G> {
     fn edge_known_cp(&self, parent: PosId, e: &Edge) -> Option<i32> {
         ProofGraph::edge_known_cp(self.0, parent, e)
     }
+    fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
+        ProofGraph::reply_fallback_cp(self.0, id)
+    }
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         ProofGraph::out_edges(self.0, id, out)
     }

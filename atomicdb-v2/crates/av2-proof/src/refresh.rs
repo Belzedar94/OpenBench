@@ -184,8 +184,10 @@ fn hopeless(goal: Goal, known_cp: Option<i32>) -> bool {
 /// - else a leaf priced from that best known value.  A child nobody has
 ///   valued (no eval, no backing, no claim) is `+inf` under an attacker
 ///   (`parent_or`: it is left out of the min), and under a defender takes
-///   `parent_known`, the defender's own best known value (jean: "for nodes
-///   that weren't searched, use the eval of the parent").
+///   `parent_fallback()`: the eval of the last line of the defender's
+///   MultiPV analysis, else its best known value
+///   ([`ProofGraph::reply_fallback_cp`]; jean: "for nodes that weren't
+///   searched, use the eval of the parent").
 ///
 /// The one definition the recurrences (refresh, rebuild, the entropy pass)
 /// and the move rows of the page and of `api/query` all use
@@ -198,7 +200,7 @@ pub fn child_entropy<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
     parent: PosId,
-    parent_known: Option<i32>,
+    parent_fallback: &dyn Fn() -> Option<i32>,
     parent_or: bool,
     e: &Edge,
     row: Option<Row>,
@@ -220,7 +222,7 @@ pub fn child_entropy<G: ProofGraph + ?Sized>(
     let cp = match known {
         Some(v) => Some(v),
         None if parent_or => None,
-        None => parent_known,
+        None => parent_fallback(),
     };
     entropy::decode(entropy::encode(leaf_entropy(Status::Unknown, cp, goal)))
 }
@@ -283,12 +285,15 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     let mut hs: Vec<f64> = Vec::with_capacity(children.len());
     let known = g.known_cp(id);
     let or_node = goal.is_or_node(node.black_to_move);
+    // Read once, and only if a reply needs it (it parses the analysis).
+    let fallback_cell = std::cell::OnceCell::new();
+    let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
     for e in children {
         let cycles = !cycling.is_empty() && cycling.contains(&(id.0, e.mv.0));
         let child = child_row(e.child);
         // Display only, and the child's own value even on a cycling edge:
         // the entropy a row shows is the child's, whatever edge leads there.
-        hs.push(child_entropy(g, goal, id, known, or_node, &Edge { child: e.child, mv: e.mv }, child));
+        hs.push(child_entropy(g, goal, id, &fallback, or_node, &Edge { child: e.child, mv: e.mv }, child));
         let row = if cycles { None } else { child };
         nums.push(match row {
             Some(r) => (r.pn, r.dn),
@@ -644,7 +649,9 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
         let h = {
             let t: &ProofTable = table;
             let (known, or_node) = (g.known_cp(id), goal.is_or_node(node.black_to_move));
-            let h = node_entropy(goal, node, buf.iter().map(|e| child_entropy(g, goal, id, known, or_node, e, t.get(e.child))));
+            let fallback_cell = std::cell::OnceCell::new();
+            let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
+            let h = node_entropy(goal, node, buf.iter().map(|e| child_entropy(g, goal, id, &fallback, or_node, e, t.get(e.child))));
             if hopeless(goal, known) { entropy::H_INF } else { h }
         };
         if h != row.h {

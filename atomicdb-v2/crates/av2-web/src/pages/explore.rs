@@ -26,12 +26,19 @@ const CAMPAIGN_TITLE_MAX: u32 = 64;
 const CAMPAIGN_NAME_MAX: u32 = 64;
 
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
-/// with `data-proofcol="est"` the estimate takes its place.  The "pn"
-/// checkbox of "Explorer columns" hides whichever of the two is shown.
-pub const EST_COL_CSS: &str = ".movecols .estcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"] .movecols .estcol{display:table-cell}:root[data-proofcol=\"est\"][data-hidecols~=\"pn\"] .movecols .estcol{display:none}";
+/// with `data-proofcol="est"` the entropy column, right after it, takes its
+/// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
+/// two is shown.  `atomicdb.css` hides the columns by position (state 3,
+/// pn / dn 5, depth 6); depth is now the 7th, so it is hidden by class here
+/// (`.depthcol`), and atomicdb.css's 6th-column rule only ever hits the
+/// entropy cell, which these rules show again when it is chosen.
+pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
 
-/// The "est. proof" column's tooltip: solver nodes, not engine nodes.
-pub const EST_PROOF_TITLE: &str = "Estimated proof nodes until closure (MN = millions of solver nodes, not Stockfish nodes), for the active campaign's side: 2^(H - 19.93) MN from a rough entropy H of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, the defender adds up its unresolved replies; a defender's reply with no eval yet is estimated from its parent's value; an attacker's unanalysed move is left out). The table stays ordered by value, so the cheapest move need not be the top one. A display-only estimate: it orders nothing and closes nothing.";
+/// The entropy column header's note (as the other columns' notes).
+pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated solver nodes (not Stockfish nodes) to prove the win from here (12.0 = a trillion nodes): the minimum over White's moves, summed over Black's replies; \u{221e} when there is no winning estimate. A Black reply with no eval yet uses the last line of its parent's MultiPV analysis (else its parent's eval).";
+
+/// The entropy column's cell tooltip: solver nodes, not engine nodes.
+pub const EST_PROOF_TITLE: &str = "log10 of the estimated solver nodes to prove (not Stockfish nodes), for the active campaign's side: log10 of 2^(H - 19.93) million nodes, from a rough entropy H of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, the defender adds up its unresolved replies; a defender's reply with no eval yet is estimated from the last line of its parent's MultiPV analysis, else its parent's value; an attacker's unanalysed move is left out). The table stays ordered by value, so the cheapest move need not be the top one. A display-only estimate: it orders nothing and closes nothing.";
 
 fn stm_name(white: bool) -> &'static str {
     if white { "White" } else { "Black" }
@@ -202,7 +209,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
     });
     let proof = r.proof.map(|(pn, dn)| format!("{} / {}", proof_number(Some(pn)), proof_number(Some(dn)))).unwrap_or_default();
     // Display only (solver PLAN section 3): never feeds anything else.
-    let est = r.est_bits.map(est_proof_nodes).unwrap_or_else(|| "-".to_string());
+    let est = r.est_bits.map(est_proof_log10).unwrap_or_else(|| "-".to_string());
     let est_title = r.est_bits.map(|h| {
         if h.is_finite() {
             format!("{EST_PROOF_TITLE} \u{b7} entropy {h:.1} bits")
@@ -210,6 +217,8 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
             format!("{EST_PROOF_TITLE} \u{b7} no proof expected from here (eval at or below 0, a draw or a loss)")
         }
     });
+    // The client-side "sort by entropy" reads this (shell.rs).
+    let est_attr = r.est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
         None => ("-".to_string(), None),
@@ -225,7 +234,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
         view! { <a href=url title=link_title><strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong></a> }.into_any()
     };
     view! {
-        <tr>
+        <tr data-est=est_attr>
             {chip}
             <td>
                 {move_link}
@@ -234,8 +243,8 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
             <td>{state}{pending}{claim_mark}</td>
             {eval}
             <td class="dim proofnums">{proof}</td>
-            <td class="dim" title=depth_title>{depth}</td>
             <td class="dim estproof estcol" title=est_title>{est}</td>
+            <td class="dim depthcol" title=depth_title>{depth}</td>
         </tr>
     }
 }
@@ -252,17 +261,21 @@ fn offtree_row(m: LegalMove, key: &str, play: &str, multi: bool) -> impl IntoVie
             <td><span class="dim">"not in tree"</span></td>
             <td><span class="dim" data-fold="">"-"</span></td>
             <td class="dim proofnums"></td>
-            <td class="dim">"-"</td>
             <td class="dim estproof estcol"></td>
+            <td class="dim depthcol">"-"</td>
         </tr>
     }
 }
 
 fn col_head(label: &'static str, col: &'static str, title: Option<&'static str>) -> impl IntoView {
+    col_head_class(label, col, title, None)
+}
+
+fn col_head_class(label: &'static str, col: &'static str, title: Option<&'static str>, class: Option<&'static str>) -> impl IntoView {
     let aria = format!("About the {label} column");
     let tip = format!("What the {label} column means");
     view! {
-        <th title=title>{label}" "<a class="col-info" href=format!("/atomicdb/docs/reading/#col-{col}") style="text-decoration:none;font-weight:normal" aria-label=aria title=tip>"\u{24d8}"</a></th>
+        <th class=class title=title>{label}" "<a class="col-info" href=format!("/atomicdb/docs/reading/#col-{col}") style="text-decoration:none;font-weight:normal" aria-label=aria title=tip>"\u{24d8}"</a></th>
     }
 }
 
@@ -793,8 +806,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                                 {col_head("state", "state", None)}
                                 {col_head("eval", "eval", None)}
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
-                                {col_head("depth", "depth", Some("The node budget of the deepest search each move's position has had, a dash where none has yet. Hover a cell for its visits."))}
-                                <th class="estcol" title=EST_PROOF_TITLE>"est. proof"</th>
+                                {col_head_class("entropy", "estproof", Some(EST_PROOF_NOTE), Some("estcol"))}
+                                {col_head_class("depth", "depth", Some("The node budget of the deepest search each move's position has had, a dash where none has yet. Hover a cell for its visits."), Some("depthcol"))}
                             </tr>
                             {rows_view}
                         </tbody>
@@ -873,7 +886,7 @@ mod row_chip_tests {
 mod est_proof_tests {
     use super::*;
 
-    /// The display-only "est. proof" column: a header with its tooltip, the
+    /// The display-only entropy column: a header with its tooltip, the
     /// row's node count with the entropy in its title, `∞` when no proof is
     /// expected, a dash without a campaign.
     #[test]
@@ -888,7 +901,7 @@ mod est_proof_tests {
         };
         let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
-        assert!(html.contains(">1.10T</td>"), "{html}");
+        assert!(html.contains(">12.0</td>"), "{html}");
         assert!(html.contains("entropy 40.0 bits"), "{html}");
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
         let html = tree_row(inf, Status::WhiteWin, "w", &[], false).to_html();
@@ -900,10 +913,26 @@ mod est_proof_tests {
         let pos = PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
         let rows = vec![ChildRow { uci: "a1a8".into(), key: "k".into(), est_bits: Some(30.0), ..Default::default() }];
         let page = render_for(ExplorerView { pos, rows, ..Default::default() }, &[], None).body;
-        assert!(page.contains(">est. proof</th>") && page.contains("not Stockfish nodes"), "{page}");
-        assert!(page.contains(">1.07B</td>"), "{page}");
+        assert!(
+            page.contains("entropy") && page.contains("#col-estproof") && page.contains("aria-label=\"About the entropy column\""),
+            "{page}"
+        );
+        // jean: the entropy column sits in pn / dn's place, between eval
+        // and depth, in the header as in the rows.
+        let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s} in {page}"));
+        assert!(at("#col-pndn") < at("#col-estproof") && at("#col-estproof") < at("#col-depth"), "{page}");
+        assert!(
+            at("class=\"dim proofnums\"") < at("class=\"dim estproof estcol\"")
+                && at("class=\"dim estproof estcol\"") < at("class=\"dim depthcol\""),
+            "{page}"
+        );
+        assert!(page.contains("summed over Black's replies") && page.contains("not Stockfish nodes"), "{page}");
+        assert!(page.contains("data-est=\"30\""), "the client-side sort reads the bits: {page}");
+        assert!(page.contains(">9.0</td>"), "{page}");
         // Hidden by default: pn / dn keeps the place unless Settings switch it.
-        assert!(page.contains(".movecols .estcol{display:none}") && page.contains("data-proofcol"), "{page}");
+        assert!(page.contains(".movecols table tr > .estcol{display:none}") && page.contains("data-proofcol"), "{page}");
+        // depth is the 7th cell now: hidden by class, not by atomicdb.css's 6th-column rule.
+        assert!(page.contains("[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}"), "{page}");
     }
 }
 

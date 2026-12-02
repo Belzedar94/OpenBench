@@ -199,13 +199,21 @@ the numbers.</p>
 much work is left to prove the campaign's goal from that move (pn) or to refute
 it (dn). Smaller means closer, &infin; means it can no longer be done. They are
 not probabilities. Empty when the campaign has no estimate for that move.</p>
-<p id="col-estproof">Settings &rarr; "Proof column" can show <strong>est. proof</strong>
-there instead: the estimated proof nodes until closure, in solver nodes (not
-Stockfish nodes), from a rough entropy H of the proof left (an open position at
-+e cp counts min(200, 80000/e) bits; the attacker takes its cheapest move, the
-defender adds up its unresolved replies): 2^(H &minus; 19.93) millions of nodes.
-&infin; where no proof is expected (eval at or below 0, a draw or a loss). A move whose score is at or below 0 for the campaign's side is &infin;. A defender's reply with no eval yet is estimated from its parent's value; an attacker's unanalysed move is left out of the minimum. Otherwise a move's number is that position's own: on its page, the cheapest of its moves when the campaign's side is to move, or all of its unresolved moves added up otherwise. A display-only estimate: it orders and closes
-nothing. The API gives H itself as <code>entropy_bits</code>.</p>
+<p id="col-estproof">Settings &rarr; "Proof column" can show <strong>entropy</strong>
+in its place: log10 of the estimated solver nodes to prove (not Stockfish
+nodes), (H &minus; 19.93)&middot;log10 2 + 6 from a rough entropy H of the proof
+left, so 12.0 is about a trillion nodes. A move whose score is +e cp for the campaign's side counts
+min(200, 80000/e) bits; the attacker takes its cheapest move, the defender adds
+up its unresolved replies. &infin; where no proof is expected: a score at or
+below 0, a draw or a loss. A defender's reply with no eval yet is estimated
+from the last line of its parent's MultiPV analysis (anything outside the lines
+shown is no better for the defender), else from its parent's value; an attacker's unanalysed move is left out of the
+minimum. Otherwise a move's number is that position's own: on its page, the
+cheapest of its moves when the campaign's side is to move, or all of its
+unresolved moves added up otherwise. A display-only estimate: it orders and
+closes nothing. The API gives H itself as <code>entropy_bits</code>. Settings
+&rarr; "Sort moves" can order the table by entropy instead of by value: cheapest
+first, moves with no estimate last.</p>
 
 <h4 id="col-depth">depth</h4>
 <p>The node budget of the deepest search the move's position has had, or a dash

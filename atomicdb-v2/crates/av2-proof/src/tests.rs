@@ -1497,3 +1497,48 @@ fn entropy_follows_the_score_and_skips_unvalued_attacker_moves() {
     assert_eq!(p.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
     assert_eq!(bits(row(&p, e.root)), 80.0, "the attacker switches to B");
 }
+
+/// jean, 2-Dec-2026: a defender's unvalued reply is priced from the LAST
+/// line of the defender's MultiPV analysis (the best the remaining moves
+/// can be for it), a mate line by its mate-converted eval; without an
+/// analysis, from the defender's own value.  The same on its row.
+#[test]
+fn an_unvalued_reply_takes_the_last_multipv_line() {
+    let mut e = entropy_tree();
+    e.t.set_eval(e.a2, None);
+    let fallback_row = |e: &EntropyTree| {
+        let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+        let mut q = proofs(RefreshConfig::default());
+        q.set_table(1, table);
+        let row = q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] }).unwrap();
+        let rows: Vec<f64> = t_kids(&e.t.g, e.a).iter().map(|k| q.row_entropy(&e.t.g, e.a, k).unwrap()).collect();
+        let node = q.entropy_for(&e.t.g, e.a).unwrap();
+        let want = crate::entropy::internal_bits(false, rows);
+        assert!((node - want).abs() <= 1.0 / 32.0, "{node} vs {want}");
+        row
+    };
+    // No analysis: A's own value, +1900.
+    assert!((fallback_row(&e) - 80_000.0 / 1_900.0).abs() <= 1.0 / 32.0);
+    // Everything but the top two moves is mate for White: the last line.
+    e.t.set_analysis(
+        e.a,
+        &serde_json::json!([
+            {"move": "a1a2", "eval_cp": 2400},
+            {"move": "b1b2", "eval_cp": 2100},
+            {"move": "c1c2", "eval_cp": 9997, "mate": 3},
+            {"move": "d1d2", "eval_cp": 1000, "prior_pass": true},
+        ]),
+    );
+    assert!((fallback_row(&e) - 80_000.0 / 9_997.0).abs() <= 1.0 / 32.0, "priced from the mate line");
+}
+
+#[test]
+fn the_last_multipv_line_value() {
+    use crate::graph::last_line_cp;
+    let v = serde_json::json!([{"eval_cp": 30}, {"eval_cp": -12}, {"eval_cp": 500, "prior_pass": true}]);
+    assert_eq!(last_line_cp(&v), Some(-12));
+    assert_eq!(last_line_cp(&serde_json::json!([{"eval_cp": 30}, {"mate": 4}])), Some(9_996));
+    assert_eq!(last_line_cp(&serde_json::json!([{"mate": -2}])), Some(-9_998));
+    assert_eq!(last_line_cp(&serde_json::json!([])), None);
+    assert_eq!(last_line_cp(&serde_json::json!({"x": 1})), None);
+}

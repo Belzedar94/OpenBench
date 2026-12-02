@@ -60,32 +60,17 @@ pub fn proof_number(n: Option<u64>) -> String {
     }
 }
 
-/// The "est. proof" cell (display only, solver PLAN section 3): estimated
-/// proof nodes until closure from the entropy `bits`, i.e. `2^(H - 19.93)`
-/// millions of solver nodes, converted here at render time and written as
-/// a node count (`850`, `12.3k`, `4.5M`, `1.20B`, `3.40T`, then `2.1e18`);
-/// `∞` where no proof is expected.  `H` is clamped to 1000 bits first.
-pub fn est_proof_nodes(bits: f64) -> String {
+/// The entropy cell (display only, solver PLAN section 3): log10 of the
+/// estimated solver nodes to prove, from the entropy `bits`: the node count
+/// is `2^(H - 19.93)` millions, so this is `(H - 19.93) * log10(2) + 6`,
+/// one decimal, computed at render time (40 bits -> `12.0`); `∞` where no
+/// proof is expected.  `H` is clamped to 1000 bits first.
+pub fn est_proof_log10(bits: f64) -> String {
     if !bits.is_finite() {
         return "\u{221e}".into();
     }
-    let mn = (bits.min(1000.0) - 19.93).exp2();
-    let n = mn * 1e6;
-    if n < 1e3 {
-        format!("{:.0}", n.max(1.0))
-    } else if n < 1e6 {
-        format!("{:.1}k", n / 1e3)
-    } else if n < 1e9 {
-        format!("{:.1}M", n / 1e6)
-    } else if n < 1e12 {
-        format!("{:.2}B", n / 1e9)
-    } else if n < 1e15 {
-        format!("{:.2}T", n / 1e12)
-    } else {
-        format!("{n:.1e}")
-    }
+    format!("{:.1}", (bits.min(1000.0) - 19.93) * std::f64::consts::LOG10_2 + 6.0)
 }
-
 /// v1 explorer `time_str`: `f'{time_invested:,.1f}s'`.
 pub fn seconds(t: f64) -> String {
     let tenths = (t * 10.0).round_ties_even() as i64;
@@ -273,17 +258,16 @@ mod tests {
 
 #[cfg(test)]
 mod est_proof_tests {
-    use super::est_proof_nodes;
+    use super::est_proof_log10;
 
     #[test]
-    fn est_proof_node_counts() {
-        assert_eq!(est_proof_nodes(f64::INFINITY), "\u{221e}");
-        assert_eq!(est_proof_nodes(0.0), "1");
-        assert_eq!(est_proof_nodes(10.0), "1.0k");
-        assert_eq!(est_proof_nodes(20.0), "1.0M");
-        assert_eq!(est_proof_nodes(30.0), "1.07B");
-        assert_eq!(est_proof_nodes(40.0), "1.10T");
-        assert_eq!(est_proof_nodes(80.0), "1.2e24");
-        assert!(est_proof_nodes(5_000.0).ends_with("e301"));
+    fn est_proof_log10_of_the_node_count() {
+        assert_eq!(est_proof_log10(f64::INFINITY), "\u{221e}");
+        assert_eq!(est_proof_log10(40.0), "12.0");
+        assert_eq!(est_proof_log10(19.93), "6.0", "one million nodes");
+        assert_eq!(est_proof_log10(30.0), "9.0");
+        assert_eq!(est_proof_log10(80.0), "24.1");
+        assert_eq!(est_proof_log10(0.0), "0.0");
+        assert_eq!(est_proof_log10(5_000.0), "301.0", "clamped to 1000 bits");
     }
 }
