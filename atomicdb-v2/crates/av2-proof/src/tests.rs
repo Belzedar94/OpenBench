@@ -57,7 +57,16 @@ impl T {
         let mut fp = [0u8; 12];
         fp[..8].copy_from_slice(&self.next.to_be_bytes());
         self.next += 1;
-        self.g.create(Fingerprint(fp), fen, c).unwrap()
+        let id = self.g.create(Fingerprint(fp), fen, c).unwrap();
+        // A fixture eval stands for the position's own search.
+        if eval.is_some() {
+            self.set_searched(id, true);
+        }
+        id
+    }
+    fn set_searched(&mut self, id: PosId, searched: bool) {
+        let e = Ext { nodes_invested: if searched { 1_000_000 } else { 0 }, ..self.g.ext(id).unwrap_or_default() };
+        self.g.put_ext(id, e).unwrap();
     }
     fn edge(&mut self, parent: PosId, child: PosId, m: Move) {
         let mut es = Vec::new();
@@ -73,6 +82,8 @@ impl T {
         let mut c = self.g.core(id);
         c.eval_cp = eval.unwrap_or(NO_CP);
         self.g.put_core(id, c).unwrap();
+        // An eval is the position's own search; no eval, no search.
+        self.set_searched(id, eval.is_some());
     }
     fn set_status(&mut self, id: PosId, s: Status) {
         let mut c = self.g.core(id);
@@ -1267,9 +1278,15 @@ fn an_unexpanded_open_position_is_a_leaf_whatever_replies_exist() {
 }
 
 // ---------------------------------------------------------------- display-only entropy (solver PLAN section 3)
+//
+// The game is asymmetric (jean, 2-Dec-2026): a defender (Black) position is
+// never a leaf; it has an entropy only once one of its replies has been
+// searched, as the log2-sum of its replies.  An attacker (White) position is
+// the min over its explored defender positions, or a leaf priced from its
+// own best known value while none is explored.
 
-/// root (White) -> A (Black, expanded: a1 +2000, a2 +2000, a3 proven) and
-/// B (Black leaf, +1000).
+/// root (White, +900) -> A (Black, +1900, expanded: a1 +2000, a2 +2000
+/// searched, a3 proven) and B (Black, +1000, a leaf nobody has explored).
 struct EntropyTree {
     t: T,
     root: PosId,
@@ -1297,8 +1314,47 @@ fn entropy_tree() -> EntropyTree {
     EntropyTree { t, root, a, a1, a2, a3, b }
 }
 
-fn bits(r: Option<Row>) -> f64 {
-    crate::entropy::decode(r.unwrap().h)
+fn t_kids(g: &MemGraph, id: PosId) -> Vec<Edge> {
+    let mut es = Vec::new();
+    g.children(id, &mut es);
+    es
+}
+
+fn close(a: Option<f64>, b: f64) -> bool {
+    a.is_some_and(|a| (a.is_infinite() && b.is_infinite()) || (a - b).abs() <= 1.0 / 32.0)
+}
+
+/// The invariants, through the functions the page and the API read: a row
+/// is the child's own value whenever the child has one; an attacker that
+/// combines is the min of its rows with a value (else its own leaf); a
+/// defender with a searched reply is the log2-sum of its rows, else null.
+fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
+    let goal = campaign().goal;
+    for &id in ids {
+        let node = crate::graph::ProofGraph::node(g, id);
+        if node.status != Status::Unknown || !p.table(1).unwrap().get(id).is_some_and(|r| r.expanded) {
+            continue;
+        }
+        let kids = t_kids(g, id);
+        let rows: Vec<Option<f64>> = kids.iter().map(|e| p.row_entropy(g, id, e)).collect();
+        for (e, row) in kids.iter().zip(&rows) {
+            if let Some(own) = p.entropy_for(g, e.child) {
+                assert_eq!(*row, Some(own), "{id:?} -> {:?}", e.child);
+            }
+        }
+        let have = p.entropy_for(g, id);
+        if goal.is_or_node(node.black_to_move) {
+            let vals: Vec<f64> = rows.iter().flatten().copied().collect();
+            if !vals.is_empty() {
+                assert!(close(have, crate::entropy::attacker_bits(vals.clone())), "{id:?}: {have:?} vs min {vals:?}");
+            }
+        } else if kids.iter().any(|e| crate::refresh::own_search(g, e.child)) {
+            let vals: Vec<f64> = rows.iter().map(|r| r.unwrap()).collect();
+            assert!(close(have, crate::entropy::defender_bits(vals.clone())), "{id:?}: {have:?} vs sum {vals:?}");
+        } else {
+            assert_eq!(have, None, "{id:?}: an unexplored defender has no entropy");
+        }
+    }
 }
 
 #[test]
@@ -1306,24 +1362,30 @@ fn entropy_is_computed_by_the_refresh_next_to_the_numbers() {
     let e = entropy_tree();
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    assert_eq!(bits(row(&p, e.a1)), 40.0, "+2000 -> 40 bits");
-    assert_eq!(bits(row(&p, e.b)), 80.0, "+1000 -> 80 bits");
-    assert_eq!(bits(row(&p, e.a3)), 0.0, "a proven win");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "+2000 -> 40 bits");
+    assert_eq!(p.entropy_for(&e.t.g, e.a3), Some(0.0), "a proven win");
     // Defender: 2^40 + 2^40, the proven reply left out.
-    assert_eq!(bits(row(&p, e.a)), 41.0);
-    // Attacker: the cheaper child.
-    assert_eq!(bits(row(&p, e.root)), 41.0);
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0));
+    // B is a defender nobody has explored: no entropy, out of the min.
+    assert_eq!(p.entropy_for(&e.t.g, e.b), None);
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.b, mv: moves20()[1] }), None);
     assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
 }
 
 #[test]
 fn the_rebuild_gives_the_same_entropy() {
     let e = entropy_tree();
-    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    assert_eq!(bits(table.get(e.a)), 41.0);
-    assert_eq!(bits(table.get(e.root)), 41.0);
-    let (below, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::Below(e.root), 0);
-    assert_eq!(bits(below.get(e.root)), 41.0);
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    for scope in [Scope::All, Scope::Below(e.root)] {
+        let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), scope, 0);
+        let mut q = proofs(RefreshConfig::default());
+        q.set_table(1, table);
+        for id in [e.root, e.a, e.a1, e.a2, e.a3, e.b] {
+            assert_eq!(q.entropy_for(&e.t.g, id), p.entropy_for(&e.t.g, id), "{id:?}");
+        }
+    }
 }
 
 #[test]
@@ -1331,13 +1393,6 @@ fn entropy_never_changes_the_numbers() {
     let e = entropy_tree();
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    for id in [e.root, e.a, e.a1, e.a2, e.a3, e.b] {
-        if let (Some(x), Some(y)) = (row(&p, id), table.get(id)) {
-            assert_eq!(x.numbers(), y.numbers(), "{id:?}");
-        }
-    }
-    // The same rows with every entropy wiped compute the same numbers.
     let mut q = proofs(RefreshConfig::default());
     q.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
     let ids: Vec<PosId> = q.table(1).unwrap().ids().collect();
@@ -1362,10 +1417,10 @@ fn an_eval_change_inside_a_band_still_reaches_the_ancestors() {
     let rep = p.refresh(&e.t.g, &[e.a1], 2, 0.0);
     assert_eq!(rep.written, 0, "no number changed");
     assert_eq!((row(&p, e.a).unwrap().numbers(), row(&p, e.root).unwrap().numbers()), before);
-    assert_eq!(bits(row(&p, e.a1)), 50.0, "+1600 -> 50 bits");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(50.0), "+1600 -> 50 bits");
     let want = (50f64.exp2() + 40f64.exp2()).log2();
-    assert!((bits(row(&p, e.a)) - want).abs() <= 1.0 / 64.0, "{}", bits(row(&p, e.a)));
-    assert!((bits(row(&p, e.root)) - want).abs() <= 1.0 / 64.0);
+    assert!(close(p.entropy_for(&e.t.g, e.a), want));
+    assert!(close(p.entropy_for(&e.t.g, e.root), want));
 }
 
 #[test]
@@ -1373,68 +1428,32 @@ fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
     let mut e = entropy_tree();
     e.t.set_eval(e.a2, Some(0));
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
-    assert_eq!(bits(table.get(e.root)), 80.0, "the attacker switches to B");
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    assert_eq!(q.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
+    assert_eq!(q.entropy_for(&e.t.g, e.root), Some(f64::INFINITY), "A is its only explored move");
     e.t.set_eval(e.a2, Some(2_000));
     e.t.set_status(e.a2, Status::Draw);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
-    // An unvalued reply takes the eval of the node being computed, its
+    q.set_table(1, table);
+    assert_eq!(q.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
+    // An unsearched reply takes the eval of the node being computed, its
     // parent (+1900 -> 42.1 bits), here and on that node's rows.
     e.t.set_status(e.a2, Status::Unknown);
     e.t.set_eval(e.a2, None);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
-    assert!((bits(table.get(e.a)) - want).abs() <= 1.0 / 32.0, "{}", bits(table.get(e.a)));
-    let mut q = proofs(RefreshConfig::default());
     q.set_table(1, table);
-    let edge = Edge { child: e.a2, mv: moves20()[3] };
-    let row = q.row_entropy(&e.t.g, e.a, &edge).unwrap();
-    assert!((row - 80_000.0 / 1_900.0).abs() <= 1.0 / 32.0, "{row}");
-    // Its own page has nothing to price it from.
-    assert_eq!(q.entropy_for(&e.t.g, e.a2), Some(f64::INFINITY));
-}
-
-/// jean, 2-Dec-2026: a row's entropy must be the child's own, and a node's
-/// entropy the min (attacker) or log2-sum (defender) of its rows, through
-/// the very function the page and the API read (`Proofs::entropy_for`),
-/// after incremental refreshes as after a rebuild.
-fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
-    let goal = campaign().goal;
-    for &id in ids {
-        let node = crate::graph::ProofGraph::node(g, id);
-        let Some(r) = p.table(1).unwrap().get(id) else { continue };
-        if node.status != Status::Unknown || !r.expanded {
-            continue;
-        }
-        let kids = t_kids(g, id);
-        let rows: Vec<f64> = kids.iter().map(|e| p.row_entropy(g, id, e).unwrap()).collect();
-        // A row is the child's own value whenever the child has a row or
-        // an eval of its own (a reply nobody valued is estimated from
-        // this node's eval, which only its parent's page can do).
-        for (e, &row) in kids.iter().zip(&rows) {
-            let own = crate::graph::ProofGraph::node(g, e.child);
-            if p.table(1).unwrap().get(e.child).is_some_and(|r| r.expanded) || own.eval_cp.is_some() || own.status != Status::Unknown {
-                assert_eq!(Some(row), p.entropy_for(g, e.child), "{id:?} -> {:?}", e.child);
-            }
-        }
-        let want = crate::entropy::internal_bits(goal.is_or_node(node.black_to_move), rows.clone());
-        let have = p.entropy_for(g, id).unwrap();
-        let ok = (have.is_infinite() && want.is_infinite()) || (have - want).abs() <= 1.0 / 32.0;
-        assert!(ok, "{id:?}: node {have} vs rows {rows:?} -> {want}");
-    }
-}
-
-fn t_kids(g: &MemGraph, id: PosId) -> Vec<Edge> {
-    let mut es = Vec::new();
-    g.children(id, &mut es);
-    es
+    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
+    assert!(close(q.entropy_for(&e.t.g, e.a), want), "{:?}", q.entropy_for(&e.t.g, e.a));
+    let row = q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] });
+    assert!(close(row, 80_000.0 / 1_900.0), "{row:?}");
+    assert_eq!(q.entropy_for(&e.t.g, e.a2), None, "its own page: nothing was searched there");
 }
 
 #[test]
 fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
     let mut e = entropy_tree();
-    // A deeper attacker line under a1 and an unvalued reply under A.
+    // a1 expanded too: two Black replies nobody has explored.
     let a1x = e.t.pos(true, Status::Unknown, Some(1_200));
     let a1y = e.t.pos(true, Status::Unknown, Some(2_500));
     let m = moves20();
@@ -1444,12 +1463,13 @@ fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[a1x, a1y, e.a2, e.a3, e.b], 1, 0.0);
     assert_entropy_invariants(&p, &e.t.g, &all);
-    // Evals move, inside and across bands, one seed at a time.
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "a1 stays its own leaf: no explored reply");
     for (seq, (id, ev)) in
         [(a1y, Some(1_700)), (e.a2, Some(1_500)), (e.b, Some(450)), (a1x, Some(3_000)), (e.a2, None)].into_iter().enumerate()
     {
         e.t.set_eval(id, ev);
         p.refresh(&e.t.g, &[id], seq as u64 + 2, 0.0);
+        p.touch_entropy(&e.t.g, &[id]);
         assert_entropy_invariants(&p, &e.t.g, &all);
     }
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 9);
@@ -1462,46 +1482,44 @@ fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
 }
 
 #[test]
-fn a_position_without_a_row_is_priced_as_a_leaf_for_the_page() {
+fn a_position_without_a_row_is_priced_by_the_same_rules() {
     let e = entropy_tree();
     let p = proofs(RefreshConfig::default());
-    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(80.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "a searched attacker leaf");
+    assert_eq!(p.entropy_for(&e.t.g, e.b), None, "an unexplored defender");
+    assert!(close(p.entropy_for(&e.t.g, e.a), 41.0), "combined now from its moves");
     assert_eq!(p.entropy_for(&e.t.g, e.a3), Some(0.0));
     assert_eq!(p.entropy_for(&e.t.g, PosId(10_000)), None);
     let mut off = campaign();
     off.active = false;
-    assert_eq!(Proofs::new(vec![off], RefreshConfig::default()).entropy_for(&e.t.g, e.b), None);
+    assert_eq!(Proofs::new(vec![off], RefreshConfig::default()).entropy_for(&e.t.g, e.a1), None);
 }
 
-/// jean, 2-Dec-2026: (1) a child whose best known value (its backed value,
-/// the score the explorer shows) is at or below 0 for the target side is
-/// +inf, even when its own eval is positive; (2) an attacker's child nobody
-/// has valued is +inf (out of the min), never priced from the attacker's
-/// own eval: that fallback is for a defender's replies only.
+/// jean, 2-Dec-2026: (1) a child whose best known value (the score) is at or
+/// below 0 for the target side is +inf, even when its own eval is positive;
+/// (2) an attacker's move nobody has explored is out of the min.
 #[test]
-fn entropy_follows_the_score_and_skips_unvalued_attacker_moves() {
+fn entropy_follows_the_score_and_skips_unexplored_attacker_moves() {
     let mut e = entropy_tree();
     let u = e.t.pos(true, Status::Unknown, None);
     e.t.edge(e.root, u, moves20()[7]);
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    let edge = |child: PosId, i: usize| Edge { child, mv: moves20()[i] };
-    assert_eq!(p.row_entropy(&e.t.g, e.root, &edge(u, 7)), Some(f64::INFINITY), "unvalued attacker move");
-    assert_eq!(bits(row(&p, e.root)), 41.0, "the min of the valued moves, not the root's +900");
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: u, mv: moves20()[7] }), None, "unexplored attacker move");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
     // A's backed value turns to -30 for White; its eval stays +1900.
     let mut c = e.t.g.core(e.a);
     c.backed_eval = -30;
     e.t.g.put_core(e.a, c).unwrap();
-    p.refresh(&e.t.g, &[e.a], 2, 0.0);
-    assert_eq!(p.row_entropy(&e.t.g, e.root, &edge(e.a, 0)), Some(f64::INFINITY));
+    p.touch_entropy(&e.t.g, &[e.a]);
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.a, mv: moves20()[0] }), Some(f64::INFINITY));
     assert_eq!(p.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
-    assert_eq!(bits(row(&p, e.root)), 80.0, "the attacker switches to B");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(f64::INFINITY), "A is its only explored move");
 }
 
-/// jean, 2-Dec-2026: a defender's unvalued reply is priced from the LAST
-/// line of the defender's MultiPV analysis (the best the remaining moves
-/// can be for it), a mate line by its mate-converted eval; without an
-/// analysis, from the defender's own value.  The same on its row.
+/// jean, 2-Dec-2026: a defender's unsearched reply is priced from the LAST
+/// line of the defender's MultiPV analysis, a mate line by its
+/// mate-converted eval; without an analysis, from the defender's value.
 #[test]
 fn an_unvalued_reply_takes_the_last_multipv_line() {
     let mut e = entropy_tree();
@@ -1510,16 +1528,10 @@ fn an_unvalued_reply_takes_the_last_multipv_line() {
         let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
         let mut q = proofs(RefreshConfig::default());
         q.set_table(1, table);
-        let row = q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] }).unwrap();
-        let rows: Vec<f64> = t_kids(&e.t.g, e.a).iter().map(|k| q.row_entropy(&e.t.g, e.a, k).unwrap()).collect();
-        let node = q.entropy_for(&e.t.g, e.a).unwrap();
-        let want = crate::entropy::internal_bits(false, rows);
-        assert!((node - want).abs() <= 1.0 / 32.0, "{node} vs {want}");
-        row
+        assert_entropy_invariants(&q, &e.t.g, &[e.root, e.a]);
+        q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] })
     };
-    // No analysis: A's own value, +1900.
-    assert!((fallback_row(&e) - 80_000.0 / 1_900.0).abs() <= 1.0 / 32.0);
-    // Everything but the top two moves is mate for White: the last line.
+    assert!(close(fallback_row(&e), 80_000.0 / 1_900.0), "no analysis: A's own value");
     e.t.set_analysis(
         e.a,
         &serde_json::json!([
@@ -1529,7 +1541,7 @@ fn an_unvalued_reply_takes_the_last_multipv_line() {
             {"move": "d1d2", "eval_cp": 1000, "prior_pass": true},
         ]),
     );
-    assert!((fallback_row(&e) - 80_000.0 / 9_997.0).abs() <= 1.0 / 32.0, "priced from the mate line");
+    assert!(close(fallback_row(&e), 80_000.0 / 9_997.0), "priced from the mate line");
 }
 
 #[test]
@@ -1543,29 +1555,129 @@ fn the_last_multipv_line_value() {
     assert_eq!(last_line_cp(&serde_json::json!({"x": 1})), None);
 }
 
-/// jean, 2-Dec-2026 (rnbNk2r/... w: the block said 22.78 over rows from
-/// 24.06): the writer changes backed values after the cascade without a
-/// proof refresh, and the entropy reads them.  A node's stored entropy then
-/// sits below its live rows until `touch_entropy` recomputes it.
+/// jean, 2-Dec-2026: the writer changes backed values after the cascade
+/// without a proof refresh, and the entropy reads them.  `touch_entropy`
+/// recomputes the touched positions and their parents.
 #[test]
 fn a_backed_change_without_a_refresh_is_caught_by_touch_entropy() {
     let mut e = entropy_tree();
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    // A (Black to move) combines its rows.
-    let rows_sum =
-        |p: &Proofs, g: &MemGraph| crate::entropy::internal_bits(false, t_kids(g, e.a).iter().map(|k| p.row_entropy(g, e.a, k).unwrap()));
-    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(rows_sum(&p, &e.t.g)));
-    // a1's backed value drops to +500 (the ascent writes it after the
-    // cascade); no proof refresh is asked for.
     let mut c = e.t.g.core(e.a1);
     c.backed_eval = 500;
     e.t.g.put_core(e.a1, c).unwrap();
-    let live = rows_sum(&p, &e.t.g);
+    let live = crate::entropy::defender_bits(t_kids(&e.t.g, e.a).iter().map(|k| p.row_entropy(&e.t.g, e.a, k).unwrap()));
     let stored = p.entropy_for(&e.t.g, e.a).unwrap();
     assert!(stored < live - 1.0, "the stale node sits below its rows: {stored} < {live}");
-    // The writer's record of the batch: a1's core changed.
     p.touch_entropy(&e.t.g, &[e.a1]);
-    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(rows_sum(&p, &e.t.g)));
     assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}
+
+/// jean, 2-Dec-2026 (bmanbj's 6.6 -> 7+): queueing replies must not raise
+/// the entropy.  A Black position has none until one of its replies has
+/// been searched; its White parent stays its own leaf until then, then
+/// combines.
+#[test]
+fn queueing_replies_changes_nothing_until_one_is_searched() {
+    let mut t = T::new();
+    let root = t.pos(false, Status::Unknown, Some(900));
+    let p = t.pos(true, Status::Unknown, Some(1_000));
+    let m = moves20();
+    t.edge(root, p, m[0]);
+    let mut pr = proofs(RefreshConfig::default());
+    pr.refresh(&t.g, &[p], 1, 0.0);
+    let leaf = 80_000.0 / 900.0;
+    assert!(close(pr.entropy_for(&t.g, root), leaf), "White stays its own leaf: {:?}", pr.entropy_for(&t.g, root));
+    assert_eq!(pr.entropy_for(&t.g, p), None, "an unexplored Black position has no entropy");
+    // All its replies are queued: edges, no search.
+    let replies: Vec<PosId> = (0..20)
+        .map(|i| {
+            let c = t.pos(false, Status::Unknown, None);
+            t.edge(p, c, m[i]);
+            c
+        })
+        .collect();
+    pr.refresh(&t.g, &[p], 2, 0.0);
+    pr.touch_entropy(&t.g, &replies);
+    assert!(close(pr.entropy_for(&t.g, root), leaf), "queued replies change nothing");
+    assert_eq!(pr.entropy_for(&t.g, p), None);
+    assert_eq!(pr.entropy_for(&t.g, replies[0]), None, "an unsearched position shows no entropy");
+    // The first reply returns a search (the writer records it).
+    let mut c = t.g.core(replies[0]);
+    c.eval_cp = 1_600;
+    t.g.put_core(replies[0], c).unwrap();
+    t.set_searched(replies[0], true);
+    pr.touch_entropy(&t.g, &[replies[0]]);
+    let rows: Vec<f64> = t_kids(&t.g, p).iter().map(|k| pr.row_entropy(&t.g, p, k).unwrap()).collect();
+    assert!(close(Some(rows[0]), 50.0), "the searched reply at its own value: {rows:?}");
+    assert!(rows[1..].iter().all(|&r| close(Some(r), 80.0)), "the others from P's +1000: {rows:?}");
+    let explored = crate::entropy::defender_bits(rows.clone());
+    assert!(close(pr.entropy_for(&t.g, p), explored), "P combines its replies now");
+    assert!(close(pr.entropy_for(&t.g, root), explored), "and White combines over it");
+    assert_eq!(pr.entropy_for(&t.g, replies[0]), Some(rows[0]), "row = the child's own value");
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 3);
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    assert_eq!(q.entropy_for(&t.g, p), pr.entropy_for(&t.g, p));
+    assert_eq!(q.entropy_for(&t.g, root), pr.entropy_for(&t.g, root));
+}
+
+/// #509 rollback, 2-Dec-2026: on production every entropy came back null.
+/// A position imported from v1 may carry its eval (and analysis) with no
+/// search weight recorded: it still counts as searched, so its Black parent
+/// is explored and the tree gets finite values.
+#[test]
+fn an_imported_position_with_an_eval_counts_as_searched() {
+    let mut e = entropy_tree();
+    for id in [e.root, e.a, e.a1, e.a2, e.b] {
+        e.t.set_searched(id, false); // no nodes_invested on the record
+    }
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    assert!(crate::refresh::own_search(&e.t.g, e.a1), "an own eval is an own search");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0), "A is explored by its evaluated replies");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}
+
+/// Before the startup rebuild is installed the table is (nearly) empty:
+/// the page still shows finite values, and the header agrees with its rows.
+#[test]
+fn before_the_tables_are_built_the_page_combines_live() {
+    let e = entropy_tree();
+    let p = proofs(RefreshConfig::default());
+    let rows: Vec<Option<f64>> = t_kids(&e.t.g, e.root).iter().map(|k| p.row_entropy(&e.t.g, e.root, k)).collect();
+    assert_eq!(rows, vec![Some(41.0), None], "A combined live, B unexplored");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0), "the min of the rows shown");
+}
+
+/// jean, 2-Dec-2026 (rnb1kb1r/pp1q1Npp/... w, 38.9 over 42.0 after Qh5 Qe7):
+/// a White position whose cheapest move leads to a Black position with one
+/// unresolved reply (every other reply a proven win) equals that reply's
+/// value: White = Black = the position after the reply.
+#[test]
+fn a_single_open_reply_carries_its_value_up() {
+    let mut t = T::new();
+    let a = t.pos(false, Status::Unknown, Some(2_058));
+    let b = t.pos(true, Status::Unknown, Some(2_058));
+    let other = t.pos(true, Status::Unknown, Some(1_795));
+    let c = t.pos(false, Status::Unknown, Some(2_058));
+    let m = moves20();
+    t.edge(a, b, m[0]);
+    t.edge(a, other, m[1]);
+    t.edge(b, c, m[2]);
+    for &mv in &m[3..10] {
+        let won = t.pos(false, Status::WhiteWin, None);
+        t.edge(b, won, mv);
+    }
+    let o1 = t.pos(false, Status::Unknown, Some(1_600));
+    t.edge(other, o1, m[10]);
+    let mut p = proofs(RefreshConfig::default());
+    let seeds: Vec<PosId> = (0..t.g.len()).map(PosId).collect();
+    p.refresh(&t.g, &seeds, 1, 0.0);
+    let hc = p.entropy_for(&t.g, c).unwrap();
+    assert_eq!(p.entropy_for(&t.g, b), Some(hc), "the proven replies cost nothing");
+    assert_eq!(p.entropy_for(&t.g, a), Some(hc), "the min comes through that move");
+    assert_entropy_invariants(&p, &t.g, &[a, b, other, c]);
 }

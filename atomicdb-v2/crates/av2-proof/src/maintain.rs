@@ -147,23 +147,26 @@ impl Proofs {
     }
 
     /// Display-only proof entropy in bits ([`crate::entropy`]) of the
-    /// first active campaign, the campaign `numbers_for` serves: the row's
-    /// value, else the position priced as a leaf (its result or its eval).
-    /// `None` without an active campaign; `+inf` where no proof is expected.
+    /// first active campaign, the campaign `numbers_for` serves, as the
+    /// position's own page and `api/query` block show it
+    /// ([`crate::refresh::own_entropy`]).  `None` without an active campaign
+    /// or for a position with no entropy (a defender none of whose replies
+    /// has been searched, an attacker nothing has searched); `+inf` where no
+    /// proof is expected.
     pub fn entropy_for<G: ProofGraph + ?Sized>(&self, g: &G, id: PosId) -> Option<f64> {
         let c = crate::campaign::headline_campaign(&self.campaigns)?;
         if id.0 >= g.positions() {
             return None;
         }
-        Some(crate::refresh::own_entropy(g, c.goal, id, self.table(c.id).and_then(|t| t.get(id))))
+        let t = self.table(c.id);
+        crate::refresh::own_entropy(g, c.goal, id, &|x| t.and_then(|t| t.get(x)))
     }
 
     /// The entropy of the move row `parent -> e.child` on `parent`'s page
     /// and in its `api/query` moves: exactly what `parent`'s own entropy
-    /// is computed from ([`crate::refresh::child_entropy`], `parent`'s eval
-    /// standing in for a reply nobody has valued yet).  Equals
-    /// [`Proofs::entropy_for`] of the child whenever the child has a row or
-    /// an eval of its own.
+    /// is combined from ([`crate::refresh::row_value`]).  The child's own
+    /// value; for a defender's unsearched reply, the defender's fallback;
+    /// `None` for an attacker's move with no value (left out of the min).
     pub fn row_entropy<G: ProofGraph + ?Sized>(&self, g: &G, parent: PosId, e: &av2_model::Edge) -> Option<f64> {
         let c = crate::campaign::headline_campaign(&self.campaigns)?;
         if parent.0 >= g.positions() || e.child.0 >= g.positions() {
@@ -171,9 +174,8 @@ impl Proofs {
         }
         let t = self.table(c.id);
         let or_node = c.goal.is_or_node(g.node(parent).black_to_move);
-        Some(crate::refresh::child_entropy(g, c.goal, parent, &|| g.reply_fallback_cp(parent), or_node, e, t.and_then(|t| t.get(e.child))))
+        crate::refresh::shown_row_value(g, c.goal, or_node, &|| g.reply_fallback_cp(parent), e.child, &|x| t.and_then(|t| t.get(x)))
     }
-
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
     /// writes nothing.  Returns the census before, after, and the passes.
     pub fn recascade<G: ProofGraph + ?Sized>(

@@ -34,6 +34,9 @@ pub const H_SCALE: f64 = 32.0;
 pub const H_MAX_BITS: f64 = 1000.0;
 /// The stored code of `+inf` ("no proof expected").
 pub const H_INF: u16 = u16::MAX;
+/// The stored code of "no entropy": a defender position none of whose
+/// replies has been searched, or a position nothing has searched (null).
+pub const H_NONE: u16 = u16::MAX - 1;
 /// Leaf ceiling: 100 defender decisions of effective branching 4.
 pub const LEAF_MAX_BITS: f64 = 200.0;
 /// Leaf scale: `80000 / e` bits at `e` cp (anchors: +200 -> 200 bits,
