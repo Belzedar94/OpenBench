@@ -185,6 +185,16 @@ fn the_entropy_column_and_the_api_fields() {
     });
     f.set(a, |c| c.eval_cp = 1_000);
     f.set(b, |c| c.eval_cp = -50);
+    // A Black position has an entropy once a reply has been searched: A's
+    // one reply, +1000 for White.
+    let a1 = f.pos("A1 w - - 0 1");
+    f.edge(a, "c7c6", a1);
+    f.set(a, |c| c.set_flag(F_EXPANDED, true));
+    f.set(a1, |c| c.eval_cp = 1_000);
+    // Evals from searches of their own (jean: only searched positions count).
+    for id in [r, a, b, a1] {
+        f.set_ext(id, |e| e.nodes_invested = 1_000_000);
+    }
     let campaign = av2_proof::Campaign::default_for(1, r);
     let mut p = av2_proof::Proofs::new(vec![campaign.clone()], av2_proof::RefreshConfig::default());
     let g: &dyn GraphRead = &f.g;
@@ -236,6 +246,7 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
     f.edge(a1, "g1g2", a1y);
     for (id, ev) in [(r, 600), (a, 900), (b, 700), (a1, 1_100), (a2, 300), (a3, 2_000), (a1x, 1_200), (a1y, 2_500)] {
         f.set(id, |c| c.eval_cp = ev);
+        f.set_ext(id, |e| e.nodes_invested = 1_000_000);
     }
     for id in [r, a, a1] {
         f.set(id, |c| c.set_flag(F_EXPANDED, true));
@@ -257,6 +268,8 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         x.set_flag(F_EXPANDED, true);
     });
     f.set(c1, |x| x.eval_cp = 1_600);
+    f.set_ext(c, |e| e.nodes_invested = 1_000_000);
+    f.set_ext(c1, |e| e.nodes_invested = 1_000_000);
     {
         use av2_model::GraphWrite;
         f.g.set_claims_on_edges(true).unwrap();
@@ -281,66 +294,70 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
     p.refresh(&f.g, &[a1y], 2, 0.0);
     let g: &dyn GraphRead = &f.g;
     let src = WithProofs { g, p };
-    let bits = |j: Option<&av2_view::json::Json>| j.and_then(num).unwrap_or(f64::INFINITY);
+    let bits = |j: Option<&av2_view::json::Json>| j.and_then(num);
+    let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(x), Some(y)) => (x.is_infinite() && y.is_infinite()) || (x - y).abs() <= 1.0 / 32.0,
+        (x, y) => x == y,
+    };
     for (id, attacker) in [(r, true), (a, false), (a1, true), (c, false)] {
         let t = explorer_table(&src, id, None, Some(vec![]), &mut LineBudget::per_table());
         let block = av2_view::query::query(&src, id, false);
-        let header = bits(block.get("entropy_bits"));
-        let rows: Vec<f64> = t.rows.iter().map(|x| x.est_bits.unwrap()).collect();
+        let header = src.p.entropy_for(g, id);
+        assert_eq!(bits(block.get("entropy_bits")), header.filter(|h| h.is_finite()), "{id:?}: API block");
+        let rows: Vec<Option<f64>> = t.rows.iter().map(|x| x.est_bits).collect();
         let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
         let white_page = id == r || id == a1;
         for (row, m) in t.rows.iter().zip(moves) {
-            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.unwrap(), "{}: API row vs page row", row.row.uci);
+            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.filter(|h| h.is_finite()), "{}: API row vs page row", row.row.uci);
             // The score the row shows, for the target side (White): at or
             // below 0 means no proof expected, +inf, null in the API.
             if let Some(s) = row.row.score {
                 let target = if white_page { s } else { -s };
                 if target <= 0 {
                     assert_eq!(row.est_bits, Some(f64::INFINITY), "{}: score {s} with a finite entropy", row.row.uci);
-                    assert!(m.get("entropy_bits") == Some(&av2_view::json::Json::Null), "{}", row.row.uci);
                 }
             }
-            // A reply nobody has valued (C's b7b6, and c7c6 valued only by
-            // a claim on its edge) is estimated from this node's eval: its
-            // own page has nothing to price it from.  Every other row is
-            // the child's own value.
-            if ["b7b6", "c7c6"].contains(&row.row.uci.as_str()) {
-                continue;
+            // A row is the child's own value whenever the child has one.
+            if let Some(own) = src.p.entropy_for(g, row.row.id) {
+                assert_eq!(row.est_bits, Some(own), "{}: row vs the child's own page", row.row.uci);
             }
-            let child = av2_view::query::query(&src, row.row.id, false);
-            let child_bits = bits(child.get("entropy_bits"));
-            assert_eq!(row.est_bits.unwrap(), child_bits, "{}: row vs the child's own page", row.row.uci);
         }
-        let want = av2_proof::entropy::internal_bits(attacker, rows.clone());
+        let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits;
+        if attacker {
+            let vals: Vec<f64> = rows.iter().flatten().copied().collect();
+            let want = if vals.is_empty() { header } else { Some(av2_proof::entropy::internal_bits(true, vals)) };
+            assert!(close(header, want), "{id:?}: header {header:?} vs rows {rows:?}");
+        } else {
+            let vals: Vec<f64> = rows.iter().map(|r| r.unwrap()).collect();
+            let want = Some(av2_proof::entropy::internal_bits(false, vals));
+            assert!(close(header, want), "{id:?}: header {header:?} vs rows {rows:?}");
+        }
         if id == r {
-            // jean's second case: the table is ordered by value, not by
-            // entropy.  Here the top row (A, +900, a hard reply below it)
-            // is not the cheapest: the attacker's H is the min over all
-            // rows, C's (+650), not the top row's.  B (backed -20) and the
-            // unexplored D are +inf.
-            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
+            // The table is ordered by value, not by entropy: the top row (A,
+            // +900, a hard reply below it) is not the cheapest; the min is
+            // C's (+650).  B (backed -20) is +inf; D, a Black position nobody
+            // has explored, has no entropy and is out of the min.
             assert_eq!(t.rows[0].row.uci, "a1a2", "A leads by value");
-            assert!(rows[0] > header, "{rows:?}");
+            assert!(rows[0].unwrap() > header.unwrap(), "{rows:?}");
             assert_eq!(header, by_uci("h1h2"));
-            assert_eq!((by_uci("b1b2"), by_uci("a2a3")), (f64::INFINITY, f64::INFINITY), "{rows:?}");
+            assert_eq!((by_uci("b1b2"), by_uci("a2a3")), (Some(f64::INFINITY), None), "{rows:?}");
         }
         if id == a1 {
-            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
-            assert_eq!(by_uci("a3a4"), f64::INFINITY, "an unvalued attacker move is out of the min");
-            assert!((header - 80_000.0 / 1_700.0).abs() <= 1.0 / 32.0, "{header}: the min of the valued moves");
+            // None of A1's Black replies has been explored: A1 stays its own
+            // leaf (+1100), whatever its moves.
+            assert_eq!(by_uci("a3a4"), None);
+            assert!(close(header, Some(80_000.0 / 1_100.0)), "{header:?}");
         }
-        let same = (header.is_infinite() && want.is_infinite()) || (header - want).abs() <= 1.0 / 32.0;
-        assert!(same, "{id:?}: header {header} vs rows {rows:?} -> {want}");
         if id == c {
-            // jean's convention: the unexplored reply takes C's eval (+650),
-            // the claimed one its claim (+1800), on C's rows as in C's H,
-            // which stays finite.
-            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
-            assert!((by_uci("b7b6") - 80_000.0 / 650.0).abs() <= 1.0 / 32.0, "{rows:?}");
-            assert!((by_uci("c7c6") - 80_000.0 / 1_800.0).abs() <= 1.0 / 32.0, "{rows:?}");
-            assert!(header.is_finite(), "{header}");
-            let own = |k| bits(av2_view::query::query(&src, k, false).get("entropy_bits"));
-            assert_eq!((own(c2), own(c3)), (f64::INFINITY, f64::INFINITY), "their own pages have no eval");
+            // jean's convention: the unexplored reply and the one valued only
+            // by a claim on its edge (no search of its own) take C's value
+            // (+650), on C's rows as in C's H.
+            assert!(close(by_uci("b7b6"), Some(80_000.0 / 650.0)), "{rows:?}");
+            assert!(close(by_uci("c7c6"), Some(80_000.0 / 650.0)), "{rows:?}");
+            assert!(header.is_some_and(f64::is_finite), "{header:?}");
+            assert_eq!((src.p.entropy_for(g, c2), src.p.entropy_for(g, c3)), (None, None), "their own pages: nothing searched");
         }
     }
+    // An unexplored Black position shows no entropy.
+    assert_eq!(src.p.entropy_for(g, d), None);
 }
