@@ -145,7 +145,9 @@ fn workload(seed: u64, steps: usize) {
             Input::Tick { now: h.now }
         } else if pick < 96 {
             let account = ACCOUNTS[1 + rng.below(4) as usize];
-            Input::ClearQueue { now: h.now, account: account.into() }
+            // Half of them one request at a time (no rng draw: the
+            // sequence of inputs stays the one it was).
+            Input::ClearQueue { now: h.now, account: account.into(), max: (h.now % 2 == 0).then_some(1) }
         } else {
             let account = ACCOUNTS[1 + rng.below(4) as usize];
             let pref = Pref {

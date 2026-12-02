@@ -406,12 +406,114 @@ fn clear_own_queue() {
     let running = mine[0];
     h.lease("w", "m");
     assert_eq!(h.t(running).state, TState::Leased);
-    let out = h.apply(Input::ClearQueue { now: h.now, account: "a".into() }).output;
-    assert_eq!(out, Output::Cleared { withdrawn: 3, handed: 1 });
+    let out = h.apply(Input::ClearQueue { now: h.now, account: "a".into(), max: None }).output;
+    assert_eq!(out, Output::Cleared { withdrawn: 3, handed: 1, remaining: 0 });
     assert_eq!(h.t(running).state, TState::Leased, "what is already running keeps running");
     assert_eq!(h.t(shared).requested_by, "b");
     assert_eq!(h.t(theirs).state, TState::Pending);
-    assert_eq!(h.apply(Input::ClearQueue { now: h.now, account: "a".into() }).output, Output::Cleared { withdrawn: 0, handed: 0 });
+    assert_eq!(
+        h.apply(Input::ClearQueue { now: h.now, account: "a".into(), max: None }).output,
+        Output::Cleared { withdrawn: 0, handed: 0, remaining: 0 }
+    );
+}
+
+/// The queue of `n` waiting requests of "t" (every 97th one also asked for
+/// by "b"), one of "b"'s own, and one of "t"'s already running.
+fn big_queue(n: usize) -> (H, u64, u64) {
+    let mut h = H::new();
+    // Leased while it is the only row, so the lease cannot take another.
+    let running = h.user("t", B128);
+    assert_eq!(h.lease("w", "m"), Some(running));
+    for i in 0..n {
+        if i % 97 == 0 {
+            h.row(B128, |t| {
+                t.source = Source::User;
+                t.requested_by = "t".into();
+                t.also = vec!["b".into()];
+            });
+        } else {
+            h.user("t", B128);
+        }
+    }
+    let theirs = h.user("b", B128);
+    (h, theirs, running)
+}
+
+fn frame_bytes(input: &Input, applied: &Applied) -> usize {
+    av2_facts::encode_all(&[av2_queue::fact::record(input, applied)]).len()
+}
+
+/// The 2-dec bug: a 40,000-request "Clear my queue" was one input whose
+/// record (24.5 MB) was over the 16 MB a log frame holds, so the writer
+/// refused it and nothing was withdrawn.  In chunks of `CLEAR_CHUNK` every
+/// waiting request goes, no record comes near the frame, and the end state
+/// is the one the single input would have made.
+#[test]
+fn a_large_queue_is_cleared_in_chunks_that_each_fit_a_frame() {
+    let n = 2 * CLEAR_CHUNK + 501;
+    let (mut h, theirs, running) = big_queue(n);
+    let start = h.q.clone();
+    let waiting = n; // the running one is leased, not waiting
+    let (mut withdrawn, mut handed, mut inputs, mut facts) = (0, 0, 0, vec![]);
+    loop {
+        let input = Input::ClearQueue { now: h.now, account: "t".into(), max: Some(CLEAR_CHUNK) };
+        let applied = h.apply(input.clone());
+        let bytes = frame_bytes(&input, &applied);
+        assert!(bytes < av2_store::log::MAX_FRAME / 4, "one chunk logged {bytes} bytes");
+        facts.push(av2_queue::fact::record(&input, &applied));
+        let Output::Cleared { withdrawn: w, handed: hd, remaining } = applied.output else { panic!("{:?}", applied.output) };
+        assert!(w + hd <= CLEAR_CHUNK);
+        withdrawn += w;
+        handed += hd;
+        inputs += 1;
+        assert_eq!(remaining, waiting - withdrawn - handed);
+        if remaining == 0 {
+            break;
+        }
+    }
+    assert_eq!(inputs, 3);
+    assert_eq!(handed, n.div_ceil(97));
+    assert_eq!(withdrawn + handed, waiting);
+    assert_eq!(h.t(running).state, TState::Leased, "what is already running keeps running");
+    assert_eq!(h.t(theirs).state, TState::Pending);
+    assert!(h.q.tasks().all(|t| !(t.state == TState::Pending && t.requested_by == "t")));
+    // Nothing left: one more input is a no-op.
+    assert_eq!(
+        h.apply(Input::ClearQueue { now: h.now, account: "t".into(), max: Some(CLEAR_CHUNK) }).output,
+        Output::Cleared { withdrawn: 0, handed: 0, remaining: 0 }
+    );
+
+    // Replay is unchanged: the chunk records rebuild the state from the
+    // start, and it is the state the single unchunked input makes.
+    let mut replayed = start.clone();
+    assert_eq!(av2_queue::fact::replay(&mut replayed, &facts).unwrap(), 3);
+    assert_eq!(replayed.digest(), h.q.digest());
+    let mut whole = start;
+    let all = whole.apply(&Input::ClearQueue { now: h.now, account: "t".into(), max: None }, &h.env, &mut NoRefill);
+    assert_eq!(all.output, Output::Cleared { withdrawn, handed, remaining: 0 });
+    assert_eq!(whole.digest(), h.q.digest());
+}
+
+/// What one withdrawn request costs in the log, so `CLEAR_CHUNK` keeps its
+/// margin, and the arithmetic that the bug's 40,000 needed several frames.
+#[test]
+fn clear_chunk_has_a_wide_margin_under_the_frame() {
+    let (mut h, _, _) = big_queue(1_000);
+    let input = Input::ClearQueue { now: h.now, account: "t".into(), max: None };
+    let applied = h.apply(input.clone());
+    let per_request = frame_bytes(&input, &applied).div_ceil(1_000);
+    assert!(per_request * CLEAR_CHUNK * 8 < av2_store::log::MAX_FRAME, "{per_request} bytes a request");
+}
+
+/// Old records (no `max`) still decode, as "take them all"; the field is
+/// left out when it is `None`, so those records serialise as before.
+#[test]
+fn clear_queue_records_without_max_are_unchanged() {
+    let old: Input = serde_json::from_str(r#"{"op":"clear_queue","now":5,"account":"a"}"#).unwrap();
+    assert_eq!(old, Input::ClearQueue { now: 5, account: "a".into(), max: None });
+    assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"op":"clear_queue","now":5,"account":"a"}"#);
+    let out: Output = serde_json::from_str(r#"{"out":"cleared","withdrawn":2,"handed":1}"#).unwrap();
+    assert_eq!(out, Output::Cleared { withdrawn: 2, handed: 1, remaining: 0 });
 }
 
 /// test_queue_control.py::OwnQueueBumpTests::* and BumpReadsTheLaneItActuallyRidesTests::*

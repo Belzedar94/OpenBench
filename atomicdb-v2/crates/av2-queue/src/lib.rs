@@ -52,7 +52,7 @@ pub mod verify;
 pub use apply::Applied;
 pub use backlog::{Adoption, BacklogItem, BacklogSub, ItemState, TopUpSummary};
 pub use config::{QueueConfig, SelectorMode};
-pub use consts::Ms;
+pub use consts::{CLEAR_CHUNK, Ms};
 pub use descent::ProofDescent;
 pub use env::{GraphEnv, MemEnv, PosInfo, QueueEnv, StoredPriority, V1Priority};
 pub use frontier::RuleLimits;

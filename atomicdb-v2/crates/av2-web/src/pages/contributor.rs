@@ -53,9 +53,30 @@ pub fn queue_receipt(query: &HashMap<String, String>, is_self: bool) -> Option<(
         return None;
     }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // v2: the writer refused the first chunk of a "Clear my queue".
+    if query.get("clear_failed").is_some() {
+        return Some((
+            "Nothing was withdrawn: the server could not take the request just now. Your queue is as it was; try again in a moment.".into(),
+            None,
+        ));
+    }
     if let Some(cleared) = query.get("cleared").filter(|c| digits(c)) {
         let count: u64 = cleared.parse().unwrap_or(0);
         let handed: u64 = query.get("handed").filter(|h| digits(h)).and_then(|h| h.parse().ok()).unwrap_or(0);
+        let left: u64 = query.get("left").filter(|l| digits(l)).and_then(|l| l.parse().ok()).unwrap_or(0);
+        if left > 0 {
+            // v2: a later chunk was refused after the earlier ones went.
+            let done = count + handed;
+            let total = done + left;
+            return Some((
+                format!(
+                    "Withdrew {done} of {total} waiting request{}; {left} {} still waiting. Try again to withdraw the rest.",
+                    s(total),
+                    if left == 1 { "is" } else { "are" }
+                ),
+                None,
+            ));
+        }
         if count == 0 && handed == 0 {
             return Some(("Nothing was waiting, so nothing changed.".into(), None));
         }
@@ -561,6 +582,20 @@ mod tests {
         );
         assert!(queue_receipt(&q(&[("restored", "1")]), true).unwrap().0.starts_with("Request back"));
         assert_eq!(queue_receipt(&q(&[]), true), None);
+    }
+
+    /// 2-dec: a chunked clear that stopped part way says so, never "done";
+    /// one refused outright says nothing changed.
+    #[test]
+    fn partial_and_refused_clears_say_what_happened() {
+        assert_eq!(
+            queue_receipt(&q(&[("cleared", "3990"), ("handed", "10"), ("left", "36000")]), true).unwrap().0,
+            "Withdrew 4000 of 40000 waiting requests; 36000 are still waiting. Try again to withdraw the rest."
+        );
+        assert!(queue_receipt(&q(&[("clear_failed", "1")]), true).unwrap().0.starts_with("Nothing was withdrawn"));
+        assert_eq!(queue_receipt(&q(&[("clear_failed", "1")]), false), None, "only on the account's own page");
+        // `left=0` is a full clear.
+        assert!(queue_receipt(&q(&[("cleared", "3"), ("left", "0")]), true).unwrap().0.starts_with("Withdrew 3 waiting"));
     }
 
     #[test]

@@ -417,10 +417,15 @@ pub enum Input {
         account: String,
         task: u64,
     },
-    /// Clear own queue (Q-6.20).
+    /// Clear own queue (Q-6.20).  `max`: at most that many waiting requests
+    /// in this input (the site sends [`crate::CLEAR_CHUNK`] and repeats, so
+    /// no single record outgrows a log frame); `None` takes them all, as
+    /// before (and as every record logged before the field existed).
     ClearQueue {
         now: Ms,
         account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<usize>,
     },
     /// Move to front (Q-6.37).
     Bump {
@@ -768,6 +773,10 @@ pub enum Output {
     Cleared {
         withdrawn: usize,
         handed: usize,
+        /// Waiting requests of the account this input left alone (its
+        /// `max` was reached): the caller sends another one for them.
+        #[serde(default)]
+        remaining: usize,
     },
     Absorbed {
         count: usize,

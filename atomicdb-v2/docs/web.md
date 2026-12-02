@@ -640,8 +640,14 @@ receipt in the query of the page the click came back to. They call
 `SiteWrite::queue`, which av2-server implements over its service as
 `PipelineInput::Queue(Input::Bump | Withdraw | Undo | ClearQueue | SetPref)`
 (the switch reads the account's current `Pref` from the queue copy and
-changes one field). They are mounted only with a writer: `av2-server --web
-ADDR --web-writes`. Without the flag, and until nginx sends these POSTs to
+changes one field). `queue/clear/` is not one input: a 40,000-request clear
+made a 24.5 MB record, over the 16 MB log frame, and the writer refused it
+(2-dec). av2-server sends `ClearQueue { max: CLEAR_CHUNK }` (2,000) again
+until nothing waits (`av2_server::queue_clear`); each chunk commits on its
+own. A refused first chunk goes back to the page with `?clear_failed=1`
+(JSON: 503 `busy`); a refused later one with `?cleared=N&handed=M&left=K`,
+"Withdrew X of Y ... Try again" (JSON: 503 `partial` with `left`). They are
+mounted only with a writer: `av2-server --web ADDR --web-writes`. Without the flag, and until nginx sends these POSTs to
 v2, Django serves them.
 
 **Store side** (`StoreSite::viewer`): one `Reader::read` snapshot with the

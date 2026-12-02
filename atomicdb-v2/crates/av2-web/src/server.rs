@@ -681,16 +681,44 @@ async fn queue_clear(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Byte
         return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "confirm-required", "cancelled": 0, "handed_over": 0}));
     }
     let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
-    let (cancelled, handed) = match w.queue(&u.username, QueueWrite::Clear) {
-        Ok(QueueAnswer::Cleared { withdrawn, handed }) => (withdrawn, handed),
-        Ok(_) => (0, 0),
-        Err(e) => return busy(e),
+    let back = f.get("back").filter(|b| !b.is_empty());
+    // The page shows what the writer confirmed, nothing more: a refusal
+    // goes back to the page (queue unchanged) with the reason, a partial
+    // clear with how many went and how many still wait.
+    let (cancelled, handed, left, error) = match w.queue(&u.username, QueueWrite::Clear) {
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left, error }) => (withdrawn, handed, left, error),
+        Ok(_) => (0, 0, 0, None),
+        Err(e) => {
+            return match back {
+                Some(b) => redirect(StatusCode::FOUND, &crate::write::own_queue_page(Some(b), &u.username, "?clear_failed=1")),
+                None => busy(e),
+            };
+        }
     };
-    match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => redirect(
-            StatusCode::FOUND,
-            &crate::write::own_queue_page(Some(b), &u.username, &format!("?cleared={cancelled}&handed={handed}")),
-        ),
+    let partial = left > 0;
+    match back {
+        Some(b) => {
+            let tail = if partial { format!("&left={left}") } else { String::new() };
+            redirect(
+                StatusCode::FOUND,
+                &crate::write::own_queue_page(Some(b), &u.username, &format!("?cleared={cancelled}&handed={handed}{tail}")),
+            )
+        }
+        None if partial => {
+            let mut r = json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({
+                    "status": "partial",
+                    "cancelled": cancelled,
+                    "handed_over": handed,
+                    "left": left,
+                    "error": error.unwrap_or_default(),
+                    "detail": format!("Withdrew {} of {}; try again for the rest.", cancelled + handed, cancelled + handed + left),
+                }),
+            );
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+            r
+        }
         None => json_response(StatusCode::OK, serde_json::json!({"status": "cleared", "cancelled": cancelled, "handed_over": handed})),
     }
 }
@@ -1957,15 +1985,23 @@ mod tests {
     #[derive(Default)]
     struct FakeWriter {
         log: Mutex<Vec<String>>,
+        /// How "Clear my queue" goes: 0 all of it, 1 a later chunk refused
+        /// (partial), 2 the first chunk refused (nothing changed).
+        clear_mode: Mutex<u8>,
     }
     impl SiteWrite for FakeWriter {
         fn queue(&self, account: &str, w: QueueWrite) -> Result<QueueAnswer, WriteError> {
             self.log.lock().unwrap().push(format!("{account} {w:?}"));
+            let clear_mode = *self.clear_mode.lock().unwrap();
             Ok(match w {
                 QueueWrite::Bump(_) => QueueAnswer::Status("moved".into()),
                 QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
-                QueueWrite::Clear => QueueAnswer::Cleared { withdrawn: 3, handed: 1 },
+                QueueWrite::Clear if clear_mode == 2 => return Err(WriteError::Busy("frame too large".into())),
+                QueueWrite::Clear if clear_mode == 1 => {
+                    QueueAnswer::Cleared { withdrawn: 3_990, handed: 10, left: 36_000, error: Some("writer stopped".into()) }
+                }
+                QueueWrite::Clear => QueueAnswer::Cleared { withdrawn: 3, handed: 1, left: 0, error: None },
                 QueueWrite::Lifo(_) | QueueWrite::Prefs(_) | QueueWrite::Serving { .. } => QueueAnswer::Ok,
                 QueueWrite::Adopt { size, .. } if size > 0 => QueueAnswer::Adopted { status: "adopted".into(), adopted: 25, dropped: 2 },
                 QueueWrite::Adopt { .. } => QueueAnswer::Adopted { status: "bad-request".into(), adopted: 0, dropped: 0 },
@@ -2135,6 +2171,28 @@ mod tests {
         )
         .await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?cleared=3&handed=1");
+        let clear_back = format!("csrfmiddlewaretoken={tok}&confirm=1&back=%2Fatomicdb%2Fuser%2Fbelzedar%2F");
+        let clear_json = format!("csrfmiddlewaretoken={tok}&confirm=1");
+        // 2-dec: a later chunk refused.  The page is told how many went and
+        // how many still wait; JSON is not a success.
+        *w.clear_mode.lock().unwrap() = 1;
+        let r = post_form(&app, "/atomicdb/queue/clear/", &clear_back, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?cleared=3990&handed=10&left=36000");
+        let r = post_form(&app, "/atomicdb/queue/clear/", &clear_json, &ok).await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value = serde_json::from_str(&text(r).await).unwrap();
+        assert_eq!(body["status"], "partial");
+        assert_eq!((body["cancelled"].as_u64(), body["handed_over"].as_u64(), body["left"].as_u64()), (Some(3990), Some(10), Some(36000)));
+        assert_eq!(body["detail"], "Withdrew 4000 of 40000; try again for the rest.");
+        // The first chunk refused: back to the page (queue unchanged) with
+        // the reason, not a raw JSON error; JSON callers still get busy.
+        *w.clear_mode.lock().unwrap() = 2;
+        let r = post_form(&app, "/atomicdb/queue/clear/", &clear_back, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/belzedar/?clear_failed=1");
+        let r = post_form(&app, "/atomicdb/queue/clear/", &clear_json, &ok).await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(text(r).await.contains("\"status\":\"busy\""));
+        *w.clear_mode.lock().unwrap() = 0;
         // No token, a foreign origin, no session: refused before the writer.
         let n = w.log.lock().unwrap().len();
         assert_eq!(post_form(&app, "/atomicdb/queue/bump/7/", "", &ok).await.status(), StatusCode::FORBIDDEN);
