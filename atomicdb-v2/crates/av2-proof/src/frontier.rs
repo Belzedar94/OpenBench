@@ -93,17 +93,120 @@ pub struct DnStats {
     pub saturated: u64,
 }
 
-/// PN-10.2 `frontier_dn_stats`.
+/// PN-10.2 `frontier_dn_stats`: [`dn_candidates`] then one [`DnScan`] over
+/// all of them.
 pub fn frontier_dn_stats<G: ProofGraph + ?Sized>(g: &G, t: &ProofTable, goal: Goal, floor: u64, limit: usize) -> DnStats {
-    let saturated = saturated_open_count(g, t, Saturation::Impossible);
-    let mut dns: Vec<u64> = frontier_and_rows(g, t, goal, limit).iter().map(|r| r.dn).collect();
-    if dns.is_empty() {
-        return DnStats { and_nodes: 0, dn_median: 0, thin: 0, saturated };
+    let c = dn_candidates(t);
+    let mut s = DnScan::new(limit);
+    s.add_finite(g, &c.finite);
+    s.add_impossible(g, &c.impossible);
+    s.finish(goal, floor)
+}
+
+/// The part of a table `frontier_dn_stats` reads, without the graph: a
+/// copy taken in one pass over the explicit rows (memory only), so that a
+/// caller can drop the proofs' lock before the graph half, which on a
+/// large mmapped store is a long run of cold page faults (every open row's
+/// node, and the order key of every frontier row).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DnCandidates {
+    /// Explicit rows with both numbers finite: `(id, pn, dn)`.
+    pub finite: Vec<(PosId, u64, u64)>,
+    /// Explicit rows in the [`Saturation::Impossible`] state.  An implicit
+    /// row is `(0, INF)` or `(INF, 0)`, never in it.
+    pub impossible: Vec<PosId>,
+}
+
+/// The table half of [`frontier_dn_stats`].
+pub fn dn_candidates(t: &ProofTable) -> DnCandidates {
+    let mut c = DnCandidates::default();
+    for (id, r) in t.explicit() {
+        if r.pn < PROOF_INFINITY && r.dn < PROOF_INFINITY {
+            c.finite.push((id, r.pn, r.dn));
+        } else if saturated(r, Saturation::Impossible) {
+            c.impossible.push(id);
+        }
     }
-    dns.sort_unstable();
-    let m = dns.len() / 2;
-    let median = if dns.len() % 2 == 1 { dns[m] } else { (dns[m - 1] + dns[m]) / 2 };
-    DnStats { and_nodes: dns.len() as u64, dn_median: median, thin: dns.iter().filter(|&&d| d <= floor).count() as u64, saturated }
+    c
+}
+
+/// The graph half of [`frontier_dn_stats`], fed in any number of pieces
+/// (each may be read from its own graph snapshot) and merged with
+/// [`DnScan::merge`].  It keeps the best `limit` open frontier rows by
+/// `(pn, key, id)`, a total order, so the pieces give the rows one pass
+/// would.
+#[derive(Clone, Debug, Default)]
+pub struct DnScan {
+    rows: Vec<(u64, u128, FrontierRow)>,
+    saturated: u64,
+    limit: usize,
+}
+
+fn by_pn_key(a: &(u64, u128, FrontierRow), b: &(u64, u128, FrontierRow)) -> std::cmp::Ordering {
+    (a.0, a.1, a.2.id.0).cmp(&(b.0, b.1, b.2.id.0))
+}
+
+impl DnScan {
+    pub fn new(limit: usize) -> DnScan {
+        DnScan { rows: Vec::new(), saturated: 0, limit }
+    }
+
+    /// Ids the graph does not have (yet) are skipped.
+    pub fn add_finite<G: ProofGraph + ?Sized>(&mut self, g: &G, finite: &[(PosId, u64, u64)]) {
+        let n = g.positions();
+        for &(id, pn, dn) in finite {
+            if id.0 >= n {
+                continue;
+            }
+            let node = g.node(id);
+            if node.status == Status::Unknown {
+                self.rows.push((pn, g.order_key(id), FrontierRow { id, black_to_move: node.black_to_move, pn, dn }));
+            }
+        }
+        self.trim();
+    }
+
+    pub fn add_impossible<G: ProofGraph + ?Sized>(&mut self, g: &G, ids: &[PosId]) {
+        let n = g.positions();
+        self.saturated += ids.iter().filter(|id| id.0 < n && g.node(**id).status == Status::Unknown).count() as u64;
+    }
+
+    pub fn merge(&mut self, o: DnScan) {
+        self.rows.extend(o.rows);
+        self.saturated += o.saturated;
+        self.trim();
+    }
+
+    /// Bound the memory: only the best `limit` rows can be in the result.
+    fn trim(&mut self) {
+        if self.rows.len() > self.limit.saturating_mul(2).max(1024) {
+            self.keep_best();
+        }
+    }
+
+    fn keep_best(&mut self) {
+        if self.rows.len() > self.limit {
+            if self.limit == 0 {
+                self.rows.clear();
+                return;
+            }
+            self.rows.select_nth_unstable_by(self.limit - 1, by_pn_key);
+            self.rows.truncate(self.limit);
+        }
+    }
+
+    pub fn finish(mut self, goal: Goal, floor: u64) -> DnStats {
+        let saturated = self.saturated;
+        self.keep_best();
+        let mut dns: Vec<u64> = self.rows.iter().filter(|r| !goal.is_or_node(r.2.black_to_move)).map(|r| r.2.dn).collect();
+        if dns.is_empty() {
+            return DnStats { and_nodes: 0, dn_median: 0, thin: 0, saturated };
+        }
+        dns.sort_unstable();
+        let m = dns.len() / 2;
+        let median = if dns.len() % 2 == 1 { dns[m] } else { (dns[m - 1] + dns[m]) / 2 };
+        DnStats { and_nodes: dns.len() as u64, dn_median: median, thin: dns.iter().filter(|&&d| d <= floor).count() as u64, saturated }
+    }
 }
 
 /// PN-10.4 `most_proving_frontier`: open rows by `(pn, key)`, no finiteness filter.
