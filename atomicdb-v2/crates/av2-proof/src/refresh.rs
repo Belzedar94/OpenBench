@@ -606,6 +606,37 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
     max_visits: u8,
     max_nodes: u64,
 ) -> u64 {
+    entropy_pass(g, goal, table, &[], changed, max_visits, max_nodes)
+}
+
+/// Display only: positions whose entropy inputs changed outside the
+/// numbers' refresh (`touched`: a backed value, an eval, a status, an
+/// analysis, a claim on an out-edge, the out-edges; the writer records them
+/// for every batch).  Each is recomputed itself (its children's values may
+/// have moved) and its parents unconditionally (its own value, which they
+/// read, may have moved even where its stored entropy did not), then the
+/// changes go up as in [`propagate_entropy`].  Same caps.
+pub fn touch_entropy<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    table: &mut ProofTable,
+    touched: &[PosId],
+    max_visits: u8,
+    max_nodes: u64,
+) -> u64 {
+    entropy_pass(g, goal, table, touched, touched, max_visits, max_nodes)
+}
+
+fn entropy_pass<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    table: &mut ProofTable,
+    recompute: &[PosId],
+    changed: &[PosId],
+    max_visits: u8,
+    max_nodes: u64,
+) -> u64 {
+    let n = g.positions();
     let mut q: std::collections::VecDeque<PosId> = std::collections::VecDeque::new();
     let mut queued = IdSet::default();
     let mut visits: IdMap<u8> = IdMap::default();
@@ -620,8 +651,15 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
             }
         }
     };
+    for &c in recompute {
+        if c.0 < n && table.has(c) && queued.insert(c.0) {
+            q.push_back(c);
+        }
+    }
     for &c in changed {
-        push_parents(c, &mut q, &mut queued, table);
+        if c.0 < n {
+            push_parents(c, &mut q, &mut queued, table);
+        }
     }
     let mut processed = 0u64;
     while let Some(id) = q.pop_front() {

@@ -1063,7 +1063,13 @@ impl SiteRead for StoreSite {
             Some(steps) => (numbered(steps), true),
             None => (vec![], key == self.root_key()),
         };
+        let entropy_attacker = self
+            .proofs
+            .as_ref()
+            .and_then(|p| p.read().ok())
+            .and_then(|p| av2_proof::campaign::headline_campaign(&p.campaigns).map(|c| c.goal.is_or_node(core.black_to_move())));
         Some(ExplorerView {
+            entropy_attacker,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),

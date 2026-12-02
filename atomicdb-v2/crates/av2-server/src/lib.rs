@@ -14,6 +14,7 @@ pub mod alice;
 pub mod api;
 pub mod campaign_rotation;
 pub mod door;
+pub mod entropy_touch;
 pub mod explain;
 pub mod follow;
 pub mod http;

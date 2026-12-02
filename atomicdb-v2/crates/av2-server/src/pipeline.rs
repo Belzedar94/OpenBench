@@ -240,7 +240,9 @@ pub struct PipelineRules {
     pub proofs: SharedProofs,
     /// The proof calls of each batch computed and not yet committed, oldest
     /// first, with the batch's logical time.
-    pending: VecDeque<(Vec<Vec<PosId>>, Ms)>,
+    /// Per uncommitted batch: its proof calls, its time, and the positions
+    /// whose display-only entropy inputs it changed (`entropy_touch`).
+    pending: VecDeque<(Vec<Vec<PosId>>, Ms, Vec<PosId>)>,
     /// Called after each commit with the queue and the batch's sequence
     /// number: how the website gets its read copy of the queue (av2-web,
     /// `docs/web.md` `Running inside av2-server`).  Outside the batch:
@@ -1193,6 +1195,10 @@ impl Rules for PipelineRules {
         let mut calls: Vec<Vec<PosId>> = Vec::new();
         let mut now: Ms = 0;
         let mut out = Vec::with_capacity(inputs.len());
+        // Records the writes the entropy reads but the proof calls do not
+        // carry (backed values, analyses, claims), for `touch_entropy`.
+        let mut touch = crate::entropy_touch::Touch::new(g);
+        let g: &mut dyn GraphWrite = &mut touch;
         for input in inputs {
             let from = facts.len();
             let o = match input {
@@ -1284,7 +1290,8 @@ impl Rules for PipelineRules {
         }
         // The frame's clock, for the projection's stamps (kind 14).
         facts.extend(crate::projection::clock_fact(now));
-        self.pending.push_back((calls, now));
+        let touched = std::mem::take(&mut touch.touched);
+        self.pending.push_back((calls, now, touched));
         Ok(out)
     }
 
@@ -1292,13 +1299,14 @@ impl Rules for PipelineRules {
         if let Some(publish) = self.publish.as_mut() {
             publish(&self.queue, seq);
         }
-        let Some((calls, now)) = self.pending.pop_front() else { return };
-        if !calls.is_empty() {
+        let Some((calls, now, touched)) = self.pending.pop_front() else { return };
+        if !calls.is_empty() || !touched.is_empty() {
             let mut p = self.proofs.write().unwrap();
             p.after_batch(committed, &calls, seq, now as f64 / 1000.0);
+            p.touch_entropy(committed, &touched);
         }
         if let Some(slot) = &self.rebuild {
-            crate::proof_rebuild::on_commit(slot, &self.proofs, committed, &calls, seq, now as f64 / 1000.0);
+            crate::proof_rebuild::on_commit(slot, &self.proofs, committed, &calls, &touched, seq, now as f64 / 1000.0);
         }
     }
 

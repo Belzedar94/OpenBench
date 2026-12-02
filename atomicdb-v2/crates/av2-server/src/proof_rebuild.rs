@@ -99,8 +99,9 @@ pub struct Built {
     pub secs: f64,
 }
 
-/// One committed batch's proof calls, its sequence number and its time.
-pub type CommittedCalls = (Vec<Vec<PosId>>, u64, f64);
+/// One committed batch's proof calls, its sequence number, its time and
+/// the positions whose display-only entropy inputs it changed.
+pub type CommittedCalls = (Vec<Vec<PosId>>, u64, f64, Vec<PosId>);
 
 /// What the writer and the build thread share.
 #[derive(Default)]
@@ -118,12 +119,20 @@ pub type SharedRebuild = Arc<Mutex<RebuildSlot>>;
 /// Called by the writer after each commit (`PipelineRules::after_commit`),
 /// after the batch's own incremental refresh: keep the batch's calls while
 /// collecting, and install the tables if they are ready.
-pub fn on_commit(slot: &SharedRebuild, proofs: &SharedProofs, committed: &dyn GraphRead, calls: &[Vec<PosId>], seq: u64, now: f64) {
+pub fn on_commit(
+    slot: &SharedRebuild,
+    proofs: &SharedProofs,
+    committed: &dyn GraphRead,
+    calls: &[Vec<PosId>],
+    touched: &[PosId],
+    seq: u64,
+    now: f64,
+) {
     let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = s.collecting.as_mut()
-        && !calls.is_empty()
+        && (!calls.is_empty() || !touched.is_empty())
     {
-        c.push((calls.to_vec(), seq, now));
+        c.push((calls.to_vec(), seq, now, touched.to_vec()));
     }
     let Some(built) = s.ready.take() else { return };
     let collected = s.collecting.take().unwrap_or_default();
@@ -134,8 +143,9 @@ pub fn on_commit(slot: &SharedRebuild, proofs: &SharedProofs, committed: &dyn Gr
         rows.push((b.campaign, b.report.rows));
         p.set_table(b.campaign, b.table);
     }
-    for (calls, seq, now) in &collected {
+    for (calls, seq, now, touched) in &collected {
         p.after_batch(committed, calls, *seq, *now);
+        p.touch_entropy(committed, touched);
     }
     eprintln!(
         "av2-server: proof tables installed ({rows:?} rows), {} batches of proof calls replayed in {:.2} s",

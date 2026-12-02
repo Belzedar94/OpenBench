@@ -229,8 +229,11 @@ so it never wins the minimum.</li>
 with one decimal: (H &minus; 19.93) &times; log10 2 + 6. So 6.0 is about a
 million nodes and 12.0 about a trillion. &infin; where there is no estimate.
 Settings &rarr; "Proof column" switches this column between pn / dn (the
-default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy,
-cheapest first, with &infin; last, instead of by value. Both choices are
+default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy
+instead of by value, from the point of view of the side to move: when the
+campaign's side is to move, cheapest first and &infin; last; when the other
+side is to move, &infin; first (no winning estimate: the defence holds), then
+the most expensive, with cheap mates at the bottom. Ties keep the value order. Both choices are
 remembered in your browser.</p>
 <p><strong>Example.</strong> White is to move, and 1.X leads to a position where
 Black has three replies valued +1000, +1000 and +2000 for White: 80, 80 and 40

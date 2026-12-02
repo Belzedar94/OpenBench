@@ -286,7 +286,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-proofcol" value="est"><span>entropy</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy (estimated proof work), cheapest first, moves with no estimate last">
+        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
           <legend>Sort moves</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
@@ -487,21 +487,26 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       else delete root.dataset.proofcol;
     });
   });
-  // The explorer's move table by entropy (ascending, rows without a
-  // finite estimate last, ties in the server's order) or by value, the
-  // server's order.  Re-applied when the in-place navigation swaps the table.
+  // The explorer's move table by entropy or by value (the server's order).
+  // By entropy, from the side to move (the table's data-entropy-sort):
+  // the attacker ascending, cheapest first, no estimate last; the defender
+  // descending, no estimate (the defence holds) first, cheap mates last.
+  // Ties keep the server's (value) order.  Re-applied when the in-place
+  // navigation swaps the table.
   function sortMoves() {
     var mode = root.dataset.movesort === "est" ? "est" : "eval";
     Array.prototype.forEach.call(document.querySelectorAll(".movecols table > tbody"), function (tb) {
       if (tb.dataset.sorted === mode) return;
       var rows = Array.prototype.slice.call(tb.children, 1);
       rows.forEach(function (r, i) { if (!r.dataset.ord) r.dataset.ord = String(i); });
+      var desc = tb.parentNode && tb.parentNode.getAttribute("data-entropy-sort") === "desc";
       function key(r) {
         var v = r.getAttribute("data-est");
-        if (v === null) return [2, 0];
-        if (v === "inf") return [1, 0];
-        var n = parseFloat(v);
-        return isNaN(n) ? [1, 0] : [0, n];
+        if (v === null) return [3, 0];
+        var n = v === "inf" ? Infinity : parseFloat(v);
+        if (isNaN(n)) n = Infinity;
+        if (desc) return n === Infinity ? [0, 0] : [1, -n];
+        return n === Infinity ? [1, 0] : [0, n];
       }
       rows.sort(function (a, b) {
         if (mode === "est") {
@@ -786,6 +791,6 @@ mod est_proof_settings_tests {
         assert!(SETTINGS_START.contains("name=\"settings-movesort\" value=\"eval\" checked"));
         assert!(SETTINGS_START.contains("name=\"settings-movesort\" value=\"est\""));
         assert!(COLUMNS_SCRIPT.contains("atomicdbSortMoves") && COLUMNS_SCRIPT.contains("atomicdb-movesort"));
-        assert!(COLUMNS_SCRIPT.contains("data-est"));
+        assert!(COLUMNS_SCRIPT.contains("data-est") && COLUMNS_SCRIPT.contains("data-entropy-sort"));
     }
 }
