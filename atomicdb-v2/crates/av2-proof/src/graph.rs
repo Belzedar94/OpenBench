@@ -32,6 +32,25 @@ pub trait ProofGraph {
         let _ = parent;
         self.node(e.child)
     }
+    /// The best known value of a position, White POV (`best_known_eval`
+    /// without the status: the backed value, else the eval): what the
+    /// explorer shows as its score.  Only the display-only entropy reads it.
+    fn known_cp(&self, id: PosId) -> Option<i32> {
+        self.node(id).eval_cp
+    }
+    /// [`ProofGraph::known_cp`] of the child of `e` as `parent` reads it
+    /// (with claims on edges, the claim stands for a child's missing eval).
+    fn edge_known_cp(&self, parent: PosId, e: &Edge) -> Option<i32> {
+        self.edge_node(parent, e).eval_cp
+    }
+    /// The value standing in for a reply of the defender `id` that nobody
+    /// has valued (jean, 2-Dec): the eval of the LAST line of its current
+    /// MultiPV analysis (anything outside the reported lines is no better
+    /// for the defender than the worst line shown; a mate line carries its
+    /// mate-converted `eval_cp`), else its best known value.  White POV.
+    fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
+        self.known_cp(id)
+    }
     /// Out-edges in v1 edge-id order (the order the store keeps).
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>);
     /// Whether the position's move list is complete (`Position.expanded`).
@@ -86,6 +105,23 @@ impl<G: GraphRead + ?Sized> ProofGraph for G {
     fn edge_node(&self, parent: PosId, e: &Edge) -> Node {
         let c = self.edge_core(parent, e);
         Node { status: c.status(), eval_cp: (c.eval_cp != NO_CP).then_some(c.eval_cp as i32), black_to_move: c.black_to_move() }
+    }
+    fn known_cp(&self, id: PosId) -> Option<i32> {
+        let c = self.core(id);
+        c.backed().map(i32::from).or((c.eval_cp != NO_CP).then_some(c.eval_cp as i32))
+    }
+    fn edge_known_cp(&self, parent: PosId, e: &Edge) -> Option<i32> {
+        let c = self.edge_core(parent, e);
+        c.backed().map(i32::from).or((c.eval_cp != NO_CP).then_some(c.eval_cp as i32))
+    }
+    fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
+        let last = self
+            .ext(id)
+            .filter(|e| !e.analysis.is_none())
+            .and_then(|e| self.blob(e.analysis))
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| last_line_cp(&v));
+        last.or_else(|| ProofGraph::known_cp(self, id))
     }
     #[inline]
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
@@ -148,6 +184,15 @@ impl<G: ProofGraph + ?Sized> ProofGraph for KeyOrdered<'_, G> {
     fn edge_node(&self, parent: PosId, e: &Edge) -> Node {
         self.graph.edge_node(parent, e)
     }
+    fn known_cp(&self, id: PosId) -> Option<i32> {
+        self.graph.known_cp(id)
+    }
+    fn edge_known_cp(&self, parent: PosId, e: &Edge) -> Option<i32> {
+        self.graph.edge_known_cp(parent, e)
+    }
+    fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
+        self.graph.reply_fallback_cp(id)
+    }
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         self.graph.out_edges(id, out)
     }
@@ -169,6 +214,24 @@ impl<G: ProofGraph + ?Sized> ProofGraph for KeyOrdered<'_, G> {
     fn value(&self, id: PosId) -> ValueInfo {
         self.graph.value(id)
     }
+}
+
+/// The eval (White POV) of the last current line of a stored analysis
+/// (`last_analysis`: lines in MultiPV order; `prior_pass` lines belong to an
+/// earlier wider pass and are skipped).  A line without `eval_cp` but with a
+/// `mate` (moves, White POV sign) reads as `±(10000 - |mate|)`.
+pub fn last_line_cp(analysis: &serde_json::Value) -> Option<i32> {
+    let line = analysis
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|l| l.is_object() && !l.get("prior_pass").and_then(serde_json::Value::as_bool).unwrap_or(false))?;
+    if let Some(cp) = line.get("eval_cp").and_then(serde_json::Value::as_f64) {
+        return Some(cp as i32);
+    }
+    let m = line.get("mate").and_then(serde_json::Value::as_i64)?;
+    let n = m.unsigned_abs().min(9_999) as i32;
+    Some(if m > 0 { 10_000 - n } else { n - 10_000 })
 }
 
 /// Fingerprint bytes as an order key.

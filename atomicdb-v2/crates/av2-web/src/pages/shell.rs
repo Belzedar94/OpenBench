@@ -180,6 +180,9 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-proofcol") === "est") {
       root.dataset.proofcol = "est";
     }
+    if (window.localStorage.getItem("atomicdb-movesort") === "est") {
+      root.dataset.movesort = "est";
+    }
   } catch (_error) {}
   try {
     if (window.localStorage.getItem("atomicdb-wdl-hidden") === "1") {
@@ -276,11 +279,18 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-eval" value="white"><span>Pawns</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or an estimate of the proof work left (millions of solver nodes, not Stockfish nodes; display only)">
+        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated solver nodes to prove (not Stockfish nodes; display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-proofcol" value="pn" checked><span>pn / dn</span></label>
-            <label><input type="radio" name="settings-proofcol" value="est"><span>est. proof</span></label>
+            <label><input type="radio" name="settings-proofcol" value="est"><span>entropy</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy (estimated proof work), cheapest first, moves with no estimate last">
+          <legend>Sort moves</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
+            <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
@@ -463,7 +473,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The explorer's proof column: pn / dn (default) or the display-only
-  // estimate of the proof work left ("est. proof").
+  // estimate of the proof work left ("entropy").
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
   Array.prototype.forEach.call(proofcol, function (input) {
     input.checked = input.value === (root.dataset.proofcol === "est" ? "est" : "pn");
@@ -475,6 +485,53 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       } catch (_error) {}
       if (input.value === "est") root.dataset.proofcol = "est";
       else delete root.dataset.proofcol;
+    });
+  });
+  // The explorer's move table by entropy (ascending, rows without a
+  // finite estimate last, ties in the server's order) or by value, the
+  // server's order.  Re-applied when the in-place navigation swaps the table.
+  function sortMoves() {
+    var mode = root.dataset.movesort === "est" ? "est" : "eval";
+    Array.prototype.forEach.call(document.querySelectorAll(".movecols table > tbody"), function (tb) {
+      if (tb.dataset.sorted === mode) return;
+      var rows = Array.prototype.slice.call(tb.children, 1);
+      rows.forEach(function (r, i) { if (!r.dataset.ord) r.dataset.ord = String(i); });
+      function key(r) {
+        var v = r.getAttribute("data-est");
+        if (v === null) return [2, 0];
+        if (v === "inf") return [1, 0];
+        var n = parseFloat(v);
+        return isNaN(n) ? [1, 0] : [0, n];
+      }
+      rows.sort(function (a, b) {
+        if (mode === "est") {
+          var ka = key(a), kb = key(b);
+          if (ka[0] !== kb[0]) return ka[0] - kb[0];
+          if (ka[1] !== kb[1]) return ka[1] - kb[1];
+        }
+        return Number(a.dataset.ord) - Number(b.dataset.ord);
+      });
+      tb.dataset.sorted = mode;
+      rows.forEach(function (r) { tb.appendChild(r); });
+    });
+  }
+  window.atomicdbSortMoves = sortMoves;
+  sortMoves();
+  if (window.MutationObserver && document.body) {
+    new MutationObserver(sortMoves).observe(document.body, { childList: true, subtree: true });
+  }
+  var movesort = document.querySelectorAll('input[name="settings-movesort"]');
+  Array.prototype.forEach.call(movesort, function (input) {
+    input.checked = input.value === (root.dataset.movesort === "est" ? "est" : "eval");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "est") window.localStorage.setItem("atomicdb-movesort", "est");
+        else window.localStorage.removeItem("atomicdb-movesort");
+      } catch (_error) {}
+      if (input.value === "est") root.dataset.movesort = "est";
+      else delete root.dataset.movesort;
+      sortMoves();
     });
   });
   Array.prototype.forEach.call(boxes, function (box) {
@@ -714,5 +771,21 @@ mod tests {
     #[test]
     fn analyze_opens_the_start_position() {
         assert_eq!(START_EXPLORE_URL, format!("/atomicdb/explore/{}/", av2_chess::root_key().to_hex()));
+    }
+}
+
+#[cfg(test)]
+mod est_proof_settings_tests {
+    use super::*;
+
+    /// The proof column switch and the "sort by est. proof" toggle, both
+    /// remembered in localStorage and restored before the first paint.
+    #[test]
+    fn the_settings_offer_the_proof_column_and_the_sort() {
+        assert!(SETTINGS_START.contains("name=\"settings-proofcol\" value=\"est\""));
+        assert!(SETTINGS_START.contains("name=\"settings-movesort\" value=\"eval\" checked"));
+        assert!(SETTINGS_START.contains("name=\"settings-movesort\" value=\"est\""));
+        assert!(COLUMNS_SCRIPT.contains("atomicdbSortMoves") && COLUMNS_SCRIPT.contains("atomicdb-movesort"));
+        assert!(COLUMNS_SCRIPT.contains("data-est"));
     }
 }

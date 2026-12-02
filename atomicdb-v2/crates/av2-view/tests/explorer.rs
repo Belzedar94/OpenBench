@@ -262,6 +262,17 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         f.g.set_claims_on_edges(true).unwrap();
         f.g.put_claim(c, av2_model::Move::parse("c7c6").unwrap(), 1_800).unwrap();
     }
+    // jean, 2-Dec (1.c3 at 0 with a finite entropy): B's score is its
+    // backed value, -20 for White, though its own eval is +700.  A score at
+    // or below 0 for the target side reads +inf.
+    f.set(b, |x| x.backed_eval = -20);
+    // jean, 2-Dec (unexplored White moves picked by the min): an attacker's
+    // child nobody has valued is +inf, left out of the min, at R (D) and at
+    // A1 (A1Z).  The parent-eval fallback is for a defender's replies only.
+    let d = f.pos("D b - - 0 1");
+    let a1z = f.pos("A1Z b - - 0 1");
+    f.edge(r, "a2a3", d);
+    f.edge(a1, "a3a4", a1z);
     let campaign = av2_proof::Campaign::default_for(1, r);
     let mut p = av2_proof::Proofs::new(vec![campaign], av2_proof::RefreshConfig::default());
     p.refresh(&f.g, &[a1x, a1y, a2, a3, b, c1], 1, 0.0);
@@ -277,8 +288,18 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         let header = bits(block.get("entropy_bits"));
         let rows: Vec<f64> = t.rows.iter().map(|x| x.est_bits.unwrap()).collect();
         let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
+        let white_page = id == r || id == a1;
         for (row, m) in t.rows.iter().zip(moves) {
             assert_eq!(bits(m.get("entropy_bits")), row.est_bits.unwrap(), "{}: API row vs page row", row.row.uci);
+            // The score the row shows, for the target side (White): at or
+            // below 0 means no proof expected, +inf, null in the API.
+            if let Some(s) = row.row.score {
+                let target = if white_page { s } else { -s };
+                if target <= 0 {
+                    assert_eq!(row.est_bits, Some(f64::INFINITY), "{}: score {s} with a finite entropy", row.row.uci);
+                    assert!(m.get("entropy_bits") == Some(&av2_view::json::Json::Null), "{}", row.row.uci);
+                }
+            }
             // A reply nobody has valued (C's b7b6, and c7c6 valued only by
             // a claim on its edge) is estimated from this node's eval: its
             // own page has nothing to price it from.  Every other row is
@@ -295,10 +316,18 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             // jean's second case: the table is ordered by value, not by
             // entropy.  Here the top row (A, +900, a hard reply below it)
             // is not the cheapest: the attacker's H is the min over all
-            // rows, B's (+700), not the top row's.
+            // rows, C's (+650), not the top row's.  B (backed -20) and the
+            // unexplored D are +inf.
+            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
             assert_eq!(t.rows[0].row.uci, "a1a2", "A leads by value");
-            assert!(rows[0] > rows[1], "{rows:?}");
-            assert_eq!(header, rows[1]);
+            assert!(rows[0] > header, "{rows:?}");
+            assert_eq!(header, by_uci("h1h2"));
+            assert_eq!((by_uci("b1b2"), by_uci("a2a3")), (f64::INFINITY, f64::INFINITY), "{rows:?}");
+        }
+        if id == a1 {
+            let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits.unwrap();
+            assert_eq!(by_uci("a3a4"), f64::INFINITY, "an unvalued attacker move is out of the min");
+            assert!((header - 80_000.0 / 1_700.0).abs() <= 1.0 / 32.0, "{header}: the min of the valued moves");
         }
         let same = (header.is_infinite() && want.is_infinite()) || (header - want).abs() <= 1.0 / 32.0;
         assert!(same, "{id:?}: header {header} vs rows {rows:?} -> {want}");
