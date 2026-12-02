@@ -174,13 +174,7 @@ pub fn leaf_entropy(n: Node, goal: Goal, fallback_cp: Option<i32>) -> f64 {
 /// Entropy of an expanded open node from its children (each child's row
 /// when it has one and its edge does not cycle back, else its leaf value),
 /// with what `pn` already decides (`pn = 0`: proven, `pn = INF`: refuted).
-pub fn node_entropy(
-    goal: Goal,
-    node: Node,
-    pn: u64,
-    children: &[ChildEdge],
-    child_h: impl Fn(usize, &ChildEdge) -> Option<u16>,
-) -> u16 {
+pub fn node_entropy(goal: Goal, node: Node, pn: u64, children: &[ChildEdge], child_h: impl Fn(usize, &ChildEdge) -> Option<u16>) -> u16 {
     if let Some(h) = entropy::bits_from_pn(pn) {
         return entropy::encode(h);
     }

@@ -46,8 +46,7 @@ pub struct Row {
 
 impl Row {
     pub const PROVED: Row = Row { pn: 0, dn: PROOF_INFINITY, expanded: false, selected: Move::NONE, born: 0, h: 0 };
-    pub const REFUTED: Row =
-        Row { pn: PROOF_INFINITY, dn: 0, expanded: false, selected: Move::NONE, born: 0, h: crate::entropy::H_INF };
+    pub const REFUTED: Row = Row { pn: PROOF_INFINITY, dn: 0, expanded: false, selected: Move::NONE, born: 0, h: crate::entropy::H_INF };
 
     /// The four fields v1 compares to decide "changed" (PN-4.3).  The
     /// display-only `h` is not one of them: it never decides what the

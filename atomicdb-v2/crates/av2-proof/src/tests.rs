@@ -1208,8 +1208,8 @@ fn property_table_matches_a_plain_map() {
                     },
                 };
                 t.put(id, r);
-                let implicit = (r.same_values(&Row::PROVED) && r.h == Row::PROVED.h)
-                    || (r.same_values(&Row::REFUTED) && r.h == Row::REFUTED.h);
+                let implicit =
+                    (r.same_values(&Row::PROVED) && r.h == Row::PROVED.h) || (r.same_values(&Row::REFUTED) && r.h == Row::REFUTED.h);
                 m.insert(id.0, if implicit { Row { born: 0, ..r } } else { r });
             }
         }
