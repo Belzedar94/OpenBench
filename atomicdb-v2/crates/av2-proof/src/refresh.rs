@@ -174,84 +174,210 @@ fn hopeless(goal: Goal, known_cp: Option<i32>) -> bool {
     matches!(goal.attacker_score(known_cp), Some(s) if s <= 0)
 }
 
-/// The entropy the node `parent` reads for its child through `e`, at the
-/// stored resolution:
+/// The position has a search of its own (a real engine search: not a seed
+/// from lines, not a claim on an edge, not merely queued): its own search
+/// weight (`nodes_invested`), or an eval of its own on the record.
 ///
-/// - closed: 0 for the target side's win, `+inf` otherwise;
-/// - a best known value (the score the row shows: backed, else eval, else
-///   the claim on the edge) at or below 0 for the target side: `+inf`;
-/// - expanded: its row's combined value;
-/// - else a leaf priced from that best known value.  A child nobody has
-///   valued (no eval, no backing, no claim) is `+inf` under an attacker
-///   (`parent_or`: it is left out of the min), and under a defender takes
-///   `parent_fallback()`: the eval of the last line of the defender's
-///   MultiPV analysis, else its best known value
-///   ([`ProofGraph::reply_fallback_cp`]; jean: "for nodes that weren't
-///   searched, use the eval of the parent").
-///
-/// The one definition the recurrences (refresh, rebuild, the entropy pass)
-/// and the move rows of the page and of `api/query` all use
-/// ([`Proofs::row_entropy`]), so a node's entropy is always the min or the
-/// log2-sum of the rows its page shows.
-///
-/// [`Proofs::row_entropy`]: crate::maintain::Proofs::row_entropy
-#[allow(clippy::too_many_arguments)]
-pub fn child_entropy<G: ProofGraph + ?Sized>(
+/// The eval counts too (#509 rollback, 2-Dec): reading only
+/// `nodes_invested` left every position of production without an entropy.
+/// With claims on edges (D4) a record's own eval only ever comes from its
+/// own search, so this is the same predicate wherever that weight is
+/// recorded, and the safe one where it is not.
+pub fn own_search<G: ProofGraph + ?Sized>(g: &G, id: PosId) -> bool {
+    g.value(id).nodes_invested > 0 || g.node(id).eval_cp.is_some()
+}
+
+/// A search of its own or search weight in its backing (a searched
+/// descendant): what an attacker position needs to be priced as a leaf.
+fn has_search<G: ProofGraph + ?Sized>(g: &G, id: PosId) -> bool {
+    own_search(g, id) || g.value(id).backed_nodes > 0
+}
+
+fn code_value(code: u16) -> Option<f64> {
+    (code != entropy::H_NONE).then(|| entropy::decode(code))
+}
+
+fn value_code(v: Option<f64>) -> u16 {
+    v.map(entropy::encode).unwrap_or(entropy::H_NONE)
+}
+
+fn quantized(bits: f64) -> f64 {
+    entropy::decode(entropy::encode(bits))
+}
+
+/// A position that does not combine its moves.  The game is asymmetric
+/// (jean, 2-Dec): an attacker position is a leaf priced from its best known
+/// value (when anything has searched there); a defender position is never
+/// a leaf, it has no entropy until one of its replies has been searched.
+fn leaf_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, attacker: bool) -> Option<f64> {
+    (attacker && has_search(g, id)).then(|| quantized(leaf_entropy(Status::Unknown, g.known_cp(id), goal)))
+}
+
+/// A child's own value as its parents read it, from the stored rows
+/// (`rows`): closed by its result, `+inf` at a best known value at or below
+/// 0, an expanded row's stored value, else the leaf rule.  `None`: the
+/// child has no entropy (an unexplored defender, an unsearched attacker).
+pub fn child_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, rows: &dyn Fn(PosId) -> Option<Row>) -> Option<f64> {
+    let node = g.node(child);
+    if let Some(h) = entropy::terminal_bits(node.status, goal) {
+        return Some(h);
+    }
+    if hopeless(goal, g.known_cp(child)) {
+        return Some(f64::INFINITY);
+    }
+    match rows(child).filter(|r| r.expanded) {
+        Some(r) => code_value(r.h),
+        None => leaf_value(g, goal, child, goal.is_or_node(node.black_to_move)),
+    }
+}
+
+/// The value the row `parent -> child` shows and the parent combines: the
+/// child's own value; for a defender's reply that has none (nobody searched
+/// it), the defender's fallback: the eval of the last line of its MultiPV
+/// analysis, else its best known value ([`ProofGraph::reply_fallback_cp`];
+/// jean: "for nodes that weren't searched, use the eval of the parent").
+/// An attacker's move with no value is `None`: left out of the min.
+pub fn row_value<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
-    parent: PosId,
-    parent_fallback: &dyn Fn() -> Option<i32>,
     parent_or: bool,
-    e: &Edge,
-    row: Option<Row>,
-) -> f64 {
-    let status = g.edge_node(parent, e).status;
-    if let Some(h) = entropy::terminal_bits(status, goal) {
-        return h;
+    parent_fallback: &dyn Fn() -> Option<i32>,
+    child: PosId,
+    rows: &dyn Fn(PosId) -> Option<Row>,
+) -> Option<f64> {
+    reply_or_fallback(g, goal, parent_or, parent_fallback, child_value(g, goal, child, rows))
+}
+
+/// [`row_value`] as the page and the API show it: a child with no stored
+/// row of its own (before the startup rebuild is installed, or one the
+/// refreshes have not reached yet) is combined from its moves now
+/// ([`own_entropy`]) instead of being read as a leaf, so the rows stay what
+/// the child's own page says.
+pub fn shown_row_value<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    parent_or: bool,
+    parent_fallback: &dyn Fn() -> Option<i32>,
+    child: PosId,
+    rows: &dyn Fn(PosId) -> Option<Row>,
+) -> Option<f64> {
+    reply_or_fallback(g, goal, parent_or, parent_fallback, own_entropy_at(g, goal, child, rows, 1))
+}
+
+fn reply_or_fallback<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    parent_or: bool,
+    parent_fallback: &dyn Fn() -> Option<i32>,
+    own: Option<f64>,
+) -> Option<f64> {
+    let _ = g;
+    if own.is_some() || parent_or {
+        return own;
     }
-    let known = g.edge_known_cp(parent, e);
-    if hopeless(goal, known) {
-        return f64::INFINITY;
+    let cp = parent_fallback();
+    Some(if hopeless(goal, cp) { f64::INFINITY } else { quantized(leaf_entropy(Status::Unknown, cp, goal)) })
+}
+
+/// The entropy of the expanded open position `id` from its moves:
+///
+/// - attacker to move: the minimum of its own leaf estimate (from its best
+///   known value) and its moves that have a value (the explored defender
+///   positions): a White position never exceeds its own estimate, so one
+///   refuted try below cannot make it infinite;
+/// - defender to move: once at least one reply has a search of its own,
+///   the log2 of the sum of 2^H over its replies (unsearched ones from the
+///   fallback); before that, no entropy at all: queueing replies changes
+///   nothing until one of them returns a search.
+///
+/// `+inf` at a best known value at or below 0 for the target side.
+pub fn combine_value<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    id: PosId,
+    node: Node,
+    edges: &[Edge],
+    value_of: &dyn Fn(PosId) -> Option<f64>,
+) -> Option<f64> {
+    if hopeless(goal, g.known_cp(id)) {
+        return Some(f64::INFINITY);
     }
-    // An expanded child carries its combined value in its row; any other
-    // child is a leaf, priced from its value now (so a reply reads the same
-    // with or without a row).
-    if let Some(r) = row.filter(|r| r.expanded) {
-        return entropy::decode(r.h);
+    let attacker = goal.is_or_node(node.black_to_move);
+    // Read once, and only if a reply needs it (it parses the analysis).
+    let fallback_cell = std::cell::OnceCell::new();
+    let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
+    if attacker {
+        // jean, 2-Dec: White minimizes, so one failed try must not make an
+        // unexplored White position infinite: it keeps its own estimate (the
+        // leaf of its best known value, `+inf` only at or below 0, handled
+        // above) and takes an explored Black move only when cheaper.
+        let leaf = leaf_value(g, goal, id, true);
+        let vals: Vec<f64> =
+            edges.iter().filter_map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).chain(leaf).collect();
+        if vals.is_empty() {
+            return None;
+        }
+        return Some(quantized(entropy::attacker_bits(vals)));
     }
-    let cp = match known {
-        Some(v) => Some(v),
-        None if parent_or => None,
-        None => parent_fallback(),
-    };
-    entropy::decode(entropy::encode(leaf_entropy(Status::Unknown, cp, goal)))
+    if !edges.iter().any(|e| own_search(g, e.child)) {
+        return None;
+    }
+    let vals = edges.iter().map(|e| reply_or_fallback(g, goal, false, &fallback, value_of(e.child)).unwrap_or(f64::INFINITY));
+    Some(quantized(entropy::defender_bits(vals)))
 }
 
 /// A position's own entropy, as its own page and its `api/query` block
 /// show it: closed by its result, `+inf` at a best known value at or below
-/// 0, an expanded position's row, else its best known value priced as a
-/// leaf (a position nothing has valued has nothing to be priced from).
-pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, row: Option<Row>) -> f64 {
-    let status = g.node(id).status;
-    if let Some(h) = entropy::terminal_bits(status, goal) {
-        return h;
-    }
-    let known = g.known_cp(id);
-    if hopeless(goal, known) {
-        return f64::INFINITY;
-    }
-    match row.filter(|r| r.expanded) {
-        Some(r) => entropy::decode(r.h),
-        None => entropy::decode(entropy::encode(leaf_entropy(Status::Unknown, known, goal))),
-    }
-}
-/// Entropy of an expanded open node from its children's entropies
-/// ([`child_entropy`]): their minimum when the attacker is to move, the
-/// log2 of the sum of 2^H over the unresolved replies otherwise.
-pub fn node_entropy(goal: Goal, node: Node, children: impl IntoIterator<Item = f64>) -> u16 {
-    entropy::encode(entropy::internal_bits(goal.is_or_node(node.black_to_move), children))
+/// 0, an expanded position's stored value, a row-less expanded position
+/// combined from its moves now, else the leaf rule.  `None`: no entropy.
+///
+/// A row-less expanded position (before the startup rebuild is installed,
+/// or one no refresh has reached) is combined live from its moves, each
+/// valued the same way one level down (and from the stored rows below
+/// that), so its page's rows and header agree while the tables fill.
+pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>) -> Option<f64> {
+    own_entropy_at(g, goal, id, rows, 2)
 }
 
+fn own_entropy_at<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>, depth: u8) -> Option<f64> {
+    if depth == 0 || rows(id).is_some_and(|r| r.expanded) {
+        return child_value(g, goal, id, rows);
+    }
+    let node = g.node(id);
+    if let Some(h) = entropy::terminal_bits(node.status, goal) {
+        return Some(h);
+    }
+    let mut edges = Vec::new();
+    g.out_edges(id, &mut edges);
+    if !edges.is_empty() && g.is_expanded(id) {
+        return combine_value(g, goal, id, node, &edges, &|c| own_entropy_at(g, goal, c, rows, depth - 1));
+    }
+    child_value(g, goal, id, rows)
+}
+
+/// The stored code of the position `id` (rows, closed or open, expanded or
+/// a leaf): what [`own_entropy`] reads back.
+pub fn stored_entropy<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    id: PosId,
+    node: Node,
+    expanded: bool,
+    edges: &[Edge],
+    rows: &dyn Fn(PosId) -> Option<Row>,
+) -> u16 {
+    if let Some(h) = entropy::terminal_bits(node.status, goal) {
+        return entropy::encode(h);
+    }
+    if hopeless(goal, g.known_cp(id)) {
+        return entropy::H_INF;
+    }
+    if expanded {
+        value_code(combine_value(g, goal, id, node, edges, &|c| child_value(g, goal, c, rows)))
+    } else {
+        value_code(leaf_value(g, goal, id, goal.is_or_node(node.black_to_move)))
+    }
+}
 /// PN-4.1 `compute_numbers`.
 ///
 /// `child_row` answers "the child's ProofNode as the level sees it";
@@ -269,7 +395,7 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     cycling: &Cycling,
 ) -> (Computed, Option<Disagreement>) {
     if let Some((pn, dn)) = numbers::terminal_numbers(node.status, goal) {
-        let h = entropy::encode(leaf_entropy(node.status, g.known_cp(id), goal));
+        let h = stored_entropy(g, goal, id, node, false, &[], &|c| child_row(c));
         return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, None);
     }
     // An open position whose move list is not complete is a frontier leaf:
@@ -278,23 +404,14 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     if children.is_empty() || !g.is_expanded(id) {
         let annoyance = gate.full(|| g.gate_row(id));
         let ((pn, dn), why) = numbers::leaf_numbers(leaf_of(node), goal, None, annoyance, true);
-        let h = entropy::encode(leaf_entropy(node.status, g.known_cp(id), goal));
+        let h = stored_entropy(g, goal, id, node, false, &[], &|c| child_row(c));
         return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, why);
     }
     let mut nums: Vec<(u64, u64)> = Vec::with_capacity(children.len());
-    let mut hs: Vec<f64> = Vec::with_capacity(children.len());
-    let known = g.known_cp(id);
     let or_node = goal.is_or_node(node.black_to_move);
-    // Read once, and only if a reply needs it (it parses the analysis).
-    let fallback_cell = std::cell::OnceCell::new();
-    let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
     for e in children {
         let cycles = !cycling.is_empty() && cycling.contains(&(id.0, e.mv.0));
-        let child = child_row(e.child);
-        // Display only, and the child's own value even on a cycling edge:
-        // the entropy a row shows is the child's, whatever edge leads there.
-        hs.push(child_entropy(g, goal, id, &fallback, or_node, &Edge { child: e.child, mv: e.mv }, child));
-        let row = if cycles { None } else { child };
+        let row = if cycles { None } else { child_row(e.child) };
         nums.push(match row {
             Some(r) => (r.pn, r.dn),
             None => {
@@ -315,8 +432,10 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     } else {
         argmin(&nums, |n| n.1)
     };
-    // Display only: computed from the same child rows, after the numbers.
-    let h = if hopeless(goal, known) { entropy::H_INF } else { node_entropy(goal, node, hs) };
+    // Display only: from the same child rows (the child's own value even on
+    // a cycling edge), after the numbers.
+    let edges: Vec<Edge> = children.iter().map(|e| Edge { child: e.child, mv: e.mv }).collect();
+    let h = stored_entropy(g, goal, id, node, true, &edges, &|c| child_row(c));
     (Computed { pn, dn, expanded: true, selected: children[index].mv, h }, None)
 }
 
@@ -686,11 +805,7 @@ fn entropy_pass<G: ProofGraph + ?Sized>(
         g.out_edges(id, &mut buf);
         let h = {
             let t: &ProofTable = table;
-            let (known, or_node) = (g.known_cp(id), goal.is_or_node(node.black_to_move));
-            let fallback_cell = std::cell::OnceCell::new();
-            let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
-            let h = node_entropy(goal, node, buf.iter().map(|e| child_entropy(g, goal, id, &fallback, or_node, e, t.get(e.child))));
-            if hopeless(goal, known) { entropy::H_INF } else { h }
+            stored_entropy(g, goal, id, node, true, &buf, &|c| t.get(c))
         };
         if h != row.h {
             table.set_h(id, h);

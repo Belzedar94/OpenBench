@@ -63,14 +63,21 @@ pub fn proof_number(n: Option<u64>) -> String {
 /// The entropy cell (display only, solver PLAN section 3): log10 of the
 /// estimated solver nodes to prove, from the entropy `bits`: the node count
 /// is `2^(H - 19.93)` millions, so this is `(H - 19.93) * log10(2) + 6`,
-/// one decimal, computed at render time (40 bits -> `12.0`); `∞` where no
+/// two decimals, computed at render time (40 bits -> `12.04`); `∞` where no
 /// proof is expected.  `H` is clamped to 1000 bits first.
 pub fn est_proof_log10(bits: f64) -> String {
     if !bits.is_finite() {
         return "\u{221e}".into();
     }
-    format!("{:.1}", (bits.min(1000.0) - 19.93) * std::f64::consts::LOG10_2 + 6.0)
+    format!("{:.2}", est_proof_log10_exact(bits))
 }
+
+/// The unrounded value behind [`est_proof_log10`] (the cell's title shows it
+/// to 3 decimals).
+pub fn est_proof_log10_exact(bits: f64) -> f64 {
+    (bits.min(1000.0) - 19.93) * std::f64::consts::LOG10_2 + 6.0
+}
+
 /// v1 explorer `time_str`: `f'{time_invested:,.1f}s'`.
 pub fn seconds(t: f64) -> String {
     let tenths = (t * 10.0).round_ties_even() as i64;
@@ -263,11 +270,11 @@ mod est_proof_tests {
     #[test]
     fn est_proof_log10_of_the_node_count() {
         assert_eq!(est_proof_log10(f64::INFINITY), "\u{221e}");
-        assert_eq!(est_proof_log10(40.0), "12.0");
-        assert_eq!(est_proof_log10(19.93), "6.0", "one million nodes");
-        assert_eq!(est_proof_log10(30.0), "9.0");
-        assert_eq!(est_proof_log10(80.0), "24.1");
-        assert_eq!(est_proof_log10(0.0), "0.0");
-        assert_eq!(est_proof_log10(5_000.0), "301.0", "clamped to 1000 bits");
+        assert_eq!(est_proof_log10(40.0), "12.04");
+        assert_eq!(est_proof_log10(19.93), "6.00", "one million nodes");
+        assert_eq!(est_proof_log10(30.0), "9.03");
+        assert_eq!(est_proof_log10(80.0), "24.08");
+        assert_eq!(est_proof_log10(0.0), "0.00");
+        assert_eq!(est_proof_log10(5_000.0), "301.03", "clamped to 1000 bits");
     }
 }
