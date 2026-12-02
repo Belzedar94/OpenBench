@@ -590,11 +590,13 @@ Answer (200, or **429** with `Retry-After: 300` for `queue-full-account`):
 ```
 
 `status`: `queued`, `already-queued` (detail `adopted: true` when an
-adopted request), `already-requested` (+ `reason`), `already-solved`,
+adopted request), `moved-to-front` (the caller's own waiting request,
+asked for again, moved to the front of their queue), `already-requested`
+(+ `reason`), `already-solved`,
 `already-analyzed` (+ `completed_budget`), `expanded`/`saturated` (+ the
 descent or subtree counters below; `saturated` has a `reason`),
 `queue-full-account` (+ `reason`). `ahead` (int, place in the queue) follows
-`status` for `queued`/`already-queued` when known. Descent detail:
+`status` for `queued`/`already-queued`/`moved-to-front` when known. Descent detail:
 `descent_plies`, `descent_key`, `descent_stop` (`queued`, `budget-spent`,
 `no-candidate`, `depth-guard`), `children_considered`, `children_queued`,
 `children_solved`, `children_exhausted`. Subtree detail: `subtree: true`,
@@ -632,7 +634,7 @@ Answer: `{"key", "fen", "seeded", "moves"?|"moves_ignored"?, "status", "queued",
 `reason`). `queued`: `{"move", "key", "task", "budget_nodes", "task_state", "priority"}`
 (+ `moves`/`moves_ignored`). `skipped`: `{"move", "key", "reason"}` with
 `reason` in `illegal`, `blocked`, `closed`, `already-analyzed`,
-`batch-cap`, `queue-full-account`, `already-queued`, `already-requested`,
+`batch-cap`, `queue-full-account`, `already-queued`, `moved-to-front`, `already-requested`,
 `ladder-spent`, ... plus `completed_budget`, the task fields and `backed`
 where they apply. `counts`: `{"queued": n, "<reason>": n, ...}`. At most
 `UNEXPLORED_CLICK_CAP = 64` new requests per call.

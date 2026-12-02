@@ -323,6 +323,8 @@ Send <code>moves</code> to have it listed under yours:</p>
 <tr><td><code>queued</code></td><td>A new request was queued.</td></tr>
 <tr><td><code>already-queued</code></td><td>The position was already
   waiting or being searched.</td></tr>
+<tr><td><code>moved-to-front</code></td><td>The position was already waiting
+  in your own queue; it has been moved to the front.</td></tr>
 <tr><td><code>already-solved</code></td><td>The position is closed; nothing to
   ask.</td></tr>
 <tr><td><code>already-analyzed</code></td><td>Only with
@@ -466,6 +468,10 @@ button does:</p>
   yours; <code>task</code>, <code>budget_nodes</code>,
   <code>task_state</code> and <code>priority</code> describe the live
   request.</td></tr>
+<tr><td><code>moved-to-front</code></td><td>The position was already waiting
+  in your own queue; it has been moved to the front. <code>task</code>,
+  <code>budget_nodes</code>, <code>task_state</code> and
+  <code>priority</code> describe it.</td></tr>
 <tr><td><code>already-requested</code></td><td>Your address already has a
   live request on that position; <code>task</code>,
   <code>budget_nodes</code>, <code>task_state</code> and

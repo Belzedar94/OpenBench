@@ -315,7 +315,7 @@ impl PipelineRules {
             }
         }
         let out = self.request_expanding(g, &s.req, facts)?;
-        let ahead = if s.req.with_place && matches!(out.status.as_str(), "queued" | "already-queued") {
+        let ahead = if s.req.with_place && matches!(out.status.as_str(), "queued" | "already-queued" | "moved-to-front") {
             let env = GraphEnv::new(&*g);
             self.queue.user_queue_ahead(pos, s.req.now, &env)
         } else {
