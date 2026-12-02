@@ -31,7 +31,7 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 pub const EST_COL_CSS: &str = ".movecols .estcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"] .movecols .estcol{display:table-cell}:root[data-proofcol=\"est\"][data-hidecols~=\"pn\"] .movecols .estcol{display:none}";
 
 /// The "est. proof" column's tooltip: solver nodes, not engine nodes.
-pub const EST_PROOF_TITLE: &str = "Estimated proof nodes until closure (MN = millions of solver nodes, not Stockfish nodes), for the active campaign's side: 2^(H - 19.93) MN from a rough entropy H of the proof left (an open leaf at +e cp counts min(200, 80000/e) bits; the attacker takes its cheapest move, the defender adds up its unresolved replies; a reply with no eval yet is estimated from its parent's eval). The table stays ordered by value, so the cheapest move need not be the top one. A display-only estimate: it orders nothing and closes nothing.";
+pub const EST_PROOF_TITLE: &str = "Estimated proof nodes until closure (MN = millions of solver nodes, not Stockfish nodes), for the active campaign's side: 2^(H - 19.93) MN from a rough entropy H of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, the defender adds up its unresolved replies; a defender's reply with no eval yet is estimated from its parent's value; an attacker's unanalysed move is left out). The table stays ordered by value, so the cheapest move need not be the top one. A display-only estimate: it orders nothing and closes nothing.";
 
 fn stm_name(white: bool) -> &'static str {
     if white { "White" } else { "Black" }

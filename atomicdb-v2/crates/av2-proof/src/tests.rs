@@ -1472,3 +1472,28 @@ fn a_position_without_a_row_is_priced_as_a_leaf_for_the_page() {
     off.active = false;
     assert_eq!(Proofs::new(vec![off], RefreshConfig::default()).entropy_for(&e.t.g, e.b), None);
 }
+
+/// jean, 2-Dec-2026: (1) a child whose best known value (its backed value,
+/// the score the explorer shows) is at or below 0 for the target side is
+/// +inf, even when its own eval is positive; (2) an attacker's child nobody
+/// has valued is +inf (out of the min), never priced from the attacker's
+/// own eval: that fallback is for a defender's replies only.
+#[test]
+fn entropy_follows_the_score_and_skips_unvalued_attacker_moves() {
+    let mut e = entropy_tree();
+    let u = e.t.pos(true, Status::Unknown, None);
+    e.t.edge(e.root, u, moves20()[7]);
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    let edge = |child: PosId, i: usize| Edge { child, mv: moves20()[i] };
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &edge(u, 7)), Some(f64::INFINITY), "unvalued attacker move");
+    assert_eq!(bits(row(&p, e.root)), 41.0, "the min of the valued moves, not the root's +900");
+    // A's backed value turns to -30 for White; its eval stays +1900.
+    let mut c = e.t.g.core(e.a);
+    c.backed_eval = -30;
+    e.t.g.put_core(e.a, c).unwrap();
+    p.refresh(&e.t.g, &[e.a], 2, 0.0);
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &edge(e.a, 0)), Some(f64::INFINITY));
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
+    assert_eq!(bits(row(&p, e.root)), 80.0, "the attacker switches to B");
+}
