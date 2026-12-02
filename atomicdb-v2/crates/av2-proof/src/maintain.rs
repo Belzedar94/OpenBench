@@ -135,10 +135,7 @@ impl Proofs {
         if id.0 >= g.positions() {
             return None;
         }
-        Some(match self.table(c.id).and_then(|t| t.get(id)) {
-            Some(r) => crate::entropy::decode(r.h),
-            None => crate::refresh::leaf_entropy(g.node(id), c.goal, None),
-        })
+        Some(crate::refresh::child_entropy(g, c.goal, id, self.table(c.id).and_then(|t| t.get(id))))
     }
 
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass

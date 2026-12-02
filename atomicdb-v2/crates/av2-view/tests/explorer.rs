@@ -208,3 +208,57 @@ fn the_entropy_column_and_the_api_fields() {
     let plain = av2_view::query::query(&Bare(&f.g), r, false);
     assert!(plain.get("entropy_bits").is_none(), "a source without proof tables answers as v1");
 }
+
+/// jean, 2-Dec-2026 (1...f5 showed 1.2e26 while the position after it
+/// showed 1.4e30 on its best row): through the page's table and the API,
+/// a row's entropy is the child's own (its page header / query block), an
+/// attacker's is the min of its rows, a defender's the log2-sum of its rows.
+#[test]
+fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
+    let mut f = Fixture::new();
+    let r = f.pos("R w - - 0 1");
+    let a = f.pos("A b - - 0 1");
+    let b = f.pos("B b - - 0 1");
+    let a1 = f.pos("A1 w - - 0 1");
+    let a2 = f.pos("A2 w - - 0 1");
+    let a3 = f.pos("A3 w - - 0 1");
+    let a1x = f.pos("A1X b - - 0 1");
+    let a1y = f.pos("A1Y b - - 0 1");
+    f.edge(r, "a1a2", a);
+    f.edge(r, "b1b2", b);
+    f.edge(a, "c1c2", a1);
+    f.edge(a, "d1d2", a2);
+    f.edge(a, "e1e2", a3);
+    f.edge(a1, "f1f2", a1x);
+    f.edge(a1, "g1g2", a1y);
+    for (id, ev) in [(r, 600), (a, 900), (b, 700), (a1, 1_100), (a2, 1_500), (a3, 2_000), (a1x, 1_200), (a1y, 2_500)] {
+        f.set(id, |c| c.eval_cp = ev);
+    }
+    for id in [r, a, a1] {
+        f.set(id, |c| c.set_flag(F_EXPANDED, true));
+    }
+    let campaign = av2_proof::Campaign::default_for(1, r);
+    let mut p = av2_proof::Proofs::new(vec![campaign], av2_proof::RefreshConfig::default());
+    p.refresh(&f.g, &[a1x, a1y, a2, a3, b], 1, 0.0);
+    // An eval inside its band moves after the first refresh.
+    f.set(a1y, |c| c.eval_cp = 1_700);
+    p.refresh(&f.g, &[a1y], 2, 0.0);
+    let g: &dyn GraphRead = &f.g;
+    let src = WithProofs { g, p };
+    let bits = |j: Option<&av2_view::json::Json>| j.and_then(num).unwrap_or(f64::INFINITY);
+    for (id, attacker) in [(r, true), (a, false), (a1, true)] {
+        let t = explorer_table(&src, id, None, Some(vec![]), &mut LineBudget::per_table());
+        let block = av2_view::query::query(&src, id, false);
+        let header = bits(block.get("entropy_bits"));
+        let rows: Vec<f64> = t.rows.iter().map(|x| x.est_bits.unwrap()).collect();
+        let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
+        for (row, m) in t.rows.iter().zip(moves) {
+            let child = av2_view::query::query(&src, row.row.id, false);
+            let child_bits = bits(child.get("entropy_bits"));
+            assert_eq!(row.est_bits.unwrap(), child_bits, "{}: row vs the child's own page", row.row.uci);
+            assert_eq!(bits(m.get("entropy_bits")), child_bits, "{}: API row vs the child's block", row.row.uci);
+        }
+        let want = av2_proof::entropy::internal_bits(attacker, rows.clone());
+        assert!((header - want).abs() <= 1.0 / 32.0, "{id:?}: header {header} vs rows {rows:?} -> {want}");
+    }
+}

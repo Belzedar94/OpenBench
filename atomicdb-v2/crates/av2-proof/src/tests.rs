@@ -1379,12 +1379,68 @@ fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
     e.t.set_status(e.a2, Status::Draw);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     assert_eq!(bits(table.get(e.a)), f64::INFINITY);
-    // An unvalued reply takes its parent's eval (+1900 -> 42.1 bits).
+    // An unvalued reply is priced by itself, like everywhere it is shown:
+    // no eval, no estimate (+inf), whatever its parent's eval.
     e.t.set_status(e.a2, Status::Unknown);
     e.t.set_eval(e.a2, None);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
-    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
-    assert!((bits(table.get(e.a)) - want).abs() <= 1.0 / 64.0, "{}", bits(table.get(e.a)));
+    assert_eq!(bits(table.get(e.a)), f64::INFINITY);
+}
+
+/// jean, 2-Dec-2026: a row's entropy must be the child's own, and a node's
+/// entropy the min (attacker) or log2-sum (defender) of its rows, through
+/// the very function the page and the API read (`Proofs::entropy_for`),
+/// after incremental refreshes as after a rebuild.
+fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
+    let goal = campaign().goal;
+    for &id in ids {
+        let node = crate::graph::ProofGraph::node(g, id);
+        let Some(r) = p.table(1).unwrap().get(id) else { continue };
+        if node.status != Status::Unknown || !r.expanded {
+            continue;
+        }
+        let rows: Vec<f64> = t_kids(g, id).iter().map(|e| p.entropy_for(g, e.child).unwrap()).collect();
+        let want = crate::entropy::internal_bits(goal.is_or_node(node.black_to_move), rows.clone());
+        let have = p.entropy_for(g, id).unwrap();
+        let ok = (have.is_infinite() && want.is_infinite()) || (have - want).abs() <= 1.0 / 32.0;
+        assert!(ok, "{id:?}: node {have} vs rows {rows:?} -> {want}");
+    }
+}
+
+fn t_kids(g: &MemGraph, id: PosId) -> Vec<Edge> {
+    let mut es = Vec::new();
+    g.children(id, &mut es);
+    es
+}
+
+#[test]
+fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
+    let mut e = entropy_tree();
+    // A deeper attacker line under a1 and an unvalued reply under A.
+    let a1x = e.t.pos(true, Status::Unknown, Some(1_200));
+    let a1y = e.t.pos(true, Status::Unknown, Some(2_500));
+    let m = moves20();
+    e.t.edge(e.a1, a1x, m[5]);
+    e.t.edge(e.a1, a1y, m[6]);
+    let all = [e.root, e.a, e.a1, e.a2, e.a3, e.b, a1x, a1y];
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[a1x, a1y, e.a2, e.a3, e.b], 1, 0.0);
+    assert_entropy_invariants(&p, &e.t.g, &all);
+    // Evals move, inside and across bands, one seed at a time.
+    for (seq, (id, ev)) in
+        [(a1y, Some(1_700)), (e.a2, Some(1_500)), (e.b, Some(450)), (a1x, Some(3_000)), (e.a2, None)].into_iter().enumerate()
+    {
+        e.t.set_eval(id, ev);
+        p.refresh(&e.t.g, &[id], seq as u64 + 2, 0.0);
+        assert_entropy_invariants(&p, &e.t.g, &all);
+    }
+    let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 9);
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    assert_entropy_invariants(&q, &e.t.g, &all);
+    for id in all {
+        assert_eq!(p.entropy_for(&e.t.g, id), q.entropy_for(&e.t.g, id), "{id:?}: incremental vs rebuild");
+    }
 }
 
 #[test]

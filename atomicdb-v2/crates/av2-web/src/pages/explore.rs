@@ -207,7 +207,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
         if h.is_finite() {
             format!("{EST_PROOF_TITLE} \u{b7} entropy {h:.1} bits")
         } else {
-            format!("{EST_PROOF_TITLE} \u{b7} no proof expected from here (eval at or below 0, a draw or a loss)")
+            format!("{EST_PROOF_TITLE} \u{b7} no proof expected from here (eval at or below 0, no eval yet, a draw or a loss)")
         }
     });
     let (depth, depth_title) = match r.searched_nodes {
