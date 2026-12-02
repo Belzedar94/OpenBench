@@ -1621,3 +1621,63 @@ fn queueing_replies_changes_nothing_until_one_is_searched() {
     assert_eq!(q.entropy_for(&t.g, p), pr.entropy_for(&t.g, p));
     assert_eq!(q.entropy_for(&t.g, root), pr.entropy_for(&t.g, root));
 }
+
+/// #509 rollback, 2-Dec-2026: on production every entropy came back null.
+/// A position imported from v1 may carry its eval (and analysis) with no
+/// search weight recorded: it still counts as searched, so its Black parent
+/// is explored and the tree gets finite values.
+#[test]
+fn an_imported_position_with_an_eval_counts_as_searched() {
+    let mut e = entropy_tree();
+    for id in [e.root, e.a, e.a1, e.a2, e.b] {
+        e.t.set_searched(id, false); // no nodes_invested on the record
+    }
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    assert!(crate::refresh::own_search(&e.t.g, e.a1), "an own eval is an own search");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0), "A is explored by its evaluated replies");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}
+
+/// Before the startup rebuild is installed the table is (nearly) empty:
+/// the page still shows finite values, and the header agrees with its rows.
+#[test]
+fn before_the_tables_are_built_the_page_combines_live() {
+    let e = entropy_tree();
+    let p = proofs(RefreshConfig::default());
+    let rows: Vec<Option<f64>> = t_kids(&e.t.g, e.root).iter().map(|k| p.row_entropy(&e.t.g, e.root, k)).collect();
+    assert_eq!(rows, vec![Some(41.0), None], "A combined live, B unexplored");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0), "the min of the rows shown");
+}
+
+/// jean, 2-Dec-2026 (rnb1kb1r/pp1q1Npp/... w, 38.9 over 42.0 after Qh5 Qe7):
+/// a White position whose cheapest move leads to a Black position with one
+/// unresolved reply (every other reply a proven win) equals that reply's
+/// value: White = Black = the position after the reply.
+#[test]
+fn a_single_open_reply_carries_its_value_up() {
+    let mut t = T::new();
+    let a = t.pos(false, Status::Unknown, Some(2_058));
+    let b = t.pos(true, Status::Unknown, Some(2_058));
+    let other = t.pos(true, Status::Unknown, Some(1_795));
+    let c = t.pos(false, Status::Unknown, Some(2_058));
+    let m = moves20();
+    t.edge(a, b, m[0]);
+    t.edge(a, other, m[1]);
+    t.edge(b, c, m[2]);
+    for &mv in &m[3..10] {
+        let won = t.pos(false, Status::WhiteWin, None);
+        t.edge(b, won, mv);
+    }
+    let o1 = t.pos(false, Status::Unknown, Some(1_600));
+    t.edge(other, o1, m[10]);
+    let mut p = proofs(RefreshConfig::default());
+    let seeds: Vec<PosId> = (0..t.g.len()).map(PosId).collect();
+    p.refresh(&t.g, &seeds, 1, 0.0);
+    let hc = p.entropy_for(&t.g, c).unwrap();
+    assert_eq!(p.entropy_for(&t.g, b), Some(hc), "the proven replies cost nothing");
+    assert_eq!(p.entropy_for(&t.g, a), Some(hc), "the min comes through that move");
+    assert_entropy_invariants(&p, &t.g, &[a, b, other, c]);
+}

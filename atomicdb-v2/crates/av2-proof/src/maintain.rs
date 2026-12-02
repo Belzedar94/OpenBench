@@ -174,7 +174,7 @@ impl Proofs {
         }
         let t = self.table(c.id);
         let or_node = c.goal.is_or_node(g.node(parent).black_to_move);
-        crate::refresh::row_value(g, c.goal, or_node, &|| g.reply_fallback_cp(parent), e.child, &|x| t.and_then(|t| t.get(x)))
+        crate::refresh::shown_row_value(g, c.goal, or_node, &|| g.reply_fallback_cp(parent), e.child, &|x| t.and_then(|t| t.get(x)))
     }
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
     /// writes nothing.  Returns the census before, after, and the passes.

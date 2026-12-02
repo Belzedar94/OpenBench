@@ -175,16 +175,22 @@ fn hopeless(goal: Goal, known_cp: Option<i32>) -> bool {
 }
 
 /// The position has a search of its own (a real engine search: not a seed
-/// from lines, not a claim on an edge, not merely queued).
+/// from lines, not a claim on an edge, not merely queued): its own search
+/// weight (`nodes_invested`), or an eval of its own on the record.
+///
+/// The eval counts too (#509 rollback, 2-Dec): reading only
+/// `nodes_invested` left every position of production without an entropy.
+/// With claims on edges (D4) a record's own eval only ever comes from its
+/// own search, so this is the same predicate wherever that weight is
+/// recorded, and the safe one where it is not.
 pub fn own_search<G: ProofGraph + ?Sized>(g: &G, id: PosId) -> bool {
-    g.value(id).nodes_invested > 0
+    g.value(id).nodes_invested > 0 || g.node(id).eval_cp.is_some()
 }
 
 /// A search of its own or search weight in its backing (a searched
 /// descendant): what an attacker position needs to be priced as a leaf.
 fn has_search<G: ProofGraph + ?Sized>(g: &G, id: PosId) -> bool {
-    let v = g.value(id);
-    v.nodes_invested > 0 || v.backed_nodes > 0
+    own_search(g, id) || g.value(id).backed_nodes > 0
 }
 
 fn code_value(code: u16) -> Option<f64> {
@@ -239,7 +245,33 @@ pub fn row_value<G: ProofGraph + ?Sized>(
     child: PosId,
     rows: &dyn Fn(PosId) -> Option<Row>,
 ) -> Option<f64> {
-    let own = child_value(g, goal, child, rows);
+    reply_or_fallback(g, goal, parent_or, parent_fallback, child_value(g, goal, child, rows))
+}
+
+/// [`row_value`] as the page and the API show it: a child with no stored
+/// row of its own (before the startup rebuild is installed, or one the
+/// refreshes have not reached yet) is combined from its moves now
+/// ([`own_entropy`]) instead of being read as a leaf, so the rows stay what
+/// the child's own page says.
+pub fn shown_row_value<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    parent_or: bool,
+    parent_fallback: &dyn Fn() -> Option<i32>,
+    child: PosId,
+    rows: &dyn Fn(PosId) -> Option<Row>,
+) -> Option<f64> {
+    reply_or_fallback(g, goal, parent_or, parent_fallback, own_entropy_at(g, goal, child, rows, 1))
+}
+
+fn reply_or_fallback<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    parent_or: bool,
+    parent_fallback: &dyn Fn() -> Option<i32>,
+    own: Option<f64>,
+) -> Option<f64> {
+    let _ = g;
     if own.is_some() || parent_or {
         return own;
     }
@@ -264,7 +296,7 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
     id: PosId,
     node: Node,
     edges: &[Edge],
-    rows: &dyn Fn(PosId) -> Option<Row>,
+    value_of: &dyn Fn(PosId) -> Option<f64>,
 ) -> Option<f64> {
     if hopeless(goal, g.known_cp(id)) {
         return Some(f64::INFINITY);
@@ -274,7 +306,7 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
     let fallback_cell = std::cell::OnceCell::new();
     let fallback = || *fallback_cell.get_or_init(|| g.reply_fallback_cp(id));
     if attacker {
-        let vals: Vec<f64> = edges.iter().filter_map(|e| row_value(g, goal, true, &fallback, e.child, rows)).collect();
+        let vals: Vec<f64> = edges.iter().filter_map(|e| reply_or_fallback(g, goal, true, &fallback, value_of(e.child))).collect();
         if vals.is_empty() {
             return leaf_value(g, goal, id, true);
         }
@@ -283,7 +315,7 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
     if !edges.iter().any(|e| own_search(g, e.child)) {
         return None;
     }
-    let vals = edges.iter().map(|e| row_value(g, goal, false, &fallback, e.child, rows).unwrap_or(f64::INFINITY));
+    let vals = edges.iter().map(|e| reply_or_fallback(g, goal, false, &fallback, value_of(e.child)).unwrap_or(f64::INFINITY));
     Some(quantized(entropy::defender_bits(vals)))
 }
 
@@ -291,8 +323,17 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
 /// show it: closed by its result, `+inf` at a best known value at or below
 /// 0, an expanded position's stored value, a row-less expanded position
 /// combined from its moves now, else the leaf rule.  `None`: no entropy.
+///
+/// A row-less expanded position (before the startup rebuild is installed,
+/// or one no refresh has reached) is combined live from its moves, each
+/// valued the same way one level down (and from the stored rows below
+/// that), so its page's rows and header agree while the tables fill.
 pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>) -> Option<f64> {
-    if rows(id).is_some_and(|r| r.expanded) {
+    own_entropy_at(g, goal, id, rows, 2)
+}
+
+fn own_entropy_at<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>, depth: u8) -> Option<f64> {
+    if depth == 0 || rows(id).is_some_and(|r| r.expanded) {
         return child_value(g, goal, id, rows);
     }
     let node = g.node(id);
@@ -302,7 +343,7 @@ pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &
     let mut edges = Vec::new();
     g.out_edges(id, &mut edges);
     if !edges.is_empty() && g.is_expanded(id) {
-        return combine_value(g, goal, id, node, &edges, rows);
+        return combine_value(g, goal, id, node, &edges, &|c| own_entropy_at(g, goal, c, rows, depth - 1));
     }
     child_value(g, goal, id, rows)
 }
@@ -325,7 +366,7 @@ pub fn stored_entropy<G: ProofGraph + ?Sized>(
         return entropy::H_INF;
     }
     if expanded {
-        value_code(combine_value(g, goal, id, node, edges, rows))
+        value_code(combine_value(g, goal, id, node, edges, &|c| child_value(g, goal, c, rows)))
     } else {
         value_code(leaf_value(g, goal, id, goal.is_or_node(node.black_to_move)))
     }
