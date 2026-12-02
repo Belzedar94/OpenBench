@@ -1633,7 +1633,7 @@ mod tests {
             "<strong data-uci=\"g1f3\" title=\"g1f3\">Nf3</strong>",
             "<span class=\"opening-enters\">King's Knight Opening</span>",
             "class=\"dim proofnums\">170 / 967</td>",
-            "<td title=\"searched to 10B nodes \u{b7} visits 2\" class=\"dim\">10B</td>",
+            "<td title=\"searched to 10B nodes \u{b7} visits 2\" class=\"dim depthcol\">10B</td>",
             "class=\"wdl-w\" style=\"width:99%;\"",
             "visits 6 \u{b7} nodes 12.78B \u{b7} 3,504.9s",
             "https://lichess.org/analysis/atomic/rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-_0_1",

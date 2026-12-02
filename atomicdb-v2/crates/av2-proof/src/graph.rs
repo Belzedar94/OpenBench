@@ -224,8 +224,8 @@ pub fn last_line_cp(analysis: &serde_json::Value) -> Option<i32> {
     let line = analysis
         .as_array()?
         .iter()
-        .filter(|l| l.is_object() && !l.get("prior_pass").and_then(serde_json::Value::as_bool).unwrap_or(false))
-        .last()?;
+        .rev()
+        .find(|l| l.is_object() && !l.get("prior_pass").and_then(serde_json::Value::as_bool).unwrap_or(false))?;
     if let Some(cp) = line.get("eval_cp").and_then(serde_json::Value::as_f64) {
         return Some(cp as i32);
     }
