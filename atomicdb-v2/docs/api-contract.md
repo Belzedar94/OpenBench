@@ -660,13 +660,50 @@ GET with a session, or POST with script credentials. 401
 (POST); non-GET/POST: repo 405 `{"error": "GET or POST only"}`, production
 `my-queue` 401 (section 0).
 
-my-queue: `{"account": str, "tasks": [...]}`, at most 200 rows, LEASED first,
+my-queue: `{"account": str, "tasks": [...], "total_own": int, "total_backed": int, "page": int, "total_pages": int, "max_queue_tasks": int}`, at most 200 rows (by default), LEASED first,
 then normal before background, `queue_seq`, id; then the requests the
 account backed. Row: `task_id` int, `position` key, `fen`, `budget_nodes`,
 `state` (`PENDING`/`LEASED`), `queue_seq` int, `priority` (`low`/`normal`),
 `backed` bool, `moves` (comma separated UCI, `""` when none), `bump` and
 `cancel` (`/atomicdb/api/queue-bump/<id>/`, `/atomicdb/api/queue-cancel/<id>/`,
 or `null` on backed rows).
+
+`max_queue_tasks` (v2 only, added 3-Dec-2026; last key) is the most PENDING
+requests this account may have queued at once, as the queue decides it at
+the time of the call (Q-5.10 `_account_queue_full`; the request doors answer
+429 `queue-full-account` once the account holds that many): `50000` for an
+account on the trusted-account list (`TRUSTED_REQUEST_QUEUE_MAX`), `10000`
+otherwise (`REQUEST_QUEUE_MAX`). Always an integer, never `null` (no account
+is uncapped). It moves when the operator adds or removes the account from
+the trusted list. It counts the account's own PENDING requests the queue
+serves; LEASED tasks and requests the account only backed do not count, and
+the `tasks` list stays truncated at 200 rows, so `len(tasks)` is not the
+number counted against the cap. Scripts should read it instead of
+hard-coding a number.
+
+Paging (v2 only, added 3-Dec-2026). `total_own` is the number of the
+account's own live (PENDING or LEASED) tasks and `total_backed` the number of
+live tasks it backed, both counted before any truncation. Optional
+parameters `offset` (default 0) and `limit` (default 200, at most 5000;
+larger values are clamped, not refused) select the own rows
+`[offset, offset + limit)` in the order above. They are read from the query
+string, or, on a POST, from the form when the query string lacks them; a
+value that is not a non-negative integer reads as absent. Backed rows appear
+only on the first page (`offset` 0), after the own rows, filling it up to
+`limit` rows; a later page has none. Without `offset`/`limit` the rows are
+exactly the pre-paging answer (200 rows, own then backed). `limit=0` returns
+no rows and only the counts.
+
+`page` (optional, 1-based) selects page N of size `limit`, i.e.
+`offset = (N - 1) * limit`; when both `page` and `offset` are given, `page`
+wins, and `page=0` or a non-integer reads as absent. The answer's `page` is
+the 1-based page holding row `offset` (`offset / limit + 1`; `1` by default),
+and `total_pages` is `ceil(total_own / limit)`: **`0` for an empty queue**
+(the answer is then page 1 of 0). A page past the end (`page > total_pages`)
+is an empty list with status 200, not an error. With `limit=0`, `page` is 1
+and `total_pages` 0. Pages are read from a live queue, so rows can shift
+between two calls; walk `page = 1, 2, ...` until `page >= total_pages` (or a
+page returns fewer own rows than `limit`).
 
 my-workers: `{"account": str, "online": int, "workers": [...]}`. Row:
 `machine`, `build` (int or null), `threads`, `hash_mb`, `os`, `online`

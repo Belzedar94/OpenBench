@@ -1194,6 +1194,8 @@ mod api_main {
             return None;
         };
         let mut st = ApiState::new(svc.clone(), queue);
+        // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
+        st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
         st.proofs = Some(proofs);
         // Opening names (query?opening=1, roots): the committed catalogue plus

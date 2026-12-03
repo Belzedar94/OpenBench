@@ -14,6 +14,8 @@ use std::time::Duration;
 
 const USER: &str = "scenario_worker";
 const PASSWORD: &str = "scenario-pw";
+/// An account on the trusted list (`my_queue_reports_the_account_cap`).
+const TRUSTED_USER: &str = "trusted_scripter";
 /// The bytes of the test's reference engine binary.
 const REFERENCE: &[u8] = b"a reference engine";
 
@@ -43,11 +45,18 @@ fn server_with(gate: bool, customize: impl FnOnce(&mut ApiState, &std::path::Pat
     let store = av2_store::Store::create(&dir.path().join("db"), small_store()).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     let (queue, stale) = api::install_publisher(&mut rules);
+    // The writer's own people tables, as `main.rs` hands them to the API.
+    let people = rules.people.clone();
     let svc: Arc<api::Svc> =
         Service::start(store, rules, ServiceConfig { max_batch: 256, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
     let mut st = ApiState::new(svc.clone(), queue);
+    st.people = Some(people);
     let accounts = dir.path().join("accounts.sqlite3").to_string_lossy().into_owned();
-    django::create_test_database(&accounts, &[(USER, PASSWORD, true, false), ("disabled", "pw", false, false)]).unwrap();
+    django::create_test_database(
+        &accounts,
+        &[(USER, PASSWORD, true, false), ("disabled", "pw", false, false), (TRUSTED_USER, PASSWORD, true, false)],
+    )
+    .unwrap();
     st.accounts = Arc::new(django::DjangoAccounts::open(&accounts, "test-secret".into()).unwrap());
     let engines = dir.path().join("engines");
     std::fs::create_dir_all(&engines).unwrap();
@@ -144,7 +153,15 @@ fn headers_csrf_and_unknown_urls() {
     let r = t
         .send(&Request::post("/atomicdb/api/my-queue", vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())]))
         .unwrap();
-    assert_eq!((r.status, r.text()), (200, format!(r#"{{"account": "{USER}", "tasks": []}}"#)));
+    assert_eq!(
+        (r.status, r.text()),
+        (
+            200,
+            format!(
+                r#"{{"account": "{USER}", "tasks": [], "total_own": 0, "total_backed": 0, "page": 1, "total_pages": 0, "max_queue_tasks": 10000}}"#
+            )
+        )
+    );
     let r = t.send(&Request::get("/atomicdb/api/map/v1?weight=x")).unwrap();
     assert_eq!(r.status, 400);
     assert_eq!(
@@ -160,6 +177,106 @@ fn headers_csrf_and_unknown_urls() {
     assert!(body.contains(r#""seeded": true"#), "{body}");
     let r = t.send(&q).unwrap();
     assert_eq!(r.status, 200, "{}", r.text());
+}
+
+/// `my-queue`'s `max_queue_tasks` is the cap the writer applies to this
+/// account at the time of the call: the trusted cap for an account on the
+/// writer's trusted list, the ordinary cap otherwise, and a trust change is
+/// seen by the next call.
+#[test]
+fn my_queue_reports_the_account_cap() {
+    let mut people = None;
+    let s = server_with(false, |st, _| {
+        let p = st.people.clone().unwrap();
+        p.write().unwrap().trusted.insert(TRUSTED_USER.to_string());
+        people = Some(p);
+    });
+    let people = people.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let cap_of = |t: &mut HttpTransport, user: &str| -> serde_json::Value {
+        let form = vec![("username".into(), user.into()), ("password".into(), PASSWORD.into())];
+        let r = t.send(&Request::post("/atomicdb/api/my-queue/", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+        assert_eq!(v["account"], user);
+        v["max_queue_tasks"].clone()
+    };
+    assert_eq!(cap_of(&mut t, USER), serde_json::json!(av2_queue::consts::REQUEST_QUEUE_MAX));
+    assert_eq!(cap_of(&mut t, TRUSTED_USER), serde_json::json!(av2_queue::consts::TRUSTED_REQUEST_QUEUE_MAX));
+    assert_eq!((av2_queue::consts::REQUEST_QUEUE_MAX, av2_queue::consts::TRUSTED_REQUEST_QUEUE_MAX), (10_000, 50_000));
+    // Trust removed (the operator's `trust-remove`): the next call says so.
+    people.write().unwrap().trusted.remove(TRUSTED_USER);
+    assert_eq!(cap_of(&mut t, TRUSTED_USER), serde_json::json!(av2_queue::consts::REQUEST_QUEUE_MAX));
+}
+
+/// `my-queue` paging: `total_own` counts every live own task whatever the
+/// page, `offset`/`limit` walk the own list in its usual order, a page past
+/// the end is empty, and `limit=0` answers only the totals.
+#[test]
+fn my_queue_pages_the_own_tasks() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let fens = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1",
+    ];
+    for fen in fens {
+        let form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert!(r.status == 200 && r.text().contains(r#""status": "queued""#), "{}", r.text());
+    }
+    let page = |t: &mut HttpTransport, query: &[(&str, &str)]| -> serde_json::Value {
+        let req = Request {
+            query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Request::post("/atomicdb/api/my-queue/", vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())])
+        };
+        let r = t.send(&req).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        serde_json::from_str(&r.text()).unwrap()
+    };
+    let ids =
+        |v: &serde_json::Value| -> Vec<i64> { v["tasks"].as_array().unwrap().iter().map(|r| r["task_id"].as_i64().unwrap()).collect() };
+    // The API reads a published copy of the queue (`start_flusher`): wait
+    // until it shows the five requests.
+    let mut all = page(&mut t, &[]);
+    for _ in 0..100 {
+        if all["total_own"].as_u64().unwrap() as usize >= fens.len() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        all = page(&mut t, &[]);
+    }
+    let total = all["total_own"].as_u64().unwrap() as usize;
+    assert_eq!(total, fens.len(), "{all}");
+    assert_eq!(all["total_backed"], 0);
+    let every = ids(&all);
+    assert_eq!(every.len(), total, "the default page holds them all (under 200)");
+    assert_eq!(ids(&page(&mut t, &[("limit", "5000")])), every);
+    assert_eq!(ids(&page(&mut t, &[("limit", "99999")])), every, "limit is clamped, not refused");
+    let mid = page(&mut t, &[("offset", "1"), ("limit", "2")]);
+    assert_eq!(ids(&mid), every[1..3].to_vec());
+    assert_eq!(mid["total_own"].as_u64().unwrap() as usize, total);
+    let tail = page(&mut t, &[("offset", &(total - 1).to_string())]);
+    assert_eq!(ids(&tail), vec![*every.last().unwrap()]);
+    assert!(ids(&page(&mut t, &[("offset", &total.to_string())])).is_empty());
+    let none = page(&mut t, &[("limit", "0")]);
+    assert!(ids(&none).is_empty());
+    assert_eq!(none["total_own"].as_u64().unwrap() as usize, total);
+    // `page` (1-based, size `limit`): 5 tasks in pages of 2 are 3 pages.
+    let nums = |v: &serde_json::Value| (v["page"].as_u64().unwrap(), v["total_pages"].as_u64().unwrap());
+    assert_eq!(nums(&all), (1, 1), "the default answer is page 1");
+    let p1 = page(&mut t, &[("page", "1"), ("limit", "2")]);
+    assert_eq!((ids(&p1), nums(&p1)), (every[0..2].to_vec(), (1, 3)));
+    let p2 = page(&mut t, &[("page", "2"), ("limit", "2"), ("offset", "0")]);
+    assert_eq!((ids(&p2), nums(&p2)), (every[2..4].to_vec(), (2, 3)), "page wins over offset");
+    let p3 = page(&mut t, &[("page", "3"), ("limit", "2")]);
+    assert_eq!((ids(&p3), nums(&p3)), (every[4..5].to_vec(), (3, 3)), "the last, partial page");
+    let p4 = page(&mut t, &[("page", "4"), ("limit", "2")]);
+    assert_eq!((ids(&p4), nums(&p4)), (Vec::new(), (4, 3)), "beyond the end: empty, not an error");
+    assert_eq!(p4["total_own"].as_u64().unwrap() as usize, total);
 }
 
 /// The rollback's contract (docs/ops.md section 10): an accepted submit logs

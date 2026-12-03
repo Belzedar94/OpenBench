@@ -236,6 +236,11 @@ pub struct ApiState {
     /// The proof tables, read only for the display-only entropy of
     /// `api/query` (`est_proof_mn`, `entropy_bits`); `None`: those are null.
     pub proofs: Option<av2_proof::SharedProofs>,
+    /// The writer's people tables, read only for the trusted-account list
+    /// behind `my-queue`'s `max_queue_tasks` (the same list the writer's
+    /// `QueueEnv::request_queue_cap` reads).  `None`: every account gets
+    /// `REQUEST_QUEUE_MAX`, as the writer without people tables would.
+    pub people: Option<crate::people::SharedPeople>,
 }
 
 impl ApiState {
@@ -262,6 +267,7 @@ impl ApiState {
             opening_index: None,
             pages: None,
             proofs: None,
+            people: None,
         }
     }
 
