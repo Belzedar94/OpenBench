@@ -634,6 +634,20 @@ pub enum RequestOffer {
 /// engine has looked at, so each gets its own mate distance, for picking a
 /// practical defence or studying how the mate goes; the position itself is
 /// never searched again.
+/// The tooltip of the "Improve mate distance" button.
+pub const IMPROVE_TITLE: &str = "Queues one more engine search of this solved position. It finds a forced mate line and its distance, or a shorter one than the current distance; a proven line replaces the distance, the result never changes. This uses the volunteers' fleet time: use it where a mate distance matters.";
+
+/// Where the "Improve mate distance" button shows (owner, 1-Dec-2026): a
+/// proven win, not terminal, not a tablebase closure (the tables' own answer,
+/// with nothing to search), with a mate distance a search could shorten or
+/// with none yet (Eclipsia, 3-Dec-2026: a MINIMAX win standing on tablebase
+/// children, which a proven mate line can give a distance).
+pub fn improvable(p: &PositionView) -> bool {
+    matches!(p.status, Status::WhiteWin | Status::BlackWin)
+        && p.mate_in.is_none_or(|m| m > 0)
+        && !matches!(p.closure.as_deref(), Some("TERMINAL") | Some("TB"))
+}
+
 pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> RequestOffer {
     let terminal = p.closure.as_deref() == Some("TERMINAL");
     let unmeasured = matches!(p.status, Status::WhiteWin | Status::BlackWin) && p.mate_in.is_none() && !terminal;
@@ -721,14 +735,12 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
     // The "improve distance" request (owner, 1-Dec-2026): on a win that
     // already has a mate distance, a signed-in visitor may ask for one more
-    // search looking for a faster forced mate.  The writer honours it only
+    // search looking for a faster forced mate; on a win with no distance yet
+    // (Eclipsia, 3-Dec-2026), for a forced mate line that gives it one
+    // ([`improvable`]).  The writer honours it only
     // with its switch on (`--improve-distance`); off, the answer is
     // "already solved".
-    let measured = matches!(p.status, Status::WhiteWin | Status::BlackWin)
-        && p.mate_in.is_some_and(|m| m > 0)
-        && !terminal
-        && p.closure.as_deref() != Some("TB");
-    let improve = (measured && viewer.is_some()).then(|| {
+    let improve = (improvable(&p) && viewer.is_some()).then(|| {
         view! {
             <form class="reqrow improve-distance" method="post" action=format!("/atomicdb/request/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
@@ -736,7 +748,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <input type="hidden" name="back" value=back.clone()/>
                 // bmanbj, 1-Dec-2026: the house button shape (as "Analyze"),
                 // only its outline in the win colour, not a full coloured pill.
-                <button type="submit" class="reqbtn" style="border-color:var(--won)" title="Queues one more engine search of this solved position, looking for a faster forced mate. A proven shorter line replaces the current mate distance; the result never changes. This uses the volunteers' fleet time: use it where a shorter mate matters.">"Improve mate distance"</button>
+                <button type="submit" class="reqbtn" style="border-color:var(--won)" title=IMPROVE_TITLE>"Improve mate distance"</button>
                 " "<span class="dim">"uses fleet time"</span>
             </form>
         }
@@ -1081,5 +1093,55 @@ mod lost_to_move_tests {
         let mut e = lost(3);
         e.pos.mate_in = None;
         assert_eq!(request_offer(&e.pos, 3, false), RequestOffer::Full);
+    }
+
+    /// A win as Eclipsia met it (3-Dec-2026): White to move, White wins.
+    fn won(closure: &str, mate_in: Option<i32>) -> ExplorerView {
+        let mut e = lost(0);
+        e.pos.fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into();
+        e.pos.closure = Some(closure.into());
+        e.pos.mate_in = mate_in;
+        e
+    }
+
+    const IMPROVE_BUTTON: &str = "Improve mate distance";
+
+    #[test]
+    fn the_improve_button_shows_on_a_measured_win() {
+        let e = won("MATE_PV", Some(9));
+        assert!(improvable(&e.pos));
+        let html = render_for(e, &[], Some(&signed_in())).body;
+        assert!(html.contains(IMPROVE_BUTTON) && html.contains("name=\"improve\" value=\"1\""), "{html}");
+        // Signed out: no button.
+        let html = render(won("MATE_PV", Some(9)), &[]).body;
+        assert!(!html.contains(IMPROVE_BUTTON), "{html}");
+    }
+
+    #[test]
+    fn the_improve_button_shows_on_a_win_with_no_distance_yet() {
+        // A MINIMAX win standing on tablebase children: no mate distance.
+        let e = won("MINIMAX", None);
+        assert!(improvable(&e.pos));
+        let html = render_for(e, &[], Some(&signed_in())).body;
+        assert!(html.contains(IMPROVE_BUTTON), "{html}");
+        assert!(html.contains("finds a forced mate line and its distance, or a shorter one"), "{html}");
+        // A tablebase-line witness without a distance qualifies as well.
+        assert!(improvable(&won("MATE_PV", None).pos));
+    }
+
+    #[test]
+    fn no_improve_button_on_a_tablebase_closure_a_terminal_win_or_an_open_position() {
+        for e in [won("TB", None), won("TB", Some(7)), won("TERMINAL", Some(0)), won("TERMINAL", None)] {
+            assert!(!improvable(&e.pos), "{:?}", e.pos.closure);
+            let html = render_for(e, &[], Some(&signed_in())).body;
+            assert!(!html.contains(IMPROVE_BUTTON), "{html}");
+        }
+        let mut e = won("MINIMAX", None);
+        e.pos.status = Status::Unknown;
+        e.pos.closure = None;
+        assert!(!improvable(&e.pos));
+        let mut e = won("MINIMAX", None);
+        e.pos.status = Status::Draw;
+        assert!(!improvable(&e.pos));
     }
 }

@@ -602,7 +602,8 @@ impl QueueState {
         }
     }
 
-    /// The "improve distance" request on a measured win: one USER search at
+    /// The "improve distance" request on a measured or unmeasured win
+    /// ([`PosInfo::improvable`](crate::env::PosInfo::improvable)): one USER search at
     /// the next rung (or the asked one), marked `improve`.  No ladder
     /// exhaustion and no walk: the user asks for this position's line.
     fn request_improve(&mut self, r: &RequestReq, now: Ms, env: &dyn QueueEnv) -> Outcome {
@@ -839,9 +840,12 @@ impl QueueState {
         }
         // The "improve distance" request (owner, 1-Dec-2026): a user's search
         // of a measured win, marked so the lease keeps serving it and the
-        // landing lets a shorter proven line replace the distance.  The
-        // writer sets `improve` only when its switch is on.
-        if r.improve && !r.account.is_empty() && p.measured_win() {
+        // landing lets a shorter proven line replace the distance.  Also on
+        // an unmeasured win (Eclipsia, 3-Dec-2026), where a proven line gives
+        // it a distance; one search at the next rung, even past the ladder's
+        // top, where a plain request only walks below.  The writer sets
+        // `improve` only when its switch is on.
+        if r.improve && !r.account.is_empty() && p.improvable() {
             let o = self.request_improve(r, now, env);
             return Ok(self.with_then_verify(r, o.status(), detail));
         }

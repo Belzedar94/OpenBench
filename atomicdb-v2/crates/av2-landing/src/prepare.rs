@@ -67,7 +67,8 @@ pub struct PreparedLanding {
     /// buys, under whose queue cap (`ingest_queue._verify_after`).
     pub verify_by: String,
     /// The task's `improve` (the "improve distance" request): on a measured
-    /// win the landing lets a shorter proven line replace the distance.
+    /// or unmeasured win the landing lets a shorter proven line replace a
+    /// distance (an unmeasured win is measured by any proven line anyway).
     pub improve: bool,
     /// The landing's logical time (the pass history's `at`).
     pub now: Micros,

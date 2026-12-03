@@ -277,6 +277,14 @@ impl Core {
             && self.mate_in > 0
             && !matches!(self.closure(), Closure::Tb | Closure::Terminal)
     }
+    /// What the "improve distance" request may search: a measured win (a
+    /// shorter line may replace its distance) or an unmeasured one (a proven
+    /// line may give it one; Eclipsia, 3-Dec-2026).  Never a terminal
+    /// position or a TB closure.
+    #[inline]
+    pub fn improvable(&self) -> bool {
+        self.measured_win() || self.unmeasured()
+    }
     /// What a user's request may be served on: open, or an unmeasured win.
     #[inline]
     pub fn user_servable(&self) -> bool {

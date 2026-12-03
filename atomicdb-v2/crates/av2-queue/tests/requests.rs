@@ -94,6 +94,41 @@ fn ladder_exhausted_reports_only_the_spent_top_rung() {
     assert!(!budget::ladder_exhausted(false, Some(B2)));
 }
 
+/// Eclipsia, 3-Dec-2026: the "improve distance" request also on a win with
+/// no mate distance yet (a MINIMAX closure standing on tablebase children).
+/// Past the ladder's top, where a plain request buys nothing on the position
+/// itself, it still buys one search at the top rung, marked `improve`.
+#[test]
+fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.close(p, Status::WhiteWin);
+    h.env.info(p).mate_in = None;
+    for rung in REQUEST_BUDGET_LADDER {
+        h.advance(2 * HOUR);
+        assert_eq!(h.request("alice", p, |_| {}).status, "queued");
+        let t = live(&h, p);
+        assert_eq!((t.budget, t.improve), (rung, false));
+        land(&mut h, p);
+    }
+    h.advance(2 * HOUR);
+    assert_eq!(h.request("alice", p, |r| r.one_search = true).status, "ladder-spent");
+    assert!(h.q.live_tasks_of(p).is_empty());
+    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "queued");
+    let t = live(&h, p);
+    assert!(t.improve && t.source == Source::User && t.requested_by == "alice");
+    assert_eq!(t.budget, B2);
+    assert_eq!(h.lease("w", "a"), Some(t.id), "the lease serves it");
+    // A terminal win (distance 0) or a draw has nothing to improve.
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.close(p, Status::WhiteWin);
+    h.env.info(p).mate_in = Some(0);
+    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+    h.env.close(p, Status::Draw);
+    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+}
+
 /// test_public_api.py::RequestApiTests::test_a_decided_position_buys_nothing
 /// test_frontier.py::LadderExhaustionTests::test_solved_position_never_expands
 #[test]

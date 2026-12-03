@@ -150,6 +150,42 @@ fn a_closed_child_is_improved_only_by_a_shorter_line_of_its_own_side() {
     }
 }
 
+/// Eclipsia, 3-Dec-2026: the request also on a win with no distance yet (a
+/// MINIMAX closure standing on tablebase children).  The search's proven
+/// line measures the child (MATE_PV, AND/OR) and the distance climbs to the
+/// position, whose status and closure never change.
+#[test]
+fn an_unmeasured_minimax_win_is_requested_and_measured() {
+    let (mut g, mut rules, root) = setup();
+    let mut c = g.core(root);
+    c.set_status(Status::WhiteWin, Closure::Minimax, Proof::Engine);
+    c.mate_in = av2_model::record::NO_MATE;
+    g.put_core(root, c).unwrap();
+    av2_closure::set_won_line(&mut g, root, None).unwrap();
+    rules.improve_distance = true;
+    assert_eq!(site_request(&mut rules, &mut g, root, true), "queued");
+    let tasks = rules.queue.live_tasks_of(root.0);
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].improve && tasks[0].source == av2_queue::Source::User);
+    land(&mut rules, &mut g, root, &PV);
+    let kid = g.core(child(&g, root, "e2e4").expect("expanded"));
+    assert_eq!((kid.status(), kid.closure(), kid.proof(), kid.mate()), (Status::WhiteWin, Closure::MatePv, Proof::AndOr, Some(3)));
+    let r = g.core(root);
+    assert_eq!((r.status(), r.closure()), (Status::WhiteWin, Closure::Minimax), "never a status change");
+    assert_eq!(r.mate(), Some(4), "the distance climbs from the measured child");
+}
+
+/// A tablebase closure stays shut: nothing to search there.
+#[test]
+fn a_tablebase_closure_is_not_improvable() {
+    let (mut g, mut rules, root) = setup();
+    let mut c = g.core(root);
+    c.set_status(Status::WhiteWin, Closure::Tb, Proof::Engine);
+    c.mate_in = av2_model::record::NO_MATE;
+    g.put_core(root, c).unwrap();
+    assert!(!g.core(root).improvable());
+}
+
 /// An improve landing with no mate line: expands the root, changes nothing.
 fn land_plain(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, root: PosId) {
     let search = av2_landing::Search {
