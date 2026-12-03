@@ -39,6 +39,7 @@ pub mod seeds;
 pub mod selector;
 pub mod site_door;
 pub mod stub;
+pub mod trust_admin;
 #[cfg(feature = "web")]
 pub mod web_people;
 pub mod writer;
