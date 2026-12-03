@@ -502,6 +502,16 @@ button does:</p>
   <code>cancel</code> paths each row accepts. Normal requests are listed
   before low ones, the order they are served in. A logged-in browser can
   simply <code>GET</code> it.</li>
+<li>The answer also carries <code>max_queue_tasks</code>: how many pending
+  requests your account may have queued at once right now (see
+  <a href="/atomicdb/docs/queue/">the queue cap</a>). Scripts should read it
+  rather than hard-code a number.</li>
+<li>Only 200 rows are listed by default. <code>total_own</code> and
+  <code>total_backed</code> give the full counts, and <code>page</code>
+  (1-based) or <code>offset</code>, with <code>limit</code> (query string or
+  form, <code>limit</code> up to 5000), page through your own requests; the
+  answer says <code>page</code> and <code>total_pages</code>. The requests
+  you back are listed on the first page only.</li>
 <li>Moving a request to the front puts it at the front of its own level: a
   low request moves ahead of your other low ones, still behind your normal
   ones.</li>

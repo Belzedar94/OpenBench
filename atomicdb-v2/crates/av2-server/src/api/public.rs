@@ -904,20 +904,87 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
         Ok(a) => a,
         Err(r) => return r,
     };
+    let (offset, limit) = my_queue_page(req);
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
     let live = |t: &&av2_queue::Task| matches!(t.state, TState::Pending | TState::Leased);
     let mut own: Vec<&av2_queue::Task> = q.state.tasks().filter(live).filter(|t| t.requested_by == account).collect();
+    let total_own = own.len();
     own.sort_by_key(|t| (t.state != TState::Leased, t.background, t.queue_seq, t.id));
-    own.truncate(200);
+    let own: Vec<&av2_queue::Task> = own.into_iter().skip(offset).take(limit).collect();
     let mut backed: Vec<&av2_queue::Task> =
         q.state.tasks().filter(live).filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
+    let total_backed = backed.len();
+    // Backed rows fill the first page only, after the own rows (offset 0 and
+    // the default limit: v1's 200 rows, byte for byte).
     backed.sort_by_key(|t| t.id);
-    backed.truncate(200usize.saturating_sub(own.len()));
+    backed.truncate(if offset == 0 { limit.saturating_sub(own.len()) } else { 0 });
     let rows = st
         .reader
         .read(|g| own.iter().map(|t| task_row(t, g, false)).chain(backed.iter().map(|t| task_row(t, g, true))).collect::<Vec<_>>());
-    Resp::json(200, &obj(vec![("account", Json::str(account)), ("tasks", Json::Arr(rows))]))
+    let cap = account_queue_cap(st, &account);
+    let (page, total_pages) = my_queue_pages(offset, limit, total_own);
+    Resp::json(
+        200,
+        &obj(vec![
+            ("account", Json::str(account)),
+            ("tasks", Json::Arr(rows)),
+            ("total_own", Json::Int(total_own as i64)),
+            ("total_backed", Json::Int(total_backed as i64)),
+            ("page", Json::Int(i64::try_from(page).unwrap_or(i64::MAX))),
+            ("total_pages", Json::Int(total_pages as i64)),
+            ("max_queue_tasks", Json::Int(cap as i64)),
+        ]),
+    )
+}
+
+/// my-queue's page size when `limit` is absent (v1's 200 rows).
+const MY_QUEUE_DEFAULT_LIMIT: usize = 200;
+/// The largest `limit` my-queue honours (each row reads the graph).
+const MY_QUEUE_MAX_LIMIT: usize = 5000;
+
+/// my-queue's `(offset, limit)`: defaults 0 and 200, `limit` clamped to
+/// 5000; a 1-based `page` (0 reads as absent) wins over `offset` and starts
+/// at `(page - 1) * limit`.
+fn my_queue_page(req: &Req) -> (usize, usize) {
+    let limit = page_param(req, "limit").unwrap_or(MY_QUEUE_DEFAULT_LIMIT).min(MY_QUEUE_MAX_LIMIT);
+    let offset = match page_param(req, "page").filter(|&p| p >= 1) {
+        Some(page) => (page - 1).saturating_mul(limit),
+        None => page_param(req, "offset").unwrap_or(0),
+    };
+    (offset, limit)
+}
+
+/// `(page, total_pages)` of the own list: the 1-based page holding row
+/// `offset` and `ceil(total / limit)` (0 for an empty queue).  `limit` 0
+/// pages nothing: `(1, 0)`.
+fn my_queue_pages(offset: usize, limit: usize, total: usize) -> (usize, usize) {
+    match offset.checked_div(limit) {
+        Some(before) => (before.saturating_add(1), total.div_ceil(limit)),
+        None => (1, 0),
+    }
+}
+
+/// A my-queue paging parameter: the query string, else (POST) the form.
+/// Anything but a non-negative integer reads as absent (the default).
+fn page_param(req: &Req, name: &str) -> Option<usize> {
+    let raw = match req.query_get(name) {
+        Some(v) => Some(v.to_string()),
+        None if req.method == "POST" => req.form().get(name).map(str::to_string),
+        None => None,
+    }?;
+    raw.trim().parse::<usize>().ok()
+}
+
+/// The cap of PENDING requests `account` may hold right now (Q-5.10), as the
+/// writer decides it (`QueueEnv::request_queue_cap` over the people tables'
+/// trusted accounts): `TRUSTED_REQUEST_QUEUE_MAX` for a trusted account,
+/// `REQUEST_QUEUE_MAX` otherwise.  Never unlimited.
+fn account_queue_cap(st: &ApiState, account: &str) -> usize {
+    match &st.people {
+        Some(p) => av2_queue::env::queue_cap_for(&p.read().unwrap_or_else(|e| e.into_inner()).trusted, account),
+        None => av2_queue::consts::REQUEST_QUEUE_MAX,
+    }
 }
 
 /// `contributors.ONLINE_SECONDS`.
@@ -1010,4 +1077,56 @@ fn my_workers(st: &ApiState, req: &Req) -> Resp {
             ("workers", Json::Arr(rows.into_iter().map(|r| r.3).collect())),
         ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn get(query: &[(&str, &str)]) -> Req {
+        Req { method: "GET".into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Req::default() }
+    }
+
+    /// my-queue paging: defaults, the 5000 clamp, garbage reads as absent,
+    /// and a POST form's fields when the query string has none.
+    #[test]
+    fn my_queue_page_defaults_and_clamps() {
+        assert_eq!(my_queue_page(&get(&[])), (0, 200));
+        assert_eq!(my_queue_page(&get(&[("offset", "400"), ("limit", "50")])), (400, 50));
+        assert_eq!(my_queue_page(&get(&[("limit", "99999")])), (0, 5000));
+        assert_eq!(my_queue_page(&get(&[("limit", "5000")])), (0, 5000));
+        assert_eq!(my_queue_page(&get(&[("limit", "0")])), (0, 0));
+        assert_eq!(my_queue_page(&get(&[("offset", "-3"), ("limit", "x")])), (0, 200));
+        let post = Req {
+            method: "POST".into(),
+            headers: vec![("content-type".into(), "application/x-www-form-urlencoded".into())],
+            body: b"username=u&password=p&offset=10&limit=7000".to_vec(),
+            ..Req::default()
+        };
+        assert_eq!(my_queue_page(&post), (10, 5000));
+        let both = Req { query: vec![("limit".into(), "3".into())], ..post };
+        assert_eq!(my_queue_page(&both), (10, 3), "the query string wins over the form");
+    }
+
+    /// `page` (1-based) wins over `offset`; 0 or garbage reads as absent;
+    /// `page`/`total_pages` of the answer, including the edges.
+    #[test]
+    fn my_queue_page_numbers() {
+        assert_eq!(my_queue_page(&get(&[("page", "1")])), (0, 200));
+        assert_eq!(my_queue_page(&get(&[("page", "3")])), (400, 200));
+        assert_eq!(my_queue_page(&get(&[("page", "3"), ("limit", "50")])), (100, 50));
+        assert_eq!(my_queue_page(&get(&[("page", "2"), ("offset", "7")])), (200, 200), "page wins");
+        assert_eq!(my_queue_page(&get(&[("page", "0"), ("offset", "7")])), (7, 200));
+        assert_eq!(my_queue_page(&get(&[("page", "x"), ("offset", "7")])), (7, 200));
+        assert_eq!(my_queue_page(&get(&[("page", &usize::MAX.to_string())])).0, usize::MAX, "saturates");
+        // (offset, limit, total) -> (page, total_pages)
+        assert_eq!(my_queue_pages(0, 200, 0), (1, 0), "empty queue: page 1 of 0");
+        assert_eq!(my_queue_pages(0, 200, 200), (1, 1));
+        assert_eq!(my_queue_pages(0, 200, 201), (1, 2));
+        assert_eq!(my_queue_pages(200, 200, 201), (2, 2), "last partial page");
+        assert_eq!(my_queue_pages(1000, 200, 201), (6, 2), "beyond the end");
+        assert_eq!(my_queue_pages(250, 200, 1000), (2, 5), "an offset inside page 2");
+        assert_eq!(my_queue_pages(5, 0, 10), (1, 0), "limit 0 pages nothing");
+        assert_eq!(my_queue_pages(usize::MAX, 1, 3), (usize::MAX, 3));
+    }
 }
