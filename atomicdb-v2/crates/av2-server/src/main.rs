@@ -200,6 +200,7 @@ fn main() {
         #[cfg(feature = "api")]
         let api = api_main::prepare(&mut rules);
         let (proofs, people_state) = (rules.proofs.clone(), rules.people.clone());
+        let trust_people = rules.people.clone();
         #[cfg(feature = "api")]
         let lander_people = rules.people.clone();
         // The selector (PRI-4.3/4.4, `selector.rs`): the lease's refill and
@@ -240,6 +241,16 @@ fn main() {
                     av2_server::reconcile::admin(&s, &dir, q, now as _)
                 }),
             );
+        }
+        // The trusted-account list (`trust_admin.rs`): `POST /admin/trust-add`
+        // and `/admin/trust-remove` on the listener; with `--django-db` an
+        // add is checked against the active accounts.
+        {
+            #[cfg(feature = "api")]
+            let accounts = arg("--django-db").map(av2_server::api::django::accounts_look);
+            #[cfg(not(feature = "api"))]
+            let accounts = None;
+            av2_server::trust_admin::register(&svc, trust_people, accounts);
         }
         // The one-off v1 ladder backfill (`ladder_backfill.rs`): files under
         // `<store>/../ladder-backfill/`, `POST /admin/ladder-backfill` and

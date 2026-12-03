@@ -104,6 +104,36 @@ connection, at most 16 at once):
 | `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is `null` (the follower's cursor is read from the log: `av2-ops follow-cursor`) |
 | `GET /explain?key=HEX` or `?id=N` [`&history=1&limit=200&edges=64`] | section 9 |
 | `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
+| `POST /admin/trust-add?username=NAME[&note=TEXT]` | adds NAME to the trusted accounts (REV-2.1, the closure trust gate); loopback peers only; see below |
+| `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
+
+### 3.1 The trusted accounts
+
+v1's `manage.py atomicdb_trust add|remove` is gone with the cut-over (the v1
+follower used to mirror v1's `TrustedAccount` rows). The operator changes
+the list on the box with:
+
+```
+curl -s -X POST 'http://127.0.0.1:9187/admin/trust-add?username=NAME&note=owner+approved+DD-MMM'
+curl -s -X POST 'http://127.0.0.1:9187/admin/trust-remove?username=NAME'
+```
+
+- Parameters are URL-encoded (`+` or `%20` for a space); the username is
+  trimmed and **case-sensitive** (as v1's filter): `Torom` and `torom` are
+  different accounts. An empty username is a 400.
+- With `--django-db`, an add of a name that is not an active account in
+  `auth_user` is refused (404) with the case-insensitive near-matches, e.g.
+  `{"error":"no active account named \"neoarcturus\" (did you mean: neoarcturus42)"}`.
+  Without `--django-db` the name is not checked.
+- The answer is `{"ok":true,"username":...,"changed":true|false,"trusted":[...]}`
+  with the whole list after the call. `changed:false` means nothing was
+  logged: an add of an already trusted name, or a remove of a name not in
+  the list (then with `"note"` and `"near"`, the list's near-matches).
+- Each change is one logged people op (`MetaOp::TrustAdd` /
+  `TrustRemove`): it survives a restart (`restart::restore_people`) and the
+  projection's `meta.sqlite` follows it. The lander reads the same people
+  tables at every preparation, so the next landing prepared after the
+  answer is judged with the new list.
 
 ## 4. Install
 
