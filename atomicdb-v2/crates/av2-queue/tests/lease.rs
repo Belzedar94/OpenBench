@@ -6,6 +6,7 @@ use av2_model::Status;
 use av2_queue::consts::*;
 use av2_queue::*;
 use common::*;
+use std::collections::BTreeSet;
 
 // ------------------------------------------------------------ windows and recycling
 
@@ -536,9 +537,12 @@ fn searchmoves_restriction() {
 
 // ------------------------------------------------------------ sweep share
 
-/// test_sweep.py::SweepShareLeaseTests::test_a_share_of_one_serves_the_sweep_before_a_request
-/// ::test_a_share_of_zero_keeps_the_old_order ::test_with_the_sweep_empty_the_request_is_served
+/// test_sweep.py::SweepShareLeaseTests::test_a_share_of_zero_keeps_the_old_order
+/// ::test_with_the_sweep_empty_the_request_is_served
 /// test_sweep.py::SweepServiceOrderTests::test_it_goes_before_the_selectors_own_work
+/// v1's `test_a_share_of_one_serves_the_sweep_before_a_request` is overruled
+/// by the community poll of 3-Dec-2026: even a share of one waits for the
+/// user request, then takes the next lease.
 #[test]
 fn sweep_share() {
     let mut h = H::new();
@@ -548,8 +552,8 @@ fn sweep_share() {
         t.source = Source::Fill;
         t.arm = ARM_SWEEP16.into();
     });
-    assert_eq!(h.lease("w", "a"), Some(sweep));
-    assert_eq!(h.lease("w", "b"), Some(req));
+    assert_eq!(h.lease("w", "a"), Some(req));
+    assert_eq!(h.lease("w", "b"), Some(sweep));
 
     let mut h = H::new();
     h.config(|c| c.sweep16_share = 0.0);
@@ -566,21 +570,110 @@ fn sweep_share() {
     assert_eq!(h.lease("w", "c"), Some(auto));
 }
 
-/// test_sweep.py::SweepShareLeaseTests::test_over_many_leases_the_share_is_kept
+fn sweep_row(h: &mut H, priority: f64) -> u64 {
+    let id = h.row(B128, |t| {
+        t.source = Source::Fill;
+        t.arm = ARM_SWEEP16.into();
+    });
+    let p = h.t(id).pos;
+    h.env.priority.insert(p, priority);
+    id
+}
+
+fn coverage_row(h: &mut H, priority: f64) -> u64 {
+    let id = h.row(B128, |t| {
+        t.source = Source::Fill;
+        t.arm = ARM_COVERAGE.into();
+    });
+    let p = h.t(id).pos;
+    h.env.priority.insert(p, priority);
+    id
+}
+
+/// test_sweep.py::SweepShareLeaseTests::test_over_many_leases_the_share_is_kept,
+/// on the leases with no user request waiting (community poll, 3-Dec-2026):
+/// FILL work of another arm ranks ahead of the sweep in the normal order, and
+/// the share still gives the sweep exactly its quarter of those leases.
 #[test]
 fn over_many_leases_the_share_is_kept() {
     let mut h = H::new();
     h.config(|c| c.sweep16_share = 0.25);
     for _ in 0..40 {
-        h.user("x", B128);
-        h.row(B128, |t| {
-            t.source = Source::Fill;
-            t.arm = ARM_SWEEP16.into();
-        });
+        coverage_row(&mut h, 90.0);
+        sweep_row(&mut h, 10.0);
     }
     let got = h.drain("w", 40);
     let sweeps = got.iter().filter(|id| h.t(**id).arm == ARM_SWEEP16).count();
     assert_eq!(sweeps, 10);
+}
+
+/// Community poll, 3-Dec-2026 ("Only when no user request is waiting"):
+/// while any user request this lease could serve is waiting, no lease goes to
+/// the sweep16 share, however many leases pass; the share's counter does not
+/// move either, so the sweep picks up its share once the requests are gone.
+#[test]
+fn a_waiting_user_request_holds_back_the_sweep_share() {
+    let mut h = H::new();
+    h.config(|c| c.sweep16_share = 0.25);
+    let mut users = BTreeSet::new();
+    for _ in 0..40 {
+        users.insert(h.user("x", B128));
+        coverage_row(&mut h, 90.0);
+        sweep_row(&mut h, 10.0);
+    }
+    let got = h.drain("w", 80);
+    assert!(got[..40].iter().all(|id| users.contains(id)), "every request first");
+    assert!(got[..40].iter().all(|id| h.t(*id).arm != ARM_SWEEP16));
+    let sweeps = got[40..].iter().filter(|id| h.t(**id).arm == ARM_SWEEP16).count();
+    assert_eq!(sweeps, 10, "then the share, counted from the first idle lease");
+
+    // Share one: still never ahead of a request, across many leases.
+    let mut h = H::new();
+    h.config(|c| c.sweep16_share = 1.0);
+    for _ in 0..30 {
+        h.user("x", B128);
+        sweep_row(&mut h, 10.0);
+    }
+    let got = h.drain("w", 30);
+    assert!(got.iter().all(|id| h.t(*id).source == Source::User));
+    assert_eq!(h.lease("w", "z").map(|id| h.t(id).arm.clone()), Some(ARM_SWEEP16.to_string()));
+}
+
+/// The rule looks at what THIS lease could serve: a request that does not fit
+/// the worker's budget cap does not hold the share back.
+#[test]
+fn a_request_this_lease_cannot_serve_does_not_hold_back_the_share() {
+    let mut h = H::new();
+    h.config(|c| c.sweep16_share = 1.0);
+    let big = h.user("x", B512);
+    coverage_row(&mut h, 90.0);
+    let sweep = sweep_row(&mut h, 10.0);
+    assert_eq!(h.lease_with("w", "a", |r| r.max_budget = Some(B128)), Some(sweep));
+    assert_eq!(h.lease("w", "b"), Some(big));
+}
+
+/// Other arms keep their place: a user's adopted backlog rows (any arm,
+/// sweep16 included: those ARE user requests) are served in the normal order,
+/// and other FILL arms are untouched by the rule.
+#[test]
+fn other_arms_and_adopted_rows_are_unaffected() {
+    let mut h = H::new();
+    h.config(|c| c.sweep16_share = 1.0);
+    let adopted_clear = h.row(B128, |t| {
+        t.source = Source::User;
+        t.requested_by = "moky".into();
+        t.arm = ARM_SWEEP16.into();
+    });
+    let adopted_deep = h.row(B128, |t| {
+        t.source = Source::User;
+        t.requested_by = "moky".into();
+        t.arm = av2_queue::backlog::DEEP_ARM.into();
+    });
+    let sweep = sweep_row(&mut h, 10.0);
+    let cov = coverage_row(&mut h, 90.0);
+    let got = h.drain("w", 4);
+    assert_eq!(got[..2].iter().copied().collect::<BTreeSet<_>>(), BTreeSet::from([adopted_clear, adopted_deep]));
+    assert_eq!(&got[2..], &[sweep, cov], "no request left: the share of one serves the sweep first");
 }
 
 /// test_sweep.py::SweepShareLeaseTests::test_a_closed_position_is_not_served_by_the_share
