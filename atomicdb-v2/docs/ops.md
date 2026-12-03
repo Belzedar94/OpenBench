@@ -694,6 +694,13 @@ and a run never overlaps itself (v1: advisory lock, `flock`).
 | `backlog_refill` (Q-10: `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins`) | run by hand | off | `--maint-backlog`, `--maint-backlog-every-secs 3600`, `--maint-backlog-first-secs 900`, `--maint-backlog-max-writes 50000`, `--maint-backlog-scan-steps 5000`, `--maint-backlog-quiet 04:30-07:15` (or `off`), `--maint-backlog-below-mate` |
 
 `--no-maint` turns every job off; a run with `--bench-secs` starts none.
+
+Clear-wins re-searches (the sweep16 arm, `ATOMICDB_SWEEP16_SHARE`, 0.14 by
+default) run only when no user request is waiting (community poll,
+3-Dec-2026): a lease that could serve a user request always gets the request,
+and the share applies only to the leases that could not.  The other backlog
+arms, and the rows people adopt from any backlog, are unchanged
+(`docs/queue.md` §9).
 Each job has its own thread: no job waits for another, so a sweep running back to back never delays a daily job.  `maint-runs.json` next to the store records when each job last started and finished a run.  A daily slot the process missed, or a daily run a restart cut short (1-Dec-2026: `recertify_mates` started at 03:10 and the 05:15 restart cut it short), is caught up once, 5 minutes after the next start (systemd's `Persistent=true`).  A job with no record yet waits for its slot.  The journal says `maintenance <job>: started` at the start of every run, and `recertify_mates` logs its progress every 20,000 witnesses.
 The jobs read their history from the projection's `db_event` (`--meta`): the
 sweep's last `BACKED_SWEEP` receipt (cursors and pending keys, v1's events

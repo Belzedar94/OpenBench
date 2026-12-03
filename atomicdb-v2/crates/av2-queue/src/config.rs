@@ -25,7 +25,8 @@ pub enum SelectorMode {
 pub struct QueueConfig {
     /// `views.HOUSE_ACCOUNTS` (Q-2.15).
     pub house_accounts: Vec<String>,
-    /// `ATOMICDB_SWEEP16_SHARE` (Q-2.28.1), clamped to [0, 1].
+    /// `ATOMICDB_SWEEP16_SHARE` (Q-2.28.1), clamped to [0, 1]: the share of
+    /// the leases with no user request waiting (community poll, 3-Dec-2026).
     pub sweep16_share: f64,
     /// `--pool-target` (PRI-4.3): 512 in the code, 64 in production.
     pub pool_target: usize,

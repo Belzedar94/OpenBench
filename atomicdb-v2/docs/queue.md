@@ -95,7 +95,7 @@ HTTP (auth, form parsing: protocol::parse_*)      timers / selector thread / rul
 | 9 tokenless workers | **D8**, see §2 |
 | 10 outside inputs | **recorded in the input**, see §1 |
 | 11 starvation ages from `created` | as is |
-| 12 sweep16 share state | as is: 60 s waiting flag (including the fleet-wide 60 s "not waiting" after one failed share pass) and the lease counter, both writer state (no cache, no random fallback) |
+| 12 sweep16 share state | as is: 60 s waiting flag (including the fleet-wide 60 s "not waiting" after one failed share pass) and the lease counter, both writer state (no cache, no random fallback); since the 3-Dec-2026 poll the share is only consulted when no user request is waiting for the lease (§9) |
 | 13 personal worker + campaign takes a stranger's request | as is |
 | 14 searchmoves order / empty case | edge order (D3); empty case as v1 (no restriction) |
 | 15 deep cap keyed by author | as is |
@@ -412,6 +412,17 @@ Changed (state that existed only because v1 had many processes):
   every row ever made; display only).
 - The waiting flag and the lease counter of the share were already writer
   state (OQ-12); the random fallback was already gone.
+- **Deliberate change from v1 (community poll, 3-Dec-2026):** the sweep16
+  share (`ATOMICDB_SWEEP16_SHARE`, the server's clear-wins re-searches) runs
+  only when no user request is waiting.  `QueueState::lease` first computes
+  the normal order's pick for this lease (`choose_pending`, deep cap
+  honoured); if it is a USER row, that row is leased and the share is not
+  consulted (its counter does not move).  Otherwise the share decides as in
+  v1, so it is a fraction of the leases that had no user request to serve.
+  A user's adopted backlog rows (any arm, sweep16 included) are user
+  requests and keep their place; a request the lease cannot take (budget
+  cap, slot, engine) does not hold the share back.  v1's
+  `test_a_share_of_one_serves_the_sweep_before_a_request` is overruled.
 
 `reset_backlog_state` (v1 deletes `idle_repair.json` / `autosolve.json`
 and forgets the process copy) is `Input::ResetBacklogState { arm }`: the

@@ -33,7 +33,7 @@ pub const BACKLOGS: [(&str, &str, &str, u32); 5] = [
     (
         "clear-wins",
         "Clear wins",
-        "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M.",
+        "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting.",
         1,
     ),
     (
