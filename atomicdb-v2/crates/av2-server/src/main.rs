@@ -116,6 +116,9 @@ fn restored_rules(
 }
 
 fn main() {
+    // The display-only entropy sums a defender's replies over its whole
+    // legal move list (materialised or not): give it the move generator.
+    av2_proof::entropy::set_legal_count(|fen| av2_chess::legal_moves(fen).ok().map(|m| m.len()));
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).

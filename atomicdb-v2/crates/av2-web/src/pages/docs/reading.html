@@ -217,7 +217,10 @@ winning move is enough, so H is the <em>minimum</em> over its moves.</li>
 reply must be refuted, so the leaves add up: H = log2(&Sigma; 2<sup>H</sup>)
 over the replies not already proven. Adding 2<sup>H</sup> rather than H keeps
 the total a count of leaves, so it stays additive wherever positions are
-combined. One reply at &infin; makes the whole position &infin;.</li>
+combined. One reply at &infin; makes the whole position &infin;. The sum runs
+over every legal reply, whether it exists in the tree or not: a reply nobody
+has searched counts at the fallback below, so queueing replies changes
+nothing until one of them returns a search.</li>
 <li><strong>Black positions are never estimated on their own.</strong> A
 Black position (the defender) has an entropy only once at least one of its
 replies has been searched by an engine; it is then the sum above. Before that it
@@ -241,10 +244,10 @@ with two decimals: (H &minus; 19.93) &times; log10 2 + 6. So 6.00 is about a
 million nodes and 12.00 about a trillion. &infin; where there is no estimate.
 Settings &rarr; "Proof column" switches this column between pn / dn (the
 default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy
-instead of by value, from the point of view of the side to move: when the
-campaign's side is to move, cheapest first and &infin; last; when the other
-side is to move, &infin; first (no winning estimate: the defence holds), then
-the most expensive, with cheap mates at the bottom. The sort uses the true entropy (hover a
+instead of by value, from the point of view of the side to move: the moves
+with an estimate first, cheapest first when the campaign's side is to move and
+most expensive first when the other side is, then the moves at &infin; and the
+moves with no estimate together, in their value order. The sort uses the true entropy (hover a
 cell for it, to 3 decimals), and exact ties keep the value order; sorted by
 value, moves with the same value are ordered by entropy the same way. Both choices are
 remembered in your browser.</p>
@@ -254,6 +257,11 @@ bits. They add up to log2(2<sup>80</sup> + 2<sup>80</sup> + 2<sup>40</sup>)
 &asymp; 81.0 bits, shown as 24.38. If White's other move 1.Y reaches a
 position worth 60 bits (shown as 18.06), White's own entropy is the minimum,
 60 bits: 1.Y is the cheaper proof, even if 1.X has the better eval.</p>
+<p><strong>Known limitation: transpositions.</strong> Two Black replies that
+reach the same White position directly count it once, but transpositions
+deeper down still count a shared subtree once per path, as proof numbers do:
+the sum treats those lines as independent. The estimate is an upper bound in
+such trees, not an exact count.</p>
 <p>It is <strong>display only</strong>: it never changes a closure, a value,
 the proof numbers, the queue or what the selector picks. The API gives H itself,
 in bits, as <code>entropy_bits</code> in <code>api/query</code> (on the position

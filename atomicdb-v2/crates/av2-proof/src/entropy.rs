@@ -103,6 +103,22 @@ pub fn bits_from_pn(pn: u64) -> Option<f64> {
     }
 }
 
+/// The number of legal moves of a FEN, installed once by the process that
+/// links the move generator (`av2-server`'s `main`; tests install their
+/// own).  This crate does not link it.  Without it, a defender position
+/// that is not expanded sums over its materialised replies only.
+static LEGAL_COUNT: std::sync::OnceLock<fn(&str) -> Option<usize>> = std::sync::OnceLock::new();
+
+/// Install the legal-move counter (first call wins).
+pub fn set_legal_count(f: fn(&str) -> Option<usize>) {
+    let _ = LEGAL_COUNT.set(f);
+}
+
+/// The number of legal moves of `fen`, when a counter is installed.
+pub fn legal_count(fen: &str) -> Option<usize> {
+    LEGAL_COUNT.get().and_then(|f| f(fen))
+}
+
 /// The stored code of `bits` (`+inf` and NaN are [`H_INF`]).
 pub fn encode(bits: f64) -> u16 {
     if !bits.is_finite() {

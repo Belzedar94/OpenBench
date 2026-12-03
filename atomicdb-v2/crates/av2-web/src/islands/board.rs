@@ -139,6 +139,18 @@ mod client {
             .unwrap_or_else(|| ARROW_DEFAULT.to_string())
     }
 
+    /// The arrow to draw: the move the sorted table puts on top when the
+    /// page sorts by entropy (`window.__av2ArrowMove`, set by shell.rs; empty
+    /// when it sorts by value), if it is a legal move here; else the
+    /// server's best move.
+    fn shown_arrow(w: &web_sys::Window, p: &BoardData) -> String {
+        js_sys::Reflect::get(w, &JsValue::from_str("__av2ArrowMove"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|u| !u.is_empty() && p.legal.iter().any(|l| l == u))
+            .unwrap_or_else(|| p.best_move.clone())
+    }
+
     fn orientation(w: &web_sys::Window) -> &'static str {
         match w.session_storage().ok().flatten().and_then(|s| s.get_item(ORIENTATION_KEY).ok().flatten()) {
             Some(o) if o == "black" => "black",
@@ -184,7 +196,8 @@ mod client {
             })
         };
         let p = state.borrow().clone();
-        let g = mount_board(&el, &p.fen, orientation(&w), &p.turn, &dests_json(&p.legal), &arrow_colour(&w), &p.best_move, &on_move);
+        let g =
+            mount_board(&el, &p.fen, orientation(&w), &p.turn, &dests_json(&p.legal), &arrow_colour(&w), &shown_arrow(&w, &p), &on_move);
         *ground.borrow_mut() = g;
         on_move.forget();
 
@@ -201,7 +214,7 @@ mod client {
                 let Ok(p) = serde_json::from_value::<BoardData>(v) else { return };
                 let g = ground.borrow();
                 reset_board(&g, &p.fen, &p.turn, &dests_json(&p.legal));
-                set_arrow(&g, &arrow_colour(&w), &p.best_move);
+                set_arrow(&g, &arrow_colour(&w), &shown_arrow(&w, &p));
                 for (k, v) in [
                     ("data-key", &p.key),
                     ("data-fen", &p.fen),
@@ -231,14 +244,25 @@ mod client {
         flip.forget();
 
         let arrow = {
-            let (ground, state) = (ground.clone(), state.clone());
+            let (ground, state, w2) = (ground.clone(), state.clone(), w.clone());
             Closure::<dyn FnMut(web_sys::CustomEvent)>::new(move |e: web_sys::CustomEvent| {
                 let c = e.detail().as_string().filter(|c| is_colour(c)).unwrap_or_else(|| ARROW_DEFAULT.to_string());
-                set_arrow(&ground.borrow(), &c, &state.borrow().best_move);
+                set_arrow(&ground.borrow(), &c, &shown_arrow(&w2, &state.borrow()));
             })
         };
         let _ = w.add_event_listener_with_callback("atomicdb-arrow", arrow.as_ref().unchecked_ref());
         arrow.forget();
+
+        // jean, 3-Dec: sorted by entropy, the arrow follows the table's top
+        // row (shell.rs sets `window.__av2ArrowMove` and fires this event).
+        let arrow_move = {
+            let (ground, state, w2) = (ground.clone(), state.clone(), w.clone());
+            Closure::<dyn FnMut()>::new(move || {
+                set_arrow(&ground.borrow(), &arrow_colour(&w2), &shown_arrow(&w2, &state.borrow()));
+            })
+        };
+        let _ = w.add_event_listener_with_callback("atomicdb-arrow-move", arrow_move.as_ref().unchecked_ref());
+        arrow_move.forget();
 
         // Back from the position a move led to, the browser may restore this
         // page from its back/forward cache mid-navigation: put the board back
