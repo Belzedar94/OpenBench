@@ -887,6 +887,155 @@ fn bulk_children_withdrawn_and_demotion() {
     assert_eq!(h.t(id).source, Source::Auto);
 }
 
+fn set_newest_first(h: &mut H, account: &str, on: bool) {
+    h.apply(Input::SetPref { now: h.now, account: account.into(), pref: Pref { lifo_queue: on, ..Default::default() } });
+}
+
+fn bulk_click(h: &mut H, account: &str, pos: u64) -> usize {
+    match h
+        .apply(Input::BulkChildren { now: h.now, account: account.into(), pos, route: String::new(), source: Source::User, children: None })
+        .output
+    {
+        Output::Made { count } => count,
+        o => panic!("{o:?}"),
+    }
+}
+
+fn served_positions(h: &mut H, n: usize) -> Vec<u64> {
+    let ids = h.serve("w", n);
+    ids.iter().map(|id| h.t(*id).pos).collect()
+}
+
+/// seaside_cliff, 3-Dec-2026: "Request N unanalysed" queues the replies as
+/// the account's requests, so newest first puts them at the front of its
+/// queue (the newest reply first, as from N request buttons); oldest first
+/// leaves them at the back, as before.
+#[test]
+fn the_unanalysed_button_follows_the_queue_order() {
+    for newest in [true, false] {
+        let mut h = H::new();
+        set_newest_first(&mut h, "a", newest);
+        let singles: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &singles {
+            assert_eq!(h.request("a", *p, |_| {}).status, "queued");
+        }
+        let parent = h.pos();
+        let (c0, c1) = (h.pos(), h.pos());
+        h.env.edge(parent, "e2e4", c0);
+        h.env.edge(parent, "d2d4", c1);
+        assert_eq!(bulk_click(&mut h, "a", parent), 2);
+        let want = if newest { vec![c1, c0, singles[1], singles[0]] } else { vec![singles[0], singles[1], c0, c1] };
+        assert_eq!(served_positions(&mut h, 4), want, "newest first: {newest}");
+    }
+}
+
+/// A reply the account already has waiting, clicked for again, moves to the
+/// front whatever the preference (as `moved-to-front` from the request
+/// button); a withdrawn one bought back and server work promoted by the
+/// click are new requests and follow the preference.
+#[test]
+fn the_unanalysed_button_on_replies_already_in_the_queue() {
+    for newest in [true, false] {
+        let mut h = H::new();
+        set_newest_first(&mut h, "a", newest);
+        let parent = h.pos();
+        let (c0, c1) = (h.pos(), h.pos());
+        h.env.edge(parent, "e2e4", c0);
+        h.env.edge(parent, "d2d4", c1);
+        assert_eq!(bulk_click(&mut h, "a", parent), 2);
+        let singles: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &singles {
+            h.request("a", *p, |_| {});
+        }
+        assert_eq!(bulk_click(&mut h, "a", parent), 0, "nothing new is bought");
+        let mut want = vec![c1, c0];
+        want.extend(if newest { [singles[1], singles[0]] } else { [singles[0], singles[1]] });
+        assert_eq!(served_positions(&mut h, 4), want, "newest first: {newest}");
+    }
+
+    // Someone else's waiting reply is joined, not moved for its author.
+    let mut h = H::new();
+    let parent = h.pos();
+    let c = h.pos();
+    h.env.edge(parent, "e2e4", c);
+    h.request("b", c, |_| {});
+    let seq = live(&h, c).queue_seq;
+    assert_eq!(bulk_click(&mut h, "a", parent), 1);
+    let t = live(&h, c);
+    assert_eq!((t.requested_by.as_str(), t.also.clone(), t.queue_seq), ("b", vec!["a".to_string()], seq));
+
+    // Withdrawn, then bought back by the click; and an AUTO row promoted.
+    for newest in [true, false] {
+        let mut h = H::new();
+        set_newest_first(&mut h, "a", newest);
+        let parent = h.pos();
+        let gone = h.pos();
+        h.env.edge(parent, "e2e4", gone);
+        h.request("a", gone, |_| {});
+        let gid = live(&h, gone).id;
+        h.status(Input::Withdraw { now: h.now, account: "a".into(), task: gid });
+        let auto = h.auto(B128);
+        let server = h.t(auto).pos;
+        h.env.edge(parent, "d2d4", server);
+        let singles: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &singles {
+            h.request("a", *p, |_| {});
+        }
+        assert_eq!(bulk_click(&mut h, "a", parent), 2);
+        assert_eq!((h.t(gid).state, h.t(auto).source), (TState::Pending, Source::User));
+        // Oldest first keeps today's places: both rows are older than the
+        // singles (queue_seq 0, by id), as a single request would leave them.
+        let want = if newest { vec![server, gone, singles[1], singles[0]] } else { vec![gone, server, singles[0], singles[1]] };
+        assert_eq!(served_positions(&mut h, 4), want, "newest first: {newest}");
+    }
+}
+
+/// Verify PV buys the line's open positions as the account's requests:
+/// newest first puts them at the front of its queue, oldest first at the
+/// back.  A position already in the queue is `InFlight` and keeps its place.
+#[test]
+fn verify_pv_follows_the_queue_order() {
+    for newest in [true, false] {
+        let mut h = H::new();
+        set_newest_first(&mut h, "a", newest);
+        let singles: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &singles {
+            h.request("a", *p, |_| {});
+        }
+        let seqs: Vec<i64> = singles.iter().map(|p| live(&h, *p).queue_seq).collect();
+        let line: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &line {
+            let o = h.apply(Input::VerifyBuy { now: h.now, account: "a".into(), pos: *p, route: String::new() }).output;
+            assert!(matches!(o, Output::VerifyBuy { state: VerifyState::Queued, .. }), "{o:?}");
+        }
+        let o = h.apply(Input::VerifyBuy { now: h.now, account: "a".into(), pos: singles[0], route: String::new() }).output;
+        assert!(matches!(o, Output::VerifyBuy { state: VerifyState::InFlight, .. }), "{o:?}");
+        assert_eq!(singles.iter().map(|p| live(&h, *p).queue_seq).collect::<Vec<_>>(), seqs);
+        let want = if newest { vec![line[1], line[0], singles[1], singles[0]] } else { vec![singles[0], singles[1], line[0], line[1]] };
+        assert_eq!(served_positions(&mut h, 4), want, "newest first: {newest}");
+    }
+}
+
+/// The request button on a position with server work waiting buys it as the
+/// caller's request: newest first puts it at the front too.
+#[test]
+fn a_promoted_server_row_follows_newest_first() {
+    for newest in [true, false] {
+        let mut h = H::new();
+        set_newest_first(&mut h, "a", newest);
+        let singles: Vec<u64> = (0..2).map(|_| h.pos()).collect();
+        for p in &singles {
+            h.request("a", *p, |_| {});
+        }
+        let auto = h.auto(B128);
+        let server = h.t(auto).pos;
+        assert_eq!(h.request("a", server, |_| {}).status, "queued");
+        assert_eq!(h.t(auto).source, Source::User);
+        let first = served_positions(&mut h, 1)[0];
+        assert_eq!(first == server, newest, "newest first: {newest}");
+    }
+}
+
 /// The site doors' inputs: `AccountCap` (`_account_queue_full` +
 /// `_queue_full_response` with its receipt, once per account and minute),
 /// `RequestReceipt` (`request-unexplored/` writes `RequestLog` itself, so the

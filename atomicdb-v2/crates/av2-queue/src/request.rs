@@ -526,6 +526,9 @@ impl QueueState {
                 });
                 self.add_requester(existing, user, now, env);
                 if promoted {
+                    // Server work the caller just bought is a new request of
+                    // theirs: newest first puts it at the front (Q-6.18).
+                    self.apply_lifo(existing, user);
                     return Outcome::Queued;
                 }
                 let moved = own && self.rerequest_to_front(existing, user);
@@ -558,6 +561,7 @@ impl QueueState {
                                 n.background = background;
                                 n.multipv = multipv_for(g, Some(floor), false, clamp);
                             });
+                            self.apply_lifo(id, user);
                         }
                         Some(fid) => {
                             self.update_task(fid, |f| {
@@ -1015,6 +1019,13 @@ impl QueueState {
             };
             let live = self.live_tasks_of(child).first().map(|t| t.id);
             if let Some(vivo) = live {
+                // The account's own waiting request, asked for again by the
+                // click: to the front of its queue, as from the request
+                // button (`rerequest_to_front`).
+                let own = source == Source::User && {
+                    let v = &self.tasks[&vivo];
+                    v.state == TState::Pending && v.source == Source::User && !user.is_empty() && v.requested_by == user
+                };
                 let backed = self.add_requester(vivo, user, now, env);
                 let v = &self.tasks[&vivo];
                 if v.state == TState::Pending && v.source != source {
@@ -1028,9 +1039,16 @@ impl QueueState {
                             v.requested_at = Some(now);
                         }
                     });
+                    // Server work bought by the click is a new request of
+                    // the account: newest first puts it at the front.
+                    if source == Source::User {
+                        self.apply_lifo(vivo, user);
+                    }
                     queued += 1;
                 } else if backed {
                     queued += 1;
+                } else if own {
+                    self.rerequest_to_front(vivo, user);
                 }
                 continue;
             }
@@ -1044,10 +1062,18 @@ impl QueueState {
                         t.route = child_route.clone();
                         t.requested_at = if source == Source::User { Some(now) } else { None };
                     });
+                    // Q-6.18 as for a single request: an account that wants
+                    // its queue newest first gets the click's replies first.
+                    if source == Source::User {
+                        self.apply_lifo(id, user);
+                    }
                     queued += 1;
                 }
                 Some((id, TState::Cancelled)) => {
                     self.revive_withdrawn(id, budget, multipv, user, &child_route, source, false, now);
+                    if source == Source::User {
+                        self.apply_lifo(id, user);
+                    }
                     queued += 1;
                 }
                 // An absorbed or delivered row on the slot: skipped (OQ-38, as in v1).
