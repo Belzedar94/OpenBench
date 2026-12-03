@@ -174,7 +174,11 @@ fn api_move(src: &dyn ViewSource, parent: PosId, r: &MoveRow, white: bool) -> Js
         ("returns_exit".into(), returns_exit),
     ];
     if src.serves_entropy() {
-        row.push(("entropy_bits".into(), entropy_bits(src.move_entropy(parent, r.mv, r.id))));
+        // jean / bmanbj, 3-Dec: a value from an eval rather than combined
+        // from the child's moves is flagged (it counts like any other).
+        let (h, estimate) = src.shown_move_entropy(parent, r.mv, r.id);
+        row.push(("entropy_bits".into(), entropy_bits(h)));
+        row.push(("entropy_estimate".into(), Json::Bool(estimate && h.is_some_and(f64::is_finite))));
     }
     Json::Obj(row)
 }
@@ -222,7 +226,9 @@ pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Js
     ];
     if src.serves_entropy() {
         // After `nodes`, before `moves`.
-        block.insert(13, ("entropy_bits".into(), entropy_bits(src.proof_entropy(p.id))));
+        let (h, estimate) = src.shown_proof_entropy(p.id);
+        block.insert(13, ("entropy_bits".into(), entropy_bits(h)));
+        block.insert(14, ("entropy_estimate".into(), Json::Bool(estimate && h.is_some_and(f64::is_finite))));
     }
     Json::Obj(block)
 }

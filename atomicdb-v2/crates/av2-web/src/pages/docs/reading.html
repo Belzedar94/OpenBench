@@ -205,39 +205,46 @@ move, for the active proof campaign's side (White today). The estimator was
 designed by jean_heibig. It is measured in bits H: about 2<sup>H</sup> solver
 leaves are left to prove. These are solver nodes, not Stockfish nodes.</p>
 <ul>
-<li><strong>A White position nobody has explored below</strong> counts
+<li><strong>A position priced from its own value</strong> counts
 H = min(200, 80000/e) bits, where e is its value in centipawns for the
 campaign's side: its score as the table shows it (the backed value, else its
 own eval). +200 gives 200 bits, +1000 gives 80, +2000 gives 40. At e &le; 0 it
 is &infin;: no win is expected from there. A proven win is 0; a draw or a loss
 is &infin;.</li>
 <li><strong>When the campaign's side is to move</strong> (the attacker), one
-winning move is enough, so H is the <em>minimum</em> over its moves.</li>
+winning move is enough, so H is the <em>minimum</em> over all its moves that
+have a value. A move whose position has been explored counts at that
+position's value. A move nobody has explored yet counts at the formula above
+applied to the move's own value (the eval of its position, or the engine line
+it comes from), &infin; at or below 0. A move with no value at all is left
+out. The position's own value is used only when none of its moves has a
+value yet.</li>
 <li><strong>When the other side is to move</strong> (the defender), every
 reply must be refuted, so the leaves add up: H = log2(&Sigma; 2<sup>H</sup>)
 over the replies not already proven. Adding 2<sup>H</sup> rather than H keeps
 the total a count of leaves, so it stays additive wherever positions are
 combined. One reply at &infin; makes the whole position &infin;. The sum runs
-over every legal reply, whether it exists in the tree or not: a reply nobody
-has searched counts at the fallback below, so queueing replies changes
-nothing until one of them returns a search.</li>
-<li><strong>Black positions are never estimated on their own.</strong> A
-Black position (the defender) has an entropy only once at least one of its
-replies has been searched by an engine; it is then the sum above. Before that it
-shows none. A White position (the attacker) keeps its own estimate (the formula
-above, from its own value) while it still has unexplored moves, taking an
-explored Black position only when that is cheaper, so one refuted try below
-never makes it infinite. Once every move has been explored, it takes the
-cheapest one, even above its own estimate, and &infin; when no move can win. So queueing moves changes
-nothing until one of them returns a search; values seeded from lines and
-claims on edges don't count as searches.</li>
-<li><strong>Unsearched moves.</strong> Once a position combines its moves, a
-defender's reply nobody has searched yet
-takes the eval of the last line of the defender's MultiPV analysis: no move
-outside the lines shown is better for the defender than the worst line shown.
-A mate line counts as a near-certain win. Without an analysis, the reply takes
-the defender's own value. An attacker's move to a Black position nobody has explored is ignored,
-so it never wins the minimum.</li>
+over every legal reply, whether it exists in the tree or not, and starts once
+at least one reply has been searched by an engine. Before that, the Black
+position is priced from its own value (the formula above), so queueing
+replies changes nothing until one of them returns a search; values seeded from
+lines and claims on edges don't count as searches.</li>
+<li><strong>Unsearched replies.</strong> A defender's reply nobody has
+searched yet takes the eval of the last line of the defender's MultiPV
+analysis: no move outside the lines shown is better for the defender than the
+worst line shown. A mate line counts as a near-certain win. Without an
+analysis, the reply takes the defender's own value.</li>
+<li><strong>A move and the position after it agree.</strong> The entropy on
+a move's row is always the entropy of the position it leads to, so a White
+position is never above any of its moves with a value and a Black position is
+never below any of its replies. A position nothing has searched yet (one
+valued only by the engine line of its parent) shows the value its parent's
+row gives it.</li>
+<li><strong>Estimates.</strong> A value that comes from an eval rather than
+from the moves below (an unexplored move, a position none of whose moves has a
+value yet, a defender's unsearched reply) shows in muted italics with a ~ in
+front, for example ~12.04 for a move at +2000. It is an estimate from that
+eval; it counts toward the parent like any other value.</li>
 </ul>
 <p><strong>Display.</strong> The cell shows log10 of the estimated solver nodes,
 with two decimals: (H &minus; 19.93) &times; log10 2 + 6. So 6.00 is about a
@@ -247,7 +254,8 @@ default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy
 instead of by value, from the point of view of the side to move: the moves
 with an estimate first, cheapest first when the campaign's side is to move and
 most expensive first when the other side is, then the moves at &infin; and the
-moves with no estimate together, in their value order. The sort uses the true entropy (hover a
+moves with no estimate together, in their value order. The ~ estimates sort
+with the other finite values, by their number. The sort uses the true entropy (hover a
 cell for it, to 3 decimals), and exact ties keep the value order; sorted by
 value, moves with the same value are ordered by entropy the same way. Both choices are
 remembered in your browser.</p>
@@ -262,10 +270,13 @@ reach the same White position directly count it once, but transpositions
 deeper down still count a shared subtree once per path, as proof numbers do:
 the sum treats those lines as independent. The estimate is an upper bound in
 such trees, not an exact count.</p>
-<p>It is <strong>display only</strong>: it never changes a closure, a value,
+<p>It is an <strong>estimate</strong>: it never changes a closure, a value,
 the proof numbers, the queue or what the selector picks. The API gives H itself,
 in bits, as <code>entropy_bits</code> in <code>api/query</code> (on the position
-and on every move), or <code>null</code> for &infin;.</p>
+and on every move), or <code>null</code> for &infin;. A move row or a position whose
+<code>entropy_bits</code> is one of the ~ estimates above also carries
+<code>"entropy_estimate": true</code> (<code>false</code> everywhere
+else).</p>
 
 <h4 id="col-depth">depth</h4>
 <p>The node budget of the deepest search the move's position has had, or a dash

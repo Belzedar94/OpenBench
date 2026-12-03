@@ -186,6 +186,11 @@ pub struct ChildRow {
     /// converts it at render time (`format::est_proof_nodes`).
     #[serde(default)]
     pub est_bits: Option<f64>,
+    /// `est_bits` is an estimate from an eval (the move's, the child's own,
+    /// or the defender's fallback) rather than combined from the child's
+    /// moves.  Shown apart ("~", muted italic).
+    #[serde(default)]
+    pub est_estimate: bool,
     /// v1 `searched_nodes`: the deepest search of the child.
     pub searched_nodes: Option<u64>,
     pub visits: u64,

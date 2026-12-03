@@ -146,35 +146,68 @@ impl Proofs {
         ids.iter().map(|&id| t.and_then(|t| t.get(id)).map(|r| r.numbers())).collect()
     }
 
-    /// Display-only proof entropy in bits ([`crate::entropy`]) of the
-    /// first active campaign, the campaign `numbers_for` serves, as the
-    /// position's own page and `api/query` block show it
-    /// ([`crate::refresh::own_entropy`]).  `None` without an active campaign
-    /// or for a position with no entropy (a defender none of whose replies
-    /// has been searched, an attacker nothing has searched); `+inf` where no
-    /// proof is expected.
+    /// Proof entropy in bits ([`crate::entropy`]) of the first active
+    /// campaign, the campaign `numbers_for` serves, as the position's own
+    /// page and `api/query` block show it ([`crate::refresh::own_entropy`]).
+    /// A position with no value of its own takes the value its parents' rows
+    /// give it ([`crate::refresh::parent_row_estimate`]), so a row and the
+    /// position after the move agree (jean, 3-Dec).  `None` without an
+    /// active campaign or for a position with no value at all; `+inf` where
+    /// no proof is expected.
     pub fn entropy_for<G: ProofGraph + ?Sized>(&self, g: &G, id: PosId) -> Option<f64> {
+        self.entropy_with_source(g, id).map(|(h, _)| h)
+    }
+
+    /// [`Proofs::entropy_for`] with whether the value is an estimate from a
+    /// value (the position's own leaf, or its parents' row estimate) rather
+    /// than combined from its moves: the display flag `entropy_estimate`
+    /// (only ever `true` on a finite value).
+    pub fn entropy_with_source<G: ProofGraph + ?Sized>(&self, g: &G, id: PosId) -> Option<(f64, bool)> {
         let c = crate::campaign::headline_campaign(&self.campaigns)?;
         if id.0 >= g.positions() {
             return None;
         }
         let t = self.table(c.id);
-        crate::refresh::own_entropy(g, c.goal, id, &|x| t.and_then(|t| t.get(x)))
+        let rows = |x| t.and_then(|t| t.get(x));
+        match crate::refresh::own_entropy(g, c.goal, id, &rows) {
+            Some(h) => Some((h, h.is_finite() && crate::refresh::is_leaf_estimate(g, c.goal, id, &rows))),
+            None => crate::refresh::parent_row_estimate(g, c.goal, id).map(|h| (h, h.is_finite())),
+        }
     }
 
     /// The entropy of the move row `parent -> e.child` on `parent`'s page
     /// and in its `api/query` moves: exactly what `parent`'s own entropy
     /// is combined from ([`crate::refresh::row_value`]).  The child's own
-    /// value; for a defender's unsearched reply, the defender's fallback;
-    /// `None` for an attacker's move with no value (left out of the min).
+    /// value; for a child with none, the attacker's estimate from the move's
+    /// value or the defender's fallback; `None` for an attacker's move with
+    /// no value at all (left out of the min).
     pub fn row_entropy<G: ProofGraph + ?Sized>(&self, g: &G, parent: PosId, e: &av2_model::Edge) -> Option<f64> {
+        self.row_entropy_with_source(g, parent, e).map(|(h, _)| h)
+    }
+
+    /// [`Proofs::row_entropy`] with the display flag `entropy_estimate`:
+    /// `true` when the row's (finite) value is an estimate from a value (the
+    /// move's or the child's own, or the defender's fallback) rather than
+    /// combined from the child's moves.
+    pub fn row_entropy_with_source<G: ProofGraph + ?Sized>(&self, g: &G, parent: PosId, e: &av2_model::Edge) -> Option<(f64, bool)> {
         let c = crate::campaign::headline_campaign(&self.campaigns)?;
         if parent.0 >= g.positions() || e.child.0 >= g.positions() {
             return None;
         }
         let t = self.table(c.id);
+        let rows = |x| t.and_then(|t| t.get(x));
         let or_node = c.goal.is_or_node(g.node(parent).black_to_move);
-        crate::refresh::shown_row_value(g, c.goal, or_node, &|| g.reply_fallback_cp(parent), e.child, &|x| t.and_then(|t| t.get(x)))
+        let h = crate::refresh::shown_row_value(g, c.goal, or_node, parent, e, &|| g.reply_fallback_cp(parent), &rows)?;
+        if !h.is_finite() {
+            return Some((h, false));
+        }
+        // Valued by the child itself: an estimate when the child's value is.
+        let own = crate::refresh::own_entropy(g, c.goal, e.child, &rows);
+        let estimate = match own {
+            Some(_) => crate::refresh::is_leaf_estimate(g, c.goal, e.child, &rows),
+            None => true,
+        };
+        Some((h, estimate))
     }
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
     /// writes nothing.  Returns the census before, after, and the passes.

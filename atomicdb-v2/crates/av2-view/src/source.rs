@@ -57,6 +57,19 @@ pub trait ViewSource {
         self.proof_entropy(child)
     }
 
+    /// What a move row shows: `(bits, estimate)`, `estimate` (the display
+    /// flag `entropy_estimate`) when the value comes from an eval (the
+    /// move's, the child's own, or the defender's fallback) rather than
+    /// being combined from the child's moves.  The default: no flag.
+    fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
+        (self.move_entropy(parent, mv, child), false)
+    }
+
+    /// What a position's block shows: `(bits, estimate)` as for a row.
+    fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
+        (self.proof_entropy(id), false)
+    }
+
     /// Whether `api/query` carries `entropy_bits` at all: true for a source
     /// backed by the proof tables (the server always is).  A source without
     /// them (the v1 golden replays) answers byte for byte as v1 did.
