@@ -174,7 +174,12 @@ fn api_move(src: &dyn ViewSource, parent: PosId, r: &MoveRow, white: bool) -> Js
         ("returns_exit".into(), returns_exit),
     ];
     if src.serves_entropy() {
-        row.push(("entropy_bits".into(), entropy_bits(src.move_entropy(parent, r.mv, r.id))));
+        // bmanbj, 3-Dec: an unexplored move with a positive eval carries an
+        // estimate from that eval, flagged; it does not count toward the
+        // parent (the position block's `entropy_bits` never reads it).
+        let (h, estimate) = src.shown_move_entropy(parent, r.mv, r.id);
+        row.push(("entropy_bits".into(), entropy_bits(h)));
+        row.push(("entropy_estimate".into(), Json::Bool(estimate && h.is_some_and(f64::is_finite))));
     }
     Json::Obj(row)
 }

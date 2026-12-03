@@ -238,6 +238,15 @@ outside the lines shown is better for the defender than the worst line shown.
 A mate line counts as a near-certain win. Without an analysis, the reply takes
 the defender's own value. An attacker's move to a Black position nobody has explored is ignored,
 so it never wins the minimum.</li>
+<li><strong>Estimates on unexplored moves.</strong> A move whose position has
+no entropy of its own yet (typically a Black position none of whose replies has
+been searched) but has a value above 0 for the campaign's side (its score as the
+table shows it: its own eval, or the engine line it comes from) shows the
+formula above applied to that value, in muted italics with a ~ in front, for
+example ~12.04 for a move at +2000. It is an estimate from this move's eval: not yet explored, it
+does <strong>not</strong> count toward the parent. The parent's entropy, the
+attacker's minimum and the defender's sum ignore it. At a value at or below 0
+the cell stays &infin;; with no value at all, it stays empty.</li>
 </ul>
 <p><strong>Display.</strong> The cell shows log10 of the estimated solver nodes,
 with two decimals: (H &minus; 19.93) &times; log10 2 + 6. So 6.00 is about a
@@ -247,7 +256,8 @@ default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy
 instead of by value, from the point of view of the side to move: the moves
 with an estimate first, cheapest first when the campaign's side is to move and
 most expensive first when the other side is, then the moves at &infin; and the
-moves with no estimate together, in their value order. The sort uses the true entropy (hover a
+moves with no estimate together, in their value order. The ~ estimates sort
+with the other finite values, by their number. The sort uses the true entropy (hover a
 cell for it, to 3 decimals), and exact ties keep the value order; sorted by
 value, moves with the same value are ordered by entropy the same way. Both choices are
 remembered in your browser.</p>
@@ -265,7 +275,10 @@ such trees, not an exact count.</p>
 <p>It is <strong>display only</strong>: it never changes a closure, a value,
 the proof numbers, the queue or what the selector picks. The API gives H itself,
 in bits, as <code>entropy_bits</code> in <code>api/query</code> (on the position
-and on every move), or <code>null</code> for &infin;.</p>
+and on every move), or <code>null</code> for &infin;. A move row whose
+<code>entropy_bits</code> is one of the ~ estimates above also carries
+<code>"entropy_estimate": true</code> (<code>false</code> on every other
+row).</p>
 
 <h4 id="col-depth">depth</h4>
 <p>The node budget of the deepest search the move's position has had, or a dash

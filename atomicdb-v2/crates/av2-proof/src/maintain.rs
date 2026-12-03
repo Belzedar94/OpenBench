@@ -176,6 +176,29 @@ impl Proofs {
         let or_node = c.goal.is_or_node(g.node(parent).black_to_move);
         crate::refresh::shown_row_value(g, c.goal, or_node, &|| g.reply_fallback_cp(parent), e.child, &|x| t.and_then(|t| t.get(x)))
     }
+
+    /// Display-only estimate for a move row that [`Proofs::row_entropy`]
+    /// leaves without a value (bmanbj, 3-Dec: every row with an eval should
+    /// show a number for crawlers): the leaf rule applied to the move's own
+    /// best known value as the row shows it (the child's backed value or
+    /// eval, else the claim on the edge).  Only for an open child whose value
+    /// is above 0 for the target side; `None` otherwise (and `+inf` stays
+    /// null).  Callers ask only when `row_entropy` is `None`.
+    ///
+    /// **Never combined:** no parent value, attacker minimum, stored code,
+    /// number, priority or sort for a parent reads it; the row stays
+    /// "unexplored" for everything but the cell and `api/query`.
+    pub fn row_estimate<G: ProofGraph + ?Sized>(&self, g: &G, parent: PosId, e: &av2_model::Edge) -> Option<f64> {
+        let c = crate::campaign::headline_campaign(&self.campaigns)?;
+        if parent.0 >= g.positions() || e.child.0 >= g.positions() {
+            return None;
+        }
+        if g.node(e.child).status != av2_model::Status::Unknown {
+            return None;
+        }
+        let bits = crate::entropy::leaf_bits(c.goal.attacker_score(g.edge_known_cp(parent, e)));
+        bits.is_finite().then(|| crate::entropy::decode(crate::entropy::encode(bits)))
+    }
     /// PN-10.5 `recascade_proof`: refresh saturated open rows until a pass
     /// writes nothing.  Returns the census before, after, and the passes.
     pub fn recascade<G: ProofGraph + ?Sized>(

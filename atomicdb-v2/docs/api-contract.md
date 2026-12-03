@@ -436,7 +436,8 @@ absent), keys in this order:
 | `returns` | bool | the move's line comes back and somebody on it leaves the loop |
 | `returns_line` | list of UCI or null | when `returns` |
 | `returns_exit` | object or null | when `returns`: `{"index": int, "uci": str, "score": int or null}` (side to move of this position) |
-| `entropy_bits` | float or null | as in the block, for the child |
+| `entropy_bits` | float or null | as in the block, for the child; for an unexplored move (no entropy of its own, e.g. a Black position none of whose replies has been searched) whose own best known value (the row's `score`: the child's backed value or eval, else the claim on the edge) is above 0 for the campaign side, the **estimate** `min(200, 80000/e)` from that value, flagged by `entropy_estimate`; `null` at or below 0 or without any value |
+| `entropy_estimate` | bool | only with `entropy_bits`: `true` exactly when the row's `entropy_bits` is such an estimate from the move's own eval: not yet explored, it does **not** count toward the parent (the block's `entropy_bits`, the attacker's min and the defender's sum ignore it); `false` otherwise |
 
 Order: by `rank` descending (proven win first, then values clamped to
 `[-9999, 9999]`, unsearched at `-9999.5`, proven loss last; mate distance

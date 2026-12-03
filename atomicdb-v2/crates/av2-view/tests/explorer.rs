@@ -166,9 +166,84 @@ impl ViewSource for WithProofs<'_> {
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
         self.p.row_entropy(self.g, parent, &av2_model::Edge { child, mv })
     }
+    fn move_entropy_estimate(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
+        self.p.row_estimate(self.g, parent, &av2_model::Edge { child, mv })
+    }
     fn serves_entropy(&self) -> bool {
         true
     }
+}
+
+/// bmanbj, 3-Dec: a White position's unexplored moves (Black positions no
+/// reply of which has been searched) show an estimate from their own eval,
+/// flagged, on the page row and in `api/query`; the parent's entropy is
+/// exactly what it was without them.
+#[test]
+fn unexplored_moves_show_an_estimate_that_the_parent_ignores() {
+    let mut f = Fixture::new();
+    let r = f.pos("R w - - 0 1");
+    let a = f.pos("A b - - 0 1");
+    let b = f.pos("B b - - 0 1");
+    let e = f.pos("E b - - 0 1");
+    let d = f.pos("D b - - 0 1");
+    f.edge(r, "a1a2", a);
+    f.edge(r, "b1b2", b);
+    f.edge(r, "e1e2", e);
+    f.edge(r, "d1d2", d);
+    f.set(r, |c| {
+        c.set_flag(F_EXPANDED, true);
+        c.eval_cp = 900;
+    });
+    // A: searched itself (+1000), no reply searched: unexplored.
+    f.set(a, |c| c.eval_cp = 1_000);
+    // B: -50 for White: +inf, no estimate.
+    f.set(b, |c| c.eval_cp = -50);
+    for id in [r, a, b] {
+        f.set_ext(id, |x| x.nodes_invested = 1_000_000);
+    }
+    // E: valued only by the claim on its edge (+2000); D: nothing at all.
+    {
+        use av2_model::GraphWrite;
+        f.g.set_claims_on_edges(true).unwrap();
+        f.g.put_claim(r, av2_model::Move::parse("e1e2").unwrap(), 2_000).unwrap();
+    }
+    let campaign = av2_proof::Campaign::default_for(1, r);
+    let mut p = av2_proof::Proofs::new(vec![campaign.clone()], av2_proof::RefreshConfig::default());
+    let g: &dyn GraphRead = &f.g;
+    let (table, _) = av2_proof::rebuild::rebuild(g, &campaign, Default::default(), av2_proof::rebuild::Scope::All, 0);
+    p.set_table(1, table);
+    let src = WithProofs { g, p };
+
+    let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
+    let row = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap();
+    assert_eq!((row("a1a2").est_bits, row("a1a2").est_guess), (None, Some(80.0)), "+1000 -> ~80 bits");
+    assert_eq!((row("e1e2").est_bits, row("e1e2").est_guess), (None, Some(40.0)), "claim +2000 -> ~40 bits");
+    assert_eq!((row("b1b2").est_bits, row("b1b2").est_guess), (Some(f64::INFINITY), None), "at or below 0 stays +inf");
+    assert_eq!((row("d1d2").est_bits, row("d1d2").est_guess), (None, None), "no eval, no estimate");
+
+    // The parent: its own leaf (+900), not the 40-bit estimate of E.
+    let own = av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(Some(900))));
+    let header = src.p.entropy_for(g, r);
+    assert_eq!(header, Some(own), "the estimates do not count toward the parent");
+    assert!(header.unwrap() > 40.0);
+    // The rows' own values (what the parent combines) are untouched.
+    for id in [a, e, d] {
+        assert_eq!(src.p.entropy_for(g, id), None, "{id:?}: no entropy of its own");
+    }
+
+    let body = av2_view::query::query(&src, r, false);
+    assert_eq!(body.get("entropy_bits").and_then(num), Some(own));
+    let moves = body.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
+    let mv = |u: &str| moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some(u)).unwrap();
+    let flag = |u: &str| mv(u).get("entropy_estimate").cloned();
+    assert_eq!(mv("a1a2").get("entropy_bits").and_then(num), Some(80.0));
+    assert_eq!(flag("a1a2"), Some(av2_view::json::Json::Bool(true)));
+    assert_eq!(mv("e1e2").get("entropy_bits").and_then(num), Some(40.0));
+    assert_eq!(flag("e1e2"), Some(av2_view::json::Json::Bool(true)));
+    assert_eq!(mv("b1b2").get("entropy_bits"), Some(&av2_view::json::Json::Null));
+    assert_eq!(flag("b1b2"), Some(av2_view::json::Json::Bool(false)));
+    assert_eq!(mv("d1d2").get("entropy_bits"), Some(&av2_view::json::Json::Null));
+    assert_eq!(flag("d1d2"), Some(av2_view::json::Json::Bool(false)));
 }
 
 #[test]
@@ -308,7 +383,15 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
         let white_page = id == r || id == a1;
         for (row, m) in t.rows.iter().zip(moves) {
-            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.filter(|h| h.is_finite()), "{}: API row vs page row", row.row.uci);
+            // The API row carries the page row's value, or its flagged
+            // estimate where it has none (bmanbj, 3-Dec).
+            assert_eq!(
+                bits(m.get("entropy_bits")),
+                row.est_bits.or(row.est_guess).filter(|h| h.is_finite()),
+                "{}: API row vs page row",
+                row.row.uci
+            );
+            assert_eq!(m.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(row.est_guess.is_some())), "{}", row.row.uci);
             // The score the row shows, for the target side (White): at or
             // below 0 means no proof expected, +inf, null in the API.
             if let Some(s) = row.row.score {

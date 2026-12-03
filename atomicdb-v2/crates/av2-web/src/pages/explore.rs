@@ -35,7 +35,11 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
 
 /// The entropy column header's note (as the other columns' notes).
-pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated solver nodes (not Stockfish nodes) to prove the win from here (12.00 = a trillion nodes): the minimum over White's moves, summed over Black's replies; \u{221e} when there is no winning estimate. A Black reply nobody has searched yet uses the last line of its parent's MultiPV analysis (else its parent's eval). Black positions are never estimated on their own (only once one of their replies has been searched), and a White position keeps its own estimate while it still has unexplored moves (taking an explored Black move only when that is cheaper); once every move has been explored, it takes the cheapest one. Queued moves don't change it.";
+pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated solver nodes (not Stockfish nodes) to prove the win from here (12.00 = a trillion nodes): the minimum over White's moves, summed over Black's replies; \u{221e} when there is no winning estimate. A Black reply nobody has searched yet uses the last line of its parent's MultiPV analysis (else its parent's eval). Black positions are never estimated on their own (only once one of their replies has been searched), and a White position keeps its own estimate while it still has unexplored moves (taking an explored Black move only when that is cheaper); once every move has been explored, it takes the cheapest one. Queued moves don't change it. A value in italics with a ~ is an estimate from that move's eval: not yet explored, it does not count toward the parent.";
+
+/// The tooltip of a cell that shows an estimate ("~"): an unexplored move
+/// priced from its own eval, not part of the parent's entropy.
+pub const EST_GUESS_TITLE: &str = "Estimate from this move's eval (min(200, 80000/e) bits at +e cp for the active campaign's side); not yet explored, does not count toward the parent's entropy.";
 
 /// The entropy column's cell tooltip: solver nodes, not engine nodes.
 pub const EST_PROOF_TITLE: &str = "log10 of the estimated solver nodes to prove (not Stockfish nodes), for the active campaign's side: log10 of 2^(H - 19.93) million nodes, from a rough entropy H of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, the defender adds up its unresolved replies; a defender's reply nobody has searched yet is estimated from the last line of its parent's MultiPV analysis, else its parent's value; an attacker's unsearched move is left out; Black positions are never estimated on their own, and a White position keeps its own estimate while it still has unexplored moves; once every move has been explored, it takes the cheapest one; queued moves change nothing). The table stays ordered by value, so the cheapest move need not be the top one. A display-only estimate: it orders nothing and closes nothing.";
@@ -217,10 +221,25 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
             format!("{EST_PROOF_TITLE} \u{b7} no proof expected from here (eval at or below 0, a draw or a loss)")
         }
     });
+    // bmanbj, 3-Dec: an unexplored move with a positive eval shows an
+    // estimate from that eval, apart ("~", muted italic): it does not count
+    // toward this position's entropy.
+    let guess = if r.est_bits.is_none() { r.est_guess.filter(|h| h.is_finite()) } else { None };
+    let (est, est_title, est_class, est_style) = match guess {
+        Some(h) => (
+            format!("~{}", est_proof_log10(h)),
+            Some(format!("{EST_GUESS_TITLE} \u{b7} precisely: log10 nodes {:.3}, entropy {h:.3} bits", est_proof_log10_exact(h))),
+            "dim estproof estcol est-guess",
+            Some("font-style:italic;opacity:.7"),
+        ),
+        None => (est, est_title, "dim estproof estcol", None),
+    };
     // The client-side "sort by entropy" reads this (shell.rs).
     // The client-side sort compares the true entropy (the bits), ties by
     // the score; the cell's title gives the precise value (jean, 2-Dec).
-    let est_attr = r.est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
+    // An estimate sorts with the finite values, by its number.
+    let est_attr = r.est_bits.or(guess).map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
+    let guess_attr = guess.map(|_| "1");
     let score_attr = r.score.map(|s| s.to_string());
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
@@ -237,7 +256,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
         view! { <a href=url title=link_title><strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong></a> }.into_any()
     };
     view! {
-        <tr data-est=est_attr data-score=score_attr>
+        <tr data-est=est_attr data-est-guess=guess_attr data-score=score_attr>
             {chip}
             <td>
                 {move_link}
@@ -246,7 +265,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
             <td>{state}{pending}{claim_mark}</td>
             {eval}
             <td class="dim proofnums">{proof}</td>
-            <td class="dim estproof estcol" title=est_title>{est}</td>
+            <td class=est_class style=est_style title=est_title>{est}</td>
             <td class="dim depthcol" title=depth_title>{depth}</td>
         </tr>
     }
@@ -912,9 +931,22 @@ mod est_proof_tests {
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
         let html = tree_row(inf, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
-        let none = ChildRow { est_bits: None, ..r };
+        let none = ChildRow { est_bits: None, ..r.clone() };
         let html = tree_row(none, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
+        // bmanbj, 3-Dec: an unexplored move with an eval shows the estimate
+        // from it, apart (~, muted italic, its own tooltip), and sorts with
+        // the finite values by its number.
+        let guess = ChildRow { est_bits: None, est_guess: Some(40.0), unexplored: true, ..r.clone() };
+        let html = tree_row(guess, Status::WhiteWin, "w", &[], false).to_html();
+        assert!(html.contains("est-guess") && html.contains("font-style:italic"), "{html}");
+        assert!(html.contains(">~12.04</td>"), "{html}");
+        assert!(html.contains("not yet explored, does not count toward the parent"), "{html}");
+        assert!(html.contains("data-est=\"40\"") && html.contains("data-est-guess=\"1\""), "{html}");
+        // A row with its own entropy ignores any estimate.
+        let both = ChildRow { est_bits: Some(80.0), est_guess: Some(40.0), ..r };
+        let html = tree_row(both, Status::WhiteWin, "w", &[], false).to_html();
+        assert!(!html.contains("est-guess") && !html.contains("data-est-guess") && html.contains("data-est=\"80\""), "{html}");
 
         let pos2 = || PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
         let pos = pos2();

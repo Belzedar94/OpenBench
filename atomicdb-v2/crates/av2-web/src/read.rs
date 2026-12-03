@@ -186,6 +186,11 @@ pub struct ChildRow {
     /// converts it at render time (`format::est_proof_nodes`).
     #[serde(default)]
     pub est_bits: Option<f64>,
+    /// Display-only estimate where `est_bits` is `None`: the leaf rule on
+    /// the move's own eval for an unexplored child.  Shown apart ("~",
+    /// muted italic); it does not count toward this position's entropy.
+    #[serde(default)]
+    pub est_guess: Option<f64>,
     /// v1 `searched_nodes`: the deepest search of the child.
     pub searched_nodes: Option<u64>,
     pub visits: u64,
