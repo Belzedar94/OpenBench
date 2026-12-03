@@ -59,13 +59,13 @@ pub fn add(svc: &Svc, people: &SharedPeople, accounts: Option<&AccountsLook>, qu
     let note = param(query, "note").unwrap_or_default();
     if let Some(look) = accounts {
         let names = look().map_err(|e| (503, format!("cannot read the accounts: {e}")))?;
-        if !names.iter().any(|n| *n == username) {
+        if !names.contains(&username) {
             let near = near_matches(&username, &names);
             let hint = if near.is_empty() { String::new() } else { format!(" (did you mean: {})", near.join(", ")) };
             return Err((404, format!("no active account named {username:?}{hint}")));
         }
     }
-    if trusted(people).iter().any(|n| *n == username) {
+    if trusted(people).contains(&username) {
         return Ok(answer(people, &username, false));
     }
     submit(svc, now, MetaOp::TrustAdd { username: username.clone(), note })?;
@@ -76,7 +76,7 @@ pub fn add(svc: &Svc, people: &SharedPeople, accounts: Option<&AccountsLook>, qu
 pub fn remove(svc: &Svc, people: &SharedPeople, query: &str, now: i64) -> Result<Value, (u16, String)> {
     let username = username(query)?;
     let list = trusted(people);
-    if !list.iter().any(|n| *n == username) {
+    if !list.contains(&username) {
         let mut v = answer(people, &username, false);
         v["note"] = json!("not in the trusted list");
         v["near"] = json!(near_matches(&username, &list));
