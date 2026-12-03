@@ -237,7 +237,7 @@ pub fn child_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, rows
 /// The value the row `parent -> child` shows and the parent combines: the
 /// child's own value; for a defender's reply that has none (nobody searched
 /// it), the defender's fallback: the eval of the last line of its MultiPV
-/// analysis, else its best known value ([`ProofGraph::reply_fallback_cp`];
+/// analysis, else its own search eval ([`ProofGraph::reply_fallback_cp`];
 /// jean: "for nodes that weren't searched, use the eval of the parent").
 /// An attacker's move with no value is `None`: left out of the min.
 pub fn row_value<G: ProofGraph + ?Sized>(
