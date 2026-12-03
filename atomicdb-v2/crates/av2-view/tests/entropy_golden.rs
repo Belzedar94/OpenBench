@@ -84,13 +84,16 @@ fn entropy_on_the_golden_fixture() {
 /// Offline check of the entropy rules on production's own answers (public
 /// `api/query`, saved by a script into `PROBE_DIR/responses.json` as
 /// `{fen: answer}`).  `PROBE_MODE=plan` writes the FENs to fetch next
-/// (`PROBE_DIR/next.txt`: the children of the fetched positions chosen for
-/// the next level); `PROBE_MODE=eval` builds the tree they describe and
-/// prints what the current rules give.
+/// (`PROBE_DIR/next.txt`: the searched children of the fetched positions,
+/// `PROBE_TOP` per position); `PROBE_MODE=eval` builds the tree they
+/// describe (an unsearched row's score as the claim on its edge, each
+/// fetched position's MultiPV lines as its analysis) and prints what the
+/// current rules give next to production's answers.  `PROBE_SHOW` (a file
+/// of FENs) prints those positions' blocks and rows.
 #[test]
 #[ignore]
 fn prod_probe() {
-    use av2_model::{Closure, Proof, Status};
+    use av2_model::{Closure, GraphWrite, Proof, Status};
     use av2_rules::testkit::Fixture;
     use serde_json::Value;
     let dir = std::path::PathBuf::from(std::env::var("PROBE_DIR").expect("PROBE_DIR"));
@@ -104,14 +107,27 @@ fn prod_probe() {
         "DRAW" => Status::Draw,
         _ => Status::Unknown,
     };
-    let canon = |fen: &str| av2_chess::apply_move(fen, "0000").ok();
-    let _ = canon;
+    let searched_row = |m: &Value| m["visits"].as_i64().unwrap_or(0) > 0 || !m["searched_nodes"].is_null();
     let child_fen = |fen: &str, uci: &str| av2_chess::apply_move(fen, uci).ok();
     if mode == "plan" {
-        let depth: usize = std::env::var("PROBE_TOP").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+        let top: usize = std::env::var("PROBE_TOP").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+        // Positions listed in PROBE_SHOW get every searched child.
+        let shown: Vec<String> = std::env::var("PROBE_SHOW")
+            .ok()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|s| s.lines().map(|l| l.trim().trim_start_matches('\u{feff}').to_string()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default();
         let mut next = Vec::new();
         for (fen, a) in &resp {
-            for m in a["moves"].as_array().unwrap().iter().filter(|m| m["status"] == "UNKNOWN").take(depth) {
+            let all = shown.contains(fen);
+            for m in a["moves"].as_array().unwrap().iter().filter(|m| m["status"] == "UNKNOWN" && searched_row(m)).take(if all {
+                usize::MAX
+            } else {
+                top
+            }) {
+                if all {
+                    eprintln!("child {fen} {} -> {:?}", m["uci"], child_fen(fen, m["uci"].as_str().unwrap()));
+                }
                 if let Some(c) = child_fen(fen, m["uci"].as_str().unwrap())
                     && !resp.contains_key(&c)
                 {
@@ -127,12 +143,14 @@ fn prod_probe() {
     }
     av2_proof::entropy::set_legal_count(|fen| av2_chess::legal_moves(fen).ok().map(|m| m.len()));
     let mut f = Fixture::new();
+    f.g.set_claims_on_edges(true).unwrap();
     let white_of = |fen: &str, v: Option<i32>| {
         let white = fen.split(' ').nth(1) != Some("b");
         v.map(|x| if white { x } else { -x })
     };
     // Every fetched position: its own record (point = own eval, score =
-    // best known), searched when it has an own eval; its rows: children.
+    // best known), searched when it has an own eval, its MultiPV lines as
+    // its analysis (White's point of view); its rows: children.
     let mut ids = std::collections::BTreeMap::new();
     for (fen, a) in &resp {
         let id = f.pos(fen);
@@ -155,6 +173,19 @@ fn prod_probe() {
         if point.is_some() {
             f.set_ext(id, |e| e.nodes_invested = 1);
         }
+        if let Some(lines) = a["analysis"]["lines"].as_array() {
+            let white = fen.split(' ').nth(1) != Some("b");
+            let sgn = |x: i64| if white { x } else { -x };
+            let conv: Vec<Value> = lines
+                .iter()
+                .map(|l| match (l["mate"].as_i64(), l["cp"].as_i64()) {
+                    (Some(m), _) => serde_json::json!({"mate": sgn(m), "prior_pass": l["prior_pass"]}),
+                    (None, Some(cp)) => serde_json::json!({"eval_cp": sgn(cp), "prior_pass": l["prior_pass"]}),
+                    _ => serde_json::json!({}),
+                })
+                .collect();
+            f.set_analysis(id, &Value::Array(conv).to_string());
+        }
     }
     for (fen, a) in &resp {
         let pid = ids[fen];
@@ -164,14 +195,21 @@ fn prod_probe() {
             let known = resp.contains_key(&cf);
             let cid = f.pos(&cf);
             f.edge(pid, uci, cid);
-            if known {
-                continue;
-            }
-            // A row only: searched when an engine looked at it.
-            let searched = m["visits"].as_i64().unwrap_or(0) > 0 || !m["searched_nodes"].is_null();
+            let searched = searched_row(m);
             let st = status_of(m["status"].as_str().unwrap_or("UNKNOWN"));
             let point = white_of(fen, int(&m["point"]));
             let score = white_of(fen, int(&m["score"]));
+            // An unsearched move's score is the claim on its edge (the
+            // engine line it comes from).
+            if !searched
+                && st == Status::Unknown
+                && let Some(s) = score
+            {
+                f.g.put_claim(pid, av2_model::Move::parse(uci).unwrap(), s.clamp(-9_999, 9_999) as i16).unwrap();
+            }
+            if known {
+                continue;
+            }
             if st != Status::Unknown {
                 f.close(cid, st, Closure::None, Proof::None);
             } else if searched {
@@ -191,7 +229,7 @@ fn prod_probe() {
     let root = ids[root_fen];
     let c = av2_proof::Campaign::default_for(1, root);
     let g: &dyn GraphRead = &f.g;
-    let (table, rep) = av2_proof::rebuild::rebuild(g, &c, Default::default(), av2_proof::rebuild::Scope::Below(root), 0);
+    let (table, rep) = av2_proof::rebuild::rebuild(g, &c, Default::default(), av2_proof::rebuild::Scope::All, 0);
     let mut p = av2_proof::Proofs::new(vec![c], av2_proof::RefreshConfig::default());
     p.set_table(1, table);
     eprintln!("tree: {} positions, {} fetched, rebuild {rep:?}", g.len(), resp.len());
@@ -200,21 +238,88 @@ fn prod_probe() {
         Some(x) if x.is_infinite() => "inf".to_string(),
         Some(x) => format!("{x:.2}"),
     };
+    let api = |h: Option<f64>| h.filter(|x| x.is_finite());
+    let (mut changed, mut finite_new, mut finite_old, mut row_mismatch) = (0, 0, 0, 0);
     let mut out = Vec::new();
     for (fen, a) in &resp {
         let id = ids[fen];
-        let prod = a["entropy_bits"].as_f64();
-        out.push(format!("{:<70} new {:>8}  prod(#508) {:>8}", fen, show(p.entropy_for(g, id)), show(prod)));
+        let old = a["entropy_bits"].as_f64();
+        let new = api(p.entropy_for(g, id));
+        finite_new += new.is_some() as usize;
+        finite_old += old.is_some() as usize;
+        let differs = match (old, new) {
+            (Some(x), Some(y)) => (x - y).abs() > 0.05,
+            (x, y) => x.is_some() != y.is_some(),
+        };
+        changed += differs as usize;
+        out.push(format!("{:<72} new {:>8}  prod {:>8}{}", fen, show(new), show(old), if differs { "  *" } else { "" }));
+        let mut kids = Vec::new();
+        g.children(id, &mut kids);
+        for e in &kids {
+            if p.row_entropy(g, id, e) != p.entropy_for(g, e.child) {
+                row_mismatch += 1;
+                let mut ps = Vec::new();
+                g.parents(e.child, &mut ps);
+                if row_mismatch <= 40 {
+                    eprintln!(
+                        "  mismatch {} {}: row {} block {} parents {} searched {}",
+                        fen,
+                        e.mv.to_uci(),
+                        show(p.row_entropy(g, id, e)),
+                        show(p.entropy_for(g, e.child)),
+                        ps.len(),
+                        av2_proof::refresh::own_search(g, e.child)
+                    );
+                }
+            }
+        }
     }
     out.sort();
-    for l in &out {
-        eprintln!("{l}");
+    if std::env::var("PROBE_ALL").is_ok() {
+        for l in &out {
+            eprintln!("{l}");
+        }
     }
-    let finite = resp.keys().filter(|k| p.entropy_for(g, ids[*k]).is_some_and(f64::is_finite)).count();
-    eprintln!("finite: {finite} of {} fetched", resp.len());
-    let mut kids = Vec::new();
-    g.children(root, &mut kids);
-    for e in &kids {
-        eprintln!("  root row {} -> {}", e.mv.to_uci(), show(p.row_entropy(g, root, e)));
+    eprintln!(
+        "fetched {}: changed {changed}; finite new {finite_new}, finite prod {finite_old}; rows != child block: {row_mismatch}",
+        resp.len()
+    );
+    eprintln!("start: new {}  prod {}", show(p.entropy_for(g, root)), show(resp[root_fen]["entropy_bits"].as_f64()));
+    let show_pos = |fen: &str| {
+        let Some(&id) = ids.get(fen) else {
+            eprintln!("{fen}: not fetched");
+            return;
+        };
+        eprintln!(
+            "{fen}: new {} {:?}  prod {}",
+            show(p.entropy_for(g, id)),
+            p.entropy_with_source(g, id).map(|x| x.1),
+            show(resp[fen]["entropy_bits"].as_f64())
+        );
+        let mut kids = Vec::new();
+        g.children(id, &mut kids);
+        let prod_rows: std::collections::BTreeMap<String, Option<f64>> = resp[fen]["moves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["uci"].as_str().unwrap().to_string(), m["entropy_bits"].as_f64()))
+            .collect();
+        for e in &kids {
+            let uci = e.mv.to_uci();
+            let row = p.row_entropy_with_source(g, id, e);
+            eprintln!(
+                "    {uci:<6} new {:>8} est {:<5} block {:>8}  prod {:>8}",
+                show(row.map(|x| x.0)),
+                row.is_some_and(|x| x.1),
+                show(p.entropy_for(g, e.child)),
+                show(prod_rows.get(&uci).copied().flatten())
+            );
+        }
+    };
+    if let Ok(list) = std::env::var("PROBE_SHOW") {
+        for fen in std::fs::read_to_string(list).unwrap().lines().filter(|l| !l.trim().is_empty()) {
+            show_pos(fen.trim());
+        }
     }
+    show_pos(root_fen);
 }

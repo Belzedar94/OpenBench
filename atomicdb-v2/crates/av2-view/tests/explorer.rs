@@ -166,20 +166,25 @@ impl ViewSource for WithProofs<'_> {
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
         self.p.row_entropy(self.g, parent, &av2_model::Edge { child, mv })
     }
-    fn move_entropy_estimate(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.p.row_estimate(self.g, parent, &av2_model::Edge { child, mv })
+    fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
+        let s = self.p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv });
+        (s.map(|x| x.0), s.is_some_and(|x| x.1))
+    }
+    fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
+        let s = self.p.entropy_with_source(self.g, id);
+        (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
         true
     }
 }
 
-/// bmanbj, 3-Dec: a White position's unexplored moves (Black positions no
-/// reply of which has been searched) show an estimate from their own eval,
-/// flagged, on the page row and in `api/query`; the parent's entropy is
-/// exactly what it was without them.
+/// jean, 3-Dec: a White position's unexplored moves (Black positions none
+/// of whose replies has been searched) count at the estimate from their own
+/// value (their eval, else the claim on the edge) in White's min; the rows
+/// and the blocks of those positions agree and are flagged as estimates.
 #[test]
-fn unexplored_moves_show_an_estimate_that_the_parent_ignores() {
+fn unexplored_moves_count_at_their_estimate_and_match_their_blocks() {
     let mut f = Fixture::new();
     let r = f.pos("R w - - 0 1");
     let a = f.pos("A b - - 0 1");
@@ -196,7 +201,7 @@ fn unexplored_moves_show_an_estimate_that_the_parent_ignores() {
     });
     // A: searched itself (+1000), no reply searched: unexplored.
     f.set(a, |c| c.eval_cp = 1_000);
-    // B: -50 for White: +inf, no estimate.
+    // B: -50 for White: +inf.
     f.set(b, |c| c.eval_cp = -50);
     for id in [r, a, b] {
         f.set_ext(id, |x| x.nodes_invested = 1_000_000);
@@ -216,23 +221,23 @@ fn unexplored_moves_show_an_estimate_that_the_parent_ignores() {
 
     let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
     let row = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap();
-    assert_eq!((row("a1a2").est_bits, row("a1a2").est_guess), (None, Some(80.0)), "+1000 -> ~80 bits");
-    assert_eq!((row("e1e2").est_bits, row("e1e2").est_guess), (None, Some(40.0)), "claim +2000 -> ~40 bits");
-    assert_eq!((row("b1b2").est_bits, row("b1b2").est_guess), (Some(f64::INFINITY), None), "at or below 0 stays +inf");
-    assert_eq!((row("d1d2").est_bits, row("d1d2").est_guess), (None, None), "no eval, no estimate");
+    assert_eq!((row("a1a2").est_bits, row("a1a2").est_estimate), (Some(80.0), true), "+1000 -> ~80 bits");
+    assert_eq!((row("e1e2").est_bits, row("e1e2").est_estimate), (Some(40.0), true), "claim +2000 -> ~40 bits");
+    assert_eq!((row("b1b2").est_bits, row("b1b2").est_estimate), (Some(f64::INFINITY), false), "at or below 0: +inf");
+    assert_eq!((row("d1d2").est_bits, row("d1d2").est_estimate), (None, false), "no value: left out");
 
-    // The parent: its own leaf (+900), not the 40-bit estimate of E.
-    let own = av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(Some(900))));
-    let header = src.p.entropy_for(g, r);
-    assert_eq!(header, Some(own), "the estimates do not count toward the parent");
-    assert!(header.unwrap() > 40.0);
-    // The rows' own values (what the parent combines) are untouched.
-    for id in [a, e, d] {
-        assert_eq!(src.p.entropy_for(g, id), None, "{id:?}: no entropy of its own");
-    }
+    // White's value is the min over its moves with a value: E's 40 bits,
+    // below its own +900 leaf (88.9): no cap by its own estimate.
+    assert_eq!(src.p.entropy_with_source(g, r), Some((40.0, false)));
+    // Each row equals the block of the position after the move.
+    assert_eq!(src.p.entropy_with_source(g, a), Some((80.0, true)));
+    assert_eq!(src.p.entropy_with_source(g, e), Some((40.0, true)), "E's block takes its parent's row");
+    assert_eq!(src.p.entropy_for(g, b), Some(f64::INFINITY));
+    assert_eq!(src.p.entropy_for(g, d), None);
 
     let body = av2_view::query::query(&src, r, false);
-    assert_eq!(body.get("entropy_bits").and_then(num), Some(own));
+    assert_eq!(body.get("entropy_bits").and_then(num), Some(40.0));
+    assert_eq!(body.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(false)));
     let moves = body.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
     let mv = |u: &str| moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some(u)).unwrap();
     let flag = |u: &str| mv(u).get("entropy_estimate").cloned();
@@ -244,6 +249,9 @@ fn unexplored_moves_show_an_estimate_that_the_parent_ignores() {
     assert_eq!(flag("b1b2"), Some(av2_view::json::Json::Bool(false)));
     assert_eq!(mv("d1d2").get("entropy_bits"), Some(&av2_view::json::Json::Null));
     assert_eq!(flag("d1d2"), Some(av2_view::json::Json::Bool(false)));
+    let ea = av2_view::query::query(&src, e, false);
+    assert_eq!(ea.get("entropy_bits").and_then(num), Some(40.0), "E's own block, as its row");
+    assert_eq!(ea.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(true)));
 }
 
 #[test]
@@ -383,15 +391,9 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
         let moves = block.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
         let white_page = id == r || id == a1;
         for (row, m) in t.rows.iter().zip(moves) {
-            // The API row carries the page row's value, or its flagged
-            // estimate where it has none (bmanbj, 3-Dec).
-            assert_eq!(
-                bits(m.get("entropy_bits")),
-                row.est_bits.or(row.est_guess).filter(|h| h.is_finite()),
-                "{}: API row vs page row",
-                row.row.uci
-            );
-            assert_eq!(m.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(row.est_guess.is_some())), "{}", row.row.uci);
+            assert_eq!(bits(m.get("entropy_bits")), row.est_bits.filter(|h| h.is_finite()), "{}: API row vs page row", row.row.uci);
+            let flagged = row.est_estimate && row.est_bits.is_some_and(f64::is_finite);
+            assert_eq!(m.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(flagged)), "{}", row.row.uci);
             // The score the row shows, for the target side (White): at or
             // below 0 means no proof expected, +inf, null in the API.
             if let Some(s) = row.row.score {
@@ -400,18 +402,16 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
                     assert_eq!(row.est_bits, Some(f64::INFINITY), "{}: score {s} with a finite entropy", row.row.uci);
                 }
             }
-            // A row is the child's own value whenever the child has one.
-            if let Some(own) = src.p.entropy_for(g, row.row.id) {
-                assert_eq!(row.est_bits, Some(own), "{}: row vs the child's own page", row.row.uci);
-            }
+            // jean, 3-Dec: H(P, m) == H(P after m), on every row, both sides
+            // (a child with no value of its own takes its parent's row).
+            assert_eq!(row.est_bits, src.p.entropy_for(g, row.row.id), "{}: row vs the child's own page", row.row.uci);
         }
         let by_uci = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap().est_bits;
         if attacker {
-            // A White position keeps its own estimate (the leaf of its best
-            // known value: the block's score, White's side here) while some
-            // move has no value; once every move has one, their minimum.
+            // jean, 3-Dec: the min over the moves that have a value; its own
+            // leaf (its score) only when none has.
             let mut vals: Vec<f64> = rows.iter().flatten().copied().collect();
-            if rows.iter().any(Option::is_none) {
+            if vals.is_empty() {
                 let score = block.get("score").and_then(av2_view::json::Json::as_int).map(|s| s as i32);
                 vals.push(av2_proof::entropy::decode(av2_proof::entropy::encode(av2_proof::entropy::leaf_bits(score))));
             }
@@ -433,10 +433,11 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             assert_eq!((by_uci("b1b2"), by_uci("a2a3")), (Some(f64::INFINITY), None), "{rows:?}");
         }
         if id == a1 {
-            // None of A1's Black replies has been explored: A1 stays its own
-            // leaf (+1100), whatever its moves.
+            // None of A1's Black replies has been explored: each counts at
+            // its own estimate (A1X +1200, A1Y +1700), below A1's own +1100
+            // leaf; A1Z has no value and is left out.
             assert_eq!(by_uci("a3a4"), None);
-            assert!(close(header, Some(80_000.0 / 1_100.0)), "{header:?}");
+            assert!(close(header, Some(80_000.0 / 1_700.0)), "{header:?}");
         }
         if id == c {
             // jean's convention: the unexplored reply and the one valued only
@@ -445,9 +446,10 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             assert!(close(by_uci("b7b6"), Some(80_000.0 / 650.0)), "{rows:?}");
             assert!(close(by_uci("c7c6"), Some(80_000.0 / 650.0)), "{rows:?}");
             assert!(header.is_some_and(f64::is_finite), "{header:?}");
-            assert_eq!((src.p.entropy_for(g, c2), src.p.entropy_for(g, c3)), (None, None), "their own pages: nothing searched");
+            // Their own pages, nothing searched there: the value C's rows give them.
+            assert_eq!((src.p.entropy_for(g, c2), src.p.entropy_for(g, c3)), (by_uci("b7b6"), by_uci("c7c6")));
         }
     }
-    // An unexplored Black position shows no entropy.
+    // A Black position with no value at all (no eval, no claim) shows none.
     assert_eq!(src.p.entropy_for(g, d), None);
 }

@@ -70,11 +70,11 @@ pub struct ExplorerRow {
     /// (`ViewSource::proof_entropy`): `None` without a campaign, `+inf`
     /// where no proof is expected.
     pub est_bits: Option<f64>,
-    /// Display-only estimate where `est_bits` is `None`
-    /// (`ViewSource::move_entropy_estimate`): the leaf rule on the move's own
-    /// eval for an unexplored child.  Never combined into this position's
-    /// entropy; the cell shows it apart ("~").
-    pub est_guess: Option<f64>,
+    /// `est_bits` is an estimate from an eval (the move's, the child's own,
+    /// or the defender's fallback) rather than combined from the child's
+    /// moves (`ViewSource::shown_move_entropy`); the cell shows it apart
+    /// ("~").
+    pub est_estimate: bool,
     /// `_line_numbers`: which current engine line of this position the move
     /// heads, 1-based.
     pub line_no: Option<usize>,
@@ -334,8 +334,7 @@ pub fn explorer_table(
     let mut rows: Vec<ExplorerRow> = Vec::with_capacity(base.len());
     for r in base {
         let pn_dn = src.proof_numbers(r.id);
-        let (shown, guessed) = src.shown_move_entropy(id, r.mv, r.id);
-        let (est_bits, est_guess) = if guessed { (None, shown) } else { (shown, None) };
+        let (est_bits, est_estimate) = src.shown_move_entropy(id, r.mv, r.id);
         let pending = src.pending(r.id);
         let claim_kind = if r.status == Status::Unknown { src.open_claim(r.id) } else { None };
         let line_no = numbers.get(&r.uci).copied();
@@ -354,7 +353,7 @@ pub fn explorer_table(
             pn_h: pn_dn.map(|x| text::format_proof_number(Some(x.0))),
             dn_h: pn_dn.map(|x| text::format_proof_number(Some(x.1))),
             est_bits,
-            est_guess,
+            est_estimate,
             line_no,
             claim,
             css: move_css(r.status, r.score, win),

@@ -841,8 +841,13 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
         self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
-    fn move_entropy_estimate(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_estimate(self.g, parent, &av2_model::Edge { child, mv }))
+    fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
+        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        (s.map(|x| x.0), s.is_some_and(|x| x.1))
+    }
+    fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
+        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
         self.proofs.is_some()
@@ -1014,7 +1019,7 @@ impl SiteRead for StoreSite {
                     own_search: (m.nodes_invested > 0).then_some(m.point.map(|p| (p, m.nodes_invested))).flatten(),
                     proof: r.pn.zip(r.dn),
                     est_bits: r.est_bits,
-                    est_guess: r.est_guess,
+                    est_estimate: r.est_estimate,
                     searched_nodes: m.searched_nodes,
                     visits: m.visits.max(0) as u64,
                     pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),

@@ -9,11 +9,15 @@
 //!   side's point of view: `H = min(200, 80000 / e)` bits; `e <= 0` (or no
 //!   eval at all): `+inf`;
 //! - a proven win for the target side: `0`; a proven loss or a draw: `+inf`;
-//! - attacker (target side to move): the minimum over the children;
+//! - attacker (target side to move): the minimum over every move with a
+//!   value, an unexplored move at the leaf rule of its own value (jean,
+//!   3-Dec-2026; `refresh::combine_value`), its own leaf only when no move
+//!   has a value;
 //! - defender: `log2(sum 2^H_i)` over the unresolved replies (log-sum-exp in
-//!   base 2, computed with the maximum subtracted, in `f64`).  Replies the
-//!   target side has proven (`H = 0`) cost no leaf and are left out; one
-//!   reply at `+inf` makes the node `+inf`.
+//!   base 2, computed with the maximum subtracted, in `f64`) once one has
+//!   been searched, else its own leaf.  Replies the target side has proven
+//!   (`H = 0`) cost no leaf and are left out; one reply at `+inf` makes the
+//!   node `+inf`.
 //!
 //! The page shows it as "estimated proof nodes until closure":
 //! `2^(H - 19.93)` millions of solver nodes ([`est_proof_mn`]).

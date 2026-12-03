@@ -57,26 +57,17 @@ pub trait ViewSource {
         self.proof_entropy(child)
     }
 
-    /// Display-only estimate for a move row [`ViewSource::move_entropy`]
-    /// leaves at `None` (an unexplored child with a positive eval for the
-    /// campaign's side): the leaf rule on the move's own eval.  Never
-    /// combined into the parent; shown as an estimate (`entropy_estimate`).
-    /// The default has none.
-    fn move_entropy_estimate(&self, _parent: PosId, _mv: av2_model::Move, _child: PosId) -> Option<f64> {
-        None
+    /// What a move row shows: `(bits, estimate)`, `estimate` (the display
+    /// flag `entropy_estimate`) when the value comes from an eval (the
+    /// move's, the child's own, or the defender's fallback) rather than
+    /// being combined from the child's moves.  The default: no flag.
+    fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
+        (self.move_entropy(parent, mv, child), false)
     }
 
-    /// What a move row shows: `(bits, estimate)`.  The row's own entropy
-    /// when it has one (`estimate = false`), else the display-only estimate
-    /// (`estimate = true`), else `(None, false)`.
-    fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        match self.move_entropy(parent, mv, child) {
-            Some(h) => (Some(h), false),
-            None => match self.move_entropy_estimate(parent, mv, child) {
-                Some(h) => (Some(h), true),
-                None => (None, false),
-            },
-        }
+    /// What a position's block shows: `(bits, estimate)` as for a row.
+    fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
+        (self.proof_entropy(id), false)
     }
 
     /// Whether `api/query` carries `entropy_bits` at all: true for a source
