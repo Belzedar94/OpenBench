@@ -1344,9 +1344,10 @@ fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
         }
         let have = p.entropy_for(g, id);
         if goal.is_or_node(node.black_to_move) {
-            // A White position never exceeds its own estimate.
+            // A White position keeps its own estimate while some move has no
+            // value; once every move has one, it is their minimum.
             let mut vals: Vec<f64> = rows.iter().flatten().copied().collect();
-            if crate::refresh::own_search(g, id) {
+            if rows.iter().any(Option::is_none) && crate::refresh::own_search(g, id) {
                 let known = crate::graph::ProofGraph::known_cp(g, id);
                 vals.push(crate::entropy::decode(crate::entropy::encode(crate::entropy::leaf_bits(goal.attacker_score(known)))));
             }
@@ -1754,4 +1755,47 @@ fn reproduction_509_an_explored_tree_stays_finite_with_the_white_cap() {
     let rows: Vec<Option<f64>> = t_kids(&t.g, root).iter().map(|k| p.row_entropy(&t.g, root, k)).collect();
     assert!(rows.iter().all(|r| r.is_some_and(f64::is_finite)), "every root row finite: {rows:?}");
     assert_entropy_invariants(&p, &t.g, &[root, d_e3, w1, e1, e2, d_nf3, x, ex, ux]);
+}
+
+/// jean, 3-Dec-2026: "Keep it with the parent guess as long as there are
+/// unexplored moves.  If all moves have been explored, then change the
+/// guess."
+#[test]
+fn a_white_position_takes_its_moves_once_all_are_explored() {
+    let mut t = T::new();
+    let m = moves20();
+    let a = t.pos(false, Status::Unknown, Some(900)); // leaf: 88.9 bits
+    let explored_black = |t: &mut T, reply: i16| {
+        let d = t.pos(true, Status::Unknown, Some(reply));
+        let r = t.pos(false, Status::Unknown, Some(reply));
+        t.edge(d, r, moves20()[0]);
+        d
+    };
+    let d1 = explored_black(&mut t, 200); // 200 bits
+    let d2 = explored_black(&mut t, 500); // 160 bits
+    t.edge(a, d1, m[1]);
+    t.edge(a, d2, m[2]);
+    let mut p = proofs(RefreshConfig::default());
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    p.set_table(1, table);
+    assert!(close(p.entropy_for(&t.g, a), 160.0), "every move explored: the cheapest, above the leaf: {:?}", p.entropy_for(&t.g, a));
+    assert_entropy_invariants(&p, &t.g, &[a, d1, d2]);
+    // One more move, unexplored: White keeps its own estimate.
+    let u = t.pos(true, Status::Unknown, Some(700));
+    t.edge(a, u, m[3]);
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 1);
+    p.set_table(1, table);
+    assert!(close(p.entropy_for(&t.g, a), 80_000.0 / 900.0), "an unexplored move: the leaf: {:?}", p.entropy_for(&t.g, a));
+    assert_entropy_invariants(&p, &t.g, &[a, d1, d2, u]);
+    // Every move explored and none can win: +inf.
+    let mut t = T::new();
+    let a = t.pos(false, Status::Unknown, Some(900));
+    let d = t.pos(true, Status::Unknown, Some(300));
+    let r = t.pos(false, Status::Unknown, Some(-40));
+    t.edge(d, r, m[0]);
+    t.edge(a, d, m[1]);
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    assert_eq!(q.entropy_for(&t.g, a), Some(f64::INFINITY), "no winning try");
 }
