@@ -178,7 +178,7 @@ fn an_unmeasured_minimax_win_is_requested_and_measured() {
 /// A tablebase closure stays shut: nothing to search there.
 #[test]
 fn a_tablebase_closure_is_not_improvable() {
-    let (mut g, mut rules, root) = setup();
+    let (mut g, _rules, root) = setup();
     let mut c = g.core(root);
     c.set_status(Status::WhiteWin, Closure::Tb, Proof::Engine);
     c.mate_in = av2_model::record::NO_MATE;

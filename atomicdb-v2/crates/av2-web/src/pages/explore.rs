@@ -1096,7 +1096,7 @@ mod lost_to_move_tests {
     }
 
     /// A win as Eclipsia met it (3-Dec-2026): White to move, White wins.
-    fn won(closure: &str, mate_in: Option<i32>) -> ExplorerView {
+    fn won(closure: &str, mate_in: Option<u32>) -> ExplorerView {
         let mut e = lost(0);
         e.pos.fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into();
         e.pos.closure = Some(closure.into());
