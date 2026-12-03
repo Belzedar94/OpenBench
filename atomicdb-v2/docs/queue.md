@@ -809,3 +809,31 @@ Repair, on the service listener (loopback only), with files under
 
 A future `--pgdump` load must derive the ladder from `atomicdb_analysistask`
 (or run this backfill afterwards).
+
+## 18. The "improve distance" request (owner, 1-Dec-2026; extended 3-Dec-2026)
+
+On a proven win, a signed-in visitor may press "Improve mate distance" on the
+explorer: `RequestReq.improve` (the form field `improve=1`). The writer keeps
+the flag only with its switch on (`av2-server --improve-distance` or
+`AV2_IMPROVE_DISTANCE=1`, on in production); off, the request is a plain one.
+
+- **Where.** A win (`WHITE_WIN`/`BLACK_WIN`) that is not terminal and not a
+  tablebase closure, with a mate distance (a *measured* win, a shorter line
+  may replace it) or with none yet (an *unmeasured* win, a proven line gives
+  it one; Eclipsia, 3-Dec-2026: a MINIMAX win standing on 6-man WDL hits,
+  which give no distance). Page: `av2-web` `explore::improvable`; model:
+  `Core::improvable`; queue: `PosInfo::improvable` (in the tables' range a
+  worker answers with the tables, so the queue reads `tb_applicable`).
+- **Queue.** `request_improve`: one USER search at the next rung of the
+  position's ladder (the top rung again once it is spent, where a plain
+  request only walks below the position), at least `budget_for`, marked
+  `improve`; joins or revives the slot's task as a plain request does. The
+  lease keeps serving an `improve` task on a measured win (`serves_task`);
+  an unmeasured win is served to every USER task already.
+- **Landing.** `land_unmeasured`: only the mate lines act, on the children.
+  A PROVEN line measures a closed child of the winner's colour that has no
+  distance (MPV-4.1 `adopt_certified_line`: MATE_PV, AND/OR) and, with
+  `improve`, replaces a longer distance (`improve_with_line`). The climb's
+  distance refresh then gives the position (and its ancestors) a distance;
+  a winner to move whose own line was longer adopts the shorter one
+  (`adopt_shorter_own_line`). Status and closure kind never change.

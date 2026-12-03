@@ -54,6 +54,12 @@ impl PosInfo {
     pub fn measured_win(&self) -> bool {
         matches!(self.status, Status::WhiteWin | Status::BlackWin) && self.mate_in.is_some_and(|m| m > 0) && !self.tb_applicable
     }
+    /// What the "improve distance" request may search: a measured win, or
+    /// an unmeasured one, which a proven line can give a distance (Eclipsia,
+    /// 3-Dec-2026).
+    pub fn improvable(&self) -> bool {
+        self.measured_win() || self.unmeasured()
+    }
     /// What a USER request may be served on: an open position, or an
     /// unmeasured win.
     pub fn user_servable(&self) -> bool {
@@ -94,13 +100,14 @@ pub trait QueueEnv {
             || (source == crate::model::Source::User && matches!(s, Status::WhiteWin | Status::BlackWin) && self.pos(pos).unmeasured())
     }
     /// [`serves`](Self::serves) for a task, plus the "improve distance"
-    /// request: a user's task marked `improve` stays alive on a measured win.
+    /// request: a user's task marked `improve` stays alive on a measured win
+    /// (an unmeasured one is served to every user's task already).
     fn serves_task(&self, t: &crate::model::Task) -> bool {
         self.serves(t.pos, t.source)
             || (t.improve
                 && t.source == crate::model::Source::User
                 && matches!(self.status(t.pos), Status::WhiteWin | Status::BlackWin)
-                && self.pos(t.pos).measured_win())
+                && self.pos(t.pos).improvable())
     }
     /// Materialised out-edges `(move uci, child)` in edge order.
     fn children(&self, pos: u64) -> Vec<(String, u64)>;

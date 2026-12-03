@@ -167,7 +167,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     }
     let snapshot = g.core(p.pos);
     if snapshot.unmeasured() {
-        return land_unmeasured(g, p, env, climb, out, false);
+        // An "improve distance" search of it (Eclipsia, 3-Dec-2026) also
+        // lets a shorter proven line replace a measured child's distance.
+        return land_unmeasured(g, p, env, climb, out, p.improve);
     }
     if p.improve && snapshot.measured_win() {
         return land_unmeasured(g, p, env, climb, out, true);
