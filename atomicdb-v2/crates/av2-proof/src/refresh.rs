@@ -248,7 +248,7 @@ pub fn child_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, rows
 /// the child's value when it has one; else, for an attacker's move, the
 /// estimate from the move's own value ([`edge_estimate`]); for a defender's
 /// reply, the defender's fallback: the eval of the last line of its MultiPV
-/// analysis, else its best known value ([`ProofGraph::reply_fallback_cp`]).
+/// analysis, else its own search eval ([`ProofGraph::reply_fallback_cp`]).
 pub fn move_value<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,

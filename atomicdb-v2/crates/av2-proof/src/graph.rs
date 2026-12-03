@@ -47,7 +47,9 @@ pub trait ProofGraph {
     /// has valued (jean, 2-Dec): the eval of the LAST line of its current
     /// MultiPV analysis (anything outside the reported lines is no better
     /// for the defender than the worst line shown; a mate line carries its
-    /// mate-converted `eval_cp`), else its best known value.  White POV.
+    /// mate-converted `eval_cp`), else its own search eval, else its backed
+    /// value (never the backed value first: siblings' work moves it).
+    /// White POV.
     fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
         self.known_cp(id)
     }
@@ -121,7 +123,13 @@ impl<G: GraphRead + ?Sized> ProofGraph for G {
             .and_then(|e| self.blob(e.analysis))
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| last_line_cp(&v));
-        last.or_else(|| ProofGraph::known_cp(self, id))
+        // Without stored lines, the defender's OWN search eval, never its
+        // backed value first: work on sibling replies moves the backed value
+        // (down to a mate score once they are solved) and must not make an
+        // unexplored reply look cheap (jean, 3-Dec).  Backed only if the
+        // position has no eval of its own.
+        let c = self.core(id);
+        last.or((c.eval_cp != NO_CP).then_some(c.eval_cp as i32)).or_else(|| c.backed().map(i32::from))
     }
     #[inline]
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {

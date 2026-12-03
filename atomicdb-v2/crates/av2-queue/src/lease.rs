@@ -555,14 +555,23 @@ impl QueueState {
         }
         if replayed.is_none() && held.is_none() && !self.machine_at_lease_cap(&r.machine) {
             let ctx = ServeCtx::new(self, &r.account, &r.machine);
-            if !ctx.personal && self.sweep_take_share(now, env) {
+            // Community poll, 3-Dec-2026: the server's clear-wins re-searches
+            // (the sweep16 share) run only when no user request is waiting.
+            // "Waiting" = the normal order would hand THIS lease a USER row
+            // (same gates, deep cap honoured: a capped requester's deep row is
+            // served after server work anyway).  Only then is the share
+            // skipped, and its counter does not move, so the share is a
+            // fraction of the leases that had no user request to serve.
+            let normal = self.choose_pending(r, &ctx, env, true, false);
+            let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
+            if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
                 chosen = self.choose_pending(r, &ctx, env, true, true);
                 if chosen.is_none() {
                     self.sweep_note_waiting(false, now);
                 }
             }
             if chosen.is_none() {
-                chosen = self.choose_pending(r, &ctx, env, true, false);
+                chosen = normal;
             }
             if chosen.is_none() && !ctx.personal && r.max_budget.map(|m| m >= SERVER_PICKED_MIN_NODES).unwrap_or(true) {
                 let plan = refill.next_tasks(self, env, TASK_REFILL_COUNT, now);
