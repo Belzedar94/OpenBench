@@ -225,9 +225,12 @@ pub fn child_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, child: PosId, rows
     if hopeless(goal, g.known_cp(child)) {
         return Some(f64::INFINITY);
     }
-    match rows(child).filter(|r| r.expanded) {
+    let attacker = goal.is_or_node(node.black_to_move);
+    // A defender's row always holds its value (it combines its replies even
+    // before its move list is complete); an attacker's only once expanded.
+    match rows(child).filter(|r| r.expanded || !attacker) {
         Some(r) => code_value(r.h),
-        None => leaf_value(g, goal, child, goal.is_or_node(node.black_to_move)),
+        None => leaf_value(g, goal, child, attacker),
     }
 }
 
@@ -333,7 +336,29 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
     if !edges.iter().any(|e| own_search(g, e.child)) {
         return None;
     }
-    let vals = edges.iter().map(|e| reply_or_fallback(g, goal, false, &fallback, value_of(e.child)).unwrap_or(f64::INFINITY));
+    // Two replies reaching the same position count it once (a first step on
+    // transpositions; deeper ones still count once per path).
+    let mut seen: Vec<PosId> = Vec::with_capacity(edges.len());
+    let mut vals: Vec<f64> = Vec::with_capacity(edges.len());
+    for e in edges {
+        if seen.contains(&e.child) {
+            continue;
+        }
+        seen.push(e.child);
+        vals.push(reply_or_fallback(g, goal, false, &fallback, value_of(e.child)).unwrap_or(f64::INFINITY));
+    }
+    // bmanbj, 3-Dec: the sum runs over every legal reply, materialised or
+    // not, so queueing replies (which materialises their edges) cannot
+    // change it until one comes back searched.  An expanded position's
+    // edges are its whole move list; otherwise the missing replies count at
+    // the fallback, as unsearched ones do.
+    if !g.is_expanded(id)
+        && let Some(n) = g.fen_of(id).and_then(|f| entropy::legal_count(&f))
+        && n > edges.len()
+    {
+        let missing = reply_or_fallback(g, goal, false, &fallback, None).unwrap_or(f64::INFINITY);
+        vals.extend(std::iter::repeat_n(missing, n - edges.len()));
+    }
     Some(quantized(entropy::defender_bits(vals)))
 }
 
@@ -360,7 +385,8 @@ fn own_entropy_at<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &d
     }
     let mut edges = Vec::new();
     g.out_edges(id, &mut edges);
-    if !edges.is_empty() && g.is_expanded(id) {
+    let defender = !goal.is_or_node(node.black_to_move);
+    if !edges.is_empty() && (g.is_expanded(id) || defender) {
         return combine_value(g, goal, id, node, &edges, &|c| own_entropy_at(g, goal, c, rows, depth - 1));
     }
     child_value(g, goal, id, rows)
@@ -383,10 +409,11 @@ pub fn stored_entropy<G: ProofGraph + ?Sized>(
     if hopeless(goal, g.known_cp(id)) {
         return entropy::H_INF;
     }
-    if expanded {
+    let attacker = goal.is_or_node(node.black_to_move);
+    if expanded || (!attacker && !edges.is_empty()) {
         value_code(combine_value(g, goal, id, node, edges, &|c| child_value(g, goal, c, rows)))
     } else {
-        value_code(leaf_value(g, goal, id, goal.is_or_node(node.black_to_move)))
+        value_code(leaf_value(g, goal, id, attacker))
     }
 }
 /// PN-4.1 `compute_numbers`.
@@ -415,7 +442,8 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     if children.is_empty() || !g.is_expanded(id) {
         let annoyance = gate.full(|| g.gate_row(id));
         let ((pn, dn), why) = numbers::leaf_numbers(leaf_of(node), goal, None, annoyance, true);
-        let h = stored_entropy(g, goal, id, node, false, &[], &|c| child_row(c));
+        let edges: Vec<Edge> = children.iter().map(|e| Edge { child: e.child, mv: e.mv }).collect();
+        let h = stored_entropy(g, goal, id, node, false, &edges, &|c| child_row(c));
         return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, why);
     }
     let mut nums: Vec<(u64, u64)> = Vec::with_capacity(children.len());
@@ -798,12 +826,14 @@ fn entropy_pass<G: ProofGraph + ?Sized>(
             break;
         }
         let Some(row) = table.get(id) else { continue };
-        // Leaf rows and closed rows do not read their children.
-        if !row.expanded {
-            continue;
-        }
         let node = g.node(id);
         if node.status != Status::Unknown {
+            continue;
+        }
+        // An attacker's leaf row does not read its children; a defender's
+        // row always does (it combines its replies even before its move list
+        // is complete).
+        if !row.expanded && goal.is_or_node(node.black_to_move) {
             continue;
         }
         let v = visits.entry(id.0).or_insert(0);
@@ -816,7 +846,7 @@ fn entropy_pass<G: ProofGraph + ?Sized>(
         g.out_edges(id, &mut buf);
         let h = {
             let t: &ProofTable = table;
-            stored_entropy(g, goal, id, node, true, &buf, &|c| t.get(c))
+            stored_entropy(g, goal, id, node, row.expanded, &buf, &|c| t.get(c))
         };
         if h != row.h {
             table.set_h(id, h);

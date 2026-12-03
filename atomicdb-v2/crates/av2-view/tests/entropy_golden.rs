@@ -125,6 +125,7 @@ fn prod_probe() {
         eprintln!("{} to fetch", next.len());
         return;
     }
+    av2_proof::entropy::set_legal_count(|fen| av2_chess::legal_moves(fen).ok().map(|m| m.len()));
     let mut f = Fixture::new();
     let white_of = |fen: &str, v: Option<i32>| {
         let white = fen.split(' ').nth(1) != Some("b");

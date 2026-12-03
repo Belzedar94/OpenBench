@@ -489,8 +489,8 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   });
   // The explorer's move table by entropy or by value (the server's order).
   // By entropy, from the side to move (the table's data-entropy-sort):
-  // the attacker ascending, cheapest first, no estimate last; the defender
-  // descending, no estimate (the defence holds) first, cheap mates last.
+  // finite estimates first, the attacker ascending (cheapest first), the
+  // defender descending; then the infinite and the missing ones together.
   // Ties keep the server's (value) order.  Re-applied when the in-place
   // navigation swaps the table.
   function sortMoves() {
@@ -500,13 +500,15 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       var rows = Array.prototype.slice.call(tb.children, 1);
       rows.forEach(function (r, i) { if (!r.dataset.ord) r.dataset.ord = String(i); });
       var desc = tb.parentNode && tb.parentNode.getAttribute("data-entropy-sort") === "desc";
+      // jean, 3-Dec: finite estimates first (ascending for the attacker,
+      // descending for the defender), then the infinite and the missing
+      // ones together, tied, in the value order: a bad move must not sit
+      // on top only because the good ones are not explored yet.
       function key(r) {
         var v = r.getAttribute("data-est");
-        if (v === null) return [3, 0];
-        var n = v === "inf" ? Infinity : parseFloat(v);
-        if (isNaN(n)) n = Infinity;
-        if (desc) return n === Infinity ? [0, 0] : [1, -n];
-        return n === Infinity ? [1, 0] : [0, n];
+        var n = v === null || v === "inf" ? Infinity : parseFloat(v);
+        if (isNaN(n) || n === Infinity) return [1, 0];
+        return [0, desc ? -n : n];
       }
       // data-est is the value the cell shows (log10, one decimal), so two
       // rows that look tied are tied.  By value, rows of the same score (a
@@ -531,6 +533,11 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       });
       tb.dataset.sorted = mode;
       rows.forEach(function (r) { tb.appendChild(r); });
+      // jean, 3-Dec: sorted by entropy, the board's arrow follows the top
+      // row (a move with a finite estimate); by value, the server's arrow.
+      var top = mode === "est" && rows.length && key(rows[0])[0] === 0 ? rows[0].querySelector("[data-uci]") : null;
+      window.__av2ArrowMove = top ? top.getAttribute("data-uci") : "";
+      try { window.dispatchEvent(new CustomEvent("atomicdb-arrow-move")); } catch (_error) {}
     });
   }
   window.atomicdbSortMoves = sortMoves;
@@ -807,5 +814,7 @@ mod est_proof_settings_tests {
         assert!(COLUMNS_SCRIPT.contains("data-est") && COLUMNS_SCRIPT.contains("data-entropy-sort"));
         // By value, a run of equal scores is ordered by entropy.
         assert!(COLUMNS_SCRIPT.contains("data-score") && COLUMNS_SCRIPT.contains("group[r.dataset.ord]"));
+        // Sorted by entropy, the board's arrow follows the top row.
+        assert!(COLUMNS_SCRIPT.contains("__av2ArrowMove") && COLUMNS_SCRIPT.contains("atomicdb-arrow-move"));
     }
 }

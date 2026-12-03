@@ -1799,3 +1799,76 @@ fn a_white_position_takes_its_moves_once_all_are_explored() {
     q.set_table(1, table);
     assert_eq!(q.entropy_for(&t.g, a), Some(f64::INFINITY), "no winning try");
 }
+
+fn test_legal_count(fen: &str) -> Option<usize> {
+    (fen == AFTER_E4).then_some(20)
+}
+
+/// bmanbj, 3-Dec-2026: queueing replies must not change a Black position's
+/// entropy.  Its sum runs over every legal reply (20 after 1.e4), so the
+/// replies queueing materialises were already counted at the fallback.
+#[test]
+fn queueing_replies_leaves_the_sum_and_the_white_parent_unchanged() {
+    crate::entropy::set_legal_count(test_legal_count);
+    let mut t = T::new();
+    let m = moves20();
+    let w = t.pos(false, Status::Unknown, Some(900));
+    let d = t.pos_fen(Some(AFTER_E4), true, Status::Unknown, Some(1_000));
+    t.set_searched(d, true);
+    let r1 = t.pos(false, Status::Unknown, Some(1_600));
+    t.edge(w, d, m[0]);
+    t.edge(d, r1, m[1]);
+    // D's move list is not complete yet: only the searched reply exists.
+    let not_expanded = |t: &mut T, id: PosId| {
+        let mut c = t.g.core(id);
+        c.set_flag(av2_model::record::F_EXPANDED, false);
+        t.g.put_core(id, c).unwrap();
+    };
+    not_expanded(&mut t, d);
+    let value = |t: &T| {
+        let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+        let mut p = proofs(RefreshConfig::default());
+        p.set_table(1, table);
+        (p.entropy_for(&t.g, d), p.entropy_for(&t.g, w))
+    };
+    let (hd, hw) = value(&t);
+    // 1 searched reply at 50 bits + 19 others at the fallback (+1000: 80).
+    let want = crate::entropy::defender_bits(std::iter::once(50.0).chain(std::iter::repeat_n(80.0, 19)));
+    assert!(close(hd, want), "{hd:?} vs {want}");
+    assert_eq!(hw, hd, "White's only move: all explored, so its value");
+    // Ten replies are queued: their edges appear, nothing is searched.
+    for &mv in &m[2..12] {
+        let c = t.pos(false, Status::Unknown, None);
+        t.edge(d, c, mv);
+    }
+    not_expanded(&mut t, d);
+    assert_eq!(value(&t), (hd, hw), "queueing ten replies changes nothing");
+    // All twenty queued: the move list is complete.
+    for &mv in &m[12..20] {
+        let c = t.pos(false, Status::Unknown, None);
+        t.edge(d, c, mv);
+    }
+    let c = t.pos(false, Status::Unknown, None);
+    t.edge(d, c, Move::new(40, 50, 0));
+    assert_eq!(value(&t), (hd, hw), "the complete move list changes nothing either");
+}
+
+/// MoKy, 3-Dec-2026: two Black replies reaching the same White position
+/// count it once in the Black position's sum.
+#[test]
+fn a_same_level_transposition_counts_once() {
+    let mut t = T::new();
+    let m = moves20();
+    let w = t.pos(false, Status::Unknown, Some(900));
+    let d = t.pos(true, Status::Unknown, Some(1_000));
+    let shared = t.pos(false, Status::Unknown, Some(1_000)); // 80 bits
+    let other = t.pos(false, Status::Unknown, Some(1_000));
+    t.edge(w, d, m[0]);
+    t.edge(d, shared, m[1]);
+    t.edge(d, shared, m[2]);
+    t.edge(d, other, m[3]);
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+    let mut p = proofs(RefreshConfig::default());
+    p.set_table(1, table);
+    assert!(close(p.entropy_for(&t.g, d), 81.0), "2^80 + 2^80, not three terms: {:?}", p.entropy_for(&t.g, d));
+}
