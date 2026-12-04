@@ -275,9 +275,9 @@ pub fn find(meta: &MetaReader, reader: &Reader, store_dir: &Path, w: &Window) ->
         };
         // A position the graph does not have: nothing to land on.
         let Some(pos) = pos else { continue };
-        let Some((visits, analysis)) = reader.read(|v| {
-            (pos < v.len()).then(|| v.ext(PosId(pos)).map(|e| (e.visits, !e.analysis.is_none())).unwrap_or((0, false)))
-        }) else {
+        let Some((visits, analysis)) =
+            reader.read(|v| (pos < v.len()).then(|| v.ext(PosId(pos)).map(|e| (e.visits, !e.analysis.is_none())).unwrap_or((0, false))))
+        else {
             continue;
         };
         found.lost.push(Lost {
