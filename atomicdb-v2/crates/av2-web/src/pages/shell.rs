@@ -536,6 +536,16 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       // jean, 3-Dec: sorted by entropy, the board's arrow follows the top
       // row (a move with a finite estimate); by value, the server's arrow.
       var top = mode === "est" && rows.length && key(rows[0])[0] === 0 ? rows[0].querySelector("[data-uci]") : null;
+      // Torom, 4-Dec: by value, equal scores are ordered by entropy above,
+      // so when the server's arrow move ties with the top row the arrow
+      // follows the top row (else the top row and the arrow disagree).
+      if (mode === "eval" && rows.length) {
+        var board = document.querySelector("[data-best-move]");
+        var best = board ? board.getAttribute("data-best-move") : "";
+        var first = rows[0].querySelector("[data-uci]");
+        var bestRow = best ? rows.filter(function (r) { var u = r.querySelector("[data-uci]"); return u && u.getAttribute("data-uci") === best; })[0] : null;
+        if (first && bestRow && bestRow !== rows[0] && group[bestRow.dataset.ord] === group[rows[0].dataset.ord]) top = first;
+      }
       window.__av2ArrowMove = top ? top.getAttribute("data-uci") : "";
       try { window.dispatchEvent(new CustomEvent("atomicdb-arrow-move")); } catch (_error) {}
     });

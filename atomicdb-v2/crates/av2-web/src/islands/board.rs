@@ -140,9 +140,10 @@ mod client {
     }
 
     /// The arrow to draw: the move the sorted table puts on top when the
-    /// page sorts by entropy (`window.__av2ArrowMove`, set by shell.rs; empty
-    /// when it sorts by value), if it is a legal move here; else the
-    /// server's best move.
+    /// page sorts by entropy, or the top of the server's arrow's tie group
+    /// when it sorts by value (`window.__av2ArrowMove`, set by shell.rs;
+    /// empty otherwise), if it is a legal move here; else the server's best
+    /// move.
     fn shown_arrow(w: &web_sys::Window, p: &BoardData) -> String {
         js_sys::Reflect::get(w, &JsValue::from_str("__av2ArrowMove"))
             .ok()
