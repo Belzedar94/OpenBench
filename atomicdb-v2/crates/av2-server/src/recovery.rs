@@ -119,8 +119,29 @@ pub fn for_each_fact_frame(dir: &Path, after: u64, f: impl FnMut(u64, &[Fact])) 
 pub fn for_each_fact_frame_hooked(
     dir: &Path,
     after: u64,
-    mut before_read: impl FnMut(&Path),
+    before_read: impl FnMut(&Path),
     mut f: impl FnMut(u64, &[Fact]),
+) -> Result<(), String> {
+    for_each_raw_frame_hooked(dir, after, before_read, |seq, raw| {
+        let facts = av2_facts::decode_all(raw).map_err(|e| format!("facts of frame {seq}: {e}"))?;
+        f(seq, &facts);
+        Ok(())
+    })
+}
+
+/// [`for_each_fact_frame`] without decoding: `f` gets each frame's facts
+/// section as logged (`av2_facts::envelopes` walks it), for scans that look
+/// at a few kinds of fact over many frames.
+pub fn for_each_raw_frame(dir: &Path, after: u64, f: impl FnMut(u64, &[u8]) -> Result<(), String>) -> Result<(), String> {
+    for_each_raw_frame_hooked(dir, after, |_| {}, f)
+}
+
+/// [`for_each_raw_frame`] with the hook of [`for_each_fact_frame_hooked`].
+pub fn for_each_raw_frame_hooked(
+    dir: &Path,
+    after: u64,
+    mut before_read: impl FnMut(&Path),
+    mut f: impl FnMut(u64, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     const RETRIES: u32 = 8;
     let mut last = after;
@@ -171,8 +192,7 @@ pub fn for_each_fact_frame_hooked(
                     }
                     eprintln!("recovery: frames {} to {} are in neither log/ nor archive/", last + 1, fr.seq - 1);
                 }
-                let facts = av2_facts::decode_all(fr.facts).map_err(|e| format!("facts of frame {}: {e}", fr.seq))?;
-                f(fr.seq, &facts);
+                f(fr.seq, fr.facts)?;
                 last = fr.seq;
             }
         }

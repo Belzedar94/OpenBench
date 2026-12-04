@@ -154,13 +154,26 @@ claims`).
 
 Before the fix above, a restart lost the results accepted in about the last
 second before it: the task is `COMPLETED` with `nodes_searched > 0` in
-`meta.sqlite`, the position has no visit and no analysis, and the ladder
-counts the rung as bought, so the request door refuses the same budget
-(production: 3 tasks at the 18:00:30 restart, 1 at 08:49:21).  The repair
+`meta.sqlite`, the log has no `SEARCH_LANDED` for it, and the ladder counts
+the rung as bought, so the request door refuses the same budget
+(production, 1-4 Dec: 35 results, all within 2 s before a stop).  The repair
 re-lands each from the log (the submit's queue fact holds the whole result)
-through the production lander.  It reads only the projection's `task` rows
-completed inside the window (an index range), one graph record and one log
-segment per candidate.
+through the production lander.
+
+A task is a candidate only when the log has no landing record for it
+(`SEARCH_LANDED`, or `LANDING_FAILED`, which is settled) after its submit.
+The graph does not decide: a landing on a position that closed while the
+worker searched it (EXP-2.7, v1's `already-closed`) writes no visit and no
+analysis, only `time_invested`, which is what the explorer shows as
+"visits 0 · nodes 0 · 66.1s".  On 1-4 Dec about 4,600 USER results were
+such skipped landings (a sibling's or the parent's mate line had closed the
+position); re-landing one adds its time again.
+
+Cost: the projection's `task` rows completed inside the window (an index
+range), one forward read of the log from the segment before the oldest
+row's frame to the end (an archived day is about 150 segments; only opaque
+facts naming a landing are parsed), and one log segment per candidate.
+Calls are serialised.
 
 ```
 # 4-Dec-2026 17:55-18:05 UTC (around the 18:00:30 restart, if the journal is in UTC).
@@ -178,15 +191,17 @@ curl -s -X POST 'http://127.0.0.1:9187/admin/reland-lost?since_ms=1796406900000&
   `date -d '2026-12-04 17:55 UTC' +%s000`.
 - `limit` (default 500, at most 5000) caps the candidates per call; when a
   call stops early, `resume_since_ms` is the `since_ms` of the next call.
-- The answer: `found`, `scanned`, `relanded`, `failed`, `missing_result`
-  and one row per task (`task`, `pos`, `key`, `completed`, `budget`,
-  `nodes`, `requested_by`, `delivered_by`, `outcome`).  `outcome` is
+- The answer: `found`, `scanned`, `already_landed`, `landing_failed`,
+  `log_after` / `log_frames` (the log scan), `relanded`, `failed`,
+  `missing_result` and one row per task (`task`, `pos`, `key`,
+  `completed`, `budget`, `nodes`, `requested_by`, `delivered_by`, `visits`
+  and `analysis` as the graph has them now, `outcome`).  `outcome` is
   `would re-land` in a dry run, `re-landed`, `failed (logged
   LANDING_FAILED): ...` (the landing refused it, deterministic), or `no
   stored result at or before its frame` (the submit's frame was not found;
   not touched).
-- Idempotent: a re-landed position has its analysis, so the next call does
-  not list it again.
+- Idempotent: the re-landing logs its own `SEARCH_LANDED`, so the next call
+  counts the task in `already_landed` and does not list it again.
 
 ## 4. Install
 
