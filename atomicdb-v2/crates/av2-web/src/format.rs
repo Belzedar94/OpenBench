@@ -41,10 +41,13 @@ pub fn thousands_i(n: i64) -> String {
 }
 
 /// v1 `views._human`: `3322 -> '3,322'`, `108600000 -> '108.6M'`,
-/// `2400000000 -> '2.40B'`, trillions as `T`.
+/// `2400000000 -> '2.40B'`, trillions as `T`, quadrillions as `Q` (v2 only:
+/// the tree's engine-node total crossed 1000T on 4-Dec-2026).
 pub fn human(n: u64) -> String {
     let f = n as f64;
-    if n >= 1_000_000_000_000 {
+    if n >= 1_000_000_000_000_000 {
+        format!("{:.2}Q", f / 1e15)
+    } else if n >= 1_000_000_000_000 {
         format!("{:.2}T", f / 1e12)
     } else if n >= 1_000_000_000 {
         format!("{:.2}B", f / 1e9)
@@ -227,6 +230,9 @@ mod tests {
         assert_eq!(human(2_400_000_000), "2.40B");
         assert_eq!(human(12_776_005_537), "12.78B");
         assert_eq!(human(1_500_000_000_000), "1.50T");
+        assert_eq!(human(999_994_999_999_999), "999.99T");
+        assert_eq!(human(1_001_960_000_000_000), "1.00Q");
+        assert_eq!(human(12_345_000_000_000_000), "12.35Q");
         assert_eq!(human(0), "0");
     }
 
