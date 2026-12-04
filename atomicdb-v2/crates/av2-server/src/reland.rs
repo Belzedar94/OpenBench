@@ -13,11 +13,28 @@
 //! over (`av2_queue::protocol::claim_of`), and the production lander
 //! prepares and lands it.  The ladder then agrees with the graph again.
 //!
-//! It is cheap by construction: the candidates come from the projection's
-//! `task` table through its `(state, completed)` index, inside a completion
-//! window the operator passes; each candidate costs one ext read in the
-//! graph and one log segment read (the segment holding the task's last
-//! frame, `task.seq`).  Nothing walks the graph or the whole log.
+//! **What "never landed" means.**  Every landing logs a `SEARCH_LANDED` fact
+//! with its task (`pipeline.rs` `search`), also when it writes nothing but
+//! `time_invested`: a result for a position that closed while the worker
+//! searched it (EXP-2.7, v1's `already-closed`), a refused tablebase result.
+//! A claim that cannot land logs `LANDING_FAILED` instead.  A task is a
+//! candidate only when the log has neither for it after its submit.  The
+//! graph cannot tell: "no visit and no analysis" is also what a skipped
+//! landing leaves (1-4 Dec 2026: about 4,600 such USER results on positions
+//! a sibling's mate line had closed meanwhile, and only 31 truly lost ones,
+//! three of them on positions other searches had visited), and re-landing a
+//! landed result adds its `time_invested` (and, on an open position, its
+//! visit, nodes and pass) a second time.  So the repair is idempotent by
+//! construction: a re-landing logs its own `SEARCH_LANDED`, and the next
+//! call skips the task.  Calls are serialised.
+//!
+//! The candidates come from the projection's `task` table through its
+//! `(state, completed)` index, inside a completion window the operator
+//! passes.  The landing records come from one forward read of the log, from
+//! the segment before the one holding the oldest candidate's frame
+//! (`task.seq`) to the end (an archived segment is read once; only the
+//! envelopes of opaque facts that name a landing are parsed).  Each candidate
+//! then costs one log segment read (its claim).  Nothing walks the graph.
 //!
 //! `POST /admin/reland-lost?since_ms=A&until_ms=B` (loopback only) lists the
 //! candidates (dry run, the default); `&apply=1` re-lands them.  docs/ops.md
@@ -25,11 +42,13 @@
 
 use crate::Service;
 use crate::landing::{LandError, Lander};
-use crate::pipeline::{Ms, PipelineInput, PipelineOutput};
+use crate::pipeline::{LANDING_FAILED_FACT, Ms, PipelineInput, PipelineOutput};
 use av2_model::{GraphRead, PosId};
 use av2_projection::MetaReader;
 use av2_store::Reader;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The widest completion window one call may scan.
 pub const MAX_WINDOW_MS: i64 = 7 * 86_400_000;
@@ -40,7 +59,11 @@ pub const MIN_AGE_MS: i64 = 60_000;
 pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 5_000;
 
-/// A COMPLETED task with nodes searched whose position has no landed analysis.
+/// One call at a time: two concurrent calls would both re-land a task
+/// before either's `SEARCH_LANDED` is in the log.
+static ONE_CALL: Mutex<()> = Mutex::new(());
+
+/// A COMPLETED task with nodes searched whose landing the log never recorded.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Lost {
     pub task: u64,
@@ -54,6 +77,10 @@ pub struct Lost {
     pub nodes: u64,
     pub requested_by: String,
     pub delivered_by: String,
+    /// The position as the graph has it now (for the operator: other
+    /// searches may have visited it; it does not decide anything).
+    pub visits: i32,
+    pub analysis: bool,
 }
 
 /// What one call scans.
@@ -90,19 +117,88 @@ impl Window {
     }
 }
 
-/// No search landed on `pos`: no visit and no analysis (what a landing
-/// always writes).  A position the graph does not have counts as landed
-/// (nothing to land on).
-pub fn not_landed(reader: &Reader, pos: u64) -> bool {
-    reader.read(|v| {
-        if pos >= v.len() {
-            return false;
+/// How the log settled a task's landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// A `SEARCH_LANDED` fact (the landing ran, whatever it wrote).
+    Landed,
+    /// A `LANDING_FAILED` fact (deterministic: a retry gives the same answer).
+    Failed,
+}
+
+/// The store's log segments, archive and live (the live copy when both
+/// exist), as `(first frame, path)`, oldest first.
+fn segments(store_dir: &Path) -> Result<Vec<(u64, PathBuf)>, String> {
+    let mut segs: Vec<(u64, u8, PathBuf)> = Vec::new();
+    for (rank, d) in [(0u8, store_dir.join("log")), (1u8, store_dir.join("archive"))] {
+        if !d.is_dir() {
+            continue;
         }
-        match v.ext(PosId(pos)) {
-            None => true,
-            Some(e) => e.visits == 0 && e.analysis.is_none(),
+        let v = av2_store::log::scan(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        segs.extend(v.into_iter().map(|s| (s.first, rank, s.path)));
+    }
+    segs.sort();
+    segs.dedup_by_key(|s| s.0);
+    Ok(segs.into_iter().map(|(first, _, path)| (first, path)).collect())
+}
+
+/// The frame after which a scan for the landings of a task whose row last
+/// changed at frame `seq` must start: just before the segment that precedes
+/// the one holding `seq`.  [`stored_claim`] looks for the submit in those
+/// two segments, and a landing always follows its submit, so a scan from
+/// here sees every landing of a claim [`stored_claim`] can find.
+pub fn scan_floor(store_dir: &Path, seq: u64) -> Result<u64, String> {
+    let segs = segments(store_dir)?;
+    let Some(at) = segs.iter().rposition(|s| s.0 <= seq) else { return Ok(0) };
+    Ok(segs[at.saturating_sub(1)].0.saturating_sub(1))
+}
+
+/// The task a landing record names: `SEARCH_LANDED` / `LANDING_FAILED` as
+/// the pipeline logs them (`Fact::Opaque`, `{"kind": K, "data": {"task":
+/// N, ...}}`).  Not the typed `Fact::SearchLanded` (kind 4): despite its
+/// name it is the submit's payload, logged by the door with the COMPLETED
+/// row (`door.rs`, v1's `IngestJob`), before anything landed.
+fn landing_record(kind: u16, payload: &[u8]) -> Option<(u64, Settled)> {
+    const LANDED: &[u8] = br#"{"kind":"SEARCH_LANDED""#;
+    if kind != av2_facts::kind::OPAQUE {
+        return None;
+    }
+    let failed = format!(r#"{{"kind":"{LANDING_FAILED_FACT}""#);
+    let settled = if payload.starts_with(LANDED) {
+        Settled::Landed
+    } else if payload.starts_with(failed.as_bytes()) {
+        Settled::Failed
+    } else {
+        return None;
+    };
+    let v: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    v.get("data").and_then(|d| d.get("task")).and_then(serde_json::Value::as_u64).map(|t| (t, settled))
+}
+
+/// The landing records of `tasks` in the frames after `after`, and the
+/// number of frames read.  A task both landed and failed counts as landed.
+pub fn landing_records(store_dir: &Path, after: u64, tasks: &HashSet<u64>) -> Result<(HashMap<u64, Settled>, u64), String> {
+    let mut found: HashMap<u64, Settled> = HashMap::new();
+    let mut frames = 0u64;
+    if tasks.is_empty() {
+        return Ok((found, frames));
+    }
+    crate::recovery::for_each_raw_frame(store_dir, after, |seq, raw| {
+        frames += 1;
+        for e in av2_facts::envelopes(raw) {
+            let (kind, _, _, payload) = e.map_err(|e| format!("facts of frame {seq}: {e}"))?;
+            if let Some((task, settled)) = landing_record(kind, payload)
+                && tasks.contains(&task)
+            {
+                let s = found.entry(task).or_insert(settled);
+                if settled == Settled::Landed {
+                    *s = Settled::Landed;
+                }
+            }
         }
-    })
+        Ok(())
+    })?;
+    Ok((found, frames))
 }
 
 /// Most task rows one call reads from the projection.
@@ -114,19 +210,26 @@ pub struct Found {
     pub lost: Vec<Lost>,
     /// COMPLETED rows with nodes read from the window.
     pub scanned: usize,
+    /// Rows of the window the log shows landed (`SEARCH_LANDED`), and
+    /// failed (`LANDING_FAILED`): never re-landed.
+    pub landed: usize,
+    pub failed: usize,
+    /// The log scan: frames after `scan_after` were read, `frames` of them.
+    pub scan_after: u64,
+    pub frames: u64,
     /// Set when the call stopped early (`limit` candidates or [`MAX_ROWS`]
     /// rows): the completion time to pass as the next call's `since_ms`.
     pub resume_since_ms: Option<i64>,
 }
 
-/// The candidates of `w`, oldest completion first.
-pub fn find(meta: &MetaReader, reader: &Reader, w: &Window) -> Result<Found, String> {
+/// The candidates of `w`, oldest completion first: COMPLETED rows with nodes
+/// whose landing the log in `store_dir` never recorded.
+pub fn find(meta: &MetaReader, reader: &Reader, store_dir: &Path, w: &Window) -> Result<Found, String> {
     if w.until_ms < w.since_ms {
         return Ok(Found::default());
     }
     type Row = (i64, Option<i64>, Option<String>, i64, i64, i64, i64, String, String);
-    // `task_state_done (state, completed)`: an index range, not a scan.  The
-    // rows that need no re-land are filtered after the read.
+    // `task_state_done (state, completed)`: an index range, not a scan.
     let rows: Vec<Row> = meta
         .with(|c| {
             c.prepare_cached(
@@ -141,8 +244,24 @@ pub fn find(meta: &MetaReader, reader: &Reader, w: &Window) -> Result<Found, Str
         })
         .map_err(|e| format!("meta.sqlite task: {e}"))?;
     let mut found = Found { resume_since_ms: (rows.len() >= MAX_ROWS).then(|| rows.last().map(|r| r.3)).flatten(), ..Found::default() };
+    let Some(oldest) = rows.iter().map(|r| r.4.max(0) as u64).min() else { return Ok(found) };
+    found.scan_after = scan_floor(store_dir, oldest)?;
+    let ids: HashSet<u64> = rows.iter().map(|r| r.0 as u64).collect();
+    let (records, frames) = landing_records(store_dir, found.scan_after, &ids)?;
+    found.frames = frames;
     for (id, pos, key, completed, seq, budget, nodes, requested_by, delivered_by) in rows {
         found.scanned += 1;
+        match records.get(&(id as u64)) {
+            Some(Settled::Landed) => {
+                found.landed += 1;
+                continue;
+            }
+            Some(Settled::Failed) => {
+                found.failed += 1;
+                continue;
+            }
+            None => {}
+        }
         if found.lost.len() >= w.limit {
             found.resume_since_ms = Some(completed);
             break;
@@ -154,10 +273,13 @@ pub fn find(meta: &MetaReader, reader: &Reader, w: &Window) -> Result<Found, Str
                 reader.read(|v| v.lookup(&fp)).map(|p| p.0)
             }),
         };
+        // A position the graph does not have: nothing to land on.
         let Some(pos) = pos else { continue };
-        if !not_landed(reader, pos) {
+        let Some((visits, analysis)) =
+            reader.read(|v| (pos < v.len()).then(|| v.ext(PosId(pos)).map(|e| (e.visits, !e.analysis.is_none())).unwrap_or((0, false))))
+        else {
             continue;
-        }
+        };
         found.lost.push(Lost {
             task: id as u64,
             pos,
@@ -168,6 +290,8 @@ pub fn find(meta: &MetaReader, reader: &Reader, w: &Window) -> Result<Found, Str
             nodes: nodes.max(0) as u64,
             requested_by,
             delivered_by,
+            visits,
+            analysis,
         });
     }
     Ok(found)
@@ -179,25 +303,23 @@ pub fn find(meta: &MetaReader, reader: &Reader, w: &Window) -> Result<Found, Str
 /// (the row's last change) and in the one before, at or before `seq`.
 /// `None` when it is not there.
 pub fn stored_claim(store_dir: &Path, seq: u64, task: u64) -> Result<Option<av2_queue::Claim>, String> {
+    Ok(stored_claim_at(store_dir, seq, task)?.map(|(_, c)| c))
+}
+
+/// [`stored_claim`] with the frame of the submit.
+pub fn stored_claim_at(store_dir: &Path, seq: u64, task: u64) -> Result<Option<(u64, av2_queue::Claim)>, String> {
     use av2_queue::{Delta, Input, TState};
-    let mut segs: Vec<(u64, u8, std::path::PathBuf)> = Vec::new();
-    for (rank, d) in [(0u8, store_dir.join("log")), (1u8, store_dir.join("archive"))] {
-        if !d.is_dir() {
-            continue;
-        }
-        let v = av2_store::log::scan(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-        segs.extend(v.into_iter().map(|s| (s.first, rank, s.path)));
-    }
-    // One entry per first frame (the live copy if both exist), oldest first.
-    segs.sort();
-    segs.dedup_by_key(|s| s.0);
+    let segs = segments(store_dir)?;
     let Some(at) = segs.iter().rposition(|s| s.0 <= seq) else { return Ok(None) };
-    for (_, _, path) in segs[at.saturating_sub(1)..=at].iter().rev() {
+    for (_, path) in segs[at.saturating_sub(1)..=at].iter().rev() {
         let r = match av2_store::log::read_segment(path) {
             Ok(r) => r,
-            // Moved to the archive by a checkpoint meanwhile: the archive's
-            // copy is in the list too.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Moved to the archive by a checkpoint meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let first = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()).unwrap_or("");
+                let archived = store_dir.join("archive").join(format!("{first}.seg.zst"));
+                av2_store::log::read_segment(&archived).map_err(|e| format!("{}: {e}", archived.display()))?
+            }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         for &(off, len) in r.frames.iter().rev() {
@@ -218,7 +340,7 @@ pub fn stored_claim(store_dir: &Path, seq: u64, task: u64) -> Result<Option<av2_
                     _ => None,
                 });
                 if let Some(t) = row {
-                    return Ok(Some(av2_queue::protocol::claim_of(t, &req)));
+                    return Ok(Some((fr.seq, av2_queue::protocol::claim_of(t, &req))));
                 }
             }
         }
@@ -238,11 +360,12 @@ pub fn admin(
 ) -> Result<serde_json::Value, (u16, String)> {
     let w = Window::from_query(query, now).map_err(|e| (400, e))?;
     let apply = query.split('&').any(|kv| kv == "apply=1");
-    let found = find(meta, &svc.reader(), &w).map_err(|e| (500, e))?;
+    let _one = ONE_CALL.lock().unwrap_or_else(|e| e.into_inner());
+    let found = find(meta, &svc.reader(), store_dir, &w).map_err(|e| (500, e))?;
     let mut rows = Vec::with_capacity(found.lost.len());
     let (mut relanded, mut failed, mut missing) = (0u64, 0u64, 0u64);
     for l in &found.lost {
-        let claim = stored_claim(store_dir, l.seq, l.task);
+        let claim = stored_claim_at(store_dir, l.seq, l.task);
         let outcome = match (&claim, apply) {
             (Err(e), _) => {
                 missing += 1;
@@ -252,8 +375,15 @@ pub fn admin(
                 missing += 1;
                 "no stored result at or before its frame".to_string()
             }
+            // Cannot happen (the scan starts before both segments
+            // `stored_claim` reads), checked all the same: a submit older
+            // than the scan could have a landing the scan did not see.
+            (Ok(Some((at, _))), _) if *at <= found.scan_after => {
+                missing += 1;
+                format!("submit at frame {at}, before the landing scan (after {}): not re-landed", found.scan_after)
+            }
             (Ok(Some(_)), false) => "would re-land".to_string(),
-            (Ok(Some(c)), true) => match lander.land_or_fail(svc, c, now) {
+            (Ok(Some((_, c))), true) => match lander.land_or_fail(svc, c, now) {
                 Ok(_) => {
                     relanded += 1;
                     "re-landed".to_string()
@@ -278,6 +408,10 @@ pub fn admin(
         "until_ms": w.until_ms,
         "limit": w.limit,
         "scanned": found.scanned,
+        "already_landed": found.landed,
+        "landing_failed": found.failed,
+        "log_after": found.scan_after,
+        "log_frames": found.frames,
         "resume_since_ms": found.resume_since_ms,
         "found": found.lost.len(),
         "relanded": relanded,
@@ -285,4 +419,28 @@ pub fn admin(
         "missing_result": missing,
         "tasks": rows,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landing_records_are_read_from_the_logged_shapes() {
+        let opaque = |kind: &str, data: serde_json::Value| {
+            av2_facts::Fact::Opaque(av2_facts::Opaque { kind: kind.into(), data: av2_facts::RawJson(data.to_string()) })
+        };
+        let facts = [
+            opaque("SEARCH_LANDED", serde_json::json!({"position": "ab", "task": 7, "lines": [], "elapsed": 1.5})),
+            opaque(LANDING_FAILED_FACT, serde_json::json!({"task": 8, "position": "cd", "error": "x"})),
+            opaque("SEARCH_LANDED", serde_json::json!({"position": "ef", "task": null})),
+            opaque("NODE_CLOSED", serde_json::json!({"task": 9})),
+            opaque(crate::pipeline::LANDING_ACCEPTED_FACT, serde_json::json!({"claim": {"task": 10}, "now": 0})),
+            // The door's submit record: accepted, not landed.
+            av2_facts::Fact::SearchLanded(av2_facts::SearchLanded { task: 11, position: "gh".into(), ..Default::default() }),
+        ];
+        let raw = av2_facts::encode_all(&facts);
+        let got: Vec<_> = av2_facts::envelopes(&raw).map(|e| e.unwrap()).filter_map(|(k, _, _, p)| landing_record(k, p)).collect();
+        assert_eq!(got, vec![(7, Settled::Landed), (8, Settled::Failed)]);
+    }
 }

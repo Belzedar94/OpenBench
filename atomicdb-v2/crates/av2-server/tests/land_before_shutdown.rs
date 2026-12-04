@@ -51,23 +51,29 @@ fn queue(svc: &Svc, input: Input) -> Output {
 fn accept_through_the_door(svc: &Svc, t0: i64) -> (u64, u64) {
     let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
     svc.submit_wait(PipelineInput::Door(Box::new(Door::Create { now: t0, new, campaign: None, moves: Vec::new() }))).unwrap();
-    let r = queue(svc, Input::Request(RequestReq { now: t0 + 1_000, account: "alice".into(), pos: 0, ..Default::default() }));
+    accept_another(svc, t0, "alice", "tok-1")
+}
+
+/// A request of the start position by `account`, its lease and its accepted
+/// submit through the worker door.  Nothing lands it.
+fn accept_another(svc: &Svc, t0: i64, account: &str, token: &str) -> (u64, u64) {
+    let r = queue(svc, Input::Request(RequestReq { now: t0 + 1_000, account: account.into(), pos: 0, ..Default::default() }));
     assert!(matches!(r, Output::Request(_)), "{r:?}");
     let lease = LeaseReq {
         now: t0 + 2_000,
-        account: "alice".into(),
+        account: account.into(),
         machine: "box".into(),
         build: av2_queue::consts::LEASE_TOKEN_BUILD,
-        token: "tok-1".into(),
+        token: token.into(),
         ..Default::default()
     };
     let Output::Lease(LeaseOut::Task { grant }) = queue(svc, Input::Lease(lease)) else { panic!("no lease") };
     let req = SubmitReq {
         now: t0 + 3_000,
-        account: "alice".into(),
+        account: account.into(),
         machine: "box".into(),
         task: grant.id,
-        token: "tok-1".into(),
+        token: token.into(),
         nodes: grant.budget,
         elapsed: 7.5,
         lines: LINES.into(),
@@ -84,6 +90,20 @@ fn accept_through_the_door(svc: &Svc, t0: i64) -> (u64, u64) {
 
 fn landed(svc: &Svc) -> (i32, Option<i16>) {
     svc.reader().read(|v| (v.ext(PosId(0)).map(|e| e.visits).unwrap_or(0), v.core(PosId(0)).eval()))
+}
+
+fn time_invested(svc: &Svc) -> f64 {
+    svc.reader().read(|v| v.ext(PosId(0)).map(|e| e.time_invested).unwrap_or(0.0))
+}
+
+/// A writer and its projection on a fresh store under `d`.
+fn start_with_projection(d: &std::path::Path) -> (Arc<Svc>, Projection, std::path::PathBuf) {
+    let db = d.join("store");
+    let svc = start(Store::create(&db, cfg()).unwrap());
+    let mut pcfg = ProjectionConfig::new(d.join("meta.sqlite"), db.clone());
+    pcfg.poll = Duration::from_millis(5);
+    let projection = Projection::start(pcfg, svc.reader()).unwrap();
+    (svc, projection, db)
 }
 
 #[test]
@@ -113,25 +133,16 @@ fn a_door_submit_stopped_before_its_landing_lands_after_the_restart() {
 }
 
 /// A result lost before the door's fix: COMPLETED, nothing landed, nothing
-/// pending (the fact is removed from the log by hand: a `LANDING_FAILED`
-/// for the task takes it out of `PendingLandings`, as the old door's
-/// missing fact did).  The repair lists it in a dry run, re-lands it from
-/// the submit's queue fact, and finds nothing afterwards.
+/// pending (accepted, then nobody landed it: the old door left no fact for
+/// recovery, and recovery is not run here).  The repair lists it in a dry
+/// run, re-lands it from the submit's queue fact, and finds nothing
+/// afterwards, however often it runs.
 #[test]
 fn the_repair_relands_a_completed_task_with_nothing_landed() {
     let d = tempfile::tempdir().unwrap();
-    let db = d.path().join("store");
-    let meta = d.path().join("meta.sqlite");
-    let svc = start(Store::create(&db, cfg()).unwrap());
-    let mut pcfg = ProjectionConfig::new(meta, db.clone());
-    pcfg.poll = Duration::from_millis(5);
-    let projection = Projection::start(pcfg, svc.reader()).unwrap();
+    let (svc, projection, db) = start_with_projection(d.path());
     let (task, seq) = accept_through_the_door(&svc, NOW);
-    // Out of recovery's sight, like a submit accepted by the old door.
-    let gone = PipelineInput::LandingFailed { now: NOW + 4_000, task, pos: PosId(0), error: "lost in a restart".into() };
-    let ack = svc.submit_wait(gone).unwrap();
-    assert!(projection.wait_for(ack.seq, Duration::from_secs(10)), "{:?}", projection.status());
-    assert!(PendingLandings::rebuild(&db, None).unwrap().claims().is_empty());
+    assert!(projection.wait_for(seq, Duration::from_secs(10)), "{:?}", projection.status());
 
     let reader = projection.reader();
     let lander = Lander::new(svc.reader());
@@ -149,7 +160,7 @@ fn the_repair_relands_a_completed_task_with_nothing_landed() {
 
     // Dry run: listed, not landed.
     let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &window, now).unwrap();
-    assert_eq!((v["dry_run"].as_bool(), v["found"].as_u64()), (Some(true), Some(1)), "{v}");
+    assert_eq!((v["dry_run"].as_bool(), v["found"].as_u64(), v["already_landed"].as_u64()), (Some(true), Some(1), Some(0)), "{v}");
     assert_eq!(v["tasks"][0]["task"].as_u64(), Some(task));
     assert_eq!(v["tasks"][0]["outcome"], "would re-land");
     assert_eq!(landed(&svc).0, 0, "a dry run lands nothing");
@@ -158,16 +169,97 @@ fn the_repair_relands_a_completed_task_with_nothing_landed() {
     let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &format!("{window}&apply=1"), now).unwrap();
     assert_eq!((v["relanded"].as_u64(), v["failed"].as_u64()), (Some(1), Some(0)), "{v}");
     assert_eq!(landed(&svc), (1, Some(40)));
+    assert_eq!(time_invested(&svc), 7.5);
 
-    // Nothing left to repair, however often it runs.
-    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &format!("{window}&apply=1"), now).unwrap();
-    assert_eq!(v["found"], 0, "{v}");
+    // Nothing left to repair, however often it runs: the re-landing's own
+    // SEARCH_LANDED settles the task.
+    for _ in 0..2 {
+        let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &format!("{window}&apply=1"), now).unwrap();
+        assert_eq!((v["found"].as_u64(), v["already_landed"].as_u64()), (Some(0), Some(1)), "{v}");
+    }
     assert_eq!(landed(&svc).0, 1, "landed once");
+    assert_eq!(time_invested(&svc), 7.5, "its time counted once");
 
     // Bad windows are refused.
     for q in ["until_ms=5", "since_ms=10&until_ms=5", &format!("since_ms=0&until_ms={}", 8 * 86_400_000_i64)] {
         assert_eq!(av2_server::reland::admin(&svc, &lander, &reader, &db, q, now).unwrap_err().0, 400, "{q}");
     }
+    drop(projection);
+    drop(svc.shutdown());
+}
+
+/// Production, 1-4 Dec 2026: a result whose landing ran but wrote no visit
+/// and no analysis (the position closed while the worker searched it, so
+/// the landing only added `time_invested`, EXP-2.7) looked lost to a test on
+/// the graph, and re-landing it added its time again (66.1 s -> 132.1 s).
+/// The landing record decides: such a task is never a candidate.  The
+/// landing is relayed here as the pipeline logs it, without its graph
+/// writes, which is the state a skipped landing leaves.
+#[test]
+fn the_repair_never_relands_a_landing_that_wrote_no_visit() {
+    let d = tempfile::tempdir().unwrap();
+    let (svc, projection, db) = start_with_projection(d.path());
+    let (task, _) = accept_through_the_door(&svc, NOW);
+    let skipped = av2_facts::Fact::Opaque(av2_facts::Opaque {
+        kind: "SEARCH_LANDED".into(),
+        data: av2_facts::RawJson(serde_json::json!({"position": "x", "task": task, "elapsed": 7.5, "lines": []}).to_string()),
+    });
+    let ack = svc.submit_wait(PipelineInput::Facts(vec![skipped])).unwrap();
+    assert!(projection.wait_for(ack.seq, Duration::from_secs(10)), "{:?}", projection.status());
+    assert_eq!(landed(&svc), (0, None), "no visit, no analysis: what a skipped landing leaves");
+
+    let (reader, lander) = (projection.reader(), Lander::new(svc.reader()));
+    let window = format!("since_ms={}&until_ms={}&apply=1", NOW, NOW + 60_000);
+    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &window, NOW + 3_600_000).unwrap();
+    assert_eq!((v["found"].as_u64(), v["already_landed"].as_u64(), v["relanded"].as_u64()), (Some(0), Some(1), Some(0)), "{v}");
+    assert_eq!((landed(&svc), time_invested(&svc)), ((0, None), 0.0), "nothing landed twice");
+
+    drop(projection);
+    drop(svc.shutdown());
+
+    // A failed landing is settled too: re-landing would fail the same way.
+    let d = tempfile::tempdir().unwrap();
+    let (svc, projection, db) = start_with_projection(d.path());
+    let (task, _) = accept_through_the_door(&svc, NOW);
+    let ack = svc.submit_wait(PipelineInput::LandingFailed { now: NOW + 4_000, task, pos: PosId(0), error: "refused".into() }).unwrap();
+    assert!(projection.wait_for(ack.seq, Duration::from_secs(10)), "{:?}", projection.status());
+    let (reader, lander) = (projection.reader(), Lander::new(svc.reader()));
+    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &window, NOW + 3_600_000).unwrap();
+    assert_eq!((v["found"].as_u64(), v["landing_failed"].as_u64(), v["relanded"].as_u64()), (Some(0), Some(1), Some(0)), "{v}");
+    assert_eq!(landed(&svc), (0, None));
+    drop(projection);
+    drop(svc.shutdown());
+}
+
+/// Production, 1-4 Dec 2026: three of the 31 results lost in restarts were
+/// on positions other searches had visited, so "no visit and no analysis"
+/// missed them.  A lost result is found whatever the graph holds.
+#[test]
+fn the_repair_finds_a_lost_result_on_a_visited_position() {
+    let d = tempfile::tempdir().unwrap();
+    let (svc, projection, db) = start_with_projection(d.path());
+    let lander = Lander::new(svc.reader());
+    // A first search lands as usual.
+    let (first, seq) = accept_through_the_door(&svc, NOW);
+    let claim = av2_server::reland::stored_claim(&db, seq, first).unwrap().unwrap();
+    lander.land_or_fail(&svc, &claim, NOW + 3_500).unwrap();
+    assert_eq!(landed(&svc), (1, Some(40)));
+    // A second one is accepted and lost.
+    let (lost, seq) = accept_another(&svc, NOW + 10_000, "bob", "tok-2");
+    assert!(projection.wait_for(seq, Duration::from_secs(10)), "{:?}", projection.status());
+
+    let reader = projection.reader();
+    let window = format!("since_ms={}&until_ms={}", NOW, NOW + 60_000);
+    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &window, NOW + 3_600_000).unwrap();
+    assert_eq!((v["found"].as_u64(), v["already_landed"].as_u64()), (Some(1), Some(1)), "{v}");
+    assert_eq!((v["tasks"][0]["task"].as_u64(), v["tasks"][0]["visits"].as_i64()), (Some(lost), Some(1)), "{v}");
+
+    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &format!("{window}&apply=1"), NOW + 3_600_000).unwrap();
+    assert_eq!(v["relanded"].as_u64(), Some(1), "{v}");
+    assert_eq!((landed(&svc).0, time_invested(&svc)), (2, 15.0), "both searches counted once each");
+    let v = av2_server::reland::admin(&svc, &lander, &reader, &db, &format!("{window}&apply=1"), NOW + 3_600_000).unwrap();
+    assert_eq!((v["found"].as_u64(), v["already_landed"].as_u64()), (Some(0), Some(2)), "{v}");
+    assert_eq!(landed(&svc).0, 2);
     drop(projection);
     drop(svc.shutdown());
 }
