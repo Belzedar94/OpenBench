@@ -201,6 +201,35 @@ pub fn parse_release(raw: Option<&str>, caller: &str) -> Result<Vec<ReleaseEntry
 
 // ------------------------------------------------------------ writer side
 
+/// The claim an accepted submit hands to the landing: the task row as
+/// `submit` left it (COMPLETED, `nodes_searched` already clamped, Q-2.42)
+/// and the request.  The repair of lost landings rebuilds a claim the same
+/// way from the submit's queue fact (the input and the row's delta).
+pub fn claim_of(t: &Task, r: &SubmitReq) -> Claim {
+    Claim {
+        task: t.id,
+        pos: t.pos,
+        budget: t.budget,
+        multipv: t.multipv,
+        source: t.source,
+        arm: t.arm.clone(),
+        requested_by: t.requested_by.clone(),
+        also: t.also.clone(),
+        then_verify: t.then_verify,
+        improve: t.improve,
+        lines: r.lines.clone(),
+        nodes: t.nodes_searched,
+        elapsed: r.elapsed,
+        machine: r.machine.clone(),
+        username: r.account.clone(),
+        tb_wdl: r.tb_wdl,
+        tb_dtz: r.tb_dtz,
+        restricted: r.restricted,
+        engine_sha: r.engine_sha.clone(),
+        net_sha: r.net_sha.clone(),
+    }
+}
+
 impl QueueState {
     /// Q-2.32..Q-2.34.
     pub(crate) fn heartbeat(&mut self, r: &HeartbeatReq) -> HeartbeatOut {
@@ -268,29 +297,7 @@ impl QueueState {
             t.engine_sha = r.engine_sha.clone();
             t.net_sha = r.net_sha.clone();
         });
-        let t = &self.tasks[&r.task];
-        let claim = Claim {
-            task: t.id,
-            pos: t.pos,
-            budget: t.budget,
-            multipv: t.multipv,
-            source: t.source,
-            arm: t.arm.clone(),
-            requested_by: t.requested_by.clone(),
-            also: t.also.clone(),
-            then_verify: t.then_verify,
-            improve: t.improve,
-            lines: r.lines.clone(),
-            nodes,
-            elapsed: r.elapsed,
-            machine: r.machine.clone(),
-            username: r.account.clone(),
-            tb_wdl: r.tb_wdl,
-            tb_dtz: r.tb_dtz,
-            restricted: r.restricted,
-            engine_sha: r.engine_sha.clone(),
-            net_sha: r.net_sha.clone(),
-        };
+        let claim = claim_of(&self.tasks[&r.task], r);
         // Q-2.45: only an existing ping of (machine, account) is stamped.
         if let Some(p) = self.ping_mut_existing(&r.machine, &r.account) {
             p.tasks_done += 1;

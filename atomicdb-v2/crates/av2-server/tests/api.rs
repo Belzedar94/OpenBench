@@ -373,6 +373,40 @@ fn an_accepted_submit_logs_the_form_for_the_rollback() {
     assert!(!l.payload.0.contains(PASSWORD));
 }
 
+/// A stop right after a worker's result was accepted (production,
+/// 4-Dec-2026): `api/submit` through the HTTP layer, then at once what
+/// SIGTERM does (`Drain::wait`).  The drain returns only once the result
+/// has landed, and a submit after the drain began is refused with a 503
+/// (nothing written; the worker retries it after the restart).
+#[test]
+fn a_stop_after_an_accepted_submit_waits_for_its_landing() {
+    use av2_server::api::landing::{Drain, LanderLandings, Landings};
+    let mut hold: Option<(Arc<Drain>, Arc<LanderLandings>)> = None;
+    let s = server_with(false, |st, _| {
+        let l = Arc::new(LanderLandings::start(st.svc.clone(), av2_server::landing::Lander::new(st.reader.clone()), 1));
+        st.landings = l.clone();
+        hold = Some((st.drain.clone(), l));
+    });
+    let (drain, landings) = hold.unwrap();
+    let mut transport = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let mut transcript = Vec::new();
+    let verdicts = scenarios::run_all(&mut transport, &settings(false), &["lease-heartbeat-submit".to_string()], &mut transcript);
+    assert!(verdicts.iter().all(|v| v.passed), "{verdicts:?}");
+    let r = drain.wait(&*landings, Duration::from_secs(60));
+    assert!(r.drained, "{r:?}");
+    assert_eq!(landings.outstanding(), 0);
+    assert_eq!(landings.landed.load(std::sync::atomic::Ordering::SeqCst), 1, "the accepted result landed before the drain returned");
+    // The log agrees: nothing accepted is left for a restart to re-land.
+    assert!(av2_server::recovery::PendingLandings::rebuild(&s.db, None).unwrap().claims().is_empty());
+    // A submit once the drain began: refused before the writer.
+    let form: Vec<(String, String)> = [("username", USER), ("password", PASSWORD), ("task_id", "1"), ("lines", "[]")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let resp = transport.send(&Request::post("/atomicdb/api/submit", form)).unwrap();
+    assert_eq!(resp.status, 503, "{}", resp.text());
+}
+
 /// `api/request-children` end to end: a FEN the tree does not have is
 /// seeded, every move becomes a node with its edge (Click without completing
 /// the parent, then one Complete marks the parent expanded), each child gets

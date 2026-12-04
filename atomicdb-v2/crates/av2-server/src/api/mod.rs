@@ -207,6 +207,8 @@ pub struct ApiState {
     pub sessions: Arc<dyn django::Sessions>,
     pub gate: GateFiles,
     pub landings: Arc<dyn landing::Landings>,
+    /// The shutdown drain: `api/submit` takes a pass, SIGTERM begins it.
+    pub drain: Arc<landing::Drain>,
     pub queue: SharedQueue,
     pub projection: Arc<dyn Projection>,
     /// `api/map/v1`: the published move-tree snapshot (`--map-snapshot`).
@@ -255,6 +257,7 @@ impl ApiState {
             sessions: Arc::new(django::Nobody),
             gate: GateFiles::new(av2_queue::gate::DEFAULT_POLICY_FILE, av2_queue::gate::DEFAULT_ENGINES_DIR),
             landings: Arc::new(landing::RecordOnly::new(1024)),
+            drain: Default::default(),
             queue,
             projection: Arc::new(NoProjection),
             map: None,

@@ -33,7 +33,8 @@ serde_json.workspace = true
 serde.workspace = true
 # The website in the same binary (`--web ADDR`, docs/web.md).
 av2-web = { path = "../av2-web", optional = true, default-features = false, features = ["store"] }
-tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync"] }
+# `signal` + `macros`: the SIGTERM drain of `av2-server` (main.rs `spawn_shutdown`).
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "signal", "macros"] }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 # The read-side rules: the API, and the opening catalogue and route replay
 # of the people door's moderation (moderation.rs).

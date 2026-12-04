@@ -1182,6 +1182,19 @@ impl PipelineRules {
 pub const LANDING_ACCEPTED_FACT: &str = "landing_accepted.v1";
 pub const LANDING_FAILED_FACT: &str = "LANDING_FAILED";
 
+/// The [`LANDING_ACCEPTED_FACT`] of an accepted submit.  Every path that
+/// accepts a submit must log it in the same frame as the COMPLETED row:
+/// the frame that makes the task COMPLETED is then also the one that makes
+/// its landing replayable (`recovery::PendingLandings`), so a stop between
+/// the acknowledgement and the landing never leaves a COMPLETED task with
+/// nothing landed.
+pub fn landing_accepted_fact(claim: &av2_queue::Claim, now: Ms) -> Fact {
+    Fact::Opaque(av2_facts::Opaque {
+        kind: LANDING_ACCEPTED_FACT.into(),
+        data: av2_facts::RawJson(serde_json::json!({"claim": claim, "now": now}).to_string()),
+    })
+}
+
 impl Rules for PipelineRules {
     type Input = PipelineInput;
     type Output = PipelineOutput;
@@ -1226,10 +1239,7 @@ impl Rules for PipelineRules {
                     // An accepted submit: what recovery re-lands if the
                     // process stops before the landing commits.
                     if let av2_queue::Output::Submit(av2_queue::SubmitOut::Accepted { claim }) = &o {
-                        facts.push(Fact::Opaque(av2_facts::Opaque {
-                            kind: LANDING_ACCEPTED_FACT.into(),
-                            data: av2_facts::RawJson(serde_json::json!({"claim": claim, "now": q.now()}).to_string()),
-                        }));
+                        facts.push(landing_accepted_fact(claim, q.now()));
                     }
                     PipelineOutput::Queue(o)
                 }

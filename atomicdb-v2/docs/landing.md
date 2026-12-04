@@ -372,6 +372,15 @@ already carry the log's CRC.
   tables, TB-trusted list) before the landing threads and the listener
   start. With `--no-land` or without `--api` the claims stay pending (logged)
   until a start that lands.
+  **4-Dec-2026:** the worker submit door (`door.rs` `api_submit`, the path
+  `api/submit` actually takes: `PipelineInput::Api(DoorInput::Submit)`) did
+  not log `landing_accepted.v1` (only `PipelineInput::Queue(Submit)` did, the
+  path the tests used), so recovery still never saw a production submit and
+  every restart lost the results accepted in its last second.  The door now
+  logs it (`pipeline::landing_accepted_fact`, test
+  `tests/land_before_shutdown.rs`), SIGTERM drains the landers before the
+  exit (docs/ops.md 3.2), and `POST /admin/reland-lost` re-lands the results
+  lost before the fix (docs/ops.md 3.3).
 - **A submit is never applied twice.** `SEARCH_LANDED` is in the landing's
   own frame, so a landing is either wholly durable (and no longer pending) or
   not at all. A worker that retries a submit whose 200 it lost gets the

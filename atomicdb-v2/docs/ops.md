@@ -106,6 +106,7 @@ connection, at most 16 at once):
 | `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
 | `POST /admin/trust-add?username=NAME[&note=TEXT]` | adds NAME to the trusted accounts (REV-2.1, the closure trust gate); loopback peers only; see below |
 | `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
+| `POST /admin/reland-lost?since_ms=A&until_ms=B[&limit=N][&apply=1]` | lists (dry run) or re-lands COMPLETED results that never landed; loopback peers only; needs `--meta`; section 3.3 |
 
 ### 3.1 The trusted accounts
 
@@ -134,6 +135,58 @@ curl -s -X POST 'http://127.0.0.1:9187/admin/trust-remove?username=NAME'
   projection's `meta.sqlite` follows it. The lander reads the same people
   tables at every preparation, so the next landing prepared after the
   answer is judged with the new list.
+
+### 3.2 Stop and restart (SIGTERM drain)
+
+`systemctl stop|restart atomicdb-v2` sends SIGTERM.  The service then
+refuses new worker submits with `503 {"error":"server restarting, retry"}`
+(`Retry-After: 5`; nothing is written, the worker retries the same result
+after the restart), waits for the submits in flight and for every accepted
+result to land, and exits 0.  The wait is bounded by `--drain-secs`
+(default 20 s, inside the unit's `TimeoutStopSec=60`); the journal says
+`drained in N s` or `drain deadline ...`.  A result still unlanded at the
+deadline, or lost to a crash or `kill -9`, is not lost either: the frame
+that accepted it also logged it for recovery (`landing_accepted.v1`), and
+the next start re-lands it before the API serves (`re-landed N accepted
+claims`).
+
+### 3.3 Re-landing lost results (one-off, 4-Dec-2026)
+
+Before the fix above, a restart lost the results accepted in about the last
+second before it: the task is `COMPLETED` with `nodes_searched > 0` in
+`meta.sqlite`, the position has no visit and no analysis, and the ladder
+counts the rung as bought, so the request door refuses the same budget
+(production: 3 tasks at the 18:00:30 restart, 1 at 08:49:21).  The repair
+re-lands each from the log (the submit's queue fact holds the whole result)
+through the production lander.  It reads only the projection's `task` rows
+completed inside the window (an index range), one graph record and one log
+segment per candidate.
+
+```
+# 4-Dec-2026 17:55-18:05 UTC (around the 18:00:30 restart, if the journal is in UTC).
+# 1. Dry run (the default): list the candidates, change nothing.
+curl -s -X POST 'http://127.0.0.1:9187/admin/reland-lost?since_ms=1796406900000&until_ms=1796407500000' | jq .
+# 2. Re-land them.
+curl -s -X POST 'http://127.0.0.1:9187/admin/reland-lost?since_ms=1796406900000&until_ms=1796407500000&apply=1' | jq .
+```
+
+- `since_ms` / `until_ms`: completion times in Unix milliseconds (the
+  `completed` column), both required; at most 7 days apart.  `until_ms` is
+  pulled back to one minute before now (a younger result may still be on its
+  way to the landers).  Take a few minutes around each restart from the
+  journal (`journalctl -u atomicdb-v2 | grep -E 'Stopping|Started'`), e.g.
+  `date -d '2026-12-04 17:55 UTC' +%s000`.
+- `limit` (default 500, at most 5000) caps the candidates per call; when a
+  call stops early, `resume_since_ms` is the `since_ms` of the next call.
+- The answer: `found`, `scanned`, `relanded`, `failed`, `missing_result`
+  and one row per task (`task`, `pos`, `key`, `completed`, `budget`,
+  `nodes`, `requested_by`, `delivered_by`, `outcome`).  `outcome` is
+  `would re-land` in a dry run, `re-landed`, `failed (logged
+  LANDING_FAILED): ...` (the landing refused it, deterministic), or `no
+  stored result at or before its frame` (the submit's frame was not found;
+  not touched).
+- Idempotent: a re-landed position has its analysis, so the next call does
+  not list it again.
 
 ## 4. Install
 
