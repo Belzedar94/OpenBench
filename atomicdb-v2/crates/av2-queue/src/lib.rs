@@ -27,6 +27,7 @@ pub mod config;
 pub mod consts;
 pub mod descent;
 pub mod env;
+pub mod eta;
 pub mod fact;
 pub mod frontier;
 pub mod gate;

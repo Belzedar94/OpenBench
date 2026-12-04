@@ -241,6 +241,9 @@ pub struct ApiState {
     /// `QueueEnv::request_queue_cap` reads).  `None`: every account gets
     /// `REQUEST_QUEUE_MAX`, as the writer without people tables would.
     pub people: Option<crate::people::SharedPeople>,
+    /// `my-queue`'s places in the visitor queue (`av2_queue::eta`): one merge
+    /// of the service order per 20 s at most, shared by every call.
+    pub places: Arc<av2_queue::eta::PlacesCache>,
 }
 
 impl ApiState {
@@ -268,6 +271,7 @@ impl ApiState {
             pages: None,
             proofs: None,
             people: None,
+            places: Default::default(),
         }
     }
 

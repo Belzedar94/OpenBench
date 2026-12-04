@@ -660,15 +660,43 @@ GET with a session, or POST with script credentials. 401
 (POST); non-GET/POST: repo 405 `{"error": "GET or POST only"}`, production
 `my-queue` 401 (section 0).
 
-my-queue: `{"account": str, "tasks": [...], "total_own": int, "total_backed": int, "page": int, "total_pages": int, "max_queue_tasks": int}`, at most 200 rows (by default), LEASED first,
+my-queue: `{"account": str, "tasks": [...], "total_own": int, "total_backed": int, "page": int, "total_pages": int, "max_queue_tasks": int, "starts_last_10_min": int}`, at most 200 rows (by default), LEASED first,
 then normal before background, `queue_seq`, id; then the requests the
 account backed. Row: `task_id` int, `position` key, `fen`, `budget_nodes`,
 `state` (`PENDING`/`LEASED`), `queue_seq` int, `priority` (`low`/`normal`),
 `backed` bool, `moves` (comma separated UCI, `""` when none), `bump` and
 `cancel` (`/atomicdb/api/queue-bump/<id>/`, `/atomicdb/api/queue-cancel/<id>/`,
-or `null` on backed rows).
+or `null` on backed rows), then (v2 only, added 4-Dec-2026, after `cancel`)
+`ahead` (int or null), `eta_seconds` (int or null) and `eta` (str).
 
-`max_queue_tasks` (v2 only, added 3-Dec-2026; last key) is the most PENDING
+Estimated time (v2 only, added 4-Dec-2026; v1's `live_request._wait_text` /
+`_seconds_left`, lost with the move to v2 and restored; `av2_queue::eta`).
+It is an estimate, never a promise. On a PENDING row, `ahead` is the number
+of PENDING USER requests served before it (`queue_ahead_pair`, the same
+place the pages show as `#ahead+1`), or `null` when the row is outside the
+band the workers serve (a closed position); `eta_seconds` is
+`ahead * 600 / starts_last_10_min`, the wait before a worker takes it. On a
+LEASED row `ahead` is `null` and `eta_seconds` is
+`(budget_nodes - elapsed * nps) / nps` with `elapsed` the time since the lease
+and `nps` the last speed the slot's heartbeat reported, only when that speed
+is at most 180 s old (0 once the clock says the budget is spent).
+`eta_seconds` is `null` when `starts_last_10_min < 20` (PENDING), without a
+fresh speed (LEASED), or when it would exceed 21600 (6 h, a broken reading
+rather than a long wait). `eta` words it: `unknown` (null), `under a minute`
+(< 60 s), `~N min` (rounded, under 120 min), else `~N h` (rounded).
+`starts_last_10_min` (last key) is the pace: USER tasks leased in the last
+10 minutes, a range read of the served index (v1 counted completions over the
+same window; leases are the rate the waiting rows leave the queue). The
+place moves when another account queues (fair share), so the estimate can
+grow between calls.
+
+The places are cached (v1 kept each one 20 s, `queue_ahead_pair`): the
+service order is merged at most once per 20 s (`PLACES_TTL`), shared by every
+call, and a place is read as the place at that merge minus the USER tasks
+leased since. A request made after the last merge has `ahead` `null` (and
+`eta` `unknown`) for up to 20 s; a page with no PENDING row never merges.
+
+`max_queue_tasks` (v2 only, added 3-Dec-2026) is the most PENDING
 requests this account may have queued at once, as the queue decides it at
 the time of the call (Q-5.10 `_account_queue_full`; the request doors answer
 429 `queue-full-account` once the account holds that many): `50000` for an

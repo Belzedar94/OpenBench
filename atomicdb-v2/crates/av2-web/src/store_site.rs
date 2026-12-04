@@ -143,6 +143,9 @@ pub struct StoreSite {
     background: bool,
     /// The line labels of positions (see [`StoreSite::label_cached`]).
     labels: std::sync::Mutex<LabelCache>,
+    /// The places in the visitor queue (`av2_queue::eta`): one merge of the
+    /// service order per 20 s at most, shared by every page.
+    places: av2_queue::eta::PlacesCache,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -209,6 +212,7 @@ impl StoreSite {
             live: live::Live::default(),
             background: true,
             labels: Default::default(),
+            places: Default::default(),
         }
     }
 
@@ -634,16 +638,31 @@ impl StoreSite {
                     ..Default::default()
                 }
             };
+            // The estimate (`av2_queue::eta`): the places from the shared cache
+            // (one merge per 20 s at most, never for a list with nothing
+            // waiting), the pace read once.
+            let places = q.as_ref().filter(|_| !lists.pending.is_empty()).and_then(|q| {
+                self.places.get(now_ms, || q.state.queue_places(now_ms, &env)).map(|p| (p.served_since(&q.state, now_ms), p))
+            });
+            let ahead = |id: u64| places.as_ref().and_then(|(since, p)| p.ahead(id, *since));
+            let starts = q.as_ref().map(|q| q.state.user_starts_since(now_ms, av2_queue::eta::WAIT_RATE_WINDOW)).unwrap_or(0);
             let leased = lists
                 .leased
                 .iter()
-                .map(|t| ProfileTask { machine: t.machine.clone(), since: ago(t.leased_at), quiet: t.quiet(now_ms), ..base(t) })
+                .map(|t| ProfileTask {
+                    machine: t.machine.clone(),
+                    since: ago(t.leased_at),
+                    quiet: t.quiet(now_ms),
+                    eta_secs: q.as_ref().and_then(|q| q.state.task(t.id).and_then(|task| q.state.run_estimate(task, now_ms))),
+                    ..base(t)
+                })
                 .collect();
             let pending = lists
                 .pending
                 .iter()
                 .map(|t| ProfileTask {
-                    place: q.as_ref().and_then(|q| q.state.queue_ahead(t.id, now_ms, &env)).map(|(ahead, _)| ahead as u32 + 1),
+                    place: ahead(t.id).map(|a| a as u32 + 1),
+                    eta_secs: ahead(t.id).and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)),
                     when: ago(Some(t.request_time())),
                     backers: t.backers,
                     background: t.background,
@@ -1058,7 +1077,13 @@ impl SiteRead for StoreSite {
                     let nodes = crate::format::human(t.budget);
                     match (t.state, t.machine.as_str()) {
                         (TState::Leased, m) if !m.is_empty() => {
-                            LiveRequest { text: format!("Searching now on {m} \u{b7} {nodes} nodes"), chip: "hot".into() }
+                            // The countdown only when the slot's speed is fresh
+                            // (`av2_queue::eta`): an unknown here is noise.
+                            let left = q
+                                .run_estimate(t, now_ms())
+                                .map(|s| format!(" \u{b7} est. {} left", crate::format::eta(Some(s))))
+                                .unwrap_or_default();
+                            LiveRequest { text: format!("Searching now on {m} \u{b7} {nodes} nodes{left}"), chip: "hot".into() }
                         }
                         _ => LiveRequest { text: format!("Waiting for a worker \u{b7} {nodes} nodes"), chip: "cold".into() },
                     }
@@ -1156,6 +1181,16 @@ impl SiteRead for StoreSite {
         if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {
             v.fleet_nodes_last_hour = n;
         }
+        // The estimate (`av2_queue::eta`): two counter reads, no scan.
+        let now = now_ms();
+        v.pace = self.queue_read(|q| {
+            let (starts, waiting) = (q.user_starts_since(now, av2_queue::eta::WAIT_RATE_WINDOW), q.user_pending_count());
+            QueuePace {
+                starts: starts as u64,
+                waiting: waiting as u64,
+                tail_secs: av2_queue::eta::wait_secs(waiting, starts, av2_queue::eta::WAIT_RATE_WINDOW),
+            }
+        });
         if let (Some(m), Some(queue)) = (&self.meta, &self.queue) {
             v.rows = self.queue_rows(m, queue);
         }
@@ -1363,10 +1398,14 @@ impl SiteRead for StoreSite {
                     if t.quiet {
                         s.push_str(" \u{b7} no recent heartbeat");
                     }
+                    if let Some(left) = t.eta_secs {
+                        s.push_str(&format!(" \u{b7} est. {} left", crate::format::eta(Some(left))));
+                    }
                     s
                 }
                 1 => {
                     let mut s = format!("{} nodes", crate::format::human(t.budget));
+                    s.push_str(&format!(" \u{b7} est. wait {}", crate::format::eta(t.eta_secs)));
                     if !t.opening.is_empty() {
                         s.push_str(&format!(" \u{b7} {}", t.opening));
                     }
@@ -1596,6 +1635,10 @@ impl SiteRead for StoreSite {
                 // v1 `request_ladder_state`: the first rung above what this
                 // position completed.
                 let due = LADDER[..3].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[2]);
+                // The cheap lookup first (the position's live rows, an index
+                // read): the place is only looked up when the visitor has a
+                // waiting request here, and then from the shared cache (one
+                // merge of the service order per 20 s at most).
                 let live = q.live_tasks_of(id.0);
                 let first = live.first().map(|t| (t.id, t.state));
                 let own = live
@@ -1604,8 +1647,15 @@ impl SiteRead for StoreSite {
                     .map(|t| {
                         let said = first == Some((t.id, TState::Pending));
                         let env = av2_queue::GraphEnv::new(v);
-                        let place = if said { None } else { q.queue_ahead(t.id, now, &env).map(|(ahead, _)| ahead as u32 + 1) };
-                        OwnRequest { task_id: t.id, can_move: q.front_of_own_queue(t.id).is_some(), place, backers: t.also.len() as u32 }
+                        let ahead = self.places.get(now, || q.queue_places(now, &env)).and_then(|p| p.ahead(t.id, p.served_since(q, now)));
+                        let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
+                        OwnRequest {
+                            task_id: t.id,
+                            can_move: q.front_of_own_queue(t.id).is_some(),
+                            place,
+                            backers: t.also.len() as u32,
+                            wait_secs: ahead.and_then(|a| q.wait_estimate(a, now)),
+                        }
                     });
                 Some(ViewerExplorer {
                     // `Profile.enabled` is the accounts' half of v1 `may_choose`
@@ -1662,6 +1712,14 @@ mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
     use std::collections::HashMap;
+
+    /// The pages word an estimate without the queue crate: the same words.
+    #[test]
+    fn the_estimate_words_match_the_queue_crate() {
+        for s in [None, Some(0), Some(59), Some(60), Some(89), Some(90), Some(7_169), Some(7_170), Some(10_799), Some(21_600)] {
+            assert_eq!(crate::format::eta(s), av2_queue::eta::eta_text(s), "{s:?}");
+        }
+    }
 
     /// A store with the start position and its children, two of them valued.
     fn store() -> (av2_store::Store, std::path::PathBuf) {

@@ -880,9 +880,32 @@ fn account_of(st: &ApiState, req: &Req) -> Result<String, Resp> {
     }
 }
 
-fn task_row(t: &av2_queue::Task, g: &dyn GraphRead, backed: bool) -> Json {
+/// The estimate of one my-queue row (`av2_queue::eta`): a waiting row's
+/// place and the wait before a worker takes it, a running row's time left.
+#[derive(Clone, Copy, Default)]
+struct RowEta {
+    ahead: Option<usize>,
+    secs: Option<u64>,
+}
+
+/// `places`: the cached merge (`None` while the first one is computed
+/// elsewhere) and the requests served since it; `starts`: the pace, both
+/// read once per call.
+fn row_eta(q: &QueueState, t: &av2_queue::Task, places: Option<(&av2_queue::eta::Places, usize)>, starts: usize, now: i64) -> RowEta {
+    match t.state {
+        TState::Pending => {
+            let ahead = places.and_then(|(p, since)| p.ahead(t.id, since));
+            RowEta { ahead, secs: ahead.and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)) }
+        }
+        TState::Leased => RowEta { ahead: None, secs: q.run_estimate(t, now) },
+        _ => RowEta::default(),
+    }
+}
+
+fn task_row(t: &av2_queue::Task, g: &dyn GraphRead, backed: bool, eta: RowEta) -> Json {
     let fen = g.fen(PosId(t.pos)).unwrap_or_default();
     let key = Key::of_canonical_fen(&fen).to_hex();
+    let int = |v: Option<u64>| v.map(|n| Json::Int(i64::try_from(n).unwrap_or(i64::MAX))).unwrap_or(Json::Null);
     obj(vec![
         ("task_id", Json::Int(t.id as i64)),
         ("position", Json::str(key)),
@@ -895,6 +918,9 @@ fn task_row(t: &av2_queue::Task, g: &dyn GraphRead, backed: bool) -> Json {
         ("moves", Json::str(t.route.clone())),
         ("bump", if backed { Json::Null } else { Json::str(format!("/atomicdb/api/queue-bump/{}/", t.id)) }),
         ("cancel", if backed { Json::Null } else { Json::str(format!("/atomicdb/api/queue-cancel/{}/", t.id)) }),
+        ("ahead", int(eta.ahead.map(|a| a as u64))),
+        ("eta_seconds", int(eta.secs)),
+        ("eta", Json::str(av2_queue::eta::eta_text(eta.secs))),
     ])
 }
 
@@ -919,9 +945,19 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
     // the default limit: v1's 200 rows, byte for byte).
     backed.sort_by_key(|t| t.id);
     backed.truncate(if offset == 0 { limit.saturating_sub(own.len()) } else { 0 });
-    let rows = st
-        .reader
-        .read(|g| own.iter().map(|t| task_row(t, g, false)).chain(backed.iter().map(|t| task_row(t, g, true))).collect::<Vec<_>>());
+    let now = st.now();
+    let starts = q.state.user_starts_since(now, av2_queue::eta::WAIT_RATE_WINDOW);
+    let rows = st.reader.read(|g| {
+        // The places come from the shared cache: one merge of the service
+        // order per `PLACES_TTL` at most, under this read guard of the copy;
+        // a page without waiting rows never asks for it.
+        let any_waiting = own.iter().chain(backed.iter()).any(|t| t.state == TState::Pending);
+        let places = any_waiting.then(|| st.places.get(now, || q.state.queue_places(now, &GraphEnv::new(g)))).flatten();
+        let since = places.as_ref().map(|p| p.served_since(&q.state, now)).unwrap_or(0);
+        let places = places.as_deref().map(|p| (p, since));
+        let row = |t: &av2_queue::Task, backed: bool| task_row(t, g, backed, row_eta(&q.state, t, places, starts, now));
+        own.iter().map(|t| row(t, false)).chain(backed.iter().map(|t| row(t, true))).collect::<Vec<_>>()
+    });
     let cap = account_queue_cap(st, &account);
     let (page, total_pages) = my_queue_pages(offset, limit, total_own);
     Resp::json(
@@ -934,6 +970,7 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
             ("page", Json::Int(i64::try_from(page).unwrap_or(i64::MAX))),
             ("total_pages", Json::Int(total_pages as i64)),
             ("max_queue_tasks", Json::Int(cap as i64)),
+            ("starts_last_10_min", Json::Int(starts as i64)),
         ]),
     )
 }

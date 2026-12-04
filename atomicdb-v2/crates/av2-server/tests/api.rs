@@ -158,7 +158,7 @@ fn headers_csrf_and_unknown_urls() {
         (
             200,
             format!(
-                r#"{{"account": "{USER}", "tasks": [], "total_own": 0, "total_backed": 0, "page": 1, "total_pages": 0, "max_queue_tasks": 10000}}"#
+                r#"{{"account": "{USER}", "tasks": [], "total_own": 0, "total_backed": 0, "page": 1, "total_pages": 0, "max_queue_tasks": 10000, "starts_last_10_min": 0}}"#
             )
         )
     );
@@ -209,12 +209,53 @@ fn my_queue_reports_the_account_cap() {
     assert_eq!(cap_of(&mut t, TRUSTED_USER), serde_json::json!(av2_queue::consts::REQUEST_QUEUE_MAX));
 }
 
+/// `my-queue`'s places come from a shared merge kept `PLACES_TTL` (v1's 20 s
+/// cache): a request made after that merge has no place (`ahead` null) until
+/// the next one, instead of a merge of the service order on every call.
+#[test]
+fn my_queue_places_are_cached() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let request = |t: &mut HttpTransport, fen: &str| {
+        let form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert!(r.status == 200 && r.text().contains(r#""status": "queued""#), "{}", r.text());
+    };
+    let rows_when = |t: &mut HttpTransport, n: usize| -> Vec<serde_json::Value> {
+        for _ in 0..100 {
+            let form = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+            let r = t.send(&Request::post("/atomicdb/api/my-queue/", form)).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+            if v["total_own"].as_u64().unwrap() as usize >= n {
+                return v["tasks"].as_array().unwrap().clone();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the copy never showed {n} requests");
+    };
+    request(&mut t, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    let first = rows_when(&mut t, 1);
+    assert_eq!(first[0]["ahead"], 0, "{first:?}");
+    let first_id = first[0]["task_id"].clone();
+    request(&mut t, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    let both = rows_when(&mut t, 2);
+    for r in &both {
+        if r["task_id"] == first_id {
+            assert_eq!(r["ahead"], 0, "{r}");
+        } else {
+            assert_eq!((&r["ahead"], &r["eta"]), (&serde_json::Value::Null, &serde_json::json!("unknown")), "newer than the merge: {r}");
+        }
+    }
+}
+
 /// `my-queue` paging: `total_own` counts every live own task whatever the
 /// page, `offset`/`limit` walk the own list in its usual order, a page past
 /// the end is empty, and `limit=0` answers only the totals.
 #[test]
 fn my_queue_pages_the_own_tasks() {
-    let s = server(false);
+    // A zero ttl: every call merges, so the places follow the published copy
+    // while the test waits for it (production keeps a merge 20 s).
+    let s = server_with(false, |st, _| st.places = Arc::new(av2_queue::eta::PlacesCache::new(0)));
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
     let fens = [
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -254,6 +295,21 @@ fn my_queue_pages_the_own_tasks() {
     assert_eq!(all["total_backed"], 0);
     let every = ids(&all);
     assert_eq!(every.len(), total, "the default page holds them all (under 200)");
+    // The estimate (av2_queue::eta): every waiting row has its place in the
+    // visitor queue, distinct and starting at 0; with no measured pace (no
+    // start in the last ten minutes) the time is unknown, never invented.
+    assert_eq!(all["starts_last_10_min"], 0);
+    let mut places: Vec<u64> =
+        all["tasks"].as_array().unwrap().iter().map(|r| r["ahead"].as_u64().expect("a waiting row's place")).collect();
+    places.sort();
+    assert_eq!(places, (0..total as u64).collect::<Vec<_>>(), "{all}");
+    for r in all["tasks"].as_array().unwrap() {
+        assert_eq!(
+            (&r["state"], &r["eta_seconds"], &r["eta"]),
+            (&serde_json::json!("PENDING"), &serde_json::Value::Null, &serde_json::json!("unknown")),
+            "{r}"
+        );
+    }
     assert_eq!(ids(&page(&mut t, &[("limit", "5000")])), every);
     assert_eq!(ids(&page(&mut t, &[("limit", "99999")])), every, "limit is clamped, not refused");
     let mid = page(&mut t, &[("offset", "1"), ("limit", "2")]);

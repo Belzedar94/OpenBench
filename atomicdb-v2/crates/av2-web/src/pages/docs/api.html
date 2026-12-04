@@ -512,6 +512,21 @@ button does:</p>
   form, <code>limit</code> up to 5000), page through your own requests; the
   answer says <code>page</code> and <code>total_pages</code>. The requests
   you back are listed on the first page only.</li>
+<li>Each row carries an <strong>estimated time</strong>, an estimate and not
+  a promise. On a waiting row, <code>ahead</code> is how many visitor
+  requests are served before it (<code>null</code> when it is outside the
+  band the workers serve right now) and <code>eta_seconds</code> the estimated
+  wait before a worker takes it: <code>ahead</code> divided by the pace, the
+  visitor requests the workers started in the last 10 minutes (the answer's
+  <code>starts_last_10_min</code>). On a running row <code>eta_seconds</code>
+  is the time the search has left at the worker's last reported speed.
+  <code>eta_seconds</code> is <code>null</code> when there is nothing to
+  measure it with (fewer than 20 starts in 10 minutes, or no fresh speed) or
+  when it would pass 6 hours; <code>eta</code> words it (<code>~12 min</code>,
+  <code>~3 h</code>, <code>under a minute</code>, <code>unknown</code>). The
+  place moves when other accounts queue, so the estimate moves with it.
+  Places are refreshed every 20 seconds, so a request made in the last 20
+  seconds can show <code>ahead</code> <code>null</code> until then.</li>
 <li>Moving a request to the front puts it at the front of its own level: a
   low request moves ahead of your other low ones, still behind your normal
   ones.</li>

@@ -396,6 +396,7 @@ impl SiteRead for FixtureSite {
             ingest_oldest_seconds: None,
             propagation_backlog: 0,
             fleet_nodes_last_hour: self.site.queue.fleet_nodes_last_hour,
+            pace: None,
         }
     }
 
@@ -494,7 +495,7 @@ impl SiteRead for FixtureSite {
             may_choose: is_staff,
             due: 512_000_000,
             completed_max: Some(128_000_000),
-            own: mine.then_some(OwnRequest { task_id: 4242, can_move: true, place: Some(3), backers: 1 }),
+            own: mine.then_some(OwnRequest { task_id: 4242, can_move: true, place: Some(3), backers: 1, wait_secs: Some(90) }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
         }
     }

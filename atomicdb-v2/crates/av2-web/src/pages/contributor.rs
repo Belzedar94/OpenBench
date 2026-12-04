@@ -315,10 +315,13 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
                     if q.quiet {
                         tail.push_str(" \u{b7} no recent heartbeat");
                     }
+                    let left = q.eta_secs.map(|s| {
+                        view! { " \u{b7} "<span title=crate::format::ETA_LEFT_TITLE>{format!("est. {} left", crate::format::eta(Some(s)))}</span> }
+                    });
                     view! {
                         <li><span class="chip hot"></span>" "
                             <a class="qline" href=play_href(&q.key, &q.play) title=q.full.clone()>{q.san.clone()}</a>" "
-                            <span class="contrib-when">{format!("\u{a0}{} nodes on ", human(q.budget))}<b>{q.machine.clone()}</b>{tail}</span></li>
+                            <span class="contrib-when">{format!("\u{a0}{} nodes on ", human(q.budget))}<b>{q.machine.clone()}</b>{tail}{left}</span></li>
                     }
                 })
                 .collect_view();
@@ -334,6 +337,9 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
                     let place = match q.place {
                         Some(p) => view! { <span class="t" title="Place in the visitor queue: how many requests are served before this one">{format!("#{p}")}</span> }.into_any(),
                         None => view! { <span class="t" title="No place yet: this request is outside the band the workers serve right now">"\u{2013}"</span> }.into_any(),
+                    };
+                    let wait = view! {
+                        " \u{b7} "<span title=crate::format::ETA_WAIT_TITLE>{format!("est. wait {}", crate::format::eta(q.eta_secs))}</span>
                     };
                     let opening = (!q.opening.is_empty()).then(|| view! { " \u{b7} "<span title="Last named Atomic opening on this line">{q.opening.clone()}</span> });
                     let when = (!q.when.is_empty()).then(|| format!(" \u{b7} asked {}", q.when));
@@ -359,7 +365,7 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
                     view! {
                         <li>{place}" "
                             <a class="qline" href=play_href(&q.key, &q.play) title=q.full.clone()>{q.san.clone()}</a>" "
-                            <span class="contrib-when">{format!("\u{a0}{} nodes", human(q.budget))}{opening}{when}{backers}{background}</span>
+                            <span class="contrib-when">{format!("\u{a0}{} nodes", human(q.budget))}{wait}{opening}{when}{backers}{background}</span>
                             {withdraw}</li>
                     }
                 })
