@@ -88,12 +88,14 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
         } else {
             view! { <p class="dim queue-writes">"Finished searches are stored as they arrive."</p> }.into_any()
         };
+        let pace = q.pace.as_ref().map(pace_line);
         view! {
             <h2 style="margin-top:0">"Queue "
                 <a href="/atomicdb/docs/queue/" title="How the queue works" aria-label="How the queue works" style="font-size:.8em;text-decoration:none">"\u{24d8}"</a>" "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"workers"</a>
             </h2>
             <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span></p>
+            {pace}
             {writes}
             {table}
             {super::backlog::view(&q.backlog, user.as_ref(), &viewer, &query)}
@@ -102,9 +104,40 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
     Page { meta: Meta { title: "AtomicDB queue".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
+/// The words of the pace line: how many visitor requests started in the
+/// window, and the estimated wait of a request queued now behind every
+/// waiting one (`av2_queue::eta`, the same rule as each request's estimate).
+pub fn pace_text(p: &QueuePace) -> String {
+    let s = |n: u64| if n == 1 { "" } else { "s" };
+    let started = format!("{} visitor request{} started in the last 10 minutes", p.starts, s(p.starts));
+    if p.waiting == 0 {
+        return format!("{started}; nothing is waiting.");
+    }
+    format!("{started}; a request queued now behind the {} waiting: est. wait {}.", p.waiting, crate::format::eta(p.tail_secs))
+}
+
+fn pace_line(p: &QueuePace) -> impl IntoView + use<> {
+    view! { <p class="dim queue-pace" title=crate::format::ETA_WAIT_TITLE>{pace_text(p)}</p> }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pace_line_is_an_estimate() {
+        let p = |starts, waiting, tail_secs| QueuePace { starts, waiting, tail_secs };
+        assert_eq!(pace_text(&p(0, 0, None)), "0 visitor requests started in the last 10 minutes; nothing is waiting.");
+        assert_eq!(
+            pace_text(&p(5, 40, None)),
+            "5 visitor requests started in the last 10 minutes; a request queued now behind the 40 waiting: est. wait unknown."
+        );
+        assert_eq!(
+            pace_text(&p(60, 72, Some(720))),
+            "60 visitor requests started in the last 10 minutes; a request queued now behind the 72 waiting: est. wait ~12 min."
+        );
+        assert_eq!(pace_text(&p(1, 1, None)).split(';').next().unwrap(), "1 visitor request started in the last 10 minutes");
+    }
 
     #[test]
     fn ago_like_django() {

@@ -1883,6 +1883,7 @@ mod tests {
         for needle in [
             "Your request here is ",
             "#3",
+            "est. wait ~2 min",
             "action=\"/atomicdb/queue/bump/4242/\"",
             "action=\"/atomicdb/queue/cancel/4242/\"",
             "Other people asked for the same position",

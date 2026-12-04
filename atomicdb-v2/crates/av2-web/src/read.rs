@@ -447,6 +447,20 @@ pub struct QueueView {
     pub ingest_oldest_seconds: Option<u64>,
     pub propagation_backlog: u64,
     pub fleet_nodes_last_hour: u64,
+    /// The visitor queue's pace (`av2_queue::eta`); `None` without a queue.
+    pub pace: Option<QueuePace>,
+}
+
+/// How fast the visitor queue moves, for the estimate on the queue page.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct QueuePace {
+    /// Visitor requests started in the last `eta::WAIT_RATE_WINDOW`.
+    pub starts: u64,
+    /// Visitor requests waiting.
+    pub waiting: u64,
+    /// Estimated wait of a request queued now behind all of them; `None`
+    /// without a measured pace or past the ceiling.
+    pub tail_secs: Option<u64>,
 }
 
 /// One request on an account's queue page (v1 `contributors.present_queue`
@@ -600,6 +614,11 @@ pub struct ProfileTask {
     pub backers: u32,
     #[serde(default)]
     pub background: bool,
+    /// The estimate (`av2_queue::eta`): a waiting row's wait before a worker
+    /// takes it, a running row's time left; `None` without a measured pace
+    /// or a fresh speed.
+    #[serde(default)]
+    pub eta_secs: Option<u64>,
     // served rows
     #[serde(default)]
     pub nodes: u64,
@@ -1085,6 +1104,10 @@ pub struct OwnRequest {
     pub place: Option<u32>,
     /// Other people waiting for the same request.
     pub backers: u32,
+    /// Estimated wait before a worker takes it (`av2_queue::eta`); `None`
+    /// without a measured pace or a place in the band.
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
 }
 
 /// What the explorer shows a signed-in visitor on top of the shared page.

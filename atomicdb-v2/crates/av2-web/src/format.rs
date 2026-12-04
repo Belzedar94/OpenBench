@@ -16,6 +16,25 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
+/// The words of a time estimate: `~12 min`, `~3 h`, `under a minute`,
+/// `unknown`.  The same words as `av2_queue::eta::eta_text` (the pages build
+/// without the queue crate; `store_site` tests that the two agree).
+pub fn eta(secs: Option<u64>) -> String {
+    match secs {
+        None => "unknown".into(),
+        Some(s) if s < 60 => "under a minute".into(),
+        Some(s) => {
+            let minutes = (s + 30) / 60;
+            if minutes < 120 { format!("~{minutes} min") } else { format!("~{} h", (s + 1800) / 3600) }
+        }
+    }
+}
+
+/// The tooltip of a waiting request's estimate.
+pub const ETA_WAIT_TITLE: &str = "An estimate, not a promise: the place in the visitor queue divided by the visitor requests the workers started in the last 10 minutes. It moves when other accounts queue or the fleet changes; unknown when too few requests started to measure a pace.";
+/// The tooltip of a running search's estimate.
+pub const ETA_LEFT_TITLE: &str = "An estimate: the nodes still to search at the speed the worker last reported.";
+
 /// Signed thousands: `-1234 -> "-1,234"`.
 pub fn thousands_i(n: i64) -> String {
     if n < 0 { format!("-{}", thousands(n.unsigned_abs())) } else { thousands(n as u64) }

@@ -158,7 +158,7 @@ fn headers_csrf_and_unknown_urls() {
         (
             200,
             format!(
-                r#"{{"account": "{USER}", "tasks": [], "total_own": 0, "total_backed": 0, "page": 1, "total_pages": 0, "max_queue_tasks": 10000}}"#
+                r#"{{"account": "{USER}", "tasks": [], "total_own": 0, "total_backed": 0, "page": 1, "total_pages": 0, "max_queue_tasks": 10000, "starts_last_10_min": 0}}"#
             )
         )
     );
@@ -254,6 +254,21 @@ fn my_queue_pages_the_own_tasks() {
     assert_eq!(all["total_backed"], 0);
     let every = ids(&all);
     assert_eq!(every.len(), total, "the default page holds them all (under 200)");
+    // The estimate (av2_queue::eta): every waiting row has its place in the
+    // visitor queue, distinct and starting at 0; with no measured pace (no
+    // start in the last ten minutes) the time is unknown, never invented.
+    assert_eq!(all["starts_last_10_min"], 0);
+    let mut places: Vec<u64> =
+        all["tasks"].as_array().unwrap().iter().map(|r| r["ahead"].as_u64().expect("a waiting row's place")).collect();
+    places.sort();
+    assert_eq!(places, (0..total as u64).collect::<Vec<_>>(), "{all}");
+    for r in all["tasks"].as_array().unwrap() {
+        assert_eq!(
+            (&r["state"], &r["eta_seconds"], &r["eta"]),
+            (&serde_json::json!("PENDING"), &serde_json::Value::Null, &serde_json::json!("unknown")),
+            "{r}"
+        );
+    }
     assert_eq!(ids(&page(&mut t, &[("limit", "5000")])), every);
     assert_eq!(ids(&page(&mut t, &[("limit", "99999")])), every, "limit is clamped, not refused");
     let mid = page(&mut t, &[("offset", "1"), ("limit", "2")]);

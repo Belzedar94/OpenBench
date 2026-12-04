@@ -78,6 +78,10 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
                 " in the visitor queue"</span>
         }
     });
+    let sep = if own.place.is_some() { " \u{b7} " } else { "" };
+    let wait = view! {
+        <span class="dim" title=crate::format::ETA_WAIT_TITLE>{format!("{sep}est. wait {}", crate::format::eta(own.wait_secs))}</span>" "
+    };
     let bump = own.can_move.then(|| {
         view! {
             <form class="queue-bump" method="post" action=format!("/atomicdb/queue/bump/{}/", own.task_id)>{csrf()}
@@ -99,7 +103,7 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
             </form>
         }
     };
-    view! { <div class="livereq">{place}{bump}{withdraw}</div> }.into_any()
+    view! { <div class="livereq">{place}{wait}{bump}{withdraw}</div> }.into_any()
 }
 
 /// v1's queue receipt with its undo, on the page the click came back to.
