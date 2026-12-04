@@ -181,7 +181,7 @@ impl QueueState {
             }
             let id = self.alloc_task_id();
             let mut t = Task::new(id, child, visits, budget, now);
-            t.multipv = multipv_for(visits, Some(budget), false, None);
+            t.multipv = analysis_multipv(env.pos(child).white_to_move, visits, Some(budget), None);
             t.arm = ARM_CASCADE.to_string();
             self.insert_task(t);
             self.note_arm_created(ARM_CASCADE, now);
@@ -262,7 +262,7 @@ impl Refill for RegretSelector {
             plan.tasks.push(MintTask {
                 pos,
                 budget,
-                multipv: multipv_for(p.visits, Some(budget), false, clamp),
+                multipv: analysis_multipv(p.white_to_move, p.visits, Some(budget), clamp),
                 source: Source::Auto,
                 arm: String::new(),
             });
@@ -394,7 +394,7 @@ impl<D: Descent + ?Sized> Refill for PnSelector<'_, D> {
             plan.tasks.push(MintTask {
                 pos,
                 budget,
-                multipv: multipv_for(p.visits, Some(budget), false, clamp),
+                multipv: analysis_multipv(p.white_to_move, p.visits, Some(budget), clamp),
                 source: Source::Auto,
                 arm: arm.to_string(),
             });

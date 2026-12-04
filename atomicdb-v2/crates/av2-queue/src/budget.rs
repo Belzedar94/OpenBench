@@ -80,6 +80,41 @@ pub fn multipv_for(visits: i32, budget: Option<u64>, seeding: bool, clamp: Optio
     if visits < 3 { 5 } else { 3 }
 }
 
+/// The most MultiPV lines an ordinary analysis asks for when White is to
+/// move; `None` = no cap (the PRI-5.5 policy, [`multipv_for`], as is).
+///
+/// Community poll "How should workers search positions?" (closed 0 / 4 / 4,
+/// Dec 2026): all 8 voters chose single-PV where White is to move.
+pub const WHITE_TO_MOVE_MAX_MULTIPV: Option<u32> = Some(1);
+
+/// The same cap for Black to move.  The poll tied 4-4 for Black, so Black
+/// keeps the PRI-5.5 MultiPV until the owner breaks the tie: `Some(1)` here is
+/// the whole change for single-PV Black.
+pub const BLACK_TO_MOVE_MAX_MULTIPV: Option<u32> = None;
+
+/// The side-to-move cap of an ordinary analysis.
+pub fn side_multipv_cap(white_to_move: bool) -> Option<u32> {
+    if white_to_move { WHITE_TO_MOVE_MAX_MULTIPV } else { BLACK_TO_MOVE_MAX_MULTIPV }
+}
+
+/// The MultiPV of an ORDINARY analysis of a position (every AUTO / USER /
+/// FILL purchase that sizes its width with the PRI-5.5 policy): [`multipv_for`]
+/// capped by the side to move ([`side_multipv_cap`]).  The cap only ever
+/// lowers the width.
+///
+/// Special-purpose searches keep their own width and do not come here: the
+/// disputed / witness-refuted re-analysis and the shallow idle repair
+/// (`DEPTH_MULTIPV`), the coverage arm (`DEPTH_MULTIPV`), the lost-lines
+/// backlog (`LOST_LINES_MULTIPV`), the clear-wins sweep and deep-wins
+/// backlog (1).
+pub fn analysis_multipv(white_to_move: bool, visits: i32, budget: Option<u64>, clamp: Option<Clamp>) -> u32 {
+    let policy = multipv_for(visits, budget, false, clamp);
+    match side_multipv_cap(white_to_move) {
+        Some(cap) => policy.min(cap.max(1)),
+        None => policy,
+    }
+}
+
 /// `caps_interior(pos, budget)` (PRI-5.7).
 pub fn caps_interior(p: Option<&PosInfo>, budget: u64, interior_deep_rungs: bool) -> bool {
     match p {
@@ -180,6 +215,28 @@ mod tests {
         assert_eq!(multipv_for(3, None, true, None), 5);
         assert_eq!(multipv_for(2, Some(8_000_000), false, Some((8_000_000, 1))), 1);
         assert_eq!(multipv_for(2, Some(128_000_000), false, Some((8_000_000, 1))), 5);
+    }
+
+    #[test]
+    fn single_pv_for_white_to_move() {
+        // Poll 0 / 4 / 4: White to move searches one line, whatever the
+        // PRI-5.5 policy would have asked (5, 3, 2 or a clamp's 1).
+        for (visits, budget, clamp) in [
+            (0, Some(2_000_000_000), None),
+            (1, Some(512_000_000), None),
+            (1, Some(128_000_000), None),
+            (3, Some(128_000_000), None),
+            (2, Some(8_000_000), Some((8_000_000, 1))),
+            (2, Some(128_000_000), Some((8_000_000, 1))),
+        ] {
+            assert_eq!(analysis_multipv(true, visits, budget, clamp), 1, "{visits} {budget:?} {clamp:?}");
+            // Black to move: exactly the PRI-5.5 policy (the 4-4 tie).
+            assert_eq!(analysis_multipv(false, visits, budget, clamp), multipv_for(visits, budget, false, clamp));
+        }
+        assert_eq!(analysis_multipv(false, 0, Some(2_000_000_000), None), 5);
+        assert_eq!(analysis_multipv(false, 1, Some(512_000_000), None), 2);
+        assert_eq!(side_multipv_cap(true), Some(1));
+        assert_eq!(side_multipv_cap(false), None);
     }
 
     #[test]
