@@ -143,6 +143,9 @@ pub struct StoreSite {
     background: bool,
     /// The line labels of positions (see [`StoreSite::label_cached`]).
     labels: std::sync::Mutex<LabelCache>,
+    /// The places in the visitor queue (`av2_queue::eta`): one merge of the
+    /// service order per 20 s at most, shared by every page.
+    places: av2_queue::eta::PlacesCache,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -209,6 +212,7 @@ impl StoreSite {
             live: live::Live::default(),
             background: true,
             labels: Default::default(),
+            places: Default::default(),
         }
     }
 
@@ -634,10 +638,13 @@ impl StoreSite {
                     ..Default::default()
                 }
             };
-            // The estimate (`av2_queue::eta`): every waiting row's place in one
-            // pass over the service order, the pace read once.
-            let ids: Vec<u64> = lists.pending.iter().map(|t| t.id).collect();
-            let places = q.as_ref().map(|q| q.state.queue_ahead_map(&ids, now_ms, &env)).unwrap_or_default();
+            // The estimate (`av2_queue::eta`): the places from the shared cache
+            // (one merge per 20 s at most, never for a list with nothing
+            // waiting), the pace read once.
+            let places = q.as_ref().filter(|_| !lists.pending.is_empty()).and_then(|q| {
+                self.places.get(now_ms, || q.state.queue_places(now_ms, &env)).map(|p| (p.served_since(&q.state, now_ms), p))
+            });
+            let ahead = |id: u64| places.as_ref().and_then(|(since, p)| p.ahead(id, *since));
             let starts = q.as_ref().map(|q| q.state.user_starts_since(now_ms, av2_queue::eta::WAIT_RATE_WINDOW)).unwrap_or(0);
             let leased = lists
                 .leased
@@ -654,10 +661,8 @@ impl StoreSite {
                 .pending
                 .iter()
                 .map(|t| ProfileTask {
-                    place: places.get(&t.id).map(|&(ahead, _)| ahead as u32 + 1),
-                    eta_secs: places
-                        .get(&t.id)
-                        .and_then(|&(ahead, _)| av2_queue::eta::wait_secs(ahead, starts, av2_queue::eta::WAIT_RATE_WINDOW)),
+                    place: ahead(t.id).map(|a| a as u32 + 1),
+                    eta_secs: ahead(t.id).and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)),
                     when: ago(Some(t.request_time())),
                     backers: t.backers,
                     background: t.background,
@@ -1630,6 +1635,10 @@ impl SiteRead for StoreSite {
                 // v1 `request_ladder_state`: the first rung above what this
                 // position completed.
                 let due = LADDER[..3].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[2]);
+                // The cheap lookup first (the position's live rows, an index
+                // read): the place is only looked up when the visitor has a
+                // waiting request here, and then from the shared cache (one
+                // merge of the service order per 20 s at most).
                 let live = q.live_tasks_of(id.0);
                 let first = live.first().map(|t| (t.id, t.state));
                 let own = live
@@ -1638,7 +1647,7 @@ impl SiteRead for StoreSite {
                     .map(|t| {
                         let said = first == Some((t.id, TState::Pending));
                         let env = av2_queue::GraphEnv::new(v);
-                        let ahead = q.queue_ahead(t.id, now, &env).map(|(ahead, _)| ahead);
+                        let ahead = self.places.get(now, || q.queue_places(now, &env)).and_then(|p| p.ahead(t.id, p.served_since(q, now)));
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,

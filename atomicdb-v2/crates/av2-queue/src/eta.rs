@@ -25,6 +25,95 @@ use crate::env::QueueEnv;
 use crate::model::*;
 use crate::state::QueueState;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// v1's twenty seconds of shared cache on a place (`queue_ahead_pair`):
+/// the service order is merged at most once per this window per cache.
+pub const PLACES_TTL: Ms = 20 * SECOND;
+
+/// The place of every waiting visitor row, from one merge of the service
+/// order at `at` ([`QueueState::queue_places`]).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Places {
+    pub at: Ms,
+    pub map: HashMap<u64, (usize, usize)>,
+}
+
+impl Places {
+    /// The place of `id` now: its place at `at` minus the visitor requests
+    /// started since (`served_since`, [`QueueState::user_starts_since`] over
+    /// `now - at`): every row served in between was served before it.
+    /// `None` for a row that was not waiting in the band at `at` (a request
+    /// made since shows no place until the next merge).
+    pub fn ahead(&self, id: u64, served_since: usize) -> Option<usize> {
+        self.map.get(&id).map(|&(a, _)| a.saturating_sub(served_since))
+    }
+
+    /// Visitor requests started since this merge, to pass to [`Places::ahead`].
+    pub fn served_since(&self, q: &QueueState, now: Ms) -> usize {
+        if now <= self.at { 0 } else { q.user_starts_since(now, now - self.at) }
+    }
+}
+
+/// [`Places`] shared across requests, recomputed at most once per `ttl`:
+/// while one caller merges, the others read the previous value (or `None`
+/// on the very first merge) instead of merging too.
+///
+/// The merge runs inside `compute`, under whatever lock the caller holds on
+/// its queue copy; the writer's publisher takes that copy's write lock once
+/// a second, so this bounds how often a reader can delay it to once per
+/// `ttl`, for the time of one merge.
+#[derive(Debug)]
+pub struct PlacesCache {
+    ttl: Ms,
+    slot: Mutex<Option<Arc<Places>>>,
+    busy: AtomicBool,
+}
+
+impl Default for PlacesCache {
+    fn default() -> Self {
+        PlacesCache::new(PLACES_TTL)
+    }
+}
+
+impl PlacesCache {
+    pub fn new(ttl: Ms) -> PlacesCache {
+        PlacesCache { ttl, slot: Mutex::new(None), busy: AtomicBool::new(false) }
+    }
+
+    fn current(&self) -> Option<Arc<Places>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn fresh(&self, p: &Option<Arc<Places>>, now: Ms) -> bool {
+        p.as_ref().is_some_and(|p| now >= p.at && now - p.at < self.ttl)
+    }
+
+    /// The places, merged by `compute` only when the cached ones are older
+    /// than the ttl and no other caller is merging.
+    pub fn get(&self, now: Ms, compute: impl FnOnce() -> HashMap<u64, (usize, usize)>) -> Option<Arc<Places>> {
+        let cur = self.current();
+        if self.fresh(&cur, now) || self.busy.swap(true, Ordering::AcqRel) {
+            return cur;
+        }
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _release = Release(&self.busy);
+        // Another caller may have finished a merge between the two reads.
+        let cur = self.current();
+        if self.fresh(&cur, now) {
+            return cur;
+        }
+        let fresh = Arc::new(Places { at: now, map: compute() });
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+        Some(fresh)
+    }
+}
 
 /// v1 `live_request.WAIT_RATE_MINUTES`: the window the pace is measured on.
 pub const WAIT_RATE_WINDOW: Ms = 10 * MINUTE;
@@ -72,6 +161,20 @@ pub fn eta_text(secs: Option<u64>) -> String {
     }
 }
 
+/// The worker `queue_ahead` merges for: no account, so every USER row comes
+/// before AUTO/FILL and nothing is served own-first.
+fn neutral_ctx() -> crate::lease::ServeCtx {
+    crate::lease::ServeCtx {
+        user: String::new(),
+        serve_order: ServeOrder::Queue,
+        serve_first: Vec::new(),
+        personal: false,
+        personal_for: Vec::new(),
+        campaign: None,
+        house: false,
+    }
+}
+
 impl QueueState {
     /// Visitor (USER) requests leased in `(now - window, now]`: a range read
     /// of the `served` index (rows stay there at least an hour, Q-2.19).
@@ -115,6 +218,31 @@ impl QueueState {
         run_left_secs(t.budget, now - leased_at, ping.last_nps)
     }
 
+    /// [`QueueState::queue_ahead`] of EVERY waiting visitor row the workers
+    /// serve, in one merge of the whole USER band: what [`PlacesCache`]
+    /// keeps.  Its cost is the merge (see `tests/eta.rs`,
+    /// `merge_timing_on_a_large_queue`).
+    pub fn queue_places(&self, now: Ms, env: &dyn QueueEnv) -> HashMap<u64, (usize, usize)> {
+        let mut out = HashMap::new();
+        let ctx = neutral_ctx();
+        let mut order = self.merge(&ctx, now, env);
+        let mut ahead = 0;
+        let mut same: HashMap<&str, usize> = HashMap::new();
+        while let Some(rid) = order.pop() {
+            let r = &self.tasks[&rid];
+            if r.source != Source::User {
+                break;
+            }
+            let mine = r.effective_account();
+            if r.state == TState::Pending && env.serves_task(r) {
+                out.insert(rid, (ahead, same.get(mine).copied().unwrap_or(0)));
+            }
+            ahead += 1;
+            *same.entry(mine).or_default() += 1;
+        }
+        out
+    }
+
     /// [`QueueState::queue_ahead`] for many tasks in one pass over the
     /// service order (v1 `queue_ahead_map`): the my-queue API pages up to
     /// 5000 rows and must not sort the band once per row.  Ids that are not
@@ -130,15 +258,7 @@ impl QueueState {
         if wanted.is_empty() {
             return out;
         }
-        let ctx = crate::lease::ServeCtx {
-            user: String::new(),
-            serve_order: ServeOrder::Queue,
-            serve_first: Vec::new(),
-            personal: false,
-            personal_for: Vec::new(),
-            campaign: None,
-            house: false,
-        };
+        let ctx = neutral_ctx();
         let mut order = self.merge(&ctx, now, env);
         let mut ahead = 0;
         let mut same: HashMap<&str, usize> = HashMap::new();
@@ -161,6 +281,61 @@ impl QueueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn one(id: u64, ahead: usize) -> HashMap<u64, (usize, usize)> {
+        HashMap::from([(id, (ahead, 0))])
+    }
+
+    #[test]
+    fn the_cache_merges_at_most_once_per_ttl() {
+        let c = PlacesCache::new(20 * SECOND);
+        let mut merges = 0;
+        let mut get = |now: Ms, ahead: usize| {
+            c.get(now, || {
+                merges += 1;
+                one(1, ahead)
+            })
+            .unwrap()
+            .map[&1]
+                .0
+        };
+        assert_eq!(get(1_000, 7), 7);
+        assert_eq!(get(1_000 + 19_999, 3), 7, "inside the ttl: the cached merge");
+        assert_eq!(get(1_000 + 20_000, 3), 3, "at the ttl: merged again");
+        assert_eq!(get(500, 9), 9, "a clock that went back does not read a merge from the future");
+        assert_eq!(merges, 3);
+    }
+
+    #[test]
+    fn a_caller_does_not_merge_while_another_one_is() {
+        let c = PlacesCache::new(20 * SECOND);
+        assert!(c.get(0, || one(1, 4)).is_some());
+        c.busy.store(true, Ordering::SeqCst);
+        let stale = c.get(60 * SECOND, || panic!("a second merge at once")).unwrap();
+        assert_eq!((stale.at, stale.map[&1].0), (0, 4), "the previous merge, not a second one");
+        c.busy.store(false, Ordering::SeqCst);
+        // A first merge in progress elsewhere: nothing yet.
+        let empty = PlacesCache::new(20 * SECOND);
+        empty.busy.store(true, Ordering::SeqCst);
+        assert!(empty.get(0, || panic!("merging")).is_none());
+    }
+
+    #[test]
+    fn a_merge_that_panics_frees_the_cache() {
+        let c = PlacesCache::new(20 * SECOND);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.get(0, || panic!("boom"))));
+        assert!(r.is_err());
+        assert_eq!(c.get(0, || one(1, 2)).unwrap().map[&1].0, 2);
+    }
+
+    #[test]
+    fn a_place_advances_with_the_starts_since_the_merge() {
+        let p = Places { at: 0, map: one(1, 10) };
+        assert_eq!(p.ahead(1, 0), Some(10));
+        assert_eq!(p.ahead(1, 4), Some(6));
+        assert_eq!(p.ahead(1, 40), Some(0));
+        assert_eq!(p.ahead(2, 0), None, "not waiting at the merge");
+    }
 
     #[test]
     fn wait_needs_a_sample() {

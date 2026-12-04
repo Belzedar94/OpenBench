@@ -524,7 +524,9 @@ button does:</p>
   measure it with (fewer than 20 starts in 10 minutes, or no fresh speed) or
   when it would pass 6 hours; <code>eta</code> words it (<code>~12 min</code>,
   <code>~3 h</code>, <code>under a minute</code>, <code>unknown</code>). The
-  place moves when other accounts queue, so the estimate moves with it.</li>
+  place moves when other accounts queue, so the estimate moves with it.
+  Places are refreshed every 20 seconds, so a request made in the last 20
+  seconds can show <code>ahead</code> <code>null</code> until then.</li>
 <li>Moving a request to the front puts it at the front of its own level: a
   low request moves ahead of your other low ones, still behind your normal
   ones.</li>

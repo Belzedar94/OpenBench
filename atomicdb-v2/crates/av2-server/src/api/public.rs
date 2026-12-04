@@ -888,17 +888,13 @@ struct RowEta {
     secs: Option<u64>,
 }
 
-/// `starts`: the pace, read once per call (`user_starts_since`).
-fn row_eta(
-    q: &QueueState,
-    t: &av2_queue::Task,
-    places: &std::collections::HashMap<u64, (usize, usize)>,
-    starts: usize,
-    now: i64,
-) -> RowEta {
+/// `places`: the cached merge (`None` while the first one is computed
+/// elsewhere) and the requests served since it; `starts`: the pace, both
+/// read once per call.
+fn row_eta(q: &QueueState, t: &av2_queue::Task, places: Option<(&av2_queue::eta::Places, usize)>, starts: usize, now: i64) -> RowEta {
     match t.state {
         TState::Pending => {
-            let ahead = places.get(&t.id).map(|&(a, _)| a);
+            let ahead = places.and_then(|(p, since)| p.ahead(t.id, since));
             RowEta { ahead, secs: ahead.and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)) }
         }
         TState::Leased => RowEta { ahead: None, secs: q.run_estimate(t, now) },
@@ -952,11 +948,14 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
     let now = st.now();
     let starts = q.state.user_starts_since(now, av2_queue::eta::WAIT_RATE_WINDOW);
     let rows = st.reader.read(|g| {
-        // One pass over the service order for every waiting row of the page.
-        let waiting: Vec<u64> = own.iter().chain(backed.iter()).filter(|t| t.state == TState::Pending).map(|t| t.id).collect();
-        let places =
-            if waiting.is_empty() { std::collections::HashMap::new() } else { q.state.queue_ahead_map(&waiting, now, &GraphEnv::new(g)) };
-        let row = |t: &av2_queue::Task, backed: bool| task_row(t, g, backed, row_eta(&q.state, t, &places, starts, now));
+        // The places come from the shared cache: one merge of the service
+        // order per `PLACES_TTL` at most, under this read guard of the copy;
+        // a page without waiting rows never asks for it.
+        let any_waiting = own.iter().chain(backed.iter()).any(|t| t.state == TState::Pending);
+        let places = any_waiting.then(|| st.places.get(now, || q.state.queue_places(now, &GraphEnv::new(g)))).flatten();
+        let since = places.as_ref().map(|p| p.served_since(&q.state, now)).unwrap_or(0);
+        let places = places.as_deref().map(|p| (p, since));
+        let row = |t: &av2_queue::Task, backed: bool| task_row(t, g, backed, row_eta(&q.state, t, places, starts, now));
         own.iter().map(|t| row(t, false)).chain(backed.iter().map(|t| row(t, true))).collect::<Vec<_>>()
     });
     let cap = account_queue_cap(st, &account);

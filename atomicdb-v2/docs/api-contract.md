@@ -690,6 +690,12 @@ same window; leases are the rate the waiting rows leave the queue). The
 place moves when another account queues (fair share), so the estimate can
 grow between calls.
 
+The places are cached (v1 kept each one 20 s, `queue_ahead_pair`): the
+service order is merged at most once per 20 s (`PLACES_TTL`), shared by every
+call, and a place is read as the place at that merge minus the USER tasks
+leased since. A request made after the last merge has `ahead` `null` (and
+`eta` `unknown`) for up to 20 s; a page with no PENDING row never merges.
+
 `max_queue_tasks` (v2 only, added 3-Dec-2026) is the most PENDING
 requests this account may have queued at once, as the queue decides it at
 the time of the call (Q-5.10 `_account_queue_full`; the request doors answer
