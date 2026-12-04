@@ -49,6 +49,12 @@ pub struct AcceptedSearch {
 /// the claim is durable; must not block for long (queue the work).
 pub trait Landings: Send + Sync {
     fn accepted(&self, search: AcceptedSearch);
+
+    /// Searches handed over and not settled yet (landed, failed, or left
+    /// pending by a stopped writer).  The shutdown drain waits for 0.
+    fn outstanding(&self) -> u64 {
+        0
+    }
 }
 
 /// The placeholder until stage (a)'s landing pipeline plugs in: keeps the
@@ -86,6 +92,98 @@ impl Landings for RecordOnly {
     }
 }
 
+/// The shutdown drain of the worker submits (4-Dec-2026: a deploy's SIGTERM
+/// killed the process with accepted results still in the landers' channel).
+///
+/// `api/submit` holds a [`SubmitPass`] from before its writer input until
+/// the accepted search is handed to [`Landings::accepted`]; once
+/// [`begin`](Drain::begin) is called no new pass is given (the worker gets
+/// a 503 and retries the same result after the restart).  [`wait`](Drain::wait)
+/// then waits for the passes in flight and for every handed-over search to
+/// settle.  The pass count and the flag are both `SeqCst`, so a submit either
+/// sees the flag or is counted before the drain reads the count.
+///
+/// [`DRAIN_SECS`] bounds the wait: the unit's `TimeoutStopSec=60`
+/// (deploy/systemd/atomicdb-v2.service) SIGKILLs a process still running
+/// after 60 s.
+#[derive(Default)]
+pub struct Drain {
+    stopping: std::sync::atomic::AtomicBool,
+    submits: std::sync::atomic::AtomicU64,
+}
+
+/// The default bound of the shutdown drain (`--drain-secs`).  A landing is
+/// prepared in milliseconds and committed in one group commit (~16 ms
+/// fsync), so the channel empties in well under a second at production's
+/// rate (~5 results/s); 20 s covers a slow mate proof or a checkpoint in
+/// the way and still leaves 40 s of the unit's 60 s `TimeoutStopSec` for
+/// the exit.  Whatever is left at the deadline is re-landed at the next
+/// start.
+pub const DRAIN_SECS: u64 = 20;
+
+/// A submit allowed in before the drain began (counted until dropped).
+pub struct SubmitPass<'a>(&'a Drain);
+
+impl Drop for SubmitPass<'_> {
+    fn drop(&mut self) {
+        self.0.submits.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// What [`Drain::wait`] saw when it returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrainReport {
+    /// Every submit in flight finished and every search settled.
+    pub drained: bool,
+    /// Submits still between their writer input and the hand-off.
+    pub submits: u64,
+    /// Searches handed over and not settled.
+    pub outstanding: u64,
+    pub elapsed: std::time::Duration,
+}
+
+impl Drain {
+    /// A pass for one submit, or `None` once the drain began.
+    pub fn enter(&self) -> Option<SubmitPass<'_>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.submits.fetch_add(1, SeqCst);
+        let pass = SubmitPass(self);
+        if self.stopping.load(SeqCst) {
+            return None;
+        }
+        Some(pass)
+    }
+
+    /// Stop giving passes.
+    pub fn begin(&self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// [`begin`](Self::begin), then wait until no submit is in flight and
+    /// `landings` has settled everything, for at most `deadline`.  What is
+    /// left at the deadline is still durable as accepted and re-landed by
+    /// the next start (`recovery::PendingLandings`).
+    pub fn wait(&self, landings: &dyn Landings, deadline: std::time::Duration) -> DrainReport {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.begin();
+        let t = std::time::Instant::now();
+        loop {
+            // Submits first: a submit in flight may still hand a search over.
+            let submits = self.submits.load(SeqCst);
+            let outstanding = landings.outstanding();
+            let drained = submits == 0 && outstanding == 0;
+            if drained || t.elapsed() >= deadline {
+                return DrainReport { drained, submits, outstanding, elapsed: t.elapsed() };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 /// A channel-backed hand-off: the landing pipeline reads the receiver on its
 /// own threads.
 pub struct ChannelLandings(pub Mutex<std::sync::mpsc::Sender<AcceptedSearch>>);
@@ -108,6 +206,8 @@ pub struct LanderLandings {
     tx: Mutex<std::sync::mpsc::Sender<AcceptedSearch>>,
     pub landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Handed over and not settled (queued in the channel or being landed).
+    outstanding: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl LanderLandings {
@@ -119,8 +219,10 @@ impl LanderLandings {
         drop(svc);
         let landed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         for i in 0..threads.max(1) {
-            let (rx, weak, lander, landed, failed) = (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone());
+            let (rx, weak, lander, landed, failed, outstanding) =
+                (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone());
             let _ = std::thread::Builder::new().name(format!("av2-land-{i}")).spawn(move || {
                 loop {
                     let next = rx.lock().map(|r| r.recv());
@@ -135,17 +237,83 @@ impl LanderLandings {
                             eprintln!("av2-api: landing of task {} failed: {e}", s.job);
                         }
                     }
+                    outstanding.fetch_sub(1, Ordering::SeqCst);
                 }
             });
         }
-        LanderLandings { tx: Mutex::new(tx), landed, failed }
+        LanderLandings { tx: Mutex::new(tx), landed, failed, outstanding }
     }
 }
 
 impl Landings for LanderLandings {
     fn accepted(&self, search: AcceptedSearch) {
         if let Ok(tx) = self.tx.lock() {
-            let _ = tx.send(search);
+            // Counted before the send, so a drain never sees 0 while a
+            // search sits in the channel.
+            self.outstanding.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if tx.send(search).is_err() {
+                self.outstanding.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
         }
+    }
+
+    fn outstanding(&self) -> u64 {
+        self.outstanding.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    /// Landings whose outstanding count the test sets.
+    #[derive(Default)]
+    struct Counted(AtomicU64);
+
+    impl Landings for Counted {
+        fn accepted(&self, _: AcceptedSearch) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn outstanding(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn the_drain_refuses_new_submits_and_waits_for_the_accepted_ones() {
+        let drain = Arc::new(Drain::default());
+        let landings = Arc::new(Counted::default());
+        // A submit in flight: its pass is held across the drain's start.
+        let pass = drain.enter().expect("before the drain, a pass");
+        let (d, l) = (drain.clone(), landings.clone());
+        let waiter = std::thread::spawn(move || d.wait(&*l, Duration::from_secs(30)));
+        while !drain.stopping() {
+            std::thread::yield_now();
+        }
+        assert!(drain.enter().is_none(), "no pass once the drain began");
+        // The submit hands its search over, then lets its pass go; the
+        // landing settles a little later.
+        landings.0.fetch_add(1, Ordering::SeqCst);
+        drop(pass);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "a handed-over search is waited for");
+        landings.0.fetch_sub(1, Ordering::SeqCst);
+        let r = waiter.join().unwrap();
+        assert!(r.drained, "{r:?}");
+        assert_eq!((r.submits, r.outstanding), (0, 0));
+    }
+
+    #[test]
+    fn the_drain_gives_up_at_its_deadline() {
+        let drain = Drain::default();
+        let landings = Counted::default();
+        landings.0.store(3, Ordering::SeqCst);
+        let r = drain.wait(&landings, Duration::from_millis(30));
+        assert!(!r.drained);
+        assert_eq!(r.outstanding, 3);
+        assert!(r.elapsed >= Duration::from_millis(30));
     }
 }

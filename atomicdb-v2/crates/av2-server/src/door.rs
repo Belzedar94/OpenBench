@@ -338,13 +338,18 @@ impl PipelineRules {
     }
 
     /// The queue's `Submit`; an accepted one also logs `Fact::SearchLanded`
-    /// with the form (the system of record of the search as received).
+    /// with the form (the system of record of the search as received) and
+    /// the landing's `landing_accepted.v1` fact.  Without the latter (until
+    /// 4-Dec-2026) a restart between this frame and the landing's left the
+    /// task COMPLETED with nothing landed: `PendingLandings` never saw the
+    /// claim, so `Lander::recover` had nothing to re-land.
     fn api_submit(&mut self, g: &mut dyn GraphWrite, s: &DoorSubmit, facts: &mut Vec<Fact>) -> av2_queue::SubmitOut {
         let o = match self.queue_apply(g, &Input::Submit(s.req.clone()), facts) {
             Output::Submit(o) => o,
             _ => return av2_queue::SubmitOut::UnknownTask,
         };
         if let av2_queue::SubmitOut::Accepted { claim } = &o {
+            facts.push(crate::pipeline::landing_accepted_fact(claim, s.req.now));
             let position = g.fen(PosId(claim.pos)).map(|f| av2_model::Key::of_canonical_fen(&f).to_hex()).unwrap_or_default();
             facts.push(Fact::SearchLanded(av2_facts::SearchLanded {
                 task: claim.task,

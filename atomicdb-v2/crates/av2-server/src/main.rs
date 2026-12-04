@@ -1177,6 +1177,65 @@ mod api_main {
         });
     }
 
+    /// SIGTERM / SIGINT (a deploy's `systemctl restart`): stop taking worker
+    /// submits, wait for every accepted one to land (at most `--drain-secs`,
+    /// default `api::landing::DRAIN_SECS`), then exit.  Without this the
+    /// signal's default action killed the process with accepted results
+    /// still in the landers' channel (4-Dec-2026).  Whatever is left at the
+    /// deadline is re-landed by the next start (`recovery`).
+    fn spawn_shutdown(drain: Arc<api::landing::Drain>, landings: Arc<dyn api::landing::Landings>) {
+        let secs = arg("--drain-secs").and_then(|v| v.parse::<u64>().ok()).unwrap_or(api::landing::DRAIN_SECS);
+        let spawned = std::thread::Builder::new().name("av2-shutdown".into()).spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("av2-server: no signal handler ({e}): a stop kills the process without a drain");
+                    return;
+                }
+            };
+            let what = match rt.block_on(stop_signal()) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("av2-server: no signal handler ({e}): a stop kills the process without a drain");
+                    return;
+                }
+            };
+            eprintln!("av2-server: {what}: refusing new submits, draining the accepted ones (at most {secs} s)");
+            let r = drain.wait(&*landings, std::time::Duration::from_secs(secs));
+            if r.drained {
+                eprintln!("av2-server: drained in {:.2} s; exiting", r.elapsed.as_secs_f64());
+            } else {
+                eprintln!(
+                    "av2-server: drain deadline after {:.2} s ({} submits in flight, {} landings not settled: the next start re-lands them); exiting",
+                    r.elapsed.as_secs_f64(),
+                    r.submits,
+                    r.outstanding
+                );
+            }
+            std::process::exit(0);
+        });
+        if let Err(e) = spawned {
+            eprintln!("av2-server: no shutdown thread ({e}): a stop kills the process without a drain");
+        }
+    }
+
+    /// The first stop signal, by name.
+    #[cfg(unix)]
+    async fn stop_signal() -> std::io::Result<&'static str> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut int = signal(SignalKind::interrupt())?;
+        Ok(tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
+        })
+    }
+
+    #[cfg(not(unix))]
+    async fn stop_signal() -> std::io::Result<&'static str> {
+        tokio::signal::ctrl_c().await.map(|_| "Ctrl-C")
+    }
+
     /// Start the API; with the same address as `--web` it is not bound here and
     /// its router is returned for the website's listener.
     pub fn start(
@@ -1298,10 +1357,24 @@ mod api_main {
                     }
                 }
             }
+            // The one-off repair of results accepted and never landed before
+            // the door logged them for recovery (`reland.rs`, docs/ops.md).
+            if let Some(meta) = st.meta.clone() {
+                let (weak, relander) = (Arc::downgrade(&svc), lander.clone());
+                let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default());
+                svc.add_admin(
+                    "/admin/reland-lost",
+                    Box::new(move |q: &str| {
+                        let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                        av2_server::reland::admin(&s, &relander, &meta, &dir, q, api::time::now_ms())
+                    }),
+                );
+            }
             st.landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
         } else if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; --no-land, they stay pending", pending.pending.len());
         }
+        spawn_shutdown(st.drain.clone(), st.landings.clone());
         api::start_flusher(svc, stale);
         if arg("--web").as_deref() == Some(addr.as_str()) {
             eprintln!("av2-server: API on the website's listener, /atomicdb/api/");
