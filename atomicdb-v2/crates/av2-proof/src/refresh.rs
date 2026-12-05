@@ -496,8 +496,34 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     previous: Move,
     cycling: &Cycling,
 ) -> (Computed, Option<Disagreement>) {
+    compute_numbers_with(g, goal, gate, id, node, children, child_row, previous, cycling, true)
+}
+
+/// [`compute_numbers`]; with `entropy == false` an open row's display-only
+/// entropy is left at [`entropy::H_NONE`] (a closed row's is its result,
+/// cheap either way).  The rebuild computes the numbers' fixpoint this way
+/// and the entropy once afterwards ([`recompute_entropy`]): `h` never
+/// decides what the fixpoint writes (`Row::same_values`), and reading it
+/// while most rows are still missing would combine row-less children live,
+/// only to be overwritten.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_numbers_with<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    gate: GateConfig,
+    id: PosId,
+    node: Node,
+    children: &[ChildEdge],
+    child_row: impl Fn(PosId) -> Option<Row>,
+    previous: Move,
+    cycling: &Cycling,
+    entropy: bool,
+) -> (Computed, Option<Disagreement>) {
+    let stored_entropy = |g: &G, goal: Goal, id: PosId, node: Node, expanded: bool, edges: &[Edge], rows: &dyn Fn(PosId) -> Option<Row>| {
+        if entropy { stored_entropy(g, goal, id, node, expanded, edges, rows) } else { entropy::H_NONE }
+    };
     if let Some((pn, dn)) = numbers::terminal_numbers(node.status, goal) {
-        let h = stored_entropy(g, goal, id, node, false, &[], &|c| child_row(c));
+        let h = self::stored_entropy(g, goal, id, node, false, &[], &|c| child_row(c));
         return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, None);
     }
     // An open position whose move list is not complete is a frontier leaf:
@@ -812,6 +838,22 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
         });
     }
     rep
+}
+
+/// Display only: recompute the entropy of the rows `ids` (in that order)
+/// and carry every change up as [`propagate_entropy`] does.  The rebuild's
+/// one entropy pass after the numbers' fixpoint, and the chunked one-off
+/// recompute of a live table ([`crate::Proofs::recompute_entropy`]).
+/// Writes nothing but `h`.  Same caps.  Returns the nodes recomputed.
+pub fn recompute_entropy<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    table: &mut ProofTable,
+    ids: &[PosId],
+    max_visits: u8,
+    max_nodes: u64,
+) -> u64 {
+    entropy_pass(g, goal, table, ids, &[], max_visits, max_nodes)
 }
 
 /// Display only: carry entropy changes that left `pn`/`dn` unchanged up to

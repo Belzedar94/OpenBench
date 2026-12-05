@@ -115,6 +115,36 @@ impl Proofs {
         done
     }
 
+    /// Display only, a one-off for a live table: recompute the stored
+    /// entropy of up to `count` rows with ids from `from` (in id order) of
+    /// every active campaign, and carry the changes up (same caps as the
+    /// writer's passes, plus the chunk).  Writes nothing but `h`, creates no
+    /// row.  Returns the id to continue from (`None`: the end of the table)
+    /// and the nodes recomputed.  Called in chunks so the writer, which
+    /// takes the same lock, is held only for one chunk at a time.
+    pub fn recompute_entropy<G: ProofGraph + ?Sized>(&mut self, g: &G, from: u64, count: u64) -> (Option<u64>, u64) {
+        let count = count.max(1);
+        let (visits, nodes) = (self.cfg.max_revisits.saturating_add(1), self.cfg.max_nodes.saturating_add(count));
+        let order: Vec<usize> = active_campaigns(&self.campaigns).iter().map(|c| self.index(c.id).unwrap()).collect();
+        let mut next: Option<u64> = None;
+        let mut done = 0;
+        for i in order {
+            let goal = self.campaigns[i].goal;
+            let take = usize::try_from(count).unwrap_or(usize::MAX);
+            let mut ids: Vec<PosId> = self.tables[i].ids().filter(|id| id.0 >= from).take(take.saturating_add(1)).collect();
+            let more = ids.len() > take;
+            if more {
+                let n = ids.pop().map(|id| id.0);
+                next = match (next, n) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            done += crate::refresh::recompute_entropy(g, goal, &mut self.tables[i], &ids, visits, nodes);
+        }
+        (next, done)
+    }
+
     /// PN-4.6 `root_numbers`: the root's row, else its leaf numbers (never logs).
     pub fn root_numbers<G: ProofGraph + ?Sized>(&self, g: &G, campaign_id: u32) -> Option<(u64, u64)> {
         let i = self.index(campaign_id)?;

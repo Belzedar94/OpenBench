@@ -15,9 +15,9 @@ use av2_model::graph::GraphError;
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, Move, PosId};
 
 /// A pass-through [`GraphWrite`] that records the positions whose entropy
-/// inputs changed: a backed value, an eval or a status (`put_core`), an
-/// analysis or the own-search weight that decides whether a claim stands in
-/// for the eval (`put_ext`), the claims on its out-edges (`put_claim`) or its
+/// inputs changed: a backed value, an eval, a status or the expanded flag
+/// (`put_core`), an analysis, the own-search weight that decides whether a
+/// claim stands in for the eval, or the backed search weight (`put_ext`), the claims on its out-edges (`put_claim`) or its
 /// out-edges (`set_children`).
 pub struct Touch<'a> {
     pub inner: &'a mut dyn GraphWrite,
@@ -75,14 +75,22 @@ impl GraphWrite for Touch<'_> {
     }
     fn put_core(&mut self, id: PosId, core: Core) -> Result<(), GraphError> {
         let old = self.inner.core(id);
-        if old.backed_eval != core.backed_eval || old.eval_cp != core.eval_cp || old.status() != core.status() {
+        // The expanded flag decides whether a defender's missing replies
+        // count at the fallback (`combine_value`).
+        if old.backed_eval != core.backed_eval
+            || old.eval_cp != core.eval_cp
+            || old.status() != core.status()
+            || old.expanded() != core.expanded()
+        {
             self.touched.push(id);
         }
         self.inner.put_core(id, core)
     }
     fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
         let old = self.inner.ext(id);
-        if old.map(|o| (o.analysis, o.nodes_invested)) != Some((ext.analysis, ext.nodes_invested)) {
+        // `backed_nodes`: a searched descendant lets an attacker with no
+        // search of its own be priced as a leaf (`has_search`).
+        if old.map(|o| (o.analysis, o.nodes_invested, o.backed_nodes)) != Some((ext.analysis, ext.nodes_invested, ext.backed_nodes)) {
             self.touched.push(id);
         }
         self.inner.put_ext(id, ext)
@@ -121,5 +129,20 @@ mod tests {
         t.put_core(a, c).unwrap();
         t.set_children(b, &[Edge { child: a, mv: Move::parse("e2e4").unwrap() }]).unwrap();
         assert_eq!(t.touched, vec![a, b]);
+    }
+
+    #[test]
+    fn records_the_expanded_flag_and_the_backed_weight() {
+        let mut g = MemGraph::new();
+        let a = g.create(Fingerprint([1; 12]), None, Core::default()).unwrap();
+        g.put_ext(a, Ext::default()).unwrap();
+        let mut t = Touch::new(&mut g);
+        let mut c = t.core(a);
+        c.set_flag(av2_model::record::F_EXPANDED, true);
+        t.put_core(a, c).unwrap();
+        assert_eq!(t.touched, vec![a], "the expanded flag");
+        let e = Ext { backed_nodes: 1_000, ..t.ext(a).unwrap() };
+        t.put_ext(a, e).unwrap();
+        assert_eq!(t.touched, vec![a, a], "the backed search weight");
     }
 }
