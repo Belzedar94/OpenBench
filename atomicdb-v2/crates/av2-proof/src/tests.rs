@@ -1732,6 +1732,91 @@ fn before_the_tables_are_built_the_page_combines_live() {
     assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0), "the min of the rows shown");
 }
 
+/// Reported 5-Dec-2026 (1.Nf3 f6 2.Nc3 Nc6 3.Nd5 e6 4.Nc7 Nh6 5.g4 b5): the
+/// row 5...b5 showed 39.3 bits while the page after 5...b5 showed 40.47.
+/// The position after b5 (C, White to move) had moves but no stored row,
+/// and every move was unexplored.  Its move Ng5 has a claim of +2035 (leaf
+/// 39.3 bits), but the position after Ng5 (X1) has searched replies and
+/// combines to more than that; h4 (X2) is a plain leaf at its claim
+/// (+1977, 40.47 bits).  The parent's row read C one level shallower than
+/// C's own page (X1 at its claim's leaf), and the parent's stored value read
+/// C as its own leaf.  Now the row, C's page and the parent's stored value
+/// are the same function.
+#[test]
+fn a_rowless_child_is_read_by_its_parents_as_its_own_page_shows_it() {
+    let mut t = T::new();
+    t.g.set_claims_on_edges(true).unwrap();
+    let m = moves20();
+    let root = t.pos(false, Status::Unknown, Some(900));
+    let g = t.pos(true, Status::Unknown, Some(1_900)); // after 5.g4, Black to move
+    let s = t.pos(false, Status::Unknown, Some(2_000)); // another reply, searched
+    let c = t.pos(false, Status::Unknown, Some(1_900)); // after 5...b5, no row
+    let x1 = t.pos(true, Status::Unknown, None); // after Ng5: unexplored, replies
+    let x2 = t.pos(true, Status::Unknown, None); // after h4: unexplored leaf
+    let r1 = t.pos(false, Status::Unknown, Some(1_800));
+    let r2 = t.pos(false, Status::Unknown, Some(1_800));
+    t.edge(root, g, m[0]);
+    t.edge(g, c, m[1]);
+    t.edge(g, s, m[2]);
+    t.edge(c, x1, m[3]);
+    t.edge(c, x2, m[4]);
+    t.edge(x1, r1, m[5]);
+    t.edge(x1, r2, m[6]);
+    t.g.put_claim(c, m[3], 2_035).unwrap();
+    t.g.put_claim(c, m[4], 1_977).unwrap();
+    let all = [root, g, s, c, x1, x2, r1, r2];
+
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&t.g, &[s, g], 1, 0.0);
+    assert!(row(&p, g).is_some() && row(&p, root).is_some(), "the parent and the root have rows");
+    assert!(row(&p, c).is_none() && row(&p, x1).is_none(), "C and X1 have none");
+
+    let claim_leaf = 80_000.0 / 2_035.0; // 39.3: Ng5's claim
+    let h4 = 80_000.0 / 1_977.0; // 40.47
+    let x1_combined = (2.0 * (80_000.0f64 / 1_800.0).exp2()).log2(); // 45.44
+    assert!(x1_combined > claim_leaf && x1_combined > h4);
+    let b5 = Edge { child: c, mv: m[1] };
+    // C's own page: the min of its rows, X1 combined from its replies.
+    let page = p.entropy_for(&t.g, c);
+    assert!(close(page, h4), "C's page: {page:?}");
+    assert!(close(p.row_entropy(&t.g, c, &Edge { child: x1, mv: m[3] }), x1_combined));
+    // The row 5...b5 equals C's page, not Ng5's claim leaf.
+    let shown = p.row_entropy(&t.g, g, &b5);
+    assert_eq!(shown, page, "row 5...b5 vs the page after it");
+    assert!(!close(shown, claim_leaf), "never the claim's leaf of a move whose child combines higher");
+    // The parent's stored value combines the rows it shows, the row-less C
+    // included (a row of each kind: C without a stored row, S with one).
+    let rows: Vec<f64> = t_kids(&t.g, g).iter().map(|k| p.row_entropy(&t.g, g, k).unwrap()).collect();
+    assert_eq!(rows[1], p.entropy_for(&t.g, s).unwrap(), "S's row is its stored row");
+    let stored = crate::entropy::decode(row(&p, g).unwrap().h);
+    assert!(close(Some(stored), crate::entropy::defender_bits(rows.clone())), "stored {stored} vs rows {rows:?}");
+    assert_eq!(p.row_entropy(&t.g, root, &Edge { child: g, mv: m[0] }), p.entropy_for(&t.g, g), "a row with a stored child");
+    assert_entropy_invariants(&p, &t.g, &all);
+
+    // A change two row-less levels down (X1's replies) reaches the stored
+    // parent through C and X1.
+    t.set_eval(r1, Some(2_500));
+    t.set_eval(r2, Some(2_500));
+    p.touch_entropy(&t.g, &[r1, r2]);
+    let x1_now = (2.0 * 32f64.exp2()).log2(); // 33
+    assert!(close(p.entropy_for(&t.g, c), x1_now), "C now takes Ng5: {:?}", p.entropy_for(&t.g, c));
+    assert_eq!(p.row_entropy(&t.g, g, &b5), p.entropy_for(&t.g, c));
+    let rows: Vec<f64> = t_kids(&t.g, g).iter().map(|k| p.row_entropy(&t.g, g, k).unwrap()).collect();
+    let stored = crate::entropy::decode(row(&p, g).unwrap().h);
+    assert!(close(Some(stored), crate::entropy::defender_bits(rows.clone())), "stored {stored} vs rows {rows:?}");
+    assert_entropy_invariants(&p, &t.g, &all);
+
+    // The rebuild (every position with moves gets a row) agrees.
+    let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 2);
+    let mut q = proofs(RefreshConfig::default());
+    q.set_table(1, table);
+    assert!(row(&q, c).is_some());
+    assert_entropy_invariants(&q, &t.g, &all);
+    for id in all {
+        assert_eq!(q.entropy_for(&t.g, id), p.entropy_for(&t.g, id), "{id:?}: incremental vs rebuild");
+    }
+}
+
 /// jean, 2-Dec-2026 (rnb1kb1r/pp1q1Npp/... w, 38.9 over 42.0 after Qh5 Qe7):
 /// a White position whose cheapest move leads to a Black position with one
 /// unresolved reply (every other reply a proven win) equals that reply's
