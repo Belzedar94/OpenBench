@@ -767,8 +767,8 @@ class StartupTests(SimpleTestCase):
         slot, out = self.run_main('-T', '6')
         self.assertEqual(slot.call_count, 6)
         self.assertEqual({call.args[5] for call in slot.call_args_list}, {1})
-        self.assertIn('6 jobs of 1 threads', out)
-        self.assertIn('hash 512 MB each', out)
+        self.assertIn('6 jobs of 1 thread ', out)
+        self.assertIn('(3072 MB hash in total)', out)
 
     def test_explicit_jobs_and_hash_are_kept(self):
         slot, out = self.run_main('-T', '6', '--jobs', '1', '--hash', '64')
