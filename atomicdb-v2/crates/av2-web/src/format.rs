@@ -121,6 +121,21 @@ pub fn mate_str(plies: u32, side_to_move_wins: bool) -> String {
     if side_to_move_wins { format!("M{n}") } else { format!("-M{n}") }
 }
 
+/// A proven win or loss of a move-table row that has no mate distance (the
+/// stored value is the bare ±10000): `TB win` / `-TB win` for a tablebase
+/// closure (the tables only give win/draw/loss), `win` / `-win` otherwise.
+/// The second string is the cell's title.
+pub fn undistanced_str(tb: bool, side_to_move_wins: bool) -> (String, &'static str) {
+    let word = if tb { "TB win" } else { "win" };
+    let label = if side_to_move_wins { word.to_string() } else { format!("-{word}") };
+    let title = if tb {
+        "proven by the 6-piece tablebases, which only tell win, draw or loss: no mate distance is known yet"
+    } else {
+        "proven, but no mate distance is attached yet"
+    };
+    (label, title)
+}
+
 /// v1 verdict line: `M{(mate_in + 1) // 2}`.
 pub fn verdict_mate(mate_in: u32) -> String {
     format!("M{}", mate_in.div_ceil(2))
@@ -268,6 +283,9 @@ mod tests {
     fn mates_and_signs() {
         assert_eq!(mate_str(1, true), "M1");
         assert_eq!(mate_str(4, false), "-M2");
+        assert_eq!(undistanced_str(true, true).0, "TB win");
+        assert_eq!(undistanced_str(true, false).0, "-TB win");
+        assert_eq!(undistanced_str(false, false).0, "-win");
         assert_eq!(verdict_mate(5), "M3");
         assert_eq!(cp_signed(1184), "+1184cp");
         assert_eq!(cp_signed(0), "+0cp");

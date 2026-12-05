@@ -147,6 +147,10 @@ from White's side instead (9500 becomes 95.00).</p>
 <ul>
 <li><strong>M3</strong>: a proven win for the side to move, mate in at most 3
   moves, counting this move. <strong>-M3</strong>: a proven loss.</li>
+<li><strong>TB win</strong>: a proven win found by the 6-piece tablebases,
+  which only tell win, draw or loss, so no mate distance is known yet
+  (<strong>-TB win</strong>: a proven loss). <strong>win</strong> /
+  <strong>-win</strong>: proven some other way, still without a mate distance.</li>
 <li><strong>10000</strong>: won, with no mate distance attached (-10000: lost).
   On an open move it is a value carried up from a move below that is already
   proven, before this position has closed.</li>

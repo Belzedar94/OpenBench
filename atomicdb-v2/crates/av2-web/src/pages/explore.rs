@@ -109,8 +109,14 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
     let win_here = r.status == win;
     let mate = r.mate_plies.filter(|_| r.status.is_closed() && r.status != Status::Draw).map(|p| mate_str(p, win_here));
     let wdl = row_wdl(r, win).map(|w| wdl_view(w, stm));
+    let undistanced = (mate.is_none() && r.status.is_closed() && r.status != Status::Draw)
+        .then(|| undistanced_str(r.closure.as_deref() == Some("TB"), win_here));
     let value = match (&mate, r.score) {
         (Some(m), _) => view! { <strong>{m.clone()}</strong> }.into_any(),
+        (None, _) if undistanced.is_some() => {
+            let (label, title) = undistanced.clone().unwrap_or_default();
+            view! { <strong title=title>{label}</strong> }.into_any()
+        }
         (None, Some(s)) => {
             let ev = view! { <span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span> };
             match &r.claim {
@@ -120,7 +126,7 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
         }
         (None, None) => view! { <span class="dim" data-fold="">"not analysed"</span> }.into_any(),
     };
-    let has_value = mate.is_some() || r.score.is_some();
+    let has_value = mate.is_some() || undistanced.is_some() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
         let class = if b.light { "backed-mark light" } else { "backed-mark" };
         let label = format!("{} {}", if b.light { "walked" } else { "backed" }, b.plies);
