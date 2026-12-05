@@ -83,8 +83,8 @@ pub fn proof_number(n: Option<u64>) -> String {
 }
 
 /// The entropy cell (display only, solver PLAN section 3): log10 of the
-/// estimated solver nodes to prove, from the entropy `bits`: the node count
-/// is `2^(H - 19.93)` millions, so this is `(H - 19.93) * log10(2) + 6`,
+/// estimated solver nodes to prove, from the entropy `bits` (log2 of the
+/// estimated leaves): `H * log10(2)`,
 /// two decimals, computed at render time (40 bits -> `12.04`); `∞` where no
 /// proof is expected.  `H` is clamped to 1000 bits first.
 pub fn est_proof_log10(bits: f64) -> String {
@@ -97,7 +97,7 @@ pub fn est_proof_log10(bits: f64) -> String {
 /// The unrounded value behind [`est_proof_log10`] (the cell's title shows it
 /// to 3 decimals).
 pub fn est_proof_log10_exact(bits: f64) -> f64 {
-    (bits.min(1000.0) - 19.93) * std::f64::consts::LOG10_2 + 6.0
+    bits.min(1000.0) * std::f64::consts::LOG10_2
 }
 
 /// v1 explorer `time_str`: `f'{time_invested:,.1f}s'`.
