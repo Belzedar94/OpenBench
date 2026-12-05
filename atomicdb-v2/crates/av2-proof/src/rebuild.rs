@@ -26,7 +26,7 @@
 use crate::campaign::Campaign;
 use crate::gate::GateConfig;
 use crate::graph::ProofGraph;
-use crate::refresh::{ChildEdge, Cycling, PROOF_CYCLE_MAX_PLIES, compute_numbers, cycling_edges, propagate_entropy};
+use crate::refresh::{ChildEdge, Cycling, PROOF_CYCLE_MAX_PLIES, compute_numbers_with, cycling_edges, recompute_entropy};
 use crate::table::{ProofTable, Row};
 use av2_model::{Edge, Move, PosId, Status};
 use std::collections::VecDeque;
@@ -55,7 +55,10 @@ pub struct RebuildReport {
 pub const REBUILD_MAX_RECOMPUTE: u16 = 256;
 
 /// Per-node cap of the display-only entropy pass after the fixpoint (it
-/// only cuts the slow growth of `H` around cycles).
+/// only cuts the slow growth of `H` around cycles).  The fixpoint itself
+/// computes no entropy: every row's is computed once afterwards, when all
+/// the rows exist, so a row-less child is never combined live only to be
+/// overwritten (that made the rebuild ~1.5x slower on post-order ids).
 pub const REBUILD_MAX_ENTROPY_VISITS: u8 = 8;
 
 struct Bits(Vec<u64>);
@@ -212,6 +215,40 @@ fn cyclic_nodes<G: ProofGraph + ?Sized>(g: &G, rows: &[PosId], in_r: &Bits) -> B
     cyc
 }
 
+/// The rows in an order where every row comes after the rows of its
+/// children (iterative post-order DFS; a cycle is cut where the walk meets
+/// a row already on its path).
+fn children_first<G: ProofGraph + ?Sized>(g: &G, rows: &[PosId], in_r: &Bits) -> Vec<PosId> {
+    let mut seen = Bits::new(g.positions());
+    let mut out = Vec::with_capacity(rows.len());
+    let mut stack: Vec<(PosId, Vec<Edge>, usize)> = Vec::new();
+    for &start in rows.iter().rev() {
+        if seen.get(start.0) {
+            continue;
+        }
+        seen.set(start.0, true);
+        let mut es = Vec::new();
+        g.out_edges(start, &mut es);
+        stack.push((start, es, 0));
+        while let Some(top) = stack.last_mut() {
+            if top.2 < top.1.len() {
+                let c = top.1[top.2].child;
+                top.2 += 1;
+                if c.0 < g.positions() && in_r.get(c.0) && !seen.get(c.0) {
+                    seen.set(c.0, true);
+                    let mut es = Vec::new();
+                    g.out_edges(c, &mut es);
+                    stack.push((c, es, 0));
+                }
+            } else {
+                out.push(top.0);
+                stack.pop();
+            }
+        }
+    }
+    out
+}
+
 /// Compute a campaign's table from scratch.  `seq` is stamped as the rows'
 /// birth.
 pub fn rebuild<G: ProofGraph + ?Sized>(
@@ -237,7 +274,6 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
     let mut kids = Vec::new();
     let mut parents = Vec::new();
     let empty = Cycling::new();
-    let mut h_dirty: Vec<PosId> = Vec::new();
     while let Some(id) = q.pop_front() {
         queued.set(id.0, false);
         let c = &mut count[id.index()];
@@ -256,7 +292,7 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
         };
         let old = table.get(id);
         let previous = old.map(|r| r.selected).unwrap_or(Move::NONE);
-        let (cmp, _) = compute_numbers(
+        let (cmp, _) = compute_numbers_with(
             g,
             goal,
             gate,
@@ -266,18 +302,13 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
             |cid| table.get(cid),
             previous,
             if cycling.is_empty() { &empty } else { &cycling },
+            false,
         );
         let row = Row { pn: cmp.pn, dn: cmp.dn, expanded: cmp.expanded, selected: cmp.selected, born: seq, h: cmp.h };
         let changed = match old {
             None => true,
             Some(o) => !o.same_values(&row),
         };
-        if !changed && old.is_some_and(|o| o.h != row.h) {
-            // Display only: not a change of the numbers, carried up after
-            // the fixpoint by `propagate_entropy`.
-            table.set_h(id, row.h);
-            h_dirty.push(id);
-        }
         if changed {
             table.put(id, row);
             parents.clear();
@@ -291,9 +322,11 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
         }
     }
     rep.cyclic_nodes = rows.iter().filter(|id| cyc.get(id.0)).count() as u64;
-    if !h_dirty.is_empty() {
-        propagate_entropy(g, goal, &mut table, &h_dirty, REBUILD_MAX_ENTROPY_VISITS, u64::MAX);
-    }
+    // Display only: every row's entropy, once, children before parents
+    // (a parent then reads its children's final values; only cycles need
+    // the carried-up changes), changes carried up.
+    let order = children_first(g, &rows, &in_r);
+    recompute_entropy(g, goal, &mut table, &order, REBUILD_MAX_ENTROPY_VISITS, u64::MAX);
     (table, rep)
 }
 

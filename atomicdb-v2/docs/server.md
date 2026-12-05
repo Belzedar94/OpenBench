@@ -86,6 +86,20 @@ Until the install the selector descends the incremental tables (empty after
 a start, then what landings refreshed): it mints less well for a few
 minutes but does not stop or wait.
 
+**Entropy in the rebuild and after it (5-Dec).**  The display-only entropy
+(`Row.h`) is not computed during the numbers' fixpoint; once every row
+exists, one pass computes it children first and carries changes up
+(`refresh::recompute_entropy`).  Until the install, positions without a row
+are combined live from their moves through at most `ROWLESS_DEPTH` (2)
+row-less levels, so with an empty table a page's header can sit off the
+min (attacker) / sum (defender) of its own rows; the rows always equal the
+position after the move.  The tables are memory-only, so every start
+recomputes every `h` with the running code.  To repair stored entropy on a
+live table without a restart (display only, no row created, no number
+changed), call `POST /admin/entropy-recompute?from=0&count=50000` on the
+admin listener and repeat with `from=<next>` until `next` is `null`; each
+call holds the proofs lock for one chunk (`count` at most 200,000).
+
 **Cost at production scale (estimate, 30-Nov).**  v1's `ProofNode` table holds
 47.2M rows (`pg_class` estimate) for 231M positions, one campaign
 (`root-white-win`).  Measured rates on the tower: 212k rows/s through a plain

@@ -177,3 +177,30 @@ pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuil
         })
         .expect("proof rebuild thread")
 }
+
+/// Largest chunk of `POST /admin/entropy-recompute` (the writer waits on the
+/// proofs lock for one chunk).
+pub const ENTROPY_RECOMPUTE_MAX_CHUNK: u64 = 200_000;
+
+/// `POST /admin/entropy-recompute?from=ID&count=N`: display only, a one-off
+/// for a live table.  Recomputes the stored entropy of up to `count`
+/// (default 50,000, at most [`ENTROPY_RECOMPUTE_MAX_CHUNK`]) rows from id
+/// `from` (default 0) of every active campaign on the committed graph read
+/// one record at a time ([`LiveGraph`]), carries the changes up, and
+/// answers `next` (the `from` of the next call; `null` at the end).  Writes
+/// nothing but `h`: no row is created, no number changes.
+pub fn admin_entropy_recompute(reader: &av2_store::Reader, proofs: &SharedProofs, query: &str) -> Result<serde_json::Value, (u16, String)> {
+    let (mut from, mut count) = (0u64, 50_000u64);
+    for kv in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        match k {
+            "from" => from = v.parse().map_err(|_| (400, format!("from {v:?}")))?,
+            "count" => count = v.parse::<u64>().map_err(|_| (400, format!("count {v:?}")))?.clamp(1, ENTROPY_RECOMPUTE_MAX_CHUNK),
+            _ => return Err((400, format!("unknown parameter {k:?}"))),
+        }
+    }
+    let g = LiveGraph::new(reader.clone());
+    let t = Instant::now();
+    let (next, recomputed) = proofs.write().unwrap_or_else(|e| e.into_inner()).recompute_entropy(&g, from, count);
+    Ok(serde_json::json!({"from": from, "count": count, "next": next, "recomputed": recomputed, "secs": t.elapsed().as_secs_f64()}))
+}

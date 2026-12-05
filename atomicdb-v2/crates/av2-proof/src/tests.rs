@@ -2054,3 +2054,68 @@ fn a_same_level_transposition_counts_once() {
     p.set_table(1, table);
     assert!(close(p.entropy_for(&t.g, d), 81.0), "2^80 + 2^80, not three terms: {:?}", p.entropy_for(&t.g, d));
 }
+
+/// A tree whose children have LOWER ids than their parents (production's ids
+/// are not parents-first).
+fn post_order_tree(t: &mut T, rng: &mut Rng, depth: u32, black: bool) -> PosId {
+    let k = if depth == 0 { 0 } else { 2 + rng.below(4) as usize };
+    let kids: Vec<PosId> = (0..k).map(|_| post_order_tree(t, rng, depth - 1, !black)).collect();
+    // Leaves sometimes without a value; a position with moves always has
+    // one (a non-expanded defender's missing replies count at its own eval).
+    let eval = if k == 0 && rng.chance(0.2) { None } else { Some(300 + rng.below(1_700) as i16) };
+    let id = t.pos_fen(Some(if black { AFTER_E4 } else { START }), black, Status::Unknown, eval);
+    for (i, c) in kids.into_iter().enumerate() {
+        t.edge(id, c, Move::new(i as u8, (i + 20) as u8, 0));
+    }
+    id
+}
+
+/// The rebuild computes the entropy once, after the numbers' fixpoint,
+/// children first: on post-order ids (a parent computed before its
+/// children) every row still ends at the value its rows show, and a full
+/// recompute of the installed table changes nothing.
+#[test]
+fn the_rebuild_entropy_holds_on_post_order_ids() {
+    let mut t = T::new();
+    let mut rng = Rng::new(11);
+    let root = post_order_tree(&mut t, &mut rng, 5, false);
+    let c = Campaign::default_for(1, root);
+    let (table, _) = rebuild(&t.g, &c, GateConfig::default(), Scope::Below(root), 0);
+    let mut p = Proofs::new(vec![c], RefreshConfig::default());
+    p.set_table(1, table.clone());
+    let ids: Vec<PosId> = (0..t.g.len()).map(PosId).collect();
+    assert_entropy_invariants(&p, &t.g, &ids);
+    let (next, _) = p.recompute_entropy(&t.g, 0, u64::MAX);
+    assert_eq!(next, None);
+    for id in table.ids() {
+        assert_eq!(row(&p, id), table.get(id), "{id:?}: a recompute of a fresh rebuild changes nothing");
+    }
+}
+
+/// The one-off recompute (`/admin/entropy-recompute`) repairs stale stored
+/// entropy chunk by chunk, writing nothing but `h`.
+#[test]
+fn recompute_entropy_repairs_stale_rows_in_chunks() {
+    let e = entropy_tree();
+    let mut p = proofs(RefreshConfig::default());
+    p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
+    let good: Vec<(PosId, Row)> = p.table(1).unwrap().explicit().map(|(id, r)| (id, *r)).collect();
+    for &(id, _) in &good {
+        p.table_mut(1).unwrap().set_h(id, crate::entropy::encode(3.0));
+    }
+    let mut from = 0;
+    let mut calls = 0;
+    loop {
+        let (next, _) = p.recompute_entropy(&e.t.g, from, 1);
+        calls += 1;
+        match next {
+            Some(n) => from = n,
+            None => break,
+        }
+    }
+    assert!(calls > 1, "chunked");
+    for (id, r) in good {
+        assert_eq!(row(&p, id), Some(r), "{id:?}: restored, numbers untouched");
+    }
+    assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
+}

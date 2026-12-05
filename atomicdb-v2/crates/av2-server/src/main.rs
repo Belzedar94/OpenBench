@@ -275,6 +275,16 @@ fn main() {
                 }),
             );
         }
+        // Display only, a one-off: `POST /admin/entropy-recompute?from=ID&count=N`
+        // recomputes the stored entropy of one chunk of rows on the committed
+        // graph (`Proofs::recompute_entropy`) and answers where to continue.
+        {
+            let (reader, p) = (svc.reader(), proofs.clone());
+            svc.add_admin(
+                "/admin/entropy-recompute",
+                Box::new(move |q: &str| av2_server::proof_rebuild::admin_entropy_recompute(&reader, &p, q)),
+            );
+        }
         let _rebuild = rebuild_slot.map(|s| av2_server::proof_rebuild::spawn(svc.reader(), proofs.clone(), s));
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();
