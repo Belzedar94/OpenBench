@@ -122,6 +122,11 @@ server {
     # El espacio infinito: navegar el arbol. Los humanos no tocan el limite de
     # rastreadores (su $atomicdb_crawler es la cadena vacia, que la zona
     # ignora); sin sesion si cuentan para el tope global tree_anon.
+    # Torom, 5-Dec-2026: trailing-slash redirect; a position link pasted
+    # without its final slash went to a 404.
+    location ~ "^/atomicdb/(explore|lite)/[0-9a-f]{64}$" {
+        return 301 $uri/$is_args$args;
+    }
     location ~ ^/atomicdb/(goto|explore|lite|backed-source|proven-line-end)/ {
         limit_req zone=crawlers burst=12 nodelay;
         limit_req zone=tree_anon burst=80 nodelay;
