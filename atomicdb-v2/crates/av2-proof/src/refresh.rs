@@ -268,8 +268,13 @@ pub fn move_value<G: ProofGraph + ?Sized>(
     Some(if hopeless(goal, cp) { f64::INFINITY } else { quantized(leaf_entropy(Status::Unknown, cp, goal)) })
 }
 
-/// The value the row `parent -> e.child` shows and the parent combines
-/// ([`move_value`] of the child's stored value).
+/// The value the row `parent -> e.child` shows and the parent combines:
+/// [`move_value`] of the child's own value as its own page shows it
+/// ([`own_entropy`]).  A child with no stored row of its own (before the
+/// startup rebuild is installed, or one the refreshes have not reached yet)
+/// is combined from its moves, exactly as on its own page, never read as a
+/// leaf, so `H(P, m) == H(P after m)` on every row, and the parent's stored
+/// value ([`stored_entropy`]) combines the very values its rows show.
 pub fn row_value<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
@@ -279,14 +284,11 @@ pub fn row_value<G: ProofGraph + ?Sized>(
     parent_fallback: &dyn Fn() -> Option<i32>,
     rows: &dyn Fn(PosId) -> Option<Row>,
 ) -> Option<f64> {
-    move_value(g, goal, parent_or, parent, e, parent_fallback, child_value(g, goal, e.child, rows))
+    move_value(g, goal, parent_or, parent, e, parent_fallback, own_entropy(g, goal, e.child, rows))
 }
 
-/// [`row_value`] as the page and the API show it: a child with no stored
-/// row of its own (before the startup rebuild is installed, or one the
-/// refreshes have not reached yet) is combined from its moves now
-/// ([`own_entropy`]) instead of being read as a leaf, so the rows stay what
-/// the child's own page says.
+/// [`row_value`] as the page and the API show it (the same function: the
+/// stored refresh and the display read a row-less child the same way).
 pub fn shown_row_value<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
@@ -296,7 +298,7 @@ pub fn shown_row_value<G: ProofGraph + ?Sized>(
     parent_fallback: &dyn Fn() -> Option<i32>,
     rows: &dyn Fn(PosId) -> Option<Row>,
 ) -> Option<f64> {
-    move_value(g, goal, parent_or, parent, e, parent_fallback, own_entropy_at(g, goal, e.child, rows, 1))
+    row_value(g, goal, parent_or, parent, e, parent_fallback, rows)
 }
 
 /// The entropy of the open position `id` from its moves (jean, 3-Dec):
@@ -372,11 +374,28 @@ pub fn combine_value<G: ProofGraph + ?Sized>(
 ///
 /// A row-less position (before the startup rebuild is installed, or one no
 /// refresh has reached) is combined live from its moves, each valued the
-/// same way one level down (and from the stored rows below that), so its
-/// page's rows and header agree while the tables fill.
+/// same way one level down, through at most [`ROWLESS_DEPTH`] row-less
+/// positions with moves (then from the stored rows, else the leaf rule).
+///
+/// This one function is what a position's page shows, what every row
+/// pointing at it shows ([`row_value`]) and what its parents' stored values
+/// combine ([`stored_entropy`]), so a row always equals the position after
+/// the move, whatever the depth.  A row-less page's header also equals the
+/// combination of its own rows unless a chain of more than
+/// [`ROWLESS_DEPTH`] row-less positions with moves hangs below it (the
+/// bound keeps the cost fixed; the rebuild gives every position with moves
+/// a row, so such chains only appear between rebuilds).
 pub fn own_entropy<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>) -> Option<f64> {
-    own_entropy_at(g, goal, id, rows, 2)
+    own_entropy_at(g, goal, id, rows, ROWLESS_DEPTH)
 }
+
+/// How many row-less positions with moves a value reads through before it
+/// falls back to the stored rows or the leaf rule ([`own_entropy`]).  The
+/// same bound serves the page, the rows and the stored refresh; the entropy
+/// pass walks up through as many row-less parents to keep stored values
+/// fresh.  Each level costs one `out_edges` per row-less child, and a
+/// combination only where that child has moves.
+pub const ROWLESS_DEPTH: u8 = 2;
 
 fn own_entropy_at<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, rows: &dyn Fn(PosId) -> Option<Row>, depth: u8) -> Option<f64> {
     if depth == 0 || rows(id).is_some() {
@@ -407,7 +426,7 @@ pub fn is_leaf_estimate<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId, ro
     let mut edges = Vec::new();
     g.out_edges(id, &mut edges);
     if goal.is_or_node(node.black_to_move) {
-        !edges.iter().any(|e| own_entropy_at(g, goal, e.child, rows, 1).or_else(|| edge_estimate(g, goal, id, e)).is_some())
+        !edges.iter().any(|e| own_entropy(g, goal, e.child, rows).or_else(|| edge_estimate(g, goal, id, e)).is_some())
     } else {
         !edges.iter().any(|e| own_search(g, e.child))
     }
@@ -436,7 +455,9 @@ pub fn parent_row_estimate<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId)
 }
 
 /// The stored code of the position `id` (rows, closed or open, with moves
-/// or a leaf): what [`own_entropy`] reads back.
+/// or a leaf): what [`own_entropy`] reads back.  Its moves are valued as
+/// their rows show them ([`row_value`]): a child with no stored row is
+/// combined from its own moves, not read as a leaf.
 pub fn stored_entropy<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
@@ -454,7 +475,7 @@ pub fn stored_entropy<G: ProofGraph + ?Sized>(
         return entropy::H_INF;
     }
     if !edges.is_empty() {
-        value_code(combine_value(g, goal, id, node, edges, &|c| child_value(g, goal, c, rows)))
+        value_code(combine_value(g, goal, id, node, edges, &|c| own_entropy(g, goal, c, rows)))
     } else {
         value_code(leaf_value(g, goal, id))
     }
@@ -814,9 +835,11 @@ pub fn propagate_entropy<G: ProofGraph + ?Sized>(
 /// numbers' refresh (`touched`: a backed value, an eval, a status, an
 /// analysis, a claim on an out-edge, the out-edges; the writer records them
 /// for every batch).  Each is recomputed itself (its children's values may
-/// have moved) and its parents unconditionally (its own value, which they
-/// read, may have moved even where its stored entropy did not), then the
-/// changes go up as in [`propagate_entropy`].  Same caps.
+/// have moved) and the rows that read it unconditionally (its own value,
+/// which they read, may have moved even where its stored entropy did not):
+/// its parents with a row, and those above row-less parents up to
+/// [`ROWLESS_DEPTH`] of them.  Then the changes go up as in
+/// [`propagate_entropy`].  Same caps.
 pub fn touch_entropy<G: ProofGraph + ?Sized>(
     g: &G,
     goal: Goal,
@@ -842,14 +865,38 @@ fn entropy_pass<G: ProofGraph + ?Sized>(
     let mut queued = IdSet::default();
     let mut visits: IdMap<u8> = IdMap::default();
     let mut parents: Vec<PosId> = Vec::new();
+    let mut hop: Vec<PosId> = Vec::new();
+    let mut next_hop: Vec<PosId> = Vec::new();
+    let mut walked: Vec<PosId> = Vec::new();
     let mut buf: Vec<Edge> = Vec::new();
+    // The rows that read `id`: its parents with a row, and those above up to
+    // `ROWLESS_DEPTH` row-less parents (a row-less position is combined from
+    // its moves where it is read, [`own_entropy`]).  Bounded by the fan-in
+    // over at most `ROWLESS_DEPTH + 1` levels; `walked` cuts cycles.
     let mut push_parents = |id: PosId, q: &mut std::collections::VecDeque<PosId>, queued: &mut IdSet, table: &ProofTable| {
-        parents.clear();
-        g.in_parents(id, &mut parents);
-        for &p in parents.iter() {
-            if table.has(p) && queued.insert(p.0) {
-                q.push_back(p);
+        hop.clear();
+        hop.push(id);
+        walked.clear();
+        for level in 0..=ROWLESS_DEPTH {
+            next_hop.clear();
+            for &x in hop.iter() {
+                parents.clear();
+                g.in_parents(x, &mut parents);
+                for &p in parents.iter() {
+                    if table.has(p) {
+                        if queued.insert(p.0) {
+                            q.push_back(p);
+                        }
+                    } else if level < ROWLESS_DEPTH && !walked.contains(&p) {
+                        walked.push(p);
+                        next_hop.push(p);
+                    }
+                }
             }
+            if next_hop.is_empty() {
+                break;
+            }
+            std::mem::swap(&mut hop, &mut next_hop);
         }
     };
     for &c in recompute {
