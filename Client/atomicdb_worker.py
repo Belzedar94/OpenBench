@@ -4499,28 +4499,17 @@ def main():
 
     spread = ('x'.join(str(n) for n in sorted(set(slot_threads), reverse=True))
               if len(set(slot_threads)) > 1 else str(slot_threads[0]))
-    print(f'AtomicDB worker: {a.engine} T={a.T} -> {jobs} jobs of '
-          f'{spread} threads ({sum(slot_threads) + solver_cores} in total)'
+    # One line on what this worker is about to do; what --max-budget, the
+    # engine updates and Ctrl+C do is in --help (contributors asked for a
+    # short banner).  The max-budget line stays only as a warning.
+    hash_total = a.hash * (jobs + (1 if a.solve else 0))
+    print(f'working for {a.S}: {jobs} '
+          f'{"job" if jobs == 1 else "jobs"} of {spread} '
+          f'{"thread" if spread == "1" else "threads"}'
           + (f' + {solver_cores} solver' if solver_cores else '')
-          + f', {hash_note} -> {a.S}', flush=True)
-    if a.max_budget is not None:
+          + f' ({hash_total} MB hash in total)', flush=True)
+    if a.max_budget is not None and a.max_budget < MAX_BUDGET_COMMON_NODES:
         print(max_budget_note(a.max_budget), flush=True)
-    if auto_jobs and jobs > 1:
-        print(f'jobs: one engine per thread by default; --jobs 1 runs a '
-              f'single engine of {a.T} threads instead', flush=True)
-    if engines is not None:
-        print(f'engine updates: a newly published engine is installed while '
-              f'running (checked every {engines.interval / 60:g} min; '
-              '--no-engine-update turns this off)', flush=True)
-    if drain is not None and drain.enabled:
-        limit = (f'at least {human_duration(drain.timeout)}, more for a '
-                 'search that needs it, at most '
-                 f'{human_duration(DRAIN_ADAPTIVE_MAX_SECONDS)}'
-                 if drain.adaptive
-                 else f'at most {human_duration(drain.timeout)}')
-        print(f'stopping: Ctrl+C once lets the running searches finish '
-              f'({limit}, --drain-timeout), Ctrl+C twice stops at once',
-              flush=True)
 
     with _stop_signals(graceful):
         helpers = []
