@@ -193,6 +193,9 @@ pub fn render(e: Option<&ExplorerView>, path: &[String], letters: bool, error: O
                 };
                 let value = match (r.status, r.mate_plies, r.score) {
                     (s, Some(pl), _) if s.is_closed() && s != Status::Draw => mate_str(pl, s == win),
+                    (s, None, _) if s.is_closed() && s != Status::Draw => {
+                        crate::format::undistanced_str(r.closure.as_deref() == Some("TB"), s == win).0
+                    }
                     (_, _, Some(cp)) => format!("{cp:+}"),
                     _ => "not analysed".into(),
                 };
