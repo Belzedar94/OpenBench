@@ -33,7 +33,8 @@ pub const SEED_FENS: &[&str] = &[
     "rnbqkbnr/pppppppp/8/8/8/6P1/PPPPPP1P/RNBQKBNR b KQkq - 0 1",
 ];
 
-/// The keys of a leased task, in v1's order.
+/// The keys of a leased task, in v1's order (an "improve distance" task
+/// also carries `improve: true` at the end; the scenarios never lease one).
 pub const LEASE_TASK_KEYS: &[&str] =
     &["id", "fen", "budget_nodes", "multipv", "searchmoves", "lease_token", "source", "requested_by", "line"];
 

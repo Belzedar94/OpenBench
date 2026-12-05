@@ -231,6 +231,49 @@ class ExpectedLengthRenewalTests(SimpleTestCase):
 
         self.assertEqual(started, {'budget': 2_000_000_000, 'alive': True})
 
+    def test_an_improve_task_searches_past_the_first_mate(self):
+        # Eclipsia, 5-Dec-2026: an "improve distance" search stopped at the
+        # first mate, so it handed back the distance already known.
+        self.assertEqual(worker.improve_search({'improve': True}), {'mate': 0})
+        self.assertEqual(worker.improve_search({}), {})
+        self.assertEqual(worker.improve_search({'improve': False}), {})
+        stop = threading.Event()
+        seen = []
+
+        class Engine:
+            p = SimpleNamespace(poll=lambda: None)
+
+            def __init__(self, *args, **kwargs):
+                self.ready = True
+
+            def analyse(self, *args, **kwargs):
+                seen.append(kwargs.get('mate', 'default'))
+                if len(seen) == 2:
+                    stop.set()
+                return []
+
+            def close(self):
+                pass
+
+        tasks = [[{'id': 9, 'fen': START_FEN, 'budget_nodes': 1000,
+                   'multipv': 1, 'lease_token': 'tok-9', 'improve': True}],
+                 [{'id': 10, 'fen': START_FEN, 'budget_nodes': 1000,
+                   'multipv': 1, 'lease_token': 'tok-10'}]]
+        a = SimpleNamespace(engine='engine', hash=16, syzygy='',
+                            S='https://server', no_auto_update=True,
+                            once=False)
+        with mock.patch.object(worker, 'Engine', Engine), \
+                mock.patch.object(worker, '_request_tasks',
+                                  lambda *args: tasks.pop(0) if tasks
+                                  else stop.set() or []), \
+                mock.patch.object(worker, '_heartbeat_loop',
+                                  lambda *args: None), \
+                redirect_stdout(io.StringIO()):
+            worker._analysis_slot(0, a, None, {'machine': 'box#0'}, {}, 1,
+                                  stop, False)
+
+        self.assertEqual(seen, [0, 'default'])
+
 
 class _Answer:
     def __init__(self, status, body):
