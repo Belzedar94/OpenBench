@@ -318,7 +318,7 @@ fn an_autonomous_pending_task_is_promoted_and_counted() {
     {
         // An autonomous PENDING row on the child's slot (the quality arm's).
         let mut b = env.q.quality_buyer(env.now);
-        assert!(b.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: 0, budget: 8_000_000 }));
+        assert!(b.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: 0, budget: 8_000_000, white_to_move: true }));
         b.finish();
     }
     assert_ne!(env.q.slot(child.0, 0).unwrap().source, Source::User);

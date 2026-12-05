@@ -29,7 +29,7 @@
 //! 1/4, 1, 4): exact binary fractions, so `f64` gives the same sums and the
 //! same comparisons.
 
-use crate::budget::{multipv_for, rung_matching};
+use crate::budget::{analysis_multipv, rung_matching};
 use crate::consts::*;
 use crate::env::{PosInfo, QueueEnv};
 use crate::frontier::analysis_lines;
@@ -252,13 +252,15 @@ pub fn off_rung(backlog: &str, analysis: Option<&Value>, base: Option<u64>) -> b
     rung_matching(adopt_budget(backlog, analysis, base)) > rung_matching(b)
 }
 
-/// `_multipv(backlog, visits)`.
-pub fn adopt_multipv(backlog: &str, visits: i32) -> u32 {
+/// `_multipv(backlog, visits)`.  The three special backlogs keep their own
+/// width; the others are ordinary analyses ([`analysis_multipv`]: single-PV
+/// with White to move).
+pub fn adopt_multipv(backlog: &str, visits: i32, white_to_move: bool) -> u32 {
     match backlog {
         LOST_LINES => LOST_LINES_MULTIPV,
         CLEAR_WINS => SWEEP_MULTIPV,
         DEEP_WINS => DEEP_MULTIPV,
-        _ => multipv_for(visits, Some(ADOPT_BUDGET), false, None),
+        _ => analysis_multipv(white_to_move, visits, Some(ADOPT_BUDGET), None),
     }
 }
 
@@ -702,7 +704,7 @@ impl QueueState {
                         capped = true;
                         break;
                     }
-                    let (visits, multipv) = (row.info.visits, adopt_multipv(backlog, row.info.visits));
+                    let (visits, multipv) = (row.info.visits, adopt_multipv(backlog, row.info.visits, row.info.white_to_move));
                     task = self.backlog_mint(pos, visits, multipv, arm, user, now, budget);
                     match task {
                         None => reason = Some(QUEUED),

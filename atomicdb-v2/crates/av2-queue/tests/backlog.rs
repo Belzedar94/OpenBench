@@ -6,7 +6,7 @@
 mod common;
 use av2_model::Status;
 use av2_queue::backlog::*;
-use av2_queue::budget::{multipv_for, rung_matching};
+use av2_queue::budget::{analysis_multipv, multipv_for, rung_matching};
 use av2_queue::consts::*;
 use av2_queue::*;
 use common::*;
@@ -200,9 +200,12 @@ fn shallow_positions_get_the_house_width_of_a_revisit() {
     let mut b = B::new();
     let first = b.pos(lines(5, 15, SEARCHED), 1);
     let later = b.pos(lines(5, 15, SEARCHED), 4);
+    // Poll 0 / 4 / 4: White to move searches one line, Black keeps PRI-5.5.
+    b.h.env.info(later).white_to_move = false;
     b.offer(SHALLOW, &[first, later]);
     assert_eq!(b.adopt("moky", SHALLOW, 25).adopted, 2);
-    assert_eq!(b.task_on(first).multipv, multipv_for(1, Some(ADOPT_BUDGET), false, None));
+    assert_eq!(b.task_on(first).multipv, analysis_multipv(true, 1, Some(ADOPT_BUDGET), None));
+    assert_eq!(b.task_on(first).multipv, 1);
     assert_eq!(b.task_on(later).multipv, multipv_for(4, Some(ADOPT_BUDGET), false, None));
     assert_eq!(b.task_on(first).arm, "shallow");
     // A USER task of its own arm: the repair arm's narrow-slot rule does not apply.
@@ -907,7 +910,8 @@ fn best_line_buys_128m_at_the_house_width() {
     for t in b.tasks() {
         let v = b.h.env.info(t.pos).visits;
         assert_eq!((t.source, t.requested_by.as_str(), t.arm.as_str(), t.budget), (Source::User, "moky", "bestline", ADOPT_BUDGET));
-        assert_eq!((t.generation, t.multipv), (v, multipv_for(v, Some(ADOPT_BUDGET), false, None)));
+        // White's best line: White to move, single PV (poll 0 / 4 / 4).
+        assert_eq!((t.generation, t.multipv), (v, analysis_multipv(true, v, Some(ADOPT_BUDGET), None)));
     }
 }
 

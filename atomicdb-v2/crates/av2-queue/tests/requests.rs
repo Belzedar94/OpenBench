@@ -37,8 +37,14 @@ fn a_fresh_request_buys_the_first_rung() {
     let p = h.pos();
     assert_eq!(h.request("alice", p, |_| {}).status, "queued");
     let t = live(&h, p);
-    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B128, 5, 0, "alice"));
+    // Poll 0 / 4 / 4: White to move searches one line.
+    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B128, 1, 0, "alice"));
     assert_eq!(t.requested_at, Some(h.now));
+    // Black to move keeps the PRI-5.5 width (the 4-4 tie).
+    let b = h.pos();
+    h.env.info(b).white_to_move = false;
+    assert_eq!(h.request("alice", b, |_| {}).status, "queued");
+    assert_eq!(live(&h, b).multipv, 5);
 }
 
 /// tests.py::RequestTests::test_reanalysis_uses_128m_512m_2b_staircase
@@ -222,11 +228,13 @@ fn short_mate_clamp_on_requests() {
     h.advance(2 * HOUR);
     h.request("a", p, |_| {});
     let t = live(&h, p);
-    assert_eq!((t.budget, t.multipv), (B128, 5), "the ladder recovers control once the check ran");
+    // White to move: single PV once the ladder is back (poll 0 / 4 / 4).
+    assert_eq!((t.budget, t.multipv), (B128, 1), "the ladder recovers control once the check ran");
 
     let mut h = H::new();
     let p = h.pos();
     h.env.info(p).eval_cp = Some(9500);
+    h.env.info(p).white_to_move = false; // Black to move: PRI-5.5 width
     h.request("a", p, |_| {});
     let t = live(&h, p);
     assert_eq!((t.budget, t.multipv), (B128, 5));
@@ -875,6 +883,7 @@ fn unexplored_children_button() {
     h.env.edge(p, "g1f3", 52);
     h.env.info(51).mate_in = Some(3);
     h.env.info(52).nodes_invested = 1; // explored
+    h.env.info(50).white_to_move = false; // replies: Black to move
     let bulk = |h: &mut H| match h
         .apply(Input::BulkChildren { now: h.now, account: "w".into(), pos: p, route: "a2a3".into(), source: Source::User, children: None })
         .output
