@@ -42,7 +42,7 @@ pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated solve
 pub const EST_GUESS_TITLE: &str = "Estimate from this move's eval (min(200, 80000/e) bits at +e cp for the active campaign's side); not yet explored below, it counts toward the parent like any other value.";
 
 /// The entropy column's cell tooltip: solver nodes, not engine nodes.
-pub const EST_PROOF_TITLE: &str = "log10 of the estimated solver nodes to prove (not Stockfish nodes), for the active campaign's side: log10 of 2^(H - 19.93) million nodes, from a rough entropy H of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, an unexplored one at the estimate from its own eval; the defender adds up its unresolved replies, one nobody has searched yet estimated from the last line of its parent's MultiPV analysis, else its parent's value; a position none of whose moves has a value yet is priced from its own eval; queued moves change nothing). The table stays ordered by value, so the cheapest move need not be the top one. An estimate: it orders nothing and closes nothing.";
+pub const EST_PROOF_TITLE: &str = "log10 of the estimated solver nodes to prove (not Stockfish nodes), for the active campaign's side: H x log10(2), from a rough entropy H (log2 of the estimated leaves) of the proof left (a move whose score is +e cp counts min(200, 80000/e) bits, a score at or below 0 is infinite; the attacker takes its cheapest move, an unexplored one at the estimate from its own eval; the defender adds up its unresolved replies, one nobody has searched yet estimated from the last line of its parent's MultiPV analysis, else its parent's value; a position none of whose moves has a value yet is priced from its own eval; queued moves change nothing). The table stays ordered by value, so the cheapest move need not be the top one. An estimate: it orders nothing and closes nothing.";
 
 fn stm_name(white: bool) -> &'static str {
     if white { "White" } else { "Black" }
@@ -1002,7 +1002,7 @@ mod est_proof_tests {
         assert_eq!(tied.matches(">12.04</td>").count(), 2, "both show 12.04: {tied}");
         assert!(tied.contains("data-est=\"40\"") && tied.contains("data-est=\"40.01\""), "{tied}");
         assert!(
-            tied.contains("log10 nodes 12.042, entropy 40.000 bits") && tied.contains("log10 nodes 12.045, entropy 40.010 bits"),
+            tied.contains("log10 nodes 12.041, entropy 40.000 bits") && tied.contains("log10 nodes 12.044, entropy 40.010 bits"),
             "{tied}"
         );
         assert!(tied.contains("data-score=\"300\"") && tied.contains("data-score=\"250\""), "{tied}");
