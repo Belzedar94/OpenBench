@@ -150,7 +150,7 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
     match out {
         Output::Lease(LeaseOut::Task { grant }) => {
             let (fen, searchmoves) = st.reader.read(|v| (v.fen(PosId(grant.pos)).unwrap_or_default(), live_moves(v, PosId(grant.pos))));
-            let task = obj(vec![
+            let mut task = vec![
                 ("id", Json::Int(grant.id as i64)),
                 ("fen", Json::str(fen)),
                 ("budget_nodes", Json::Int(grant.budget as i64)),
@@ -162,7 +162,15 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
                 // `_lease_lines`: the SAN line from the label caches, never
                 // waited for; "" when no label is cached (v2: no cache yet).
                 ("line", Json::str("")),
-            ]);
+            ];
+            // v2 (5-Dec-2026): an "improve distance" search runs its whole
+            // budget, without the first-mate stop, or it could never find a
+            // shorter mate.  Only on such a task: every other lease keeps
+            // v1's exact keys.
+            if grant.improve {
+                task.push(("improve", Json::Bool(true)));
+            }
+            let task = obj(task);
             Resp::json(200, &obj(vec![("tasks", Json::Arr(vec![task]))]))
         }
         Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => empty(),

@@ -721,6 +721,7 @@ fn grant_of(t: &Task, replayed: bool) -> LeaseGrant {
         requested_by: t.requested_by.clone(),
         route: t.route.clone(),
         replayed,
+        improve: t.improve,
     }
 }
 

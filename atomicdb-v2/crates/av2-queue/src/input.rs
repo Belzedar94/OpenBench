@@ -67,6 +67,11 @@ pub struct LeaseGrant {
     pub route: String,
     /// The same assignment answered again (Q-2.10).
     pub replayed: bool,
+    /// The task's `improve` (the "improve distance" request): the worker
+    /// then searches its whole budget instead of stopping at the first mate,
+    /// or the request could never find a shorter one (Eclipsia, 5-Dec-2026).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub improve: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

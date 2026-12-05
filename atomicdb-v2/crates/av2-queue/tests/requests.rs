@@ -16,6 +16,7 @@ fn land(h: &mut H, pos: u64) -> u64 {
     // Lease exactly this one: it is the only PENDING row in these tests.
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("nothing to land") };
     assert_eq!(grant.id, id);
+    assert!(!grant.improve, "a plain search stops at the first mate");
     h.complete(id);
     let v = h.env.info(pos).visits;
     h.env.info(pos).visits = v + 1;
@@ -118,7 +119,12 @@ fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
     let t = live(&h, p);
     assert!(t.improve && t.source == Source::User && t.requested_by == "alice");
     assert_eq!(t.budget, B2);
-    assert_eq!(h.lease("w", "a"), Some(t.id), "the lease serves it");
+    // The lease serves it marked `improve` (5-Dec-2026), so the worker runs
+    // the whole budget instead of stopping at the first mate.
+    let mut r = h.lease_req("w", "a");
+    r.max_budget = None;
+    let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("the lease serves it") };
+    assert_eq!((grant.id, grant.improve), (t.id, true));
     // A terminal win (distance 0) or a draw has nothing to improve.
     let mut h = H::new();
     let p = h.pos();
