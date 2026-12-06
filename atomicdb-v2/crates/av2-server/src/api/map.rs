@@ -5,10 +5,10 @@
 //! per snapshot identity and query, and the answer carries v1's weak ETag,
 //! 304, gzip and cache headers.  Never reads the live tree.
 //!
-//! [`MapService::build_and_publish`] is the v2 side of
+//! [`MapService::build_once_and_publish`] is the v2 side of
 //! `build_conquest_map`: a bounded snapshot of the store (v1's stored
-//! priority from `v1prio.col`, open tasks from the queue copy), published
-//! with a same-directory rename.
+//! priority from `v1prio.col`, open tasks from the queue copy), built in one
+//! non-retrying read and published after it with a same-directory rename.
 
 use super::SharedQueue;
 use super::http::{Req, Resp};
@@ -17,11 +17,21 @@ use av2_map::build::{DEFAULT_MAX_POSITIONS, MapSource, build_from_source};
 use av2_map::render::MapOpenings;
 use av2_map::snapshot::Snapshot;
 use av2_model::{GraphRead, PosId};
+use av2_store::Reader;
 use av2_view::openings::Catalog;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
+
+/// One daily build: the receipt line, whether no batch was applied while it
+/// read the store, and its wall time.
+#[derive(Clone, Debug)]
+pub struct MapBuild {
+    pub receipt: String,
+    pub consistent: bool,
+    pub secs: f64,
+}
 
 /// Rendered views kept per snapshot (the page asks for one or two).
 pub const RENDER_CACHE_ENTRIES: usize = 64;
@@ -128,17 +138,40 @@ impl MapService {
         to_resp(respond_rendered(&req.method, &rendered, req.header("if-none-match"), req.header("accept-encoding")))
     }
 
-    /// `build_conquest_map`: build a bounded snapshot of the store (keeping
-    /// the published one's display parents and SAN), publish it, and return
-    /// the receipt line.  `v1prio` is `av2_queue::V1Priority` of the store.
-    pub fn build_and_publish(
+    /// `build_conquest_map` on the live store, once: build the snapshot in
+    /// one non-retrying read ([`Reader::read_once`]), then publish it outside
+    /// the read.  Under [`Reader::read`] the build (minutes on the
+    /// production graph) was re-run, and re-published, every time the writer
+    /// applied a batch meanwhile: on 6-Dec-2026 the 05:30 build spun for five
+    /// hours rewriting the artifact.  A batch applied during the build only
+    /// makes part of the map a few seconds newer than the rest (reported as
+    /// `consistent: false`); the next daily build catches up.
+    pub fn build_once_and_publish(
+        &self,
+        reader: &Reader,
+        queue: &SharedQueue,
+        priority: &dyn av2_queue::env::StoredPriority,
+        generated_at: &str,
+        max_positions: Option<u64>,
+    ) -> Result<MapBuild, String> {
+        let started = Instant::now();
+        let (built, consistent) = reader.read_once(|g| self.build(g, queue, priority, generated_at, max_positions));
+        let receipt = self.publish(&built?)?;
+        Ok(MapBuild { receipt, consistent, secs: started.elapsed().as_secs_f64() })
+    }
+
+    /// `build_conquest_map`'s build: a bounded snapshot of the store (keeping
+    /// the published one's display parents and SAN).  No side effects, so it
+    /// may run inside a store read.  `priority` is `av2_queue::V1Priority`
+    /// of the store.
+    pub fn build(
         &self,
         graph: &dyn GraphRead,
         queue: &SharedQueue,
         priority: &dyn av2_queue::env::StoredPriority,
         generated_at: &str,
         max_positions: Option<u64>,
-    ) -> Result<String, String> {
+    ) -> Result<Snapshot, String> {
         let mut open: HashMap<u64, (u64, u64)> = HashMap::new();
         if let Ok(q) = queue.read() {
             for t in q.state.tasks() {
@@ -168,8 +201,12 @@ impl MapService {
         }
         let prior = self.current();
         let src = Src { g: graph, open: &open, priority };
-        let snap =
-            build_from_source(&src, prior.as_deref(), generated_at, max_positions.unwrap_or(DEFAULT_MAX_POSITIONS)).map_err(|e| e.0)?;
+        build_from_source(&src, prior.as_deref(), generated_at, max_positions.unwrap_or(DEFAULT_MAX_POSITIONS)).map_err(|e| e.0)
+    }
+
+    /// Publish a built snapshot over `path` (same-directory rename) and
+    /// return the receipt line.
+    pub fn publish(&self, snap: &Snapshot) -> Result<String, String> {
         snap.publish(&self.path).map_err(|e| e.0)?;
         let m = &snap.meta;
         Ok(format!(
@@ -212,6 +249,68 @@ mod tests {
             headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             ..Req::default()
         }
+    }
+
+    /// A v1 priority that commits a batch the first time the build asks for
+    /// one: the writer moving on mid-build, deterministically.
+    struct CommitsMidBuild {
+        store: std::cell::RefCell<av2_store::Store>,
+        calls: std::cell::Cell<u32>,
+    }
+
+    impl av2_queue::env::StoredPriority for CommitsMidBuild {
+        fn get(&self, _pos: u64) -> f64 {
+            let n = self.calls.get() + 1;
+            self.calls.set(n);
+            if n == 1 {
+                let mut s = self.store.borrow_mut();
+                let fen = av2_chess::apply_move(&av2_chess::start_fen(), "e2e4").unwrap();
+                let new = av2_expand::NewPosition::from_fen(&fen).unwrap();
+                let mut b = s.batch();
+                av2_expand::get_or_create_position(&mut b, &new, None).unwrap();
+                s.commit(b, &[]).unwrap();
+            }
+            0.0
+        }
+    }
+
+    #[test]
+    fn the_daily_build_runs_once_and_publishes_once_while_the_writer_commits() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = av2_store::Config {
+            durable: false,
+            background_checkpoint: false,
+            prealloc: false,
+            shard_bits: 2,
+            initial_positions: 1024,
+            ..av2_store::Config::default()
+        };
+        let mut store = av2_store::Store::create(&d.path().join("db"), cfg).unwrap();
+        let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
+        let mut b = store.batch();
+        av2_expand::get_or_create_position(&mut b, &new, None).unwrap();
+        store.commit(b, &[]).unwrap();
+        let reader = store.reader();
+        let prio = CommitsMidBuild { store: std::cell::RefCell::new(store), calls: std::cell::Cell::new(0) };
+        let path = d.path().join("map.json.gz");
+        let svc = MapService::new(path.clone(), "sha".into());
+        let queue: SharedQueue = Arc::new(RwLock::new(super::super::QueueCopy::default()));
+        let b = svc.build_once_and_publish(&reader, &queue, &prio, "2026-12-06T05:30:00.000000Z", None).unwrap();
+        // The build asked for the root's priority once: one pass, not a
+        // second one after the batch it caused.
+        assert_eq!(prio.calls.get(), 1, "the build ran once");
+        assert!(!b.consistent, "a batch was applied during the build");
+        assert_eq!(reader.applied_seq(), 2);
+        // Published once, from the one pass: the receipt names the artifact
+        // on disk.
+        let published = Snapshot::read_artifact(&path).unwrap();
+        assert!(b.receipt.contains(&published.id().to_string()), "{}", b.receipt);
+        assert!(b.receipt.contains("\"positions\": 1"), "{}", b.receipt);
+        // Quiet writer: consistent, and published again (one per call).
+        let again = svc.build_once_and_publish(&reader, &queue, &prio, "2026-12-07T05:30:00.000000Z", None).unwrap();
+        assert!(again.consistent);
+        assert_eq!(prio.calls.get(), 2);
+        prio.store.into_inner().close().unwrap();
     }
 
     #[test]

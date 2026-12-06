@@ -1424,7 +1424,9 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
 impl Reader {
     /// Run `f` on a consistent snapshot of the committed graph.  `f` may run
     /// more than once (if a batch was applied meanwhile) and must not have
-    /// side effects other than building its result.
+    /// side effects other than building its result.  Keep `f` short: one
+    /// that outlasts the gap between two batches never returns (a long scan
+    /// wants [`Reader::read_once`]).
     pub fn read<R>(&self, mut f: impl FnMut(&View<'_>) -> R) -> R {
         loop {
             let e = self.sh.wait_even();
@@ -1435,6 +1437,28 @@ impl Reader {
                 return r;
             }
         }
+    }
+
+    /// Run `f` exactly once on the committed graph, and say whether no batch
+    /// was applied meanwhile (`true`: the view was a consistent snapshot).
+    ///
+    /// For long reads that would never finish under [`Reader::read`]: a scan
+    /// of the whole graph takes minutes while the writer applies batches
+    /// several times a second, so the seqlock's retry re-runs it forever (the
+    /// conquest map spun for five hours on 6-Dec-2026).  Here a batch applied
+    /// during `f` only makes some of what `f` saw newer than the rest: fine
+    /// for statistics, not for an answer that must hold together.  The
+    /// mappings `f` reads stay alive until it returns, as in one pass of
+    /// `read`, which already runs `f` on the same possibly-moving view before
+    /// it checks the epoch.
+    pub fn read_once<R>(&self, f: impl FnOnce(&View<'_>) -> R) -> (R, bool) {
+        let e = self.sh.wait_even();
+        // A full `Arc`: `f` may hold it for minutes.
+        let maps = self.sh.maps.load_full();
+        let r = f(&View::new(&maps));
+        std::sync::atomic::fence(Ordering::Acquire);
+        let consistent = self.sh.epoch.load(Ordering::Acquire) == e;
+        (r, consistent)
     }
 
     /// Sequence number of the last applied batch.

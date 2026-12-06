@@ -388,6 +388,44 @@ fn readers_run_without_locks_while_the_writer_commits() {
     assert_eq!(store_digest(&s), model_digest(&model_at(400)));
 }
 
+/// A batch applied while the closure runs: `read` runs it again, `read_once`
+/// runs it exactly once and says the view moved (the conquest map's daily
+/// build re-ran for hours under `read`, 6-Dec-2026).
+#[test]
+fn read_once_runs_once_when_a_batch_lands_meanwhile() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Store::create(d.path(), small_cfg(false)).unwrap();
+    for seq in 1..=5 {
+        step(&mut s, seq);
+    }
+    let r = s.reader();
+    // `read`: the first pass commits a batch, so it is run a second time.
+    let mut calls = 0u32;
+    let n = r.read(|v| {
+        calls += 1;
+        if calls == 1 {
+            step(&mut s, 6);
+        }
+        v.len()
+    });
+    assert_eq!(calls, 2, "read retries after a batch");
+    // `read_once`: one pass, flagged inconsistent; its result is kept.
+    let mut calls = 0u32;
+    let (seen, consistent) = r.read_once(|v| {
+        calls += 1;
+        let before = v.len();
+        step(&mut s, 7);
+        before
+    });
+    assert_eq!(calls, 1, "read_once never retries");
+    assert!(!consistent, "a batch was applied during the read");
+    assert_eq!(seen, n, "the closure's own result comes back");
+    // Nothing applied meanwhile: consistent.
+    let (_, consistent) = r.read_once(|v| v.len());
+    assert!(consistent);
+    assert_eq!(store_digest(&s), model_digest(&model_at(7)));
+}
+
 #[test]
 fn backup_while_running_restores_to_a_committed_state() {
     let d = tempfile::tempdir().unwrap();

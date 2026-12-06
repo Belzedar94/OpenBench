@@ -1167,7 +1167,12 @@ mod api_main {
             loop {
                 let now = api::time::now_ms() / 1000;
                 let target = (h * 3600 + m * 60).rem_euclid(86_400);
-                let wait = (target - now.rem_euclid(86_400)).rem_euclid(86_400).max(1);
+                // A build that ends within its own slot's second waits for
+                // tomorrow's slot, not one second (one build per slot).
+                let wait = match (target - now.rem_euclid(86_400)).rem_euclid(86_400) {
+                    0 => 86_400,
+                    w => w,
+                };
                 std::thread::sleep(std::time::Duration::from_secs(wait as u64));
                 let priority = match av2_queue::env::V1Priority::open(&store_dir) {
                     Ok(p) => p,
@@ -1177,10 +1182,14 @@ mod api_main {
                     }
                 };
                 let generated_at = av2_map::build::format_generated_at(api::time::now_ms() * 1000);
-                let started = std::time::Instant::now();
-                let result = svc.reader().read(|g| service.build_and_publish(g, &queue, &priority, &generated_at, None));
-                match result {
-                    Ok(receipt) => eprintln!("av2-server: map snapshot published in {:.1} s: {receipt}", started.elapsed().as_secs_f64()),
+                // One build, one publish per slot: never inside `Reader::read`,
+                // whose retry re-ran (and re-published) the build for hours
+                // while the writer committed (6-Dec-2026).
+                match service.build_once_and_publish(&svc.reader(), &queue, &priority, &generated_at, None) {
+                    Ok(b) => eprintln!(
+                        "av2-server: map snapshot published in {:.1} s (consistent view: {}): {}",
+                        b.secs, b.consistent, b.receipt
+                    ),
                     Err(e) => eprintln!("av2-server: map build failed (the published snapshot stays): {e}"),
                 }
             }
