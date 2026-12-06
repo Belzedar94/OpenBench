@@ -56,7 +56,7 @@ fn ingest(g: &mut MemGraph, p: PosId, ls: Vec<Value>, nodes: u64) -> LandOutcome
         now: 1_795_851_829_000_000,
     };
     let prep = prepare(&*g, p, &search, &TaskContext::default(), &ctx).unwrap();
-    let mut env = LandEnv { claims: ClaimMode::of(&*g), tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::of(&*g), min_line_depth: 0, tables: None, races: Default::default() };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let (mut z, mut t, mut loops) = (BoardZeroing, NoPurchases, V1Loops::default());
@@ -181,7 +181,7 @@ fn the_landing_refuses_a_mode_the_graph_does_not_keep() {
         now: 0,
     };
     let prep = prepare(&g, r, &search, &TaskContext::default(), &ctx).unwrap();
-    let mut env = LandEnv { claims: ClaimMode::Edge, tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::Edge, min_line_depth: 0, tables: None, races: Default::default() };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let (mut z, mut t, mut loops) = (BoardZeroing, NoPurchases, V1Loops::default());

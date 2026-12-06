@@ -132,7 +132,7 @@ fn ingest_rec(g: &mut MemGraph, p: PosId, ls: Vec<Value>, nodes: u64, o: Opts) -
     if let Some(a) = o.arbiter {
         prep.arbiter = prep.nodes.max(a);
     }
-    let mut env = LandEnv { claims: ClaimMode::Child, tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::Child, min_line_depth: 0, tables: None, races: Default::default() };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let mut z = BoardZeroing;

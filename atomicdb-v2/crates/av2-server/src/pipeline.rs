@@ -272,6 +272,10 @@ pub struct PipelineRules {
     /// distance.  Off by default (`av2-server --improve-distance`); off, a
     /// request's `improve` is dropped before the queue sees it.
     pub improve_distance: bool,
+    /// The write depth threshold of the landings (`av2_landing::is_shallow`,
+    /// owner, 6-Dec-2026): a line searched to fewer plies writes no value.
+    /// `av2-server --min-line-depth N` / `AV2_MIN_LINE_DEPTH`; 0 turns it off.
+    pub min_line_depth: u32,
 }
 
 /// v1's `root-white-win` ProofCampaign root (`atomicdb_proofcampaign.root_id`):
@@ -305,6 +309,7 @@ impl PipelineRules {
             v1prio: None,
             rebuild: None,
             improve_distance: false,
+            min_line_depth: av2_landing::apply::DEFAULT_MIN_LINE_DEPTH,
         }
     }
 
@@ -726,8 +731,12 @@ impl PipelineRules {
             let mut buyer = self.queue.quality_buyer(now);
             let mut z = av2_prepare::FsfZeroing;
             let tables = self.tables.clone();
-            let mut env =
-                av2_landing::LandEnv { claims: av2_landing::ClaimMode::of(&*g), tables: tables.as_deref(), races: Default::default() };
+            let mut env = av2_landing::LandEnv {
+                claims: av2_landing::ClaimMode::of(&*g),
+                min_line_depth: self.min_line_depth,
+                tables: tables.as_deref(),
+                races: Default::default(),
+            };
             let o = {
                 let mut cenv = ClimbEnv {
                     cfg: &self.cfg,

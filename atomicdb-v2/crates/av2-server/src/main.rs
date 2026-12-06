@@ -42,6 +42,7 @@
 //!   --django-db /opt/openbench/db.sqlite3 --secret-file /opt/openbench/Config/secret.key
 //!   [--gate-policy FILE --engines-dir DIR] [--api-threads 4] [--tb-trusted a,b]
 //!   [--land-threads 2 | --no-land]         (accepted searches land through stage (a), or are only logged)
+//!   [--min-line-depth 6]                   (or AV2_MIN_LINE_DEPTH: lines searched to fewer plies write no value; 0 = off)
 //!   [--meta meta.sqlite] [--openings atomicdb/data/atomic_openings_v1.json]   (roots, opening names)
 //!   [--map-snapshot /opt/openbench/Media/atomicdb/conquest-map-v1.json.gz [--map-build-at 05:30]]   (api/map/v1)
 //!   [--tb-paths "/opt/openbench/atomic-syzygy-345/;/opt/openbench/atomic-syzygy-6wdl/" --tb-server-max-men 6]
@@ -104,6 +105,10 @@ fn restored_rules(
     // v1 `name_votes.min_votes()`: the review threshold of the name votes.
     rules.people.write().unwrap().names.min_votes =
         av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
+    // The write depth threshold of the landings (owner, 6-Dec-2026).
+    rules.min_line_depth =
+        av2_landing::apply::min_line_depth_setting(arg("--min-line-depth").as_deref(), std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref());
+    eprintln!("av2-server: lines below depth {} write no value (0 = off)", rules.min_line_depth);
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
