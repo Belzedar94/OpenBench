@@ -221,6 +221,25 @@ child's `eval_cp` whose value now sits on an edge into it is reclassified
 `d4_claim_on_edge` (explained, by design). Stage (a) cases do not climb
 (deferred propagation), so difference 1's climbs are not in them. Numbers in
 section 7.
+
+## 5b. The write depth threshold (owner, 6-Dec-2026)
+
+A line whose raw `info depth` is below `LandEnv::min_line_depth`
+(`av2-server --min-line-depth` / `AV2_MIN_LINE_DEPTH`, default 6, 0 = off)
+writes no value: no claim (CLM-1.1), no part in the pass's eval (EXP-2.1),
+no place in the showcase (EXP-2.3 arbitrates the other lines). Its mate
+proof still goes to the closure doors, so a proved line closes as before. A
+pass with nothing but such lines adds no `nodes_invested` (it is not a search
+of the position, so a claim the position holds cannot start to count as
+searched); `visits` and `time_invested` still move and the pass history keeps
+the pass as sent. Lines without a raw `info depth` are never judged shallow.
+Why: searches cut by the mate stop after a few hundred nodes stored every
+line at depth 1 to 5 while arbitrating with the task's budget (EXP-5.1), so a
+depth-1 +181 took the showcase and outranked a 128M +955 (MoKy). No full
+search in the 28-Nov golden rows stored a line below depth 7. The shim and
+the golden replays run with the threshold off (v1 had none). Tests:
+`crates/av2-landing/tests/write_depth.rs`.
+
 ## 6. Coordination with the stage (a) agent
 
 The closure doors are the stage (a) agent's (`av2-closure`, #377). The

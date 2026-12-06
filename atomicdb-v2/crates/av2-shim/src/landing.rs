@@ -173,7 +173,8 @@ fn keys(ctx: &Ctx<'_>, v: &[PosId]) -> Vec<String> {
 fn land_prepared(ctx: &mut Ctx<'_>, p: &PreparedLanding) -> Result<(LandOutcome, Vec<Value>), EntryError> {
     let cfg = crate::adapters::config_from(ctx);
     let tables = recorded_tables(ctx);
-    let mut env = LandEnv { claims: ClaimMode::of(&*ctx.graph), tables: tables.as_ref(), races: races(ctx) };
+    // v1 had no write depth threshold: the shim replays v1, so it is off.
+    let mut env = LandEnv { claims: ClaimMode::of(&*ctx.graph), min_line_depth: 0, tables: tables.as_ref(), races: races(ctx) };
     let mut rec = Recorder::default();
     let mut zeroing = BoardZeroing;
     let mut tasks = av2_rules::purchase::NoPurchases;

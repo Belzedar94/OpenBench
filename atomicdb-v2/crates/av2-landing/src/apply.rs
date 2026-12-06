@@ -78,10 +78,43 @@ fn better(stm_white: bool, a: PyNum, b: PyNum) -> bool {
     if stm_white { a.gt(b) } else { a.lt(b) }
 }
 
+/// The write depth threshold's default (`av2-server --min-line-depth`,
+/// `AV2_MIN_LINE_DEPTH`).  Measured on the 1,231 cp showcases of the
+/// 28-Nov-2026 golden rows: no full search stored a line below depth 7 (the
+/// shallowest were 8M-node searches at 7 and 8), while searches cut by the
+/// mate stop after 288 to ~2,200 nodes stored every line at depth 1 to 5
+/// (MoKy, 6-Dec-2026: a depth-1 +181 outranked a 128M +955).  6 keeps one
+/// ply of margin under every full search.
+pub const DEFAULT_MIN_LINE_DEPTH: u32 = 6;
+
+/// The threshold from the command line or the environment (the command line
+/// wins); a value that is not a non-negative integer falls back to
+/// [`DEFAULT_MIN_LINE_DEPTH`].  0 turns the threshold off.
+pub fn min_line_depth_setting(cli: Option<&str>, env: Option<&str>) -> u32 {
+    cli.or(env).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(DEFAULT_MIN_LINE_DEPTH)
+}
+
+/// The depth of a line: the `depth` of its raw UCI `info` line, `None` when
+/// it has none (a line without `raw` is never judged shallow).
+pub fn line_depth(line: &Value) -> Option<u64> {
+    let Value::Object(m) = line else { return None };
+    showcase::info_fields(m.get("raw")).get("depth").and_then(Value::as_u64)
+}
+
+/// The write depth threshold: a line searched to less than `min_depth` plies
+/// (a MultiPV side line of a search the mate stop cut short) writes no value
+/// of its own.  Its mate proof, if any, still goes to the closure doors.
+pub fn is_shallow(line: &Value, min_depth: u32) -> bool {
+    min_depth > 0 && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
+}
+
 /// What the landing needs besides the graph.
 pub struct LandEnv<'a> {
     /// Where claims live (CLM-1).
     pub claims: ClaimMode,
+    /// The write depth threshold ([`is_shallow`]); 0 = off (v1, the golden
+    /// replays).
+    pub min_line_depth: u32,
     /// The server's tables (the closure doors re-check TB lines, MPV-5.4).
     pub tables: Option<&'a ServerTables>,
     /// Golden-case diagnostics only (`av2-golden`, `AV2_GOLDEN_RACES`): the
@@ -202,11 +235,20 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     let seed_arbitrates =
         showcase::seed_arbitrates(&stored, arbiter).ok_or_else(|| RulesError::Rejected("a stored _budget is not a number".into()))?;
 
+    // The write depth threshold: shallow lines seed no claim, do not compete
+    // for the eval and do not take the showcase.  A pass with nothing but
+    // shallow lines is no search of the position: it adds no nodes, so it
+    // cannot make a value it did not write (a claim) count as searched.
+    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_shallow(l, env.min_line_depth)).collect();
+    let deep_lines: Vec<Value> = lines.iter().zip(&shallow_lines).filter(|(_, s)| !**s).map(|(l, _)| l.clone()).collect();
+    let only_shallow = !lines.is_empty() && deep_lines.is_empty();
+
     let mut best: Option<(PyNum, Value, String)> = None;
     let mut closed_keys: Vec<PosId> = Vec::new();
     let mut buf = Vec::new();
     for (index, ln) in lines.iter().enumerate() {
         let Value::Object(line) = ln else { return Err(RulesError::Rejected(format!("line {index} is not an object"))) };
+        let shallow = shallow_lines[index];
         let uci = match line.get("move") {
             Some(Value::String(s)) => s.clone(),
             Some(_) => String::new(), // never equal to an edge's move
@@ -219,7 +261,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         let ev_value = line.get("eval_cp").cloned().unwrap_or(Value::Null);
         let ev = PyNum::of(&ev_value)?;
         // CLM-1.1: the claim (before the mate arms of the same line).
-        if let Some(e) = ev {
+        if let Some(e) = ev
+            && !shallow
+        {
             match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates)? {
                 // CLM-3.1: the other parents of a re-seeded child read the new
                 // claim (v1).  With D4 no other parent reads it: no audience.
@@ -244,6 +288,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         }
         // EXP-2.1: the best eval of the pass, the first strictly better line.
         if let Some(e) = ev
+            && !shallow
             && best.as_ref().is_none_or(|(b, _, _)| better(stm_white, e, *b))
         {
             best = Some((e, ev_value.clone(), uci.clone()));
@@ -253,10 +298,16 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     // EXP-2.2
     let mut ext = g.ext(p.pos).unwrap_or_default();
     ext.visits = snap_ext.visits.wrapping_add(1);
-    ext.nodes_invested = snap_ext.nodes_invested.wrapping_add(p.nodes);
-    // EXP-2.3
-    let arb = showcase::arbitrate(&lines, arbiter, &stored)
-        .ok_or_else(|| RulesError::Rejected("the stored showcase cannot be arbitrated".into()))?;
+    if !only_shallow {
+        ext.nodes_invested = snap_ext.nodes_invested.wrapping_add(p.nodes);
+    }
+    // EXP-2.3, on the lines at or above the write depth threshold.
+    let arb = if only_shallow {
+        showcase::Arbitration { shallower: false, took_showcase: false, last_analysis: None }
+    } else {
+        showcase::arbitrate(&deep_lines, arbiter, &stored)
+            .ok_or_else(|| RulesError::Rejected("the stored showcase cannot be arbitrated".into()))?
+    };
     // EXP-2.4: the pass's own numbers, before the guards below.
     let old_passes: Vec<Value> = match blob_json(g, snap_ext.passes) {
         Some(Value::Array(a)) => a,

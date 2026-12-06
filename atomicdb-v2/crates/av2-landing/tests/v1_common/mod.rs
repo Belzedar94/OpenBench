@@ -166,7 +166,7 @@ pub fn ingest_with(g: &mut MemGraph, p: PosId, lines: Vec<Value>, nodes: u64, o:
         now: 1_795_851_829_000_000,
     };
     let prep = prepare(&*g, p, &search, &TaskContext::default(), &ctx).unwrap();
-    let mut env = LandEnv { claims: ClaimMode::Child, tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::Child, min_line_depth: 0, tables: None, races: Default::default() };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let mut z = BoardZeroing;
