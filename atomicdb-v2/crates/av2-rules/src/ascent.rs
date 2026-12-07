@@ -558,6 +558,31 @@ pub fn stale_backed_rows_with(
     loops: &mut dyn LoopRules,
     early_loop_echo: bool,
 ) -> Vec<(PosId, Backed, Backed)> {
+    stale_rows(g, keys, loops, crate::config::BACKED_ECHO_PLIES, early_loop_echo, true)
+}
+
+/// [`stale_backed_rows`] deciding the level exactly as an ascent run with
+/// `cfg` does (`echo_plies`, `early_loop_echo`, `sticky_long_ties`): a row
+/// that ascent would rewrite with what it stores is not reported.  The
+/// sweep's check (BKD-12.2) uses this, so that what it finds stale is what
+/// its repair ascent changes.
+pub fn stale_backed_rows_for(
+    g: &dyn GraphRead,
+    keys: &[PosId],
+    loops: &mut dyn LoopRules,
+    cfg: &RulesConfig,
+) -> Vec<(PosId, Backed, Backed)> {
+    stale_rows(g, keys, loops, cfg.echo_plies, cfg.early_loop_echo, cfg.sticky_long_ties)
+}
+
+fn stale_rows(
+    g: &dyn GraphRead,
+    keys: &[PosId],
+    loops: &mut dyn LoopRules,
+    echo_plies: u16,
+    early_loop_echo: bool,
+    sticky_long_ties: bool,
+) -> Vec<(PosId, Backed, Backed)> {
     let mut ids: Vec<PosId> = dedup_in_order(keys.iter().copied()).into_iter().filter(|k| k.0 < g.len()).collect();
     ids.sort();
     let rows: Vec<Row> = ids.into_iter().map(|id| row_of(g, id)).filter(|r| r.core.status() == Status::Unknown).collect();
@@ -565,7 +590,7 @@ pub fn stale_backed_rows_with(
         return Vec::new();
     }
     loops.begin_ascent();
-    let level = decide_level(g, &rows, loops, crate::config::BACKED_ECHO_PLIES, early_loop_echo, true);
+    let level = decide_level(g, &rows, loops, echo_plies, early_loop_echo, sticky_long_ties);
     rows.iter()
         .filter_map(|r| {
             let stored = stored_of(g, r.id);

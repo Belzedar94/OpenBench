@@ -20,7 +20,11 @@
 //! guard continuations.  Valves: `max_changes`, `max_cut`,
 //! `max_stale_fraction` (the rotation's findings reported, not repaired),
 //! `max_seconds`.  One `BACKED_SWEEP` event per run carries the findings and
-//! the cursors the next run starts from.
+//! the cursors the next run starts from: `pending` (keys to check again) and
+//! `pending_guard` (continuations held back by a valve, by the generation of
+//! their cut, so that `max_generation` still ends a cascade carried from run
+//! to run; `pending_over_generation` counts the keys left to the rotation).
+//! The check decides a level with the repair ascent's `RulesConfig`.
 //!
 //! Not ported (see `mod.rs`): feed 2 (merge points of overlapping ingests),
 //! the closure check of those merge points (CAS-6 backstop) and the hold-off
@@ -29,6 +33,7 @@
 use super::{Ctx, LoggedEvent, MaintInput, MaintOutput, chunks, hex_of, id_of, read, scan};
 use av2_model::{Edge, GraphRead, PosId, Status};
 use av2_rules::backed::Backed;
+use av2_rules::config::RulesConfig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -75,6 +80,10 @@ pub struct SweepConfig {
     /// each one took.  After the deadline the run is the default one again,
     /// without a restart.
     pub boost: Option<SweepBoost>,
+    /// The rules the writer's repair ascents run with (the pipeline's
+    /// `RulesConfig`, the default one in `av2-server`): the check decides a
+    /// level exactly as they do, so what it finds stale is what they change.
+    pub rules: RulesConfig,
 }
 
 /// See [`SweepConfig::boost`].
@@ -140,6 +149,7 @@ impl Default for SweepConfig {
             spine: true,
             dry_run: false,
             boost: None,
+            rules: RulesConfig::default(),
         }
     }
 }
@@ -183,6 +193,11 @@ pub fn kind(stored: &Backed, decided: &Backed) -> &'static str {
 
 fn backed_json(b: &Backed) -> Value {
     json!([b.value, if b.mv.is_none() { Value::Null } else { json!(b.mv.to_uci()) }, b.plies, b.quality])
+}
+
+/// The strings of a JSON array (nothing for anything else).
+fn hex_list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
 fn dedup(v: Vec<PosId>) -> Vec<PosId> {
@@ -293,7 +308,9 @@ impl Sweep {
         ids.dedup();
         let mut found = Found::new();
         for batch in chunks(&ids, self.cfg.check_batch) {
-            let rows = read(ctx.host, |g| av2_rules::ascent::stale_backed_rows(g, &batch, &mut av2_rules::loops::V1Loops::default()));
+            let rows = read(ctx.host, |g| {
+                av2_rules::ascent::stale_backed_rows_for(g, &batch, &mut av2_rules::loops::V1Loops::default(), &self.cfg.rules)
+            });
             for (id, stored, decided) in rows {
                 found.insert(id, (stored, decided));
             }
@@ -317,14 +334,28 @@ impl Sweep {
         summary.insert("mode".into(), json!("scheduled"));
         let now = host.now_ms();
 
-        // Pending keys, rotation, spine (feed 2 is not ported).
-        let pending_hex: Vec<String> = last
-            .as_ref()
-            .and_then(|l| l.payload.get("pending"))
-            .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect())
+        // Pending keys, rotation, spine (feed 2 is not ported).  `pending` is
+        // checked again; `pending_guard` holds the guard continuations a
+        // valve held back, by the generation of their cut, and goes on with
+        // feed 1.  A receipt from before `pending_guard` mixed both in
+        // `pending` without their generation: those keys are not relaunched
+        // (a continuation relaunched as generation 1 climbs for ever) and
+        // are left to the rotation.
+        let last_payload = last.as_ref().map(|l| &l.payload);
+        let pending_hex = hex_list(last_payload.and_then(|p| p.get("pending")));
+        let old_format = last_payload.is_some_and(|p| p.get("pending_guard").is_none());
+        let mut pending_over_generation = 0u64;
+        let pending_in: Vec<PosId> = if old_format {
+            pending_over_generation += pending_hex.len() as u64;
+            Vec::new()
+        } else {
+            read(host, |g| pending_hex.iter().filter_map(|k| id_of(g, k)).collect())
+        };
+        let carried: BTreeMap<u32, Vec<String>> = last_payload
+            .and_then(|p| p.get("pending_guard"))
+            .and_then(|p| p.as_object())
+            .map(|o| o.iter().filter_map(|(g, keys)| Some((g.parse().ok()?, hex_list(Some(keys))))).collect())
             .unwrap_or_default();
-        let pending_in: Vec<PosId> = read(host, |g| pending_hex.iter().filter_map(|k| id_of(g, k)).collect());
         let mut candidates = pending_in.clone();
         let mut rotation: Vec<PosId> = Vec::new();
         if cfg.rotation {
@@ -406,7 +437,26 @@ impl Sweep {
                 }
             }
         }
+        // The continuations held back last time, with the generation they had.
+        let mut pending_guard_in = 0u64;
+        if cfg.guards {
+            for (generation, keys) in carried {
+                if generation >= cfg.max_generation {
+                    pending_over_generation += keys.len() as u64;
+                    continue;
+                }
+                let list = guards.entry(generation).or_default();
+                let mut set: HashSet<String> = list.iter().cloned().collect();
+                for k in keys {
+                    pending_guard_in += 1;
+                    if set.insert(k.clone()) {
+                        list.push(k);
+                    }
+                }
+            }
+        }
         summary.insert("pending_in".into(), json!(pending_in.len()));
+        summary.insert("pending_guard_in".into(), json!(pending_guard_in));
         let candidates = dedup(candidates);
 
         // First check.
@@ -469,14 +519,29 @@ impl Sweep {
 
         // Repairs: the confirmed positions in small ascents, then the
         // continuations of cut ascents, a chunk per ascent.
+        // A work item: (generation of the ascent, from a cut ascent, seeds).
+        // What a valve holds back goes to the next run: the confirmed seeds
+        // to be checked again (`pending`), the continuations with the
+        // generation of their cut (`pending_guard`), so that `max_generation`
+        // still ends them.
         let mut unsettled: Vec<PosId> = Vec::new();
+        let mut pending_guard: BTreeMap<u32, Vec<PosId>> = BTreeMap::new();
+        let mut hold_back = |rest: &[(u32, bool, Vec<PosId>)], pending: &mut Vec<PosId>| {
+            for (generation, continued, keys) in rest {
+                if *continued {
+                    pending_guard.entry(generation - 1).or_default().extend(keys);
+                } else {
+                    pending.extend(keys);
+                }
+            }
+        };
         if !cfg.dry_run {
-            let mut work: Vec<(u32, Vec<PosId>)> = chunks(&confirmed, cfg.repair_batch).into_iter().map(|b| (1, b)).collect();
+            let mut work: Vec<(u32, bool, Vec<PosId>)> = chunks(&confirmed, cfg.repair_batch).into_iter().map(|b| (1, false, b)).collect();
             for (generation, keys) in &guards {
                 let ids: Vec<PosId> = read(host, |g| keys.iter().filter_map(|k| id_of(g, k)).collect());
-                work.extend(chunks(&ids, cfg.chunk).into_iter().map(|b| (generation + 1, b)));
+                work.extend(chunks(&ids, cfg.chunk).into_iter().map(|b| (generation + 1, true, b)));
             }
-            for (i, (generation, keys)) in work.iter().enumerate() {
+            for (i, (generation, _, keys)) in work.iter().enumerate() {
                 let stop = if c.changed >= cfg.max_changes {
                     Some("max-changes")
                 } else if c.cut >= cfg.max_cut {
@@ -490,9 +555,7 @@ impl Sweep {
                 };
                 if let Some(s) = stop {
                     valves.push(s);
-                    for (_, rest) in &work[i..] {
-                        pending.extend(rest);
-                    }
+                    hold_back(&work[i..], &mut pending);
                     break;
                 }
                 let input = MaintInput::Ascent { now: host.now_ms(), seeds: keys.clone(), open_only: true, generation: *generation };
@@ -510,9 +573,7 @@ impl Sweep {
                     Err(e) if ctx.stopping() => {
                         let _ = e;
                         valves.push("stopped");
-                        for (_, rest) in &work[i..] {
-                            pending.extend(rest);
-                        }
+                        hold_back(&work[i..], &mut pending);
                         break;
                     }
                     Err(e) => return Err(e),
@@ -523,14 +584,30 @@ impl Sweep {
         let valve: Vec<&str> = valves.into_iter().filter(|v| seen_valve.insert(*v)).collect();
         summary.insert("valve".into(), if valve.is_empty() { Value::Null } else { json!(valve.join(",")) });
         let pending = dedup(pending);
-        let (pending_hex, unsettled_hex): (Vec<String>, Vec<String>) = read(host, |g| {
+        let mut guard_room = PENDING_KEYS;
+        let mut guard_dropped = 0usize;
+        let (pending_hex, guard_hex, unsettled_hex): (Vec<String>, serde_json::Map<String, Value>, Vec<String>) = read(host, |g| {
+            let guard_hex = pending_guard
+                .iter()
+                .map(|(generation, keys)| {
+                    let keys = dedup(keys.clone());
+                    let take = keys.len().min(guard_room);
+                    guard_room -= take;
+                    guard_dropped += keys.len() - take;
+                    (generation.to_string(), json!(keys[..take].iter().map(|k| hex_of(g, *k)).collect::<Vec<_>>()))
+                })
+                .collect();
             (
                 pending.iter().take(PENDING_KEYS).map(|k| hex_of(g, *k)).collect(),
+                guard_hex,
                 dedup(unsettled.clone()).iter().take(20).map(|k| hex_of(g, *k)).collect(),
             )
         });
         summary.insert("pending".into(), json!(pending_hex));
         summary.insert("pending_dropped".into(), json!(pending.len().saturating_sub(PENDING_KEYS)));
+        summary.insert("pending_guard".into(), Value::Object(guard_hex));
+        summary.insert("pending_guard_dropped".into(), json!(guard_dropped));
+        summary.insert("pending_over_generation".into(), json!(pending_over_generation));
         summary.insert("unsettled".into(), json!(unsettled_hex));
         let counts: HashMap<&str, u64> = HashMap::from([
             ("checked", c.checked),

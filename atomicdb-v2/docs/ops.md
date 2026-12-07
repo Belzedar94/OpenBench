@@ -805,6 +805,21 @@ sweep's last `BACKED_SWEEP` receipt (cursors and pending keys, v1's events
 included), the `BACKED_GUARD` frontiers since it, the `MATE_RECERTIFIED`
 budgets of a key.  Without `--meta` the history is the process's own.
 
+The sweep's receipt hands two lists to the next run (7-Dec-2026): `pending`,
+keys to check again, and `pending_guard`, the continuations of cut ascents a
+valve (`max-changes`, `max-cut`, `max-seconds`, a stop) held back, by the
+generation of their cut.  They go on with the `BACKED_GUARD` feed, so
+`max_generation` (2) still ends a cascade carried from run to run; before,
+they came back as plain pending keys, were checked and relaunched as
+generation 1, and the cascade climbed for ever (`pending_in` 2,000 and the
+`max-changes` valve every run since 4-Dec).  `pending_over_generation`
+counts the keys left to the rotation instead: carried ones at or above
+`max_generation`, and, once, the `pending` keys of a receipt written before
+`pending_guard` (their generation is unknown).  The check decides a level
+with the same `RulesConfig` as the repair ascents (`early_loop_echo` off
+since 1-Dec), so what it finds stale, and the number it reports as decided,
+is what the repair writes.  Neither changes a value the repair writes.
+
 What each run writes: the sweep, one `BACKED_SWEEP` event and backed rows
 (`open_only` ascents of at most 50 confirmed keys, or 2,000 frontier keys);
 `recertify_mates`, the proof column, `MATE_RECERTIFIED` /

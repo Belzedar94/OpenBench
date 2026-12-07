@@ -114,6 +114,39 @@ fn a_long_line_is_not_an_echo() {
     assert_eq!(state(&on, &ids), state(&off, &ids));
 }
 
+/// The sweep's check (`stale_backed_rows_for`) decides a level as the ascent
+/// does with the same `RulesConfig`: with `early_loop_echo` off (the default
+/// since 1-Dec-2026) the rows it reports are exactly the rows one level of
+/// that ascent rewrites.  The early-echo check would report ring members the
+/// ascent rewrites with what they store, run after run, without end.
+#[test]
+fn the_check_and_the_ascent_agree_without_the_early_echo() {
+    let (f, ids) = ring(None);
+    let cfg = RulesConfig::default();
+    assert!(!cfg.early_loop_echo);
+    let found: Vec<PosId> =
+        av2_rules::ascent::stale_backed_rows_for(&f.g, &ids, &mut V1Loops::default(), &cfg).into_iter().map(|t| t.0).collect();
+    let mut one = f.clone();
+    let opts = AscentOpts { max_plies: Some(1), ..AscentOpts::default() };
+    let report = one.ascent_loops_with(&cfg, &ids, opts, &mut MemTasks::default(), &mut V1Loops::default()).0;
+    let mut written = report.written_keys.clone();
+    written.sort();
+    assert_eq!(found, written, "the check finds what the ascent changes");
+    assert!(!found.is_empty() && !report.rested_keys.is_empty(), "{report:?}");
+    // And it decides what the ascent writes; the early-echo check decides a
+    // number that ascent never writes, so the row stays "stale" after its
+    // repair.
+    let decided = |rows: Vec<(PosId, av2_rules::backed::Backed, av2_rules::backed::Backed)>| -> Vec<(PosId, Option<i16>, String, i64)> {
+        rows.into_iter().map(|(id, _, d)| (id, d.value.map(|v| v as i16), d.mv.to_uci(), d.plies)).collect()
+    };
+    let now: Vec<(PosId, Option<i16>, String, i64)> = written
+        .iter()
+        .map(|&id| (id, one.core(id).backed(), one.core(id).backed_move.to_uci(), one.core(id).backed_plies as i64))
+        .collect();
+    assert_eq!(decided(av2_rules::ascent::stale_backed_rows_for(&f.g, &ids, &mut V1Loops::default(), &cfg)), now);
+    assert_ne!(decided(stale_backed_rows_with(&f.g, &ids, &mut V1Loops::default(), true)), now);
+}
+
 /// Stickiness on a distance-only tie: two borrowed children at the same
 /// value and support, both longer than the repetition walk; the row keeps
 /// the one it stands on when the other becomes shorter, and moves when the

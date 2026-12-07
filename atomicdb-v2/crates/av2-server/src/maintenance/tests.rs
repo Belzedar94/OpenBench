@@ -330,6 +330,79 @@ fn a_valve_hands_the_rest_to_the_next_run() {
     assert!(stale(&host.g(), &[root]).is_empty());
 }
 
+/// A continuation a valve holds back keeps the generation of its cut from
+/// run to run (`pending_guard`), is not checked and relaunched as generation
+/// 1, and `max_generation` still ends it: the cascade cannot climb for ever.
+#[test]
+fn a_held_back_continuation_keeps_its_generation() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root).backed_eval;
+    corrupt(&host, root, 900);
+    let root_hex = av2_chess::root_key().to_hex();
+    host.log().push(T0 - 400_000, sweep::GUARD_EVENT, json!({"reason": "node-budget", "generation": 1, "keys": [root_hex]}));
+    let quiet = sweep::SweepConfig { rotation: false, spine: false, ..Default::default() };
+    let cut = sweep::SweepConfig { max_changes: 0, ..quiet.clone() };
+    // Two runs out of room: the continuation is carried with generation 1,
+    // not handed to the check (which would relaunch it as generation 1).
+    for i in 0..2 {
+        let line = run(&mut sweep_job(cut.clone()), &host);
+        assert!(line.contains("valve=\"max-changes\""), "{line}");
+        let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+        assert_eq!(r["pending"], json!([]));
+        assert_eq!(r["pending_guard"], json!({"1": [root_hex]}));
+        assert_eq!(r["pending_guard_in"], i);
+        assert_eq!(r["checked"], 0);
+        assert_eq!(host.g().core(root).backed_eval, 900);
+    }
+    // With max_generation 1 a generation-1 cut is not continued: reported,
+    // left to the rotation, and gone from the next receipt.
+    let capped = sweep::SweepConfig { max_generation: 1, ..quiet.clone() };
+    let over = host.log().rows.lock().unwrap().clone();
+    run(&mut sweep_job(capped.clone()), &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["pending_over_generation"], 1);
+    assert_eq!(r["pending_guard"], json!({}));
+    assert_eq!(r["ascents"], 0);
+    assert_eq!(host.g().core(root).backed_eval, 900);
+    run(&mut sweep_job(capped), &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((r["pending_over_generation"].as_u64(), r["pending_guard_in"].as_u64(), r["ascents"].as_u64()), (Some(0), Some(0), Some(0)));
+    // With the default (2) the same carried continuation runs as generation 2.
+    *host.log().rows.lock().unwrap() = over;
+    run(&mut sweep_job(quiet), &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["pending_guard_in"], 1);
+    assert_eq!(r["ascents"], 1);
+    assert_eq!(r["pending_guard"], json!({}));
+    assert_eq!(host.g().core(root).backed_eval, good);
+}
+
+/// A receipt from before `pending_guard` (a plain `pending` list, the keys'
+/// generation unknown) still parses; its keys are reported, not relaunched.
+#[test]
+fn an_old_receipt_hands_its_pending_keys_to_the_rotation() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    corrupt(&host, root, 900);
+    let root_hex = av2_chess::root_key().to_hex();
+    host.log().push(T0 - 1_000_000, sweep::SWEEP_EVENT, json!({"cursors": {}, "pending": [root_hex], "pending_dropped": 0}));
+    let quiet = sweep::SweepConfig { rotation: false, spine: false, ..Default::default() };
+    let mut job = sweep_job(quiet);
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["pending_in"], 0);
+    assert_eq!(r["pending_over_generation"], 1);
+    assert_eq!(r["checked"], 0);
+    assert_eq!(host.g().core(root).backed_eval, 900);
+    // The new receipt is the new format: nothing carried, nothing reported.
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((r["pending_in"].as_u64(), r["pending_over_generation"].as_u64()), (Some(0), Some(0)));
+}
+
 /// Why feed 2 (merge points), its closure check and the in-flight hold-off
 /// are not ported: v1 needs them because two ingest transactions at READ
 /// COMMITTED can each compute a shared ancestor without the other's change
