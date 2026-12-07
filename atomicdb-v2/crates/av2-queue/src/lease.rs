@@ -437,9 +437,14 @@ impl QueueState {
         sweep_only: bool,
     ) -> Option<u64> {
         let capped = if honour_deep_cap { self.deep_capped_requesters(r.now) } else { BTreeSet::new() };
+        // A pending claim's re-search goes only to a trusted account's worker.
+        let trusted = env.account_trusted(&r.account);
         let mut first = None;
         let mut gate = |id: u64| -> Option<Option<u64>> {
             let t = &self.tasks[&id];
+            if t.trusted_only && !trusted {
+                return None;
+            }
             if r.max_budget.map(|m| t.budget > m).unwrap_or(false) {
                 return None;
             }

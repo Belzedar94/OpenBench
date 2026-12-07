@@ -462,6 +462,12 @@ pub enum Input {
         pos: u64,
         task: Option<u64>,
         arbiter: u64,
+        /// The delivering account may close on lines the server could not
+        /// prove (REV-2.1).  Only such a landing absorbs a `trusted_only`
+        /// row: an untrusted pass must not consume the trusted re-search of
+        /// its own claim.  Left out of the JSON when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        trusted: bool,
     },
     /// Tombstone revivals (PRI-1.7 a-d).
     Revive {
@@ -640,6 +646,20 @@ pub enum Input {
         now: Ms,
         pos: u64,
     },
+    /// Eclipsia, 7-Dec-2026: an untrusted account delivered a mate (or
+    /// tablebase) line the server could not prove, so it was kept as a
+    /// pending claim (CLM-4.1) and the position stays open.  The searched
+    /// position goes back to the queue as a row only trusted accounts'
+    /// workers may lease (`Task::trusted_only`), with the budget of the task
+    /// that delivered the claim (`task`), so a trusted search confirms or
+    /// refutes it through the usual doors.  `claim_reanalysis` says what it
+    /// does when the position already has a PENDING row or the cap is hit.
+    ClaimReanalysis {
+        now: Ms,
+        pos: u64,
+        #[serde(default)]
+        task: Option<u64>,
+    },
     /// Q-7.5 `_descend_frontier(pos, requested_by, route, background)` on its
     /// own, without the request door's eligibility and ladder (v1 tests call
     /// it directly; the door reaches it through `Request` when Q-7.6 holds).
@@ -744,6 +764,7 @@ impl Input {
             | Input::BacklogTier { now, .. }
             | Input::ResetBacklogState { now, .. }
             | Input::DisputedReanalysis { now, .. }
+            | Input::ClaimReanalysis { now, .. }
             | Input::DescendFrontier { now, .. }
             | Input::AccountCap { now, .. }
             | Input::RequestReceipt { now, .. }

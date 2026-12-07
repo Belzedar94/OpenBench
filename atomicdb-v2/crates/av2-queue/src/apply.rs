@@ -70,10 +70,15 @@ impl QueueState {
                 let ids: Vec<u64> = self.live_tasks_of(*pos).iter().map(|t| t.id).collect();
                 Output::Absorbed { count: self.absorb(&ids, *now) }
             }
-            Input::Landed { now, pos, task, arbiter } => {
-                // EXP-5.2 / Q-3.13: PENDING tasks of the position the pass covers.
-                let ids: Vec<u64> =
-                    self.live_tasks_of(*pos).iter().filter(|t| Some(t.id) != *task && t.budget <= *arbiter).map(|t| t.id).collect();
+            Input::Landed { now, pos, task, arbiter, trusted } => {
+                // EXP-5.2 / Q-3.13: PENDING tasks of the position the pass covers
+                // (a `trusted_only` row only by a trusted pass).
+                let ids: Vec<u64> = self
+                    .live_tasks_of(*pos)
+                    .iter()
+                    .filter(|t| Some(t.id) != *task && t.budget <= *arbiter && (*trusted || !t.trusted_only))
+                    .map(|t| t.id)
+                    .collect();
                 Output::Absorbed { count: self.absorb(&ids, *now) }
             }
             // PRI-1.7: v1 rewrites `priority = 0.0` only where
@@ -153,6 +158,10 @@ impl QueueState {
                 let (task, created) = self.disputed_reanalysis(*pos, *now, env);
                 Output::Reanalysis { task, created }
             }
+            Input::ClaimReanalysis { now, pos, task } => match self.claim_reanalysis(*pos, *task, *now, env) {
+                Some((task, created)) => Output::Reanalysis { task, created },
+                None => Output::Ok,
+            },
             Input::AccountCap { now, account } => {
                 let full = self.account_queue_full(account, env);
                 if full {

@@ -60,7 +60,7 @@ fn land_with(h: &mut H, pos: u64, analysis: Value, nodes: u64) -> (usize, Vec<Ev
     h.env.info(pos).visits += 1;
     h.env.info(pos).nodes_invested += nodes;
     h.env.analysis.insert(pos, analysis);
-    h.apply(Input::Landed { now: h.now, pos, task: None, arbiter: nodes });
+    h.apply(Input::Landed { now: h.now, pos, task: None, arbiter: nodes, trusted: false });
     let parents = h.env.parents(pos);
     let a = h.apply(Input::LandingArms { now: h.now, pos, parents, interior: None });
     let Output::LandingArms { repaired, .. } = a.output else { panic!() };
@@ -84,7 +84,7 @@ fn the_512m_repair_reads_the_row_as_stage_a_left_it() {
     h.env.info(root).visits += 1;
     h.env.info(root).nodes_invested += 512_002_000;
     h.env.analysis.insert(root, landed(16, 512_002_000, 30, 2, None, true));
-    h.apply(Input::Landed { now: h.now, pos: root, task: None, arbiter: 512_002_000 });
+    h.apply(Input::Landed { now: h.now, pos: root, task: None, arbiter: 512_002_000, trusted: false });
     // The climb of the same landing set the backing.
     h.env.info(root).backed_move = true;
     let a = h.apply(Input::LandingArms { now: h.now, pos: root, parents: vec![], interior: Some(false) });
@@ -235,7 +235,7 @@ fn once_per_position_at_landings() {
     let root = h.pos();
     land(&mut h, root, 15);
     // Absorbed unsearched: another search covered it before a worker took it.
-    h.apply(Input::Landed { now: h.now, pos: root, task: None, arbiter: u64::MAX });
+    h.apply(Input::Landed { now: h.now, pos: root, task: None, arbiter: u64::MAX, trusted: false });
     land(&mut h, root, 15);
     assert_eq!(repairs(&h).iter().filter(|t| t.state == TState::Pending).count(), 1);
     assert_eq!(repairs(&h).len(), 2);
