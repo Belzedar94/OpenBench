@@ -288,6 +288,51 @@ fn serve_for_lists() {
     assert_eq!(parse_serve_for("a, b  A,c"), vec!["a", "b", "c"]);
 }
 
+/// A machine's own share list (jean, 7-dic): the lent machine serves the
+/// listed account first, the account's other machines keep the account's
+/// list, and an empty own list shares with nobody.
+#[test]
+fn a_machine_can_have_its_own_share_list() {
+    let set_machine = |h: &mut H, machine: &str, serve_for: Option<&str>| {
+        let serving = Serving { mode: WorkerMode::Account, campaign: None, serve_for: serve_for.map(parse_serve_for) };
+        h.apply(Input::SetServing { now: h.now, account: "me".into(), machine: machine.into(), serving });
+    };
+    let peek = |h: &mut H, machine: &str| {
+        let r = h.lease_req("me", machine);
+        h.q.peek_lease(&r, &h.env)
+    };
+    let mut h = H::new();
+    let stranger = h.user("stranger", B128);
+    let friend = h.user("friend", B128);
+    set_machine(&mut h, "lent#3", Some("Friend"));
+    assert_eq!(peek(&mut h, "lent#0"), Some(friend), "every slot of the lent machine serves the friend first");
+    assert_eq!(peek(&mut h, "home"), Some(stranger), "the other machines keep the account's (empty) list");
+
+    // The account shares with the friend; one machine opts out with an empty list.
+    let pref = Pref { serve_for: parse_serve_for("friend"), ..Default::default() };
+    h.apply(Input::SetPref { now: h.now, account: "me".into(), pref });
+    set_machine(&mut h, "mine", Some(""));
+    assert_eq!(peek(&mut h, "home"), Some(friend));
+    assert_eq!(peek(&mut h, "mine"), Some(stranger), "an empty own list shares with nobody");
+
+    // Mine only follows the machine's list too.
+    let serving = Serving { mode: WorkerMode::Personal, campaign: None, serve_for: Some(parse_serve_for("friend")) };
+    h.apply(Input::SetServing { now: h.now, account: "other".into(), machine: "p".into(), serving });
+    let r = h.lease_req("other", "p");
+    assert_eq!(h.q.peek_lease(&r, &h.env), Some(friend));
+}
+
+/// An old `Serving` (no `serve_for`) reads as "follows the account", and a
+/// machine without its own list writes no `serve_for` (snapshots unchanged).
+#[test]
+fn serving_without_a_share_list_is_backward_compatible() {
+    let old: Serving = serde_json::from_str(r#"{"mode":"personal","campaign":3}"#).unwrap();
+    assert_eq!(old.serve_for, None);
+    assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"mode":"personal","campaign":3}"#);
+    let own = Serving { serve_for: Some(vec![]), ..old };
+    assert_eq!(serde_json::to_string(&own).unwrap(), r#"{"mode":"personal","campaign":3,"serve_for":[]}"#);
+}
+
 /// test_worker_serving.py::BackedCountsAsOwnTests::test_mine_first_takes_the_backed_request_before_the_queue
 /// ::test_a_request_backed_by_someone_else_is_not_mine ::test_others_first_puts_the_backed_request_behind_the_rest
 /// ::test_queue_order_gives_the_backed_request_no_preference ::test_the_owner_is_still_the_one_charged
@@ -463,7 +508,7 @@ fn worker_campaigns_and_modes() {
     h.env.priority.insert(ph, 50.0);
     let fill = h.row(B128, |t| t.source = Source::Fill);
     let req = h.user("stranger", B128);
-    let serving = Serving { mode: WorkerMode::Account, campaign: Some(7) };
+    let serving = Serving { mode: WorkerMode::Account, campaign: Some(7), serve_for: None };
     h.apply(Input::SetServing { now: h.now, account: "me".into(), machine: "box#1".into(), serving });
     assert_eq!(h.lease("me", "box#0"), Some(req), "requests still go before the campaign");
     assert_eq!(h.lease("me", "box#1"), Some(camp));
@@ -483,7 +528,7 @@ fn worker_campaigns_and_modes() {
         now: h.now,
         account: "me".into(),
         machine: "nocamp".into(),
-        serving: Serving { mode: WorkerMode::Account, campaign: Some(0) },
+        serving: Serving { mode: WorkerMode::Account, campaign: Some(0), serve_for: None },
     });
     let r = h.lease_req("me", "nocamp");
     assert_eq!(h.q.peek_lease(&r, &h.env), Some(high));
@@ -501,7 +546,7 @@ fn worker_campaigns_and_modes() {
         now: h.now,
         account: "me".into(),
         machine: "p".into(),
-        serving: Serving { mode: WorkerMode::Personal, campaign: Some(9) },
+        serving: Serving { mode: WorkerMode::Personal, campaign: Some(9), serve_for: None },
     });
     assert_eq!(h.drain_as("me", "p", 3), vec![own, camp]);
 }
@@ -517,7 +562,7 @@ fn server_and_personal_modes() {
         now: h.now,
         account: "me".into(),
         machine: "srv#4".into(),
-        serving: Serving { mode: WorkerMode::Server, campaign: None },
+        serving: Serving { mode: WorkerMode::Server, campaign: None, serve_for: None },
     });
     assert_eq!(h.lease("me", "srv#0"), Some(stranger), "every slot of the machine shares the row");
 
@@ -528,7 +573,7 @@ fn server_and_personal_modes() {
         now: h.now,
         account: "me".into(),
         machine: "p".into(),
-        serving: Serving { mode: WorkerMode::Personal, campaign: None },
+        serving: Serving { mode: WorkerMode::Personal, campaign: None, serve_for: None },
     });
     assert_eq!(h.lease("me", "p"), None);
 }

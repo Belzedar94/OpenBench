@@ -34,16 +34,18 @@ impl ServeCtx {
     pub(crate) fn new(q: &QueueState, user: &str, machine: &str) -> ServeCtx {
         let pref = q.pref(user);
         let mut serve_order = if user.is_empty() { ServeOrder::Own } else { pref.serve_order };
-        let mut serve_first = if user.is_empty() || serve_order == ServeOrder::Queue { Vec::new() } else { pref.serve_for.clone() };
         let base: String = machine_base(machine).chars().take(64).collect();
-        let (mode, pick) = if user.is_empty() {
-            (WorkerMode::Account, None)
+        let (mode, pick, own_list) = if user.is_empty() {
+            (WorkerMode::Account, None, None)
         } else {
             match q.serving.get(&(user.to_string(), base)) {
-                Some(s) => (s.mode, s.campaign),
-                None => (WorkerMode::Account, None),
+                Some(s) => (s.mode, s.campaign, s.serve_for.clone()),
+                None => (WorkerMode::Account, None, None),
             }
         };
+        // The machine's own share list, else the account's.
+        let share = own_list.unwrap_or_else(|| pref.serve_for.clone());
+        let mut serve_first = if user.is_empty() || serve_order == ServeOrder::Queue { Vec::new() } else { share.clone() };
         let pick = if user.is_empty() { None } else { pick.or(pref.serve_campaign) };
         let campaign = pick.filter(|&c| c > 0).map(|c| c as u32);
         let mut personal_for = Vec::new();
@@ -52,7 +54,7 @@ impl ServeCtx {
                 serve_order = ServeOrder::Queue;
                 serve_first.clear();
             }
-            WorkerMode::Personal => personal_for = if user.is_empty() { Vec::new() } else { pref.serve_for.clone() },
+            WorkerMode::Personal => personal_for = if user.is_empty() { Vec::new() } else { share },
             WorkerMode::Account => {}
         }
         ServeCtx {

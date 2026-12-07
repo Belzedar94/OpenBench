@@ -374,7 +374,11 @@ pub fn build(
                 "personal" => WorkerMode::Personal,
                 _ => WorkerMode::Account,
             };
-            v.push((r.s("account").to_string(), r.s("machine").to_string(), Serving { mode, campaign: r.opt_i("campaign")? }));
+            v.push((
+                r.s("account").to_string(),
+                r.s("machine").to_string(),
+                Serving { mode, campaign: r.opt_i("campaign")?, serve_for: None },
+            ));
             Ok(())
         })?;
         rep.read.insert("workerserving.csv".into(), n);

@@ -56,7 +56,7 @@ fn v1_queue(tasks: u64) -> QueueState {
     q.import_solve(s);
     q.import_solve(SolveTask::new(901, 1002, "WHITE_WIN", "F1", 40_000_000, "", T0 - 4));
     q.import_pref("alice", Pref { lifo_queue: true, ..Pref::default() });
-    q.import_serving("alice", "box", Serving { mode: WorkerMode::Personal, campaign: Some(3) });
+    q.import_serving("alice", "box", Serving { mode: WorkerMode::Personal, campaign: Some(3), serve_for: None });
     q.import_ping("box#1", "alice", Ping { threads: 8, hash_mb: 256, last_seen: T0 - 10, ..Ping::default() });
     q.import_dead(55);
     q.import_dead(56);

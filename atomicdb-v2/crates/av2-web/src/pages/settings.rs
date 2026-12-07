@@ -37,6 +37,26 @@ pub fn parse_serve_for(raw: &str) -> Vec<String> {
     names
 }
 
+/// What a machine's share field means: blank follows the account (`None`),
+/// `nobody` (or `none`) is an empty list of its own, names are its own list.
+pub fn parse_machine_share(raw: &str) -> Option<Vec<String>> {
+    let raw = raw.trim();
+    if raw.eq_ignore_ascii_case("nobody") || raw.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let names = parse_serve_for(raw);
+    if names.is_empty() { None } else { Some(names) }
+}
+
+/// The share field's value for a machine (the inverse of `parse_machine_share`).
+pub fn machine_share_text(list: Option<&[String]>) -> String {
+    match list {
+        None => String::new(),
+        Some([]) => "nobody".into(),
+        Some(names) => names.join(", "),
+    }
+}
+
 /// v1 `preferences._parse_pick`: a campaign select's value: `''` follows the
 /// account (`None`) where that exists, `0` (or anything unreadable) is none,
 /// a number is that campaign.
@@ -77,6 +97,7 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
     let account_campaign =
         s.serve_campaign.and_then(|id| s.campaigns.iter().find(|c| c.0 == id)).map(|c| c.1.clone()).unwrap_or_else(|| "no campaign".into());
     let seen = if w.seen.is_empty() { "not seen lately".to_string() } else { format!("seen {}", w.seen) };
+    let account_share = if s.serve_for.trim().is_empty() { "nobody".to_string() } else { s.serve_for.clone() };
     let options = s
         .campaigns
         .iter()
@@ -104,7 +125,11 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
                         <option value="" selected=w.campaign.is_empty()>{format!("Same as account ({account_campaign})")}</option>
                         <option value="0" selected={w.campaign == "0"}>"No campaign"</option>
                         {options}
-                    </select></label>
+                    </select></label>" "
+                <label class="worker-serving-pick worker-serving-share"><span>"Share with"</span>" "
+                    <input type="text" name=format!("share:{}", w.machine) value=w.share.clone() maxlength="500"
+                        placeholder=format!("Same as account ({account_share})") autocomplete="off" spellcheck="false"
+                        aria-label=format!("{label}: share with")/></label>
             </div>
         </li>
     }
@@ -147,6 +172,7 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <dl class="acct-defs">
                         <dt>"Queue order"</dt><dd>"This machine takes the shared queue with no preference for you or the share list."</dd>
                         <dt>"Mine only"</dt><dd>"Only your requests and the share list's, then the campaign. It waits idle when there is nothing of those."</dd>
+                        <dt>"Share with"</dt><dd>"Account names, comma separated: this machine shares with them instead of the account's share list, so you can lend one machine without the others. Write "<code>"nobody"</code>" to share it with no one, or leave it blank to follow the account."</dd>
                     </dl>
                     {recent_list}
                     {older_list}
@@ -216,5 +242,41 @@ mod tests {
         assert_eq!(worker_label("lesha", "lesha-atomicdb"), "atomicdb");
         assert_eq!(worker_label("lesha", "box  two\tthree"), "box two three");
         assert_eq!(worker_label("lesha", "   "), "(no name)");
+    }
+
+    #[test]
+    fn machine_share_round_trips() {
+        assert_eq!(parse_machine_share("  "), None);
+        assert_eq!(parse_machine_share(" , "), None);
+        assert_eq!(parse_machine_share("Nobody"), Some(vec![]));
+        assert_eq!(parse_machine_share("none"), Some(vec![]));
+        assert_eq!(parse_machine_share("ally, Bob ally"), Some(vec!["ally".to_string(), "Bob".to_string()]));
+        assert_eq!(machine_share_text(None), "");
+        assert_eq!(machine_share_text(Some(&[])), "nobody");
+        assert_eq!(machine_share_text(Some(&["ally".to_string(), "Bob".to_string()])), "ally, Bob");
+    }
+
+    #[test]
+    fn each_machine_has_a_share_field() {
+        let s = AccountSettings {
+            user: "jean".into(),
+            serve_for: String::new(),
+            workers: vec![
+                SettingsWorker {
+                    machine: "jean-a".into(),
+                    recent: true,
+                    seen: "1 minute ago".into(),
+                    share: "Friend".into(),
+                    ..Default::default()
+                },
+                SettingsWorker { machine: "jean-b".into(), recent: true, seen: "1 minute ago".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let html = render(s, false).body;
+        assert!(html.contains(r#"name="share:jean-a""#), "{html}");
+        assert!(html.contains(r#"value="Friend""#), "{html}");
+        assert!(html.contains(r#"name="share:jean-b""#), "{html}");
+        assert!(html.contains("Same as account (nobody)"), "{html}");
     }
 }
