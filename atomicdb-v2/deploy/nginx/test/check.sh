@@ -34,7 +34,8 @@ sed -e "s/127.0.0.1:8000/127.0.0.1:18000/; s/127.0.0.1:8090/127.0.0.1:18090/" \
   "$deploy/nginx/conf.d/atomicdb-upstreams.conf" > "$T/conf.d/atomicdb-upstreams.conf"
 # The per-person API keys file (mode 600 on the server, only its example in
 # git), with one test key.
-sed -e 's|^    # "<48 hex characters>" 1;.*|    "test-key-0123456789abcdef0123456789abcdef01234567" 1;|' \n  "$deploy/nginx/conf.d/atomicdb-api-keys.conf.example" > "$T/conf.d/atomicdb-api-keys.conf"
+sed -e 's|^    # "<48 hex characters>" 1;.*|    "test-key-0123456789abcdef0123456789abcdef01234567" 1;|' \
+  "$deploy/nginx/conf.d/atomicdb-api-keys.conf.example" > "$T/conf.d/atomicdb-api-keys.conf"
 for m in v1 v2 maint-v1 maint-v2; do
   sed -e "s#/opt/atomicdb-v2/v1-static-root#$T/v1-static-root#; s#/opt/atomicdb-v2/current/site#$T/v2-site#" \
     "$deploy/nginx/modes/$m.conf" > "$T/modes/$m.conf"
