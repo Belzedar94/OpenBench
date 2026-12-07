@@ -42,7 +42,12 @@ limit_req_zone $atomicdb_crawler zone=crawlers:1m rate=6r/m;
 # sostenidos, picos de 52) y otro llego a 247 por segundo; la web entera
 # iba a remolque. 5 por segundo sostenidas con rafaga de 50 no rozan a
 # una persona con el explorador abierto (sondea cada 10-20 s, <1/s).
-limit_req_zone $binary_remote_addr zone=atomicdb_api:10m rate=20r/s;
+# 7-Dec-2026: holders of a key (header X-AtomicDB-Key) in conf.d/atomicdb-api-keys.conf are not counted.
+map $atomicdb_exempt $atomicdb_api_limit_key {
+    default $binary_remote_addr;
+    1       '';
+}
+limit_req_zone $atomicdb_api_limit_key zone=atomicdb_apikey:10m rate=20r/s;
 
 # Tope GLOBAL para las paginas del arbol pedidas sin sesion. El 29-oct-2026
 # a las 04:01 UTC llegaron 33.000 peticiones en 9 minutos desde 30.000
@@ -52,9 +57,9 @@ limit_req_zone $binary_remote_addr zone=atomicdb_api:10m rate=20r/s;
 # API dejaron de responder. Todas las peticiones sin cookie de sesion
 # comparten UN cubo; con sesion la clave es vacia y la zona no las cuenta.
 # 4/s con rafaga de 12 deja dos de los cinco workers de gunicorn para el resto.
-map $cookie_sessionid $atomicdb_anon {
+map "$atomicdb_exempt$cookie_sessionid" $atomicdb_anon {
     default  '';
-    ''       anon;
+    '0'      anon;
 }
 # 30-Nov-2026 (v2 live): v2 renders a tree page in ~5 ms; 40/s, burst 80 (was 4/s, 12).
 limit_req_zone $atomicdb_anon zone=tree_anon:1m rate=40r/s;
@@ -150,7 +155,7 @@ server {
     # su propio bloque, abajo): un contribuyente con muchos hilos tras una IP
     # es legitimo.
     location ~ ^/atomicdb/api/(query|principal-variations|backed-source|request|request-children|live-request|frontier|my-queue|my-workers|queue-bump|queue-cancel|map|roots)(/|$) {
-        limit_req zone=atomicdb_api burst=100 nodelay;
+        limit_req zone=atomicdb_apikey burst=100 nodelay;
         limit_req_status 429;
         limit_req_log_level warn;
         error_page 429 = @atomicdb_api_429;
@@ -166,7 +171,7 @@ server {
     location @atomicdb_api_429 {
         default_type application/json;
         add_header Retry-After 2 always;
-        return 429 '{"status":"rate-limited","detail":"Too many requests from this address. The API allows 10 requests/second (bursts up to 100). Wait a moment and retry."}\n';
+        return 429 '{"status":"rate-limited","detail":"Too many requests from this address. The API allows 20 requests/second (bursts up to 100). Wait a moment and retry."}\n';
     }
 
     # The worker protocol: no rate limit, as before (it used to reach the
