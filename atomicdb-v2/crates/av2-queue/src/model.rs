@@ -409,6 +409,10 @@ pub struct Serving {
     /// None inherits `Pref::serve_campaign`, 0 none, >0 a campaign id.
     #[serde(default)]
     pub campaign: Option<i64>,
+    /// None inherits `Pref::serve_for`; `Some(names)` is this machine's own
+    /// share list (already parsed by `parse_serve_for`; empty: nobody).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serve_for: Option<Vec<String>>,
 }
 
 /// `preferences.parse_serve_for` (Q-1.18): split on commas and whitespace,

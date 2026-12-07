@@ -1594,6 +1594,7 @@ impl SiteRead for StoreSite {
                     campaign: row.and_then(|s| s.campaign).map(|c| c.to_string()).unwrap_or_default(),
                     seen: seen.map(|t| crate::time::ago(t / 1000, now / 1000)).unwrap_or_default(),
                     recent: seen.is_some_and(|t| t >= recent_after),
+                    share: crate::pages::settings::machine_share_text(row.and_then(|s| s.serve_for.as_deref())),
                     machine,
                 }
             })

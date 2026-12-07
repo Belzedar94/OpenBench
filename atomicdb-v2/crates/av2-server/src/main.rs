@@ -877,6 +877,18 @@ mod web {
             self.queue.as_ref().and_then(|q| q.read().ok().map(|c| c.state.pref(account))).unwrap_or_default()
         }
 
+        /// The machine's override row as the queue holds it (keyed like
+        /// `SetServing`: the slot-free base, at most 64 chars).
+        fn serving(&self, account: &str, machine: &str) -> av2_queue::Serving {
+            let base: String = av2_queue::machine_base(machine).chars().take(64).collect();
+            self.queue
+                .as_ref()
+                .and_then(|q| {
+                    q.read().ok().and_then(|c| c.state.servings().find(|((a, m), _)| a == account && *m == base).map(|(_, s)| s.clone()))
+                })
+                .unwrap_or_default()
+        }
+
         /// "Clear my queue": `ClearQueue` inputs of `CLEAR_CHUNK` each
         /// (`av2_server::queue_clear`).  `Busy` only when the first one
         /// fails; a later failure comes back as a partial `Cleared`.
@@ -929,13 +941,15 @@ mod web {
                     }
                     Input::SetPref { now, account, pref }
                 }
-                QueueWrite::Serving { machine, mode, campaign } => {
+                QueueWrite::Serving { machine, mode, campaign, serve_for } => {
                     let mode = match mode.as_str() {
                         "server" => WorkerMode::Server,
                         "personal" => WorkerMode::Personal,
                         _ => WorkerMode::Account,
                     };
-                    Input::SetServing { now, account, machine, serving: Serving { mode, campaign } }
+                    // A form without the share field keeps the machine's list.
+                    let serve_for = serve_for.unwrap_or_else(|| self.serving(&account, &machine).serve_for);
+                    Input::SetServing { now, account, machine, serving: Serving { mode, campaign, serve_for } }
                 }
                 QueueWrite::Adopt { backlog, size } => Input::BacklogAdopt { now, account, backlog, size },
                 QueueWrite::Subscribe { backlog, size } => Input::BacklogSubscribe { now, account, backlog, size },

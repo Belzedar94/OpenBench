@@ -894,7 +894,8 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, 
         }
         let mode = last(&format!("mode:{machine}")).filter(|m| ["", "server", "personal"].contains(&m.as_str())).unwrap_or_default();
         let campaign = last(&format!("campaign:{machine}")).and_then(|v| crate::pages::settings::parse_pick(&v, true));
-        if let Err(e) = w.queue(&u.username, QueueWrite::Serving { machine: machine.clone(), mode, campaign }) {
+        let serve_for = last(&format!("share:{machine}")).map(|v| crate::pages::settings::parse_machine_share(&v));
+        if let Err(e) = w.queue(&u.username, QueueWrite::Serving { machine: machine.clone(), mode, campaign, serve_for }) {
             return busy(e);
         }
     }
@@ -2089,6 +2090,7 @@ mod tests {
         let body = format!(
             "csrfmiddlewaretoken={tok}&ready=0&ready=1&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
              &worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=personal&campaign%3Abelzedar-desk-atomicdb=0\
+             &share%3Abelzedar-desk-atomicdb=Friend%2C+ally\
              &worker=someone-else&mode%3Asomeone-else=server"
         );
         let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
@@ -2097,7 +2099,7 @@ mod tests {
         assert!(log.contains("NotifyPref { account: \"belzedar\", notify_ready: true }"), "{log}");
         assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
-        assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0) }"), "{log}");
+        assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
         assert!(!log.contains("someone-else"), "{log}");
         // Settings without a session: sign in first.
         let anon_cookie = format!("csrftoken={tok}");

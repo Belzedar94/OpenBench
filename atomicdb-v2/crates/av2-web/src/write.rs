@@ -32,7 +32,10 @@ pub enum QueueWrite {
     /// `notifications/settings/`, one machine (slot-free name): `mode` is
     /// `''` (as the account), `server` or `personal`; `campaign` `None`
     /// follows the account, `Some(0)` none, else a campaign id (`SetServing`).
-    Serving { machine: String, mode: String, campaign: Option<i64> },
+    /// `serve_for`: `None` keeps the machine's share list as it is (a form
+    /// without the field), `Some(None)` follows the account's, `Some(Some(names))`
+    /// is the machine's own list (already parsed; empty: nobody).
+    Serving { machine: String, mode: String, campaign: Option<i64>, serve_for: Option<Option<Vec<String>>> },
     /// `queue/adopt/`: up to `size` positions of a community backlog become
     /// the account's requests (`BacklogAdopt`).
     Adopt { backlog: String, size: i64 },

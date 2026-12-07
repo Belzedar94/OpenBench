@@ -955,6 +955,10 @@ pub struct SettingsWorker {
     /// Seen in the last 30 days.
     #[serde(default)]
     pub recent: bool,
+    /// The machine's own share list: `''` follows the account, `nobody`
+    /// shares with nobody, else the names, comma separated.
+    #[serde(default)]
+    pub share: String,
 }
 
 /// An account's settings (v1 `ContributorPref`, `WorkerServing`).
