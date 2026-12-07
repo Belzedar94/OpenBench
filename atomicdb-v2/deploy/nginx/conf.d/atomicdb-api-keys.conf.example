@@ -1,0 +1,14 @@
+# /etc/nginx/conf.d/atomicdb-api-keys.conf   (http context, mode 600, NOT in git)
+#
+# Per-person API keys.  A request carrying a listed key in the header
+# X-AtomicDB-Key is not counted by the API rate limit (zone atomicdb_apikey)
+# nor by the anonymous-tree bucket (tree_anon); see sites/openbench.
+# Keys are 48 hex characters (openssl rand -hex 24), hence the bucket size.
+# 7-Dec-2026: first key, for jean_heibig (owner's order).
+# After editing: nginx -t && nginx -s reload, then check that
+# `grep emerg /var/log/nginx/error.log | tail -1` is older than the reload.
+map_hash_bucket_size 128;
+map $http_x_atomicdb_key $atomicdb_exempt {
+    default 0;
+    # "<48 hex characters>" 1;   # <account>
+}
