@@ -32,8 +32,9 @@ the <a href="/atomicdb/docs/#terms">glossary</a>.</p>
   legal engine line (the witness) is labelled <strong>ENGINE</strong>.
   A witness that the server could not prove closes the position only when it
   comes from a trusted contributor account; from any other account it is kept
-  as a pending claim and the position stays open until it is searched again
-  or proved.</li>
+  as a pending claim and the position stays open. Its search then goes back
+  to the queue for trusted contributors' workers only (at most 200 such
+  searches wait at a time), and their result confirms or refutes the claim.</li>
 <li><strong>Line into a tablebase win</strong>: an engine line that the
   engine scores as decided and that ends, legally and with a capture or pawn
   move into it, in a position this server's own tablebases score as won for

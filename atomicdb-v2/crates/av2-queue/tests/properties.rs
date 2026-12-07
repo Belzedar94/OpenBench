@@ -123,7 +123,7 @@ fn workload(seed: u64, steps: usize) {
                 if h.env.info(p).visits <= generation {
                     h.env.info(p).visits = generation + 1;
                 }
-                Input::Landed { now: h.now, pos: p, task: Some(id), arbiter: budget }
+                Input::Landed { now: h.now, pos: p, task: Some(id), arbiter: budget, trusted: false }
             }
         } else if pick < 82 {
             let p = positions[rng.below(positions.len() as u64) as usize];

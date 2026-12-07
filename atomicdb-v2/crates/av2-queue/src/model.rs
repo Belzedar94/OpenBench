@@ -139,6 +139,14 @@ pub struct Task {
     pub created: Ms,
     #[serde(default)]
     pub requested_at: Option<Ms>,
+    /// Only a trusted account's worker may lease this row (Eclipsia,
+    /// 7-Dec-2026): the re-search of a position whose mate line an untrusted
+    /// account delivered and the server could not prove (a pending claim,
+    /// CLM-4.1).  Queue routing only: closures still need trusted provenance
+    /// exactly as before.  Left out of the JSON when false, so every row
+    /// without it is logged as it always was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted_only: bool,
 }
 
 impl Task {
@@ -175,6 +183,7 @@ impl Task {
             completed: None,
             created,
             requested_at: None,
+            trusted_only: false,
         }
     }
 

@@ -508,7 +508,11 @@ impl PipelineRules {
             if let Some(f) = &l.fact {
                 facts.push(Fact::SearchLanded((**f).clone()));
             }
-            self.queue_apply(g, &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter }, facts);
+            self.queue_apply(
+                g,
+                &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter, trusted: false },
+                facts,
+            );
             return Ok(PipelineOutput::AlreadyClosed);
         }
         let created = land(g, l)?;
@@ -551,9 +555,11 @@ impl PipelineRules {
         // CAS-7.1: every closure absorbs the position's PENDING tasks.
         let mut absorbed = self.closures(g, &rec, l.now, facts);
         // EXP-5.2: the landing absorbs the requests it covers.
-        if let av2_queue::Output::Absorbed { count } =
-            self.queue_apply(g, &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter }, facts)
-        {
+        if let av2_queue::Output::Absorbed { count } = self.queue_apply(
+            g,
+            &av2_queue::Input::Landed { now: l.now, pos: l.pos.0, task: l.task, arbiter: l.arbiter, trusted: false },
+            facts,
+        ) {
             absorbed += count;
         }
         Ok(PipelineOutput::Landed(LandingSummary {
@@ -813,8 +819,11 @@ impl PipelineRules {
         let mut absorbed = 0;
         if !o.tb_rejected
             && !o.tb_closed
-            && let av2_queue::Output::Absorbed { count } =
-                self.queue_apply(g, &av2_queue::Input::Landed { now, pos: p.pos.0, task: p.task, arbiter: p.arbiter }, facts)
+            && let av2_queue::Output::Absorbed { count } = self.queue_apply(
+                g,
+                &av2_queue::Input::Landed { now, pos: p.pos.0, task: p.task, arbiter: p.arbiter, trusted: p.trusted },
+                facts,
+            )
         {
             absorbed = count;
         }
@@ -1078,7 +1087,17 @@ impl PipelineRules {
                 av2_closure::Intent::DisputedReanalysis { pos } => {
                     self.disputed_reanalysis(g, *pos, now, facts);
                 }
-                claim @ (av2_closure::Intent::RecordPendingClaim { .. } | av2_closure::Intent::RefutePendingClaims { .. }) => {
+                claim @ av2_closure::Intent::RecordPendingClaim { parent, .. } => {
+                    // Eclipsia, 7-Dec-2026: a new claim sends its searched
+                    // position back to the queue for a trusted worker only
+                    // (routing, not a closure rule: the trusted search lands
+                    // through the same doors as any other).
+                    if self.claim_book.apply_intent(claim, provenance, now) > 0 {
+                        let task = provenance.and_then(|p| p.task);
+                        self.queue_apply(g, &av2_queue::Input::ClaimReanalysis { now, pos: parent.0, task }, facts);
+                    }
+                }
+                claim @ av2_closure::Intent::RefutePendingClaims { .. } => {
                     self.claim_book.apply_intent(claim, provenance, now);
                 }
             }

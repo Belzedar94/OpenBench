@@ -175,6 +175,17 @@ pub trait QueueEnv {
     fn request_queue_cap(&self, _account: &str) -> usize {
         crate::consts::REQUEST_QUEUE_MAX
     }
+    /// Whether `account` is on the `TrustedAccount` list: only such an
+    /// account's workers lease a `trusted_only` row.  The lease it decides
+    /// lands in the deltas like every other read here.
+    fn account_trusted(&self, _account: &str) -> bool {
+        false
+    }
+}
+
+/// Whether `account` is one of the trusted accounts (`account_trusted`).
+pub fn trusted_in(trusted: &std::collections::BTreeSet<String>, account: &str) -> bool {
+    !account.is_empty() && trusted.contains(account)
 }
 
 /// The cap of `account` given the trusted accounts (`request_queue_cap`).
@@ -417,6 +428,10 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
             None => crate::consts::REQUEST_QUEUE_MAX,
         }
     }
+
+    fn account_trusted(&self, account: &str) -> bool {
+        self.trusted.map(|t| trusted_in(t, account)).unwrap_or(false)
+    }
 }
 
 /// An in-memory environment for tests and the shadow: positions are plain
@@ -509,5 +524,8 @@ impl QueueEnv for MemEnv {
     }
     fn request_queue_cap(&self, account: &str) -> usize {
         queue_cap_for(&self.trusted, account)
+    }
+    fn account_trusted(&self, account: &str) -> bool {
+        trusted_in(&self.trusted, account)
     }
 }

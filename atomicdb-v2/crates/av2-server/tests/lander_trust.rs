@@ -48,6 +48,11 @@ struct Outcome {
     child: Status,
     open_claims_on_child: usize,
     trusted_in_log: bool,
+    /// The budgets of the PENDING `trusted_only` rows on the root (the
+    /// trusted re-search of the claim), as the log rebuilds the queue.
+    re_search: Vec<u64>,
+    /// The budget of the task that delivered the line.
+    delivered_budget: u64,
 }
 
 /// `ops` are applied to the people tables after the lander is built and
@@ -111,7 +116,23 @@ fn land_cooperative(ops: Vec<MetaOp>) -> Outcome {
         }
     })
     .unwrap();
-    Outcome { root: root_status, child: child_status, open_claims_on_child: st.claim_book.open_on(child).len(), trusted_in_log }
+    let re_search: Vec<u64> = st
+        .queue
+        .as_ref()
+        .expect("the queue as the log rebuilds it")
+        .live_tasks_of(root.0)
+        .into_iter()
+        .filter(|t| t.trusted_only && t.state == av2_queue::TState::Pending)
+        .map(|t| t.budget)
+        .collect();
+    Outcome {
+        root: root_status,
+        child: child_status,
+        open_claims_on_child: st.claim_book.open_on(child).len(),
+        trusted_in_log,
+        re_search,
+        delivered_budget: grant.budget,
+    }
 }
 
 fn add(u: &str) -> MetaOp {
@@ -125,6 +146,7 @@ fn a_trusted_account_closes_on_an_unproven_mate_line() {
     assert_eq!(o.child, Status::WhiteWin, "the child closes on the line");
     assert_eq!(o.root, Status::WhiteWin, "and the climb closes the root");
     assert_eq!(o.open_claims_on_child, 0);
+    assert!(o.re_search.is_empty(), "no claim, no re-search");
 }
 
 #[test]
@@ -134,6 +156,9 @@ fn an_untrusted_account_leaves_a_pending_claim() {
     assert!(!o.trusted_in_log);
     assert_eq!((o.root, o.child), (Status::Unknown, Status::Unknown), "nothing closes");
     assert_eq!(o.open_claims_on_child, 1, "a pending claim on the child");
+    // Eclipsia, 7-Dec-2026: the searched position is back in the queue for
+    // a trusted worker only, with the delivering task's budget.
+    assert_eq!(o.re_search, vec![o.delivered_budget], "the trusted re-search of the root");
 }
 
 #[test]

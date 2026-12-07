@@ -21,7 +21,7 @@ fn land(h: &mut H, pos: u64) -> u64 {
     let v = h.env.info(pos).visits;
     h.env.info(pos).visits = v + 1;
     let budget = h.t(id).budget;
-    h.apply(Input::Landed { now: h.now, pos, task: Some(id), arbiter: budget });
+    h.apply(Input::Landed { now: h.now, pos, task: Some(id), arbiter: budget, trusted: false });
     id
 }
 

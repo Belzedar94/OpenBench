@@ -233,7 +233,7 @@ impl D {
     /// `ingest.absorb_tasks(self._swept())` / `.update(state=COMPLETED)`.
     fn absorb_all(&mut self) {
         for k in self.keys.clone() {
-            self.h.apply(Input::Landed { now: self.h.now, pos: k, task: None, arbiter: u64::MAX });
+            self.h.apply(Input::Landed { now: self.h.now, pos: k, task: None, arbiter: u64::MAX, trusted: false });
         }
     }
     fn rewind(&mut self) -> Option<String> {
@@ -490,7 +490,7 @@ fn only_its_own_absorbed_rows_are_revived() {
         t.generation = 1;
         t.arm = ARM_DESCEND.into();
     });
-    d.h.apply(Input::Landed { now: d.h.now, pos: k0, task: None, arbiter: u64::MAX });
+    d.h.apply(Input::Landed { now: d.h.now, pos: k0, task: None, arbiter: u64::MAX, trusted: false });
     assert_eq!(d.drip(), 4);
     assert_eq!(d.h.t(other).state, TState::Completed);
 }
@@ -560,7 +560,7 @@ fn adopted_rows_are_not_the_drips() {
         t.source = Source::User;
         t.requested_by = "moky".into();
     });
-    d.h.apply(Input::Landed { now: d.h.now, pos: k0, task: None, arbiter: u64::MAX });
+    d.h.apply(Input::Landed { now: d.h.now, pos: k0, task: None, arbiter: u64::MAX, trusted: false });
     assert_eq!(d.drip(), 4);
     assert_eq!(d.h.q.sweep_status().pending, 4);
 }

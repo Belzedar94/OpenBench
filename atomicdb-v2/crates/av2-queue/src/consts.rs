@@ -185,3 +185,8 @@ pub const FRAGILE_SCAN_ROWS: usize = 2000;
 pub const FRAGILE_STAGE_NODES: u64 = 2_000_000;
 pub const UNEXPLORED_CLICK_CAP: usize = 64;
 pub const QUALITY_QUEUE_CAP: usize = 50;
+/// At most this many PENDING `trusted_only` rows (the trusted re-searches of
+/// pending claims, `Input::ClaimReanalysis`): a flood of unproven lines from
+/// untrusted accounts cannot swamp the trusted workers.  Past it a claim
+/// still waits for the next search of its position, as before.
+pub const CLAIM_REANALYSIS_CAP: usize = 200;
