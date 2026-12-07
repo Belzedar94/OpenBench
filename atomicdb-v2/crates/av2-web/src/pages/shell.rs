@@ -222,6 +222,7 @@ const HEADER_START: &str = r##"<header>
     <span class="navgroup">
     <a href="/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/">Analyze</a>
     <a href="/atomicdb/roots/">Openings</a>
+    <a class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/" title="Run a worker and help solve atomic chess: what you need and how to start">Contribute</a>
     </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
     <a href="/atomicdb/queue/">Queue</a>
     <a href="/atomicdb/contributors/">Contributors</a>
@@ -777,6 +778,7 @@ mod tests {
         let v1 = [
             START_EXPLORE_URL,
             "/atomicdb/roots/",
+            "/atomicdb/docs/contributing/",
             "/atomicdb/queue/",
             "/atomicdb/contributors/",
             "/atomicdb/docs/",
@@ -787,6 +789,18 @@ mod tests {
         ];
         assert_eq!(&hrefs[..v1.len()], &v1[..], "{nav}");
         assert!(nav.contains(&format!("<a href=\"{START_EXPLORE_URL}\">Analyze</a>")));
+    }
+
+    /// arcg3, 7-Dec-2026: how to help was hard to find.  "Contribute" sits in
+    /// the first group, shaped as a button (the sign-up link's outline).
+    #[test]
+    fn contribute_is_a_button_in_the_first_group() {
+        let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
+        let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
+        let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
+        let first = &nav[..nav.find("navsep").unwrap()];
+        assert!(first.contains(r#"class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/""#), "{first}");
+        assert!(first.contains(">Contribute</a>"));
     }
 
     #[test]
