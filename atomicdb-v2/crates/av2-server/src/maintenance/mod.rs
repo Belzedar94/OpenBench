@@ -682,6 +682,18 @@ pub struct JobRuns {
     pub started_ms: i64,
     /// Start of the last run that finished (ms; 0 = none).
     pub finished_ms: i64,
+    /// The daily slot (ms) whose catch-up run has already been started
+    /// (0 = none).  A slot is caught up at most once: a catch-up that the
+    /// next restart cuts short is not started again after every later
+    /// restart (7-Dec-2026: an 8-hour recertification restarted with each
+    /// of the day's deploys, slowing landings each time).  Missing in
+    /// records written before the field existed: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub caught_up_ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 impl RunLog {
@@ -721,21 +733,33 @@ impl RunLog {
     pub fn finished(&self, job: &str, started: i64) {
         self.update(job, |r| r.finished_ms = started);
     }
+
+    /// The catch-up of the daily slot `slot` has been started.
+    pub fn caught_up(&self, job: &str, slot: i64) {
+        self.update(job, |r| r.caught_up_ms = slot);
+    }
 }
 
 impl Cadence {
-    /// A daily slot was missed: the job has run before (it has a record),
-    /// and no run that started at or after the most recent slot finished.
-    /// A run a restart cut short counts as missed.  Interval jobs never
-    /// owe a run (v1's `OnUnitActiveSec` timers had no `Persistent=`).
-    pub fn missed(&self, now_ms: i64, runs: Option<JobRuns>) -> bool {
-        let Cadence::Daily { hour, minute } = *self else { return false };
-        let Some(r) = runs else { return false };
+    /// The most recent daily slot at or before `now_ms` (None: not daily).
+    pub fn last_slot(&self, now_ms: i64) -> Option<i64> {
+        let Cadence::Daily { hour, minute } = *self else { return None };
         const DAY: i64 = 86_400_000;
         let target = (hour as i64 * 3600 + minute as i64 * 60) * 1000;
         let today = now_ms - now_ms.rem_euclid(DAY) + target;
-        let slot = if today <= now_ms { today } else { today - DAY };
-        r.finished_ms < slot
+        Some(if today <= now_ms { today } else { today - DAY })
+    }
+
+    /// A daily slot was missed: the job has run before (it has a record),
+    /// no run that started at or after the most recent slot finished, and
+    /// that slot has not been caught up yet.  A run a restart cut short
+    /// counts as missed, once: a catch-up is never started twice for the
+    /// same slot.  Interval jobs never owe a run (v1's `OnUnitActiveSec`
+    /// timers had no `Persistent=`).
+    pub fn missed(&self, now_ms: i64, runs: Option<JobRuns>) -> bool {
+        let Some(slot) = self.last_slot(now_ms) else { return false };
+        let Some(r) = runs else { return false };
+        r.finished_ms < slot && r.caught_up_ms < slot
     }
 }
 
@@ -764,6 +788,9 @@ pub fn spawn_with(host: Arc<dyn Host>, jobs: Vec<Job>, stop: Arc<AtomicBool>, re
                 }
                 let at = host.now_ms();
                 last = Some(at);
+                if catch_up && let Some(slot) = job.cadence.last_slot(started) {
+                    record.caught_up(job.name, slot);
+                }
                 record.started(job.name, at);
                 eprintln!(
                     "av2-server: maintenance {}: started{}",

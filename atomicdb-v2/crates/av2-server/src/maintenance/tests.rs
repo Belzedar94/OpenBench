@@ -697,7 +697,7 @@ fn a_missed_daily_slot_is_owed_once() {
     let midnight = 1_800_000_000_000 / day * day;
     let slot = midnight + (3 * 3600 + 600) * 1000; // 03:10
     let c = Cadence::daily("03:10").unwrap();
-    let runs = |started_ms, finished_ms| Some(JobRuns { started_ms, finished_ms });
+    let runs = |started_ms, finished_ms| Some(JobRuns { started_ms, finished_ms, caught_up_ms: 0 });
     // Never ran under a record: nothing owed (the first deploy waits for its slot).
     assert!(!c.missed(slot + 3_600_000, None));
     // Last finished run yesterday, the process came up after today's slot.
@@ -713,6 +713,67 @@ fn a_missed_daily_slot_is_owed_once() {
     assert!(!e.missed(slot, runs(0, 0)));
 }
 
+/// 7-Dec-2026: the recertification takes about 8 hours, so its catch-up
+/// was cut short by every deploy and started again 5 minutes after each
+/// restart (08:58, 11:24, 13:29), slowing landings each time.  A slot is
+/// caught up once; the next slot is owed again.
+#[test]
+fn a_slot_is_caught_up_once_even_if_the_catch_up_is_cut_short() {
+    let day = 86_400_000;
+    let midnight = 1_800_000_000_000 / day * day;
+    let slot = midnight + (3 * 3600 + 600) * 1000; // 03:10
+    let c = Cadence::daily("03:10").unwrap();
+    assert_eq!(c.last_slot(slot + 1), Some(slot));
+    assert_eq!(c.last_slot(slot - 1), Some(slot - day));
+    // Today's run was cut short and its catch-up already started (and was
+    // cut short too): a later restart today owes nothing.
+    let cut = Some(JobRuns { started_ms: slot + 20_000_000, finished_ms: slot - day, caught_up_ms: slot });
+    assert!(!c.missed(slot + 30_000_000, cut));
+    // Tomorrow's slot passed without a finished run: owed again, once.
+    assert!(c.missed(slot + day + 3_600_000, cut));
+    // A run that finished after the catch-up: nothing owed either way.
+    let done = Some(JobRuns { started_ms: slot + 20_000_000, finished_ms: slot + 20_000_000, caught_up_ms: slot });
+    assert!(!c.missed(slot + 30_000_000, done));
+}
+
+/// The catch-up marks its slot in the record before running, so that a
+/// restart during the catch-up does not start another one.
+#[test]
+fn a_restart_during_a_catch_up_does_not_start_another() {
+    let host: Arc<dyn Host> = Arc::new(TestHost::new(TestGraph::new(), false));
+    let record = Arc::new(RunLog::memory());
+    let now = host.now_ms();
+    record.started("daily", now - 3_600_000);
+    record.finished("daily", now - 2 * 86_400_000);
+    let cadence = Cadence::daily("03:10").unwrap();
+    assert!(cadence.missed(now, record.get("daily")), "the cut-short run is owed");
+    // The catch-up starts and is stopped (the restart) before it finishes.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let daily = Job::new("daily", Cadence::daily("03:10").unwrap(), move |_| {
+        stop2.store(true, Ordering::SeqCst);
+        Err("stopped".into())
+    });
+    let (threads, _) = spawn_with(host.clone(), vec![daily], stop, record.clone()).unwrap();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let r = record.get("daily").unwrap();
+    assert_eq!(r.caught_up_ms, cadence.last_slot(now).unwrap(), "the slot is marked as caught up");
+    // (The test clock jumped ahead while the thread waited for its next
+    // slot; a restart later the same day is what matters.)
+    assert!(!cadence.missed(now + 3_600_000, Some(r)), "a restart later the same day owes nothing for this slot");
+}
+
+#[test]
+fn an_old_run_record_reads_without_the_catch_up_mark() {
+    let old = r#"{"recertify_mates":{"started_ms":20,"finished_ms":10}}"#;
+    let m: std::collections::BTreeMap<String, JobRuns> = serde_json::from_str(old).unwrap();
+    assert_eq!(m["recertify_mates"], JobRuns { started_ms: 20, finished_ms: 10, caught_up_ms: 0 });
+    // And a record without a mark is written exactly as before.
+    assert_eq!(serde_json::to_string(&m["recertify_mates"]).unwrap(), r#"{"started_ms":20,"finished_ms":10}"#);
+}
+
 #[test]
 fn the_run_record_survives_a_restart() {
     let d = tempfile::tempdir().unwrap();
@@ -722,7 +783,7 @@ fn the_run_record_survives_a_restart() {
     r.finished("recertify_mates", 10);
     r.started("recertify_mates", 20);
     let again = RunLog::open(path);
-    assert_eq!(again.get("recertify_mates"), Some(JobRuns { started_ms: 20, finished_ms: 10 }));
+    assert_eq!(again.get("recertify_mates"), Some(JobRuns { started_ms: 20, finished_ms: 10, caught_up_ms: 0 }));
     assert_eq!(again.get("sweep_stale_backed"), None);
 }
 
