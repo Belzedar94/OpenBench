@@ -504,7 +504,7 @@ mod tests {
         let mut b: BTreeSet<(i64, u64)> = BTreeSet::new();
         for _ in 0..5_000 {
             let k = ((r.next() % 400) as i64 - 200, r.next() % 5);
-            if r.next() % 4 == 0 {
+            if r.next().is_multiple_of(4) {
                 assert_eq!(a.remove(&k), b.remove(&k));
             } else {
                 assert_eq!(a.insert(k), b.insert(k));
