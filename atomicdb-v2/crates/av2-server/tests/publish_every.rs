@@ -1,6 +1,6 @@
 //! `AV2_QUEUE_PUBLISH_MS`: the queue copy's refresh window.
 #![cfg(feature = "api")]
-use av2_server::api::{publish_every_from, PUBLISH_EVERY};
+use av2_server::api::{PUBLISH_EVERY, publish_every_from};
 use std::time::Duration;
 
 #[test]
