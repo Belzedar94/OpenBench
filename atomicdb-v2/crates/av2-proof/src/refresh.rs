@@ -216,7 +216,7 @@ fn leaf_value<G: ProofGraph + ?Sized>(g: &G, goal: Goal, id: PosId) -> Option<f6
 /// The value an attacker's move `parent -> e.child` counts at when its
 /// child has no value of its own (jean, 3-Dec): the leaf rule on the move's
 /// own best known value as `parent`'s row shows it (the child's backed value
-/// or eval, else the claim on the edge): `min(200, 80000/e)` above 0,
+/// or eval, else the claim on the edge): [`entropy::leaf_bits`] above 0,
 /// `+inf` at or below 0, `None` without any value (left out of the min).
 pub fn edge_estimate<G: ProofGraph + ?Sized>(g: &G, goal: Goal, parent: PosId, e: &Edge) -> Option<f64> {
     match goal.attacker_score(g.edge_known_cp(parent, e)) {
