@@ -27,6 +27,7 @@
 
 use crate::config::QueueConfig;
 use crate::consts::*;
+use crate::cow::{BucketMap, ShardedMap, ShardedSet};
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -160,6 +161,15 @@ pub struct Event {
     pub payload: serde_json::Value,
 }
 
+/// Ids per shard of `QueueState::tasks` (ids are dense): `2^8`.  A clone
+/// of the queue (the read copies, `QueueCopy`) copies one handle per shard;
+/// the writer's first change to a shard after it copies that shard.
+pub(crate) const TASK_SHIFT: u32 = 8;
+/// Milliseconds per shard of the `served` index: `2^18` (about 4 minutes).
+pub(crate) const SERVED_SHIFT: u32 = 18;
+/// Buckets of the per-position indexes (`by_pos`, `slots`): `2^16`.
+pub(crate) const BUCKET_BITS: u32 = 16;
+
 #[derive(Default, Debug, Clone)]
 pub(crate) struct Indexes {
     /// PENDING or LEASED (`CHARGED`).
@@ -169,11 +179,11 @@ pub(crate) struct Indexes {
     /// PENDING rows that once had a lease (Q-2.8 `_absorb_requeued` scope).
     pub requeued: BTreeSet<u64>,
     /// (position, generation) -> task (Q-1.3).
-    pub slots: HashMap<(u64, i32), u64>,
+    pub slots: BucketMap<(u64, i32), u64, BUCKET_BITS>,
     /// Every retained task of a position.
-    pub by_pos: HashMap<u64, BTreeSet<u64>>,
+    pub by_pos: BucketMap<u64, BTreeSet<u64>, BUCKET_BITS>,
     /// (leased_at, id) of LEASED or COMPLETED rows with a lease (Q-2.19).
-    pub served: BTreeSet<(Ms, u64)>,
+    pub served: ShardedSet<(Ms, u64), SERVED_SHIFT>,
     /// PENDING rows by arm.
     pub pending_arm: BTreeMap<String, BTreeSet<u64>>,
     /// USER CHARGED rows by author (Q-5.4, Q-5.10).
@@ -219,7 +229,7 @@ pub(crate) struct TxLog {
 #[derive(Default, Debug, Clone)]
 pub struct QueueState {
     pub(crate) config: QueueConfig,
-    pub(crate) tasks: BTreeMap<u64, Task>,
+    pub(crate) tasks: ShardedMap<u64, Task, TASK_SHIFT>,
     pub(crate) solves: BTreeMap<u64, SolveTask>,
     pub(crate) pings: BTreeMap<(String, String), Ping>,
     pub(crate) prefs: BTreeMap<String, Pref>,
@@ -426,7 +436,7 @@ impl QueueState {
     fn index(&mut self, t: &Task) {
         let idx = &mut self.idx;
         idx.slots.insert((t.pos, t.generation), t.id);
-        idx.by_pos.entry(t.pos).or_default().insert(t.id);
+        idx.by_pos.get_or_default(t.pos).insert(t.id);
         match t.state {
             TState::Pending => {
                 idx.charged.insert(t.id);
