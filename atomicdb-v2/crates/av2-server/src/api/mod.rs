@@ -63,10 +63,12 @@ pub type SharedQueue = Arc<RwLock<QueueCopy>>;
 pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
 /// The refresh window in use: `PUBLISH_EVERY`, or `AV2_QUEUE_PUBLISH_MS`
-/// when set.  Each refresh clones the whole queue on the writer thread; on
+/// when set.  Each refresh clones the queue on the writer thread; on
 /// 8-Dec-2026 the two copies (this one and the website's) cost the writer
 /// about two thirds of its time with a 1 s window, so a busy server can
-/// trade a few seconds of queue-page lag for writer throughput.
+/// trade a few seconds of queue-page lag for writer throughput.  Since then
+/// the large collections are copy-on-write shards (`av2_queue::cow`): a
+/// clone costs milliseconds whatever the number of COMPLETED rows.
 pub fn publish_every() -> Duration {
     static EVERY: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *EVERY.get_or_init(|| publish_every_from(std::env::var("AV2_QUEUE_PUBLISH_MS").ok().as_deref()))

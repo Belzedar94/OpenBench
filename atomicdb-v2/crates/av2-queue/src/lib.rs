@@ -25,6 +25,7 @@ pub mod backlog_refill;
 pub mod budget;
 pub mod config;
 pub mod consts;
+pub mod cow;
 pub mod descent;
 pub mod env;
 pub mod eta;
