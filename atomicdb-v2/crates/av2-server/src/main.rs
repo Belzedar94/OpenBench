@@ -1382,19 +1382,6 @@ mod api_main {
             // `--tb-trusted` adds to the people tables' staff and TB-trusted.
             let (trusted, people_tb) = (st.tb_trusted.clone(), lander.tb_trusted.clone());
             lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u) || people_tb(u));
-            // Restart safety (landing.md section 8): what the queue accepted
-            // and did not land or fail before the stop lands now, in task
-            // order, before the API takes new submits.
-            if !pending.pending.is_empty() {
-                let done = lander.recover(&svc, pending, api::time::now_ms());
-                let failed = done.iter().filter(|d| d.1.is_err()).count();
-                eprintln!("av2-server: re-landed {} accepted claims ({failed} failed or left pending)", done.len());
-                for (task, r) in &done {
-                    if let Err(e) = r {
-                        eprintln!("av2-server: re-landing of task {task}: {e}");
-                    }
-                }
-            }
             // The one-off repair of results accepted and never landed before
             // the door logged them for recovery (`reland.rs`, docs/ops.md).
             if let Some(meta) = st.meta.clone() {
@@ -1408,7 +1395,24 @@ mod api_main {
                     }),
                 );
             }
-            st.landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+            let landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+            // Restart safety (landing.md section 8): what the queue accepted
+            // and did not land or fail before the stop goes to the landers like
+            // any new submit, in task order, and the API opens at once.  Until
+            // 8-Dec-2026 this ran serially before the API served: 103k pending
+            // claims at ~3.7/s meant hours with the site down.  A claim is
+            // settled (SEARCH_LANDED / LANDING_FAILED) as it lands, so a stop
+            // in the middle leaves only the rest pending for the next start.
+            if !pending.pending.is_empty() {
+                use api::landing::Landings as _;
+                let now = api::time::now_ms();
+                let claims = pending.claims();
+                eprintln!("av2-server: re-landing {} accepted claims in the background on {threads} landers", claims.len());
+                for claim in claims {
+                    landings.accepted(api::landing::AcceptedSearch { job: claim.task, seq: 0, received: now, fen: String::new(), claim });
+                }
+            }
+            st.landings = landings;
         } else if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; --no-land, they stay pending", pending.pending.len());
         }
