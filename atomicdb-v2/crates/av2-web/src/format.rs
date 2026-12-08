@@ -160,13 +160,14 @@ pub fn trust_title(trust: &str) -> String {
     format!("Trust: {trust} \u{2014} {why}")
 }
 
-/// A closure as text with its trust label when one is shown
-/// (`MINIMAX · ENGINE`), else the closure alone.
+/// A closure as the page names it (jean, 8-Dec-2026): a MINIMAX closure
+/// whose trust is ANDOR (fully proven) reads `ANDOR`; every other closure,
+/// MINIMAX at any other trust included, reads as itself.  The trust label
+/// stays in the tooltip ([`trust_title`]).
 pub fn closure_text(closure: Option<&str>, trust: Option<&str>) -> String {
-    let c = closure.unwrap_or_default();
     match shown_trust(closure, trust) {
-        Some(t) => format!("{c} \u{b7} {t}"),
-        None => c.to_string(),
+        Some("ANDOR") => "ANDOR".to_string(),
+        _ => closure.unwrap_or_default().to_string(),
     }
 }
 
