@@ -151,7 +151,10 @@ pub fn render(e: Option<&ExplorerView>, path: &[String], letters: bool, error: O
                     _ => "Draw",
                 };
                 let mate = p.mate_in.map(|m| format!(" &middot; <strong>{}</strong>", crate::format::verdict_mate(m))).unwrap_or_default();
-                format!("<strong>{verdict}</strong> &middot; {}{mate}", esc(p.closure.as_deref().unwrap_or("")))
+                format!(
+                    "<strong>{verdict}</strong> &middot; {}{mate}",
+                    esc(&crate::format::closure_text(p.closure.as_deref(), p.trust.as_deref()))
+                )
             }
         };
         s.push_str(&format!("<p>{header}</p>\n"));
@@ -212,7 +215,7 @@ pub fn render(e: Option<&ExplorerView>, path: &[String], letters: bool, error: O
                 let notes = if notes.is_empty() { String::new() } else { format!("<br><span class=\"small\">{}</span>", notes.join(", ")) };
                 let state = match r.status {
                     Status::Unknown => (if r.unexplored { "unexplored" } else { "unsolved" }).to_string(),
-                    st => format!("{} {}", st.v1(), r.closure.clone().unwrap_or_default()),
+                    st => format!("{} {}", st.v1(), crate::format::closure_text(r.closure.as_deref(), r.trust.as_deref())),
                 };
                 s.push_str(&format!("<tr><td>{cell}</td><td>{value}{notes}</td><td class=\"small\">{}</td></tr>\n", esc(&state)));
             }

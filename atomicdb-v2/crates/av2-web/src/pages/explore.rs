@@ -67,6 +67,16 @@ pub fn move_css(status: Status, score: Option<i32>, win: Status) -> &'static str
     }
 }
 
+/// ` · ENGINE` after a MINIMAX closure, its tooltip saying what the label
+/// means (`format::shown_trust`); nothing after any other closure.
+fn trust_label(closure: Option<&str>, trust: Option<&str>) -> Option<impl IntoView + use<>> {
+    shown_trust(closure, trust).map(|t| {
+        let title = trust_title(t);
+        let t = t.to_string();
+        view! { " \u{b7} "<span class="trust-label" title=title>{t}</span> }
+    })
+}
+
 /// v1 `wdl.row_wdl`.
 pub fn row_wdl(r: &ChildRow, win: Status) -> Option<Wdl> {
     let closure = r.closure.clone().unwrap_or_default();
@@ -208,7 +218,10 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
     let url = format!("/atomicdb/explore/{}/?play={}", r.key, child_play);
     let state = match (r.status, r.closure.clone()) {
         (Status::Unknown, _) => view! { <span class="dim">{if r.unexplored { "unexplored" } else { "unsolved" }}</span> }.into_any(),
-        (s, c) => view! { {s.v1()}" "<span class="dim">{c.unwrap_or_default()}</span> }.into_any(),
+        (s, c) => {
+            let trust = trust_label(c.as_deref(), r.trust.as_deref());
+            view! { {s.v1()}" "<span class="dim">{c.unwrap_or_default()}{trust}</span> }.into_any()
+        }
     };
     let pending = r.pending.clone().map(|p| {
         let style = (p.label == "queued").then_some("border-style:dashed");
@@ -519,6 +532,7 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let win = Status::win_for(p.white_to_move());
     let css = move_css(p.status, p.score, win);
     let closure = p.closure.clone().unwrap_or_default();
+    let trust = trust_label(p.closure.as_deref(), p.trust.as_deref());
     let who = match p.status {
         Status::WhiteWin => "White wins",
         Status::BlackWin => "Black wins",
@@ -527,7 +541,7 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let mate = p.mate_in.map(|m| view! { " \u{b7} "<strong>{verdict_mate(m)}</strong> });
     Some(view! {
         <div class=format!("verdict {css}")>
-            <span title=format!("practical verdict, closed via {closure}")>{format!("{who} \u{b7} {closure}")}</span>{mate}
+            <span title=format!("practical verdict, closed via {closure}")>{format!("{who} \u{b7} {closure}")}</span>{trust}{mate}
         </div>
     })
 }
@@ -1133,6 +1147,55 @@ mod lost_to_move_tests {
         assert!(html.contains("finds a forced mate line and its distance, or a shorter one"), "{html}");
         // A tablebase-line witness without a distance qualifies as well.
         assert!(improvable(&won("MATE_PV", None).pos));
+    }
+
+    /// jean, 8-Dec-2026: a MINIMAX closure shows the trust label it
+    /// inherited (`MINIMAX · ENGINE`), in the header verdict and in the move
+    /// row's state, with a tooltip saying what the label means; any other
+    /// closure shows none.
+    #[test]
+    fn a_minimax_closure_shows_its_trust_label() {
+        const ENGINE_TIP: &str = "title=\"Trust: ENGINE \u{2014} the result still depends on at least one engine line\"";
+        const ANDOR_TIP: &str = "title=\"Trust: ANDOR \u{2014} the relevant continuations were proved exhaustively, or ended in a verified terminal or tablebase result\"";
+        let label = |t: &str, tip: &str| format!(" \u{b7} <span {tip} class=\"trust-label\">{t}</span>");
+        // The header.
+        for (t, tip) in [("ENGINE", ENGINE_TIP), ("ANDOR", ANDOR_TIP)] {
+            let mut e = won("MINIMAX", None);
+            e.pos.trust = Some(t.into());
+            let html = render(e, &[]).body;
+            let want = format!("White wins \u{b7} MINIMAX</span>{}", label(t, tip));
+            assert!(html.contains(&want), "{want} in {html}");
+        }
+        let mut e = won("MATE_PV", Some(9));
+        e.pos.trust = Some("ENGINE".into());
+        let html = render(e, &[]).body;
+        assert!(html.contains("White wins \u{b7} MATE_PV</span>") && !html.contains("trust-label"), "{html}");
+        // The move row's state cell.
+        let row = |closure: &str, trust: &str| ChildRow {
+            uci: "a1a8".into(),
+            san: "Ra8".into(),
+            key: "k".into(),
+            status: Status::WhiteWin,
+            closure: Some(closure.into()),
+            trust: Some(trust.into()),
+            ..Default::default()
+        };
+        for (t, tip) in [("ENGINE", ENGINE_TIP), ("ANDOR", ANDOR_TIP)] {
+            // Without the hydration markers between text nodes.
+            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+            let want = format!("WHITE_WIN <span class=\"dim\">MINIMAX{}</span>", label(t, tip));
+            assert!(html.contains(&want), "{want} in {html}");
+        }
+        for c in ["MATE_PV", "TB", "TERMINAL"] {
+            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+            assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")) && !html.contains("trust-label"), "{html}");
+        }
+        // No label known (an older record): the closure alone.
+        let html = tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+        assert!(html.contains("<span class=\"dim\">MINIMAX</span>") && !html.contains("trust-label"), "{html}");
+        // The page without JavaScript says it in words.
+        assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX \u{b7} ENGINE");
+        assert_eq!(closure_text(Some("MATE_PV"), Some("ENGINE")), "MATE_PV");
     }
 
     #[test]

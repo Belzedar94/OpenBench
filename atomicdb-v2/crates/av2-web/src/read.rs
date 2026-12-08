@@ -91,6 +91,11 @@ pub struct PositionView {
     /// v1 `Position.closure` text (`TB`, `MATE_PV`, `MINIMAX`, `TERMINAL`,
     /// `SOLVE`), `None` while open.
     pub closure: Option<String>,
+    /// `api/query`'s `trust` (`av2_view::query::trust_of`: `VERIFIED`,
+    /// `ANDOR`, `ENGINE`, `TB_LINE`, ...), `None` while open.  Shown after a
+    /// MINIMAX closure only.
+    #[serde(default)]
+    pub trust: Option<String>,
     /// v1 `ingest.best_known_eval(pos)` flipped to the side to move; `None`
     /// when closed or never valued.
     pub score: Option<i32>,
@@ -161,6 +166,10 @@ pub struct ChildRow {
     pub key: String,
     pub status: Status,
     pub closure: Option<String>,
+    /// The child's own `trust` (as its page's `api/query`), `None` while
+    /// open.  Shown after a MINIMAX closure only.
+    #[serde(default)]
+    pub trust: Option<String>,
     /// v1 `unexplored`: no engine has looked at this move ("unexplored"
     /// rather than "unsolved").
     pub unexplored: bool,
