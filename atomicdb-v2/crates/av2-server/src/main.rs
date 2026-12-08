@@ -795,6 +795,17 @@ mod web {
     /// per commit would cost the writer; pages accept a second of lag).
     const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
+    /// `PUBLISH_EVERY`, or `AV2_QUEUE_PUBLISH_MS` when set (the same knob as
+    /// the API's copy, `api::publish_every`: each refresh is a full clone of
+    /// the queue on the writer thread).
+    fn publish_every() -> Duration {
+        static EVERY: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+        *EVERY.get_or_init(|| match std::env::var("AV2_QUEUE_PUBLISH_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(ms) if ms >= 100 => Duration::from_millis(ms),
+            _ => PUBLISH_EVERY,
+        })
+    }
+
     /// The website's state once `start` built it: the request doors of the
     /// API (built first) render their HTML pages in its shell.
     static SHELL: std::sync::OnceLock<av2_web::server::Shared> = std::sync::OnceLock::new();
@@ -842,7 +853,7 @@ mod web {
         let copy = queue.clone();
         let mut last: Option<Instant> = None;
         rules.publish = Some(Box::new(move |q, seq| {
-            if last.is_some_and(|t| t.elapsed() < PUBLISH_EVERY) {
+            if last.is_some_and(|t| t.elapsed() < publish_every()) {
                 return;
             }
             last = Some(Instant::now());
