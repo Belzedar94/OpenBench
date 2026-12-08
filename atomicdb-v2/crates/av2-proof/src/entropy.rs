@@ -6,8 +6,13 @@
 //! position is proven for the campaign's target side:
 //!
 //! - an open leaf (unexpanded, or no children) at `e > 0` cp from the target
-//!   side's point of view: `H = min(200, 80000 / e)` bits; `e <= 0` (or no
-//!   eval at all): `+inf`;
+//!   side's point of view: `H = max(0, 23.10 - 2.276 ln e)` bits below
+//!   +9900, `0` from +9900 up; `e <= 0` (or no eval at all): `+inf`.  The
+//!   coefficients are a fit to the leaf counts of solved AtomicDB subtrees
+//!   (Sirca M50, the Ne5 tree, eight solved replies of the 1...d6/2.Ng5
+//!   opening tree; 1,751 open positions in 14 subtrees, 8-Dec-2026, jean):
+//!   1.42 bits mean error on held-out subtrees, where `min(200, 80000/e)`
+//!   was off by 25;
 //! - a proven win for the target side: `0`; a proven loss or a draw: `+inf`;
 //! - attacker (target side to move): the minimum over every move with a
 //!   value, an unexplored move at the leaf rule of its own value (jean,
@@ -41,11 +46,14 @@ pub const H_INF: u16 = u16::MAX;
 /// The stored code of "no entropy": a defender position none of whose
 /// replies has been searched, or a position nothing has searched (null).
 pub const H_NONE: u16 = u16::MAX - 1;
-/// Leaf ceiling: 100 defender decisions of effective branching 4.
-pub const LEAF_MAX_BITS: f64 = 200.0;
-/// Leaf scale: `80000 / e` bits at `e` cp (anchors: +200 -> 200 bits,
-/// +1000 -> 80, +2000 -> 40).
-pub const LEAF_BITS_CP: f64 = 80_000.0;
+/// Leaf intercept: `H` at +1 cp (8-Dec-2026 fit).
+pub const LEAF_A: f64 = 23.10;
+/// Leaf slope: bits lost per natural-log unit of eval (about 1.58 bits per
+/// doubling).  Anchors: +500 -> 8.96 bits, +1500 -> 6.46, +5000 -> 3.71.
+pub const LEAF_C: f64 = 2.276;
+/// From this eval up an open leaf is priced as proven (`0`): such positions
+/// of the solved subtrees averaged 0.002 bits.
+pub const LEAF_PROVEN_CP: i32 = 9_900;
 /// `log2(10^6)`: bits to millions of nodes.
 pub const MN_OFFSET_BITS: f64 = 19.93;
 
@@ -53,7 +61,8 @@ pub const MN_OFFSET_BITS: f64 = 19.93;
 /// side's point of view).
 pub fn leaf_bits(attacker_score: Option<i32>) -> f64 {
     match attacker_score {
-        Some(e) if e > 0 => (LEAF_BITS_CP / e as f64).min(LEAF_MAX_BITS),
+        Some(e) if e >= LEAF_PROVEN_CP => 0.0,
+        Some(e) if e > 0 => (LEAF_A - LEAF_C * (e as f64).ln()).max(0.0),
         _ => f64::INFINITY,
     }
 }
@@ -158,12 +167,22 @@ mod tests {
 
     #[test]
     fn leaf_anchors() {
-        assert!(close(leaf_bits(Some(200)), 200.0));
-        assert!(close(leaf_bits(Some(1_000)), 80.0));
-        assert!(close(leaf_bits(Some(2_000)), 40.0));
-        // Below +400 the ceiling holds.
-        assert!(close(leaf_bits(Some(100)), 200.0));
-        assert!(close(leaf_bits(Some(1)), 200.0));
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(near(leaf_bits(Some(500)), 8.956));
+        assert!(near(leaf_bits(Some(1_500)), 6.456));
+        assert!(near(leaf_bits(Some(5_000)), 3.715));
+        assert!(near(leaf_bits(Some(9_899)), 2.160));
+        // +1 cp: the intercept.
+        assert!(close(leaf_bits(Some(1)), LEAF_A));
+        // Monotone: a better eval never costs more.
+        assert!(leaf_bits(Some(300)) > leaf_bits(Some(301)));
+    }
+
+    #[test]
+    fn a_leaf_from_9900_up_is_priced_as_proven() {
+        assert_eq!(leaf_bits(Some(LEAF_PROVEN_CP)), 0.0);
+        assert_eq!(leaf_bits(Some(20_000)), 0.0);
+        assert!(leaf_bits(Some(LEAF_PROVEN_CP - 1)) > 0.0);
     }
 
     #[test]

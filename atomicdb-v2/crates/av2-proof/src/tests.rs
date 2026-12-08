@@ -1324,6 +1324,21 @@ fn close(a: Option<f64>, b: f64) -> bool {
     a.is_some_and(|a| (a.is_infinite() && b.is_infinite()) || (a - b).abs() <= 1.0 / 32.0)
 }
 
+/// `bits` as the table stores it (1/32 bit).
+fn qb(bits: f64) -> f64 {
+    crate::entropy::decode(crate::entropy::encode(bits))
+}
+
+/// The stored leaf of an open position at `cp` for the target side.
+fn lb(cp: i32) -> f64 {
+    qb(crate::entropy::leaf_bits(Some(cp)))
+}
+
+/// The stored defender sum of `hs` (stored values themselves).
+fn dsum(hs: impl IntoIterator<Item = f64>) -> f64 {
+    qb(crate::entropy::defender_bits(hs))
+}
+
 /// jean's invariants (3-Dec-2026), through the functions the page and the
 /// API read, at a fixed state:
 ///
@@ -1420,15 +1435,17 @@ fn entropy_is_computed_by_the_refresh_next_to_the_numbers() {
     let e = entropy_tree();
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "+2000 -> 40 bits");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(2_000)), "+2000 -> its leaf");
     assert_eq!(p.entropy_for(&e.t.g, e.a3), Some(0.0), "a proven win");
-    // Defender: 2^40 + 2^40, the proven reply left out.
-    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0));
+    // Defender: the two +2000 leaves summed in base 2, the proven reply left out.
+    let a = dsum([lb(2_000), lb(2_000)]);
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(a));
     // B is a defender nobody has explored: its own leaf (+1000), on its
     // block and on its row.
-    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(80.0));
-    assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.b, mv: moves20()[1] }), Some(80.0));
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(lb(1_000)));
+    assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.b, mv: moves20()[1] }), Some(lb(1_000)));
+    assert!(a < lb(1_000));
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(a));
     assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
 }
 
@@ -1476,8 +1493,9 @@ fn an_eval_change_inside_a_band_still_reaches_the_ancestors() {
     let rep = p.refresh(&e.t.g, &[e.a1], 2, 0.0);
     assert_eq!(rep.written, 0, "no number changed");
     assert_eq!((row(&p, e.a).unwrap().numbers(), row(&p, e.root).unwrap().numbers()), before);
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(50.0), "+1600 -> 50 bits");
-    let want = (50f64.exp2() + 40f64.exp2()).log2();
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(1_600)), "+1600 -> its leaf");
+    let want = dsum([lb(1_600), lb(2_000)]);
+    assert!(want < lb(1_000), "the root still takes A");
     assert!(close(p.entropy_for(&e.t.g, e.a), want));
     assert!(close(p.entropy_for(&e.t.g, e.root), want));
 }
@@ -1490,22 +1508,22 @@ fn a_reply_at_or_below_zero_or_a_draw_makes_the_defender_infinite() {
     let mut q = proofs(RefreshConfig::default());
     q.set_table(1, table);
     assert_eq!(q.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
-    assert!(close(q.entropy_for(&e.t.g, e.root), 80.0), "White takes its other move, B (+1000)");
+    assert!(close(q.entropy_for(&e.t.g, e.root), lb(1_000)), "White takes its other move, B (+1000)");
     e.t.set_eval(e.a2, Some(2_000));
     e.t.set_status(e.a2, Status::Draw);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     q.set_table(1, table);
     assert_eq!(q.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
     // An unsearched reply takes the eval of the node being computed, its
-    // parent (+1900 -> 42.1 bits), here and on that node's rows.
+    // parent (+1900), here and on that node's rows.
     e.t.set_status(e.a2, Status::Unknown);
     e.t.set_eval(e.a2, None);
     let (table, _) = rebuild(&e.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     q.set_table(1, table);
-    let want = (40f64.exp2() + (80_000.0f64 / 1_900.0).exp2()).log2();
+    let want = dsum([lb(2_000), lb(1_900)]);
     assert!(close(q.entropy_for(&e.t.g, e.a), want), "{:?}", q.entropy_for(&e.t.g, e.a));
     let row = q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] });
-    assert!(close(row, 80_000.0 / 1_900.0), "{row:?}");
+    assert!(close(row, lb(1_900)), "{row:?}");
     assert_eq!(q.entropy_for(&e.t.g, e.a2), row, "its own page: nothing searched there, its parent's row");
 }
 
@@ -1522,7 +1540,7 @@ fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[a1x, a1y, e.a2, e.a3, e.b], 1, 0.0);
     assert_entropy_invariants(&p, &e.t.g, &all);
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(32.0), "a1: the min of its unexplored moves' estimates (+2500)");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(2_500)), "a1: the min of its unexplored moves' estimates (+2500)");
     for (seq, (id, ev)) in
         [(a1y, Some(1_700)), (e.a2, Some(1_500)), (e.b, Some(450)), (a1x, Some(3_000)), (e.a2, None)].into_iter().enumerate()
     {
@@ -1544,9 +1562,9 @@ fn entropy_rows_and_nodes_agree_after_refreshes_and_rebuilds() {
 fn a_position_without_a_row_is_priced_by_the_same_rules() {
     let e = entropy_tree();
     let p = proofs(RefreshConfig::default());
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "a searched attacker leaf");
-    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(80.0), "an unexplored defender: its own leaf");
-    assert!(close(p.entropy_for(&e.t.g, e.a), 41.0), "combined now from its moves");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(2_000)), "a searched attacker leaf");
+    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(lb(1_000)), "an unexplored defender: its own leaf");
+    assert!(close(p.entropy_for(&e.t.g, e.a), dsum([lb(2_000), lb(2_000)])), "combined now from its moves");
     assert_eq!(p.entropy_for(&e.t.g, e.a3), Some(0.0));
     assert_eq!(p.entropy_for(&e.t.g, PosId(10_000)), None);
     let mut off = campaign();
@@ -1565,7 +1583,7 @@ fn entropy_follows_the_score_and_skips_unexplored_attacker_moves() {
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
     assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: u, mv: moves20()[7] }), None, "a move with no value");
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(dsum([lb(2_000), lb(2_000)])));
     // A's backed value turns to -30 for White; its eval stays +1900.
     let mut c = e.t.g.core(e.a);
     c.backed_eval = -30;
@@ -1573,7 +1591,8 @@ fn entropy_follows_the_score_and_skips_unexplored_attacker_moves() {
     p.touch_entropy(&e.t.g, &[e.a]);
     assert_eq!(p.row_entropy(&e.t.g, e.root, &Edge { child: e.a, mv: moves20()[0] }), Some(f64::INFINITY));
     assert_eq!(p.entropy_for(&e.t.g, e.a), Some(f64::INFINITY));
-    assert!(close(p.entropy_for(&e.t.g, e.root), 80.0), "White takes B (+1000), no cap by its own +900");
+    assert!(lb(900) > lb(1_000));
+    assert!(close(p.entropy_for(&e.t.g, e.root), lb(1_000)), "White takes B (+1000), no cap by its own +900");
 }
 
 /// jean, 2-Dec-2026: a defender's unsearched reply is priced from the LAST
@@ -1590,7 +1609,7 @@ fn an_unvalued_reply_takes_the_last_multipv_line() {
         assert_entropy_invariants(&q, &e.t.g, &[e.root, e.a]);
         q.row_entropy(&e.t.g, e.a, &Edge { child: e.a2, mv: moves20()[3] })
     };
-    assert!(close(fallback_row(&e), 80_000.0 / 1_900.0), "no analysis: A's own value");
+    assert!(close(fallback_row(&e), lb(1_900)), "no analysis: A's own value");
     e.t.set_analysis(
         e.a,
         &serde_json::json!([
@@ -1600,7 +1619,9 @@ fn an_unvalued_reply_takes_the_last_multipv_line() {
             {"move": "d1d2", "eval_cp": 1000, "prior_pass": true},
         ]),
     );
-    assert!(close(fallback_row(&e), 80_000.0 / 9_997.0), "priced from the mate line");
+    // A mate line is past LEAF_PROVEN_CP: the reply is priced as proven.
+    assert_eq!(lb(9_997), 0.0);
+    assert_eq!(fallback_row(&e), Some(lb(9_997)), "priced from the mate line");
 }
 
 #[test]
@@ -1627,12 +1648,13 @@ fn a_backed_change_without_a_refresh_is_caught_by_touch_entropy() {
     e.t.g.put_core(e.a1, c).unwrap();
     // Every row is read from the table: until the touch, a1 (and so A and
     // the root) still read the +2000 they had.
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0), "stale before the touch");
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(2_000)), "stale before the touch");
     p.touch_entropy(&e.t.g, &[e.a1]);
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(160.0), "+500 -> 160 bits");
-    let want = (160f64.exp2() + 40f64.exp2()).log2();
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(500)), "+500 -> its leaf");
+    let want = dsum([lb(500), lb(2_000)]);
     assert!(close(p.entropy_for(&e.t.g, e.a), want), "{:?}", p.entropy_for(&e.t.g, e.a));
-    assert!(close(p.entropy_for(&e.t.g, e.root), 80.0), "the root moves to B (+1000)");
+    assert!(want > lb(1_000));
+    assert!(close(p.entropy_for(&e.t.g, e.root), lb(1_000)), "the root moves to B (+1000)");
     assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
 }
 
@@ -1644,13 +1666,14 @@ fn an_unexplored_childs_eval_change_reaches_the_parent() {
     let mut e = entropy_tree();
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(dsum([lb(2_000), lb(2_000)])));
     let mut c = e.t.g.core(e.b);
     c.eval_cp = 2_500;
     e.t.g.put_core(e.b, c).unwrap();
     p.touch_entropy(&e.t.g, &[e.b]);
-    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(32.0));
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(32.0), "the root takes B's new estimate");
+    assert_eq!(p.entropy_for(&e.t.g, e.b), Some(lb(2_500)));
+    assert!(lb(2_500) < dsum([lb(2_000), lb(2_000)]));
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(lb(2_500)), "the root takes B's new estimate");
     assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.b]);
 }
 
@@ -1666,7 +1689,7 @@ fn queueing_replies_changes_nothing_until_one_is_searched() {
     t.edge(root, p, m[0]);
     let mut pr = proofs(RefreshConfig::default());
     pr.refresh(&t.g, &[p], 1, 0.0);
-    let leaf = 80.0;
+    let leaf = lb(1_000);
     assert!(close(pr.entropy_for(&t.g, root), leaf), "White takes its move's estimate: {:?}", pr.entropy_for(&t.g, root));
     assert_eq!(pr.entropy_for(&t.g, p), Some(leaf), "an unexplored Black position is its own leaf (+1000)");
     // All its replies are queued: edges, no search.
@@ -1689,8 +1712,8 @@ fn queueing_replies_changes_nothing_until_one_is_searched() {
     t.set_searched(replies[0], true);
     pr.touch_entropy(&t.g, &[replies[0]]);
     let rows: Vec<f64> = t_kids(&t.g, p).iter().map(|k| pr.row_entropy(&t.g, p, k).unwrap()).collect();
-    assert!(close(Some(rows[0]), 50.0), "the searched reply at its own value: {rows:?}");
-    assert!(rows[1..].iter().all(|&r| close(Some(r), 80.0)), "the others from P's +1000: {rows:?}");
+    assert!(close(Some(rows[0]), lb(1_600)), "the searched reply at its own value: {rows:?}");
+    assert!(rows[1..].iter().all(|&r| close(Some(r), lb(1_000))), "the others from P's +1000: {rows:?}");
     let explored = crate::entropy::defender_bits(rows.clone());
     assert!(close(pr.entropy_for(&t.g, p), explored), "P combines its replies now");
     assert!(close(pr.entropy_for(&t.g, root), explored), "and White combines over it");
@@ -1715,9 +1738,10 @@ fn an_imported_position_with_an_eval_counts_as_searched() {
     let mut p = proofs(RefreshConfig::default());
     p.refresh(&e.t.g, &[e.a1, e.a2, e.a3, e.b], 1, 0.0);
     assert!(crate::refresh::own_search(&e.t.g, e.a1), "an own eval is an own search");
-    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(40.0));
-    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(41.0), "A is explored by its evaluated replies");
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0));
+    assert_eq!(p.entropy_for(&e.t.g, e.a1), Some(lb(2_000)));
+    let a = dsum([lb(2_000), lb(2_000)]);
+    assert_eq!(p.entropy_for(&e.t.g, e.a), Some(a), "A is explored by its evaluated replies");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(a));
     assert_entropy_invariants(&p, &e.t.g, &[e.root, e.a, e.a1, e.a2, e.a3, e.b]);
 }
 
@@ -1728,17 +1752,18 @@ fn before_the_tables_are_built_the_page_combines_live() {
     let e = entropy_tree();
     let p = proofs(RefreshConfig::default());
     let rows: Vec<Option<f64>> = t_kids(&e.t.g, e.root).iter().map(|k| p.row_entropy(&e.t.g, e.root, k)).collect();
-    assert_eq!(rows, vec![Some(41.0), Some(80.0)], "A combined live, B unexplored: its own leaf");
-    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(41.0), "the min of the rows shown");
+    let a = dsum([lb(2_000), lb(2_000)]);
+    assert_eq!(rows, vec![Some(a), Some(lb(1_000))], "A combined live, B unexplored: its own leaf");
+    assert_eq!(p.entropy_for(&e.t.g, e.root), Some(a), "the min of the rows shown");
 }
 
 /// Reported 5-Dec-2026 (1.Nf3 f6 2.Nc3 Nc6 3.Nd5 e6 4.Nc7 Nh6 5.g4 b5): the
-/// row 5...b5 showed 39.3 bits while the page after 5...b5 showed 40.47.
-/// The position after b5 (C, White to move) had moves but no stored row,
-/// and every move was unexplored.  Its move Ng5 has a claim of +2035 (leaf
-/// 39.3 bits), but the position after Ng5 (X1) has searched replies and
-/// combines to more than that; h4 (X2) is a plain leaf at its claim
-/// (+1977, 40.47 bits).  The parent's row read C one level shallower than
+/// row 5...b5 showed fewer bits than the page after 5...b5 (39.3 vs 40.47
+/// under the old leaf rule).  The position after b5 (C, White to move) had
+/// moves but no stored row, and every move was unexplored.  Its move Ng5
+/// has a claim of +2035, but the position after Ng5 (X1) has searched
+/// replies and combines to more than that claim's leaf; h4 (X2) is a plain
+/// leaf at its claim (+1977).  The parent's row read C one level shallower than
 /// C's own page (X1 at its claim's leaf), and the parent's stored value read
 /// C as its own leaf.  Now the row, C's page and the parent's stored value
 /// are the same function.
@@ -1771,10 +1796,11 @@ fn a_rowless_child_is_read_by_its_parents_as_its_own_page_shows_it() {
     assert!(row(&p, g).is_some() && row(&p, root).is_some(), "the parent and the root have rows");
     assert!(row(&p, c).is_none() && row(&p, x1).is_none(), "C and X1 have none");
 
-    let claim_leaf = 80_000.0 / 2_035.0; // 39.3: Ng5's claim
-    let h4 = 80_000.0 / 1_977.0; // 40.47
-    let x1_combined = (2.0 * (80_000.0f64 / 1_800.0).exp2()).log2(); // 45.44
+    let claim_leaf = lb(2_035); // Ng5's claim
+    let h4 = lb(1_977);
+    let x1_combined = dsum([lb(1_800), lb(1_800)]);
     assert!(x1_combined > claim_leaf && x1_combined > h4);
+    assert!(h4 - claim_leaf > 1.0 / 32.0, "the claim's leaf is told apart from h4's");
     let b5 = Edge { child: c, mv: m[1] };
     // C's own page: the min of its rows, X1 combined from its replies.
     let page = p.entropy_for(&t.g, c);
@@ -1794,11 +1820,13 @@ fn a_rowless_child_is_read_by_its_parents_as_its_own_page_shows_it() {
     assert_entropy_invariants(&p, &t.g, &all);
 
     // A change two row-less levels down (X1's replies) reaches the stored
-    // parent through C and X1.
-    t.set_eval(r1, Some(2_500));
-    t.set_eval(r2, Some(2_500));
+    // parent through C and X1 (replies good enough that X1's sum drops
+    // below h4).
+    t.set_eval(r1, Some(4_000));
+    t.set_eval(r2, Some(4_000));
     p.touch_entropy(&t.g, &[r1, r2]);
-    let x1_now = (2.0 * 32f64.exp2()).log2(); // 33
+    let x1_now = dsum([lb(4_000), lb(4_000)]);
+    assert!(x1_now < h4);
     assert!(close(p.entropy_for(&t.g, c), x1_now), "C now takes Ng5: {:?}", p.entropy_for(&t.g, c));
     assert_eq!(p.row_entropy(&t.g, g, &b5), p.entropy_for(&t.g, c));
     let rows: Vec<f64> = t_kids(&t.g, g).iter().map(|k| p.row_entropy(&t.g, g, k).unwrap()).collect();
@@ -1907,10 +1935,10 @@ fn reproduction_509_an_explored_tree_stays_finite() {
     // explored try failed), and 1.e3, 1.Nf3 and the root stay finite.
     // Under #509 alone all were +inf.
     assert_eq!(p.entropy_for(&t.g, e1), Some(f64::INFINITY), "one reply holds for Black");
-    assert!(close(p.entropy_for(&t.g, w1), 80_000.0 / 700.0), "w1: its unexplored +700 move");
-    assert!(close(p.entropy_for(&t.g, d_e3), 80_000.0 / 700.0), "its one open reply");
-    assert!(close(p.entropy_for(&t.g, d_nf3), 80_000.0 / 1_253.0));
-    assert!(close(p.entropy_for(&t.g, root), 80_000.0 / 1_253.0), "the root: the min over its moves");
+    assert!(close(p.entropy_for(&t.g, w1), lb(700)), "w1: its unexplored +700 move");
+    assert!(close(p.entropy_for(&t.g, d_e3), lb(700)), "its one open reply");
+    assert!(close(p.entropy_for(&t.g, d_nf3), lb(1_253)));
+    assert!(close(p.entropy_for(&t.g, root), lb(1_253)), "the root: the min over its moves");
     let rows: Vec<Option<f64>> = t_kids(&t.g, root).iter().map(|k| p.row_entropy(&t.g, root, k)).collect();
     assert!(rows.iter().all(|r| r.is_some_and(f64::is_finite)), "every root row finite: {rows:?}");
     assert_entropy_invariants(&p, &t.g, &[root, d_e3, w1, e1, e2, d_nf3, x, ex, ux]);
@@ -1931,34 +1959,36 @@ fn a_white_position_is_the_min_over_all_its_moves() {
         d
     };
     // jean's A/B.
-    let pp = t.pos(false, Status::Unknown, Some(2_000)); // own leaf: 40 bits, unused
-    let a = explored_black(&mut t, 800); // 100 bits
-    let b = t.pos(true, Status::Unknown, Some(1_231)); // unexplored: 64.99 bits
+    let pp = t.pos(false, Status::Unknown, Some(2_000)); // own leaf: unused
+    let a = explored_black(&mut t, 800);
+    let b = t.pos(true, Status::Unknown, Some(1_231)); // unexplored
     t.edge(pp, a, m[1]);
     t.edge(pp, b, m[2]);
     let mut p = proofs(RefreshConfig::default());
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     p.set_table(1, table);
-    assert!(close(p.entropy_for(&t.g, a), 100.0), "{:?}", p.entropy_for(&t.g, a));
-    assert!(close(p.entropy_for(&t.g, b), 65.0), "{:?}", p.entropy_for(&t.g, b));
-    assert!(close(p.entropy_for(&t.g, pp), 65.0), "P = min(100, 65), not its own 40: {:?}", p.entropy_for(&t.g, pp));
+    assert!(lb(2_000) < lb(1_231) && lb(1_231) < lb(800));
+    assert!(close(p.entropy_for(&t.g, a), lb(800)), "{:?}", p.entropy_for(&t.g, a));
+    assert!(close(p.entropy_for(&t.g, b), lb(1_231)), "{:?}", p.entropy_for(&t.g, b));
+    assert!(close(p.entropy_for(&t.g, pp), lb(1_231)), "P = min(A, B), not its own leaf: {:?}", p.entropy_for(&t.g, pp));
     assert_entropy_invariants(&p, &t.g, &[pp, a, b]);
 
-    let a = t.pos(false, Status::Unknown, Some(900)); // leaf: 88.9 bits
-    let d1 = explored_black(&mut t, 200); // 200 bits
-    let d2 = explored_black(&mut t, 500); // 160 bits
+    let a = t.pos(false, Status::Unknown, Some(900)); // its own leaf
+    let d1 = explored_black(&mut t, 200);
+    let d2 = explored_black(&mut t, 500);
     t.edge(a, d1, m[1]);
     t.edge(a, d2, m[2]);
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     p.set_table(1, table);
-    assert!(close(p.entropy_for(&t.g, a), 160.0), "every move explored: the cheapest, above the leaf: {:?}", p.entropy_for(&t.g, a));
+    assert!(lb(900) < lb(500) && lb(500) < lb(200));
+    assert!(close(p.entropy_for(&t.g, a), lb(500)), "every move explored: the cheapest, above the leaf: {:?}", p.entropy_for(&t.g, a));
     assert_entropy_invariants(&p, &t.g, &[a, d1, d2]);
     // One more move, unexplored at +700: it counts at its estimate.
     let u = t.pos(true, Status::Unknown, Some(700));
     t.edge(a, u, m[3]);
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 1);
     p.set_table(1, table);
-    assert!(close(p.entropy_for(&t.g, a), 80_000.0 / 700.0), "the unexplored move's estimate: {:?}", p.entropy_for(&t.g, a));
+    assert!(close(p.entropy_for(&t.g, a), lb(700)), "the unexplored move's estimate: {:?}", p.entropy_for(&t.g, a));
     assert_entropy_invariants(&p, &t.g, &[a, d1, d2, u]);
     // A move with no value at all is left out; with no move valued, White
     // is its own leaf.
@@ -1967,7 +1997,7 @@ fn a_white_position_is_the_min_over_all_its_moves() {
     t.edge(w, nothing, m[4]);
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 2);
     p.set_table(1, table);
-    assert!(close(p.entropy_for(&t.g, w), 80_000.0 / 900.0), "{:?}", p.entropy_for(&t.g, w));
+    assert!(close(p.entropy_for(&t.g, w), lb(900)), "{:?}", p.entropy_for(&t.g, w));
     assert_entropy_invariants(&p, &t.g, &[w, nothing]);
     // Every move explored and none can win: +inf.
     let mut t = T::new();
@@ -2014,8 +2044,8 @@ fn queueing_replies_leaves_the_sum_and_the_white_parent_unchanged() {
         (p.entropy_for(&t.g, d), p.entropy_for(&t.g, w))
     };
     let (hd, hw) = value(&t);
-    // 1 searched reply at 50 bits + 19 others at the fallback (+1000: 80).
-    let want = crate::entropy::defender_bits(std::iter::once(50.0).chain(std::iter::repeat_n(80.0, 19)));
+    // 1 searched reply (+1600) + 19 others at the fallback (D's +1000).
+    let want = crate::entropy::defender_bits(std::iter::once(lb(1_600)).chain(std::iter::repeat_n(lb(1_000), 19)));
     assert!(close(hd, want), "{hd:?} vs {want}");
     assert_eq!(hw, hd, "White's only move: all explored, so its value");
     // Ten replies are queued: their edges appear, nothing is searched.
@@ -2043,7 +2073,7 @@ fn a_same_level_transposition_counts_once() {
     let m = moves20();
     let w = t.pos(false, Status::Unknown, Some(900));
     let d = t.pos(true, Status::Unknown, Some(1_000));
-    let shared = t.pos(false, Status::Unknown, Some(1_000)); // 80 bits
+    let shared = t.pos(false, Status::Unknown, Some(1_000));
     let other = t.pos(false, Status::Unknown, Some(1_000));
     t.edge(w, d, m[0]);
     t.edge(d, shared, m[1]);
@@ -2052,7 +2082,8 @@ fn a_same_level_transposition_counts_once() {
     let (table, _) = rebuild(&t.g, &campaign(), GateConfig::default(), Scope::All, 0);
     let mut p = proofs(RefreshConfig::default());
     p.set_table(1, table);
-    assert!(close(p.entropy_for(&t.g, d), 81.0), "2^80 + 2^80, not three terms: {:?}", p.entropy_for(&t.g, d));
+    let want = dsum([lb(1_000), lb(1_000)]);
+    assert!(close(p.entropy_for(&t.g, d), want), "two equal leaves (one more bit), not three terms: {:?}", p.entropy_for(&t.g, d));
 }
 
 /// A tree whose children have LOWER ids than their parents (production's ids

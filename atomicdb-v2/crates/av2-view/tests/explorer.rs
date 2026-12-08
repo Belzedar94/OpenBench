@@ -142,6 +142,12 @@ fn real_positions_get_san_off_tree_moves_and_a_route() {
     assert_eq!(t.arrow.as_deref(), Some("e2e4"));
 }
 
+/// The stored leaf (1/32 bit) of an open position at `cp` for the target side.
+fn lb(cp: i32) -> f64 {
+    use av2_proof::entropy::{decode, encode, leaf_bits};
+    decode(encode(leaf_bits(Some(cp))))
+}
+
 fn num(j: &av2_view::json::Json) -> Option<f64> {
     match j {
         av2_view::json::Json::Float(f) => Some(*f),
@@ -221,36 +227,37 @@ fn unexplored_moves_count_at_their_estimate_and_match_their_blocks() {
 
     let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
     let row = |u: &str| t.rows.iter().find(|x| x.row.uci == u).unwrap();
-    assert_eq!((row("a1a2").est_bits, row("a1a2").est_estimate), (Some(80.0), true), "+1000 -> ~80 bits");
-    assert_eq!((row("e1e2").est_bits, row("e1e2").est_estimate), (Some(40.0), true), "claim +2000 -> ~40 bits");
+    assert_eq!((row("a1a2").est_bits, row("a1a2").est_estimate), (Some(lb(1_000)), true), "+1000 -> its leaf");
+    assert_eq!((row("e1e2").est_bits, row("e1e2").est_estimate), (Some(lb(2_000)), true), "claim +2000 -> its leaf");
     assert_eq!((row("b1b2").est_bits, row("b1b2").est_estimate), (Some(f64::INFINITY), false), "at or below 0: +inf");
     assert_eq!((row("d1d2").est_bits, row("d1d2").est_estimate), (None, false), "no value: left out");
 
-    // White's value is the min over its moves with a value: E's 40 bits,
-    // below its own +900 leaf (88.9): no cap by its own estimate.
-    assert_eq!(src.p.entropy_with_source(g, r), Some((40.0, false)));
+    // White's value is the min over its moves with a value: E's leaf,
+    // below its own +900 leaf: no cap by its own estimate.
+    assert!(lb(2_000) < lb(1_000) && lb(2_000) < lb(900));
+    assert_eq!(src.p.entropy_with_source(g, r), Some((lb(2_000), false)));
     // Each row equals the block of the position after the move.
-    assert_eq!(src.p.entropy_with_source(g, a), Some((80.0, true)));
-    assert_eq!(src.p.entropy_with_source(g, e), Some((40.0, true)), "E's block takes its parent's row");
+    assert_eq!(src.p.entropy_with_source(g, a), Some((lb(1_000), true)));
+    assert_eq!(src.p.entropy_with_source(g, e), Some((lb(2_000), true)), "E's block takes its parent's row");
     assert_eq!(src.p.entropy_for(g, b), Some(f64::INFINITY));
     assert_eq!(src.p.entropy_for(g, d), None);
 
     let body = av2_view::query::query(&src, r, false);
-    assert_eq!(body.get("entropy_bits").and_then(num), Some(40.0));
+    assert_eq!(body.get("entropy_bits").and_then(num), Some(lb(2_000)));
     assert_eq!(body.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(false)));
     let moves = body.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
     let mv = |u: &str| moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some(u)).unwrap();
     let flag = |u: &str| mv(u).get("entropy_estimate").cloned();
-    assert_eq!(mv("a1a2").get("entropy_bits").and_then(num), Some(80.0));
+    assert_eq!(mv("a1a2").get("entropy_bits").and_then(num), Some(lb(1_000)));
     assert_eq!(flag("a1a2"), Some(av2_view::json::Json::Bool(true)));
-    assert_eq!(mv("e1e2").get("entropy_bits").and_then(num), Some(40.0));
+    assert_eq!(mv("e1e2").get("entropy_bits").and_then(num), Some(lb(2_000)));
     assert_eq!(flag("e1e2"), Some(av2_view::json::Json::Bool(true)));
     assert_eq!(mv("b1b2").get("entropy_bits"), Some(&av2_view::json::Json::Null));
     assert_eq!(flag("b1b2"), Some(av2_view::json::Json::Bool(false)));
     assert_eq!(mv("d1d2").get("entropy_bits"), Some(&av2_view::json::Json::Null));
     assert_eq!(flag("d1d2"), Some(av2_view::json::Json::Bool(false)));
     let ea = av2_view::query::query(&src, e, false);
-    assert_eq!(ea.get("entropy_bits").and_then(num), Some(40.0), "E's own block, as its row");
+    assert_eq!(ea.get("entropy_bits").and_then(num), Some(lb(2_000)), "E's own block, as its row");
     assert_eq!(ea.get("entropy_estimate"), Some(&av2_view::json::Json::Bool(true)));
 }
 
@@ -286,7 +293,7 @@ fn the_entropy_column_and_the_api_fields() {
     let src = WithProofs { g, p };
     let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
     let ra = t.rows.iter().find(|x| x.row.uci == "a1a2").unwrap();
-    assert_eq!(ra.est_bits, Some(80.0), "+1000 -> 80 bits");
+    assert_eq!(ra.est_bits, Some(lb(1_000)), "+1000 -> its leaf");
     let rb = t.rows.iter().find(|x| x.row.uci == "b1b2").unwrap();
     assert_eq!(rb.est_bits, Some(f64::INFINITY));
     // Without a campaign: nothing.
@@ -294,10 +301,10 @@ fn the_entropy_column_and_the_api_fields() {
     assert!(bare.rows.iter().all(|x| x.est_bits.is_none()));
 
     let body = av2_view::query::query(&src, r, false);
-    assert_eq!(body.get("entropy_bits").and_then(num), Some(80.0), "the attacker's cheapest move");
+    assert_eq!(body.get("entropy_bits").and_then(num), Some(lb(1_000)), "the attacker's cheapest move");
     let moves = body.get("moves").and_then(av2_view::json::Json::as_array).unwrap();
     let ma = moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some("a1a2")).unwrap();
-    assert_eq!(ma.get("entropy_bits").and_then(num), Some(80.0));
+    assert_eq!(ma.get("entropy_bits").and_then(num), Some(lb(1_000)));
     let mb = moves.iter().find(|m| m.get("uci").and_then(av2_view::json::Json::as_str) == Some("b1b2")).unwrap();
     assert_eq!(mb.get("entropy_bits"), Some(&av2_view::json::Json::Null), "+inf is null");
     assert!(body.get("est_proof_mn").is_none() && ma.get("est_proof_mn").is_none(), "only entropy_bits is served");
@@ -437,14 +444,14 @@ fn entropy_rows_match_the_child_pages_and_combine_into_the_header() {
             // its own estimate (A1X +1200, A1Y +1700), below A1's own +1100
             // leaf; A1Z has no value and is left out.
             assert_eq!(by_uci("a3a4"), None);
-            assert!(close(header, Some(80_000.0 / 1_700.0)), "{header:?}");
+            assert!(close(header, Some(lb(1_700))), "{header:?}");
         }
         if id == c {
             // jean's convention: the unexplored reply and the one valued only
             // by a claim on its edge (no search of its own) take C's value
             // (+650), on C's rows as in C's H.
-            assert!(close(by_uci("b7b6"), Some(80_000.0 / 650.0)), "{rows:?}");
-            assert!(close(by_uci("c7c6"), Some(80_000.0 / 650.0)), "{rows:?}");
+            assert!(close(by_uci("b7b6"), Some(lb(650))), "{rows:?}");
+            assert!(close(by_uci("c7c6"), Some(lb(650))), "{rows:?}");
             assert!(header.is_some_and(f64::is_finite), "{header:?}");
             // Their own pages, nothing searched there: the value C's rows give them.
             assert_eq!((src.p.entropy_for(g, c2), src.p.entropy_for(g, c3)), (by_uci("b7b6"), by_uci("c7c6")));

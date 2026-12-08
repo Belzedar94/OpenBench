@@ -210,10 +210,12 @@ designed by jean_heibig. It is measured in bits H: about 2<sup>H</sup> solver
 leaves are left to prove. These are solver nodes, not Stockfish nodes.</p>
 <ul>
 <li><strong>A position priced from its own value</strong> counts
-H = min(200, 80000/e) bits, where e is its value in centipawns for the
-campaign's side: its score as the table shows it (the backed value, else its
-own eval). +200 gives 200 bits, +1000 gives 80, +2000 gives 40. At e &le; 0 it
-is &infin;: no win is expected from there. A proven win is 0; a draw or a loss
+H = 23.10 &minus; 2.276&middot;ln(e) bits, where e is its value in centipawns
+for the campaign's side: its score as the table shows it (the backed value,
+else its own eval). +500 gives 9.0 bits, +1500 gives 6.5, +5000 gives 3.7.
+From +9900 up it is 0. At e &le; 0 it is &infin;: no win is expected from
+there. The two numbers were fitted on 8 December 2026 to the real size of
+solved AtomicDB subtrees (about 1.4 bits off on average). A proven win is 0; a draw or a loss
 is &infin;.</li>
 <li><strong>When the campaign's side is to move</strong> (the attacker), one
 winning move is enough, so H is the <em>minimum</em> over all its moves that
