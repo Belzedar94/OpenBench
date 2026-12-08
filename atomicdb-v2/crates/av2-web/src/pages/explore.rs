@@ -67,14 +67,10 @@ pub fn move_css(status: Status, score: Option<i32>, win: Status) -> &'static str
     }
 }
 
-/// ` · ENGINE` after a MINIMAX closure, its tooltip saying what the label
-/// means (`format::shown_trust`); nothing after any other closure.
-fn trust_label(closure: Option<&str>, trust: Option<&str>) -> Option<impl IntoView + use<>> {
-    shown_trust(closure, trust).map(|t| {
-        let title = trust_title(t);
-        let t = t.to_string();
-        view! { " \u{b7} "<span class="trust-label" title=title>{t}</span> }
-    })
+/// The tooltip of a MINIMAX closure: what its trust label means
+/// (`format::shown_trust`); `None` after any other closure.
+fn trust_tip(closure: Option<&str>, trust: Option<&str>) -> Option<String> {
+    shown_trust(closure, trust).map(trust_title)
 }
 
 /// v1 `wdl.row_wdl`.
@@ -219,8 +215,9 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
     let state = match (r.status, r.closure.clone()) {
         (Status::Unknown, _) => view! { <span class="dim">{if r.unexplored { "unexplored" } else { "unsolved" }}</span> }.into_any(),
         (s, c) => {
-            let trust = trust_label(c.as_deref(), r.trust.as_deref());
-            view! { {s.v1()}" "<span class="dim">{c.unwrap_or_default()}{trust}</span> }.into_any()
+            let tip = trust_tip(c.as_deref(), r.trust.as_deref());
+            let shown = closure_text(c.as_deref(), r.trust.as_deref());
+            view! { {s.v1()}" "<span class="dim" title=tip>{shown}</span> }.into_any()
         }
     };
     let pending = r.pending.clone().map(|p| {
@@ -531,8 +528,11 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     }
     let win = Status::win_for(p.white_to_move());
     let css = move_css(p.status, p.score, win);
-    let closure = p.closure.clone().unwrap_or_default();
-    let trust = trust_label(p.closure.as_deref(), p.trust.as_deref());
+    let closure = closure_text(p.closure.as_deref(), p.trust.as_deref());
+    let title = match trust_tip(p.closure.as_deref(), p.trust.as_deref()) {
+        Some(t) => format!("practical verdict, closed via {closure}. {t}"),
+        None => format!("practical verdict, closed via {closure}"),
+    };
     let who = match p.status {
         Status::WhiteWin => "White wins",
         Status::BlackWin => "Black wins",
@@ -541,7 +541,7 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let mate = p.mate_in.map(|m| view! { " \u{b7} "<strong>{verdict_mate(m)}</strong> });
     Some(view! {
         <div class=format!("verdict {css}")>
-            <span title=format!("practical verdict, closed via {closure}")>{format!("{who} \u{b7} {closure}")}</span>{trust}{mate}
+            <span title=title>{format!("{who} \u{b7} {closure}")}</span>{mate}
         </div>
     })
 }
@@ -1149,27 +1149,28 @@ mod lost_to_move_tests {
         assert!(improvable(&won("MATE_PV", None).pos));
     }
 
-    /// jean, 8-Dec-2026: a MINIMAX closure shows the trust label it
-    /// inherited (`MINIMAX · ENGINE`), in the header verdict and in the move
-    /// row's state, with a tooltip saying what the label means; any other
-    /// closure shows none.
+    /// jean, 8-Dec-2026: one word per closure.  A MINIMAX closure at trust
+    /// ENGINE (or any trust but ANDOR) reads `MINIMAX`, a fully proven one
+    /// (ANDOR) reads `ANDOR`; both carry the trust label's meaning in the
+    /// tooltip, in the header verdict and in the move row's state.  Any
+    /// other closure reads as itself, without a trust tooltip.
     #[test]
-    fn a_minimax_closure_shows_its_trust_label() {
-        const ENGINE_TIP: &str = "title=\"Trust: ENGINE \u{2014} the result still depends on at least one engine line\"";
-        const ANDOR_TIP: &str = "title=\"Trust: ANDOR \u{2014} the relevant continuations were proved exhaustively, or ended in a verified terminal or tablebase result\"";
-        let label = |t: &str, tip: &str| format!(" \u{b7} <span {tip} class=\"trust-label\">{t}</span>");
+    fn a_minimax_closure_reads_minimax_or_andor_with_its_trust_tooltip() {
+        const ENGINE_TIP: &str = "Trust: ENGINE \u{2014} the result still depends on at least one engine line";
+        const ANDOR_TIP: &str = "Trust: ANDOR \u{2014} the relevant continuations were proved exhaustively, or ended in a verified terminal or tablebase result";
         // The header.
-        for (t, tip) in [("ENGINE", ENGINE_TIP), ("ANDOR", ANDOR_TIP)] {
+        for (t, word, tip) in [("ENGINE", "MINIMAX", ENGINE_TIP), ("ANDOR", "ANDOR", ANDOR_TIP)] {
             let mut e = won("MINIMAX", None);
             e.pos.trust = Some(t.into());
             let html = render(e, &[]).body;
-            let want = format!("White wins \u{b7} MINIMAX</span>{}", label(t, tip));
+            let want = format!("<span title=\"practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
+            assert!(!html.contains("trust-label") && !html.contains("MINIMAX \u{b7} "), "{html}");
         }
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("White wins \u{b7} MATE_PV</span>") && !html.contains("trust-label"), "{html}");
+        assert!(html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} MATE_PV</span>"), "{html}");
         // The move row's state cell.
         let row = |closure: &str, trust: &str| ChildRow {
             uci: "a1a8".into(),
@@ -1180,22 +1181,23 @@ mod lost_to_move_tests {
             trust: Some(trust.into()),
             ..Default::default()
         };
-        for (t, tip) in [("ENGINE", ENGINE_TIP), ("ANDOR", ANDOR_TIP)] {
-            // Without the hydration markers between text nodes.
+        for (t, word, tip) in [("ENGINE", "MINIMAX", ENGINE_TIP), ("ANDOR", "ANDOR", ANDOR_TIP)] {
             let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
-            let want = format!("WHITE_WIN <span class=\"dim\">MINIMAX{}</span>", label(t, tip));
+            let want = format!("WHITE_WIN <span title=\"{tip}\" class=\"dim\">{word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
         }
         for c in ["MATE_PV", "TB", "TERMINAL"] {
             let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
-            assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")) && !html.contains("trust-label"), "{html}");
+            assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")), "{html}");
         }
-        // No label known (an older record): the closure alone.
+        // No label known (an older record): the closure alone, no tooltip.
         let html = tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
-        assert!(html.contains("<span class=\"dim\">MINIMAX</span>") && !html.contains("trust-label"), "{html}");
-        // The page without JavaScript says it in words.
-        assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX \u{b7} ENGINE");
-        assert_eq!(closure_text(Some("MATE_PV"), Some("ENGINE")), "MATE_PV");
+        assert!(html.contains("<span class=\"dim\">MINIMAX</span>"), "{html}");
+        // The page without JavaScript names it the same way.
+        assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX");
+        assert_eq!(closure_text(Some("MINIMAX"), Some("ANDOR")), "ANDOR");
+        assert_eq!(closure_text(Some("MINIMAX"), None), "MINIMAX");
+        assert_eq!(closure_text(Some("MATE_PV"), Some("ANDOR")), "MATE_PV");
     }
 
     #[test]

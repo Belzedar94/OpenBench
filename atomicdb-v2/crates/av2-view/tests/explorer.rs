@@ -144,7 +144,7 @@ fn real_positions_get_san_off_tree_moves_and_a_route() {
 
 /// jean, 8-Dec-2026: each row carries its child's trust label, the same
 /// string the child's own `api/query` serves as `trust`, so the explorer can
-/// print `MINIMAX · ENGINE` next to a MINIMAX closure.
+/// name a MINIMAX closure ANDOR or show its trust in the tooltip.
 #[test]
 fn the_page_row_carries_the_child_trust() {
     use av2_model::{Closure, Proof, Status};

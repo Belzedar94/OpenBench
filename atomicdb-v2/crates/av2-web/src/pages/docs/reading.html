@@ -118,9 +118,11 @@ show too), or a dash where no search has reached it yet.</p>
   <strong>DRAW</strong>: a proven result, followed by how it was proven:
   TERMINAL (the game is over on the board), MATE_PV (a mate line checked move by
   move), MINIMAX (from proven moves below it), TB (tablebase) or SOLVE (a full
-  proof replayed on the server). A MINIMAX result also shows the trust label
-  it inherited from those moves, such as <strong>MINIMAX · ENGINE</strong>,
-  so it never reads stronger than the moves it stands on (see
+  proof replayed on the server). A MINIMAX result inherits the trust of the
+  moves it stands on: when everything below is fully proven it reads
+  <strong>ANDOR</strong> instead of MINIMAX; otherwise it reads MINIMAX, and
+  hovering it shows its trust, such as ENGINE when an engine line is still
+  underneath (see
   <a href="/atomicdb/docs/method/#trust">How much to trust a result</a>).</li>
 <li><strong>not in tree</strong>: a legal move nobody has stepped into yet.
   Following it adds it.</li>
