@@ -1024,6 +1024,7 @@ impl SiteRead for StoreSite {
                     key: m.key.clone(),
                     status: m.status.into(),
                     closure: (!m.closure.v1().is_empty()).then(|| m.closure.v1().to_string()),
+                    trust: (m.status != av2_model::Status::Unknown).then(|| m.trust.to_string()),
                     unexplored: m.unexplored,
                     score: m.score,
                     // v1 shows `M{n}` with n = (plies + 1) // 2; ChildRow
@@ -1109,6 +1110,7 @@ impl SiteRead for StoreSite {
                 fen: raw.fen.clone(),
                 status: status_of(&core),
                 closure: closure_of(&core),
+                trust: closed.then(|| av2_view::query::trust_of(&core).to_string()),
                 score: if closed { None } else { for_mover(av2_rules::conv::best_known_eval(&core), mover_white) },
                 backed: backed(&core, &raw.ext),
                 walked: walked && core.backed().is_some(),

@@ -136,6 +136,40 @@ pub fn undistanced_str(tb: bool, side_to_move_wins: bool) -> (String, &'static s
     (label, title)
 }
 
+/// The trust label shown after a closure, when it says something the
+/// closure alone hides (jean, 8-Dec-2026): only after MINIMAX, which
+/// inherits the label of the moves it stands on and would otherwise read
+/// stronger than a MATE_PV child.  `None` for every other closure, or
+/// without a label.
+pub fn shown_trust<'a>(closure: Option<&str>, trust: Option<&'a str>) -> Option<&'a str> {
+    trust.filter(|t| closure == Some("MINIMAX") && !t.is_empty())
+}
+
+/// The trust label's tooltip, one sentence per label (docs/method.html
+/// `#trust`).
+pub fn trust_title(trust: &str) -> String {
+    let why = match trust {
+        "ANDOR" => "the relevant continuations were proved exhaustively, or ended in a verified terminal or tablebase result",
+        "ENGINE" => "the result still depends on at least one engine line",
+        "TB_LINE" => "the defender's moves are the engine's, and the line ends in a tablebase win instead of a mate",
+        "DISPUTED" => "a re-check could not confirm a line this result stands on",
+        "UNCLASSIFIED" => "no trust label was recorded for this result",
+        "VERIFIED" => "a terminal, tablebase or replayed solver result",
+        _ => "not proven",
+    };
+    format!("Trust: {trust} \u{2014} {why}")
+}
+
+/// A closure as text with its trust label when one is shown
+/// (`MINIMAX · ENGINE`), else the closure alone.
+pub fn closure_text(closure: Option<&str>, trust: Option<&str>) -> String {
+    let c = closure.unwrap_or_default();
+    match shown_trust(closure, trust) {
+        Some(t) => format!("{c} \u{b7} {t}"),
+        None => c.to_string(),
+    }
+}
+
 /// v1 verdict line: `M{(mate_in + 1) // 2}`.
 pub fn verdict_mate(mate_in: u32) -> String {
     format!("M{}", mate_in.div_ceil(2))

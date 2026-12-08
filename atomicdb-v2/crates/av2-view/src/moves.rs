@@ -29,6 +29,8 @@ pub struct MoveRow {
     pub key: String,
     pub status: Status,
     pub closure: Closure,
+    /// `trust_of` the child (`api/query`'s `trust` of its own page).
+    pub trust: &'static str,
     /// From this position's side to move.
     pub score: Option<i32>,
     pub rank: f64,
@@ -309,6 +311,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             key: c.key.clone(),
             status,
             closure: c.core.closure(),
+            trust: crate::query::trust_of(&c.core),
             score,
             rank,
             tier,

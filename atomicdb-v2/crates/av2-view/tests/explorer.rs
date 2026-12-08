@@ -142,6 +142,32 @@ fn real_positions_get_san_off_tree_moves_and_a_route() {
     assert_eq!(t.arrow.as_deref(), Some("e2e4"));
 }
 
+/// jean, 8-Dec-2026: each row carries its child's trust label, the same
+/// string the child's own `api/query` serves as `trust`, so the explorer can
+/// print `MINIMAX · ENGINE` next to a MINIMAX closure.
+#[test]
+fn the_page_row_carries_the_child_trust() {
+    use av2_model::{Closure, Proof, Status};
+    let (mut f, r, a) = loop_graph();
+    let b = f.edge_child(r, "b1b2");
+    f.set(a, |c| c.set_status(Status::WhiteWin, Closure::Minimax, Proof::Engine));
+    f.set(b, |c| c.set_status(Status::WhiteWin, Closure::Minimax, Proof::AndOr));
+    let src = Bare(&f.g);
+    let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
+    let trust_of = |uci: &str| t.rows.iter().find(|x| x.row.uci == uci).unwrap().row.trust;
+    assert_eq!(trust_of("a1a2"), "ENGINE");
+    assert_eq!(trust_of("b1b2"), "ANDOR");
+    for (id, want) in [(a, "ENGINE"), (b, "ANDOR")] {
+        let body = av2_view::query::query(&src, id, false);
+        assert_eq!(body.get("trust").and_then(|j| j.as_str()), Some(want), "the API serves the same label");
+    }
+    // Without a recorded label a MINIMAX closure is UNCLASSIFIED (v1 `_trust_for`).
+    f.set(a, |c| c.set_status(Status::WhiteWin, Closure::Minimax, Proof::None));
+    let src = Bare(&f.g);
+    let t = explorer_table(&src, r, None, Some(vec![]), &mut LineBudget::per_table());
+    assert_eq!(t.rows.iter().find(|x| x.row.uci == "a1a2").unwrap().row.trust, "UNCLASSIFIED");
+}
+
 /// The stored leaf (1/32 bit) of an open position at `cp` for the target side.
 fn lb(cp: i32) -> f64 {
     use av2_proof::entropy::{decode, encode, leaf_bits};

@@ -20,10 +20,16 @@ fn opt_v1_closure(c: Closure) -> Json {
 
 /// `_trust_for`.
 pub fn trust(p: &Pos) -> &'static str {
-    match p.core.closure() {
+    trust_of(&p.core)
+}
+
+/// `_trust_for` over a record: what `api/query` serves as `trust` and the
+/// explorer prints after a MINIMAX closure.
+pub fn trust_of(core: &av2_model::Core) -> &'static str {
+    match core.closure() {
         Closure::Terminal | Closure::Tb | Closure::Solve => "VERIFIED",
         c => {
-            let proof = p.core.proof().v1();
+            let proof = core.proof().v1();
             if !proof.is_empty() {
                 proof
             } else if matches!(c, Closure::MatePv | Closure::Minimax) {
