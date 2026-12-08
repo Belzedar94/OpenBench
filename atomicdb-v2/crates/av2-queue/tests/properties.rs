@@ -292,6 +292,11 @@ fn lazy_order_equals_full_order() {
             }
             let p = h.t(id).pos;
             h.env.priority.insert(p, rng.below(100) as f64 - 50.0);
+            // Some positions in campaign 3 (no draw from `rng`: the queues
+            // stay those of the plain check).
+            if id.is_multiple_of(4) {
+                h.env.info(p).campaign = 3;
+            }
         }
         for (i, worker) in ["alice", "bob", "carol", "zed", "codex_local_worker"].iter().enumerate() {
             let pref = Pref {
@@ -302,6 +307,20 @@ fn lazy_order_equals_full_order() {
             h.q.import_pref(worker, pref);
             let (full, lazy) = h.q.orders_for_test(worker, "m", h.now, &h.env);
             assert_eq!(full, lazy, "seed {seed} worker {worker}");
+            // A House machine: lazy == full, and the order is the Server
+            // machine's order with every AUTO/FILL row moved ahead (each
+            // group keeping its relative order).
+            for campaign in [None, Some(3)] {
+                h.q.import_serving(worker, "srv", Serving { mode: WorkerMode::Server, campaign, serve_for: None });
+                h.q.import_serving(worker, "house", Serving { mode: WorkerMode::House, campaign, serve_for: None });
+                let (server, server_lazy) = h.q.orders_for_test(worker, "srv", h.now, &h.env);
+                assert_eq!(server, server_lazy, "seed {seed} worker {worker} campaign {campaign:?}: server");
+                let (full, lazy) = h.q.orders_for_test(worker, "house", h.now, &h.env);
+                assert_eq!(full, lazy, "seed {seed} worker {worker} campaign {campaign:?}: house");
+                let (mut expect, users): (Vec<u64>, Vec<u64>) = server.iter().partition(|&&id| h.t(id).source != Source::User);
+                expect.extend(users);
+                assert_eq!(full, expect, "seed {seed} worker {worker} campaign {campaign:?}: house is server with AUTO/FILL first");
+            }
         }
     }
 }

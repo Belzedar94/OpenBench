@@ -408,6 +408,32 @@ pub enum WorkerMode {
     Account,
     Server,
     Personal,
+    /// The server's own tasks (AUTO/FILL) first, then the normal queue as a
+    /// `Server` machine sees it (jean_heibig, 8-Dec-2026).  v2 only: v1 has
+    /// no such mode.
+    House,
+}
+
+impl WorkerMode {
+    /// The settings form's (and v1's `WorkerServing.mode`) word: `''` (as
+    /// the account), `server`, `personal` or `house`.
+    pub fn as_form(self) -> &'static str {
+        match self {
+            WorkerMode::Account => "",
+            WorkerMode::Server => "server",
+            WorkerMode::Personal => "personal",
+            WorkerMode::House => "house",
+        }
+    }
+    /// The inverse of `as_form`; any other word follows the account.
+    pub fn from_form(s: &str) -> WorkerMode {
+        match s {
+            "server" => WorkerMode::Server,
+            "personal" => WorkerMode::Personal,
+            "house" => WorkerMode::House,
+            _ => WorkerMode::Account,
+        }
+    }
 }
 
 /// `WorkerServing` (Q-1.19), keyed by (account, machine base).

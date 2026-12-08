@@ -172,6 +172,7 @@ fn neutral_ctx() -> crate::lease::ServeCtx {
         personal_for: Vec::new(),
         campaign: None,
         house: false,
+        house_first: false,
     }
 }
 

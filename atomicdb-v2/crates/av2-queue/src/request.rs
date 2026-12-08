@@ -954,6 +954,7 @@ impl QueueState {
             personal_for: Vec::new(),
             campaign: None,
             house: false,
+            house_first: false,
         };
         // With this neutral worker every USER row comes before AUTO/FILL.
         let mut order = self.merge(&ctx, now, env);

@@ -369,11 +369,7 @@ pub fn build(
     if let Some(mut c) = Csv::open(dir, "workerserving.csv", &mut rep)? {
         let mut v = Vec::new();
         let n = c.rows(|r| {
-            let mode = match r.s("mode") {
-                "server" => WorkerMode::Server,
-                "personal" => WorkerMode::Personal,
-                _ => WorkerMode::Account,
-            };
+            let mode = WorkerMode::from_form(r.s("mode"));
             v.push((
                 r.s("account").to_string(),
                 r.s("machine").to_string(),

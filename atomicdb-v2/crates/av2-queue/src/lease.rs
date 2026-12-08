@@ -27,7 +27,11 @@ pub(crate) struct ServeCtx {
     pub personal: bool,
     pub personal_for: Vec<String>,
     pub campaign: Option<u32>,
+    /// One of `config.house_accounts`: only its own USER rows (Q-2.15).
     pub house: bool,
+    /// `WorkerMode::House`: every AUTO/FILL row before every USER row, each
+    /// group in the order a `Server` machine sees it.
+    pub house_first: bool,
 }
 
 impl ServeCtx {
@@ -50,7 +54,8 @@ impl ServeCtx {
         let campaign = pick.filter(|&c| c > 0).map(|c| c as u32);
         let mut personal_for = Vec::new();
         match mode {
-            WorkerMode::Server => {
+            // House falls back to exactly the Server machine's order.
+            WorkerMode::Server | WorkerMode::House => {
                 serve_order = ServeOrder::Queue;
                 serve_first.clear();
             }
@@ -65,7 +70,15 @@ impl ServeCtx {
             personal_for,
             campaign,
             house: q.config.house_accounts.iter().any(|h| h == user),
+            house_first: mode == WorkerMode::House,
         }
+    }
+
+    /// The first order key: 1 for a USER row of a House machine (after every
+    /// AUTO/FILL row), else 0 (no effect: every other worker's order is
+    /// unchanged).
+    fn tier(&self, t: &Task) -> i8 {
+        (self.house_first && t.source == Source::User) as i8
     }
 
     /// `own_q`: authored (exact) or backed by this account.
@@ -153,8 +166,9 @@ fn f64_key(x: f64) -> i64 {
     b ^ ((((b >> 63) as u64) >> 1) as i64)
 }
 
-/// The lease order keys of Q-2.16, ascending.
-type OrderKey = (i8, i8, i8, i8, u64, i64, u32, i64, u64);
+/// The lease order keys of Q-2.16, ascending, behind the House tier
+/// (`ServeCtx::tier`, 0 for every worker that is not a House machine).
+type OrderKey = (i8, i8, i8, i8, i8, u64, i64, u32, i64, u64);
 
 impl QueueState {
     /// Q-2.3 / Q-2.31: capacity touch.
@@ -330,6 +344,7 @@ impl QueueState {
                 }
                 let named = !t.requested_by.is_empty() || t.created < starved;
                 let key: OrderKey = (
+                    ctx.tier(t),
                     -band(t),
                     -(Source::User.rank() as i8),
                     -ctx.own_first(t),
@@ -348,7 +363,8 @@ impl QueueState {
             if t.state != TState::Pending || !self.passes(ctx, t, env) {
                 continue;
             }
-            let key: OrderKey = (-band(t), -(t.source.rank() as i8), 0, 0, 0, 0, 0, f64_key(-self.queue_rank(t.pos, env)), t.id);
+            let key: OrderKey =
+                (ctx.tier(t), -band(t), -(t.source.rank() as i8), 0, 0, 0, 0, 0, f64_key(-self.queue_rank(t.pos, env)), t.id);
             out.push((key, id));
         }
         out
@@ -367,47 +383,30 @@ impl QueueState {
     /// the plain-row count and the short list of irregular rows (backed, lane
     /// or anonymous), so no walk goes further than the rows it hands out.
     /// AUTO/FILL rows, and workers with a personal filter or a campaign band,
-    /// go through the full computation.  `lazy_order_equals_full_order`
+    /// go through the full computation.  A House machine (no campaign) puts
+    /// every AUTO/FILL row ahead of every USER row (`ServeCtx::tier`), so its
+    /// partitions are not even opened (nor the served ranks read) until the
+    /// AUTO/FILL rows run out: a lease that takes one of those costs only
+    /// the short `other_charged` scan.  `lazy_order_equals_full_order`
     /// (tests/properties.rs) checks the equivalence.
     pub(crate) fn merge<'a>(&'a self, ctx: &'a ServeCtx, now: Ms, env: &'a dyn QueueEnv) -> Merge<'a> {
-        let mut m = Merge { q: self, ctx, env, starved: now - STARVED_AFTER, heap: BinaryHeap::new(), walkers: Vec::new() };
+        let mut m =
+            Merge { q: self, ctx, env, now, starved: now - STARVED_AFTER, heap: BinaryHeap::new(), walkers: Vec::new(), deferred: false };
         if ctx.personal || ctx.campaign.is_some() {
             m.heap.extend(self.lease_order(ctx, now, env).into_iter().map(|(k, id)| Reverse((k, id, usize::MAX, (0, 0)))));
             return m;
         }
-        let ranks = self.served_ranks(now);
-        for (acct, rows) in &self.idx.user_by_eff {
-            let pending = self.idx.user_pending_by_eff.get(acct).copied().unwrap_or(0);
-            if pending == 0 {
-                continue;
-            }
-            let mut remaining: BTreeMap<Class, usize> = BTreeMap::new();
-            let mut irregular_pending = 0;
-            for id in self.idx.user_irr_rows.get(acct).into_iter().flatten() {
-                let t = &self.tasks[id];
-                if t.state == TState::Pending {
-                    irregular_pending += 1;
-                    *remaining.entry(class_of(ctx, t, m.starved)).or_default() += 1;
-                }
-            }
-            if pending > irregular_pending {
-                // A plain row: authored by `acct`, nobody backing it, named.
-                *remaining.entry((ctx.own_first_of_author(acct), 1)).or_default() += pending - irregular_pending;
-            }
-            let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
-            let w = m.walkers.len();
-            m.walkers.push(Walker { iter: rows.iter(), cum: 0, served, remaining, queues: BTreeMap::new() });
-            let classes: Vec<Class> = m.walkers[w].remaining.keys().copied().collect();
-            for c in classes {
-                m.refill(w, c);
-            }
+        if ctx.house_first {
+            m.deferred = true;
+        } else {
+            m.open_partitions();
         }
         for &id in &self.idx.other_charged {
             let t = &self.tasks[&id];
             if t.state != TState::Pending || !self.passes(ctx, t, env) {
                 continue;
             }
-            let key: OrderKey = (0, -(t.source.rank() as i8), 0, 0, 0, 0, 0, f64_key(-self.queue_rank(t.pos, env)), t.id);
+            let key: OrderKey = (0, 0, -(t.source.rank() as i8), 0, 0, 0, 0, 0, f64_key(-self.queue_rank(t.pos, env)), t.id);
             m.heap.push(Reverse((key, id, usize::MAX, (0, 0))));
         }
         m
@@ -661,12 +660,49 @@ pub(crate) struct Merge<'a> {
     q: &'a QueueState,
     ctx: &'a ServeCtx,
     env: &'a dyn QueueEnv,
+    now: Ms,
     starved: Ms,
     heap: BinaryHeap<Reverse<(OrderKey, u64, usize, Class)>>,
     walkers: Vec<Walker<'a>>,
+    /// A House machine's USER partitions, not opened yet: the heap holds
+    /// only AUTO/FILL rows, all ahead of them.
+    deferred: bool,
 }
 
 impl Merge<'_> {
+    /// Open every fair-share partition with a PENDING USER row: the head of
+    /// each of its classes goes in the heap.
+    fn open_partitions(&mut self) {
+        let (q, ctx) = (self.q, self.ctx);
+        let ranks = q.served_ranks(self.now);
+        for (acct, rows) in &q.idx.user_by_eff {
+            let pending = q.idx.user_pending_by_eff.get(acct).copied().unwrap_or(0);
+            if pending == 0 {
+                continue;
+            }
+            let mut remaining: BTreeMap<Class, usize> = BTreeMap::new();
+            let mut irregular_pending = 0;
+            for id in q.idx.user_irr_rows.get(acct).into_iter().flatten() {
+                let t = &q.tasks[id];
+                if t.state == TState::Pending {
+                    irregular_pending += 1;
+                    *remaining.entry(class_of(ctx, t, self.starved)).or_default() += 1;
+                }
+            }
+            if pending > irregular_pending {
+                // A plain row: authored by `acct`, nobody backing it, named.
+                *remaining.entry((ctx.own_first_of_author(acct), 1)).or_default() += pending - irregular_pending;
+            }
+            let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
+            let w = self.walkers.len();
+            self.walkers.push(Walker { iter: rows.iter(), cum: 0, served, remaining, queues: BTreeMap::new() });
+            let classes: Vec<Class> = self.walkers[w].remaining.keys().copied().collect();
+            for c in classes {
+                self.refill(w, c);
+            }
+        }
+    }
+
     /// Put the next row of class `c` of walker `w` in the heap, walking the
     /// partition as far as needed (and no further than its last such row).
     fn refill(&mut self, w: usize, c: Class) {
@@ -693,14 +729,28 @@ impl Merge<'_> {
             let ahead = walker.cum;
             walker.cum = walker.cum.saturating_add(t.budget);
             if let Some(k) = class {
-                let key: OrderKey =
-                    (0, -(Source::User.rank() as i8), -k.0, -k.1, ahead, -(t.backers() as i64), walker.served, f64_key(-0.0), t.id);
+                let key: OrderKey = (
+                    ctx.tier(t),
+                    0,
+                    -(Source::User.rank() as i8),
+                    -k.0,
+                    -k.1,
+                    ahead,
+                    -(t.backers() as i64),
+                    walker.served,
+                    f64_key(-0.0),
+                    t.id,
+                );
                 walker.queues.entry(k).or_default().push_back((key, id));
             }
         }
     }
 
     pub(crate) fn pop(&mut self) -> Option<u64> {
+        if self.deferred && self.heap.is_empty() {
+            self.deferred = false;
+            self.open_partitions();
+        }
         let Reverse((_, id, w, c)) = self.heap.pop()?;
         if w != usize::MAX {
             self.refill(w, c);

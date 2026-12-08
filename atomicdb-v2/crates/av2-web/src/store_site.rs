@@ -1586,11 +1586,7 @@ impl SiteRead for StoreSite {
             .map(|(machine, seen)| {
                 let row = configured.iter().find(|(m, _)| *m == machine).map(|(_, s)| s);
                 SettingsWorker {
-                    mode: match row.map(|s| s.mode) {
-                        Some(av2_queue::WorkerMode::Server) => "server".into(),
-                        Some(av2_queue::WorkerMode::Personal) => "personal".into(),
-                        _ => String::new(),
-                    },
+                    mode: row.map(|s| s.mode.as_form()).unwrap_or_default().into(),
                     campaign: row.and_then(|s| s.campaign).map(|c| c.to_string()).unwrap_or_default(),
                     seen: seen.map(|t| crate::time::ago(t / 1000, now / 1000)).unwrap_or_default(),
                     recent: seen.is_some_and(|t| t >= recent_after),

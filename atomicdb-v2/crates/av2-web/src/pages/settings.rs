@@ -119,6 +119,7 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
                         <option value="" selected=w.mode.is_empty()>{format!("Same as account ({order_name})")}</option>
                         <option value="server" selected={w.mode == "server"}>"Queue order"</option>
                         <option value="personal" selected={w.mode == "personal"}>"Mine only"</option>
+                        <option value="house" selected={w.mode == "house"}>"House first"</option>
                     </select></label>" "
                 <label class="worker-serving-pick"><span>"Campaign"</span>" "
                     <select name=format!("campaign:{}", w.machine) aria-label=format!("{label}: campaign")>
@@ -172,6 +173,7 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <dl class="acct-defs">
                         <dt>"Queue order"</dt><dd>"This machine takes the shared queue with no preference for you or the share list."</dd>
                         <dt>"Mine only"</dt><dd>"Only your requests and the share list's, then the campaign. It waits idle when there is nothing of those."</dd>
+                        <dt>"House first"</dt><dd>"Serves the server's own tasks first, then the normal queue."</dd>
                         <dt>"Share with"</dt><dd>"Account names, comma separated: this machine shares with them instead of the account's share list, so you can lend one machine without the others. Write "<code>"nobody"</code>" to share it with no one, or leave it blank to follow the account."</dd>
                     </dl>
                     {recent_list}
@@ -201,7 +203,7 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                 </fieldset>
                 <fieldset class="acct-group serve-order">
                     <legend>"What my workers take first"</legend>
-                    <p class="acct-hint acct-intro">"Your workers always take people's requests before the server's own exploration work. This sets the order among the requests."</p>
+                    <p class="acct-hint acct-intro">"Your workers take people's requests before the server's own exploration work, unless a machine below is set to House first. This sets the order among the requests."</p>
                     <div class="serve-order-choices">
                         <label><input type="radio" name="serve_order" value="own" checked={order == "own"}/><span>"Mine first"</span></label>" "
                         <label><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
@@ -278,5 +280,29 @@ mod tests {
         assert!(html.contains(r#"value="Friend""#), "{html}");
         assert!(html.contains(r#"name="share:jean-b""#), "{html}");
         assert!(html.contains("Same as account (nobody)"), "{html}");
+    }
+
+    #[test]
+    fn a_machine_can_be_set_to_house_first() {
+        let s = AccountSettings {
+            user: "jean".into(),
+            workers: vec![SettingsWorker {
+                machine: "jean-a".into(),
+                mode: "house".into(),
+                recent: true,
+                seen: "1 minute ago".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = render(s, false).body;
+        assert!(html.contains("House first"), "{html}");
+        assert!(
+            html.contains("Serves the server&#x27;s own tasks first, then the normal queue.")
+                || html.contains("Serves the server's own tasks first, then the normal queue."),
+            "{html}"
+        );
+        let at = html.find(r#"value="house""#).expect("a House option");
+        assert!(html[at..].split('>').next().unwrap().contains("selected"), "{html}");
     }
 }
