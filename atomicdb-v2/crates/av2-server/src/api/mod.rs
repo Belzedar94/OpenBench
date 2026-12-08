@@ -62,6 +62,25 @@ pub type SharedQueue = Arc<RwLock<QueueCopy>>;
 /// stale and the flusher (`start_flusher`) brings it up to date.
 pub const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
+/// The refresh window in use: `PUBLISH_EVERY`, or `AV2_QUEUE_PUBLISH_MS`
+/// when set.  Each refresh clones the whole queue on the writer thread; on
+/// 8-Dec-2026 the two copies (this one and the website's) cost the writer
+/// about two thirds of its time with a 1 s window, so a busy server can
+/// trade a few seconds of queue-page lag for writer throughput.
+pub fn publish_every() -> Duration {
+    static EVERY: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| publish_every_from(std::env::var("AV2_QUEUE_PUBLISH_MS").ok().as_deref()))
+}
+
+/// `publish_every` from the variable's value: whole milliseconds, at least
+/// 100; anything else keeps `PUBLISH_EVERY`.
+pub fn publish_every_from(v: Option<&str>) -> Duration {
+    match v.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(ms) if ms >= 100 => Duration::from_millis(ms),
+        _ => PUBLISH_EVERY,
+    }
+}
+
 /// Install the queue publisher on the rules before the service starts.
 /// Returns the shared copy and the flag the flusher watches.
 pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicBool>) {
@@ -75,7 +94,7 @@ pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicB
         if let Some(p) = before.as_mut() {
             p(q, seq);
         }
-        if last.is_some_and(|t| t.elapsed() < PUBLISH_EVERY) {
+        if last.is_some_and(|t| t.elapsed() < publish_every()) {
             flag.store(true, Ordering::Relaxed);
             return;
         }
@@ -110,7 +129,7 @@ pub fn start_flusher(svc: Arc<Svc>, stale: Arc<AtomicBool>) {
     drop(svc);
     let _ = std::thread::Builder::new().name("av2-queue-copy".into()).spawn(move || {
         loop {
-            std::thread::sleep(PUBLISH_EVERY + Duration::from_millis(100));
+            std::thread::sleep(publish_every() + Duration::from_millis(100));
             let Some(svc) = weak.upgrade() else { return };
             if stale.load(Ordering::Relaxed) {
                 // `Purchases` changes nothing and logs no fact.
