@@ -953,11 +953,7 @@ mod web {
                     Input::SetPref { now, account, pref }
                 }
                 QueueWrite::Serving { machine, mode, campaign, serve_for } => {
-                    let mode = match mode.as_str() {
-                        "server" => WorkerMode::Server,
-                        "personal" => WorkerMode::Personal,
-                        _ => WorkerMode::Account,
-                    };
+                    let mode = WorkerMode::from_form(&mode);
                     // A form without the share field keeps the machine's list.
                     let serve_for = serve_for.unwrap_or_else(|| self.serving(&account, &machine).serve_for);
                     Input::SetServing { now, account, machine, serving: Serving { mode, campaign, serve_for } }

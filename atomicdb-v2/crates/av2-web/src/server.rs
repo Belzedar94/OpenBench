@@ -892,7 +892,8 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, 
         if !known.contains(machine) {
             continue;
         }
-        let mode = last(&format!("mode:{machine}")).filter(|m| ["", "server", "personal"].contains(&m.as_str())).unwrap_or_default();
+        let mode =
+            last(&format!("mode:{machine}")).filter(|m| ["", "server", "personal", "house"].contains(&m.as_str())).unwrap_or_default();
         let campaign = last(&format!("campaign:{machine}")).and_then(|v| crate::pages::settings::parse_pick(&v, true));
         let serve_for = last(&format!("share:{machine}")).map(|v| crate::pages::settings::parse_machine_share(&v));
         if let Err(e) = w.queue(&u.username, QueueWrite::Serving { machine: machine.clone(), mode, campaign, serve_for }) {
@@ -2101,6 +2102,21 @@ mod tests {
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
         assert!(!log.contains("someone-else"), "{log}");
+        // House first (8-Dec-2026) is a mode the form accepts; an unknown word follows the account.
+        let body = format!(
+            "csrfmiddlewaretoken={tok}&worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=house&campaign%3Abelzedar-desk-atomicdb="
+        );
+        let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
+        let last = w.log.lock().unwrap().last().unwrap().clone();
+        assert!(
+            last.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"house\", campaign: None, serve_for: None }"),
+            "{last}"
+        );
+        let body = format!("csrfmiddlewaretoken={tok}&worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=castle");
+        post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
+        let last = w.log.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("mode: \"\""), "{last}");
         // Settings without a session: sign in first.
         let anon_cookie = format!("csrftoken={tok}");
         let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];

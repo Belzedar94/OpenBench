@@ -30,7 +30,7 @@ pub enum QueueWrite {
     /// field as it is (v1: a form without the field leaves it).
     Prefs(PrefsChange),
     /// `notifications/settings/`, one machine (slot-free name): `mode` is
-    /// `''` (as the account), `server` or `personal`; `campaign` `None`
+    /// `''` (as the account), `server`, `personal` or `house`; `campaign` `None`
     /// follows the account, `Some(0)` none, else a campaign id (`SetServing`).
     /// `serve_for`: `None` keeps the machine's share list as it is (a form
     /// without the field), `Some(None)` follows the account's, `Some(Some(names))`

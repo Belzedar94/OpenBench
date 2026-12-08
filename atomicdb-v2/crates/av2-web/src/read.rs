@@ -943,7 +943,7 @@ pub struct HomeView {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct SettingsWorker {
     pub machine: String,
-    /// `''` (as the account), `server` or `personal`.
+    /// `''` (as the account), `server`, `personal` or `house`.
     #[serde(default)]
     pub mode: String,
     /// `''` follows the account, `0` is none, else a campaign id.
