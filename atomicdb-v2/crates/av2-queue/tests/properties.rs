@@ -294,7 +294,7 @@ fn lazy_order_equals_full_order() {
             h.env.priority.insert(p, rng.below(100) as f64 - 50.0);
             // Some positions in campaign 3 (no draw from `rng`: the queues
             // stay those of the plain check).
-            if id % 4 == 0 {
+            if id.is_multiple_of(4) {
                 h.env.info(p).campaign = 3;
             }
         }
