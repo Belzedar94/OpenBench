@@ -183,7 +183,10 @@ those lines. The position does not use that number, and
   <code>nodes</code> the engine reported, and the untouched <code>raw</code>
   UCI info string it came from.</li>
 <li><code>budget_nodes</code> is the node budget of the pass that produced
-  <code>lines</code>.</li>
+  <code>lines</code>. Lines stored before that budget was recorded show the
+  largest budget the position has completed, the same figure
+  <code>only_if_missing</code> checks; it is null only when no search has
+  completed.</li>
 <li><code>previous</code> is the pass before it, kept whenever it was wider
   than the one that replaced it.</li>
 <li><code>passes</code> is one compact summary per pass, newest first:

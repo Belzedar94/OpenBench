@@ -448,12 +448,29 @@ pub fn synthetic(g: &mut dyn GraphWrite, seed: u64, now: Ms) -> Result<PreparedL
     })
 }
 
+/// The ladders the queue folded out of the rows it pruned (`Applied::ladder`),
+/// into those positions' ext records before the next input: once the rows
+/// are gone this is all `searched_budget` and `completed_max_budget` read
+/// (the explorer's depth column, `only_if_missing`, the next rung).  The
+/// queue seeds each ladder from the ext record, so storing it never shrinks.
+fn store_ladders(g: &mut dyn GraphWrite, ladders: &[(u64, av2_queue::Ladder)]) {
+    for (pos, l) in ladders {
+        let id = PosId(*pos);
+        let mut e = g.ext(id).unwrap_or_default();
+        l.store_in(&mut e);
+        if let Err(err) = g.put_ext(id, e) {
+            eprintln!("queue: ladder of position {pos} not stored: {err}");
+        }
+    }
+}
+
 impl PipelineRules {
-    pub(crate) fn queue_apply(&mut self, g: &dyn GraphWrite, input: &av2_queue::Input, facts: &mut Vec<Fact>) -> av2_queue::Output {
+    pub(crate) fn queue_apply(&mut self, g: &mut dyn GraphWrite, input: &av2_queue::Input, facts: &mut Vec<Fact>) -> av2_queue::Output {
         let applied = self.queue_apply_raw(g, input);
         if !applied.deltas.is_empty() || !applied.events.is_empty() {
             facts.push(av2_queue::fact::record(input, &applied));
         }
+        store_ladders(g, &applied.ladder);
         applied.output
     }
 
@@ -1117,7 +1134,7 @@ impl PipelineRules {
     /// `Input::DisputedReanalysis` raises the position's newest PENDING task
     /// to 2,000,000,000 nodes / multipv 2 or creates one; its task id is what
     /// `CLOSURE_REVOKED.requeued` reports.
-    fn disputed_reanalysis(&mut self, g: &dyn GraphWrite, pos: PosId, now: Ms, facts: &mut Vec<Fact>) -> Option<u64> {
+    fn disputed_reanalysis(&mut self, g: &mut dyn GraphWrite, pos: PosId, now: Ms, facts: &mut Vec<Fact>) -> Option<u64> {
         match self.queue_apply(g, &av2_queue::Input::DisputedReanalysis { now, pos: pos.0 }, facts) {
             av2_queue::Output::Reanalysis { task, .. } => Some(task),
             _ => None,

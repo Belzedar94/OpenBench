@@ -36,6 +36,28 @@ struct Outcome {
     expected: Vec<String>,
 }
 
+/// v1's body with each `"budget_nodes": null` v2 now fills in (lines stored
+/// before the budget tag read the deepest COMPLETED budget, 9-Dec-2026, at
+/// jean's request) replaced by v2's number, then compared byte for byte.
+fn same_but_legacy_budget(v2: &str, v1: &str) -> bool {
+    const TAG: &str = "\"budget_nodes\": ";
+    let mut v1 = v1.to_string();
+    loop {
+        if v2 == v1 {
+            return true;
+        }
+        let at = v2.bytes().zip(v1.bytes()).position(|(x, y)| x != y).unwrap_or(v2.len().min(v1.len()));
+        if !v1[..at].ends_with(TAG) || !v1[at..].starts_with("null") {
+            return false;
+        }
+        let digits = v2[at..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        v1.replace_range(at..at + 4, &v2[at..at + digits]);
+    }
+}
+
 fn replay(src: &Source<'_>, g: &dyn GraphRead, positions: &BTreeMap<String, bool>, all: &[Record]) -> Outcome {
     let mut out = Outcome { tallies: BTreeMap::new(), identical_query_keys: HashSet::new(), actual: vec![], expected: vec![] };
     for r in all {
@@ -44,7 +66,7 @@ fn replay(src: &Source<'_>, g: &dyn GraphRead, positions: &BTreeMap<String, bool
         let opening = r.query.iter().any(|(k, _)| k == "opening");
         let t = out.tallies.entry(class).or_default();
         t.compared += 1;
-        if answer.status == r.status && answer.body == r.body {
+        if answer.status == r.status && same_but_legacy_budget(&answer.body, &r.body) {
             t.identical += 1;
             if let Some(k) = &key
                 && r.endpoint == "query"

@@ -126,5 +126,8 @@
    "accept": [{"status": 405, "body": "{\"error\": \"GET or POST only\"}"}]
   }
  ],
- "decisions": []
+ "decisions": [
+  {"id": "D-20261209-budget", "endpoint": "*", "path": "$.analysis.budget_nodes", "why": "lines stored before the _budget tag read the deepest COMPLETED budget instead of null (jean, 9-Dec-2026)"},
+  {"id": "D-20261209-budget", "endpoint": "*", "path": "$.origin.analysis.budget_nodes", "why": "the same in backed-source's origin record"}
+ ]
 }
