@@ -286,8 +286,9 @@ window.atomicdbExploreInit = function () {
 // ---- explore.html 1001-1040: keyboard shortcuts
     (function () {
       // Keyboard shortcuts, never while typing: arrows walk the browser
-      // history, F flips the board (board.js), Q clicks the Request button
-      // when the page has one, Esc stops a line in play.
+      // history, F flips the board (board.js), B plays the arrow's move
+      // (cz_eclipsia, 9-Dec-2026), Q clicks the Request button when the page
+      // has one, Esc stops a line in play.
       document.addEventListener('keydown', function (event) {
         if (event.defaultPrevented || event.ctrlKey || event.metaKey
             || event.altKey) { return; }
@@ -308,6 +309,20 @@ window.atomicdbExploreInit = function () {
           case 'F':
             window.dispatchEvent(new CustomEvent('atomicdb-flip'));
             break;
+          case 'b':
+          case 'B': {
+            // The arrow's move, as board.rs draws it: the table's choice
+            // when shell.rs set one, else the server's best move.
+            const board = document.querySelector('[data-best-move]');
+            const best = window.__av2ArrowMove
+              || (board ? board.getAttribute('data-best-move') : '');
+            if (!best) { return; }
+            const cell = document.querySelector('a > strong[data-uci="' + best + '"]');
+            if (!cell) { return; }
+            stopLine();
+            window.location.href = cell.parentNode.href;
+            break;
+          }
           case 'q':
           case 'Q': {
             const request = document.getElementById('reqbtn');
