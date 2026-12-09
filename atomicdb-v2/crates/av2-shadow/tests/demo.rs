@@ -41,11 +41,8 @@ fn an_untouched_store_answers_as_v1() {
     // An owner decision in normalize.json (`info decision ...`) is recorded,
     // not a difference.
     let decided = |d: &av2_shadow::obs::FieldDiff| av2_shadow::compare::body_severity(d) == Some(av2_compat::diff::Severity::Info);
-    let differing: Vec<String> = attempts
-        .iter()
-        .filter(|a| a.diffs.iter().any(|d| !decided(d)))
-        .map(|a| format!("{} {:?}", a.key, a.diffs))
-        .collect();
+    let differing: Vec<String> =
+        attempts.iter().filter(|a| a.diffs.iter().any(|d| !decided(d))).map(|a| format!("{} {:?}", a.key, a.diffs)).collect();
     assert!(differing.is_empty(), "{} differ, first: {:?}", differing.len(), differing.first());
 }
 
