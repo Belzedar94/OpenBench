@@ -149,6 +149,13 @@ CREATE TABLE IF NOT EXISTS contributor_pref (
     serve_for          TEXT NOT NULL DEFAULT '',
     serve_campaign     INTEGER
 ) WITHOUT ROWID;
+-- The account's default for "Request N unanalysed" (seaside_cliff,
+-- 9-Dec-2026; `MetaOp::RequestDefault`).  A table of its own so that an
+-- existing meta.sqlite gains it without a rebuild; no row: all replies.
+CREATE TABLE IF NOT EXISTS request_pref (
+    account    TEXT PRIMARY KEY,
+    unanalysed INTEGER
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS worker_serving (
     account  TEXT NOT NULL,
     machine  TEXT NOT NULL,

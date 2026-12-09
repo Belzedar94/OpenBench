@@ -51,6 +51,10 @@ pub struct SiteUnexplored {
     pub ip: String,
     pub pos: PosId,
     pub route: String,
+    /// The account's default (seaside_cliff, 9-Dec-2026): the first this
+    /// many unanalysed replies not already waiting, in edge order; `None`:
+    /// all of them, up to the click's cap.
+    pub limit: Option<usize>,
 }
 
 /// What the unexplored-moves button did.
@@ -340,9 +344,20 @@ impl PipelineRules {
         if self.cap_reached(g, s.now, &s.account, facts) {
             return answer("queue-full-account");
         }
-        let candidates = av2_queue::request::unexplored_children(&GraphEnv::new(&*g), s.pos.0).len();
+        let unexplored = av2_queue::request::unexplored_children(&GraphEnv::new(&*g), s.pos.0);
+        let candidates = unexplored.len();
         if candidates == 0 {
             return answer("nothing-to-do");
+        }
+        // A limit names the children itself (the input's own field), so the
+        // queue and its log need nothing new.  A reply already waiting stays
+        // unanalysed until its search lands: it is skipped, so the next
+        // click takes the next replies.
+        let children = s
+            .limit
+            .map(|l| unexplored.iter().map(|(_, c)| *c).filter(|&c| self.queue.live_tasks_of(c).is_empty()).take(l).collect::<Vec<u64>>());
+        if children.as_ref().is_some_and(|c| c.is_empty()) {
+            return UnexploredOut { status: "queued".into(), queued: 0, candidates };
         }
         let bulk = Input::BulkChildren {
             now: s.now,
@@ -350,7 +365,7 @@ impl PipelineRules {
             pos: s.pos.0,
             route: s.route.clone(),
             source: av2_queue::Source::User,
-            children: None,
+            children,
         };
         let queued = match self.queue_apply(g, &bulk, facts) {
             Output::Made { count } => count,

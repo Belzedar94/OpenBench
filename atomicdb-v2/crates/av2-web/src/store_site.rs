@@ -1616,6 +1616,8 @@ impl SiteRead for StoreSite {
             serve_campaign: pref.serve_campaign.filter(|&c| c > 0),
             campaigns: campaigns.into_iter().map(|c| (c.id as i64, c.name)).collect(),
             workers,
+            unanalysed: m.request_default(user).ok().flatten(),
+            names: m.account_names().unwrap_or_default(),
         }
     }
 
@@ -1664,10 +1666,12 @@ impl SiteRead for StoreSite {
                     completed_max,
                     own,
                     suggestion: None,
+                    unanalysed: None,
                 })
             })
             .map(|mut out| {
                 out.suggestion = self.pending_suggestion(key, user);
+                out.unanalysed = self.meta.as_ref().and_then(|m| m.request_default(user).ok().flatten());
                 out
             })
             .unwrap_or_default()

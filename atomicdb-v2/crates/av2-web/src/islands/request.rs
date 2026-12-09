@@ -80,6 +80,17 @@ pub struct RequestProps {
     /// distance.  No request of the position itself, no PV walk, no slider.
     #[serde(default)]
     pub unexplored_only: bool,
+    /// The account's default for "Request N unanalysed" (seaside_cliff,
+    /// 9-Dec-2026): the button asks for at most this many replies and says
+    /// so; `None` asks for all of them, as before.
+    #[serde(default)]
+    pub unanalysed_limit: Option<u32>,
+}
+
+/// The N of "Request N unanalysed": every unanalysed reply, or the
+/// account's default when that is fewer (seaside_cliff, 9-Dec-2026).
+pub fn unanalysed_shown(p: &RequestProps) -> u32 {
+    p.unanalysed_limit.map_or(p.unexplored, |l| l.min(p.unexplored))
 }
 
 /// The words beside "Request N unanalysed" on a lost position.
@@ -185,7 +196,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let idle = idle_label(&props);
     let req_text = RwSignal::new(idle.clone());
     let req_disabled = RwSignal::new(false);
-    let all_text = RwSignal::new(format!("Request {} unanalysed", props.unexplored));
+    let all_text = RwSignal::new(format!("Request {} unanalysed", unanalysed_shown(&props)));
     let all_disabled = RwSignal::new(false);
     let pv_text = RwSignal::new("Verify PV".to_string());
     let pv_disabled = RwSignal::new(false);
@@ -734,7 +745,8 @@ mod client {
         pub fn click_all(&self) {
             self.all_disabled.set(true);
             self.all_text.set("Queueing...".into());
-            let body = form_body(&[("route", play_route())]);
+            let limit = self.p.unanalysed_limit.map(|l| l.to_string()).unwrap_or_default();
+            let body = form_body(&[("route", play_route()), ("limit", limit)]);
             let c = self.clone();
             spawn_local(async move {
                 match fetch(&format!("/atomicdb/request-unexplored/{}/", c.p.key), Some(body)).await {
@@ -852,6 +864,17 @@ mod tests {
         assert_eq!(live_step(false, false), LiveStep::NotYet, "right after the click, before the queue copy has the task");
         assert_eq!(live_step(true, false), LiveStep::InFlight);
         assert_eq!(live_step(false, true), LiveStep::Landed);
+    }
+
+    /// seaside_cliff, 9-Dec-2026.
+    #[test]
+    fn the_unanalysed_button_names_the_default() {
+        let mut p = RequestProps { unexplored: 12, ..Default::default() };
+        assert_eq!(unanalysed_shown(&p), 12, "no default: every reply");
+        p.unanalysed_limit = Some(5);
+        assert_eq!(unanalysed_shown(&p), 5);
+        p.unanalysed_limit = Some(40);
+        assert_eq!(unanalysed_shown(&p), 12, "never more than there are");
     }
 
     #[test]

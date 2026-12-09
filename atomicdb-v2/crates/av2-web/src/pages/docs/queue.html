@@ -163,3 +163,44 @@ place.</p>
   It asks for confirmation and has no undo.</li>
 </ul>
 </details>
+
+<h3 id="settings">Account settings</h3>
+<p><a href="/atomicdb/notifications/settings/">Account settings</a> keeps one
+line per choice; here is what each does.</p>
+<ul>
+<li><strong>"Request N unanalysed" asks for</strong>: how many unanalysed
+  replies one click of that button queues. Blank means all of them, up to
+  __CHILDREN_CAP__ a click. Replies already waiting are skipped, so the next
+  click takes the next ones.</li>
+<li><strong>Newest first in my queue</strong>: each new request goes ahead of
+  your older ones. Other people's requests keep their turn.</li>
+<li><strong>What my workers take first</strong>. Your workers take people's
+  requests before the server's own exploration work, unless a machine is set
+  to House first. This sets the order among the requests:
+  <ul>
+  <li><strong>Mine first</strong>: your requests and the accounts you share
+    with, then everyone else's.</li>
+  <li><strong>Queue order</strong>: the shared queue as everyone sees it.
+    Yours wait their turn and the share list is not used.</li>
+  <li><strong>Others first</strong>: the accounts you share with, then
+    everyone else's, yours last.</li>
+  </ul>
+  "Your requests" also covers positions you asked for that someone else had
+  requested first, and the same goes for the accounts you share with.</li>
+<li><strong>Share my workers with</strong>: account names, comma separated.
+  Their requests count like yours with Mine first and go before everyone with
+  Others first. Write <code>anonymous</code> for requests made without an
+  account.</li>
+<li><strong>With no request to take, explore</strong>: when none of the
+  requests above is waiting, your workers take this campaign's positions
+  before the server's other exploration work. With no campaign, or once it
+  runs dry, they take the server's work in its usual order.</li>
+<li><strong>Per machine</strong>: each machine follows the account settings
+  unless you change it. <em>Queue order</em> takes the shared queue with no
+  preference for you or the share list; <em>Mine only</em> takes only your
+  requests and the share list's, then the campaign, and waits idle when there
+  is nothing of those; <em>House first</em> serves the server's own tasks
+  first, then the normal queue. <em>Share with</em> lends one machine to other
+  accounts instead of the account's share list: write <code>nobody</code> to
+  share it with no one, or leave it blank to follow the account.</li>
+</ul>

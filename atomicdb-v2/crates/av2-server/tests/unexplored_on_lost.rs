@@ -54,7 +54,11 @@ fn expand(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, root: Pos
 }
 
 fn unexplored(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, pos: PosId) -> UnexploredOut {
-    let site = SiteUnexplored { now: 3_000_000, account: "sea".into(), ip: "127.0.0.1".into(), pos, route: String::new() };
+    unexplored_up_to(rules, g, pos, None)
+}
+
+fn unexplored_up_to(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, pos: PosId, limit: Option<usize>) -> UnexploredOut {
+    let site = SiteUnexplored { now: 3_000_000, account: "sea".into(), ip: "127.0.0.1".into(), pos, route: String::new(), limit };
     let mut facts = Vec::new();
     let out = rules.apply(g, &[PipelineInput::Api(Box::new(DoorInput::SiteUnexplored(Box::new(site))))], &mut facts).unwrap();
     match &out[0] {
@@ -112,6 +116,25 @@ fn a_lost_position_queues_its_unanalysed_replies_only() {
     let again = unexplored(&mut rules, &mut g, root);
     assert_eq!(again.queued, 0, "{again:?}");
     assert!(rules.queue.live_tasks_of(root.0).is_empty());
+}
+
+/// seaside_cliff, 9-Dec-2026: the account's default asks for the first N
+/// unanalysed replies only; the next click takes the next N.
+#[test]
+fn the_default_count_queues_that_many_replies() {
+    let (mut g, mut rules, root) = setup(Status::BlackWin, Closure::MatePv);
+    let kids = children(&g, root);
+    assert!(kids.len() >= 4, "{kids:?}");
+    let out = unexplored_up_to(&mut rules, &mut g, root, Some(2));
+    assert_eq!((out.status.as_str(), out.queued), ("queued", 2), "{out:?}");
+    assert_eq!(out.candidates, kids.len(), "every reply was a candidate: {out:?}");
+    assert_eq!(tasked(&rules, &kids).len(), 2);
+    let next = unexplored_up_to(&mut rules, &mut g, root, Some(2));
+    assert_eq!(next.queued, 2, "the next two: {next:?}");
+    assert_eq!(tasked(&rules, &kids).len(), 4);
+    // A limit above what is left is every reply left.
+    let rest = unexplored_up_to(&mut rules, &mut g, root, Some(500));
+    assert_eq!(tasked(&rules, &kids).len(), kids.len(), "{rest:?}");
 }
 
 #[test]

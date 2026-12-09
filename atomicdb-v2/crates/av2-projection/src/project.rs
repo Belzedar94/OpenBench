@@ -1009,6 +1009,13 @@ impl Projector {
                 )?
                 .execute(params![account, b(notify_ready)])?;
             }
+            MetaOp::RequestDefault { account, unanalysed } => {
+                c.prepare_cached(
+                    "INSERT INTO request_pref(account, unanalysed) VALUES (?1, ?2)
+                     ON CONFLICT(account) DO UPDATE SET unanalysed = ?2",
+                )?
+                .execute(params![account, unanalysed])?;
+            }
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",

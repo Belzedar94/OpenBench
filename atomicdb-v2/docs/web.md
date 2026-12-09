@@ -664,7 +664,7 @@ projection (`MetaReader::suggestions`). Not checked yet: v1's
 | URL | v1 view | Writer input | Answer |
 |---|---|---|---|
 | `notifications/` (POST) | `notifications_page` | `PeopleInput::notices_seen(now, user, None)` (not waited) | `back` if it starts with `/atomicdb/`, else the notifications page; JSON `{ok, seen}` without `back` |
-| `notifications/settings/` (POST) | `preferences.notification_settings` | `MetaOp::NotifyPref`, `Input::SetPref` (the fields present, merged with the queue copy's `Pref`), one `Input::SetServing` per machine the page listed | `?saved=1`; anonymous visitors to the login |
+| `notifications/settings/` (POST) | `preferences.notification_settings` | `MetaOp::NotifyPref`, `MetaOp::RequestDefault` (field `unanalysed`), `Input::SetPref` (the fields present, merged with the queue copy's `Pref`), one `Input::SetServing` per machine the page listed | `?saved=1`; anonymous visitors to the login |
 | `campaign/<id>/vote/` | `campaign_vote` | `MetaOp::CampaignVote` (people door, waited) | JSON `{status, votes}`, or the home / campaigns page with `?campaign=voted|already|unknown-campaign` and v1's sentence |
 
 The settings form keeps v1's rules: the last value of a repeated field wins

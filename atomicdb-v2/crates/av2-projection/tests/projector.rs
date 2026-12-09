@@ -743,3 +743,34 @@ fn the_hourly_capture_reads_v1s_numbers() {
     assert!(r.progress_at(now - 3_600_000).unwrap() && !r.progress_at(now).unwrap());
     assert!(!r.main_line_at(now).unwrap());
 }
+
+/// seaside_cliff, 9-Dec-2026: the default of "Request N unanalysed", and the
+/// names a share field completes to (requesters and worker owners, once each
+/// without case).
+#[test]
+fn the_request_default_and_the_account_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let mut t = Task::new(1, 10, 0, 1_000, T0);
+    t.source = Source::User;
+    t.requested_by = "Torom".into();
+    let mut u = Task::new(2, 11, 0, 1_000, T0);
+    u.source = Source::User;
+    u.requested_by = "alice".into();
+    apply_all(
+        &mut p,
+        &[
+            vec![queue(T0, "request", vec![task_delta(&t), task_delta(&u)])],
+            vec![meta(T0, MetaOp::RequestDefault { account: "sea".into(), unanalysed: Some(5) })],
+            vec![meta(T0, MetaOp::RequestDefault { account: "bob".into(), unanalysed: Some(3) })],
+            vec![meta(T0 + 1, MetaOp::RequestDefault { account: "bob".into(), unanalysed: None })],
+        ],
+    );
+    drop(p);
+    let r = MetaReader::open(&db).unwrap();
+    assert_eq!(r.request_default("sea").unwrap(), Some(5));
+    assert_eq!(r.request_default("bob").unwrap(), None, "cleared: every reply");
+    assert_eq!(r.request_default("nobody").unwrap(), None, "no row: every reply");
+    assert_eq!(r.account_names().unwrap(), vec!["alice".to_string(), "Torom".to_string()]);
+}
