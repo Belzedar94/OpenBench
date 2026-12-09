@@ -113,7 +113,8 @@ fn analysis_line(line: &Json, white: bool) -> Json {
 }
 
 /// `_analysis_block`: the engine's own lines, or `null`.
-pub fn analysis_block(g: &dyn GraphRead, p: &Pos) -> Json {
+pub fn analysis_block(src: &dyn ViewSource, p: &Pos) -> Json {
+    let g = src.graph();
     let stored: Vec<Json> = last_analysis(g, p)
         .and_then(|a| if let Json::Arr(items) = a { Some(items) } else { None })
         .unwrap_or_default()
@@ -133,7 +134,14 @@ pub fn analysis_block(g: &dyn GraphRead, p: &Pos) -> Json {
     let prior = |l: &Json| l.get("prior_pass").is_some_and(Json::truthy);
     let current: Vec<&Json> = stored.iter().filter(|l| !prior(l)).collect();
     let previous: Vec<&Json> = stored.iter().filter(|l| prior(l)).collect();
-    let budget = current.first().and_then(|l| l.get("_budget")).and_then(Json::as_int);
+    // Lines stored before the budget tag existed carry no `_budget`: fall back
+    // to the deepest COMPLETED task's budget, what `only_if_missing` checks.
+    let budget = current
+        .first()
+        .and_then(|l| l.get("_budget"))
+        .and_then(Json::as_int)
+        .filter(|&b| b > 0)
+        .or_else(|| src.searched_budget(p.id).map(|n| n as i64));
     let visits = p.ext.visits as i64;
     let complete = passes.len() as i64 >= visits;
     Json::Obj(vec![
@@ -209,7 +217,6 @@ fn point_of(p: &Pos) -> Json {
 
 /// `_query_block(pos)`.
 pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Json {
-    let g = src.graph();
     let white = p.white_to_move();
     let rows = child_moves(src, p, &[], budget);
     let best = if p.core.closure() == Closure::Terminal { None } else { arrow_move(&rows, p) };
@@ -228,7 +235,7 @@ pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Js
         ("visits".into(), Json::Int(p.ext.visits as i64)),
         ("nodes".into(), Json::Int(p.ext.nodes_invested as i64)),
         ("moves".into(), Json::Arr(rows.iter().map(|r| api_move(src, p.id, r, white)).collect())),
-        ("analysis".into(), analysis_block(g, p)),
+        ("analysis".into(), analysis_block(src, p)),
     ];
     if src.serves_entropy() {
         // After `nodes`, before `moves`.
@@ -385,7 +392,7 @@ pub fn backed_source(src: &dyn ViewSource, id: PosId) -> Json {
     let (origin, walked, outcome) = walk_backed_spine(g, id);
     let o = Pos::load(g, origin);
     let mut origin_record = compact_record(&o);
-    origin_record.push(("analysis".into(), analysis_block(g, &o)));
+    origin_record.push(("analysis".into(), analysis_block(src, &o)));
     let plies = walked.len() as i64;
     Json::Obj(vec![
         ("position".into(), Json::Obj(compact_record(&Pos::load(g, id)))),

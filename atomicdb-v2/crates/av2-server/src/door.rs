@@ -713,7 +713,7 @@ impl PipelineRules {
     /// `already-requested`; `task` is the reply's copy, updated too.
     fn label_live(
         &mut self,
-        g: &dyn GraphWrite,
+        g: &mut dyn GraphWrite,
         now: av2_queue::Ms,
         status: &str,
         task: Option<(u64, &mut String)>,

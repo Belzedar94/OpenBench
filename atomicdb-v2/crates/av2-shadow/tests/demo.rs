@@ -38,7 +38,11 @@ fn an_untouched_store_answers_as_v1() {
     assert_eq!(attempts.len(), g.rows.len());
     let bodies = attempts.iter().filter(|a| a.body).count();
     assert_eq!(bodies, g.bodies.len(), "every recorded answer is compared");
-    let differing: Vec<String> = attempts.iter().filter(|a| a.differs()).map(|a| format!("{} {:?}", a.key, a.diffs)).collect();
+    // An owner decision in normalize.json (`info decision ...`) is recorded,
+    // not a difference.
+    let decided = |d: &av2_shadow::obs::FieldDiff| av2_shadow::compare::body_severity(d) == Some(av2_compat::diff::Severity::Info);
+    let differing: Vec<String> =
+        attempts.iter().filter(|a| a.diffs.iter().any(|d| !decided(d))).map(|a| format!("{} {:?}", a.key, a.diffs)).collect();
     assert!(differing.is_empty(), "{} differ, first: {:?}", differing.len(), differing.first());
 }
 

@@ -451,7 +451,7 @@ the arrow's move, then UCI. `rank` itself is not exposed.
 |---|---|---|
 | `lines` | list | the current pass, MultiPV order |
 | `previous` | list | the previous pass when it was wider and survived |
-| `budget_nodes` | int or null | the budget of the pass that wrote `lines` (`_budget`) |
+| `budget_nodes` | int or null | the budget of the pass that wrote `lines` (`_budget`); lines stored before that tag existed read the deepest COMPLETED task's budget (av2 since 9-Dec-2026; v1 answered null) |
 | `passes` | list of objects | stored pass summaries, newest first, at most 6: `{"budget": int, "lines": int, "eval_cp": int\|null, "move": str\|null, "mate": int\|null, "restricted": bool, "showcase": bool, "at": ISO-8601 with offset, "depth"?: int, "seldepth"?: int, "nodes"?: int}`, **White-POV, not flipped** |
 | `passes_complete` | bool | `len(passes) >= visits` |
 | `visits`, `nodes` | int | |
