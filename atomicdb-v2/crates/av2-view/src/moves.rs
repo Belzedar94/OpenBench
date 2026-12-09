@@ -152,12 +152,18 @@ pub fn arrow_move(rows: &[MoveRow], p: &Pos) -> Option<String> {
 /// `_arrow_move(moves, pos)` on a page whose rows carry `blocked`: with no
 /// row carrying a number, a blocked `best_move` keeps the arrow quiet.
 pub fn arrow_move_with(rows: &[MoveRow], p: &Pos, blocked: &[&str]) -> Option<String> {
+    // rhaxier, 9-Dec: in an open position a proven loss is never the move to
+    // play.  A move is still unproven, linked or not, so a known loss as the
+    // arrow sent a bot into a mate in one.  A lost position still points at
+    // its longest defence.
+    let open = p.core.status() == Status::Unknown;
+    let losing = |r: &MoveRow| open && r.tier == 0;
     let header = header_move(p);
     for r in rows {
         if r.line_value.is_some() {
             break; // the line, not the header, decides from here
         }
-        if Some(r.mv) == header && !r.floor {
+        if Some(r.mv) == header && !r.floor && !losing(r) {
             return Some(r.uci.clone());
         }
     }
@@ -165,13 +171,14 @@ pub fn arrow_move_with(rows: &[MoveRow], p: &Pos, blocked: &[&str]) -> Option<St
         if r.floor {
             continue;
         }
-        if r.score.is_some() || r.mate.is_some() {
+        if (r.score.is_some() || r.mate.is_some()) && !losing(r) {
             return Some(r.uci.clone());
         }
         break;
     }
     let best = (!p.core.best_move.is_none()).then(|| p.core.best_move.to_uci())?;
-    (!blocked.contains(&best.as_str())).then_some(best)
+    let lost = rows.iter().any(|r| r.uci == best && losing(r));
+    (!blocked.contains(&best.as_str()) && !lost).then_some(best)
 }
 
 /// Whether a reply from `child` lands on a position of the route (the
