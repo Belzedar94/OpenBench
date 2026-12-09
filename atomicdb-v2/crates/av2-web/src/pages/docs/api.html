@@ -122,7 +122,8 @@ plies).</p>
 <tr><td><code>backed_plies</code></td><td>How deep the backing chain
   runs.</td></tr>
 <tr><td><code>best_move</code></td><td>The move <code>score</code> comes
-  from, the one the board arrow shows.</td></tr>
+  from, the one the board arrow shows. In an unproven position it is never
+  a proven loss: when every known move loses, it is <code>null</code>.</td></tr>
 <tr><td>trust fields</td><td>How much the result can be trusted (see
   <a href="/atomicdb/docs/method/">Method</a>).</td></tr>
 <tr><td><code>moves</code></td><td>One entry per move; see below.</td></tr>

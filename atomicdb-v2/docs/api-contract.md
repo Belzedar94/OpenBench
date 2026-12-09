@@ -405,7 +405,7 @@ The query block (`_query_block`), keys in this order:
 | `score` | int or null | `best_known_eval`, side to move |
 | `point` | int or null | the stored point eval `eval_cp`, side to move |
 | `backed_plies` | int | plies below the origin of the backed value (0 when none) |
-| `best_move` | string or null | UCI; the move `score` comes from (the arrow of the explorer: `_arrow_move` over the same `moves` table); `null` for `TERMINAL` |
+| `best_move` | string or null | UCI; the move `score` comes from (the arrow of the explorer: `_arrow_move` over the same `moves` table); `null` for `TERMINAL`, and never a proven loss while the position is `UNKNOWN` (`null` when every known move loses) |
 | `tier` | `"PRACTICAL"` | |
 | `trust` | string | 1.5 |
 | `history_scope` | `"COUNTERS_AND_REPETITION_IGNORED"` | |
