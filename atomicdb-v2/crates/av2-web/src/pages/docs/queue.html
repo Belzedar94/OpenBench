@@ -68,7 +68,10 @@ anyone's second; B's second request waits behind its own 2B.</figcaption>
 <li>Your share of the queue against other accounts does not change: when it
   is your turn, your website requests take it first.</li>
 <li>Clicking a position your script already queued lifts it to the website
-  level. A script can ask for that level itself with
+  level, and so does <em>Move to front</em> on the website: the request
+  goes ahead of all your script requests and your other website ones. A
+  bump sent through the API stays at its own level. A script can ask for
+  the website level itself with
   <code>priority=normal</code> (see <a href="/atomicdb/docs/api/#priority">the
   API</a>).</li>
 </ul>

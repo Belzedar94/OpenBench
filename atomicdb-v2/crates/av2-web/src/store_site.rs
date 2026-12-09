@@ -1652,7 +1652,7 @@ impl SiteRead for StoreSite {
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,
-                            can_move: q.front_of_own_queue(t.id).is_some(),
+                            can_move: q.site_can_move(t.id),
                             place,
                             backers: t.also.len() as u32,
                             wait_secs: ahead.and_then(|a| q.wait_estimate(a, now)),

@@ -922,7 +922,7 @@ mod web {
             use av2_web::write::{QueueAnswer, QueueWrite, WriteError};
             let (now, account) = (now_ms(), account.to_string());
             let input = match w {
-                QueueWrite::Bump(task) => Input::Bump { now, account, task },
+                QueueWrite::Bump(task) => Input::Bump { now, account, task, lift: true },
                 QueueWrite::Withdraw(task) => Input::Withdraw { now, account, task },
                 QueueWrite::Undo(task) => Input::Undo { now, account, task },
                 // In chunks: one input for a whole queue can outgrow a log frame.

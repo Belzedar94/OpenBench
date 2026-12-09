@@ -819,7 +819,7 @@ fn queue_bump(st: &ApiState, req: &Req, id: u64) -> Resp {
         Ok(a) => a,
         Err(r) => return r,
     };
-    match queue_status(st, Input::Bump { now: st.now(), account, task: id }) {
+    match queue_status(st, Input::Bump { now: st.now(), account, task: id, lift: false }) {
         Ok(s) => {
             let moved = s == "moved";
             let s = if matches!(s.as_str(), "moved" | "already-first") { s } else { "not-yours".into() };
