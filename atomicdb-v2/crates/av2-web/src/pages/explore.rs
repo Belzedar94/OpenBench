@@ -835,7 +835,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
                     <span class="dim keys-hint" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
-                        "keys: "<kbd>"\u{2190}"</kbd>" "<kbd>"\u{2192}"</kbd>" back / forward \u{b7} "<kbd>"F"</kbd>" flip board"
+                        "keys: "<kbd>"\u{2190}"</kbd>" "<kbd>"\u{2192}"</kbd>" back / forward \u{b7} "<kbd>"B"</kbd>" best move \u{b7} "<kbd>"F"</kbd>" flip board"
                         {open.then(|| view! { " \u{b7} "<kbd>"Q"</kbd>" request analysis" })}
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line"
                     </span>
