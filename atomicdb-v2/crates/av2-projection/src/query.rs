@@ -1205,6 +1205,46 @@ impl MetaReader {
         })
     }
 
+    /// The account's default for "Request N unanalysed" (seaside_cliff,
+    /// 9-Dec-2026): `None` asks for every reply, up to the button's cap.
+    pub fn request_default(&self, account: &str) -> Result<Option<u32>> {
+        self.with(|c| {
+            Ok(c.prepare_cached("SELECT unanalysed FROM request_pref WHERE account = ?1")?
+                .query_row([account], |r| r.get::<_, Option<i64>>(0))
+                .optional()?
+                .flatten()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v > 0))
+        })
+    }
+
+    /// The account names a share field may complete to (seaside_cliff,
+    /// 9-Dec-2026): everyone who has requested an analysis or run a worker,
+    /// sorted without case.  Distinct requesters are walked on the
+    /// `task_requester` index one name at a time (about 70 lookups today).
+    pub fn account_names(&self) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut names: Vec<String> = Vec::new();
+            let mut next = c.prepare_cached("SELECT MIN(requested_by) FROM task WHERE requested_by > ?1")?;
+            let mut last = String::new();
+            while let Some(name) = next.query_row([&last], |r| r.get::<_, Option<String>>(0))? {
+                if names.len() >= 5000 {
+                    break;
+                }
+                names.push(name.clone());
+                last = name;
+            }
+            let mut users = c.prepare_cached("SELECT DISTINCT user FROM worker_ping")?;
+            for user in users.query_map([], |r| r.get::<_, String>(0))? {
+                names.push(user?);
+            }
+            names.retain(|n| !n.trim().is_empty());
+            names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then(a.cmp(b)));
+            names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            Ok(names)
+        })
+    }
+
     // -------------------------------------------------------- campaigns
 
     /// Campaigns in `state`, most voted first, then oldest first.

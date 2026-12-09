@@ -985,6 +985,13 @@ pub struct AccountSettings {
     pub campaigns: Vec<(i64, String)>,
     #[serde(default)]
     pub workers: Vec<SettingsWorker>,
+    /// The default of "Request N unanalysed" (seaside_cliff, 9-Dec-2026):
+    /// `None` is every reply.
+    #[serde(default)]
+    pub unanalysed: Option<u32>,
+    /// The names a share field completes to (`account_names`).
+    #[serde(default)]
+    pub names: Vec<String>,
 }
 
 // ---------------------------------------------------------------- moderation
@@ -1137,6 +1144,10 @@ pub struct ViewerExplorer {
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
     /// here, `(name, comment, move order in SAN)`.
     pub suggestion: Option<(String, String, String)>,
+    /// The account's default for "Request N unanalysed" (seaside_cliff,
+    /// 9-Dec-2026): `None` asks for every reply.
+    #[serde(default)]
+    pub unanalysed: Option<u32>,
 }
 
 /// What a page depends on, for [`SiteRead::page_version`].

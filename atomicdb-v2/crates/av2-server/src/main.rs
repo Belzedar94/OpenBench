@@ -995,6 +995,9 @@ mod web {
                 MetaWrite::NotifyPref { account, notify_ready } => {
                     PeopleInput::Meta { now, op: MetaOp::NotifyPref { account, notify_ready } }
                 }
+                MetaWrite::RequestDefault { account, unanalysed } => {
+                    PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }
+                }
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }

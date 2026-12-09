@@ -97,6 +97,9 @@ pub enum MetaWrite {
     NoticesSeen { username: String, key: Option<String> },
     /// `notifications/settings/`: `ContributorPref.notify_ready`.
     NotifyPref { account: String, notify_ready: bool },
+    /// `notifications/settings/`: the default of "Request N unanalysed"
+    /// (seaside_cliff, 9-Dec-2026); `None`: every reply.
+    RequestDefault { account: String, unanalysed: Option<u32> },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }

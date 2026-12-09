@@ -208,6 +208,14 @@ pub enum MetaOp {
         account: String,
         notify_ready: bool,
     },
+    /// How many replies "Request N unanalysed" asks for by default
+    /// (seaside_cliff, 9-Dec-2026): `None` is all of them (the button's
+    /// cap), as before the setting existed.
+    RequestDefault {
+        account: String,
+        #[serde(default)]
+        unanalysed: Option<u32>,
+    },
 
     // --------------------------------------------------------- trust, claims
     /// `TrustedAccount` added (writer state: the trust gate reads it).

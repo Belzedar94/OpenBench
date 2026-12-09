@@ -518,7 +518,10 @@ fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
     let account = session_user(st, req).map(|u| u.username).unwrap_or_default();
     let f = req.form();
     let route = validated_route_for(st, f.get("route"), key);
-    let site = SiteUnexplored { now: st.now(), account, ip: req.client_ip(), pos, route };
+    // seaside_cliff, 9-Dec-2026: the account's default, sent by the button;
+    // blank or 0 is every reply.
+    let limit = f.get("limit").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&l| l > 0);
+    let site = SiteUnexplored { now: st.now(), account, ip: req.client_ip(), pos, route, limit };
     let out = match door(st, DoorInput::SiteUnexplored(Box::new(site))) {
         Ok(DoorOutput::SiteUnexplored(o)) => o,
         Ok(_) => return Resp::error(500, "unexpected writer output"),

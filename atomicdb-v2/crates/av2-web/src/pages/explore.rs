@@ -746,6 +746,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             live: e.live.as_ref().map(|l| (l.text.clone(), l.chip.clone())),
             depth: viewer.and_then(|v| super::viewer::depth_props(&v.v, open, e.request.subtree_cap)),
             unexplored_only: offer == RequestOffer::UnexploredOnly,
+            unanalysed_limit: viewer.and_then(|v| v.v.unanalysed),
         };
         view! { <RequestRow props=props/> }
     });

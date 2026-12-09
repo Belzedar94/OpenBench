@@ -57,6 +57,21 @@ pub fn machine_share_text(list: Option<&[String]>) -> String {
     }
 }
 
+/// The default of "Request N unanalysed" as typed (seaside_cliff,
+/// 9-Dec-2026): a positive whole number, at most the click's cap; blank,
+/// zero or anything else is `None`, every reply.
+pub fn parse_unanalysed(raw: &str) -> Option<u32> {
+    raw.trim().parse::<u32>().ok().filter(|&n| n > 0).map(|n| n.min(UNANALYSED_MAX))
+}
+
+/// The most replies one click of "Request N unanalysed" queues
+/// (`av2_queue::consts::UNEXPLORED_CLICK_CAP`).
+pub const UNANALYSED_MAX: u32 = 64;
+
+/// Where the settings are explained at length (seaside_cliff, 9-Dec-2026:
+/// the page keeps one line each).
+pub const DOCS: &str = "/atomicdb/docs/queue/#settings";
+
 /// v1 `preferences._parse_pick`: a campaign select's value: `''` follows the
 /// account (`None`) where that exists, `0` (or anything unreadable) is none,
 /// a number is that campaign.
@@ -91,6 +106,11 @@ pub fn worker_label(user: &str, machine: &str) -> String {
     if m.is_empty() { "(no name)".into() } else { m }
 }
 
+/// A machine's order choices, said on hover (the page's old definitions).
+const MODE_QUEUE: &str = "This machine takes the shared queue with no preference for you or the share list.";
+const MODE_MINE: &str = "Only your requests and the share list's, then the campaign. It waits idle when there is nothing of those.";
+const MODE_HOUSE: &str = "Serves the server's own tasks first, then the normal queue.";
+
 fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
     let label = worker_label(&s.user, &w.machine);
     let order_name = serve_order_name(&s.serve_order);
@@ -117,9 +137,9 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
                 <label class="worker-serving-pick"><span>"Order"</span>" "
                     <select name=format!("mode:{}", w.machine) aria-label=format!("{label}: order")>
                         <option value="" selected=w.mode.is_empty()>{format!("Same as account ({order_name})")}</option>
-                        <option value="server" selected={w.mode == "server"}>"Queue order"</option>
-                        <option value="personal" selected={w.mode == "personal"}>"Mine only"</option>
-                        <option value="house" selected={w.mode == "house"}>"House first"</option>
+                        <option value="server" selected={w.mode == "server"} title=MODE_QUEUE>"Queue order"</option>
+                        <option value="personal" selected={w.mode == "personal"} title=MODE_MINE>"Mine only"</option>
+                        <option value="house" selected={w.mode == "house"} title=MODE_HOUSE>"House first"</option>
                     </select></label>" "
                 <label class="worker-serving-pick"><span>"Campaign"</span>" "
                     <select name=format!("campaign:{}", w.machine) aria-label=format!("{label}: campaign")>
@@ -130,7 +150,7 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
                 <label class="worker-serving-pick worker-serving-share"><span>"Share with"</span>" "
                     <input type="text" name=format!("share:{}", w.machine) value=w.share.clone() maxlength="500"
                         placeholder=format!("Same as account ({account_share})") autocomplete="off" spellcheck="false"
-                        aria-label=format!("{label}: share with")/></label>
+                        list="acct-names" data-names="" aria-label=format!("{label}: share with")/></label>
             </div>
         </li>
     }
@@ -138,6 +158,11 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
 }
 
 pub fn render(s: AccountSettings, saved: bool) -> Page {
+    let mut names = s.names.clone();
+    if !names.iter().any(|n| n == "anonymous") {
+        names.push("anonymous".into());
+    }
+    let names_json = super::json_script(&serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()));
     let body = html(move || {
         let order = s.serve_order.clone();
         let campaign = s.serve_campaign.map(|c| c.to_string()).unwrap_or_default();
@@ -166,19 +191,16 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     </details>
                 }
             });
+            // Folded by default (seaside_cliff, 9-Dec-2026): Save stays in
+            // reach; the definitions moved to the options' hover and the docs.
             view! {
-                <fieldset class="acct-group worker-serving">
-                    <legend>"Per machine"</legend>
-                    <p class="acct-hint acct-intro">"Each machine follows the account settings above unless you change it here."</p>
-                    <dl class="acct-defs">
-                        <dt>"Queue order"</dt><dd>"This machine takes the shared queue with no preference for you or the share list."</dd>
-                        <dt>"Mine only"</dt><dd>"Only your requests and the share list's, then the campaign. It waits idle when there is nothing of those."</dd>
-                        <dt>"House first"</dt><dd>"Serves the server's own tasks first, then the normal queue."</dd>
-                        <dt>"Share with"</dt><dd>"Account names, comma separated: this machine shares with them instead of the account's share list, so you can lend one machine without the others. Write "<code>"nobody"</code>" to share it with no one, or leave it blank to follow the account."</dd>
-                    </dl>
+                <details class="acct-group worker-serving">
+                    <summary>{format!("Per machine ({})", s.workers.len())}</summary>
+                    <p class="acct-hint acct-intro">"Each machine follows the account unless changed here. "<code>"nobody"</code>" shares it with no one. "
+                        <a href=DOCS>"Details"</a></p>
                     {recent_list}
                     {older_list}
-                </fieldset>
+                </details>
             }
         });
         let tick = saved.then(|| {
@@ -193,45 +215,50 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                 <fieldset class="acct-group">
                     <legend>"My requests"</legend>
                     <input type="hidden" name="ready" value="0"/>
-                    <label class="acct-check"><input type="checkbox" name="ready" value="1" id="notify-ready" checked=s.notify_ready/>
+                    <label class="acct-check" title="A notice under the bell each time a position you asked for has been analysed"><input type="checkbox" name="ready" value="1" id="notify-ready" checked=s.notify_ready/>
                         " Notify me when my analyses are ready"</label>
-                    <p class="acct-hint acct-hint-check">"A notice under the bell each time a position you asked for has been analysed."</p>
                     <input type="hidden" name="lifo" value="0"/>
-                    <label class="acct-check"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
+                    <label class="acct-check" title="Each new request goes ahead of your older ones. Other people's requests keep their turn"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
                         " Newest first in my queue"</label>
-                    <p class="acct-hint acct-hint-check">"Each new request goes ahead of your older ones. Other people's requests keep their turn."</p>
+                    <p class="acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
+                        <input type="number" id="unanalysed" name="unanalysed" min="1" max=UNANALYSED_MAX.to_string() step="1" inputmode="numeric"
+                            value=s.unanalysed.map(|n| n.to_string()).unwrap_or_default() placeholder="all" style="width:5em"/>
+                        " replies"</p>
+                    <p class="acct-hint">{format!("Blank: all of them, up to {UNANALYSED_MAX} a click. Replies already waiting are skipped, so the next click takes the next ones.")}</p>
                 </fieldset>
                 <fieldset class="acct-group serve-order">
                     <legend>"What my workers take first"</legend>
-                    <p class="acct-hint acct-intro">"Your workers take people's requests before the server's own exploration work, unless a machine below is set to House first. This sets the order among the requests."</p>
+                    <p class="acct-hint acct-intro">"The order among people's requests. "<a href=DOCS>"How each choice works"</a></p>
                     <div class="serve-order-choices">
-                        <label><input type="radio" name="serve_order" value="own" checked={order == "own"}/><span>"Mine first"</span></label>" "
-                        <label><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
-                        <label><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
+                        <label title="Your requests and the accounts you share with, then everyone else's"><input type="radio" name="serve_order" value="own" checked={order == "own"}/><span>"Mine first"</span></label>" "
+                        <label title="The shared queue as everyone sees it. Yours wait their turn and the share list is not used"><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
+                        <label title="The accounts you share with, then everyone else's, yours last"><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
                     </div>
-                    <dl class="acct-defs">
-                        <dt>"Mine first"</dt><dd>"Your requests and the accounts you share with, then everyone else's."</dd>
-                        <dt>"Queue order"</dt><dd>"The shared queue as everyone sees it. Yours wait their turn and the share list is not used."</dd>
-                        <dt>"Others first"</dt><dd>"The accounts you share with, then everyone else's, yours last."</dd>
-                    </dl>
-                    <p class="acct-hint">"\"Your requests\" also covers positions you asked for that someone else had requested first, and the same goes for the accounts you share with."</p>
                     <p class="serve-for"><label for="serve-for">"Share my workers with"</label>" "
                         <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
-                            autocomplete="off" spellcheck="false" aria-describedby="serve-for-hint"/></p>
-                    <p class="acct-hint" id="serve-for-hint">"Their requests count like yours with Mine first and go before everyone with Others first. Write "<code>"anonymous"</code>" for requests made without an account."</p>
-                    <p class="serve-campaign"><label for="serve-campaign">"With no request to take, explore"</label>" "
-                        <select id="serve-campaign" name="serve_campaign" aria-describedby="serve-campaign-hint">
+                            autocomplete="off" spellcheck="false" list="acct-names" data-names="" aria-describedby="serve-for-hint"/></p>
+                    <p class="acct-hint" id="serve-for-hint">"Their requests count like yours. "<code>"anonymous"</code>": requests made without an account."</p>
+                    <p class="serve-campaign" title="When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work"><label for="serve-campaign">"With no request to take, explore"</label>" "
+                        <select id="serve-campaign" name="serve_campaign">
                             <option value="0">"No campaign"</option>
                             {campaign_options}
                         </select></p>
-                    <p class="acct-hint" id="serve-campaign-hint">"When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work. With no campaign, or once it runs dry, they take the server's work in its usual order."</p>
                 </fieldset>
                 {per_machine}
                 <p class="acct-save"><button type="submit" class="reqbtn">"Save"</button>{tick}</p>
             </form>
+            // The names the share fields complete to (seaside_cliff,
+            // 9-Dec-2026): share-names.js completes the last name typed.
+            <datalist id="acct-names"></datalist>
+            <script type="application/json" id="acct-names-data" inner_html=names_json></script>
         }
     });
-    Page { meta: Meta { title: "Account settings \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: "Account settings \u{b7} AtomicDB".into(), ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec!["share-names.js"],
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +307,41 @@ mod tests {
         assert!(html.contains(r#"value="Friend""#), "{html}");
         assert!(html.contains(r#"name="share:jean-b""#), "{html}");
         assert!(html.contains("Same as account (nobody)"), "{html}");
+    }
+
+    /// seaside_cliff, 9-Dec-2026.
+    #[test]
+    fn the_unanalysed_default_parses_and_renders() {
+        assert_eq!(parse_unanalysed(""), None);
+        assert_eq!(parse_unanalysed(" 0 "), None);
+        assert_eq!(parse_unanalysed("-3"), None);
+        assert_eq!(parse_unanalysed("abc"), None);
+        assert_eq!(parse_unanalysed(" 5 "), Some(5));
+        assert_eq!(parse_unanalysed("1000"), Some(UNANALYSED_MAX));
+        let html = render(AccountSettings { user: "sea".into(), unanalysed: Some(5), ..Default::default() }, false).body;
+        assert!(html.contains(r#"name="unanalysed""#) && html.contains(r#"value="5""#), "{html}");
+        let blank = render(AccountSettings { user: "sea".into(), ..Default::default() }, false).body;
+        assert!(blank.contains(r#"placeholder="all""#), "{blank}");
+    }
+
+    /// seaside_cliff, 9-Dec-2026: the machines fold, the definitions go to
+    /// the docs, the share fields complete to known names.
+    #[test]
+    fn machines_fold_and_share_fields_complete() {
+        let s = AccountSettings {
+            user: "jean".into(),
+            names: vec!["Torom".into(), "seaside_cliff".into()],
+            workers: vec![SettingsWorker { machine: "jean-a".into(), recent: true, seen: "1 minute ago".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let page = render(s, false);
+        assert_eq!(page.scripts, vec!["share-names.js"]);
+        let html = page.body;
+        assert!(html.contains("<details class=\"acct-group worker-serving\"") && html.contains("Per machine (1)"), "{html}");
+        assert!(!html.contains("acct-defs"), "{html}");
+        assert!(html.contains(DOCS), "{html}");
+        assert!(html.contains(r#"id="acct-names-data""#) && html.contains("seaside_cliff") && html.contains("anonymous"), "{html}");
+        assert_eq!(html.matches(r#"list="acct-names""#).count(), 2, "account and machine share fields: {html}");
     }
 
     #[test]

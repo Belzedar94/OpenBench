@@ -884,6 +884,13 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, 
     if let Err(e) = w.meta(MetaWrite::NotifyPref { account: u.username.clone(), notify_ready }) {
         return busy(e);
     }
+    // seaside_cliff, 9-Dec-2026: blank (or anything unreadable) is every reply.
+    if let Some(raw) = last("unanalysed") {
+        let unanalysed = crate::pages::settings::parse_unanalysed(&raw);
+        if let Err(e) = w.meta(MetaWrite::RequestDefault { account: u.username.clone(), unanalysed }) {
+            return busy(e);
+        }
+    }
     if let Err(e) = w.queue(&u.username, QueueWrite::Prefs(prefs)) {
         return busy(e);
     }
