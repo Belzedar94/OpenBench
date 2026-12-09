@@ -181,6 +181,13 @@ impl QueueState {
         Some(front.0 - 1)
     }
 
+    /// Whether "Move to front" on the website would move this request: it
+    /// is behind another of the account's, or it is at script level (the
+    /// click lifts it above every script request).
+    pub fn site_can_move(&self, id: u64) -> bool {
+        self.tasks.get(&id).is_some_and(|t| t.background) || self.front_of_own_queue(id).is_some()
+    }
+
     /// Q-6.15 `_record_requester`.
     fn record_requester(&mut self, id: u64, user: &str, now: Ms) -> bool {
         let t = &self.tasks[&id];
@@ -378,7 +385,12 @@ impl QueueState {
     }
 
     /// Q-6.37 bump door.
-    pub(crate) fn bump(&mut self, account: &str, id: u64) -> &'static str {
+    ///
+    /// `lift` (a click on the website): a script-level request first rises
+    /// to website level, like asking for it there again does, and then
+    /// takes the front of that level.  From the API a bump never crosses
+    /// levels.
+    pub(crate) fn bump(&mut self, account: &str, id: u64, lift: bool) -> &'static str {
         let ok = self
             .tasks
             .get(&id)
@@ -386,6 +398,13 @@ impl QueueState {
             .unwrap_or(false);
         if !ok || account.is_empty() {
             return "not-yours";
+        }
+        if lift && self.tasks[&id].background {
+            self.update_task(id, |t| t.background = false);
+            if let Some(seq) = self.front_of_own_queue(id) {
+                self.update_task(id, |t| t.queue_seq = seq);
+            }
+            return "moved";
         }
         match self.front_of_own_queue(id) {
             None => "already-first",

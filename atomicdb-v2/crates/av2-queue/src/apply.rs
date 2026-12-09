@@ -44,7 +44,7 @@ impl QueueState {
                 let (withdrawn, handed, remaining) = self.clear_own_queue(account, *now, *max, env);
                 Output::Cleared { withdrawn, handed, remaining }
             }
-            Input::Bump { account, task, .. } => Output::Status { status: self.bump(account, *task).into() },
+            Input::Bump { account, task, lift, .. } => Output::Status { status: self.bump(account, *task, *lift).into() },
             Input::SetPref { account, pref, .. } => {
                 if !account.is_empty() {
                     self.prefs.insert(account.clone(), pref.clone());

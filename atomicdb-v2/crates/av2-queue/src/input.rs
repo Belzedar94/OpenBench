@@ -437,6 +437,10 @@ pub enum Input {
         now: Ms,
         account: String,
         task: u64,
+        /// The click came from the website: a script-level request is
+        /// lifted to website level first, as asking for it there would.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lift: bool,
     },
     /// Preferences of an account (Q-1.18, Q-6.41).
     SetPref {

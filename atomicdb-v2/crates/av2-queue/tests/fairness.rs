@@ -490,7 +490,7 @@ fn a_bump_does_not_erase_the_debt_of_your_running_work() {
     let a1 = h.user("a", B128);
     let a2 = h.user("a", B128);
     let b = h.user("b", B128);
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a2 }), "moved");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a2, lift: false }), "moved");
     assert_eq!(h.serve("w", 3), vec![b, a2, a1]);
 }
 

@@ -380,6 +380,24 @@ fn withdraw_and_undo() {
 
 /// test_queue_control.py::WithdrawCostsNothingTests::test_asking_again_does_not_inherit_the_withdrawn_rung
 /// ::test_a_deeper_rung_can_still_be_picked_on_the_way_back
+/// Move to front clicked on the website lifts a script request above the
+/// account's website requests; the API bump keeps it at script level.
+#[test]
+fn site_bump_lifts_a_script_request() {
+    let mut h = H::new();
+    let site: Vec<u64> = (0..2).map(|_| h.user("a", B128)).collect();
+    let p = h.pos();
+    h.request("a", p, |r| r.background = true);
+    let script = live(&h, p).id;
+    assert!(h.t(script).background);
+    assert!(h.q.site_can_move(script), "the button shows: a click would lift it");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: script, lift: false }), "already-first");
+    assert!(h.t(script).background, "an API bump never crosses levels");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: script, lift: true }), "moved");
+    assert!(!h.t(script).background);
+    assert_eq!(h.serve("w", 3), vec![script, site[0], site[1]]);
+}
+
 /// test_request_priority.py::UpgradeTests::test_a_withdrawn_api_row_comes_back_at_the_level_asked_now
 #[test]
 fn a_revived_row_is_the_request_made_now() {
@@ -562,13 +580,13 @@ fn clear_queue_records_without_max_are_unchanged() {
 fn move_to_front() {
     let mut h = H::new();
     let a: Vec<u64> = (0..3).map(|_| h.user("a", B128)).collect();
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0] }), "already-first");
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "b".into(), task: a[1] }), "not-yours");
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[1] }), "moved");
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[2] }), "moved");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0], lift: false }), "already-first");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "b".into(), task: a[1], lift: false }), "not-yours");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[1], lift: false }), "moved");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[2], lift: false }), "moved");
     assert_eq!(h.t(a[2]).queue_seq, -2);
     assert_eq!(h.serve("w", 3), vec![a[2], a[1], a[0]]);
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0] }), "not-yours", "a served request is no place");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0], lift: false }), "not-yours", "a served request is no place");
 
     // The floor is the front of the LANE the row rides, not of its author.
     let mut h = H::new();
