@@ -236,21 +236,25 @@ pub const HISTORY_UNKNOWN_COST: i64 = 200;
 
 /// A position's value from White's side, as the explorer headlines it
 /// (`roots::value_of`: a proven win is ±10,000, a draw 0).
-fn white_value(g: &dyn GraphRead, p: PosId) -> Option<i64> {
-    let c = g.core(p);
+/// Read through the edge (`GraphRead::edge_core`), so an unsearched child
+/// valued only by the claim on its incoming edge counts as the explorer
+/// shows it.
+fn white_value(g: &dyn GraphRead, parent: PosId, e: &Edge) -> Option<i64> {
+    let c = g.edge_core(parent, e);
     crate::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)).map(i64::from)
 }
 
-/// What playing `parent -> child` cost the side that moved: the best value
-/// among `parent`'s valued children minus this one's, from the mover's side.
-fn move_cost(g: &dyn GraphRead, parent: PosId, child: PosId, best: &mut HashMap<PosId, Option<i64>>, ebuf: &mut Vec<Edge>) -> i64 {
+/// What playing the edge `e` out of `parent` cost the side that moved: the
+/// best value among `parent`'s valued children minus this one's, from the
+/// mover's side.
+fn move_cost(g: &dyn GraphRead, parent: PosId, e: &Edge, best: &mut HashMap<PosId, Option<i64>>, ebuf: &mut Vec<Edge>) -> i64 {
     let sign = if g.core(parent).black_to_move() { -1 } else { 1 };
     let top = *best.entry(parent).or_insert_with(|| {
         ebuf.clear();
         g.children(parent, ebuf);
-        ebuf.iter().filter_map(|e| white_value(g, e.child)).map(|v| v * sign).max()
+        ebuf.iter().filter_map(|c| white_value(g, parent, c)).map(|v| v * sign).max()
     });
-    match (top, white_value(g, child)) {
+    match (top, white_value(g, parent, e)) {
         (Some(t), Some(v)) => (t - v * sign).max(0),
         _ => HISTORY_UNKNOWN_COST,
     }
@@ -314,8 +318,9 @@ pub fn best_line_to_root_with(g: &dyn GraphRead, id: PosId, max_plies: usize, li
             }
             ebuf.clear();
             g.children(p, &mut ebuf);
-            let Some(mv) = ebuf.iter().find(|e| e.child == u).map(|e| e.mv) else { continue };
-            let nc = c + move_cost(g, p, u, &mut best, &mut cbuf) + HISTORY_PLY_COST;
+            let Some(edge) = ebuf.iter().find(|e| e.child == u).cloned() else { continue };
+            let mv = edge.mv;
+            let nc = c + move_cost(g, p, &edge, &mut best, &mut cbuf) + HISTORY_PLY_COST;
             if cost.get(&p).is_none_or(|&old| nc < old) {
                 cost.insert(p, nc);
                 toward.insert(p, (u, mv));
