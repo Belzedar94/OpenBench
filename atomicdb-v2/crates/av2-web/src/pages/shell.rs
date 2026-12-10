@@ -226,6 +226,7 @@ const HEADER_START: &str = r##"<header>
     </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
     <a href="/atomicdb/queue/">Queue</a>
     <a href="/atomicdb/contributors/">Contributors</a>
+    <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
     <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API and running a worker">Site Guide</a>
     <a href="/atomicdb/fun/" title="Fun side quests: atomic chess games to play in the browser">Fun</a>
 "##;

@@ -1249,6 +1249,17 @@ async fn contributor(
     serve(&s, &h, &uri, route, r)
 }
 
+/// `user/?q=<name>`: the header's user search (rhaxier, 10-Dec-2026).
+/// Sends the visitor to the profile, which already fixes the name's case;
+/// an empty search opens the contributors list.
+async fn user_search(Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let name = q.get("q").map(|n| username_param(n.trim())).unwrap_or_default();
+    if name.is_empty() {
+        return redirect(StatusCode::FOUND, "/atomicdb/contributors/");
+    }
+    redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&name)))
+}
+
 /// `user/<user>/workers/`: the bare table of every worker, for the
 /// profile's "Show all" (v1 `cache_page(30)`); an empty 404 without
 /// activity.
@@ -1403,6 +1414,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/method/", get(method))
         .route("/atomicdb/me/", get(me))
         .route("/atomicdb/user/{user}/queue/", get(user_queue_redirect))
+        .route("/atomicdb/user/", get(user_search))
         .route("/atomicdb/user/{user}/", get(contributor))
         .route("/atomicdb/user/{user}/workers/", get(contributor_workers))
         .route("/atomicdb/workers/", get(workers))
@@ -1844,6 +1856,13 @@ mod tests {
         let r = get(&app, "/atomicdb/user/torom/", &[]).await;
         assert_eq!(r.status(), StatusCode::FOUND, "another case goes to the real page");
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/Torom/");
+        // The header's user search.
+        let r = get(&app, "/atomicdb/user/?q=+torom+", &[]).await;
+        assert_eq!(r.status(), StatusCode::FOUND, "the search sends to the profile");
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/torom/");
+        let r = get(&app, "/atomicdb/user/?q=", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/contributors/", "an empty search lists everyone");
+        assert!(text(get(&app, "/atomicdb/clubs/", &[]).await).await.contains(r#"action="/atomicdb/user/""#), "every page has the search");
         assert_eq!(get(&app, "/atomicdb/user/nobody-at-all/", &[]).await.status(), StatusCode::NOT_FOUND);
         assert_eq!(get(&app, "/atomicdb/user/nobody-at-all/workers/", &[]).await.status(), StatusCode::NOT_FOUND);
         assert_eq!(get(&app, "/atomicdb/clubs/nope/", &[]).await.status(), StatusCode::NOT_FOUND);

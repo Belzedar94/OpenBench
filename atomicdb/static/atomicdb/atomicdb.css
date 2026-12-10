@@ -305,6 +305,21 @@ header nav a.nav-discord:hover {
   color: var(--ink);
 }
 
+/* Find a user from any page (rhaxier, 10-Dec-2026): Enter opens
+   /atomicdb/user/<name>/, whose lookup ignores case. */
+header nav .nav-user-search { display: inline-flex; margin: 0; }
+header nav .nav-user-search input {
+  width: 7.5rem;
+  padding: .2rem .45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: .82rem;
+}
+header nav .nav-user-search input:focus { width: 10rem; outline: none; border-color: var(--accent); }
+
 header nav a.nav-ext {
   display: inline-flex;
   align-items: center;
