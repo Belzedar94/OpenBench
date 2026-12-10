@@ -295,6 +295,15 @@ header nav .navsep {
   opacity: .45;
 }
 
+/* Two rows on wider screens (rhaxier, 10-Dec-2026): the site's own links on
+   the first, Donate / OpenBench / Discord always on a row of their own, so
+   the row break no longer depends on the window width.  The phone menu keeps
+   its stacked groups. */
+@media (min-width: 561px) {
+  header nav .navsep-ext { display: none; }
+  header nav .navgroup-ext { flex-basis: 100%; }
+}
+
 header nav a.nav-guide { color: var(--nav-guide); }
 header nav a.nav-openbench { color: var(--nav-openbench); }
 header nav a.nav-discord { color: var(--nav-discord); }
