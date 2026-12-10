@@ -545,7 +545,7 @@ impl StoreSite {
                 .and_then(|r| av2_view::explorer::route_from(v, r, route).ok())
                 .filter(|ids| ids.last() == Some(&id) && !route.is_empty());
             let lineage =
-                if explicit.is_none() { av2_view::lineage::line_to_root(v, id, av2_view::lineage::EXPLORER_LINE_PLIES) } else { None };
+                if explicit.is_none() { av2_view::lineage::best_line_to_root(v, id, av2_view::lineage::EXPLORER_LINE_PLIES) } else { None };
             let route_ids: Option<Vec<PosId>> = explicit.clone().or_else(|| {
                 let l = lineage.as_ref().filter(|l| l.from_root())?;
                 Some(std::iter::once(l.top).chain(l.steps.iter().map(|s| s.1)).collect())
