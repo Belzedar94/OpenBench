@@ -693,7 +693,7 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
     if on_line.is_empty() {
         on_line = st.reader.read(|g| {
             let Some(id) = g.lookup(&new.key.fingerprint()) else { return Vec::new() };
-            match av2_view::lineage::line_to_root(g, id, av2_view::lineage::EXPLORER_LINE_PLIES) {
+            match av2_view::lineage::best_line_to_root(g, id, av2_view::lineage::EXPLORER_LINE_PLIES) {
                 Some(l) if l.from_root() => l.line_keys().iter().filter_map(|k| Key::from_hex(k).ok()).collect(),
                 _ => Vec::new(),
             }

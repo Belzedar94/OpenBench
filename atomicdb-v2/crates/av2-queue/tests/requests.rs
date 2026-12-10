@@ -586,7 +586,11 @@ fn move_to_front() {
     assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[2], lift: false }), "moved");
     assert_eq!(h.t(a[2]).queue_seq, -2);
     assert_eq!(h.serve("w", 3), vec![a[2], a[1], a[0]]);
-    assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0], lift: false }), "not-yours", "a served request is no place");
+    assert_eq!(
+        h.status(Input::Bump { now: h.now, account: "a".into(), task: a[0], lift: false }),
+        "not-yours",
+        "a served request is no place"
+    );
 
     // The floor is the front of the LANE the row rides, not of its author.
     let mut h = H::new();

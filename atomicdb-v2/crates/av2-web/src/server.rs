@@ -65,12 +65,16 @@ pub struct Cached {
 
 #[derive(Default)]
 pub struct PageCache {
-    map: RwLock<HashMap<String, Arc<Cached>>>,
+    /// Each entry with whether it is a slow page (stale-while-revalidate).
+    map: RwLock<HashMap<String, (Arc<Cached>, bool)>>,
     rebuilding: Mutex<HashSet<String>>,
 }
 
 /// Entries kept before the cache is emptied (crude but bounded; explorer
-/// URLs carry routes, so the key space is open).
+/// URLs carry routes, so the key space is open).  A full cache drops the
+/// cheap pages only: the slow ones (home, roots, workers) stay, so a
+/// crawler walking the explorer never makes a visitor wait for their
+/// inline rebuild (10-Dec-2026: the home page took 10-21 s every ~15 min).
 const CACHE_MAX: usize = 20_000;
 
 /// How long an outdated copy of a slow page may be served while one thread
@@ -79,14 +83,17 @@ const STALE_MAX: Duration = Duration::from_secs(600);
 
 impl PageCache {
     fn get(&self, key: &str) -> Option<Arc<Cached>> {
-        self.map.read().ok()?.get(key).cloned()
+        self.map.read().ok()?.get(key).map(|(c, _)| c.clone())
     }
-    fn put(&self, key: String, c: Arc<Cached>) {
+    fn put(&self, key: String, c: Arc<Cached>, slow: bool) {
         if let Ok(mut m) = self.map.write() {
             if m.len() >= CACHE_MAX {
-                m.clear();
+                m.retain(|_, (_, s)| *s);
+                if m.len() >= CACHE_MAX / 2 {
+                    m.clear();
+                }
             }
-            m.insert(key, c);
+            m.insert(key, (c, slow));
         }
     }
     pub fn len(&self) -> usize {
@@ -371,7 +378,7 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
     let t = Instant::now();
     let c = Arc::new(build(state, p, version, status, &req.path, route.output));
     let build_ms = ms(t.elapsed());
-    state.cache.put(ckey, c.clone());
+    state.cache.put(ckey, c.clone(), route.policy == Policy::StaleWhileRevalidate);
     // A miss says where its time went (render: the site's reads and the
     // HTML; build: the shell and the brotli/gzip copies), so a slow page
     // can be located from a browser or curl without a profiler.
@@ -403,7 +410,7 @@ fn rebuild_in_background(state: &Shared, ckey: String, route: Route, req: Req, v
     let job = move || {
         let (p, status) = (route.render)(&st, &req);
         let c = Arc::new(build(&st, p, version, status, &req.path, route.output));
-        st.cache.put(ckey.clone(), c);
+        st.cache.put(ckey.clone(), c, true);
         if let Ok(mut r) = st.cache.rebuilding.lock() {
             r.remove(&ckey);
         }
@@ -1638,6 +1645,32 @@ mod tests {
     }
 
     const ROOT: &str = "b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879";
+
+    /// A full cache drops the cheap pages and keeps the slow ones.
+    #[test]
+    fn a_full_cache_keeps_the_slow_pages() {
+        let entry = || {
+            Arc::new(Cached {
+                version: 1,
+                built: Instant::now(),
+                rendered: None,
+                status: StatusCode::OK,
+                ctype: "text/html",
+                etag: String::new(),
+                raw: Bytes::new(),
+                br: Bytes::new(),
+                gz: Bytes::new(),
+            })
+        };
+        let cache = PageCache::default();
+        cache.put("home".into(), entry(), true);
+        for i in 0..CACHE_MAX {
+            cache.put(format!("explore/{i}"), entry(), false);
+        }
+        assert!(cache.get("home").is_some(), "the home page survives the overflow");
+        assert!(cache.get("explore/0").is_none(), "the cheap pages went");
+        assert_eq!(cache.len(), 2);
+    }
 
     /// A body rendered elsewhere (the API's request doors) in the shell.
     #[test]

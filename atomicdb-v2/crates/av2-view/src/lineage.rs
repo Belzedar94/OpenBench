@@ -226,6 +226,120 @@ pub fn line_to_root_with(g: &dyn GraphRead, id: PosId, max_plies: usize, lim: &L
     Some(Lineage { top_key: key_of(&nodes, top), top_fen: g.fen(top).unwrap_or_default(), top, capped, steps, keys })
 }
 
+// ------------------------------------------------------- best history
+
+/// The per-ply cost of [`best_line_to_root`], in centipawns: among equally
+/// accurate histories the shorter wins.
+pub const HISTORY_PLY_COST: i64 = 10;
+/// The cost of a move whose own value is unknown (an unsearched position).
+pub const HISTORY_UNKNOWN_COST: i64 = 200;
+
+/// A position's value from White's side, as the explorer headlines it
+/// (`roots::value_of`: a proven win is ±10,000, a draw 0).
+/// Read through the edge (`GraphRead::edge_core`), so an unsearched child
+/// valued only by the claim on its incoming edge counts as the explorer
+/// shows it.
+fn white_value(g: &dyn GraphRead, parent: PosId, e: &Edge) -> Option<i64> {
+    let c = g.edge_core(parent, e);
+    crate::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)).map(i64::from)
+}
+
+/// What playing the edge `e` out of `parent` cost the side that moved: the
+/// best value among `parent`'s valued children minus this one's, from the
+/// mover's side.
+fn move_cost(g: &dyn GraphRead, parent: PosId, e: &Edge, best: &mut HashMap<PosId, Option<i64>>, ebuf: &mut Vec<Edge>) -> i64 {
+    let sign = if g.core(parent).black_to_move() { -1 } else { 1 };
+    let top = *best.entry(parent).or_insert_with(|| {
+        ebuf.clear();
+        g.children(parent, ebuf);
+        ebuf.iter().filter_map(|c| white_value(g, parent, c)).map(|v| v * sign).max()
+    });
+    match (top, white_value(g, parent, e)) {
+        (Some(t), Some(v)) => (t - v * sign).max(0),
+        _ => HISTORY_UNKNOWN_COST,
+    }
+}
+
+/// The explorer's history of a position (jean_heibig, 10-Dec-2026): the
+/// line from the start position that loses the fewest centipawns, both
+/// sides summed, plus [`HISTORY_PLY_COST`] a ply.  A backward Dijkstra over
+/// the parents under the same ceilings as [`line_to_root`]; when it hits
+/// one, or the start position is out of reach, the breadth-first line
+/// stands, so the answer is never worse than before.
+pub fn best_line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
+    best_line_to_root_with(g, id, max_plies, &Limits::default())
+}
+
+/// [`best_line_to_root`] under explicit ceilings.
+pub fn best_line_to_root_with(g: &dyn GraphRead, id: PosId, max_plies: usize, lim: &Limits) -> Option<Lineage> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let fallback = || line_to_root_with(g, id, max_plies, lim);
+    let start_key = Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
+    let key_of = |p: PosId| g.fen(p).map(|f| Key::of_canonical_fen(&f).to_hex());
+    let own_key = key_of(id)?;
+    if own_key == start_key {
+        return fallback();
+    }
+    let max_plies = max_plies.min(LINEAGE_SEARCH_MAX_PLIES);
+    let mut keys: HashMap<PosId, String> = HashMap::from([(id, own_key)]);
+    let mut cost: HashMap<PosId, i64> = HashMap::from([(id, 0)]);
+    let mut toward: HashMap<PosId, (PosId, Move)> = HashMap::new();
+    let mut done: HashSet<PosId> = HashSet::new();
+    let mut best: HashMap<PosId, Option<i64>> = HashMap::new();
+    let mut heap = BinaryHeap::from([Reverse((0i64, 0usize, keys[&id].clone(), id))]);
+    let (mut pbuf, mut ebuf, mut cbuf) = (Vec::new(), Vec::new(), Vec::new());
+    let mut start: Option<PosId> = None;
+    while let Some(Reverse((c, n, k, u))) = heap.pop() {
+        if !done.insert(u) {
+            continue;
+        }
+        if k == start_key {
+            start = Some(u);
+            break;
+        }
+        if n >= max_plies {
+            continue;
+        }
+        pbuf.clear();
+        g.parents(u, &mut pbuf);
+        pbuf.sort();
+        pbuf.dedup();
+        for &p in pbuf.iter().take(lim.max_parents_per_child.max(1) * 4) {
+            if done.contains(&p) {
+                continue;
+            }
+            if !keys.contains_key(&p) {
+                if keys.len() >= lim.max_nodes {
+                    return fallback();
+                }
+                let Some(pk) = key_of(p) else { continue };
+                keys.insert(p, pk);
+            }
+            ebuf.clear();
+            g.children(p, &mut ebuf);
+            let Some(edge) = ebuf.iter().find(|e| e.child == u).cloned() else { continue };
+            let mv = edge.mv;
+            let nc = c + move_cost(g, p, &edge, &mut best, &mut cbuf) + HISTORY_PLY_COST;
+            if cost.get(&p).is_none_or(|&old| nc < old) {
+                cost.insert(p, nc);
+                toward.insert(p, (u, mv));
+                heap.push(Reverse((nc, n + 1, keys[&p].clone(), p)));
+            }
+        }
+    }
+    let Some(top) = start else { return fallback() };
+    let mut steps: Vec<(Move, PosId)> = Vec::new();
+    let mut cursor = top;
+    while cursor != id {
+        let &(child, mv) = toward.get(&cursor)?;
+        steps.push((mv, child));
+        cursor = child;
+    }
+    let step_keys = steps.iter().map(|(_, p)| keys[p].clone()).collect();
+    Some(Lineage { top_key: keys[&top].clone(), top_fen: g.fen(top).unwrap_or_default(), top, capped: false, steps, keys: step_keys })
+}
+
 // ---------------------------------------------------------------- labels
 
 /// `views.SAN_HEAD_PLIES`: a truncated breadcrumb keeps at most this many

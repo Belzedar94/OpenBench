@@ -109,7 +109,7 @@ fn workload(seed: u64, steps: usize) {
                 match rng.below(3) {
                     0 => Input::Withdraw { now: h.now, account: author, task: id },
                     1 => Input::Undo { now: h.now, account: author, task: id },
-                    _ => Input::Bump { now: h.now, account: author, task: id, lift: id % 2 == 0 },
+                    _ => Input::Bump { now: h.now, account: author, task: id, lift: id.is_multiple_of(2) },
                 }
             }
         } else if pick < 79 {

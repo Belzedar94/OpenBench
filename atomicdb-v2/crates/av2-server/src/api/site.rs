@@ -315,7 +315,7 @@ fn validated_route_for(st: &ApiState, raw: Option<&str>, key: &str) -> String {
 /// `_canonical_route(pos)`: the replayable route of the canonical line when
 /// it reaches the start position (with its prefix keys), else `None`.
 fn canonical_route(g: &dyn GraphRead, id: PosId) -> Option<PlayRoute> {
-    let l = av2_view::lineage::line_to_root(g, id, av2_view::lineage::EXPLORER_LINE_PLIES)?;
+    let l = av2_view::lineage::best_line_to_root(g, id, av2_view::lineage::EXPLORER_LINE_PLIES)?;
     if !l.from_root() {
         return None;
     }
