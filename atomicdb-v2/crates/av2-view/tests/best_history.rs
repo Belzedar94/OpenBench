@@ -7,8 +7,8 @@ use av2_model::PosId;
 use av2_rules::testkit::{Fixture, play};
 use av2_view::lineage::{best_line_to_root, line_to_root};
 
-/// 1. Nf3 Nf6 2. Nc3 and 1. Nc3 Nf6 2. Nf3 into the same position, the
-/// first moves valued `nf3` and `nc3` from White's side.
+/// `1. Nf3 Nf6 2. Nc3` and `1. Nc3 Nf6 2. Nf3` into the same position,
+/// the first moves valued `nf3` and `nc3` from White's side.
 fn two_orders(nf3: i16, nc3: i16) -> (Fixture, PosId) {
     let mut f = Fixture::new();
     let root = f.pos(&av2_chess::start_fen());
