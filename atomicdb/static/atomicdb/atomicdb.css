@@ -300,6 +300,9 @@ header nav .navsep {
    the row break no longer depends on the window width.  The phone menu keeps
    its stacked groups. */
 @media (min-width: 561px) {
+  /* One group for the site's links since 12-Dec-2026 (rhaxier): it wraps
+     inside itself on a narrow window instead of overflowing. */
+  header nav .navgroup { flex-wrap: wrap; }
   header nav .navsep-ext { display: none; }
   header nav .navgroup-ext { flex-basis: 100%; }
 }

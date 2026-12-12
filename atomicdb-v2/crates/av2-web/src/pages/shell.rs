@@ -222,8 +222,6 @@ const HEADER_START: &str = r##"<header>
     <span class="navgroup">
     <a href="/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/">Analyze</a>
     <a href="/atomicdb/roots/">Openings</a>
-    <a class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/" title="Run a worker and help solve atomic chess: what you need and how to start">Contribute</a>
-    </span><span class="navsep" aria-hidden="true"></span><span class="navgroup">
     <a href="/atomicdb/queue/">Queue</a>
     <a href="/atomicdb/contributors/">Contributors</a>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
@@ -232,7 +230,8 @@ const HEADER_START: &str = r##"<header>
 "##;
 
 /// The rest of the header after the approvers' moderation link's line.
-const HEADER_NAV_REST: &str = r##"    </span><span class="navsep navsep-ext" aria-hidden="true"></span><span class="navgroup navgroup-ext">
+const HEADER_NAV_REST: &str = r##"    <a class="nav-contribute identity-cta" href="/atomicdb/docs/contributing/" title="Run a worker and help solve atomic chess: what you need and how to start">Contribute</a>
+    </span><span class="navsep navsep-ext" aria-hidden="true"></span><span class="navgroup navgroup-ext">
     <a class="nav-ext nav-support" href="https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess" rel="noopener" title="AtomicDB runs on one rented server; the fundraiser keeps it online"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.3 3 4.5 6.7 4.5c2.1 0 3.6 1.1 4.6 2.6.3.4.9.4 1.2 0 1-1.5 2.5-2.6 4.6-2.6 3.7 0 5.8 3.8 4.3 7.2C19.5 16.4 12 21 12 21z"/></svg>Donate</a>
     <a class="nav-ext nav-openbench" href="/index/"><img src="/static/logo.svg" alt="" width="14" height="14">OpenBench</a>
     <a class="nav-ext nav-discord" href="https://discord.gg/YK4wZ3Xtpv" rel="noopener"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>Discord</a>
@@ -746,10 +745,12 @@ mod tests {
         let r = document(&meta, &Assets::default(), "", "");
         let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
         assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
-        assert!(anon.contains(">Fun</a>\n    \n    </span>"), "v1's empty line");
+        assert!(anon.contains(">Fun</a>\n    \n    <a class=\"nav-contribute"), "v1's empty line");
         let approver = Identity { suggestions_pending: Some(3), ..Identity::anonymous("/atomicdb/") };
         let page = r.with_identity(&approver);
-        assert!(page.contains(">Fun</a>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    </span>"));
+        assert!(
+            page.contains(">Fun</a>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    <a class=\"nav-contribute")
+        );
         let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
         assert!(r.with_identity(&none_waiting).contains(">Suggestions</a>"));
         // A page without the link never shows it.
@@ -779,11 +780,11 @@ mod tests {
         let v1 = [
             START_EXPLORE_URL,
             "/atomicdb/roots/",
-            "/atomicdb/docs/contributing/",
             "/atomicdb/queue/",
             "/atomicdb/contributors/",
             "/atomicdb/docs/",
             "/atomicdb/fun/",
+            "/atomicdb/docs/contributing/",
             "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
             "/index/",
             "https://discord.gg/YK4wZ3Xtpv",
@@ -793,7 +794,8 @@ mod tests {
     }
 
     /// arcg3, 7-Dec-2026: how to help was hard to find.  "Contribute" sits in
-    /// the first group, shaped as a button (the sign-up link's outline).
+    /// the first group, shaped as a button (the sign-up link's outline); since
+    /// 12-Dec-2026 (rhaxier) it closes the one row of the site's links.
     #[test]
     fn contribute_is_a_button_in_the_first_group() {
         let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
