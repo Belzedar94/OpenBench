@@ -226,19 +226,39 @@ fn only_a_completed_budget_that_reaches_the_request_skips() {
     assert!(!pending(&env, exact));
 }
 
-/// test_pv_verify.py::EnqueuePvVerificationTests::test_the_walk_descends_through_covered_ground_and_buys_below
+/// test_pv_verify.py::EnqueuePvVerificationTests::test_the_walk_descends_through_covered_ground_and_buys_below,
+/// changed 12-Dec-2026 (MoKy): an engine line is walked as shown, so a
+/// covered position no longer hands the walk to its own line.
 #[test]
-fn the_walk_descends_through_covered_ground_and_buys_below() {
+fn the_walk_keeps_to_the_shown_line_through_covered_ground() {
     let (mut g, root, mut env) = start();
     store(&mut g, root, json!([analysis(&["e2e4", "e7e5"], None)]));
     let after_e4 = after(&["e2e4"]);
     covered(&mut g, &after_e4, Some(&["c7c5", "g1f3"]), 512_000_000);
     let out = verify(&mut g, &mut env, root, "", 0);
-    assert_eq!(out.queued, 2);
+    assert_eq!(out.queued, 1);
     assert!(!pending(&env, id_of(&g, &after_e4)));
-    assert!(!tasks_of(&env, id_of(&g, &after_from(&after_e4, &["c7c5"]))).is_empty());
-    assert!(lookup(&g, &after_from(&after_e4, &["e7e5"])).is_none_or(|p| tasks_of(&env, p).is_empty()));
-    assert_eq!((out.line, out.covered_plies, out.mv.as_str()), (1, 1, "c7c5"));
+    assert!(!tasks_of(&env, id_of(&g, &after_from(&after_e4, &["e7e5"]))).is_empty());
+    assert!(lookup(&g, &after_from(&after_e4, &["c7c5"])).is_none_or(|p| tasks_of(&env, p).is_empty()));
+    assert_eq!((out.line, out.covered_plies, out.mv.as_str()), (1, 1, "e7e5"));
+}
+
+/// MoKy, 12-Dec-2026: a depth-30 line requests its first 7 moves only.
+#[test]
+fn an_engine_line_stops_where_its_depth_stops_covering() {
+    let (mut g, root, mut env) = start();
+    let long = ["g1f3", "g8f6", "b1c3", "b8c6", "e2e4", "e7e5", "d2d4", "d7d6", "f1b5", "c8d7"];
+    let raw = json!({"raw": "info depth 30 seldepth 41 multipv 1 score cp 42 nodes 1000 pv g1f3"});
+    store(&mut g, root, json!([analysis(&long, Some(raw))]));
+    let out = verify(&mut g, &mut env, root, "", 0);
+    assert_eq!((out.queued, out.plies), (7, 7));
+    let fens = line_fens(&long);
+    assert!(!tasks_of(&env, id_of(&g, &fens[6])).is_empty());
+    assert!(lookup(&g, &fens[7]).is_none());
+    assert_eq!(av2_landing::verify::line_plies(Some(30)), 7);
+    assert_eq!(av2_landing::verify::line_plies(Some(20)), 1);
+    assert_eq!(av2_landing::verify::line_plies(Some(60)), av2_landing::verify::PV_VERIFY_MAX_PLIES);
+    assert_eq!(av2_landing::verify::line_plies(None), av2_landing::verify::PV_VERIFY_MAX_PLIES);
 }
 
 /// test_pv_verify.py::EnqueuePvVerificationTests::test_a_line_covered_to_its_leaf_hands_the_click_to_the_next
@@ -274,7 +294,9 @@ fn with_every_line_covered_the_click_buys_nothing_and_says_so() {
 #[test]
 fn a_cycle_of_covered_lines_terminates() {
     let (mut g, root, mut env) = start();
-    store(&mut g, root, json!([analysis(&["g1f3"], None)]));
+    // Since 12-Dec-2026 the shown line itself carries the cycle: the walk
+    // keeps to it instead of following each position's own line.
+    store(&mut g, root, json!([analysis(&["g1f3", "g8f6", "f3g1", "f6g8"], None)]));
     let fens = line_fens(&["g1f3", "g8f6", "f3g1"]);
     for (fen, own) in fens.iter().zip([["g8f6"], ["f3g1"], ["f6g8"]]) {
         covered(&mut g, fen, Some(&own), 512_000_000);
@@ -616,7 +638,17 @@ fn the_pv_walk_closes_the_node_it_makes_on_its_solved_child() {
     assert_eq!((g.core(won).status(), g.core(won).closure()), (Status::WhiteWin, Closure::Terminal));
     let mut env = Env::new();
     let mut prep = av2_landing::verify::PreparedWalk::default();
-    av2_landing::verify::walk_pv_frontier(&mut g, &mut env, &mut prep, parent, &[json!("a6a5")], "").unwrap();
+    av2_landing::verify::walk_pv_frontier(
+        &mut g,
+        &mut env,
+        &mut prep,
+        parent,
+        &[json!("a6a5")],
+        "",
+        av2_landing::verify::PV_VERIFY_MAX_PLIES,
+        true,
+    )
+    .unwrap();
     let node = id_of(&g, &mate_in_one);
     let c = g.core(node);
     assert_eq!(
