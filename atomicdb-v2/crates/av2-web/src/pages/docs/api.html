@@ -27,6 +27,9 @@ reading and requesting work without an account.</p>
 <tr><td><code>POST /atomicdb/api/queue-bump/&lt;id&gt;/</code><br>
   <code>POST /atomicdb/api/queue-cancel/&lt;id&gt;/</code></td><td>Move one of
   your requests to the front, or withdraw it.</td></tr>
+<tr><td><code>POST /atomicdb/api/queue-clear/</code></td><td>Withdraw every
+  request of yours that is still waiting (the website's "Clear my queue").
+  Same credentials as the other script doors.</td></tr>
 <tr><td><code>GET /atomicdb/api/roots</code></td><td>The roots page (start
   position, first moves, named openings) as data.</td></tr>
 </table></div>
@@ -538,6 +541,14 @@ button does:</p>
   and <code>POST /atomicdb/api/queue-cancel/&lt;id&gt;/</code>, with the same
   credentials (form or JSON). <code>undo=1</code> on cancel restores the
   row.</li>
+<li><code>POST /atomicdb/api/queue-clear/</code>, with the same credentials,
+  withdraws all your waiting requests at once. It answers <code>200</code>
+  <code>{"status": "cleared", "cancelled": N, "handed_over": M}</code>, where
+  <code>handed_over</code> counts requests that stay queued under someone
+  else who also asked for them. If the clear stops part way it answers
+  <code>503</code> with <code>"status": "partial"</code>, the same counts,
+  <code>left</code> and a <code>Retry-After</code> header: call it again.
+  Requests already running are not touched.</li>
 <li>The profile-page buttons are separate, session-guarded routes.
   <strong>Withdraw</strong> (on the position and on every waiting row of your
   contributor page) and <strong>Clear my queue</strong> (at the foot of that

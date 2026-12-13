@@ -32,6 +32,7 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "request-children" | "request-children/" => request_children(st, req),
         "my-queue" | "my-queue/" => my_queue(st, req),
         "my-workers" | "my-workers/" => my_workers(st, req),
+        "queue-clear" | "queue-clear/" => queue_clear(st, req),
         _ => {
             if let Some(key) = p.strip_prefix("frontier/").and_then(|k| k.strip_suffix('/')).filter(|k| !k.is_empty() && !k.contains('/')) {
                 return Some(csrf(req).unwrap_or_else(|| frontier(st, key)));
@@ -865,6 +866,54 @@ fn queue_cancel(st: &ApiState, req: &Req, id: u64) -> Resp {
             Resp::json(200, &obj(vec![("status", Json::str(s))]))
         }
         Err(r) => r,
+    }
+}
+
+/// `POST /atomicdb/api/queue-clear/` (jean, 13-Dec-2026): the website's
+/// "Clear my queue" for scripts.  Same chunks as the site
+/// (`crate::queue_clear`), same answer: 200 `cleared` when nothing of the
+/// account waits any more, 503 `partial` with `Retry-After` otherwise.
+fn queue_clear(st: &ApiState, req: &Req) -> Resp {
+    if req.method != "POST" {
+        return Resp::error(405, "POST only");
+    }
+    let account = match script_account(st, req) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let mut refused: Option<Resp> = None;
+    let r = crate::queue_clear::clear_in_chunks(
+        &account,
+        av2_queue::CLEAR_CHUNK,
+        || st.now(),
+        |input| match st.write(PipelineInput::Queue(Box::new(input))) {
+            Ok(ack) => match ack.output {
+                PipelineOutput::Queue(o) => Ok(o),
+                other => Err(format!("unexpected writer output {other:?}")),
+            },
+            Err(resp) => {
+                refused.get_or_insert(resp);
+                Err("the writer refused the input".to_string())
+            }
+        },
+    );
+    let int = |n: u64| Json::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    match r {
+        Ok(r) if r.left == 0 => {
+            Resp::json(200, &obj(vec![("status", Json::str("cleared")), ("cancelled", int(r.withdrawn)), ("handed_over", int(r.handed))]))
+        }
+        Ok(r) => Resp::json(
+            503,
+            &obj(vec![
+                ("status", Json::str("partial")),
+                ("cancelled", int(r.withdrawn)),
+                ("handed_over", int(r.handed)),
+                ("left", int(r.left)),
+                ("error", Json::str(r.error.unwrap_or_default())),
+            ]),
+        )
+        .with_header("Retry-After", "2"),
+        Err(_) => refused.unwrap_or_else(|| Resp::error(503, "the writer is busy, try again")),
     }
 }
 
