@@ -23,6 +23,25 @@ use std::collections::BTreeMap;
 pub const PV_VERIFY_MAX_PLIES: usize = 16;
 /// `ingest.PV_VERIFY_MAX_LINES`.
 pub const PV_VERIFY_MAX_LINES: usize = 3;
+/// MoKy, 12-Dec-2026: an engine line is requested as shown, move by move,
+/// down to the last ply whose subtree its search still covered at this
+/// depth: a depth-30 line requests its first 7 moves (`30 - 24 + 1`).
+pub const PV_VERIFY_COVER_DEPTH: u64 = 24;
+
+/// How many moves of an engine line of search depth `depth` a click walks:
+/// `depth - PV_VERIFY_COVER_DEPTH + 1`, at least 1, at most
+/// [`PV_VERIFY_MAX_PLIES`]; a line without a depth walks the maximum.
+pub fn line_plies(depth: Option<u64>) -> usize {
+    match depth {
+        Some(d) => (d.saturating_sub(PV_VERIFY_COVER_DEPTH - 1) as usize).clamp(1, PV_VERIFY_MAX_PLIES),
+        None => PV_VERIFY_MAX_PLIES,
+    }
+}
+
+/// The search depth of one stored line (its `raw` info string).
+fn line_depth(line: &Value) -> Option<u64> {
+    crate::showcase::info_fields(line.get("raw")).get("depth").and_then(Value::as_u64)
+}
 
 fn last_analysis(g: &dyn GraphRead, id: PosId) -> Option<Value> {
     let ext = g.ext(id)?;
@@ -86,6 +105,9 @@ pub struct Candidate {
     pub number: usize,
     pub pv: Vec<Value>,
     pub from_tree: bool,
+    /// The most moves the walk takes: [`line_plies`] for an engine line,
+    /// [`PV_VERIFY_MAX_PLIES`] for a tree move.
+    pub max_plies: usize,
 }
 
 /// MPV-6.1 `_verify_candidates(pos)`.
@@ -100,11 +122,11 @@ pub fn verify_candidates(g: &dyn GraphRead, pos: PosId) -> Vec<Candidate> {
         if let Some(first) = pv[0].as_str() {
             taken.push(first.to_string());
         }
-        out.push(Candidate { number, pv: pv.clone(), from_tree: false });
+        out.push(Candidate { number, pv: pv.clone(), from_tree: false, max_plies: line_plies(line_depth(line)) });
     }
     let room = PV_VERIFY_MAX_LINES - out.len();
     for (offset, uci) in verify_tree_moves(g, pos, &taken).into_iter().take(room).enumerate() {
-        out.push(Candidate { number: slot + offset + 1, pv: vec![Value::String(uci)], from_tree: true });
+        out.push(Candidate { number: slot + offset + 1, pv: vec![Value::String(uci)], from_tree: true, max_plies: PV_VERIFY_MAX_PLIES });
     }
     out
 }
@@ -228,7 +250,12 @@ fn mark_verified(c: &mut WalkCounts, plies: usize) {
     }
 }
 
-/// MPV-6.4 `_walk_pv_frontier(pos, pv, requested_by, route)`.
+/// MPV-6.4 `_walk_pv_frontier(pos, pv, requested_by, route)`, at most
+/// `max_plies` moves.  With `follow_own` a covered position hands the walk
+/// to its own line (v1, kept for a tree move, whose line is one move long);
+/// without it the walk keeps to `pv` as written (an engine line, MoKy
+/// 12-Dec-2026).
+#[allow(clippy::too_many_arguments)]
 pub fn walk_pv_frontier(
     g: &mut dyn GraphWrite,
     env: &mut dyn WalkEnv,
@@ -236,6 +263,8 @@ pub fn walk_pv_frontier(
     pos: PosId,
     pv: &[Value],
     route: &str,
+    max_plies: usize,
+    follow_own: bool,
 ) -> Result<WalkCounts, RulesError> {
     let cfg = LinkConfig::default();
     let mut counts = WalkCounts::default();
@@ -246,7 +275,7 @@ pub fn walk_pv_frontier(
     // At `pos` the caller chose the line: its own analysis does not speak.
     let mut trust_own = false;
     let mut walked_route = route.to_string();
-    while plies < PV_VERIFY_MAX_PLIES {
+    while plies < max_plies {
         let Some(fen) = g.fen(node) else { break };
         let legal = prepared.legal(&fen)?;
         let own = if trust_own { own_pv(&*g, node) } else { None };
@@ -276,7 +305,7 @@ pub fn walk_pv_frontier(
             continue;
         }
         let (state, budget) = env.buy(&*g, child, &walked_route);
-        trust_own = state == Buy::Covered;
+        trust_own = follow_own && state == Buy::Covered;
         match state {
             Buy::Covered => mark_verified(&mut counts, plies),
             Buy::InFlight => counts.in_flight += 1,
@@ -332,7 +361,7 @@ pub fn enqueue_pv_verification(
     let (mut covered, mut walked, mut tried) = (0, 0, 0);
     for c in &candidates {
         tried += 1;
-        let w = walk_pv_frontier(g, env, prepared, pos, &c.pv, route)?;
+        let w = walk_pv_frontier(g, env, prepared, pos, &c.pv, route, c.max_plies, c.from_tree)?;
         covered = covered.max(w.covered_plies);
         walked = walked.max(w.plies);
         if w.queued > 0 || w.in_flight > 0 {
