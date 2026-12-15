@@ -73,9 +73,16 @@ on a land thread.
   `PROVARI`. The goal is the win for the side to move.
 - A proof whose `attacker` field names the side not to move is accepted
   only if it matches the node's status.
-- The mate distance is `M<=moves`. Like every mate on the site, it is the
-  shortest proven mate, an upper bound and not an exact DTM. A later proof
-  with a lower bound replaces it.
+- With `tablebases = 0` the mate distance is `M<=moves`. Like every mate on
+  the site, it is the shortest proven mate, an upper bound and not an exact
+  DTM. A later proof with a lower bound replaces it.
+- With `tablebases > 0` the proof is a proven win **without** a mate
+  distance. provari counts a winning WDL leaf as length zero, so `moves` does
+  not bound the mate there (a proof rooted at a tablebase win can even have
+  `moves = 0`). It closes like a TB closure today: a win, no `M<=N`, and it
+  never feeds a mate distance up the tree.
+- Display: the usual `M<=N` with the MATE_PV text, nothing special (decided
+  by jean, 15-Dec). Tablebase-assisted proofs show as a win, not a mate count.
 - The `.pvr` bytes are stored (they are small) so a re-check
   (CMD-3 `verify_certificate`) can replay them after a movegen change.
 - If the node already holds a mate closure with a lower bound, the proof is
@@ -87,8 +94,13 @@ on a land thread.
 - API: `POST /atomicdb/api/proof` (multipart file, plus the FEN or the
   position key). The answer is `accepted`, with the bound, or `rejected`,
   with the checker's reason.
-- One check at a time per account, and at most 20 uploads per hour. A
-  rejected proof costs a slot like an accepted one.
+- Any signed-in account may upload (decided by jean, 15-Dec); the check is
+  the trust. Untrusted accounts: one check at a time and at most 20 uploads
+  per hour. Trusted and staff accounts (`trust.rs`): two at a time and at
+  most 100 per hour. A rejected proof costs a slot like an accepted one.
+- A proof for a position not yet in the tree creates the node (decided by
+  jean, 15-Dec), attached the same way a manual request attaches a new
+  position, then closes it.
 
 ## Rollout
 
@@ -101,11 +113,9 @@ on a land thread.
    positions.
 4. Announce on Discord before the API door opens (public API change).
 
-## Open questions
+## Decisions (jean, 15-Dec-2026)
 
-1. Should a proven-by-provari mate look different on the page (for
-   example "M≤84, provari proof") from an engine PV mate?
-2. Should a proof for a position not yet in the tree create the node, or
-   only close existing nodes?
-3. Any signed-in account may upload (proposed above, since the check is the
-   trust), or only trusted accounts at first?
+1. Display: plain `M<=N` with MATE_PV text, like any mate; tablebase-assisted
+   proofs give no bound (see "What the tree gets").
+2. A proof for a position not in the tree creates the node.
+3. Every signed-in account may upload; trusted accounts get higher limits.
