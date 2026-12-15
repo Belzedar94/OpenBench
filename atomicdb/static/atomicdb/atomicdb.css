@@ -3900,6 +3900,14 @@ html[data-board="custom"] cg-board {
 .backlog-adopt button:hover { background: var(--accent); color: var(--bg); }
 .backlog-sub { margin-top: .2rem; font-size: .85rem; }
 .backlog-sub select, .backlog-sub span { font: inherit; margin-right: .3rem; }
+/* The batch size picker next to Subscribe, drawn like the buttons beside it
+   instead of the browser's own grey box (cz_eclipsia, 15-Dec-2026). */
+.backlog-sub select {
+  padding: .2rem .4rem; border: 1px solid var(--accent); border-radius: 4px;
+  background: var(--canvas); color: var(--ink); font-size: .85rem;
+  cursor: pointer;
+}
+.backlog-sub select:hover { border-color: var(--ink); }
 .backlog-subs li { margin-bottom: .3rem; }
 @media (max-width: 640px) {
   .backlog-adopt { white-space: normal; }
