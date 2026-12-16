@@ -402,6 +402,11 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       }
       if (node.textContent !== shown) node.textContent = shown;
     });
+    // A proven result (M3, -TB win) carries its label from White's side.
+    Array.prototype.forEach.call(document.querySelectorAll(".ev-proven[data-white]"), function (node) {
+      var label = node.getAttribute(white ? "data-white" : "data-orig");
+      if (label && node.textContent !== label) node.textContent = label;
+    });
     if (white) {
       root.dataset.eval = "white";
     } else {
@@ -718,6 +723,14 @@ pub fn play_param(route: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// midbored, 16-Dec-2026: the Pawns setting turns the proven labels
+    /// (M3, -TB win) to White's side with the cp, and back.
+    #[test]
+    fn the_eval_setting_turns_proven_labels() {
+        assert!(FOOTER.contains("querySelectorAll(\".ev-proven[data-white]\")"));
+        assert!(FOOTER.contains("node.getAttribute(white ? \"data-white\" : \"data-orig\")"));
+    }
 
     #[test]
     fn escapes() {
