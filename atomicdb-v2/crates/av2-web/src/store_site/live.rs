@@ -741,7 +741,7 @@ impl StoreSite {
         let now = now_ms();
         let cat = self.names.as_ref().map(|n| n());
         let names = cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames);
-        let leased = {
+        let (leased, on) = {
             let Ok(q) = queue.read() else { return (vec![], vec![]) };
             let mut live: Vec<(&String, &av2_queue::Ping)> =
                 q.state.pings().filter(|(_, p)| p.last_seen >= now - LIVE_MS).map(|((m, _), p)| (m, p)).collect();
@@ -773,7 +773,9 @@ impl StoreSite {
                 machines.insert(t.machine.clone());
             }
             leased.truncate(ANALYZING_SHOWN);
-            leased
+            // The machine with its account when the name does not carry it.
+            let on: Vec<String> = leased.iter().map(|t| av2_queue::machine_label(&t.machine, q.state.lease_account(t))).collect();
+            (leased, on)
         };
         let leased_pos: HashSet<u64> = leased.iter().map(|t| t.pos).collect();
         let top = self.up_next_ids(&leased_pos);
@@ -796,7 +798,8 @@ impl StoreSite {
         self.reader.read(|v| {
             let analyzing = leased
                 .iter()
-                .map(|t| {
+                .zip(&on)
+                .map(|(t, on)| {
                     let key = key_of(v, t.pos);
                     let l = label(v, &key, &t.route, "start position", names);
                     FeedRow {
@@ -807,7 +810,7 @@ impl StoreSite {
                         source: Some(t.source.v1().to_string()),
                         opening: (!l.opening.is_empty()).then_some(l.opening),
                         budget: Some(t.budget),
-                        machine: Some(t.machine.clone()),
+                        machine: Some(on.clone()),
                     }
                 })
                 .collect();

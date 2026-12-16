@@ -473,6 +473,48 @@ pub fn machine_base(machine: &str) -> &str {
     machine.split('#').next().unwrap_or("")
 }
 
+/// A worker as the pages name it (math_god, 16-Dec-2026): the machine name,
+/// with its account in brackets when the name does not already start with it.
+/// The stock worker names its machines `<account>-<host>-atomicdb#<slot>`, so
+/// those read as before; a machine named anything else (`cascade`) reads
+/// `cascade (gannet)`, as the workers page already groups it.
+pub fn machine_label(machine: &str, account: Option<&str>) -> String {
+    match account.filter(|a| !a.is_empty()) {
+        Some(a) if !names_account(machine, a) => format!("{machine} ({a})"),
+        _ => machine.to_string(),
+    }
+}
+
+/// `machine` is the account's own name, or starts with it then `-` or `#`
+/// (a worker without a machine name is named after its account, Q-2.13).
+fn names_account(machine: &str, account: &str) -> bool {
+    match machine.get(..account.len()) {
+        Some(head) if iequal(head, account) => {
+            let rest = &machine[account.len()..];
+            rest.is_empty() || rest.starts_with('-') || rest.starts_with('#')
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod machine_label_tests {
+    use super::machine_label;
+
+    #[test]
+    fn the_account_joins_a_name_that_does_not_carry_it() {
+        assert_eq!(machine_label("cascade", Some("gannet")), "cascade (gannet)");
+        assert_eq!(machine_label("BManBJ-Sina-atomicdb#3", Some("BManBJ")), "BManBJ-Sina-atomicdb#3");
+        assert_eq!(machine_label("bmanbj-Sina-atomicdb#3", Some("BManBJ")), "bmanbj-Sina-atomicdb#3");
+        assert_eq!(machine_label("gannetbox", Some("gannet")), "gannetbox (gannet)");
+        assert_eq!(machine_label("gannet", Some("gannet")), "gannet");
+        assert_eq!(machine_label("gannet#2", Some("gannet")), "gannet#2");
+        assert_eq!(machine_label("box#1", None), "box#1");
+        assert_eq!(machine_label("box#1", Some("")), "box#1");
+        assert_eq!(machine_label("é", Some("ab")), "é (ab)");
+    }
+}
+
 /// Python `str.lower()` equality, as `__iexact` (ASCII and Unicode simple case).
 pub fn iequal(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
