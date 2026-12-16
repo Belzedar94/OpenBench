@@ -39,6 +39,23 @@ in_quiet_window && die "inside a quiet window ($AV2_QUIET_WINDOWS UTC): not star
 exec 9>/run/lock/atomicdb-v2-backup.lock
 flock -n 9 || die "another backup is running"
 
+# With AV2_BACKUP_PRUNE_FIRST=1, make room before copying: keep only the
+# newest AV2_BACKUP_KEEP-1 local copies, so the disk never holds KEEP+1
+# copies at once.  Each copy is ~200G and grows ~11G/day; on 16-Dec-2026 the
+# peak with two copies left 84G free.  Restic still holds meta.sqlite daily
+# and the graph weekly while the new copy is written.
+if [ "${AV2_BACKUP_PRUNE_FIRST:-0}" = 1 ]; then
+  keep_before=$(( ${AV2_BACKUP_KEEP:-2} - 1 ))
+  mapfile -t copies < <(find "$AV2_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'graph-*' | sort)
+  n=${#copies[@]}
+  if [ "$n" -gt "$keep_before" ]; then
+    for old in "${copies[@]:0:$((n - keep_before))}"; do
+      log "making room: deleting old local copy $old before the new one"
+      rm -rf --one-file-system "$old"
+    done
+  fi
+fi
+
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="graph-$stamp"
 log "graph copy $name"
