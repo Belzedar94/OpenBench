@@ -321,6 +321,22 @@ impl QueueState {
     pub fn pings(&self) -> impl Iterator<Item = (&(String, String), &Ping)> {
         self.pings.iter()
     }
+    /// The account whose worker holds a leased task: the ping of its machine
+    /// that names the task as its current one, else the only account with a
+    /// ping under that machine name.  `None` when unknown or ambiguous (two
+    /// accounts may use the same machine name).
+    pub fn lease_account(&self, t: &Task) -> Option<&str> {
+        if t.machine.is_empty() {
+            return None;
+        }
+        let rows = || self.pings.range((t.machine.clone(), String::new())..).take_while(|((m, _), _)| *m == t.machine);
+        if let Some(((_, user), _)) = rows().find(|(_, p)| p.current_task == Some(t.id)) {
+            return Some(user.as_str());
+        }
+        let mut users = rows().map(|((_, u), _)| u.as_str());
+        let first = users.next()?;
+        users.next().is_none().then_some(first)
+    }
     pub fn pref(&self, account: &str) -> Pref {
         self.prefs.get(account).cloned().unwrap_or_default()
     }
@@ -1151,4 +1167,36 @@ fn irregular(t: &Task) -> bool {
 /// Fair-share window order inside a partition (Q-5.6).
 pub(crate) fn window_key(t: &Task) -> (u8, bool, i64, u64) {
     (if t.state == TState::Leased { 0 } else { 1 }, t.background, t.queue_seq, t.id)
+}
+
+#[cfg(test)]
+mod lease_account_tests {
+    use super::QueueState;
+    use crate::model::{Ping, TState, Task};
+
+    /// math_god, 16-Dec-2026: the account behind a leased task, for the
+    /// pages' "Searching now on ..." lines.
+    #[test]
+    fn the_account_of_a_lease() {
+        let mut q = QueueState::default();
+        let lease = |id: u64, machine: &str| {
+            let mut t = Task::new(id, id, 0, 128_000_000, 0);
+            t.state = TState::Leased;
+            t.machine = machine.into();
+            t
+        };
+        q.import_ping("cascade", "gannet", Ping { current_task: Some(1), ..Default::default() });
+        // Two accounts under one machine name: the one naming the task wins.
+        q.import_ping("box", "amy", Ping { current_task: Some(2), ..Default::default() });
+        q.import_ping("box", "bob", Ping::default());
+        q.import_ping("solo", "cid", Ping::default());
+        assert_eq!(q.lease_account(&lease(1, "cascade")), Some("gannet"));
+        assert_eq!(q.lease_account(&lease(2, "box")), Some("amy"));
+        assert_eq!(q.lease_account(&lease(3, "box")), None, "ambiguous");
+        assert_eq!(q.lease_account(&lease(4, "solo")), Some("cid"), "the only account with that name");
+        assert_eq!(q.lease_account(&lease(5, "nowhere")), None);
+        assert_eq!(q.lease_account(&lease(6, "")), None);
+        // A machine name that is a prefix of another is not that machine.
+        assert_eq!(q.lease_account(&lease(7, "bo")), None);
+    }
 }

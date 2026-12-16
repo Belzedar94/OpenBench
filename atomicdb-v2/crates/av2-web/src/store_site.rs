@@ -650,7 +650,11 @@ impl StoreSite {
                 .leased
                 .iter()
                 .map(|t| ProfileTask {
-                    machine: t.machine.clone(),
+                    // With its account when the name does not carry it.
+                    machine: av2_queue::machine_label(
+                        &t.machine,
+                        q.as_ref().and_then(|q| q.state.task(t.id).and_then(|task| q.state.lease_account(task))),
+                    ),
                     since: ago(t.leased_at),
                     quiet: t.quiet(now_ms),
                     eta_secs: q.as_ref().and_then(|q| q.state.task(t.id).and_then(|task| q.state.run_estimate(task, now_ms))),
@@ -1084,7 +1088,8 @@ impl SiteRead for StoreSite {
                                 .run_estimate(t, now_ms())
                                 .map(|s| format!(" \u{b7} est. {} left", crate::format::eta(Some(s))))
                                 .unwrap_or_default();
-                            LiveRequest { text: format!("Searching now on {m} \u{b7} {nodes} nodes{left}"), chip: "hot".into() }
+                            let on = av2_queue::machine_label(m, q.lease_account(t));
+                            LiveRequest { text: format!("Searching now on {on} \u{b7} {nodes} nodes{left}"), chip: "hot".into() }
                         }
                         _ => LiveRequest { text: format!("Waiting for a worker \u{b7} {nodes} nodes"), chip: "cold".into() },
                     }
@@ -1966,8 +1971,12 @@ mod tests {
         // machine's tokenless lease.
         let (analyzing, upnext) = site.home_feeds();
         let got: Vec<(&str, &str)> = analyzing.iter().map(|f| (f.machine.as_deref().unwrap(), f.source.as_deref().unwrap())).collect();
-        assert_eq!(got, [("box#2", "USER"), ("old", "AUTO")]);
+        // math_god, 16-Dec-2026: a machine name without its account gets it.
+        assert_eq!(got, [("box#2 (eve)", "USER"), ("old (Bob)", "AUTO")]);
         assert_eq!((analyzing[0].san.as_str(), analyzing[0].budget), ("1. Nf3", Some(512_000_000)));
+        // The explorer's live line names the account the same way.
+        let live = site.live_request(&key_hex(&reader, kid(&k, "g1f3"))).expect("a live request");
+        assert!(live.text.starts_with("Searching now on box#2 (eve) \u{b7} 512.0M nodes"), "{}", live.text);
         // Up next: the stored priority, open, not a tombstone, not leased;
         // the rest at 0 by id.
         let keys: Vec<String> = upnext.iter().map(|f| f.key.clone()).collect();
