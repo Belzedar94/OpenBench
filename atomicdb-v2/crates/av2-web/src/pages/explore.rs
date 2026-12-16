@@ -113,15 +113,26 @@ fn backed_title(b: Backed, own: Option<(i32, u64)>) -> String {
 
 fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> impl IntoView + use<> {
     let win_here = r.status == win;
-    let mate = r.mate_plies.filter(|_| r.status.is_closed() && r.status != Status::Draw).map(|p| mate_str(p, win_here));
+    // midbored, 16-Dec-2026: a proven result carries its label from White's
+    // side too (`data-white`), so the Pawns setting turns it like the cp.
+    let white_wins = r.status == Status::WhiteWin;
+    let mate_plies = r.mate_plies.filter(|_| r.status.is_closed() && r.status != Status::Draw);
+    let mate = mate_plies.map(|p| mate_str(p, win_here));
+    let mate_white = mate_plies.map(|p| mate_str(p, white_wins));
     let wdl = row_wdl(r, win).map(|w| wdl_view(w, stm));
-    let undistanced = (mate.is_none() && r.status.is_closed() && r.status != Status::Draw)
-        .then(|| undistanced_str(r.closure.as_deref() == Some("TB"), win_here));
+    let tb = r.closure.as_deref() == Some("TB");
+    let undistanced =
+        (mate.is_none() && r.status.is_closed() && r.status != Status::Draw).then(|| undistanced_str(tb, win_here));
     let value = match (&mate, r.score) {
-        (Some(m), _) => view! { <strong>{m.clone()}</strong> }.into_any(),
+        (Some(m), _) => {
+            let w = mate_white.clone().unwrap_or_default();
+            view! { <strong class="ev-proven" data-orig=m.clone() data-white=w>{m.clone()}</strong> }.into_any()
+        }
         (None, _) if undistanced.is_some() => {
             let (label, title) = undistanced.clone().unwrap_or_default();
-            view! { <strong title=title>{label}</strong> }.into_any()
+            let w = undistanced_str(tb, white_wins).0;
+            let orig = label.clone();
+            view! { <strong class="ev-proven" title=title data-orig=orig data-white=w>{label}</strong> }.into_any()
         }
         (None, Some(s)) => {
             let ev = view! { <span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span> };
@@ -936,6 +947,32 @@ mod row_chip_tests {
         let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
+    }
+
+    /// midbored, 16-Dec-2026: a proven row's label is from the side to move,
+    /// like the cp, and also carries its label from White's side for the
+    /// Pawns setting, which turns the cp to White's side.
+    #[test]
+    fn proven_labels_also_carry_whites_side() {
+        let r = ChildRow {
+            uci: "e7e5".into(),
+            san: "e5".into(),
+            key: "k".into(),
+            status: Status::BlackWin,
+            mate_plies: Some(5),
+            closure: Some("MATE_PV".into()),
+            ..Default::default()
+        };
+        // Black to move and Black wins: M3 for the side to move, -M3 for White.
+        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], false).to_html();
+        assert!(html.contains("data-orig=\"M3\" data-white=\"-M3\" class=\"ev-proven\">M3</strong>"), "{html}");
+        // White to move and Black wins: both read -M3.
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
+        assert!(html.contains("data-orig=\"-M3\" data-white=\"-M3\" class=\"ev-proven\">-M3</strong>"), "{html}");
+        // Black to move, a tablebase win for White without a distance.
+        let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
+        let html = tree_row(tb, Status::BlackWin, "b", &[], false).to_html();
+        assert!(html.contains("data-orig=\"-TB win\" data-white=\"TB win\"") && html.contains(">-TB win</strong>"), "{html}");
     }
 }
 
