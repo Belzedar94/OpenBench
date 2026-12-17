@@ -22,4 +22,6 @@ ExecStart=/opt/atomicdb-v2/current/deploy/scripts/backup.sh
 Nice=10
 IOSchedulingClass=idle
 MemoryMax=2G
-TimeoutStartSec=4h
+# A daily graph ship (AV2_BACKUP_KEEP=0) plus the meta copy took 3h59m on
+# 17-Dec-2026 with a weekly graph ship: leave room.
+TimeoutStartSec=7h
