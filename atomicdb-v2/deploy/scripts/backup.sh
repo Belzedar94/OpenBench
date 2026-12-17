@@ -18,10 +18,20 @@
 #      history survives after v1's own backups age out;
 #   6. local graph copies beyond $AV2_BACKUP_KEEP deleted (oldest first).
 #
-# Retention in the repository is offsite_backup.sh's daily
-# `forget --prune --keep-daily 7 --keep-weekly 4`, which groups by host and
-# paths and so covers these snapshots too.  The archive is the system of
-# record: every snapshot holds all of it, and it only grows.
+# With AV2_BACKUP_KEEP=0 no copy stays on the local disk (17-Dec-2026, the
+# owner's call: the copy lives on the Storage Box).  The graph copy is shipped
+# every day, its graph/ and log/ are deleted as soon as restic has them, and
+# only then is meta.sqlite copied, shipped and deleted, so the disk holds at
+# most the larger of the two at a time.  backup.json stays as the record.
+# If a ship fails the script stops with the local copy still there.
+#
+# Retention: the graph and meta snapshots live under a new path every day
+# (graph-<stamp>/), and offsite_backup.sh's `forget` groups by host and paths,
+# so it would keep each of them for ever.  backup.sh therefore forgets its
+# own av2-graph and av2-meta snapshots grouped by tag
+# (AV2_RESTIC_GRAPH_KEEP / AV2_RESTIC_META_KEEP); offsite_backup.sh's daily
+# `--prune` frees the data.  The archive is the system of record: every
+# snapshot holds all of it, and it only grows.
 #
 #   backup.sh [--ship-graph] [--no-restic]
 set -euo pipefail
@@ -44,8 +54,19 @@ flock -n 9 || die "another backup is running"
 # copies at once.  Each copy is ~200G and grows ~11G/day; on 16-Dec-2026 the
 # peak with two copies left 84G free.  Restic still holds meta.sqlite daily
 # and the graph weekly while the new copy is written.
+keep=${AV2_BACKUP_KEEP:-2}
+# KEEP=0 means "no local copy": only with restic, or the copy would be lost.
+offsite=0
+if [ "$keep" = 0 ]; then
+  [ "$restic" = 1 ] || die "AV2_BACKUP_KEEP=0 needs restic: the copy would not be kept anywhere"
+  offsite=1
+fi
+# Directories kept at the end: with offsite=1 the newest one only holds
+# backup.json, as the record of the last copy.
+keep_dirs=$keep; [ "$offsite" = 1 ] && keep_dirs=1
+
 if [ "${AV2_BACKUP_PRUNE_FIRST:-0}" = 1 ]; then
-  keep_before=$(( ${AV2_BACKUP_KEEP:-2} - 1 ))
+  keep_before=$(( keep - 1 )); [ "$keep_before" -lt 0 ] && keep_before=0
   mapfile -t copies < <(find "$AV2_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'graph-*' | sort)
   n=${#copies[@]}
   if [ "$n" -gt "$keep_before" ]; then
@@ -65,9 +86,54 @@ dest=$(json_get dest < "/tmp/av2-backup-$stamp.json")
 mv "/tmp/av2-backup-$stamp.json" "$dest/backup.json"
 log "graph copy done: $(tr -d '\n' < "$dest/backup.json")"
 
+# restic with the same sftp command as R() in restic_env.sh: R() is a shell
+# function, so nice/ionice cannot exec it (first nightly run on production, 1-Dec).
+ship() {  # ship TAG... -- PATH
+  local tags=() a
+  while [ "$1" != -- ]; do tags+=(--tag "$1"); shift; done; shift
+  nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet "${tags[@]}" \
+    --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$@"
+}
+# Retention of one tag, grouped by tag (each day's path is new, see the top).
+# Not fatal: offsite_backup.sh may hold the lock; the next night forgets.
+forget_tag() {  # forget_tag TAG POLICY
+  # shellcheck disable=SC2086
+  nice -n 10 restic -o sftp.command="$SFTP_CMD" forget --quiet --tag "$1" --group-by host,tags $2 \
+    || log "restic forget --tag $1 failed (left for the next night)"
+}
+
+if [ "$restic" = 1 ]; then
+  # shellcheck disable=SC1090
+  . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
+  if [ -d "$AV2_DB/archive" ]; then
+    log "restic: facts archive"
+    ship av2-archive -- "$AV2_DB/archive"
+  fi
+  last_ship="$AV2_BACKUP_ROOT/.last-graph-ship"
+  due=$ship_graph
+  [ "$offsite" = 1 ] && due=1
+  if [ "$due" = 0 ]; then
+    if [ ! -f "$last_ship" ] || [ $(( ($(date +%s) - $(stat -c %Y "$last_ship")) / 86400 )) -ge "${AV2_RESTIC_GRAPH_EVERY_DAYS:-7}" ]; then
+      due=1
+    fi
+  fi
+  if [ "$due" = 1 ]; then
+    log "restic: graph copy $name"
+    ship av2-graph -- "$dest"
+    touch "$last_ship"
+    forget_tag av2-graph "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
+  fi
+  if [ "$offsite" = 1 ]; then
+    log "the graph copy is on the Storage Box: deleting its local graph/ and log/"
+    rm -rf --one-file-system "$dest/graph" "$dest/log"
+  fi
+fi
+
 # The projection, consistent while the projector writes (SQLite online backup,
 # WAL included).  It can be rebuilt from the v1 export + the archive
 # (projection.md 6), but that takes hours: the copy is the fast path.
+# Copied after the graph is shipped, so with offsite=1 the two copies never
+# share the disk.
 if [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
   python3 - "$AV2_META" "$dest/meta.sqlite" <<'EOF'
 import sqlite3, sys
@@ -83,35 +149,14 @@ EOF
   log "meta.sqlite copied ($(stat -c %s "$dest/meta.sqlite") bytes)"
 fi
 
-if [ "$restic" = 1 ]; then
-  # shellcheck disable=SC1090
-  . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
-  # R() in restic_env.sh is a shell function: nice/ionice cannot exec it, so call
-  # restic with the same sftp command (first nightly run on production, 1-Dec).
-  if [ -d "$AV2_DB/archive" ]; then
-    log "restic: facts archive"
-    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-archive \
-      --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_DB/archive"
-  fi
-  last_ship="$AV2_BACKUP_ROOT/.last-graph-ship"
-  due=$ship_graph
-  if [ "$due" = 0 ]; then
-    if [ ! -f "$last_ship" ] || [ $(( ($(date +%s) - $(stat -c %Y "$last_ship")) / 86400 )) -ge "${AV2_RESTIC_GRAPH_EVERY_DAYS:-7}" ]; then
-      due=1
-    fi
-  fi
-  if [ "$due" = 1 ]; then
-    log "restic: graph copy $name"
-    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-graph \
-      --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest"
-    touch "$last_ship"
-  fi
-fi
-
 if [ "$restic" = 1 ] && [ -f "$dest/meta.sqlite" ]; then
   log "restic: meta.sqlite"
-  nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-meta \
-    --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$dest/meta.sqlite"
+  ship av2-meta -- "$dest/meta.sqlite"
+  forget_tag av2-meta "${AV2_RESTIC_META_KEEP:---keep-daily 7 --keep-weekly 4}"
+  if [ "$offsite" = 1 ]; then
+    log "meta.sqlite is on the Storage Box: deleting the local copy"
+    rm -f "$dest/meta.sqlite"
+  fi
 fi
 # The v1 export of the migration, once (and again only if its listing changes).
 if [ "$restic" = 1 ] && [ -n "${AV2_V1_EXPORT:-}" ] && [ -d "$AV2_V1_EXPORT" ]; then
@@ -119,20 +164,21 @@ if [ "$restic" = 1 ] && [ -n "${AV2_V1_EXPORT:-}" ] && [ -d "$AV2_V1_EXPORT" ]; 
   listing=$(cd "$AV2_V1_EXPORT" && find . -type f -printf '%p %s %T@\n' | sort | sha256sum | cut -c1-64)
   if [ "$(cut -d' ' -f1 "$mark" 2>/dev/null)" != "$listing" ]; then
     log "restic: the v1 export $AV2_V1_EXPORT (once)"
-    nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet --tag av2-v1-export --tag av2-keep \
-      --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_V1_EXPORT"
+    ship av2-v1-export av2-keep -- "$AV2_V1_EXPORT"
     echo "$listing $(date -u +%FT%TZ)" > "$mark"
   fi
 fi
 
-# Keep the newest AV2_BACKUP_KEEP local copies.
-keep=${AV2_BACKUP_KEEP:-2}
+# Keep the newest AV2_BACKUP_KEEP local copies (one record directory with
+# KEEP=0).
 mapfile -t copies < <(find "$AV2_BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'graph-*' | sort)
 n=${#copies[@]}
-if [ "$n" -gt "$keep" ]; then
-  for old in "${copies[@]:0:$((n - keep))}"; do
+if [ "$n" -gt "$keep_dirs" ]; then
+  for old in "${copies[@]:0:$((n - keep_dirs))}"; do
     log "deleting old local copy $old"
     rm -rf --one-file-system "$old"
   done
 fi
+# Monitoring reads this, not the copy directories, which come and go.
+touch "$AV2_BACKUP_ROOT/.last-ok"
 log "backup OK"

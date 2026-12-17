@@ -301,6 +301,28 @@ refuses to start inside `AV2_QUIET_WINDOWS`, default 04:30-07:15):
    survives after v1's own backups age out. Keep it on disk until v1 is
    retired.
 6. Local copies beyond `AV2_BACKUP_KEEP` (2) are deleted, oldest first.
+   With `AV2_BACKUP_PRUNE_FIRST=1` the old copies go before the new one is
+   taken, so the disk never holds KEEP+1 copies (16-Dec-2026).
+
+**No local copy (`AV2_BACKUP_KEEP=0`, production since 17-Dec-2026).** The
+copy lives on the Storage Box only. The graph copy is shipped every day;
+once restic has it, its `graph/` and `log/` are deleted, and only then is
+`meta.sqlite` copied, shipped and deleted. The disk therefore holds at most
+the larger of the two (the graph, ~125G on 17-Dec) for a few hours a night,
+and nothing during the day. The newest `graph-<stamp>/` keeps only
+`backup.json`, and `backup/.last-ok` is touched when the run succeeds
+(monitoring reads it). If a ship fails the script stops with the local
+copy still in place. `KEEP=0` with `--no-restic` is refused. Restore then
+always goes through `restic restore` (section 7).
+
+**Retention of the graph and meta snapshots.** Their path is new every day
+(`graph-<stamp>/`), and `offsite_backup.sh`'s `forget` groups by host and
+paths, so on its own it would keep every one of them. `backup.sh` therefore
+runs `forget --tag av2-graph|av2-meta --group-by host,tags` after each ship
+with `AV2_RESTIC_GRAPH_KEEP` (`--keep-daily 3 --keep-weekly 2`) and
+`AV2_RESTIC_META_KEEP` (`--keep-daily 7 --keep-weekly 4`), without
+`--prune`; the daily `offsite_backup.sh` prune frees the data. A failed
+`forget` (lock held) is logged and left for the next night.
 
 restic is production's: `/root/restic_env.sh` (repository on the Storage
 Box over SFTP port 23, password file in `/root/.config/restic`, the same
