@@ -217,11 +217,8 @@ fn live_request(st: &ApiState, req: &Req, key: &str) -> Resp {
         } else {
             // The sentence names the account too when the machine name does
             // not carry it (math_god, 16-Dec-2026); `text` is display only.
-            let machine = if t.machine.is_empty() {
-                "a worker".to_string()
-            } else {
-                av2_queue::machine_label(&t.machine, q.state.lease_account(&t))
-            };
+            let machine =
+                if t.machine.is_empty() { "a worker".to_string() } else { av2_queue::machine_label(&t.machine, q.state.lease_account(&t)) };
             let beat = t.heartbeat_at.or(t.leased_at);
             let silence = beat.map(|b| (now - b) as f64 / 1000.0);
             match silence {

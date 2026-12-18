@@ -121,8 +121,7 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
     let mate_white = mate_plies.map(|p| mate_str(p, white_wins));
     let wdl = row_wdl(r, win).map(|w| wdl_view(w, stm));
     let tb = r.closure.as_deref() == Some("TB");
-    let undistanced =
-        (mate.is_none() && r.status.is_closed() && r.status != Status::Draw).then(|| undistanced_str(tb, win_here));
+    let undistanced = (mate.is_none() && r.status.is_closed() && r.status != Status::Draw).then(|| undistanced_str(tb, win_here));
     let value = match (&mate, r.score) {
         (Some(m), _) => {
             let w = mate_white.clone().unwrap_or_default();
