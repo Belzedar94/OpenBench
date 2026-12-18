@@ -60,6 +60,25 @@ pub fn html<V: IntoView>(f: impl FnOnce() -> V) -> String {
 }
 
 /// v1 `missing.html`: the 404 page.
+/// The header search when several accounts match (Eclipsia, 18-Dec-2026).
+pub fn user_matches(names: Vec<String>) -> Page {
+    Page {
+        meta: Meta { title: "Find a user \u{b7} AtomicDB".into(), ..Default::default() },
+        main_class: "",
+        body: html(move || {
+            let links = names
+                .into_iter()
+                .map(|n| {
+                    let href = format!("/atomicdb/user/{}/", crate::format::query_value(&n));
+                    view! { <li><a href=href>{n}</a></li> }
+                })
+                .collect_view();
+            view! { <h1>"Find a user"</h1><p class="dim">"Several accounts match that name:"</p><ul>{links}</ul> }
+        }),
+        scripts: vec![],
+    }
+}
+
 pub fn missing(note: Option<&str>) -> Page {
     let note = note.unwrap_or("Position not in the tree (yet).").to_string();
     Page {
