@@ -450,6 +450,47 @@ fn backup_while_running_restores_to_a_committed_state() {
     assert_eq!(store_digest(&r), model_digest(&model_at(got)));
 }
 
+/// After a compaction the next key-map generation's slot is empty and still
+/// maps the arena two generations old, whose file a checkpoint deletes.  A
+/// backup must not open that file (18-Dec-2026: every production backup
+/// failed with ENOENT after the first compaction), and the copy must open.
+#[test]
+fn backup_after_a_compaction_skips_the_deleted_arena() {
+    let d = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut cfg = small_cfg(false);
+    cfg.ckpt_bytes = u64::MAX;
+    let mut s = Store::create(d.path(), cfg.clone()).unwrap();
+    let mut seq = 0;
+    while s.stats().compactions < 1 {
+        seq += 1;
+        step(&mut s, seq);
+        if seq.is_multiple_of(40) {
+            s.checkpoint().unwrap();
+        }
+        assert!(seq < 4000, "no compaction after {seq} batches: {:?}", s.stats());
+    }
+    for _ in 0..20 {
+        seq += 1;
+        step(&mut s, seq);
+    }
+    // Checkpoints at generation 1: the generation-0 file goes (on Windows a
+    // file still mapped stays until it is unmapped; the copy must work either way).
+    s.checkpoint().unwrap();
+    s.checkpoint().unwrap();
+    let gen0 = d.path().join("graph").join("keymap.arena");
+    #[cfg(unix)]
+    assert!(!gen0.exists(), "the generation-0 arena should be gone after the checkpoints");
+    let _ = gen0;
+    let rep = s.backup_handle().backup(&b.path().join("copy")).unwrap();
+    assert_eq!(rep.checkpoint_seq, seq);
+    let want = model_digest(&model_at(seq));
+    drop(s);
+    let r = Store::open(&b.path().join("copy"), cfg).unwrap();
+    assert_eq!(r.last_seq(), seq);
+    assert_eq!(store_digest(&r), want);
+}
+
 #[test]
 fn group_commit_acknowledges_every_input_once() {
     let d = tempfile::tempdir().unwrap();
