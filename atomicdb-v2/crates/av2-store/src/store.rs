@@ -1388,6 +1388,14 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
         let live = live_lens(&View::new(&maps));
         for f in 0..NFILES {
             let len = live[f].min(maps.m[f].len());
+            // Nothing live: no file to copy (open creates it empty).  After a
+            // compaction the slot of the next key-map generation still maps
+            // the arena two generations old, whose file is already deleted:
+            // opening it by path failed every backup from then on (18-Dec-2026,
+            // the first compaction in production).
+            if len == 0 {
+                continue;
+            }
             let name = maps.m[f].path.file_name().unwrap().to_owned();
             rep.graph_bytes += copy_prefix(&maps.m[f].path, &gd.join(name), len)?;
         }
