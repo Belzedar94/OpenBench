@@ -108,6 +108,26 @@ pub fn is_shallow(line: &Value, min_depth: u32) -> bool {
     min_depth > 0 && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
 }
 
+/// Does the raw UCI `info` line carry a `lowerbound` / `upperbound` score
+/// (a fail-high or fail-low: a bound, not the line's value)?
+pub fn is_bound(line: &Value) -> bool {
+    let Value::Object(m) = line else { return false };
+    let Some(raw) = m.get("raw").and_then(Value::as_str) else { return false };
+    raw.split_ascii_whitespace().any(|w| w == "lowerbound" || w == "upperbound")
+}
+
+/// The lines that write no value of their own: the shallow ones
+/// ([`is_shallow`]) and, with the threshold on, every line from the first
+/// bound one ([`is_bound`]) down (jean, 13-Dec-2026).  The worker keeps the
+/// exact prefix 1..k of a MultiPV ranking (`last_complete_iteration`); the
+/// lines kept here are the same prefix, so the last of them still bounds
+/// every move left out (the showcase bound).  A pass whose line 1 is a
+/// bound writes nothing, like a pass with only shallow lines.
+pub fn non_writing(lines: &[Value], min_depth: u32) -> Vec<bool> {
+    let first_bound = if min_depth > 0 { lines.iter().position(is_bound) } else { None };
+    lines.iter().enumerate().map(|(i, l)| is_shallow(l, min_depth) || first_bound.is_some_and(|b| i >= b)).collect()
+}
+
 /// What the landing needs besides the graph.
 pub struct LandEnv<'a> {
     /// Where claims live (CLM-1).
@@ -239,7 +259,8 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     // for the eval and do not take the showcase.  A pass with nothing but
     // shallow lines is no search of the position: it adds no nodes, so it
     // cannot make a value it did not write (a claim) count as searched.
-    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_shallow(l, env.min_line_depth)).collect();
+    // The same holds for a bound line and the lines after it ([`non_writing`]).
+    let shallow_lines: Vec<bool> = non_writing(&lines, env.min_line_depth);
     let deep_lines: Vec<Value> = lines.iter().zip(&shallow_lines).filter(|(_, s)| !**s).map(|(l, _)| l.clone()).collect();
     let only_shallow = !lines.is_empty() && deep_lines.is_empty();
 
