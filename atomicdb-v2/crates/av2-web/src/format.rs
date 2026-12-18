@@ -212,6 +212,13 @@ pub fn lichess_analysis(fen: &str) -> String {
     out
 }
 
+/// An account name as the header search compares it (Eclipsia,
+/// 18-Dec-2026): letters and digits only, lower case, so "cz eclipsia",
+/// "CZ-Eclipsia" and "cz_eclipsia" are one name.
+pub fn loose_name(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 /// Percent-encode a query value (Django `urlencode` / JS `encodeURIComponent`
 /// for the characters a route holds: UCI moves and commas).
 pub fn query_value(s: &str) -> String {

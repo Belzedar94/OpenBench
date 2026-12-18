@@ -477,6 +477,14 @@ impl SiteRead for FixtureSite {
         (names.len() == 1).then(|| names[0].clone())
     }
 
+    fn accounts_like(&self, q: &str) -> Vec<String> {
+        let want = crate::format::loose_name(q);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        self.people.contributors.iter().map(|c| c.user.clone()).filter(|u| crate::format::loose_name(u) == want).collect()
+    }
+
     fn clubs(&self) -> Vec<ClubView> {
         self.people.clubs.clone()
     }

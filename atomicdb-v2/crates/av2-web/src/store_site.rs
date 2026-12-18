@@ -193,6 +193,10 @@ struct Raw {
     table: av2_view::explorer::ExplorerTable,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
+    /// The key the line starts from when it does not reach the start
+    /// position (a partial history, shown after "…"); `None` for a line
+    /// from the start.
+    line_top: Option<String>,
 }
 
 impl StoreSite {
@@ -577,15 +581,23 @@ impl StoreSite {
                 }
                 (at == id).then_some(steps)
             })()
-            .filter(|_| explicit.is_some())
-            .or_else(|| {
-                // Without a route that leads here: the canonical line.
-                let l = lineage.as_ref().filter(|l| l.from_root())?;
+            .filter(|_| explicit.is_some());
+            // Without a route that leads here: the canonical line, or, when
+            // the search back cannot reach the start position (a position
+            // spawned by FEN, or a deep one past the search's ceilings), the
+            // part of the history it did find, shown after "…" as v1 did
+            // (math_god, midbored, 18-Dec-2026).
+            let mut line_top = None;
+            let line = line.or_else(|| {
+                let l = lineage.as_ref().filter(|l| !l.steps.is_empty())?;
                 let mut at = l.top;
                 let mut steps = Vec::new();
                 for (k, (mv, child)) in l.keys.iter().zip(&l.steps) {
                     steps.push((v.fen(at)?, mv.to_uci(), k.clone()));
                     at = *child;
+                }
+                if !l.from_root() {
+                    line_top = Some(l.top_key.clone());
                 }
                 Some(steps)
             });
@@ -599,6 +611,7 @@ impl StoreSite {
                 table,
                 parents,
                 line,
+                line_top,
             })
         })
     }
@@ -937,6 +950,23 @@ fn numbered(steps: &[(String, String, String)]) -> Vec<LineStep> {
     out
 }
 
+/// A history that does not reach the start position (v1 `… tail`): no move
+/// numbers, since nothing says how many moves came before it, and each
+/// step opens its position without a route, as a route counts only from the
+/// start position.
+fn partial(steps: &[(String, String, String)]) -> Vec<LineStep> {
+    steps
+        .iter()
+        .map(|(fen, uci, key)| LineStep {
+            num: String::new(),
+            san: san(fen, uci),
+            uci: uci.clone(),
+            key: key.clone(),
+            url: format!("/atomicdb/explore/{key}/"),
+        })
+        .collect()
+}
+
 /// Raw engine lines from the stored `last_analysis` JSON (v1
 /// `_analysis_lines_for_display`): its `raw` text, `prior_pass` marking the
 /// earlier wider pass.
@@ -1099,9 +1129,10 @@ impl SiteRead for StoreSite {
         let unexplored_count = rows.iter().filter(|r| r.unexplored).count() as u32;
         // v1 `_moves_summary`, without its "Moves here: " prefix.
         let summary = t.moves_summary.strip_prefix("Moves here: ").unwrap_or(&t.moves_summary).to_string();
-        let (line, line_from_root) = match &raw.line {
-            Some(steps) => (numbered(steps), true),
-            None => (vec![], key == self.root_key()),
+        let (line, line_from_root, line_top_key) = match (&raw.line, &raw.line_top) {
+            (Some(steps), None) => (numbered(steps), true, None),
+            (Some(steps), Some(top)) => (partial(steps), false, Some(top.clone())),
+            (None, _) => (vec![], key == self.root_key(), None),
         };
         let entropy_attacker = self
             .proofs
@@ -1132,8 +1163,10 @@ impl SiteRead for StoreSite {
             legal,
             line,
             line_from_root,
-            line_top_key: None,
-            opening: self.route_opening(key, raw.line.as_deref()),
+            line_top_key,
+            // A partial history names no opening: it does not start where
+            // the openings do.
+            opening: self.route_opening(key, raw.line.as_deref().filter(|_| raw.line_top.is_none())),
             parents: raw
                 .parents
                 .iter()
@@ -1543,8 +1576,22 @@ impl SiteRead for StoreSite {
         })
     }
 
+    /// Projection (`account_names`): it was the fixture's only, so on
+    /// production `user/torom/` was a 404 next to `user/Torom/`.
     fn account_named_any_case(&self, user: &str) -> Option<String> {
-        self.rest(|f| f.account_named_any_case(user))
+        let Some(m) = &self.meta else { return self.rest(|f| f.account_named_any_case(user)) };
+        let hits: Vec<String> = m.account_names().ok()?.into_iter().filter(|n| n.eq_ignore_ascii_case(user)).collect();
+        (hits.len() == 1).then(|| hits.into_iter().next()).flatten()
+    }
+
+    /// Projection (`account_names`), compared by [`crate::format::loose_name`].
+    fn accounts_like(&self, q: &str) -> Vec<String> {
+        let Some(m) = &self.meta else { return self.rest(|f| f.accounts_like(q)) };
+        let want = crate::format::loose_name(q);
+        if want.is_empty() {
+            return Vec::new();
+        }
+        m.account_names().unwrap_or_default().into_iter().filter(|n| crate::format::loose_name(n) == want).collect()
     }
 
     /// Projection (`MetaReader::clubs`, v1 `contributors._measure_clubs`).
@@ -1787,6 +1834,37 @@ mod tests {
         let v1 = site.page_version(PageKind::Explorer, Some(&root));
         assert_eq!(v1, site.page_version(PageKind::Explorer, Some(&root)));
         assert!(site.explorer(&"0".repeat(64), &[]).is_none());
+        done(site, s, dir);
+    }
+
+    /// math_god, 18-Dec-2026: a position spawned by FEN has no line from the
+    /// start, and the moves played from it are still shown, after "…", as
+    /// v1 did; each step opens its position without a route.
+    #[test]
+    fn a_line_that_misses_the_start_is_shown_after_an_ellipsis() {
+        let (mut s, dir) = store();
+        let fp = |fen: &str| -> Fingerprint { av2_chess::key_of(fen).fingerprint() };
+        let spawn_fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1";
+        let mut b = s.batch();
+        let spawned = b.create(fp(spawn_fen), Some(&av2_chess::canonical_fen(spawn_fen)), Core::default()).unwrap();
+        let next = av2_chess::expansion(spawn_fen).unwrap().into_iter().find(|c| c.uci == "g1f3").unwrap();
+        let mut cc = Core::default();
+        cc.set_flag(av2_model::record::F_BLACK_TO_MOVE, true);
+        let child = b.create(fp(&next.fen), Some(&next.fen), cc).unwrap();
+        b.set_children(spawned, &[Edge { child, mv: Move::parse("g1f3").unwrap() }]).unwrap();
+        s.commit(b, &[]).unwrap();
+        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap());
+        let top = av2_chess::key_of(spawn_fen).to_hex();
+        let e = site.explorer(&top, &[]).expect("the spawned position");
+        assert!(e.line.is_empty() && !e.line_from_root, "nothing above it: move order unknown");
+        let k = av2_chess::key_of(&next.fen).to_hex();
+        let e = site.explorer(&k, &[]).expect("its child");
+        assert!(!e.line_from_root);
+        assert_eq!(e.line_top_key.as_deref(), Some(top.as_str()));
+        assert_eq!(e.line.iter().map(|s| (s.num.as_str(), s.san.as_str())).collect::<Vec<_>>(), [("", "Nf3")]);
+        assert_eq!(e.line[0].url, format!("/atomicdb/explore/{k}/"));
+        let page = crate::pages::explore::render(e, &[]);
+        assert!(page.body.contains(&format!("href=\"/atomicdb/explore/{top}/\"")) && page.body.contains("Earlier moves"), "the … link");
         done(site, s, dir);
     }
 

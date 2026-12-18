@@ -1221,6 +1221,12 @@ pub trait SiteRead: Send + Sync {
     fn account_named_any_case(&self, _user: &str) -> Option<String> {
         None
     }
+    /// The header search's accounts (Eclipsia, 18-Dec-2026): every account
+    /// whose name matches `q` with case, spaces and punctuation ignored
+    /// ([`crate::format::loose_name`]).
+    fn accounts_like(&self, _q: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Every node club, highest first, with its members.
     fn clubs(&self) -> Vec<ClubView>;
     /// The settings of account `user` (every default without a row).

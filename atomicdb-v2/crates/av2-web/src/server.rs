@@ -1252,12 +1252,25 @@ async fn contributor(
 /// `user/?q=<name>`: the header's user search (rhaxier, 10-Dec-2026).
 /// Sends the visitor to the profile, which already fixes the name's case;
 /// an empty search opens the contributors list.
-async fn user_search(Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+/// Case, spaces and punctuation do not count (Eclipsia, 18-Dec-2026): one
+/// account matching that way opens at once, several give the short list.
+async fn user_search(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(_: &AppState, r: &Req) -> (Page, StatusCode) {
+        (pages::user_matches(r.params.clone()), StatusCode::OK)
+    }
     let name = q.get("q").map(|n| username_param(n.trim())).unwrap_or_default();
     if name.is_empty() {
         return redirect(StatusCode::FOUND, "/atomicdb/contributors/");
     }
-    redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&name)))
+    let hits = s.site.accounts_like(&name);
+    match hits.as_slice() {
+        [one] => redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(one))),
+        [] => redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&name))),
+        _ => {
+            let route = Route { kind: PageKind::Contributor, render, output: Output::Html, policy: Policy::Fresh };
+            serve(&s, &h, &uri, route, req(&uri, HashMap::new(), hits))
+        }
+    }
 }
 
 /// `user/<user>/workers/`: the bare table of every worker, for the
@@ -1859,7 +1872,10 @@ mod tests {
         // The header's user search.
         let r = get(&app, "/atomicdb/user/?q=+torom+", &[]).await;
         assert_eq!(r.status(), StatusCode::FOUND, "the search sends to the profile");
-        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/torom/");
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/Torom/", "straight to the account's own spelling");
+        // Eclipsia, 18-Dec-2026: spaces, dots, dashes and underscores do not count.
+        let r = get(&app, "/atomicdb/user/?q=TO-ROM", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/user/Torom/", "a loose match opens the one account");
         let r = get(&app, "/atomicdb/user/?q=", &[]).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/contributors/", "an empty search lists everyone");
         assert!(text(get(&app, "/atomicdb/clubs/", &[]).await).await.contains(r#"action="/atomicdb/user/""#), "every page has the search");
