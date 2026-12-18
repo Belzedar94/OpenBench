@@ -11,7 +11,8 @@
 //!   PENDING tasks of the arm)`, 0 when the arm is off or its hour is spent
 //!   (the `ARM_RATE_BUDGET` receipt is written as v1 writes it);
 //! - a purchase is `get_or_create(position=child, generation=visits)` with
-//!   the budget, `multipv_for(visits, budget)`, source `FILL`, arm `quality`;
+//!   the budget, `analysis_multipv(white_to_move, visits, budget)` (the
+//!   PRI-5.5 width, single-PV with White to move), source `FILL`, arm `quality`;
 //!   an existing PENDING task with a smaller budget is raised to it (and
 //!   moved to the arm); either counts.  The arm's hourly log follows v1's
 //!   count of rows `arm = 'quality' AND created >= now - 1h`: a created
@@ -23,7 +24,7 @@
 //! [`QualityBuyer::finish`], to log them with the batch like any other queue
 //! change.
 
-use crate::budget::multipv_for;
+use crate::budget::analysis_multipv;
 use crate::consts::{ARM_QUALITY, Ms, QUALITY_QUEUE_CAP};
 use crate::model::{Source, TState, Task};
 use crate::state::{Delta, Event, QueueState};
@@ -86,7 +87,7 @@ impl TaskSink for QualityBuyer<'_> {
             None => {
                 let id = self.q.alloc_task_id();
                 let mut t = Task::new(id, child, visits, p.budget, self.now);
-                t.multipv = multipv_for(visits, Some(p.budget), false, None);
+                t.multipv = analysis_multipv(p.white_to_move, visits, Some(p.budget), None);
                 t.source = Source::Fill;
                 t.arm = ARM_QUALITY.to_string();
                 self.q.insert_task(t);
@@ -120,7 +121,19 @@ mod tests {
     use av2_rules::purchase::PurchaseKind;
 
     fn buy(child: u64, generation: i32, budget: u64) -> Purchase {
-        Purchase { kind: PurchaseKind::QualityConvergence, child: PosId(child), generation, budget }
+        Purchase { kind: PurchaseKind::QualityConvergence, child: PosId(child), generation, budget, white_to_move: false }
+    }
+
+    #[test]
+    fn the_width_follows_the_childs_side_to_move() {
+        let mut q = QueueState::new(QueueConfig::default());
+        let mut b = q.quality_buyer(1_000);
+        assert!(b.buy(&Purchase { white_to_move: true, ..buy(7, 0, 128_000_000) }));
+        assert!(b.buy(&buy(8, 0, 128_000_000)));
+        b.finish();
+        assert_eq!(q.slot(7, 0).unwrap().multipv, 1, "White to move: single PV");
+        assert_eq!(q.slot(8, 0).unwrap().multipv, crate::budget::multipv_for(0, Some(128_000_000), false, None), "Black: unchanged");
+        assert_eq!(q.slot(8, 0).unwrap().multipv, 5);
     }
 
     #[test]

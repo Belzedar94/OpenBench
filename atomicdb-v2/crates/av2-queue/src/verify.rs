@@ -3,7 +3,7 @@
 //! position of the line.  The walk sends one [`crate::Input::VerifyBuy`]
 //! per open position it reaches and reads the answer before its next step.
 
-use crate::budget::{budget_for, multipv_for, short_mate_clamp};
+use crate::budget::{analysis_multipv, budget_for, short_mate_clamp};
 use crate::consts::{Ms, REQUEST_BUDGET_LADDER};
 use crate::env::QueueEnv;
 use crate::model::{Source, TState, Task};
@@ -42,7 +42,7 @@ impl QueueState {
         if self.completed_max_budget(pos, env).is_some_and(|done| done >= budget) {
             return (VerifyState::Covered, budget);
         }
-        let multipv = multipv_for(p.visits, Some(budget), false, clamp);
+        let multipv = analysis_multipv(p.white_to_move, p.visits, Some(budget), clamp);
         match self.slot(pos, p.visits).map(|t| (t.id, t.state, t.source)) {
             None => {
                 let id = self.alloc_task_id();

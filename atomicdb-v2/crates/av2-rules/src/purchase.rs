@@ -67,7 +67,8 @@ pub enum PurchaseKind {
 }
 
 /// One purchase: `get_or_create(position=child, generation=child.visits)`
-/// with `budget_nodes`, `multipv_for(child.visits, budget)`, source `FILL`,
+/// with `budget_nodes`, `multipv_for(child.visits, budget)` capped by the
+/// child's side to move (the queue's `analysis_multipv`), source `FILL`,
 /// arm `quality`; an existing PENDING task with a smaller budget is raised to
 /// it (compare-and-set on the old budget).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,6 +77,8 @@ pub struct Purchase {
     pub child: PosId,
     pub generation: i32,
     pub budget: u64,
+    /// The child's side to move (the width of its search depends on it).
+    pub white_to_move: bool,
 }
 
 impl Purchase {
@@ -193,7 +196,8 @@ pub fn queue_quality_convergence(
             continue;
         }
         budget = server_picked_budget(budget, Some(interior), cfg);
-        if sink.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: ext.visits, budget }) {
+        let white_to_move = !core.black_to_move();
+        if sink.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: ext.visits, budget, white_to_move }) {
             made += 1;
         }
     }
@@ -233,7 +237,8 @@ pub fn queue_cycle_disambiguation(
         let budget = rung_at_least(floor_quality.max(ext.nodes_invested + 1));
         // No `pos` on purpose (v1): no interior cap, only the floor.
         let budget = server_picked_budget(budget, None, cfg);
-        if sink.buy(&Purchase { kind: PurchaseKind::CycleDisambiguation, child, generation: ext.visits, budget }) {
+        let white_to_move = !core.black_to_move();
+        if sink.buy(&Purchase { kind: PurchaseKind::CycleDisambiguation, child, generation: ext.visits, budget, white_to_move }) {
             made += 1;
         }
     }

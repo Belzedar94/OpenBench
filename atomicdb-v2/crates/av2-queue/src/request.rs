@@ -501,7 +501,7 @@ impl QueueState {
                 t.route = route.to_string();
                 t.requested_at = Some(now);
                 t.background = background;
-                t.multipv = multipv_for(generation, Some(floor), false, clamp);
+                t.multipv = analysis_multipv(p.white_to_move, generation, Some(floor), clamp);
             });
             self.apply_lifo(id, user);
             return Outcome::Queued;
@@ -511,7 +511,7 @@ impl QueueState {
             self.revive_withdrawn(
                 existing,
                 floor,
-                multipv_for(generation, Some(floor), false, clamp),
+                analysis_multipv(p.white_to_move, generation, Some(floor), clamp),
                 user,
                 route,
                 Source::User,
@@ -578,7 +578,7 @@ impl QueueState {
                                 n.route = route.to_string();
                                 n.requested_at = Some(now);
                                 n.background = background;
-                                n.multipv = multipv_for(g, Some(floor), false, clamp);
+                                n.multipv = analysis_multipv(p.white_to_move, g, Some(floor), clamp);
                             });
                             self.apply_lifo(id, user);
                         }
@@ -642,7 +642,7 @@ impl QueueState {
                 t.route = r.route.clone();
                 t.requested_at = Some(now);
                 t.background = r.background;
-                t.multipv = multipv_for(generation, Some(floor), false, None);
+                t.multipv = analysis_multipv(p.white_to_move, generation, Some(floor), None);
                 t.improve = true;
             });
             self.apply_lifo(id, &user);
@@ -653,7 +653,7 @@ impl QueueState {
             self.revive_withdrawn(
                 existing,
                 floor,
-                multipv_for(generation, Some(floor), false, None),
+                analysis_multipv(p.white_to_move, generation, Some(floor), None),
                 &user,
                 &r.route,
                 Source::User,
@@ -1036,7 +1036,7 @@ impl QueueState {
             if source != Source::User {
                 budget = server_picked_budget(budget, clamp, Some(&cp), self.config.interior_deep_rungs);
             }
-            let multipv = multipv_for(cp.visits, Some(budget), false, clamp);
+            let multipv = analysis_multipv(cp.white_to_move, cp.visits, Some(budget), clamp);
             let child_route = match move_of.get(&child) {
                 Some(m) if !route.is_empty() => format!("{route},{m}"),
                 _ => String::new(),
