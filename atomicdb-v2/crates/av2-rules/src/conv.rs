@@ -79,16 +79,18 @@ pub fn mate_moves_to_plies(moves: i64, winner_white: bool, stm_white: bool) -> i
 }
 
 /// `ingest._child_is_verified` (spec 1.2): `TERMINAL` or `TB` closure, or an
-/// `ANDOR` proof.
+/// `ANDOR` proof, or a checked provari proof (docs/specs/provari-certificates.md).
 #[inline]
 pub fn is_verified(core: &Core) -> bool {
-    matches!(core.closure(), Closure::Terminal | Closure::Tb) || core.proof() == Proof::AndOr
+    matches!(core.closure(), Closure::Terminal | Closure::Tb) || matches!(core.proof(), Proof::AndOr | Proof::Provari)
 }
 
 /// `ingest._closure_is_independent` (spec 1.2): never revoked by a child.
+/// A provari closure stands on its own proof.
 #[inline]
 pub fn closure_is_independent(core: &Core) -> bool {
-    matches!(core.closure(), Closure::Terminal | Closure::Tb) || (core.closure() != Closure::Minimax && core.proof() == Proof::AndOr)
+    matches!(core.closure(), Closure::Terminal | Closure::Tb)
+        || (core.closure() != Closure::Minimax && matches!(core.proof(), Proof::AndOr | Proof::Provari))
 }
 
 /// A sort key with the order of the UCI strings (`ORDER BY move_uci`,

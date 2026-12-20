@@ -48,6 +48,7 @@
 //!   [--tb-paths "/opt/openbench/atomic-syzygy-345/;/opt/openbench/atomic-syzygy-6wdl/" --tb-server-max-men 6]
 //!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
+//!   AV2_PROVARI=1 AV2_PROVARI_BIN=... AV2_PROVARI_SHA256=...   (api/proof: provari proofs, off by default; api/proof.rs)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -1374,6 +1375,13 @@ mod api_main {
         if let Some(list) = arg("--tb-trusted") {
             st.tb_trusted = list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
         }
+        // Provari proofs (docs/specs/provari-certificates.md, phase 1): the
+        // door opens only with AV2_PROVARI=1 and the pinned binary.
+        st.provari = api::proof::ProvariDoor::from_env(
+            &|k| std::env::var(k).ok(),
+            arg("--tb-paths").as_deref(),
+            arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6),
+        );
         if !super::flag("--no-land") {
             let threads = arg("--land-threads").and_then(|v| v.parse().ok()).unwrap_or(2);
             // REV-2.1 / TB-2.2 trust from the writer's people tables, read at

@@ -32,6 +32,7 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "request-children" | "request-children/" => request_children(st, req),
         "my-queue" | "my-queue/" => my_queue(st, req),
         "my-workers" | "my-workers/" => my_workers(st, req),
+        "proof" | "proof/" => super::proof::upload(st, req),
         _ => {
             if let Some(key) = p.strip_prefix("frontier/").and_then(|k| k.strip_suffix('/')).filter(|k| !k.is_empty() && !k.contains('/')) {
                 return Some(csrf(req).unwrap_or_else(|| frontier(st, key)));

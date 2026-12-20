@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# provari proofs (crates/av2-prepare/tests/fixtures/provari): bytes, never text.
+*.pvr binary

@@ -51,6 +51,8 @@ pub enum DoorInput {
     SiteProvenLine(Box<crate::site_door::SiteProvenLine>),
     /// `POST /atomicdb/fen/` for a position the tree does not have.
     SiteSeed(Box<crate::site_door::SiteSeed>),
+    /// `POST /atomicdb/api/proof`: a provari proof, checked off the writer.
+    Proof(Box<DoorProof>),
 }
 
 impl DoorInput {
@@ -66,6 +68,7 @@ impl DoorInput {
             DoorInput::SiteVerify(s) => s.now,
             DoorInput::SiteProvenLine(s) => s.now,
             DoorInput::SiteSeed(s) => s.now,
+            DoorInput::Proof(p) => p.now,
         }
     }
 }
@@ -123,6 +126,31 @@ pub enum DoorOutput {
     SiteVerify(Option<av2_landing::verify::VerifyOutcome>),
     SiteProvenLine(crate::site_door::JumpOut),
     SiteSeed(PosId),
+    Proof(DoorProofOut),
+}
+
+/// A provari proof with the preparer's verdict (`av2_prepare::provari_check`;
+/// docs/specs/provari-certificates.md, phase 1).
+#[derive(Clone, Debug)]
+pub struct DoorProof {
+    pub now: av2_queue::Ms,
+    pub account: String,
+    pub ip: String,
+    /// The position the proof is for, and its legal moves (to seed it).
+    pub new: NewPosition,
+    pub moves: av2_landing::link::Moves,
+    pub verdict: av2_prepare::provari_check::Verdict,
+    /// The pinned sha256 of the provari that ran (for a rejection's event).
+    pub sha256: String,
+    /// The `.pvr` bytes, stored in the blob arena when accepted.
+    pub blob: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorProofOut {
+    pub pos: Option<u64>,
+    pub seeded: bool,
+    pub summary: av2_closure::provari::ProvariSummary,
 }
 
 /// A worker's submit with what the rollback needs (docs/ops.md section 10).
@@ -198,7 +226,94 @@ impl PipelineRules {
             DoorInput::SiteVerify(s) => self.site_verify(g, s, facts, calls).map(DoorOutput::SiteVerify),
             DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),
             DoorInput::SiteSeed(s) => self.site_seed(g, s, facts, calls).map(DoorOutput::SiteSeed),
+            DoorInput::Proof(p) => self.api_proof(g, p, facts, calls).map(DoorOutput::Proof),
         }
+    }
+
+    /// A checked provari proof: a rejection is logged (`PROVARI_REJECTED`);
+    /// an accepted proof seeds its position when the tree does not have it
+    /// (as `api/request` does), stores the `.pvr` bytes and applies the proof
+    /// under `SOLVE` attribution (`av2_closure::provari`), with its closures
+    /// handled as a solver's.
+    fn api_proof(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        p: &DoorProof,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<DoorProofOut, RulesError> {
+        use av2_prepare::provari_check::{PROVARI_COMMIT, PROVARI_VERSION, Verdict};
+        use av2_rules::effects::{Attribution, ClosureSource, Recorder};
+        let key = p.new.key.to_hex();
+        let report = match &p.verdict {
+            Verdict::Accepted(r) => r,
+            Verdict::Rejected(reason) => {
+                let reason: String = reason.chars().take(500).collect();
+                facts.push(opaque(
+                    "PROVARI_REJECTED",
+                    serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
+                                       "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
+                                       "provari_sha256": p.sha256, "bytes": p.blob.len()}),
+                ));
+                let summary = av2_closure::provari::ProvariSummary { rejected: Some(reason), ..Default::default() };
+                return Ok(DoorProofOut { pos: None, seeded: false, summary });
+            }
+        };
+        let found = av2_expand::find(g, &p.new.key).map_err(|e| RulesError::Rejected(format!("seed: {e}")))?;
+        let (pos, seeded) = match found {
+            Some(id) => (id, false),
+            None => {
+                let create = Door::Create { now: p.now, new: p.new.clone(), campaign: None, moves: p.moves.clone() };
+                let id = match self.door(g, &create, facts, calls)? {
+                    PipelineOutput::Door(s) => s.pos,
+                    _ => None,
+                };
+                let id = id
+                    .or_else(|| av2_expand::find(g, &p.new.key).ok().flatten())
+                    .ok_or_else(|| RulesError::Rejected(format!("seed: {key} was not created")))?;
+                facts.push(opaque("SEEDED", serde_json::json!({"key": key, "fen": p.new.fen, "ip": p.ip, "via": "proof"})));
+                (id, true)
+            }
+        };
+        let blob = g.put_blob(&p.blob)?;
+        let proof = av2_closure::provari::ProvariProof { pos, report, blob, account: &p.account };
+        let attribution = Attribution { source: ClosureSource::Solve, provenance: None };
+        let mut rec = Recorder::default();
+        let mut out = av2_closure::Out::default();
+        let summary = {
+            let mut pc = av2_rules::proofs::ProofCalls::new(&mut rec);
+            let mut buyer = self.queue.quality_buyer(p.now);
+            let mut z = av2_prepare::FsfZeroing;
+            let summary = {
+                let mut env = av2_rules::climb::ClimbEnv {
+                    cfg: &self.cfg,
+                    effects: &mut pc,
+                    zeroing: &mut z,
+                    tasks: &mut buyer,
+                    loops: &mut self.loops,
+                    attribution: &attribution,
+                };
+                av2_closure::provari::apply_provari(g, &mut env, &mut out, &proof).map_err(|e| match e {
+                    av2_closure::DoorError::Graph(ge) => RulesError::Graph(ge),
+                    other => RulesError::Rejected(other.to_string()),
+                })?
+            };
+            calls.extend(pc.calls);
+            facts.extend(buyer.finish_fact());
+            summary
+        };
+        let key_of = |id: PosId| g.fen(id).map(|f| av2_model::Key::of_canonical_fen(&f).to_hex()).unwrap_or_default();
+        for c in &rec.closed {
+            facts.push(opaque("NODE_CLOSED", c.payload(&key_of)));
+        }
+        for e in &out.events {
+            facts.push(opaque(e.kind, e.payload.clone()));
+        }
+        facts.extend(rec.events.iter().map(|e| e.to_fact(&key_of)));
+        for c in &rec.closed {
+            self.queue_apply(g, &Input::PositionClosed { now: p.now, pos: c.pos.0 }, facts);
+        }
+        Ok(DoorProofOut { pos: Some(pos.0), seeded, summary })
     }
 
     fn api_request(

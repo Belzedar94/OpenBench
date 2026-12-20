@@ -21,6 +21,7 @@ pub mod http;
 pub mod landing;
 pub mod map;
 pub mod openings;
+pub mod proof;
 pub mod public;
 pub mod pyfmt;
 pub mod roots;
@@ -267,6 +268,9 @@ pub struct ApiState {
     /// `my-queue`'s places in the visitor queue (`av2_queue::eta`): one merge
     /// of the service order per 20 s at most, shared by every call.
     pub places: Arc<av2_queue::eta::PlacesCache>,
+    /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
+    /// (`AV2_PROVARI`, off by default).
+    pub provari: Option<Arc<proof::ProvariDoor>>,
 }
 
 impl ApiState {
@@ -296,6 +300,7 @@ impl ApiState {
             proofs: None,
             people: None,
             places: Default::default(),
+            provari: None,
         }
     }
 

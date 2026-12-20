@@ -15,3 +15,9 @@ av2-tb = { path = "../av2-tb" }
 serde.workspace = true
 serde_json.workspace = true
 flate2 = "1"
+# The pinned provari binary's hash (provari_check.rs).
+sha2.workspace = true
+
+# The provari sandbox: the child's limits and namespaces (provari_check.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
