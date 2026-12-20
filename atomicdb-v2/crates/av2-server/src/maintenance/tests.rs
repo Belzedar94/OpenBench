@@ -823,3 +823,135 @@ fn a_daily_job_catches_up_on_its_own_thread_while_another_job_is_busy() {
     let r = record.get("daily").unwrap();
     assert_eq!(r.finished_ms, r.started_ms, "the catch-up run is recorded as finished");
 }
+
+// ------------------------------------------------------------ own-mate pass
+
+/// `test_closure_trust.COOPERATIVE`, as `av2-landing/tests/loser_own_mate.rs`:
+/// after 1.Nf3 a6 2.Ng5, Black to move; the stored search says a5 Nxf7
+/// explodes the king on e8, and the child after a5 is already closed for
+/// White.  Returns (fixture, top, lost, child).
+fn own_mate_graph(passes: Option<&str>) -> (Fixture, PosId, PosId, PosId) {
+    let mut f = Fixture::new();
+    let mut fen = START.to_string();
+    for m in ["g1f3", "a7a6"] {
+        fen = av2_chess::apply_move(&fen, m).unwrap();
+    }
+    let top = f.pos(&fen);
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let lost = f.edge_child(top, "f3g5");
+    let lost_fen = f.g.fen(lost).unwrap();
+    f.expand_with(lost, &av2_chess::legal_moves(&lost_fen).unwrap());
+    let into = f.edge_child(lost, "a6a5");
+    f.closed(into, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(1), None, "g5f7");
+    f.set_won_line(into, "g5f7");
+    f.set(lost, |c| c.eval_cp = 9999);
+    f.set_analysis(lost, r#"[{"move": "a6a5", "eval_cp": 9999, "mate": 1, "pv": ["a6a5", "g5f7"], "_budget": 128000000}]"#);
+    if let Some(p) = passes {
+        let r = f.g.put_blob(p.as_bytes()).unwrap();
+        f.set_ext(lost, |e| e.passes = r);
+    }
+    (f, top, lost, into)
+}
+
+const FULL_PASS: &str = r#"[{"budget": 128000000, "lines": 1, "restricted": false, "showcase": true}]"#;
+
+fn own_mate_run(host: &TestHost, dry_run: bool) -> Value {
+    let cfg = own_mate::OwnMateConfig { dry_run, ..Default::default() };
+    let pass = own_mate::OwnMatePass::new(cfg.clone());
+    let metrics = JobMetrics::default();
+    pass.run(&Ctx { host, stop: &AtomicBool::new(false), metrics: &metrics }, &cfg).unwrap()
+}
+
+#[test]
+fn the_own_mate_pass_closes_a_stored_own_mate_and_climbs() {
+    let (f, top, lost, _) = own_mate_graph(Some(FULL_PASS));
+    let host = TestHost::new(f.g, true);
+    let rep = own_mate_run(&host, false);
+    assert_eq!(rep["lines"]["proven"], json!(1), "{rep}");
+    assert_eq!(rep["lines"]["closed"], json!(1), "{rep}");
+    let g = host.g();
+    let c = g.core(lost);
+    assert_eq!((c.status(), c.closure(), c.proof()), (Status::WhiteWin, Closure::MatePv, Proof::Engine));
+    assert_eq!(c.mate(), Some(2));
+    assert_eq!(c.best_move, Move::parse("a6a5").unwrap());
+    assert_eq!((g.core(top).status(), g.core(top).closure()), (Status::WhiteWin, Closure::Minimax), "the closure climbs");
+    assert_eq!(host.log().of_kind("OWN_MATE_CLOSED").len(), 1);
+    // A second run finds nothing left to close.
+    let again = own_mate_run(&host, false);
+    assert_eq!(again["looked_at"], json!(0), "{again}");
+}
+
+#[test]
+fn the_own_mate_dry_run_writes_nothing() {
+    let (f, _, lost, _) = own_mate_graph(Some(FULL_PASS));
+    let host = TestHost::new(f.g, true);
+    let rep = own_mate_run(&host, true);
+    assert_eq!(rep["lines"]["would_close"], json!(1), "{rep}");
+    assert_eq!(rep["sample"][0]["line"], json!("a6a5 g5f7"));
+    assert!(host.g().core(lost).is_open());
+    assert!(host.inputs.lock().unwrap().is_empty(), "no writer input");
+}
+
+#[test]
+fn the_own_mate_pass_leaves_a_restricted_or_unrecorded_search() {
+    for (passes, why) in [
+        (Some(r#"[{"budget": 128000000, "restricted": true, "showcase": true}]"#), "restricted"),
+        (Some(r#"[{"budget": 128000000, "restricted": false, "showcase": false}]"#), "no_pass_record"),
+        (None, "no_pass_record"),
+    ] {
+        let (f, _, lost, _) = own_mate_graph(passes);
+        let host = TestHost::new(f.g, true);
+        let rep = own_mate_run(&host, false);
+        assert_eq!(rep["skipped"][why], json!(1), "{why}: {rep}");
+        assert!(host.g().core(lost).is_open(), "{why}");
+    }
+}
+
+#[test]
+fn the_own_mate_pass_needs_the_mate_to_be_the_best_line() {
+    let (mut f, _, lost, _) = own_mate_graph(Some(FULL_PASS));
+    // A defence the search scored better for Black than the mate.
+    f.set_analysis(
+        lost,
+        r#"[{"move": "a6a5", "eval_cp": 9999, "mate": 1, "pv": ["a6a5", "g5f7"], "_budget": 128000000},
+            {"move": "e7e6", "eval_cp": 300, "pv": ["e7e6"]}]"#,
+    );
+    let host = TestHost::new(f.g, true);
+    let rep = own_mate_run(&host, false);
+    assert_eq!(rep["skipped"]["best_not_mated"], json!(1), "{rep}");
+    assert!(host.g().core(lost).is_open());
+}
+
+#[test]
+fn the_own_mate_pass_needs_the_child_closed_for_the_winner() {
+    let (mut f, _, lost, into) = own_mate_graph(Some(FULL_PASS));
+    f.set(into, |c| c.set_status(Status::Unknown, Closure::None, Proof::None));
+    let host = TestHost::new(f.g, true);
+    let rep = own_mate_run(&host, false);
+    assert_eq!(rep["skipped"]["child_not_closed"], json!(1), "{rep}");
+    assert!(host.g().core(lost).is_open());
+}
+
+#[test]
+fn the_own_mate_writer_checks_the_row_and_the_rule() {
+    let (f, _, lost, into) = own_mate_graph(Some(FULL_PASS));
+    let analysis = f.ext(lost).analysis;
+    let host = TestHost::new(f.g, true);
+    let input = |analysis| MaintInput::OwnMate {
+        now: T0,
+        pos: lost,
+        child: into,
+        line: vec!["a6a5".into(), "g5f7".into()],
+        winner_white: true,
+        analysis,
+    };
+    // A showcase other than the one the pass read: nothing.
+    assert_eq!(host.submit(input(av2_model::BlobRef(analysis.0 + 999))).unwrap(), MaintOutput::OwnMate(false));
+    // The rule off: nothing.
+    host.state.lock().unwrap().1.own_mate = false;
+    assert_eq!(host.submit(input(analysis)).unwrap(), MaintOutput::OwnMate(false));
+    assert!(host.g().core(lost).is_open());
+    host.state.lock().unwrap().1.own_mate = true;
+    assert_eq!(host.submit(input(analysis)).unwrap(), MaintOutput::OwnMate(true));
+    assert_eq!(host.g().core(lost).status(), Status::WhiteWin);
+}
