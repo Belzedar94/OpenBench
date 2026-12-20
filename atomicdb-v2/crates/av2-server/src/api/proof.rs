@@ -37,7 +37,7 @@ pub const UNTRUSTED_LIMITS: (usize, usize) = (1, 20);
 pub const TRUSTED_LIMITS: (usize, usize) = (2, 100);
 const HOUR_MS: i64 = 3_600_000;
 /// Checks the server runs at once, whoever asks (`AV2_PROVARI_SLOTS`).
-pub const MAX_RUNNING: usize = 2;
+pub const MAX_RUNNING: usize = 1;
 
 #[derive(Default)]
 struct Usage {
@@ -87,7 +87,7 @@ impl ProvariDoor {
     /// - `AV2_PROVARI_BIN`: the binary;
     /// - `AV2_PROVARI_SHA256`: its pinned sha256;
     /// - `AV2_PROVARI_SANDBOX`: `namespaces` (the default on Linux) or `none`;
-    /// - `AV2_PROVARI_SLOTS`: checks at once (default 2);
+    /// - `AV2_PROVARI_SLOTS`: checks at once (default 1: the writer's memory is shared);
     /// - `AV2_PROVARI_WORK`: the scratch directory (default the temp dir).
     ///
     /// `tb_paths` / `tb_max_men` are the server's own tables (`--tb-paths`,
