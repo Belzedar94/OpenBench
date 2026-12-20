@@ -6,9 +6,11 @@ use crate::claims::{ClaimMode, ClaimOutcome, seed_claim};
 use crate::landing::Landing;
 use crate::prepare::{PreparedLanding, TbPlan};
 use crate::showcase;
+use av2_chess::mate::Verdict;
 use av2_closure::Out;
 use av2_expand::Expansion;
 use av2_model::{BlobRef, Edge, GraphRead, GraphWrite, Key, Move, PosId};
+use av2_prepare::mate::PreparedLine;
 use av2_prepare::tb::ServerTables;
 use av2_rules::RulesError;
 use av2_rules::climb::ClimbEnv;
@@ -121,6 +123,10 @@ pub struct LandEnv<'a> {
     /// children whose closure v1 lost to a concurrent closer.  Their line is
     /// skipped as v1's `continue` skipped it.  Always empty in the writer.
     pub races: std::collections::BTreeSet<Key>,
+    /// The losing side's own mate closes the position
+    /// ([`av2_closure::mate::close_by_own_line`]; `av2-server`
+    /// `AV2_LOSER_OWN_MATE`, on unless 0).  Off: v1, the golden replays.
+    pub own_mate: bool,
 }
 
 /// The outcome of one landing.
@@ -147,6 +153,9 @@ pub struct LandOutcome {
     pub tb_closed: bool,
     /// Children whose claim this pass changed (CLM-3), in line order.
     pub reseeded: Vec<PosId>,
+    /// The position's own search mated its mover and closed it
+    /// ([`LandEnv::own_mate`]).
+    pub closed_own: bool,
 }
 
 fn edge_child(g: &dyn GraphRead, parent: PosId, mv: Move, buf: &mut Vec<Edge>) -> Option<PosId> {
@@ -244,6 +253,8 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     let only_shallow = !lines.is_empty() && deep_lines.is_empty();
 
     let mut best: Option<(PyNum, Value, String)> = None;
+    // The line index and child of `best`, for the losing side's own mate.
+    let mut best_line: Option<(usize, PosId)> = None;
     let mut closed_keys: Vec<PosId> = Vec::new();
     let mut buf = Vec::new();
     for (index, ln) in lines.iter().enumerate() {
@@ -292,6 +303,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
             && best.as_ref().is_none_or(|(b, _, _)| better(stm_white, e, *b))
         {
             best = Some((e, ev_value.clone(), uci.clone()));
+            best_line = Some((index, child));
         }
     }
 
@@ -349,6 +361,32 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     }
     g.put_core(p.pos, core)?;
     g.put_ext(p.pos, ext)?;
+
+    // The losing side's own mate: the pass's best line mates the mover, its
+    // line verified, and its child is closed for the winner.  The trust gate
+    // (MPV-2.8) applies as it does to the child, and a disputed line never
+    // competes for the best eval.  A
+    // pass that searched only some moves, or that decides no value (all
+    // lines shallow, or shallower than the stored search), closes nothing.
+    if env.own_mate
+        && !p.restricted
+        && !only_shallow
+        && !arb.shallower
+        && let Some((index, child)) = best_line
+        && let Some(PreparedLine::Mate { winner_white, pv_rest, verdict, .. }) = p.proofs.get(&index)
+        && *winner_white != stm_white
+        && *verdict != Verdict::NoMate
+        && (*verdict == Verdict::Proven || p.trusted)
+        && let Some(first) = lines[index].get("move").and_then(Value::as_str)
+    {
+        let mut line = Vec::with_capacity(pv_rest.len() + 1);
+        line.push(first.to_string());
+        line.extend(pv_rest.iter().cloned());
+        if av2_closure::mate::close_by_own_line(g, climb, &mut out.out, p.pos, child, &line, *winner_white).map_err(door)? {
+            closed_keys.push(p.pos);
+            out.closed_own = true;
+        }
+    }
 
     // EXP-6.1
     out.landing = Some(Landing::of(g, p.pos, &closed_keys, &out.reseeded, p.attribution.source));
@@ -493,6 +531,9 @@ pub fn summary(o: &LandOutcome, absorbed: usize) -> Value {
         }
         if o.certified > 0 {
             s.insert("certified".into(), json!(o.certified));
+        }
+        if o.closed_own {
+            s.insert("closed_own".into(), json!(true));
         }
     }
     if absorbed > 0 {

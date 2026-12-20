@@ -72,7 +72,7 @@ fn ingest_task(g: &mut MemGraph, p: PosId, lines: Vec<Value>, nodes: u64, min: u
     };
     let task = TaskContext { budget_nodes: budget, ..TaskContext::default() };
     let prep = prepare(&*g, p, &search, &task, &ctx).unwrap();
-    let mut env = LandEnv { claims: ClaimMode::of(&*g), min_line_depth: min, tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::of(&*g), min_line_depth: min, tables: None, races: Default::default(), own_mate: false };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let (mut z, mut t, mut loops) = (BoardZeroing, NoPurchases, V1Loops::default());
