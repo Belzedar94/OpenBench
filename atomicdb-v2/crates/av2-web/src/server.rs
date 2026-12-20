@@ -596,8 +596,18 @@ pub(crate) fn csrf_form(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<Has
     ) {
         Ok(f)
     } else {
-        Err(Box::new(Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default()))
+        Err(Box::new(csrf_failed()))
     }
+}
+
+/// Django's CSRF refusal, as plain text so a browser shows it instead of
+/// offering an untyped download.
+fn csrf_failed() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from("CSRF verification failed."))
+        .unwrap_or_default()
 }
 
 /// CSRF, then a session, else the sign-in page coming back to `next`.
@@ -624,9 +634,7 @@ fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) ->
         hv(header::REFERER).as_deref(),
         &s.assets.origin,
     ) {
-        return Gate::Answer(
-            Response::builder().status(StatusCode::FORBIDDEN).body(Body::from("CSRF verification failed.")).unwrap_or_default(),
-        );
+        return Gate::Answer(csrf_failed());
     }
     match identity(s, h, uri).user {
         Some(u) => Gate::Ok(u, f),
