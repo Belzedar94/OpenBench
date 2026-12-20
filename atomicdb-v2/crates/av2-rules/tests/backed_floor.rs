@@ -466,7 +466,9 @@ fn a_walked_floor_is_refused_and_bought() {
     let show = showcase_from_graph(&f.g, node);
     assert!(refuses_floor(&f.core(node), &show, &f.core(walked), &f.ext(walked), Move::parse("c8h3").unwrap()));
     assert_eq!(backed(&f, node), (Some(776), "e7e5".into()));
+    // v1 bought the floor one 128M search.  BKD-1.4 (v2, jean 20-Dec-2026):
+    // its 363 is a claim two plies below `node` with no search behind it, so
+    // `node` no longer reads it at all; nothing is refused, nothing is bought.
     let t = tasks_of(&tasks, walked);
-    assert_eq!(t.len(), 1);
-    assert_eq!(t[0].0, 128_000_000);
+    assert_eq!(t.len(), 0);
 }

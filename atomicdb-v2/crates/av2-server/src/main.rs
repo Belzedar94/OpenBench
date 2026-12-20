@@ -53,6 +53,7 @@
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
+//!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -147,6 +148,12 @@ fn main() {
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_complete_discrepancies(complete);
     eprintln!("av2-server: a complete branch records its discrepancies: {complete}");
+    // Eclipsia / jean, 20-Dec-2026 (BKD-1.4): a walked value counts for one
+    // ply; `AV2_WALKED_ONE_PLY=0` lets it climb as v1 did.  Set before
+    // anything decides a value.
+    let walked = std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true);
+    av2_rules::config::set_walked_one_ply(walked);
+    eprintln!("av2-server: a walked value counts for one ply: {walked}");
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).

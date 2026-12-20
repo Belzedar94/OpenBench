@@ -2,7 +2,8 @@
 //! decision itself.
 //!
 //! - BKD-1 child contributions (`_child_contribution`, `_ChildValue`), the
-//!   echo rule (BKD-1.3)
+//!   echo rule (BKD-1.3), and BKD-1.4, v2 only: a walked value counts for
+//!   one ply (`config::walked_one_ply`, jean 20-Dec-2026)
 //! - BKD-2 comparisons (`conv::better_for_mover`, the quality tolerance)
 //! - BKD-3 floors (`is_floor`, `_showcase_lines`, `_beats_certificate`,
 //!   `refuses_floor`)
@@ -87,6 +88,15 @@ pub fn child_contribution(mv: Move, id: PosId, child: &Core, ext: &Ext) -> Child
 /// `_child_contribution` with the echo cut (BKD-1.3) at `echo_plies`: a
 /// backed value carried further than that is no longer read at face value
 /// (`RulesConfig::echo_plies`; v1's tests patch the module constant).
+///
+/// BKD-1.4 (v2 only; Eclipsia's complaint, approved by jean on 20-Dec-2026):
+/// a walked value, one with no engine node behind it (the child has neither
+/// its own search nor any weight in its backing), counts for one ply.  A
+/// walked child carrying a backed value up from below (`backed_plies >= 1`)
+/// is read as its own eval, as the echo cut reads a value carried too far,
+/// and with no eval of its own it informs nothing until it is searched.  A
+/// draw (0) is not cut: weightless repetition verdicts are the loop rules'.
+/// Switch: [`crate::config::walked_one_ply`].
 pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, echo_plies: u16) -> ChildValue {
     let mut c = ChildValue::uninformed(mv, id);
     if let Some(exact) = status_eval(child.status()) {
@@ -97,7 +107,12 @@ pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, ech
         return c;
     }
     let backed = child.backed().map(i32::from);
-    if backed.is_some() && child.backed_plies <= echo_plies {
+    // BKD-1.4: a walked value (no engine node behind it) is read for one ply.
+    // A draw (0) is left alone: it is the loop rules' repetition verdict,
+    // weightless by design, and they decide how far it counts.
+    let walked = ext.backed_nodes == 0 && ext.nodes_invested == 0 && backed != Some(0);
+    let cut = if walked && crate::config::walked_one_ply() { 0 } else { echo_plies };
+    if backed.is_some() && child.backed_plies <= cut {
         c.value = backed;
         c.quality = ext.backed_nodes.max(ext.nodes_invested);
         c.plies = child.backed_plies as i64;

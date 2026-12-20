@@ -157,6 +157,20 @@ example.</figcaption>
 </ul>
 </details>
 
+<details>
+<summary>Rule 6: a value nobody searched travels one ply</summary>
+<ul>
+<li>A value with no engine nodes behind it, marked <em>walked</em> on the
+  page, backs up one ply and no further (proposed by Eclipsia, approved on
+  20 Dec 2026).</li>
+<li>Above that ply, the position it reached is read at its own number, or
+  as no value at all, until somebody searches it.</li>
+<li>Once that position has a search of its own, its value climbs as any
+  other.</li>
+<li>Proven results are not affected.</li>
+</ul>
+</details>
+
 <h3 id="displace">One value never displaces another for free</h3>
 <p>A position does not give up a measured evaluation for a number nothing has
 paid for. Instead it queues the analysis that would settle the question.</p>
