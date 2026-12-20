@@ -50,14 +50,15 @@
     if (markall) markall.remove();
   }
 
-  // El marcado es del servidor; esto solo se lo pide sin recargar.  Falla en
-  // silencio a proposito: si la peticion no sale, el POST clasico del
-  // formulario sigue disponible y la siguiente carga ensena la verdad.
+  // El marcado es del servidor; esto solo se lo pide sin recargar.  El cuerpo
+  // va urlencoded, como el POST clasico: el servidor v2 solo lee ese formato
+  // (con FormData iria multipart, sin token legible, y daba 403).  Si la
+  // peticion falla, se envia el formulario clasico, que vuelve a `back`.
   const markall = panel.querySelector('.bell-markall');
-  if (markall && window.fetch) {
+  if (markall && window.fetch && window.URLSearchParams) {
     markall.addEventListener('submit', function (event) {
       event.preventDefault();
-      const body = new FormData(markall);
+      const body = new URLSearchParams(new FormData(markall));
       body.delete('back');
       fetch(markall.action, {
         method: 'POST',
@@ -66,7 +67,8 @@
         headers: { 'X-Requested-With': 'fetch' },
       }).then(function (response) {
         if (response.ok) clearUnseen();
-      }).catch(function () {});
+        else markall.submit();
+      }).catch(function () { markall.submit(); });
     });
   }
 
