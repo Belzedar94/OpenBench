@@ -182,9 +182,10 @@ example.</figcaption>
   depth less one, its own value decides the move again.</li>
 <li>Only plain numbers count: a mate score, a tablebase result, a bound
   line, or a line with no depth is left to the other rules.</li>
-<li>A position nobody searched, one searched with as many nodes as the
-  position above, or one whose value stands on a bigger search further down
-  keeps its own number.</li>
+<li>Only a cheaper search gives way: one with at most half the nodes of the
+  position above. A position nobody searched keeps its own number. So does
+  one searched on about the same budget as the position above, or one whose
+  value stands on such a search further down.</li>
 </ul>
 </details>
 

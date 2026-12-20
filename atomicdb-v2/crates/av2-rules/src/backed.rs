@@ -255,9 +255,11 @@ fn analysis_value(g: &dyn GraphRead, ext: &Ext) -> Option<Value> {
 /// heads ([`line_values`]) when
 /// - it is not decided (BKD-1.1 always holds), and its value is plain (a
 ///   mate or tablebase number is the mate rules');
-/// - it was searched, with fewer nodes than the parent (a child nobody
+/// - it was searched with at most half the parent's nodes (a child nobody
 ///   searched is a floor, BKD-3, or walked, BKD-1.4), and nothing heavier
-///   than the parent's search backs its value;
+///   than half the parent's search backs its value.  Two searches of one
+///   budget differ by a few hundred nodes of overshoot: neither is the
+///   cheap search the rule is for;
 /// - its own search ([`own_depth`]) is shallower than the line by more than
 ///   one ply: `child depth + 1 < line depth`.  Where either depth is not
 ///   known, the child keeps its value.
@@ -268,12 +270,13 @@ fn analysis_value(g: &dyn GraphRead, ext: &Ext) -> Option<Value> {
 pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [ChildValue]) {
     let Some(p) = g.ext(parent) else { return };
     let own = p.nodes_invested;
+    let lighter = |q: u64| q.saturating_mul(2) <= own;
     let candidate = |c: &ChildValue, x: &Ext| {
         !c.exact
             && c.value.is_some_and(|v| v.unsigned_abs() <= PLAIN_MAX as u32)
             && x.nodes_invested > 0
-            && x.nodes_invested < own
-            && c.quality < own
+            && lighter(x.nodes_invested)
+            && lighter(c.quality)
     };
     if p.analysis.is_none() || !kids.iter().zip(exts).any(|(c, x)| candidate(c, x)) {
         return;

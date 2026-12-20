@@ -132,6 +132,51 @@ fn a_child_as_heavy_as_the_parent_is_not_read_through_the_line() {
     assert_eq!(f.stored(p).value, Some(1079));
 }
 
+/// Production (impact run of 20-Dec-2026): a parent and a child both at the
+/// 128M rung differ by a few hundred nodes of overshoot.  The child's search
+/// is not a cheap one: it keeps its number even when it is shallower.
+#[test]
+fn a_child_searched_on_the_parents_budget_is_not_overruled() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set_ext(p, |e| e.nodes_invested = 128_000_903);
+    f.set_ext(a, |e| e.nodes_invested = 128_000_725);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1079));
+}
+
+/// The same for a value backed from further down: a child searched at 8M
+/// whose value stands on a 128M search below it, under a 128M parent, is
+/// not overruled by the parent's line.
+#[test]
+fn a_value_backed_on_the_parents_budget_keeps_its_number() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set_ext(p, |e| e.nodes_invested = 128_000_903);
+    f.set_ext(a, |e| {
+        e.nodes_invested = 8_004_500;
+        e.backed_nodes = 128_000_725;
+    });
+    f.set(a, |c| {
+        c.backed_eval = 1100;
+        c.backed_move = mv("b1b2");
+        c.backed_plies = 1;
+    });
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1100));
+}
+
+/// Half the parent's nodes is the edge: a 320M child under the 640M parent
+/// is a cheaper search, and the line stands over it.
+#[test]
+fn half_the_parents_nodes_is_still_a_cheaper_search() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set_ext(a, |e| e.nodes_invested = PARENT / 2);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1270));
+}
+
 #[test]
 fn the_lines_and_depths_it_reads() {
     assert_eq!(raw_depth("info depth 37 seldepth 50 multipv 1 score cp 12 pv e2e4"), Some(37));
