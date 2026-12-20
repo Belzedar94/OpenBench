@@ -342,3 +342,61 @@ fn a_rate_of_zero_turns_the_arm_off() {
     assert_eq!(queue_quality_convergence(&f.g, &picks, &RulesConfig::default(), &mut tasks, &mut Recorder::default()), 0);
     assert!(tasks.tasks.is_empty());
 }
+
+// ------------------------------------------------------------ BKD-5.6 (v2 only)
+
+/// MoKy's idea (jean, 20-Dec-2026): a parent at 100 after 10B nodes, White to
+/// move, expanded, both replies searched (complete coverage).  `a1a2` leads
+/// to `best` after `best_nodes`; `a1a3` to 50 after 128M.
+fn complete_branch(best: i16, best_nodes: u64) -> (Fixture, PosId, PosId) {
+    let mut f = Fixture::new();
+    let parent = f.named("CB-parent", false);
+    f.set(parent, |c| {
+        c.eval_cp = 100;
+        c.set_flag(av2_model::record::F_EXPANDED, true);
+    });
+    f.set_ext(parent, |e| e.nodes_invested = 10_000_000_000);
+    let a = f.named("CB-a", true);
+    f.set(a, |c| c.eval_cp = best);
+    f.set_ext(a, |e| e.nodes_invested = best_nodes);
+    let b = f.named("CB-b", true);
+    f.set(b, |c| c.eval_cp = 50);
+    f.set_ext(b, |e| e.nodes_invested = 128_000_000);
+    f.edge(parent, "a1a2", a);
+    f.edge(parent, "a1a3", b);
+    (f, parent, a)
+}
+
+/// The lighter child that claims more than the parent's own search is bought
+/// the parent's depth, as under partial coverage; the value is unchanged.
+#[test]
+fn a_complete_branch_buys_the_child_its_search_disputes() {
+    let (mut f, parent, a) = complete_branch(900, 128_000_000);
+    let mut tasks = MemTasks::default();
+    let rec = ascent(&mut f, &[parent], &mut tasks);
+    assert_eq!(value(&f, parent), (Some(900), "a1a2".into()));
+    assert!(task_of(&tasks, a).is_some());
+    assert!(tasks.log.iter().all(|p| p.kind == PurchaseKind::QualityConvergence));
+    assert!(rec.events.iter().any(|e| matches!(e, Event::QualityConvergence { .. })));
+}
+
+/// At the quality tolerance there is no question to buy.
+#[test]
+fn a_complete_branch_with_a_child_as_deep_buys_nothing() {
+    let (mut f, parent, _) = complete_branch(900, 5_000_000_000);
+    let mut tasks = MemTasks::default();
+    ascent(&mut f, &[parent], &mut tasks);
+    assert_eq!(f.stored(parent).value, Some(900));
+    assert!(tasks.tasks.is_empty());
+}
+
+/// Only the question a partial branch asks: children that claim less than
+/// the parent's own search are not bought.
+#[test]
+fn a_complete_branch_below_its_own_search_buys_nothing() {
+    let (mut f, parent, _) = complete_branch(60, 128_000_000);
+    let mut tasks = MemTasks::default();
+    ascent(&mut f, &[parent], &mut tasks);
+    assert_eq!(value(&f, parent), (Some(60), "a1a2".into()));
+    assert!(tasks.tasks.is_empty());
+}
