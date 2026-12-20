@@ -32,6 +32,8 @@ fn ring(exit: Option<i16>) -> (Fixture, Vec<PosId>) {
             c.backed_move = Move::parse("a1a2").unwrap();
             c.backed_plies = (200 - i) as u16;
         });
+        // The anchor the echo outlived: production keeps its weight.
+        f.set_ext(ids[i], |x| x.backed_nodes = 128_000_000);
     }
     if let Some(v) = exit {
         let e = f.named("EXIT", true);
@@ -165,6 +167,7 @@ fn a_distance_only_tie_keeps_the_stored_move() {
             x.backed_move = Move::parse("a1a2").unwrap();
             x.backed_plies = plies;
         });
+        f.set_ext(c, |x| x.backed_nodes = 128_000_000);
     }
     f.edge(p, "b1b2", a);
     f.edge(p, "c1c2", b);

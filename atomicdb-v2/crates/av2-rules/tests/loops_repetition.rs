@@ -356,7 +356,7 @@ fn open_ring(f: &mut Fixture, name: &str) -> [PosId; 3] {
         'b',
         P { eval: Some(898), nodes: ENGINE, backed: Some(903), bmove: "x1x1", plies: 2, bnodes: ENGINE, ..P::default() },
     );
-    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(903), bmove: "y1y1", plies: 1, ..P::default() });
+    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(903), bmove: "y1y1", plies: 1, bnodes: ENGINE, ..P::default() });
     edge(f, a, c, "e6c5");
     edge(f, c, d, "x1x1");
     edge(f, d, a, "y1y1");
@@ -598,7 +598,7 @@ fn wolfram_shape(f: &mut Fixture, name: &str) -> (PosId, PosId) {
         'b',
         P { eval: Some(898), nodes: ENGINE, backed: Some(903), bmove: "x1x1", plies: 2, bnodes: ENGINE, expanded: true, ..P::default() },
     );
-    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(903), bmove: "y1y1", plies: 1, expanded: true, ..P::default() });
+    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(903), bmove: "y1y1", plies: 1, bnodes: ENGINE, expanded: true, ..P::default() });
     let lost = pos(f, &format!("{name}-L"), 'b', P { status: Some((Status::BlackWin, Closure::Minimax)), ..P::default() });
     edge(f, a, c, "e6c5");
     edge(f, c, d, "x1x1");
@@ -761,7 +761,7 @@ fn zero_shape(f: &mut Fixture, name: &str, ring_expanded: bool, row: P) -> (PosI
             ..P::default()
         },
     );
-    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(claim), bmove: "y1y1", plies: 1, expanded: ring_expanded, ..P::default() });
+    let d = pos(f, &format!("{name}-D"), 'w', P { backed: Some(claim), bmove: "y1y1", plies: 1, bnodes: ENGINE, expanded: ring_expanded, ..P::default() });
     edge(f, a, c, "e6c5");
     edge(f, c, d, "x1x1");
     edge(f, d, a, "y1y1");

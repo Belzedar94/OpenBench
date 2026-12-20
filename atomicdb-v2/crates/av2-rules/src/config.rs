@@ -61,6 +61,22 @@ pub fn set_complete_discrepancies(on: bool) {
     COMPLETE_DISCREPANCIES.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static WALKED_ONE_PLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Eclipsia's complaint, approved by jean on 20-Dec-2026 (BKD-1.4, v2 only):
+/// a value with no engine node behind it ("walked N" on the site) counts for
+/// one ply; carried further it stops feeding the parent until the position
+/// it sits on is searched.  On by default; the server reads
+/// `AV2_WALKED_ONE_PLY` (`0` turns it off) once at startup.
+pub fn walked_one_ply() -> bool {
+    WALKED_ONE_PLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`walked_one_ply`] (server startup only).
+pub fn set_walked_one_ply(on: bool) {
+    WALKED_ONE_PLY.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesConfig {
     /// `ATOMICDB_FRESH_CONTEXT` (CAS-1.2), default on.
