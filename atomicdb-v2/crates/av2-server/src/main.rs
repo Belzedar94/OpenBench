@@ -454,6 +454,11 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
 /// `load-deep-wins --below-mate`.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
+///
+/// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
+/// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
+/// `?inconclusive=1` also closes on an unsettled proof, `?limit=N` stops after
+/// N closures, `?status=1` returns the last run's summary.
 fn start_maintenance(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
     projection: Option<&Arc<av2_server::projection::Projection>>,
@@ -556,6 +561,17 @@ fn start_maintenance(
         let (h, s, metrics) = (host.clone(), stop.clone(), job.metrics.clone());
         svc.add_admin("/admin/backlog-refill", Box::new(move |q: &str| b::admin(&refill, &h, &s, &metrics, q)));
         jobs.push(job);
+    }
+    {
+        // The one-off pass of the losing side's own mate (jean, 20-Dec-2026),
+        // by hand only: `POST /admin/own-mate-pass[?dry_run=1]`.
+        let min_line_depth =
+            av2_landing::apply::min_line_depth_setting(arg("--min-line-depth").as_deref(), std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref());
+        let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, ..Default::default() }));
+        let metrics = Arc::new(m::JobMetrics::default());
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/own-mate-pass", Box::new(move |q: &str| m::own_mate::admin(&pass, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("own_mate_pass", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {

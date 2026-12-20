@@ -8,6 +8,7 @@
 //! | `backfill_reachable` (POS-5.1) | 03:30 UTC (`atomicdb-backfill-reachable.timer`), **stopped since 5-Oct-2026** | [`reachable`], off by default |
 //! | `recascade_backed --chunk 2000` (BKD-12.3) | 04:30 UTC (`atomicdb-recascade.timer`), **stopped since 5-Oct-2026** | [`recascade`], off by default |
 //! | `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins` (Q-10) | by hand | [`backlog`], hourly with `--maint-backlog`, off by default |
+//! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
 //! expensive reading (checks, candidate scans, the mate prover) happens on
@@ -28,6 +29,7 @@
 //! what it committed.
 
 pub mod backlog;
+pub mod own_mate;
 pub mod reachable;
 pub mod recascade;
 pub mod recertify;
@@ -74,6 +76,10 @@ pub enum MaintInput {
     FleetOwned { now: Ms },
     /// A `DBEvent` of the job itself (the sweep's `BACKED_SWEEP` receipt).
     Record { now: Ms, kind: String, payload: Value },
+    /// The one-off own-mate pass ([`own_mate`]): close `pos` on `line` with
+    /// `close_by_own_line` and climb from it, if the rule is on and `pos` is
+    /// still open with the stored showcase `analysis` the pass read.
+    OwnMate { now: Ms, pos: PosId, child: PosId, line: Vec<String>, winner_white: bool, analysis: av2_model::BlobRef },
 }
 
 impl MaintInput {
@@ -85,7 +91,8 @@ impl MaintInput {
             | MaintInput::Regrade { now, .. }
             | MaintInput::RevokeUnwitnessed { now, .. }
             | MaintInput::FleetOwned { now }
-            | MaintInput::Record { now, .. } => *now,
+            | MaintInput::Record { now, .. }
+            | MaintInput::OwnMate { now, .. } => *now,
         }
     }
 }
@@ -104,6 +111,9 @@ pub enum MaintOutput {
     Revoked(Option<usize>),
     Fleet(Vec<u64>),
     Recorded,
+    /// The own-mate pass closed the position (false: it changed meanwhile,
+    /// or the rule is off).
+    OwnMate(bool),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -214,6 +224,25 @@ impl PipelineRules {
             MaintInput::Record { kind, payload, .. } => {
                 facts.push(opaque(kind, payload));
                 Ok(MaintOutput::Recorded)
+            }
+            MaintInput::OwnMate { now, pos, child, line, winner_white, analysis } => {
+                if pos.0 >= n || child.0 >= n {
+                    return Err(RulesError::Rejected(format!("no position {pos} or {child}")));
+                }
+                // The compare-and-swap: only the row the pass read.
+                if !self.own_mate || !g.core(*pos).is_open() || g.ext(*pos).unwrap_or_default().analysis != *analysis {
+                    return Ok(MaintOutput::OwnMate(false));
+                }
+                let mut out = av2_closure::Out::default();
+                let (pos, child, ww) = (*pos, *child, *winner_white);
+                let closed = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    let closed = av2_closure::mate::close_by_own_line(g, env, out, pos, child, line, ww)?;
+                    if closed {
+                        av2_rules::climb::climb(g, &[pos], &[pos], env)?;
+                    }
+                    Ok(closed)
+                })?;
+                Ok(MaintOutput::OwnMate(closed))
             }
         }
     }
