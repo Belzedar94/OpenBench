@@ -3,7 +3,9 @@
 //!
 //! - BKD-1 child contributions (`_child_contribution`, `_ChildValue`), the
 //!   echo rule (BKD-1.3), and BKD-1.4, v2 only: a walked value counts for
-//!   one ply (`config::walked_one_ply`, jean 20-Dec-2026)
+//!   one ply (`config::walked_one_ply`, jean 20-Dec-2026), and BKD-1.5, v2
+//!   only: the parent's line stands over a shallower child search
+//!   (`lines_stand`, `config::line_stands`, jean 20-Dec-2026)
 //! - BKD-2 comparisons (`conv::better_for_mover`, the quality tolerance)
 //! - BKD-3 floors (`is_floor`, `_showcase_lines`, `_beats_certificate`,
 //!   `refuses_floor`)
@@ -19,6 +21,7 @@
 //!
 //! `backed_eval` and every value here are White's point of view.
 
+use crate::bands::PLAIN_MAX;
 use crate::config::BACKED_ECHO_PLIES;
 use crate::conv::{MATE_BAND, PROVEN_QUALITY, TB_CLAMP_CEILING, better_for_mover, status_eval, stm_white, uci_order};
 use av2_model::{Core, Ext, GraphRead, Move, PosId, Status};
@@ -52,6 +55,9 @@ pub struct ChildValue {
     pub returns: bool,
     /// BKD-6.4: the child's pointers run into a loop elsewhere.
     pub circular: bool,
+    /// BKD-1.5: the value is the parent's own line through this move, which
+    /// stands over the child's shallower search; the child is bought deeper.
+    pub line: bool,
 }
 
 impl ChildValue {
@@ -69,6 +75,7 @@ impl ChildValue {
             cycles: false,
             returns: false,
             circular: false,
+            line: false,
         }
     }
 }
@@ -146,13 +153,151 @@ pub fn children_of(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>)
     children_of_with(g, id, buf, BACKED_ECHO_PLIES)
 }
 
-/// [`children_of`] with the echo cut at `echo_plies`.
+/// [`children_of`] with the echo cut at `echo_plies`, and the parent's lines
+/// standing over shallower child searches (BKD-1.5, [`lines_stand`]).
 pub fn children_of_with(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::Edge>, echo_plies: u16) -> Vec<ChildValue> {
     buf.clear();
     g.children(id, buf);
-    buf.iter()
-        .map(|e| child_contribution_with(e.mv, e.child, &g.edge_core(id, e), &g.ext(e.child).unwrap_or_default(), echo_plies))
-        .collect()
+    let exts: Vec<Ext> = buf.iter().map(|e| g.ext(e.child).unwrap_or_default()).collect();
+    let mut kids: Vec<ChildValue> =
+        buf.iter().zip(&exts).map(|(e, x)| child_contribution_with(e.mv, e.child, &g.edge_core(id, e), x, echo_plies)).collect();
+    if crate::config::line_stands() {
+        lines_stand(g, id, &exts, &mut kids);
+    }
+    kids
+}
+
+// ---------------------------------------------------------------- BKD-1.5
+
+/// One current line of a position's analysis as BKD-1.5 reads it: the move
+/// heading it, its plain eval (White's point of view) and its search depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineValue {
+    pub mv: Move,
+    pub eval: i32,
+    pub depth: u32,
+}
+
+/// The `depth N` of a UCI `info` line (the last one wins, as `info_fields`).
+pub fn raw_depth(raw: &str) -> Option<u32> {
+    let mut words = raw.split_whitespace();
+    let mut found = None;
+    while let Some(w) = words.next() {
+        if w == "depth"
+            && let Some(n) = words.clone().next().and_then(|n| n.parse::<u32>().ok())
+        {
+            found = Some(n);
+        }
+    }
+    found
+}
+
+fn current_lines(v: &Value) -> impl Iterator<Item = &serde_json::Map<String, Value>> {
+    let items: &[Value] = match v {
+        Value::Array(items) => items,
+        _ => &[],
+    };
+    items.iter().filter_map(Value::as_object).filter(|l| !truthy(l.get("prior_pass")))
+}
+
+fn line_head(l: &serde_json::Map<String, Value>) -> Option<Move> {
+    let head = match l.get("move") {
+        Some(v) if truthy(Some(v)) => v.as_str(),
+        _ => match l.get("pv") {
+            Some(Value::Array(pv)) => pv.first().and_then(Value::as_str),
+            _ => None,
+        },
+    }?;
+    Move::parse(head).ok()
+}
+
+/// The current lines of an `analysis` value that BKD-1.5 can stand on: a
+/// plain integer eval (no mate score, not in the mate or tablebase bands), an
+/// exact score (no `lowerbound` / `upperbound`), and a depth.  The first line
+/// of each move counts.
+pub fn line_values(v: &Value) -> Vec<LineValue> {
+    let mut out: Vec<LineValue> = Vec::new();
+    for l in current_lines(v) {
+        if !matches!(l.get("mate"), None | Some(Value::Null)) {
+            continue;
+        }
+        let Some(eval) = l.get("eval_cp").and_then(Value::as_i64).filter(|e| e.unsigned_abs() <= PLAIN_MAX as u64) else { continue };
+        let Some(raw) = l.get("raw").and_then(Value::as_str) else { continue };
+        if raw.split_whitespace().any(|w| w == "lowerbound" || w == "upperbound") {
+            continue;
+        }
+        let (Some(mv), Some(depth)) = (line_head(l), raw_depth(raw)) else { continue };
+        if !out.iter().any(|x| x.mv == mv) {
+            out.push(LineValue { mv, eval: eval as i32, depth });
+        }
+    }
+    out
+}
+
+/// The depth of a position's own search: that of the first current line of
+/// its analysis.
+pub fn own_depth(v: &Value) -> Option<u32> {
+    current_lines(v).next().and_then(|l| l.get("raw")).and_then(Value::as_str).and_then(raw_depth)
+}
+
+fn analysis_value(g: &dyn GraphRead, ext: &Ext) -> Option<Value> {
+    if ext.analysis.is_none() {
+        return None;
+    }
+    serde_json::from_slice(&g.blob(ext.analysis)?).ok()
+}
+
+/// BKD-1.5 (v2 only; math_god's Nxg5 and Eclipsia's 104d5f97, approved by
+/// jean on 20-Dec-2026): the parent's line for a move stands until the
+/// child's own search reaches about the line's depth.
+///
+/// A child of `parent` is read at the eval of the parent's current line it
+/// heads ([`line_values`]) when
+/// - it is not decided (BKD-1.1 always holds), and its value is plain (a
+///   mate or tablebase number is the mate rules');
+/// - it was searched with at most half the parent's nodes (a child nobody
+///   searched is a floor, BKD-3, or walked, BKD-1.4), and nothing heavier
+///   than half the parent's search backs its value.  Two searches of one
+///   budget differ by a few hundred nodes of overshoot: neither is the
+///   cheap search the rule is for;
+/// - its own search ([`own_depth`]) is shallower than the line by more than
+///   one ply: `child depth + 1 < line depth`.  Where either depth is not
+///   known, the child keeps its value.
+///
+/// The move then weighs the parent's own search, at distance 0, and the
+/// child is bought a deeper search (`ChildValue::line`, a discrepancy at
+/// the parent's quality).  Switch: [`crate::config::line_stands`].
+pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [ChildValue]) {
+    let Some(p) = g.ext(parent) else { return };
+    let own = p.nodes_invested;
+    let lighter = |q: u64| q.saturating_mul(2) <= own;
+    let candidate = |c: &ChildValue, x: &Ext| {
+        !c.exact
+            && c.value.is_some_and(|v| v.unsigned_abs() <= PLAIN_MAX as u32)
+            && x.nodes_invested > 0
+            && lighter(x.nodes_invested)
+            && lighter(c.quality)
+    };
+    if p.analysis.is_none() || !kids.iter().zip(exts).any(|(c, x)| candidate(c, x)) {
+        return;
+    }
+    let Some(lines) = analysis_value(g, &p).map(|v| line_values(&v)) else { return };
+    for (c, x) in kids.iter_mut().zip(exts) {
+        if !candidate(c, x) {
+            continue;
+        }
+        let Some(line) = lines.iter().find(|l| l.mv == c.mv) else { continue };
+        let Some(depth) = analysis_value(g, x).as_ref().and_then(own_depth) else { continue };
+        if depth + 1 >= line.depth {
+            continue;
+        }
+        c.value = Some(line.eval);
+        c.quality = own;
+        c.plies = 0;
+        c.spine = Move::NONE;
+        c.floor = false;
+        c.line = true;
+    }
 }
 
 // ---------------------------------------------------------------- showcase
@@ -411,6 +556,15 @@ pub fn backed_for(
     }
     let own = core.eval().map(i32::from);
     let own_quality = row.nodes_invested;
+    // BKD-1.5: a move valued at the parent's line buys its child a search at
+    // the parent's depth.
+    if let Some(d) = discrepancies.as_deref_mut() {
+        for c in children.iter().filter(|c| c.line) {
+            if !d.iter().any(|&(m, p, _)| m == c.mv && p == row.id) {
+                d.push((c.mv, row.id, own_quality));
+            }
+        }
+    }
     let own_back = |own: Option<i32>| match own {
         Some(o) => Backed { value: Some(o), mv: Move::NONE, plies: 0, quality: own_quality },
         None => Backed::NOTHING,
