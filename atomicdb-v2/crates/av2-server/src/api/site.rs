@@ -115,7 +115,7 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
 /// method passes; an unsafe one needs the `csrftoken` cookie's secret in the
 /// form's `csrfmiddlewaretoken` or the `X-CSRFToken` header (masked or not)
 /// and, over HTTPS, a request from this site (`Origin`, else `Referer`).
-fn csrf_check(st: &ApiState, req: &Req) -> Option<Resp> {
+pub(super) fn csrf_check(st: &ApiState, req: &Req) -> Option<Resp> {
     if matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE") {
         return None;
     }
@@ -171,7 +171,7 @@ fn unmask(t: &str) -> Option<String> {
 }
 
 /// `request.user` from the session cookie.
-fn session_user(st: &ApiState, req: &Req) -> Option<Account> {
+pub(super) fn session_user(st: &ApiState, req: &Req) -> Option<Account> {
     req.cookie("sessionid").and_then(|s| st.sessions.user(s))
 }
 

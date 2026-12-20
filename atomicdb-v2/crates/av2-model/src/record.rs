@@ -60,6 +60,9 @@ pub enum Proof {
     Engine = 2,
     Disputed = 3,
     TbLine = 4,
+    /// A provari proof the server checked (`docs/specs/provari-certificates.md`),
+    /// always with `closure = SOLVE`.
+    Provari = 5,
 }
 
 impl Status {
@@ -133,6 +136,7 @@ impl Proof {
             2 => Proof::Engine,
             3 => Proof::Disputed,
             4 => Proof::TbLine,
+            5 => Proof::Provari,
             _ => return None,
         })
     }
@@ -143,6 +147,7 @@ impl Proof {
             Proof::Engine => "ENGINE",
             Proof::Disputed => "DISPUTED",
             Proof::TbLine => "TB_LINE",
+            Proof::Provari => "PROVARI",
         }
     }
     pub fn from_v1(s: &str) -> Option<Proof> {
@@ -152,6 +157,7 @@ impl Proof {
             "ENGINE" => Proof::Engine,
             "DISPUTED" => Proof::Disputed,
             "TB_LINE" => Proof::TbLine,
+            "PROVARI" => Proof::Provari,
             _ => return None,
         })
     }
@@ -640,7 +646,7 @@ mod tests {
         for c in [Closure::None, Closure::Tb, Closure::MatePv, Closure::Minimax, Closure::Terminal, Closure::Solve] {
             assert_eq!(Closure::from_v1(c.v1()), Some(c));
         }
-        for p in [Proof::None, Proof::AndOr, Proof::Engine, Proof::Disputed, Proof::TbLine] {
+        for p in [Proof::None, Proof::AndOr, Proof::Engine, Proof::Disputed, Proof::TbLine, Proof::Provari] {
             assert_eq!(Proof::from_v1(p.v1()), Some(p));
         }
     }

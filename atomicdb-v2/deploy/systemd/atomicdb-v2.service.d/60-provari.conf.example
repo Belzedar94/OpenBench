@@ -1,0 +1,12 @@
+# Provari proofs (docs/specs/provari-certificates.md, phase 1).  Install as
+# 60-provari.conf ONLY together with AV2_PROVARI=1 in atomicdb-v2.env: the
+# writer runs each check in a fresh user and network namespace (no network,
+# no mapped ids, no new privileges), which RestrictNamespaces=true in the base
+# unit forbids.  Only those two namespace kinds are allowed back.
+#
+# On Ubuntu 24.04 AppArmor may also restrict unprivileged user namespaces
+# (kernel.apparmor_restrict_unprivileged_userns=1).  Then every check fails
+# closed ("cannot start provari in its sandbox") and the door rejects every proof
+# until a profile allows userns for the provari binary.
+[Service]
+RestrictNamespaces=user net

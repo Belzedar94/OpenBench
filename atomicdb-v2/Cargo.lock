@@ -292,8 +292,10 @@ dependencies = [
  "av2-rules",
  "av2-tb",
  "flate2",
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

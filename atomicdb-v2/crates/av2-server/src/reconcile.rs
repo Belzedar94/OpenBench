@@ -269,7 +269,7 @@ pub fn decide(g: &dyn GraphRead, row: &Row, mark: u64) -> Decision {
 fn proof_rank(p: av2_model::Proof) -> u8 {
     use av2_model::Proof;
     match p {
-        Proof::AndOr => 3,
+        Proof::AndOr | Proof::Provari => 3,
         Proof::TbLine => 2,
         Proof::Engine => 1,
         Proof::None | Proof::Disputed => 0,

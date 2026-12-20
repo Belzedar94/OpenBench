@@ -72,6 +72,12 @@ pub fn won_line_plies(g: &dyn GraphRead, id: PosId) -> usize {
 /// DTM-2.1 only when the own witness sets the best move) is
 /// [`OwnWitness::line_first`], which reads the text.
 pub fn own_witness(g: &dyn GraphRead, id: PosId, core: &Core) -> OwnWitness {
+    // A provari proof (SOLVE, PROVARI) claims its own bound, `M<=moves`, kept
+    // in `mate_in`; a tablebase-assisted one claims none (spec "What the tree
+    // gets", docs/specs/provari-certificates.md).
+    if core.closure() == Closure::Solve && core.proof() == Proof::Provari {
+        return OwnWitness { plies: core.mate().map(i64::from), from_line: false };
+    }
     if core.closure() != Closure::MatePv || core.proof() == Proof::TbLine {
         return OwnWitness::default();
     }

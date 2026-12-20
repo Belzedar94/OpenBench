@@ -179,7 +179,9 @@ fn own_metrics(p: &PositionRow, active: u64, queued: u64, alternate: u64) -> Met
         Closure::None => M_CLOSURE_NONE,
     }] = 1;
     m.c[match p.proof {
-        Proof::AndOr => M_ANDOR,
+        // A provari proof is a checked proof: counted with ANDOR (the map's
+        // counters are a public contract, docs/api-contract.md 3.7).
+        Proof::AndOr | Proof::Provari => M_ANDOR,
         // An engine line into a tablebase win: engine evidence, like ENGINE.
         Proof::Engine | Proof::TbLine => M_ENGINE,
         Proof::Disputed => M_DISPUTED,

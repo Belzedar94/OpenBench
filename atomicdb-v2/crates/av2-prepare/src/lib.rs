@@ -11,7 +11,9 @@
 //! - [`solve`], [`survive`], [`verdict`] (SOL-1, SOL-3, SOL-2.1 steps 1-2):
 //!   the solver and survival certificates, replayed in full, and what a
 //!   solver submission's verification hands the queue and the writer.
-//! - [`FsfZeroing`]: `av2_rules::exact::Zeroing` answered by the
+//! - [`provari_check`]: a `.pvr` proof checked by the pinned provari release
+//!   in its sandbox (`docs/specs/provari-certificates.md`, phase 1).
+//! - [`FsfZeroing`]:`av2_rules::exact::Zeroing` answered by the
 //!   Fairy-Stockfish build, as v1's `logic.is_zeroing` does.
 //!
 //! Events v1 writes as `DBEvent` rows (`TB_REJECTED`, `TB_LINE_REJECTED`) are
@@ -20,6 +22,7 @@
 pub mod container;
 pub mod line;
 pub mod mate;
+pub mod provari_check;
 pub mod py;
 pub mod rejection;
 pub mod route;

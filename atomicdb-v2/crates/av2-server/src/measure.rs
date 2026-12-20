@@ -125,7 +125,8 @@ impl Counts {
             self.verified += 1;
         } else {
             match c.proof() {
-                Proof::AndOr => self.andor += 1,
+                // A provari proof is a checked proof: counted with ANDOR.
+                Proof::AndOr | Proof::Provari => self.andor += 1,
                 Proof::Engine | Proof::TbLine => self.engine += 1,
                 Proof::Disputed => self.disputed += 1,
                 Proof::None => {}

@@ -1,0 +1,142 @@
+//! A checked provari proof, writer side (`docs/specs/provari-certificates.md`,
+//! "What the tree gets").  The check itself is a preparer
+//! (`av2_prepare::provari_check`); this module writes what the accepted
+//! proof says.
+//!
+//! - An open position closes as `closure = SOLVE`, `proof = PROVARI`, the win
+//!   of the side to move, with `mate_in` = `M<=moves` (in plies) or, when its
+//!   lines may end in the tablebases, no mate distance.  A proof whose
+//!   attacker is not the side to move does not close an open position.
+//! - A position already won by the attacker takes the proof's bound when it
+//!   is lower than the one it holds (or it holds none), as a PROVARI closure
+//!   of the same status; otherwise the proof is recorded and changes nothing.
+//!   TERMINAL and TB closures are never touched.
+//! - A position closed otherwise (a draw, the other side's win) is not
+//!   changed: the proof is refused with the reason, for a human to look at.
+//!
+//! Every outcome is logged (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) with the
+//! provari version, commit and sha256 that checked it and the stored proof's
+//! blob, so the closures of a release can be listed and checked again.  The
+//! caller runs it under `SOLVE` attribution.
+
+use crate::{Out, Result, emit_closure, key_hex, winner_status, winner_word};
+use av2_model::record::NO_MATE;
+use av2_model::{BlobRef, Closure, GraphWrite, PosId, Proof};
+use av2_prepare::provari_check::Report;
+use av2_rules::climb::{ClimbEnv, climb};
+use av2_rules::conv::mate_moves_to_plies;
+use serde_json::{Value, json};
+
+/// One accepted proof as the writer receives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProvariProof<'a> {
+    pub pos: PosId,
+    pub report: &'a Report,
+    /// The `.pvr` bytes in the blob arena.
+    pub blob: BlobRef,
+    pub account: &'a str,
+}
+
+/// What the proof did to the tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvariSummary {
+    /// The open position closed.
+    pub closed: bool,
+    /// A closed position took the proof's lower bound.
+    pub improved: bool,
+    /// Why the proof was refused (nothing written but the event).
+    pub rejected: Option<String>,
+    /// The position's `mate_in` afterwards (plies).
+    pub mate_in: Option<u16>,
+}
+
+fn provenance(p: &ProvariProof) -> Vec<(String, Value)> {
+    let r = p.report;
+    vec![
+        ("provari_version".into(), json!(r.version)),
+        ("provari_commit".into(), json!(r.commit)),
+        ("provari_sha256".into(), json!(r.sha256)),
+        ("moves".into(), json!(r.moves)),
+        ("tablebases".into(), json!(r.tablebases)),
+        ("positions".into(), json!(r.positions)),
+        ("proof_blob".into(), json!(p.blob.0)),
+        ("account".into(), json!(p.account)),
+    ]
+}
+
+fn payload(key: String, p: &ProvariProof, extra: Vec<(&str, Value)>) -> Value {
+    let r = p.report;
+    let mut m = serde_json::Map::new();
+    m.insert("key".into(), json!(key));
+    m.insert("attacker".into(), json!(winner_word(r.attacker_white)));
+    for (k, v) in provenance(p) {
+        m.insert(k, v);
+    }
+    m.insert("won_positions".into(), json!(r.won_positions));
+    m.insert("highest_counter".into(), r.highest_counter.map(Value::from).unwrap_or(Value::Null));
+    m.insert("bytes".into(), json!(r.bytes));
+    m.insert("seconds".into(), json!((r.seconds * 1e4).round() / 1e4));
+    for (k, v) in extra {
+        m.insert(k.into(), v);
+    }
+    Value::Object(m)
+}
+
+/// Apply an accepted proof to `p.pos`, then climb from it when it changed.
+pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, p: &ProvariProof) -> Result<ProvariSummary> {
+    let key = key_hex(g, p.pos);
+    let r = p.report;
+    let mut c = g.core(p.pos);
+    let stm_white = !c.black_to_move();
+    let win = winner_status(r.attacker_white);
+    // The bound in plies (`_mate_moves_to_plies`); none when a line may end
+    // in the tablebases.
+    let plies = r.bound().map(|m| mate_moves_to_plies(m as i64, r.attacker_white, stm_white).min(NO_MATE as i64 - 1) as u16);
+    let mut s = ProvariSummary::default();
+    let refuse = |out: &mut Out, s: &mut ProvariSummary, reason: String| {
+        out.event("PROVARI_REJECTED", payload(key.clone(), p, vec![("reason", json!(reason)), ("stage", json!("tree"))]));
+        s.rejected = Some(reason);
+    };
+    if c.is_open() {
+        if r.attacker_white != stm_white {
+            refuse(out, &mut s, "the proof's attacker is not the side to move, and the position is not already won for it".into());
+            return Ok(s);
+        }
+        c.set_status(win, Closure::Solve, Proof::Provari);
+        c.mate_in = plies.unwrap_or(NO_MATE);
+        g.put_core(p.pos, c)?;
+        let mut extra = provenance(p);
+        extra.push(("mate_in".into(), plies.map(Value::from).unwrap_or(Value::Null)));
+        emit_closure(g, env, p.pos, extra);
+        s.closed = true;
+    } else if c.status() != win {
+        let reason = format!("the position is closed as {}; the proof says {} wins", c.status().v1(), winner_word(r.attacker_white));
+        refuse(out, &mut s, reason);
+        return Ok(s);
+    } else if !matches!(c.closure(), Closure::Terminal | Closure::Tb) && plies.is_some_and(|b| c.mate().is_none_or(|m| b < m)) {
+        c.set_status(win, Closure::Solve, Proof::Provari);
+        c.mate_in = plies.unwrap();
+        g.put_core(p.pos, c)?;
+        s.improved = true;
+    }
+    s.mate_in = g.core(p.pos).mate();
+    let outcome = if s.closed {
+        "closed"
+    } else if s.improved {
+        "improved"
+    } else {
+        "unchanged"
+    };
+    out.event(
+        "PROVARI_ACCEPTED",
+        payload(
+            key,
+            p,
+            vec![("outcome", json!(outcome)), ("status", json!(win.v1())), ("mate_in", s.mate_in.map(Value::from).unwrap_or(Value::Null))],
+        ),
+    );
+    if s.closed || s.improved {
+        climb(g, &[p.pos], &[p.pos], env)?;
+    }
+    Ok(s)
+}
