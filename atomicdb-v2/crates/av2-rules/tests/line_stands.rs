@@ -1,0 +1,153 @@
+//! BKD-1.5 (v2 only; math_god's Nxg5 and Eclipsia's 104d5f97, approved by
+//! jean on 20-Dec-2026): the parent's line for a move stands until the
+//! child's own search reaches about the line's depth (child depth >= line
+//! depth - 1).  The switch off (`AV2_LINE_STANDS=0`) is in
+//! `line_stands_off.rs`.
+
+use av2_model::PosId;
+use av2_model::record::F_EXPANDED;
+use av2_rules::backed::{LineValue, line_values, own_depth, raw_depth};
+use av2_rules::purchase::PurchaseKind;
+use av2_rules::testkit::{Fixture, mv};
+
+const PARENT: u64 = 640_000_000;
+const CHILD: u64 = 128_000_000;
+
+/// One analysis line, as a worker sends it (`eval_cp` White's point of view).
+fn line(m: &str, eval: i32, depth: u32, k: u32) -> String {
+    format!(
+        r#"{{"move": "{m}", "eval_cp": {eval}, "mate": null, "pv": ["{m}"], "raw": "info depth {depth} seldepth {} multipv {k} score cp {eval} nodes 640000000 pv {m}"}}"#,
+        depth + 12
+    )
+}
+
+/// The Nxg5 shape: White to move at `P` (640M, depth 37) with two lines,
+/// a1a2 at +12.70 and a1a3 at +9.00; the child of a1a2 was searched at 128M
+/// to `child_depth` and says +10.79; the child of a1a3 says +9.00 at 640M.
+fn nxg5(f: &mut Fixture, child_depth: u32) -> (PosId, PosId, PosId) {
+    let p = f.named("LS-P", false);
+    let a = f.named("LS-a", true);
+    let b = f.named("LS-b", true);
+    f.edge(p, "a1a2", a);
+    f.edge(p, "a1a3", b);
+    f.set(p, |c| {
+        c.eval_cp = 1270;
+        c.set_flag(F_EXPANDED, true);
+    });
+    f.set_ext(p, |e| e.nodes_invested = PARENT);
+    f.set_analysis(p, &format!("[{}, {}]", line("a1a2", 1270, 37, 1), line("a1a3", 900, 37, 2)));
+    f.set(a, |c| c.eval_cp = 1079);
+    f.set_ext(a, |e| e.nodes_invested = CHILD);
+    f.set_analysis(a, &format!("[{}]", line("b1b2", 1079, child_depth, 1)));
+    f.set(b, |c| c.eval_cp = 900);
+    f.set_ext(b, |e| e.nodes_invested = PARENT);
+    (p, a, b)
+}
+
+fn bought(tasks: &av2_rules::purchase::MemTasks, child: PosId) -> bool {
+    tasks.log.iter().any(|p| p.child == child && p.kind == PurchaseKind::QualityConvergence)
+}
+
+/// The 128M child at depth 33 is shallower than the line by more than one
+/// ply: the move keeps the line's +12.70 and the child is bought deeper.
+#[test]
+fn the_parents_line_stands_over_a_shallower_child() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    let (_, _, tasks) = f.ascent(&[p]);
+    let s = f.stored(p);
+    assert_eq!((s.value, s.mv, s.plies, s.quality), (Some(1270), mv("a1a2"), 1, PARENT));
+    assert!(bought(&tasks, a), "{:?}", tasks.log);
+}
+
+/// At depth 36 (the line's depth - 1) the child's own search decides.
+#[test]
+fn a_child_searched_to_the_lines_depth_takes_over() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 36);
+    let (_, _, tasks) = f.ascent(&[p]);
+    let s = f.stored(p);
+    assert_eq!((s.value, s.mv, s.quality), (Some(1079), mv("a1a2"), CHILD));
+    assert!(!bought(&tasks, a), "nothing to buy: {:?}", tasks.log);
+}
+
+/// Lines without a depth (no `raw`) stand on nothing: the child decides.
+#[test]
+fn a_line_with_no_depth_leaves_the_child_alone() {
+    let mut f = Fixture::new();
+    let (p, _, _) = nxg5(&mut f, 33);
+    f.set_analysis(
+        p,
+        r#"[{"move": "a1a2", "eval_cp": 1270, "mate": null}, {"move": "a1a3", "eval_cp": 900, "mate": null}]"#,
+    );
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1079));
+}
+
+/// A mate line is the mate rules', and is not imposed.
+#[test]
+fn a_mate_line_is_not_imposed() {
+    let mut f = Fixture::new();
+    let (p, _, _) = nxg5(&mut f, 33);
+    let mate = r#"{"move": "a1a2", "eval_cp": 9990, "mate": 5, "pv": ["a1a2"], "raw": "info depth 37 multipv 1 score mate 5 pv a1a2"}"#;
+    f.set_analysis(p, &format!("[{mate}, {}]", line("a1a3", 900, 37, 2)));
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1079));
+}
+
+/// A child whose value stands on a heavier search than the parent's own
+/// (here a 1B search below it) keeps that value.
+#[test]
+fn a_heavier_search_below_the_child_keeps_its_value() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set(a, |c| {
+        c.backed_eval = 1100;
+        c.backed_move = mv("b1b2");
+        c.backed_plies = 1;
+    });
+    f.set_ext(a, |e| e.backed_nodes = 1_000_000_000);
+    f.ascent(&[p]);
+    assert_eq!((f.stored(p).value, f.stored(p).mv), (Some(1100), mv("a1a2")));
+}
+
+/// A child nobody searched is not read through the line: its claim is a
+/// floor or walked, and those rules decide (BKD-3, BKD-1.4).
+#[test]
+fn an_unsearched_child_is_not_affected() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set_ext(a, |e| e.nodes_invested = 0);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1079));
+}
+
+/// A child as heavy as the parent is taken at its own number, depth unread.
+#[test]
+fn a_child_as_heavy_as_the_parent_is_not_read_through_the_line() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 33);
+    f.set_ext(a, |e| e.nodes_invested = PARENT);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1079));
+}
+
+#[test]
+fn the_lines_and_depths_it_reads() {
+    assert_eq!(raw_depth("info depth 37 seldepth 50 multipv 1 score cp 12 pv e2e4"), Some(37));
+    assert_eq!(raw_depth("info seldepth 9"), None);
+    assert_eq!(raw_depth("info depth 3 depth 9"), Some(9));
+    assert_eq!(raw_depth("info depth x"), None);
+    let v: serde_json::Value = serde_json::from_str(&format!(
+        "[{}, {}, {}, {}, {}]",
+        line("a1a2", 30, 20, 1),
+        r#"{"move": "a1a3", "eval_cp": 20, "mate": null, "raw": "info depth 20 multipv 2 score cp 20 lowerbound pv a1a3"}"#,
+        r#"{"move": "a1a4", "eval_cp": 9100, "mate": null, "raw": "info depth 20 multipv 3 pv a1a4"}"#,
+        r#"{"move": "a1a5", "eval_cp": 10, "mate": null, "prior_pass": true, "raw": "info depth 30 pv a1a5"}"#,
+        line("a1a2", 5, 19, 4),
+    ))
+    .unwrap();
+    assert_eq!(line_values(&v), vec![LineValue { mv: mv("a1a2"), eval: 30, depth: 20 }], "bounds, bands, prior passes and repeats are skipped");
+    assert_eq!(own_depth(&v), Some(20));
+    assert_eq!(own_depth(&serde_json::json!([])), None);
+}
