@@ -259,6 +259,9 @@ impl Refill for RegretSelector {
             }
             let clamp = short_mate_clamp(&p);
             let budget = server_picked_budget(budget_for(&p), clamp, Some(&p), q.config.interior_deep_rungs);
+            let Some(budget) = past_searched(budget, q.searched_budget(pos, env), clamp, Some(&p), q.config.interior_deep_rungs) else {
+                continue;
+            };
             plan.tasks.push(MintTask {
                 pos,
                 budget,
@@ -384,6 +387,9 @@ impl<D: Descent + ?Sized> Refill for PnSelector<'_, D> {
                 clamp = Some(oc);
             }
             let budget = server_picked_budget(budget, clamp, Some(&p), q.config.interior_deep_rungs);
+            let Some(budget) = past_searched(budget, q.searched_budget(pos, env), clamp, Some(&p), q.config.interior_deep_rungs) else {
+                continue;
+            };
             let arm = if start.is_some() {
                 ARM_CAMPAIGN
             } else if by_value {

@@ -148,12 +148,72 @@ pub fn ladder_exhausted(open: bool, completed_max: Option<u64>) -> bool {
     open && completed_max.map(|c| c >= REQUEST_BUDGET_LADDER[2]).unwrap_or(false)
 }
 
+static REBUY_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// jean, 20-Dec-2026: an automatic search never buys again a budget the
+/// position has already been searched at (v1, and v2 until then, pick the
+/// budget by visit count alone, so a second or third visit re-bought the
+/// 128M floor over a 128M search).  On by default; the server reads
+/// `AV2_AUTO_REBUY_GUARD` (`0` turns it off) once at startup.  The minted
+/// tasks are logged as tasks, so a replay does not depend on the switch.
+pub fn rebuy_guard() -> bool {
+    REBUY_GUARD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`rebuy_guard`] (server startup only).
+pub fn set_rebuy_guard(on: bool) {
+    REBUY_GUARD.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The automatic budget after [`rebuy_guard`]: `budget` (the server's pick)
+/// when it is above the position's deepest search `searched`; otherwise the
+/// first rung of [`BUDGET_LADDER`] above that search, through the same
+/// server pick; `None` when even that pick cannot go above it (an interior
+/// position held at 128M, or the top rung), and the selector looks
+/// elsewhere.  A mate clamp's budget is the proof's own and is left as is.
+pub fn past_searched(
+    budget: u64,
+    searched: Option<u64>,
+    clamp: Option<Clamp>,
+    p: Option<&PosInfo>,
+    interior_deep_rungs: bool,
+) -> Option<u64> {
+    let Some(s) = searched else { return Some(budget) };
+    if clamp.is_some() || budget > s || !rebuy_guard() {
+        return Some(budget);
+    }
+    let up = BUDGET_LADDER.iter().copied().find(|&r| r > s)?;
+    let b = server_picked_budget(up, None, p, interior_deep_rungs);
+    (b > s).then_some(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn pos() -> PosInfo {
         PosInfo { exists: true, white_to_move: true, ..Default::default() }
+    }
+
+    #[test]
+    fn an_automatic_search_steps_past_what_is_searched() {
+        let p = pos();
+        let leaf = Some(&p);
+        // Nothing searched, or a pick above the search: unchanged.
+        assert_eq!(past_searched(128_000_000, None, None, leaf, false), Some(128_000_000));
+        assert_eq!(past_searched(512_000_000, Some(128_000_000), None, leaf, false), Some(512_000_000));
+        // A second 128M over a 128M (23c8c1d5, 19-Dec): the next rung.
+        assert_eq!(past_searched(128_000_000, Some(128_000_000), None, leaf, false), Some(512_000_000));
+        assert_eq!(past_searched(128_000_000, Some(200_000_000), None, leaf, false), Some(512_000_000));
+        // The top rung already searched: nothing to buy.
+        assert_eq!(past_searched(2_000_000_000, Some(2_000_000_000), None, leaf, false), None);
+        // An interior position is held at 128M: nothing to buy over a 128M...
+        let interior = PosInfo { backed_move: true, ..pos() };
+        assert_eq!(past_searched(128_000_000, Some(128_000_000), None, Some(&interior), false), None);
+        // ...unless interior positions may climb the rungs.
+        assert_eq!(past_searched(128_000_000, Some(128_000_000), None, Some(&interior), true), Some(512_000_000));
+        // A mate clamp's budget is the proof's own.
+        assert_eq!(past_searched(4_000_000, Some(128_000_000), Some((4_000_000, 1)), leaf, false), Some(4_000_000));
     }
 
     #[test]
