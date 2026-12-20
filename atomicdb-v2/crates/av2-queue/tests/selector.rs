@@ -143,6 +143,35 @@ fn regret_minting() {
     let _ = &mut h;
 }
 
+/// jean, 20-Dec-2026 (23c8c1d5, 19-Dec): a second visit's 128M floor over a
+/// 128M search is not bought again; the selector buys the next rung.
+#[test]
+fn an_automatic_search_never_rebuys_a_searched_budget() {
+    let mut g = G::new();
+    let root = g.node(Some(0), true);
+    let searched = g.node(Some(200), false);
+    let fresh = g.node(Some(0), false);
+    g.edges(root, &[searched, fresh]);
+    for p in [searched, fresh] {
+        g.visits(p, 1);
+    }
+    let mut e = g.g.ext(searched).unwrap_or_default();
+    e.searched_exact = B128;
+    g.g.put_ext(searched, e).unwrap();
+    let mint = |g: &G| {
+        let sel = RegretSelector::compute(&g.g, root, &Votes::new(), &BTreeSet::new());
+        let env_graph = GraphEnv::new(&g.g);
+        let mut q = QueueState::new(QueueConfig::default());
+        let mut refill = sel.clone();
+        let plan = refill.next_tasks(&q, &env_graph, 8, T0);
+        q.apply(&Input::Mint { now: T0, plan }, &env_graph, &mut NoRefill);
+        let budget = |p: PosId| q.live_tasks_of(p.0).first().map(|t| t.budget);
+        (budget(searched), budget(fresh))
+    };
+    assert_eq!(mint(&g), (Some(B512), Some(B128)), "the searched position gets the next rung");
+    // The switch off (`AV2_AUTO_REBUY_GUARD=0`): tests/rebuy_guard_off.rs.
+}
+
 struct FakeDescent {
     picks: Vec<u64>,
     campaigns: Vec<u64>,

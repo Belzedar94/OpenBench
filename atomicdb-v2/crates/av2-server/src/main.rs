@@ -51,6 +51,7 @@
 //!   AV2_PROVARI=1 AV2_PROVARI_BIN=... AV2_PROVARI_SHA256=...   (api/proof: provari proofs, off by default; api/proof.rs)
 //!   AV2_LOSER_OWN_MATE=0                   (a position's own search that mates its mover does not close it; on by default)
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
+//!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -135,6 +136,11 @@ fn main() {
     let leftover = std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_leftover_cap(leftover);
     eprintln!("av2-server: a Black position's unsearched replies count at its worst multipv line: {leftover}");
+    // jean, 20-Dec-2026: no automatic search re-buys a budget already
+    // searched; `AV2_AUTO_REBUY_GUARD=0` restores the visit ladder alone.
+    let rebuy = std::env::var("AV2_AUTO_REBUY_GUARD").map(|v| v.trim() != "0").unwrap_or(true);
+    av2_queue::budget::set_rebuy_guard(rebuy);
+    eprintln!("av2-server: automatic searches step past the budget already searched: {rebuy}");
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).

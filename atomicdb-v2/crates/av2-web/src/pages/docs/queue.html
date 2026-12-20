@@ -103,6 +103,10 @@ anyone's second; B's second request waits behind its own 2B.</figcaption>
 <li>Once the 2B search of a position has run, the next request queues up to __SUBTREE_CAP__ searches of 128M on the lines below it instead, the best lines first.</li>
 <li>The last stop of the depth slider buys the same searches without waiting
   for the ladder.</li>
+<li>The searches the server picks by itself follow the same rule: a position
+  already searched at a depth is never bought that depth again. Its next
+  automatic search is the next rung up, and a position inside a line, held
+  at 128M, is left for others once it has its 128M.</li>
 </ul>
 <details>
 <summary>Which lines below a position get searched</summary>
