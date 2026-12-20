@@ -140,11 +140,15 @@ pub struct Opts {
     /// `mate_proofs=` of the call: `None` = the real prover, unlimited
     /// (`deadline_seconds=None`); `Some(json)` = v1's dict as given.
     pub proofs: Option<Value>,
+    /// `LandEnv::own_mate` (off: v1).
+    pub own_mate: bool,
+    /// `Search::restricted` (searched with `searchmoves`).
+    pub restricted: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { trusted: true, climb: true, proofs: None }
+        Opts { trusted: true, climb: true, proofs: None, own_mate: false, restricted: false }
     }
 }
 
@@ -152,7 +156,7 @@ impl Default for Opts {
 /// the inline climb from the landing's seeds.  Returns the outcome and the
 /// closures the landing and the climb reported.
 pub fn ingest_with(g: &mut MemGraph, p: PosId, lines: Vec<Value>, nodes: u64, o: Opts) -> (LandOutcome, Recorder) {
-    let search = Search { lines, nodes, ..Search::default() };
+    let search = Search { lines, nodes, restricted: o.restricted, ..Search::default() };
     let budget = match &o.proofs {
         None => ProofBudget::Steps(None),
         Some(v) => ProofBudget::Recorded(av2_landing::prepare::proofs_from_v1(v)),
@@ -166,7 +170,7 @@ pub fn ingest_with(g: &mut MemGraph, p: PosId, lines: Vec<Value>, nodes: u64, o:
         now: 1_795_851_829_000_000,
     };
     let prep = prepare(&*g, p, &search, &TaskContext::default(), &ctx).unwrap();
-    let mut env = LandEnv { claims: ClaimMode::Child, min_line_depth: 0, tables: None, races: Default::default() };
+    let mut env = LandEnv { claims: ClaimMode::Child, min_line_depth: 0, tables: None, races: Default::default(), own_mate: o.own_mate };
     let cfg = RulesConfig::default();
     let mut rec = Recorder::default();
     let mut z = BoardZeroing;

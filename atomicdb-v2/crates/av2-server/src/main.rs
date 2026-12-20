@@ -49,6 +49,7 @@
 //!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
 //!   AV2_PROVARI=1 AV2_PROVARI_BIN=... AV2_PROVARI_SHA256=...   (api/proof: provari proofs, off by default; api/proof.rs)
+//!   AV2_LOSER_OWN_MATE=0                   (a position's own search that mates its mover does not close it; on by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -110,6 +111,9 @@ fn restored_rules(
     rules.min_line_depth =
         av2_landing::apply::min_line_depth_setting(arg("--min-line-depth").as_deref(), std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref());
     eprintln!("av2-server: lines below depth {} write no value (0 = off)", rules.min_line_depth);
+    // The losing side's own mate (the 17-Dec-2026 poll): on unless `AV2_LOSER_OWN_MATE=0`.
+    rules.own_mate = std::env::var("AV2_LOSER_OWN_MATE").map(|v| v.trim() != "0").unwrap_or(true);
+    eprintln!("av2-server: the losing side's own mate closes the position: {}", rules.own_mate);
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),

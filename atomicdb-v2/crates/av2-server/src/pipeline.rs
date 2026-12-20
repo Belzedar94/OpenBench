@@ -276,6 +276,9 @@ pub struct PipelineRules {
     /// owner, 6-Dec-2026): a line searched to fewer plies writes no value.
     /// `av2-server --min-line-depth N` / `AV2_MIN_LINE_DEPTH`; 0 turns it off.
     pub min_line_depth: u32,
+    /// The losing side's own mate closes the position (`LandEnv::own_mate`,
+    /// the 17-Dec-2026 poll); `AV2_LOSER_OWN_MATE=0` turns it off.
+    pub own_mate: bool,
 }
 
 /// v1's `root-white-win` ProofCampaign root (`atomicdb_proofcampaign.root_id`):
@@ -310,6 +313,7 @@ impl PipelineRules {
             rebuild: None,
             improve_distance: false,
             min_line_depth: av2_landing::apply::DEFAULT_MIN_LINE_DEPTH,
+            own_mate: true,
         }
     }
 
@@ -759,6 +763,7 @@ impl PipelineRules {
                 min_line_depth: self.min_line_depth,
                 tables: tables.as_deref(),
                 races: Default::default(),
+                own_mate: self.own_mate,
             };
             let o = {
                 let mut cenv = ClimbEnv {

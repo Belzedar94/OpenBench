@@ -136,6 +136,41 @@ pub fn apply_prepared_line(
     Ok(o)
 }
 
+/// The losing side's own mate (the 17-Dec-2026 poll jean asked for, closed
+/// 19-Dec: 6 of 8 for "Yes, any PV-verified mate"): the position's own search
+/// says its mover is mated, and its line verified and closed the child it
+/// leads to for the winner.  The position closes `MATE_PV` on that line,
+/// with the trust it already gets when a parent's line runs through it: the
+/// engine answers for the other defences, so the grade is `ENGINE` even when
+/// the child's own line is proven.  `line` is the whole line from `pos`
+/// (its first move leads to `child`).  The caller decides that the search
+/// counts (`av2_landing::apply::land`); false when nothing was written.
+pub fn close_by_own_line(
+    g: &mut dyn GraphWrite,
+    env: &mut ClimbEnv,
+    out: &mut Out,
+    pos: PosId,
+    child: PosId,
+    line: &[String],
+    winner_white: bool,
+) -> Result<bool> {
+    let c = g.core(pos);
+    if !c.is_open() || line.is_empty() || g.core(child).status() != winner_status(winner_white) {
+        return Ok(false);
+    }
+    let n = line.len() as i64;
+    let mut c2 = c;
+    c2.set_status(winner_status(winner_white), Closure::MatePv, Proof::Engine);
+    c2.mate_in = n.min(i64::from(u16::MAX) - 1) as u16;
+    c2.clock_slack = slack_from_witness_length(n);
+    c2.best_move = mv(&line[0]);
+    g.put_core(pos, c2)?;
+    crate::set_won_line(g, pos, Some(&line.join(" ")))?;
+    out.event("OWN_MATE_CLOSED", json!({"key": key_hex(g, pos), "winner": winner_word(winner_white), "mate_in": c2.mate_in}));
+    emit_closure(g, env, pos, vec![]);
+    Ok(true)
+}
+
 /// MPV-3.1 `_revoke_contradicted_mate`: an exhaustive search refuted the
 /// witness of an already closed child, and covers its stored distance.
 fn revoke_contradicted_mate(
