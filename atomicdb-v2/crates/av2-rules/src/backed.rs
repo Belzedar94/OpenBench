@@ -10,7 +10,9 @@
 //!   complete), and BKD-4.4, v2 only: math_god's leftover-replies cap
 //!   (`leftover_capped`, poll 16-Dec-2026)
 //! - BKD-5 `_backed_for` (with the repetition branches ready for the flags
-//!   the loop rules set: `cycles`, `returns`, `circular`)
+//!   the loop rules set: `cycles`, `returns`, `circular`), and BKD-5.6, v2
+//!   only: MoKy's discrepancies in a complete branch
+//!   (`config::complete_discrepancies`, jean 20-Dec-2026)
 //! - BKD-6 the tie order (`_best_child`, `_proof_rank`, `_defence_moves`,
 //!   `_grounding`)
 //!
@@ -474,6 +476,17 @@ pub fn backed_for(
         } else if if stm { bv <= -MATE_BAND } else { bv >= MATE_BAND } {
             return Backed::NOTHING;
         }
+    } else if let Some(o) = own
+        && !b.cycles
+        && better_for_mover(bv, o, stm)
+        && (b.quality as u128) * BACKED_QUALITY_TOLERANCE_DEN < own_quality as u128
+        && crate::config::complete_discrepancies()
+        && let Some(d) = discrepancies
+        && !d.iter().any(|&(m, p, _)| m == b.mv && p == row.id)
+    {
+        // BKD-5.6 (v2, MoKy / jean 20-Dec-2026): the same question in a
+        // complete branch, only bought; the value below is unchanged.
+        d.push((b.mv, row.id, own_quality));
     }
     let mut quality = b.quality;
     if (!complete || bounded) && quality >= PROVEN_QUALITY {

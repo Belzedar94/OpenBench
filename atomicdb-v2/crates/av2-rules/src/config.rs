@@ -43,6 +43,24 @@ pub fn set_leftover_cap(on: bool) {
     LEFTOVER_CAP.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static COMPLETE_DISCREPANCIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// MoKy's idea, approved by jean on 20-Dec-2026 (BKD-5.6, v2 only): a branch
+/// with complete coverage records the discrepancy a partial one records (the
+/// best child, lighter than the parent's own search by the quality tolerance,
+/// claims more for the mover than that search), so the quality arm can buy
+/// the child the parent's depth.  Only a purchase: the value is unchanged.
+/// On by default; the server reads `AV2_COMPLETE_DISCREPANCIES` (`0` turns it
+/// off) once at startup.
+pub fn complete_discrepancies() -> bool {
+    COMPLETE_DISCREPANCIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`complete_discrepancies`] (server startup only).
+pub fn set_complete_discrepancies(on: bool) {
+    COMPLETE_DISCREPANCIES.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesConfig {
     /// `ATOMICDB_FRESH_CONTEXT` (CAS-1.2), default on.
