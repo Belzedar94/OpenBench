@@ -1260,12 +1260,13 @@ impl SiteRead for StoreSite {
         })
     }
 
-    /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`
-    /// as the contributors page asks it: ten rows a board, 500 all time,
-    /// today included); the fixture without one.
+    /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`,
+    /// today included); the fixture without one.  Every board gets up to
+    /// 500 rows (v1 cut today and the last 24 hours at ten): the page shows
+    /// ten and folds the rest behind "Show N more".
     fn leaderboard(&self) -> Leaderboard {
-        use av2_projection::query::{FULL_LEADERBOARD_ROWS, LEADERBOARD_ROWS};
-        match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
+        use av2_projection::query::FULL_LEADERBOARD_ROWS;
+        match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), FULL_LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
             Some(Ok(b)) => Leaderboard {
                 today: board_rows(&b, "Today (UTC)"),
                 last_24h: board_rows(&b, "Last 24 hours"),
