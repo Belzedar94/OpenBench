@@ -98,8 +98,20 @@ example.</figcaption>
   line of that showcase.</li>
 <li>That bound lifts the partial coverage guards, so the negamax runs over the
   informed children as if the table were complete.</li>
-<li>It never competes as a value of its own: the number is always a real
-  child's, and a bound with no informed child under it backs nothing.</li>
+<li>With White to move it never competes as a value of its own: the number
+  is always a real child's, and a bound with no informed child under it backs
+  nothing.</li>
+<li>With Black to move, the replies nobody has searched count at that worst
+  line (math_god's leftover-replies rule, adopted by poll on 16 Dec 2026).
+  The searched replies only show what Black gets at least: an unsearched one
+  could still be as good as the worst line, and the search only said it is no
+  better. So while any reply is unsearched, the position's number never goes
+  above its worst line. It goes higher only once every reply has a value.
+  The move shown, and the line through it, stay on the best searched
+  reply.</li>
+<li>The worst line is the last line the analysis lists. When an engine
+  stopped in the middle of an iteration, that line can be better for Black
+  than the ones above it, and the stricter number holds.</li>
 </ul>
 </details>
 

@@ -429,6 +429,13 @@ fn e214fcc0_is_no_longer_frozen_at_its_own_search() {
 }
 
 /// test_backup_ties.py::VetoedClaimTests::test_c8b0b2e2_falls_back_to_its_second_line
+///
+/// v2 (BKD-4.4, poll 16-Dec-2026): `a7a6` and `h6h7` were never opened, so
+/// they count at the bound and hold the number there.  The bound is the
+/// showcase's last line (BKD-4.1), here `c8d8` at 1006: this production
+/// analysis lists its lines out of order, and the rule reads the same bound
+/// the coverage guards trust, the stricter one here.  The position still
+/// stands on `f8d6`.  v1: 1125.
 #[test]
 fn c8b0b2e2_falls_back_to_its_second_line() {
     let mut f = Fixture::new();
@@ -451,7 +458,7 @@ fn c8b0b2e2_falls_back_to_its_second_line() {
     f.edge(node, "f8d6", f8d6);
     unopened_children(&mut f, node, "C8B0", &["a7a6", "h6h7"]);
     f.ascent(&[node]);
-    assert_eq!(backed(&f, node), (Some(1125), "f8d6".into(), 1, 0));
+    assert_eq!(backed(&f, node), (Some(1006), "f8d6".into(), 1, 0), "v1: 1125; held at the bound (BKD-4.4)");
 }
 
 // ------------------------------------------------------------ OwnMoveTests

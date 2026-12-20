@@ -25,6 +25,24 @@ pub const BACKED_GUARD_KEYS: usize = 2_000;
 /// `ingest.CARRY_MAX_KEYS` (BKD-9.2, read by whoever carries a cut on).
 pub const CARRY_MAX_KEYS: usize = 64;
 
+static LEFTOVER_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// math_god's leftover-replies rule (BKD-4.4, adopted by poll 16-Dec-2026):
+/// at a position with Black to move whose replies are not all informed, the
+/// replies nobody informed count at the bound of its multipv showcase, so the
+/// backed value never goes above (better for White than) its worst line.
+/// On by default; the server reads `AV2_LEFTOVER_CAP` (`0` turns it off) once
+/// at startup.  A process-wide switch because the decision is a pure
+/// function called from several walks that carry no [`RulesConfig`].
+pub fn leftover_cap() -> bool {
+    LEFTOVER_CAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`leftover_cap`] (server startup only).
+pub fn set_leftover_cap(on: bool) {
+    LEFTOVER_CAP.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesConfig {
     /// `ATOMICDB_FRESH_CONTEXT` (CAS-1.2), default on.

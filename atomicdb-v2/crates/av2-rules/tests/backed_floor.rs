@@ -90,6 +90,12 @@ fn bound_completes_coverage_and_lets_value_drop() {
 }
 
 /// test_showcase_bound.py::ShowcaseBoundTests::test_bound_gives_permission_but_never_wins_the_negamax
+///
+/// v2 departs here since math_god's leftover-replies rule (BKD-4.4, poll
+/// 16-Dec-2026): Black is to move and four replies were never opened, so
+/// they count at the worst line, 1326, and hold the value there.  v1 took
+/// 1341, the best opened reply, as if the four were no better for Black.  The
+/// move and the distance still come from that reply.
 #[test]
 fn bound_gives_permission_but_never_wins_the_negamax() {
     let mut f = Fixture::new();
@@ -109,9 +115,126 @@ fn bound_gives_permission_but_never_wins_the_negamax() {
     }
     f.ascent(&[p]);
     let b = f.stored(p);
-    assert_eq!(b.value, Some(1341));
+    assert_eq!(b.value, Some(1326), "v1: 1341; held at the worst line (BKD-4.4)");
     assert_eq!(b.mv.to_uci(), "e8c8");
     assert_eq!(b.plies, 4);
+}
+
+// ------------------------------------------------------------ BKD-4.4 (v2)
+
+/// math_god's case (5-Dec-2026): Black to move, a 2B multipv pass whose
+/// worst line is 1326, `opened` replies searched deeper at `values`, and
+/// `unopened` replies nobody opened.
+fn leftover(stm: char, values: &[(&str, i32)], unopened: usize) -> (Fixture, PosId) {
+    let mut f = Fixture::new();
+    let child_stm = if stm == 'b' { 'w' } else { 'b' };
+    let p = pos(
+        &mut f,
+        "LO-P",
+        stm,
+        &[K::Eval(1287), K::Nodes(2_000_000_000), K::Expanded, K::Analysis(sb_showcase(&[1287, 1305, 1327, 1319, 1326]))],
+    );
+    for (mv, v) in values {
+        let c = pos(&mut f, &format!("LO-{mv}"), child_stm, &[K::Eval(*v), K::Nodes(128_000_000)]);
+        f.edge(p, mv, c);
+    }
+    for i in 0..unopened {
+        let u = pos(&mut f, &format!("LO-U{i}"), child_stm, &[]);
+        default_edge(&mut f, p, u);
+    }
+    (f, p)
+}
+
+/// The rule itself: the replies nobody opened count at the worst line, so
+/// the value stops there while they stay unopened.
+#[test]
+fn leftover_replies_hold_black_at_the_worst_line() {
+    let (mut f, p) = leftover('b', &[("e8c8", 1600), ("a7a6", 1700)], 3);
+    f.ascent(&[p]);
+    let b = f.stored(p);
+    assert_eq!(b.value, Some(1326));
+    assert_eq!(b.mv.to_uci(), "e8c8", "the line still follows the best opened reply");
+    assert_eq!(b.plies, 1);
+}
+
+/// Full coverage lifts the cap: every reply opened and informed, the value
+/// is the best reply's even above the worst line.
+#[test]
+fn full_coverage_lifts_the_cap() {
+    let (mut f, p) = leftover('b', &[("e8c8", 1600), ("a7a6", 1700)], 0);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1600), "e8c8".into()));
+}
+
+/// An opened reply that is uninformed (queued, nothing back yet) is still a
+/// gap: the cap holds.
+#[test]
+fn an_uninformed_reply_keeps_the_cap() {
+    let mut f = Fixture::new();
+    let p = pos(&mut f, "UI-P", 'b', &[K::Eval(1287), K::Nodes(2_000_000_000), K::Expanded, K::Analysis(sb_showcase(&[1287, 1326]))]);
+    let c = pos(&mut f, "UI-C", 'w', &[K::Eval(1600), K::Nodes(128_000_000)]);
+    f.edge(p, "e8c8", c);
+    let q = pos(&mut f, "UI-Q", 'w', &[]);
+    f.edge(p, "a7a6", q);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1326), "e8c8".into()));
+}
+
+/// A reply better for Black than the worst line stands: the cap only ever
+/// lowers the value.
+#[test]
+fn a_reply_below_the_worst_line_stands() {
+    let (mut f, p) = leftover('b', &[("e8c8", 1200), ("a7a6", 1700)], 3);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1200), "e8c8".into()));
+}
+
+/// White to move is untouched: one good move is enough, so its unopened
+/// moves do not hold it.
+#[test]
+fn white_to_move_is_untouched() {
+    let (mut f, p) = leftover('w', &[("e2e4", 1600), ("d2d4", 1500)], 3);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1600), "e2e4".into()));
+}
+
+/// No multipv showcase (fewer than two lines): no bound to hold at, the
+/// coverage guards decide as before (here the own number, 1287).
+#[test]
+fn a_single_line_gives_no_cap() {
+    let mut f = Fixture::new();
+    let p = pos(&mut f, "S1-P", 'b', &[K::Eval(1287), K::Nodes(2_000_000_000), K::Expanded, K::Analysis(sb_showcase(&[1287]))]);
+    let c = pos(&mut f, "S1-C", 'w', &[K::Eval(1600), K::Nodes(128_000_000)]);
+    f.edge(p, "e8c8", c);
+    let u = pos(&mut f, "S1-U", 'w', &[]);
+    default_edge(&mut f, p, u);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1287), String::new()));
+}
+
+/// A proven reply does not cross the cap either: a won child under a Black
+/// position with replies unopened is still worth the worst line there.
+#[test]
+fn a_proven_reply_is_held_too() {
+    let mut f = Fixture::new();
+    let p = pos(&mut f, "PR-P", 'b', &[K::Eval(1287), K::Nodes(2_000_000_000), K::Expanded, K::Analysis(sb_showcase(&[1287, 1326]))]);
+    let won = pos(&mut f, "PR-C", 'w', &[K::Status(Status::WhiteWin)]);
+    f.edge(p, "e8c8", won);
+    let u = pos(&mut f, "PR-U", 'w', &[]);
+    default_edge(&mut f, p, u);
+    f.ascent(&[p]);
+    assert_eq!(backed(&f, p), (Some(1326), "e8c8".into()));
+}
+
+/// The held number is what climbs: the White position above stands on it.
+#[test]
+fn the_held_value_climbs() {
+    let (mut f, p) = leftover('b', &[("e8c8", 1600), ("a7a6", 1700)], 3);
+    let top = pos(&mut f, "LO-TOP", 'w', &[K::Eval(1500), K::Nodes(512_000_000), K::Expanded]);
+    f.edge(top, "g1f3", p);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1326));
+    assert_eq!(backed(&f, top), (Some(1326), "g1f3".into()));
 }
 
 /// test_showcase_bound.py::ShowcaseBoundTests::test_single_line_showcase_gives_no_bound
@@ -254,10 +377,14 @@ fn the_bound_is_the_last_line_and_not_the_own_number() {
 }
 
 /// test_backprop_floor.py::FloorTests::test_a_floor_that_respects_the_bound_still_travels
+///
+/// v2 (BKD-4.4, poll 16-Dec-2026): the floor still travels, the position
+/// stands on it, but `a7a6` was never opened, so it counts at the worst line
+/// (800) and holds the number there.  v1: 900.
 #[test]
 fn a_floor_that_respects_the_bound_still_travels() {
     let fam = family("RESPECTS", "c8h3", 900, 1200, floor_showcase());
-    assert_eq!(backed(&fam.f, fam.node), (Some(900), "c8h3".into()));
+    assert_eq!(backed(&fam.f, fam.node), (Some(800), "c8h3".into()), "v1: 900; held at the worst line (BKD-4.4)");
     assert!(!refuses(&fam, "c8h3"));
 }
 

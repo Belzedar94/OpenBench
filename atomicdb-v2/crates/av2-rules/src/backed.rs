@@ -7,7 +7,8 @@
 //! - BKD-3 floors (`is_floor`, `_showcase_lines`, `_beats_certificate`,
 //!   `refuses_floor`)
 //! - BKD-4 coverage (`_showcase_bound`, `coverage_is_partial`, bounded and
-//!   complete)
+//!   complete), and BKD-4.4, v2 only: math_god's leftover-replies cap
+//!   (`leftover_capped`, poll 16-Dec-2026)
 //! - BKD-5 `_backed_for` (with the repetition branches ready for the flags
 //!   the loop rules set: `cycles`, `returns`, `circular`)
 //! - BKD-6 the tie order (`_best_child`, `_proof_rank`, `_defence_moves`,
@@ -478,7 +479,23 @@ pub fn backed_for(
     if (!complete || bounded) && quality >= PROVEN_QUALITY {
         quality = row.nodes_invested;
     }
-    Backed { value: Some(bv), mv: b.mv, plies: 1 + b.plies, quality }
+    Backed { value: Some(leftover_capped(bv, bounded, stm, show)), mv: b.mv, plies: 1 + b.plies, quality }
+}
+
+/// BKD-4.4 math_god's leftover-replies rule (poll 16-Dec-2026): with Black
+/// to move and coverage only vouched for by the showcase bound (`bounded`),
+/// the replies nobody informed count at that bound, the worst line the
+/// position's own multipv search showed.  So the value is at most the bound
+/// (White's point of view) until every reply is informed.  The move stays the
+/// best informed reply: the line, the arrow and the selector's spine follow
+/// it as before, only the number is held.  White to move is untouched: one
+/// good move is enough there.
+#[inline]
+pub fn leftover_capped(value: i32, bounded: bool, stm_white: bool, show: &Showcase) -> i32 {
+    match show.bound {
+        Some(cap) if bounded && !stm_white && value > cap && crate::config::leftover_cap() => cap,
+        _ => value,
+    }
 }
 
 #[cfg(test)]
