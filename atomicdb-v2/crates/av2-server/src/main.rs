@@ -50,6 +50,7 @@
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
 //!   AV2_PROVARI=1 AV2_PROVARI_BIN=... AV2_PROVARI_SHA256=...   (api/proof: provari proofs, off by default; api/proof.rs)
 //!   AV2_LOSER_OWN_MATE=0                   (a position's own search that mates its mover does not close it; on by default)
+//!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -129,6 +130,11 @@ fn main() {
     // The display-only entropy sums a defender's replies over its whole
     // legal move list (materialised or not): give it the move generator.
     av2_proof::entropy::set_legal_count(|fen| av2_chess::legal_moves(fen).ok().map(|m| m.len()));
+    // math_god's leftover-replies rule (the 16-Dec-2026 poll): on unless
+    // `AV2_LEFTOVER_CAP=0`.  Set before anything decides a value.
+    let leftover = std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true);
+    av2_rules::config::set_leftover_cap(leftover);
+    eprintln!("av2-server: a Black position's unsearched replies count at its worst multipv line: {leftover}");
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).

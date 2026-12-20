@@ -25,6 +25,10 @@
 //!
 //! Output: one JSON object per probe on stdout (and `--json`), with counts,
 //! the estimate for the whole store (count x every) and examples by key.
+//!
+//! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
+//! off, as on the server: the difference between a run with it and one
+//! without is what the rule rewrites.
 
 use av2_model::record::CORE_SIZE;
 use av2_model::{Edge, GraphRead, Key, PosId, Status};
@@ -90,6 +94,10 @@ impl Tally {
 
 fn main() {
     let a = Args::parse();
+    // The server's switch for math_god's leftover-replies rule (BKD-4.4):
+    // run once with `AV2_LEFTOVER_CAP=0` and once without to see what it
+    // changes on its own.
+    av2_rules::config::set_leftover_cap(std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true));
     let db = a.path("db");
     let every = a.n("every", 100).max(1);
     let offset = a.n("offset", 0);

@@ -59,6 +59,11 @@ fn a_shallow_pass_displaces_and_the_delivery_confirms_it() {
 
 /// test_lost_wake.py::MeetingClimbTests::test_one_climb_after_the_other_needs_no_repair
 /// (v2 has no deferred climb to choose: one writer, one climb per batch).
+///
+/// v1 ends at 30 on e7e5.  v2 holds it at 15 (BKD-4.4, math_god's
+/// leftover-replies rule): P is Black to move with three of its replies
+/// searched, and its last line (c7c5, 15; the lines are listed out of
+/// order) is where the unsearched replies count.  The move stays e7e5.
 #[test]
 fn one_climb_after_the_other_needs_no_repair() {
     let mut g = MemGraph::new();
@@ -81,6 +86,6 @@ fn one_climb_after_the_other_needs_no_repair() {
     // The search under B: B rises to 50; under C: C rises to 40.
     ingest(&mut g, d, lines(&[("g8f6", 50), ("b8c6", 60)]), 128_000_000);
     ingest(&mut g, e, lines(&[("g8f6", 40), ("b8c6", 45)]), 128_000_000);
-    assert_eq!(backed(&g, p), (Some(30), "e7e5".to_string()));
+    assert_eq!(backed(&g, p), (Some(15), "e7e5".to_string()));
     let _ = Move::NONE;
 }
