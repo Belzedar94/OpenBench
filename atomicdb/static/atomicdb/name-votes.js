@@ -57,7 +57,8 @@
     if (!button) return;
     var form = button.form;
     event.preventDefault();
-    var body = new FormData(form);
+    // urlencoded like the classic POST: the v2 server reads only that format.
+    var body = new URLSearchParams(new FormData(form));
     body.set('vote', button.value);
     button.disabled = true;
     fetch(form.action, {
