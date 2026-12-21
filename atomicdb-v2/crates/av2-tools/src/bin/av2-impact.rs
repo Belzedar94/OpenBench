@@ -754,7 +754,23 @@ fn status_keys(v: &View, path: &str, out: &Option<std::path::PathBuf>) {
         let c = v.core(id);
         let b = if c.is_open() {
             let men = v.fen(id).map(|f| f.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_alphabetic()).count());
-            format!("open, {}, {} men", if c.expanded() { "expanded" } else { "not expanded" }, men.map_or("?".into(), |m| m.to_string()))
+            let men = match men {
+                None => "?",
+                Some(..=10) => "up to 10 men",
+                Some(11..=16) => "11-16 men",
+                Some(_) => "17+ men",
+            };
+            // The stored eval is White's; the band is the tablebase-win band
+            // the rejected lines claimed (TB-3.1).
+            let band = av2_rules::bands::BIG_LOW;
+            let mover = c.eval().map(|e| if c.black_to_move() { -i32::from(e) } else { i32::from(e) });
+            let eval = match mover {
+                None => "no eval",
+                Some(e) if e >= band => "the mover wins by the eval",
+                Some(e) if e <= -band => "the mover loses by the eval",
+                Some(_) => "eval below the band",
+            };
+            format!("open, {}, {men}, {eval}", if c.expanded() { "expanded" } else { "not expanded" })
         } else {
             format!("{:?} {:?}", c.status(), c.closure())
         };
