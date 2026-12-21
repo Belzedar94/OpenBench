@@ -63,10 +63,16 @@ impl From<std::io::Error> for ProjError {
 }
 
 /// v2 position id -> key, for the queue rows (which carry ids).  In the
-/// service it is the graph (`sha256(fen(id))`); the projection caches every
-/// answer in `pos_key`, and `PositionCreated` facts fill it too.
+/// service it is the graph (`sha256(fen(id))`).
 pub trait Resolver: Send {
     fn key_of(&self, id: u64) -> Option<String>;
+
+    /// True when it answers for every position of the frames being applied.
+    /// The projector then keeps no copy of the keys.  Otherwise `pos_key`
+    /// holds them, from `PositionCreated` facts and from the answers.
+    fn answers_all(&self) -> bool {
+        false
+    }
 }
 
 /// Knows nothing: only `pos_key` (PositionCreated facts) resolves.
@@ -77,11 +83,15 @@ impl Resolver for NoResolver {
     }
 }
 
-/// Any closure is a resolver.
+/// A closure that answers for every id (the service's graph, which holds every
+/// position of the frames the projector is given).
 pub struct FnResolver<F: Fn(u64) -> Option<String> + Send>(pub F);
 impl<F: Fn(u64) -> Option<String> + Send> Resolver for FnResolver<F> {
     fn key_of(&self, id: u64) -> Option<String> {
         (self.0)(id)
+    }
+    fn answers_all(&self) -> bool {
+        true
     }
 }
 
@@ -267,9 +277,9 @@ impl Projector {
                 schema::set(&self.conn, "genesis_seq", &seq.to_string())?;
             }
             Fact::PositionCreated(p) => {
-                self.conn
-                    .prepare_cached("INSERT OR REPLACE INTO pos_key(id, key) VALUES (?1, ?2)")?
-                    .execute(params![p.id as i64, p.key])?;
+                if !self.resolver.answers_all() {
+                    self.store_key(p.id, &p.key)?;
+                }
             }
             Fact::EdgesAdded(_) => {}
             Fact::SearchLanded(s) => {
@@ -342,7 +352,12 @@ impl Projector {
 
     // ---------------------------------------------------------------- keys
 
-    /// Key of v2 position `id`: `pos_key`, else the resolver (cached).
+    fn store_key(&self, id: u64, key: &str) -> Result<()> {
+        self.conn.prepare_cached("INSERT OR REPLACE INTO pos_key(id, key) VALUES (?1, ?2)")?.execute(params![id as i64, key])?;
+        Ok(())
+    }
+
+    /// Key of v2 position `id`, from the resolver or `pos_key` (cached).
     pub fn key_of(&mut self, id: u64) -> Result<Option<String>> {
         if let Some(k) = self.keys.get(&id) {
             return Ok(Some(k.clone()));
@@ -358,6 +373,10 @@ impl Projector {
     }
 
     fn key_of_uncached(&mut self, id: u64) -> Result<Option<String>> {
+        let all = self.resolver.answers_all();
+        if all && let Some(k) = self.resolver.key_of(id) {
+            return Ok(Some(k));
+        }
         if let Some(k) = self
             .conn
             .prepare_cached("SELECT key FROM pos_key WHERE id = ?1")?
@@ -366,9 +385,12 @@ impl Projector {
         {
             return Ok(Some(k));
         }
+        if all {
+            return Ok(None);
+        }
         let k = self.resolver.key_of(id);
         if let Some(k) = &k {
-            self.conn.prepare_cached("INSERT OR REPLACE INTO pos_key(id, key) VALUES (?1, ?2)")?.execute(params![id as i64, k])?;
+            self.store_key(id, k)?;
         }
         Ok(k)
     }

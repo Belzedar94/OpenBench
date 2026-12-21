@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 ) WITHOUT ROWID;
 
--- v2 id -> key, filled from PositionCreated facts and from the resolver.
+-- v2 id -> key, only for a projector whose resolver does not know every id
+-- (`Resolver::answers_all`).  The service reads the key from the graph and
+-- leaves this empty.
 CREATE TABLE IF NOT EXISTS pos_key (
     id  INTEGER PRIMARY KEY,
     key TEXT NOT NULL

@@ -287,7 +287,13 @@ refuses to start inside `AV2_QUIET_WINDOWS`, default 04:30-07:15):
 2. `restic backup --tag av2-archive $AV2_DB/archive` every day: closed log
    segments, facts only, zstd, append-only. It is the system of record and
    it only grows, so each snapshot holds all of it and restic deduplicates
-   it to the day's new segments.
+   it to the day's new segments. Before that, `recompress-archive.sh` packs
+   the new segments again with the `zstd` tool at level 12: the writer's
+   pure-Rust encoder works at about level 1, and the files come out at about
+   half (1.4 s each, one at a time, idle priority). Each result is
+   decompressed and compared before it replaces the original, and
+   `<home>/recompress/done.list` holds the finished names.
+   `AV2_ARCHIVE_RECOMPRESS=0` skips the step.
 3. `restic backup --tag av2-graph backup/graph-<stamp>` every
    `AV2_RESTIC_GRAPH_EVERY_DAYS` days (7), or with `--ship-graph`.
 4. `meta.sqlite` (the projection: task history, events, notices, names,

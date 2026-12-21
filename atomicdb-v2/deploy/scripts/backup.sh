@@ -7,7 +7,8 @@
 #      $AV2_BACKUP_ROOT/graph-<stamp>/ (store.md 6; opening it = recovery);
 #      the answer is kept next to it as backup.json;
 #   2. the facts archive ($AV2_DB/archive: closed log segments, facts only,
-#      zstd, append-only) to restic, tag av2-archive, every day;
+#      zstd, append-only) to restic, tag av2-archive, every day, after
+#      recompress-archive.sh has halved the new segments;
 #   3. the newest graph copy to restic, tag av2-graph, every
 #      $AV2_RESTIC_GRAPH_EVERY_DAYS days (or with --ship-graph);
 #   4. the projection (`meta.sqlite`: task history, events, names,
@@ -106,6 +107,12 @@ if [ "$restic" = 1 ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
   if [ -d "$AV2_DB/archive" ]; then
+    # First halve the day's new segments (docs/ops.md): restic then ships and
+    # keeps the small ones.  Not fatal: a segment left out keeps its original.
+    if [ "${AV2_ARCHIVE_RECOMPRESS:-1}" = 1 ]; then
+      bash "$(dirname "$0")/recompress-archive.sh" "$AV2_DB/archive" "$(dirname "$AV2_DB")/recompress" --max 1000 >&2 \
+        || log "recompress-archive.sh failed (left for the next night)"
+    fi
     log "restic: facts archive"
     ship av2-archive -- "$AV2_DB/archive"
   fi

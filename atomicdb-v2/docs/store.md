@@ -147,8 +147,9 @@ number `s`, then load the maps (in that order: maps published before frame
 `fdatasync` every file, write the page manifest, write the checkpoint slot
 `(generation+1, s)` and fsync it, then release the segments whose frames are
 all `<= s`. The writer does not wait for any of it. Released segments are
-rewritten without their redo records, compressed with zstd (level 3 by
-default), into `archive/` (the facts are the system of record) unless the
+rewritten without their redo records, compressed with zstd (a pure-Rust
+encoder, about level 1; `recompress-archive.sh` halves them each night, see
+ops.md), into `archive/` (the facts are the system of record) unless the
 store is configured to delete them. The sequence number, the key-map
 generation and the maps are read together while the epoch is even, and the
 checkpoint slot records the generation: recovery maps that arena file.

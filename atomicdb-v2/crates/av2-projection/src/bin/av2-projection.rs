@@ -6,6 +6,7 @@
 //! av2-projection verify   --db meta.sqlite --counts counts.csv [--at-least]
 //! av2-projection catch-up --store DIR --db meta.sqlite [--frames-per-tx 512] [--follow] [--poll-ms 500]
 //! av2-projection stats    --db meta.sqlite
+//! av2-projection compact  --store DIR --db meta.sqlite --out NEW.sqlite [--sample 20000]
 //! av2-projection bench    --dir SCRATCH [--tasks 200000] [--accounts 120] [--machines 300] [--events-per-task 2]
 //!                         [--inputs-per-frame 8] [--iters 200] [--keep]
 //! ```
@@ -18,17 +19,22 @@
 //! (docs/projection.md 7).  `verify` compares v1's counts with the file
 //! (`table,rows[,max_id]`; `--at-least`: the file may hold more rows, after the switch).
 //! `catch-up` reads `log/` and `archive/` of a
-//! store directory without opening the store (keys of v2 ids then come only
-//! from `PositionCreated` facts and the import).  `bench` writes a synthetic
+//! store directory without opening the store; keys of v2 ids come from
+//! `PositionCreated` facts and, when `DIR/graph` is there, from its files.
+//! `compact` copies the file without the rows of `pos_key`, which the service
+//! no longer needs, after comparing a sample of them with the graph; the live
+//! file is only read (docs/projection.md 6).  `bench` writes a synthetic
 //! log with production's shape into SCRATCH, projects it (throughput), then
 //! times the main page queries on the result.
 
 use av2_facts::meta::{Meta, MetaOp};
 use av2_facts::{Clock, Fact, RawJson};
 use av2_projection::query::{self, MetaReader};
-use av2_projection::{LogTail, NoResolver, Projector};
+use av2_projection::{LogTail, NoResolver, Projector, Resolver, key_from_graph};
 use av2_queue::model::{Ping, Task};
 use av2_queue::{Delta, Source, TState};
+use av2_store::mapped::Maps;
+use av2_store::view::View;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -57,6 +63,7 @@ fn main() {
         Some("meta-unseen") => cmd_meta_unseen(&args),
         Some("catch-up") => cmd_catch_up(&args),
         Some("stats") => cmd_stats(&args),
+        Some("compact") => cmd_compact(&args),
         Some("bench") => cmd_bench(&args),
         Some("tail-only") => {
             // Read and decode the log without projecting (measures the tail).
@@ -96,7 +103,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            eprintln!("usage: av2-projection import|import-delta|verify|catch-up|stats|bench ... (see the module docs)");
+            eprintln!("usage: av2-projection import|import-delta|verify|catch-up|stats|compact|bench ... (see the module docs)");
             std::process::exit(2);
         }
     };
@@ -220,11 +227,46 @@ fn cmd_verify(args: &[String]) -> Res {
     }
 }
 
+/// Keys from the files of `DIR/graph`, mapped read-only.  They may be older
+/// than the log's tail, so it does not claim to answer for every id.
+struct GraphFiles(Maps);
+impl GraphFiles {
+    fn open(store: &Path) -> std::io::Result<GraphFiles> {
+        Ok(GraphFiles(Maps::open_read_only(&store.join("graph"))?))
+    }
+}
+impl Resolver for GraphFiles {
+    fn key_of(&self, id: u64) -> Option<String> {
+        key_from_graph(&View::new(&self.0), id)
+    }
+}
+
+fn cmd_compact(args: &[String]) -> Res {
+    let graph = GraphFiles::open(Path::new(&need(args, "--store")?))?;
+    let (db, out) = (PathBuf::from(need(args, "--db")?), PathBuf::from(need(args, "--out")?));
+    let t = Instant::now();
+    let rep = av2_projection::compact::compact(&db, &out, &|id| graph.key_of(id), num(args, "--sample", 20_000), |what, n| {
+        println!("{:>7.1} s  {what:36} {n:>12}", t.elapsed().as_secs_f64())
+    })?;
+    let gb = |p: &Path| std::fs::metadata(p).map(|m| m.len() as f64 / 1e9).unwrap_or(0.0);
+    println!(
+        "{:.1} s: {:.2} GB -> {:.2} GB, applied_seq = {}, {} keys equal to the graph's",
+        t.elapsed().as_secs_f64(),
+        gb(&db),
+        gb(&out),
+        rep.applied_seq,
+        rep.sampled
+    );
+    Ok(())
+}
+
 fn cmd_catch_up(args: &[String]) -> Res {
     let store = PathBuf::from(need(args, "--store")?);
     let db = PathBuf::from(need(args, "--db")?);
     let per_tx = num(args, "--frames-per-tx", 512) as usize;
-    let mut p = Projector::open(&db, Box::new(NoResolver))?;
+    let resolver: Box<dyn Resolver> =
+        if store.join("graph").join("ctl").exists() { Box::new(GraphFiles::open(&store)?) } else { Box::new(NoResolver) };
+    let mut p = Projector::open(&db, resolver)?;
     let mut tail = LogTail::new(&store);
     let from = p.applied_seq();
     let c = p.catch_up(&mut tail, u64::MAX, per_tx)?;
