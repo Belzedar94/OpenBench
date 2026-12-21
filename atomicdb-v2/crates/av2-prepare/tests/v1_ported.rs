@@ -216,10 +216,16 @@ fn shapes_and_invalid_values() {
     assert!(t.prepare_tb_closure(&canon(FIVE_MEN), true, &json!(1), None, None, &mut ev).is_none());
     assert_eq!(ev[1].payload["reason"], "server-probe-unavailable");
     assert_eq!(ev[1].payload["server_wdl"], Value::Null);
-    // dtz is additive and optional.
+    // dtz is additive and optional (v1's rule: the worker's DTZ as sent).
+    let (t, _) = tables(Some(2), 5);
+    let t = t.with_worker_dtz();
+    let p = t.prepare_tb_closure(&canon(FIVE_MEN), true, &json!("2"), None, Some(&json!(7)), &mut ev).unwrap();
+    assert_eq!((p.wdl, p.dtz, p.dtz_verified), (2, Some(7), false));
+    // v2's default (finding 2(a)): the margin is the server's own DTZ, and
+    // these tables answer WDL only, so the worker's 7 buys nothing.
     let (t, _) = tables(Some(2), 5);
     let p = t.prepare_tb_closure(&canon(FIVE_MEN), true, &json!("2"), None, Some(&json!(7)), &mut ev).unwrap();
-    assert_eq!((p.wdl, p.dtz), (2, Some(7)));
+    assert_eq!((p.wdl, p.dtz, p.dtz_verified), (2, None, true));
 }
 
 // ---------------------------------------------------------------- TB-3.1

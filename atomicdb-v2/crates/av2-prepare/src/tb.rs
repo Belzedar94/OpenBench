@@ -15,17 +15,37 @@ use serde_json::{Map, Value, json};
 pub struct ServerTables {
     pub tables: Box<dyn WdlProbe>,
     pub server_max_men: usize,
+    /// Where the DTZ of a closure, and so its clock margin, comes from.
+    /// `Some(men)` (the default, [`SERVER_DTZ_MEN`]): the server's own DTZ
+    /// tables up to `men` men, and no margin beyond them or when the probe
+    /// fails, whatever the worker sent.  `None`: v1, the worker's DTZ as sent
+    /// (`AV2_SERVER_DTZ=0`).  Finding 2 of the 20-Dec second opinion,
+    /// approved by jean on 21 Dec.
+    pub server_dtz_men: Option<usize>,
 }
 
-/// What answers a WDL probe (`tb.probe_wdl(fen, max_pieces)`): the real
-/// tables, or a stand-in in tests (v1's tests patch `tb.probe_wdl`).
+/// How far the server's DTZ tables reach on production
+/// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
+/// only).
+pub const SERVER_DTZ_MEN: usize = 5;
+
+/// What answers a probe (`tb.probe_wdl(fen, max_pieces)`): the real tables,
+/// or a stand-in in tests (v1's tests patch `tb.probe_wdl`).  A stand-in
+/// that knows no DTZ answers `None` there, like a WDL-only table.
 pub trait WdlProbe: Send + Sync {
     fn probe_wdl(&self, fen: &str, max_pieces: usize) -> Option<i32>;
+    /// The longest DTZ the tables allow (`Tablebases::probe_dtz_bound`).
+    fn probe_dtz(&self, _fen: &str, _max_pieces: usize) -> Option<i32> {
+        None
+    }
 }
 
 impl WdlProbe for Tablebases {
     fn probe_wdl(&self, fen: &str, max_pieces: usize) -> Option<i32> {
         Tablebases::probe_wdl(self, fen, max_pieces)
+    }
+    fn probe_dtz(&self, fen: &str, max_pieces: usize) -> Option<i32> {
+        Tablebases::probe_dtz_bound(self, fen, max_pieces)
     }
 }
 
@@ -37,7 +57,24 @@ impl<F: Fn(&str, usize) -> Option<i32> + Send + Sync> WdlProbe for F {
 
 impl ServerTables {
     pub fn new(tables: impl WdlProbe + 'static, server_max_men: usize) -> ServerTables {
-        ServerTables { tables: Box::new(tables), server_max_men }
+        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN) }
+    }
+
+    /// v1's rule: the clock margin comes from the worker's DTZ as sent.
+    pub fn with_worker_dtz(mut self) -> ServerTables {
+        self.server_dtz_men = None;
+        self
+    }
+
+    /// The DTZ the server stands behind for a decided `wdl` (±2): its own
+    /// tables' bound, when `fen` is within `men` and the sign agrees with the
+    /// WDL; otherwise `None`, which is no clock margin.
+    fn server_dtz(&self, fen: &str, wdl: i64, men: usize) -> Option<i64> {
+        if chess::piece_count(fen) > men {
+            return None;
+        }
+        let d = i64::from(self.tables.probe_dtz(fen, men)?);
+        (d.signum() == wdl.signum()).then_some(d)
     }
 }
 
@@ -48,6 +85,9 @@ pub struct PreparedTb {
     pub fen: String,
     pub wdl: i32,
     pub dtz: Option<i64>,
+    /// `dtz` comes from the server's own tables (it is `None`, no margin,
+    /// when they could not give one); false: the worker's DTZ as sent.
+    pub dtz_verified: bool,
 }
 
 /// Who delivered a worker WDL (`user` in v1): its name and whether it may be
@@ -132,8 +172,14 @@ impl ServerTables {
             tb_rejected(&key, "untrusted-six-piece", json!({"worker_wdl": wdl, "username": username}), events);
             return None;
         }
-        let dtz = dtz.filter(|d| !d.is_null()).and_then(py_int);
-        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz })
+        let worker_dtz = dtz.filter(|d| !d.is_null()).and_then(py_int);
+        let (dtz, dtz_verified) = match self.server_dtz_men {
+            // A draw has no margin to measure.
+            Some(_) if wdl.abs() != 2 => (None, true),
+            Some(men) => (self.server_dtz(fen, wdl, men), true),
+            None => (worker_dtz, false),
+        };
+        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified })
     }
 
     /// `prepare_server_tb_closure` (TB-2.3).

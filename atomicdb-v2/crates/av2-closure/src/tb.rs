@@ -45,7 +45,7 @@ pub fn apply_prepared_tb(
         pos,
         vec![
             ("dtz".into(), prepared.dtz.map(Value::from).unwrap_or(Value::Null)),
-            ("dtz_verified".into(), Value::Bool(false)),
+            ("dtz_verified".into(), Value::Bool(prepared.dtz_verified)),
             ("clock_slack".into(), slack),
         ],
     );

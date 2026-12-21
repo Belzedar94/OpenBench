@@ -11,9 +11,9 @@
 //! hold the win up.  The slack (DTM-5.10) is already right: an edge that does
 //! not support gives a slack of 0, so it never wins the max.
 //!
-//! The proposed rule is `config::supporting_winners` (`AV2_SUPPORTING_WINNERS`),
-//! off until jean decides (semantics freeze).  The switch is process-wide, so
-//! both settings are checked in one test.
+//! The rule is `config::supporting_winners` (`AV2_SUPPORTING_WINNERS`),
+//! approved by jean on 21 Dec and on by default.  The switch is process-wide,
+//! so both settings are checked in one test.
 
 use av2_model::{Closure, Core, Proof, Status};
 use av2_rules::config::set_supporting_winners;
@@ -44,17 +44,16 @@ fn two_winners() -> Core {
 
 #[test]
 fn a_child_that_cannot_support_the_win_gives_it_neither_grade_nor_witness() {
-    // Today (v1's rule): grade, move and distance are g1f3's, and the parent
-    // counts as verified for its own parents.
+    // v1's rule (`AV2_SUPPORTING_WINNERS=0`): grade, move and distance are
+    // g1f3's, and the parent counts as verified for its own parents.
     set_supporting_winners(false);
     let c = two_winners();
     assert_eq!((c.proof(), c.best_move.to_uci().as_str(), c.mate()), (Proof::AndOr, "g1f3", Some(2)));
     assert!(is_verified(&c));
 
-    // Proposed: only the child that supports the win speaks for it.
+    // The rule: only the child that supports the win speaks for it.
     set_supporting_winners(true);
     let c = two_winners();
     assert_eq!((c.proof(), c.best_move.to_uci().as_str(), c.mate()), (Proof::Engine, "e2e4", Some(6)));
     assert!(!is_verified(&c));
-    set_supporting_winners(false);
 }

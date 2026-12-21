@@ -13,8 +13,10 @@
 //!   under the fifty-move rule with the counter at zero (python-chess
 //!   `probe_wdl` = shakmaty-syzygy `probe_wdl_after_zeroing`).
 //!
-//! The server never derives DTZ (TB-1.2); [`Tablebases::probe_dtz`] exists
-//! only for the comparison tools.
+//! [`Tablebases::probe_dtz`] is the table value as stored, for the comparison
+//! tools.  The server reads [`Tablebases::probe_dtz_bound`] instead, the
+//! longest DTZ the table allows once rounding is counted, so a clock margin it
+//! derives can only be too small (TB-1.2, deviation: v1 never derives DTZ).
 //!
 //! Probing is thread-safe: a `Tablebases` is `Sync` and every probe builds its
 //! own position.
@@ -151,6 +153,25 @@ impl Tablebases {
         let pos = atomic_position(fen)?;
         let dtz = tables.probe_dtz(&pos).ok()?;
         Some(i32::from(dtz.ignore_rounding()))
+    }
+
+    /// The DTZ the server builds a clock margin from: the stored value, one
+    /// ply longer when the table rounded it (a rounded `n` means `n` or
+    /// `n + 1` away from zero), so the margin never exceeds the truth.
+    /// `None` on any failure, like every probe.
+    pub fn probe_dtz_bound(&self, fen: &str, max_pieces: usize) -> Option<i32> {
+        if !is_applicable(fen, max_pieces) {
+            return None;
+        }
+        let tables = self.tables.as_ref()?;
+        let pos = atomic_position(fen)?;
+        Some(match tables.probe_dtz(&pos).ok()? {
+            shakmaty_syzygy::MaybeRounded::Precise(d) => i32::from(d),
+            shakmaty_syzygy::MaybeRounded::Rounded(d) => {
+                let d = i32::from(d);
+                d + d.signum()
+            }
+        })
     }
 }
 

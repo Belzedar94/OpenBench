@@ -94,16 +94,16 @@ pub fn set_line_stands(on: bool) {
     LINE_STANDS.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
-static SUPPORTING_WINNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SUPPORTING_WINNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Finding 1 of the 20-Dec-2026 second opinion (CAS-1.3, CAS-3.1, DTM-1, v2
-/// only), proposed to jean: a MINIMAX win takes its grade, witness, slack and
-/// mate distance only from the winning children that support it under the
-/// fresh-context rule (CAS-1.2), the children its status was decided from.
-/// v1 reads every winning child, so a verified child that cannot hold the win
-/// up (a quiet move into no clock margin) lends the parent its ANDOR grade,
-/// its move and its distance.  Off by default until jean decides; the server
-/// reads `AV2_SUPPORTING_WINNERS` (`1` turns it on) once at startup.
+/// only), approved by jean on 21-Dec-2026: a MINIMAX win takes its grade,
+/// witness, slack and mate distance only from the winning children that
+/// support it under the fresh-context rule (CAS-1.2), the children its status
+/// was decided from.  v1 reads every winning child, so a verified child that
+/// cannot hold the win up (a quiet move into no clock margin) lends the parent
+/// its ANDOR grade, its move and its distance.  On by default; the server
+/// reads `AV2_SUPPORTING_WINNERS` (`0` turns it off) once at startup.
 pub fn supporting_winners() -> bool {
     SUPPORTING_WINNERS.load(std::sync::atomic::Ordering::Relaxed)
 }

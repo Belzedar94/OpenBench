@@ -55,7 +55,8 @@
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
-//!   AV2_SUPPORTING_WINNERS=1               (a win's grade, move and distance come only from the winners that support it; off by default)
+//!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
+//!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -162,10 +163,10 @@ fn main() {
     let line_rule = std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_line_stands(line_rule);
     eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
-    // Second opinion, finding 1 (proposed to jean, 21-Dec-2026): a win takes
+    // Second opinion, finding 1 (approved by jean, 21-Dec-2026): a win takes
     // its grade, move and distance only from the winners that support it.
-    // Off unless `AV2_SUPPORTING_WINNERS=1`.
-    let supporting = std::env::var("AV2_SUPPORTING_WINNERS").map(|v| v.trim() == "1").unwrap_or(false);
+    // `AV2_SUPPORTING_WINNERS=0` reads every winning child, as v1.
+    let supporting = std::env::var("AV2_SUPPORTING_WINNERS").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_supporting_winners(supporting);
     eprintln!("av2-server: a win speaks only through the winners that support it: {supporting}");
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
@@ -1454,8 +1455,19 @@ mod api_main {
                 let tb = av2_tb::Tablebases::open_list_with(&paths, av2_tb::Access::Mmap);
                 let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
                 eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
+                // Second opinion, finding 2(a) (approved by jean, 21-Dec-2026):
+                // a TB closure's clock margin comes from the server's own DTZ
+                // tables up to five men, and is none beyond them.
+                // `AV2_SERVER_DTZ=0` takes the worker's DTZ as sent, as v1.
+                let server_dtz = std::env::var("AV2_SERVER_DTZ").map(|v| v.trim() != "0").unwrap_or(true);
+                eprintln!(
+                    "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
+                    av2_prepare::tb::SERVER_DTZ_MEN
+                );
                 if tb.is_open() {
-                    lander.tables = Some(Arc::new(av2_prepare::tb::ServerTables::new(tb, max_men)));
+                    let tables = av2_prepare::tb::ServerTables::new(tb, max_men);
+                    let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
+                    lander.tables = Some(Arc::new(tables));
                 }
             }
             // `--tb-trusted` adds to the people tables' staff and TB-trusted.
