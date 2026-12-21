@@ -147,7 +147,10 @@ fn main() {
         fifty(&v, a.get("fifty-tb"), offset, stop, every, keep, &out);
     }
     if let Some(p) = a.get("worth") {
-        worth(&v, p, a.n("cap", 20_000) as usize, a.n("near", 50) as i32, &out);
+        worth(&v, p, a.n("cap", 20_000) as usize, a.n("near", 50) as i32, a.get("worth-out"), &out);
+    }
+    if a.flag("census") {
+        census(&v, a.n("census-cap", 3_000_000), a.n("census-secs", 60), &out);
     }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
@@ -757,14 +760,19 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
 /// `--near` also counts, apart, the climbs where a White move within that
 /// many centipawns of the parent's value is free.  `--cap` bounds the
 /// positions one climb visits; a climb that hits it is counted as such.
-fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::PathBuf>) {
+fn worth(v: &View, path: &str, cap: usize, near: i32, worth_out: Option<&str>, out: &Option<std::path::PathBuf>) {
     use std::collections::{HashMap, HashSet, VecDeque};
     let t0 = Instant::now();
     let n = v.len();
     let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()) else { die("no start position") };
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
-    // (departures or why not, positions visited)
-    let climb = |from: PosId, near: Option<i32>| -> (String, usize) {
+    // The decided positions that block the climbs with no open way, and the
+    // White decisions the climbs with one departure leave (`--worth-out`).
+    let mut detail: Vec<String> = Vec::new();
+    // (departures or why not, positions visited, the departures or blockers)
+    let climb = |from: PosId, near: Option<i32>| -> (String, usize, Vec<(PosId, PosId)>) {
+        let mut via: HashMap<PosId, (PosId, bool)> = HashMap::new();
+        let mut blockers: Vec<(PosId, PosId)> = Vec::new();
         let mut best: HashMap<PosId, u32> = HashMap::from([(from, 0)]);
         let mut done: HashSet<PosId> = HashSet::new();
         let mut q: VecDeque<(PosId, u32)> = VecDeque::from([(from, 0)]);
@@ -775,10 +783,18 @@ fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::Pa
                 continue;
             }
             if id == root {
-                return (if d > 5 { "6+".into() } else { d.to_string() }, done.len());
+                let mut left = Vec::new();
+                let mut at = root;
+                while let Some(&(down, free)) = via.get(&at) {
+                    if !free {
+                        left.push((at, down));
+                    }
+                    at = down;
+                }
+                return (if d > 5 { "6+".into() } else { d.to_string() }, done.len(), left);
             }
             if done.len() >= cap {
-                return (format!("cap reached at {d}"), done.len());
+                return (format!("cap reached at {d}"), done.len(), Vec::new());
             }
             parents.clear();
             v.parents(id, &mut parents);
@@ -789,6 +805,7 @@ fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::Pa
                 }
                 let c = v.core(p);
                 if !c.is_open() {
+                    blockers.push((p, id));
                     continue;
                 }
                 let free = c.black_to_move() || {
@@ -806,10 +823,11 @@ fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::Pa
                     continue;
                 }
                 best.insert(p, nd);
+                via.insert(p, (id, free));
                 if free { q.push_front((p, nd)) } else { q.push_back((p, nd)) }
             }
         }
-        ("no open way".into(), done.len())
+        ("no open way".into(), done.len(), blockers)
     };
     // table -> bucket -> (tasks, weight)
     let mut tables: BTreeMap<String, BTreeMap<String, (u64, f64)>> = BTreeMap::new();
@@ -847,19 +865,114 @@ fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::Pa
             };
             add("value of the open ones", b, w);
         }
-        let (b, k) = climb(id, None);
+        let (b, k, why) = climb(id, None);
         visited += k as u64;
+        if worth_out.is_some() && (b == "1" || b == "no open way") {
+            let when = f.next().unwrap_or("");
+            let list: Vec<String> = why.iter().take(400).map(|(p, _)| key_of(v, *p)).collect();
+            let mv = why.first().map(|(p, c)| edges_of(v, *p).iter().find(|e| e.child == *c).map(|e| e.mv.to_uci()).unwrap_or_default());
+            let fen = why.first().and_then(|(p, _)| v.fen(*p)).unwrap_or_default();
+            detail.push(format!("{b}\t{w}\t{group}\t{when}\t{}\t{fen}\t{}\t{}", why.len(), mv.unwrap_or_default(), list.join(",")));
+        }
         add("departures", &b, w);
         add(&format!("departures, {group}"), &b, w);
         add(if c.black_to_move() { "departures, black to move" } else { "departures, white to move" }, &b, w);
-        let (b, k) = climb(id, Some(near));
+        let (b, k, _) = climb(id, Some(near));
         visited += k as u64;
         add(&format!("departures, moves within {near} cp free"), &b, w);
+    }
+    if let Some(p) = worth_out {
+        std::fs::write(p, detail.join("\n")).unwrap_or_else(|e| die(&e.to_string()));
     }
     emit(
         out,
         &json!({"stage": "worth", "tasks": read, "cap": cap, "tables": tables, "visited": visited,
             "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+fn edges_of(v: &View, id: PosId) -> Vec<Edge> {
+    let mut b = Vec::new();
+    v.children(id, &mut b);
+    b
+}
+
+/// Probe `census` (`--census` [`--census-cap N`] [`--census-secs S`]): what is
+/// still open in the tree a proof of a White win needs if White's current
+/// choices stand.  From the start position, level by level: at an open White
+/// node only its best move, at an open Black node every reply; a decided
+/// position is counted and not entered.  Stops at the cap or the time.
+fn census(v: &View, cap: u64, secs: u64, out: &Option<std::path::PathBuf>) {
+    use std::collections::HashSet;
+    let t0 = Instant::now();
+    let n = v.len();
+    let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()) else { die("no start position") };
+    let mut seen: HashSet<u64> = HashSet::from([root.0]);
+    let mut level = vec![root];
+    let mut levels = Vec::new();
+    let mut total: BTreeMap<String, u64> = BTreeMap::new();
+    let mut leaves: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut stopped = "";
+    let mut ply = 0;
+    while !level.is_empty() && stopped.is_empty() {
+        let mut next = Vec::new();
+        let mut here: BTreeMap<String, u64> = BTreeMap::new();
+        for id in level.drain(..) {
+            let c = v.core(id);
+            let kind = match (c.status(), c.expanded()) {
+                (Status::Unknown, true) => "open",
+                (Status::Unknown, false) => "open leaf",
+                (Status::WhiteWin, _) => "white wins",
+                (Status::Draw, _) => "draw",
+                (Status::BlackWin, _) => "black wins",
+            };
+            *here.entry(kind.into()).or_default() += 1;
+            if !c.is_open() {
+                continue;
+            }
+            let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
+            let edges = edges_of(v, id);
+            let mut went = false;
+            for e in &edges {
+                if (c.black_to_move() || e.mv == mv) && e.child.0 < n {
+                    went = true;
+                    if seen.insert(e.child.0) {
+                        next.push(e.child);
+                    }
+                }
+            }
+            if !went {
+                let b = match c.backed().or(c.eval()).map(i32::from) {
+                    None => "no value",
+                    Some(x) if x >= 1500 => "white +15 or more",
+                    Some(x) if x >= 500 => "white +5 to +15",
+                    Some(x) if x >= 150 => "white +1.5 to +5",
+                    Some(x) if x > -150 => "within 1.5",
+                    Some(_) => "black better",
+                };
+                *leaves.entry(b).or_default() += 1;
+            }
+            if seen.len() as u64 >= cap {
+                stopped = "cap";
+                break;
+            }
+            if t0.elapsed().as_secs() >= secs {
+                stopped = "time";
+                break;
+            }
+        }
+        for (k, x) in &here {
+            *total.entry(k.clone()).or_default() += x;
+        }
+        levels.push(json!([ply, here]));
+        ply += 1;
+        level = next;
+    }
+    emit(
+        out,
+        &json!({"stage": "census", "stopped": stopped, "seen": seen.len(), "total": total, "open_ends_by_value": leaves,
+            "levels": levels, "secs": t0.elapsed().as_secs()})
         .to_string(),
     );
 }
