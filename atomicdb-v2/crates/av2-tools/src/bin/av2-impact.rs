@@ -36,6 +36,8 @@
 //!
 //! Probe `worth` (`--worth FILE` [`--cap 20000`] [`--near 50`]): where the
 //! searches of a list of tasks stand in the tree now, see its function.
+//! Probe `pv` (`--pv` [`--pv-secs 60`]): how well the positions along a
+//! search's best line match their own searches, see its function.
 //!
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
@@ -151,6 +153,9 @@ fn main() {
     }
     if a.flag("census") {
         census(&v, a.n("census-cap", 3_000_000), a.n("census-secs", 60), &out);
+    }
+    if a.flag("pv") {
+        pv_holds(&v, n, a.n("pv-secs", 60), &out);
     }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
@@ -896,6 +901,143 @@ fn edges_of(v: &View, id: PosId) -> Vec<Edge> {
     let mut b = Vec::new();
     v.children(id, &mut b);
     b
+}
+
+/// The best line of a position's current search.
+struct Top {
+    pv: Vec<String>,
+    /// White's point of view; a mate counts as 10000.
+    eval: i32,
+    mate: bool,
+    depth: u64,
+    nodes: u64,
+}
+
+fn top_line(v: &View, id: PosId) -> Option<Top> {
+    let ext = v.ext(id)?;
+    if ext.analysis.is_none() {
+        return None;
+    }
+    let lines: Value = serde_json::from_slice(&v.blob(ext.analysis)?).ok()?;
+    let line = lines.as_array()?.iter().find(|l| l.is_object() && !l.get("prior_pass").and_then(Value::as_bool).unwrap_or(false))?;
+    let pv: Vec<String> = line.get("pv")?.as_array()?.iter().filter_map(|m| m.as_str().map(String::from)).collect();
+    let mate = line.get("mate").and_then(Value::as_i64);
+    let eval = match mate {
+        Some(m) => 10_000 * m.signum() as i32,
+        None => line.get("eval_cp")?.as_i64()? as i32,
+    };
+    let words: Vec<&str> = line.get("raw")?.as_str()?.split_whitespace().collect();
+    let after = |name: &str| words.windows(2).rev().find(|w| w[0] == name).and_then(|w| w[1].parse::<u64>().ok());
+    Some(Top { pv, eval, mate: mate.is_some(), depth: after("depth")?, nodes: after("nodes")? })
+}
+
+#[derive(Default)]
+struct Held {
+    n: u64,
+    same_move: u64,
+    asked_move: u64,
+    flipped: u64,
+    moved: Vec<i32>,
+    towards: i64,
+}
+
+impl Held {
+    fn json(&mut self) -> Value {
+        self.moved.sort_unstable();
+        let q = |p: usize| self.moved.get((self.moved.len() * p / 100).min(self.moved.len().saturating_sub(1))).copied();
+        json!({"n": self.n, "same_move": self.same_move, "of": self.asked_move, "lost_the_win": self.flipped,
+            "moved_p50": q(50), "moved_p90": q(90), "mean_for_the_better_side": self.towards / self.n.max(1) as i64})
+    }
+}
+
+/// Probe `pv` (`--pv` [`--pv-secs S`]; Moky, 21-Dec-2026: write the
+/// positions of a deep search's line into the tree with its eval).  From
+/// positions picked evenly over the ids, down the best line of each search
+/// (no mates) while the tree has it: at each position with a search of its
+/// own, does that search play the line's next move, and how far is its eval
+/// from the line's?  By ply and by the depth left there (`depth - ply`);
+/// `weaker` holds the searches with under half the first one's nodes.
+/// `lost_the_win`: 5.00 or more on the line, under 1.50 for that side in the
+/// search.  `mean_for_the_better_side`: negative = the line promised more.
+/// The tree does not say which search came first, and people choose what to
+/// search, so this is not a random sample of all lines.
+fn pv_holds(v: &View, n: u64, secs: u64, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    // An odd step near n / golden ratio: any prefix of the walk is spread
+    // evenly over the ids (old and new positions alike).
+    let step = ((n as f64 * 0.618_033_988_75) as u64) | 1;
+    let (mut at, mut read, mut roots, mut lines_met) = (n / 3, 0u64, 0u64, 0u64);
+    let mut held: BTreeMap<String, Held> = BTreeMap::new();
+    let mut decided: BTreeMap<&str, u64> = BTreeMap::new();
+    while read < n && t0.elapsed().as_secs() < secs {
+        let id = PosId(at);
+        at = (at + step) % n;
+        read += 1;
+        let Some(top) = top_line(v, id) else { continue };
+        if top.mate || top.pv.len() < 2 {
+            continue;
+        }
+        roots += 1;
+        let mut node = id;
+        let mut met = false;
+        for (k, mv) in top.pv.iter().enumerate().take(16) {
+            let Some(e) = edges_of(v, node).into_iter().find(|e| e.mv.to_uci() == *mv) else { break };
+            if e.child.0 >= n {
+                break;
+            }
+            node = e.child;
+            let ply = k as u64 + 1;
+            let better = if top.eval >= 0 { 1 } else { -1 };
+            match v.core(node).status() {
+                Status::Unknown => {}
+                s => {
+                    let as_said = match s {
+                        Status::WhiteWin => top.eval > 0,
+                        Status::BlackWin => top.eval < 0,
+                        _ => top.eval.abs() < 150,
+                    };
+                    *decided.entry(if as_said { "decided for the side ahead" } else { "decided otherwise" }).or_default() += 1;
+                    break;
+                }
+            }
+            let Some(own) = top_line(v, node) else { continue };
+            met = true;
+            let left = top.depth.saturating_sub(ply);
+            let left = match left {
+                0..=15 => "00-15",
+                16..=19 => "16-19",
+                20..=23 => "20-23",
+                24..=27 => "24-27",
+                28..=31 => "28-31",
+                32..=39 => "32-39",
+                _ => "40+",
+            };
+            let ahead = match top.eval.abs() {
+                0..=149 => "a. under 1.5",
+                150..=499 => "b. 1.5 to 5",
+                500..=1499 => "c. 5 to 15",
+                _ => "d. 15 or more",
+            };
+            let weaker = own.nodes < top.nodes / 2;
+            let w = if weaker { "weaker" } else { "full" };
+            for key in [format!("{w} ply {ply:02}"), format!("{w} left {left}, line {ahead}"), format!("{w} left {left}, all")] {
+                let h = held.entry(key).or_default();
+                h.n += 1;
+                if let Some(next) = top.pv.get(k + 1) {
+                    h.asked_move += 1;
+                    h.same_move += u64::from(own.pv.first() == Some(next));
+                }
+                h.flipped += u64::from(top.eval.abs() >= 500 && own.eval * better < 150);
+                h.moved.push((own.eval - top.eval).abs());
+                h.towards += i64::from((own.eval - top.eval) * better);
+            }
+        }
+        lines_met += u64::from(met);
+    }
+    let rows: BTreeMap<String, Value> = held.into_iter().map(|(k, mut h)| (k, h.json())).collect();
+    let v = json!({"probe": "pv", "secs": t0.elapsed().as_secs_f64(), "ids_read": read, "searches": roots,
+        "with_a_later_position_searched": lines_met, "decided": decided, "rows": rows});
+    emit(out, &v.to_string());
 }
 
 /// Probe `census` (`--census` [`--census-cap N`] [`--census-secs S`]): what is
