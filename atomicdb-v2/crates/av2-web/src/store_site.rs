@@ -621,6 +621,17 @@ impl StoreSite {
         Some(f(&q.state))
     }
 
+    /// The accounts with "Discreet requests" on (jean_heibig, 21-Dec-2026);
+    /// empty without a projection.
+    pub(crate) fn discreet_set(&self) -> std::collections::HashSet<String> {
+        self.meta.as_ref().and_then(|m| m.discreet_accounts().ok()).unwrap_or_default()
+    }
+
+    /// Has `user` turned "Discreet requests" on?
+    fn is_discreet(&self, user: &str) -> bool {
+        !user.is_empty() && self.meta.as_ref().is_some_and(|m| m.discreet(user).unwrap_or(false))
+    }
+
     /// v1 `contributors._queue_rows` / `present_queue` rows, in one store
     /// snapshot: each line labelled ([`label`]), the waiting rows' place
     /// from the queue copy (`queue_ahead_pair` + 1), the opening of each line
@@ -794,6 +805,12 @@ struct Label {
     full: String,
     /// The last named opening on the line (`names` given), else empty.
     opening: String,
+}
+
+/// A request of a discreet account (jean_heibig, 21-Dec-2026): public pages
+/// show neither its line next to a name nor a name next to its line.
+pub(crate) fn is_private(t: &av2_queue::Task, discreet: &std::collections::HashSet<String>) -> bool {
+    t.source == av2_queue::Source::User && !t.requested_by.is_empty() && discreet.contains(&t.requested_by)
 }
 
 fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Option<&dyn av2_view::openings::OpeningNames>) -> Label {
@@ -1106,6 +1123,7 @@ impl SiteRead for StoreSite {
                 Some((i as u32 + 1, san(&raw.fen, first)))
             })
             .collect();
+        let discreet = self.discreet_set();
         let live = self
             .queue_read(|q| {
                 q.live_tasks_of(raw.id.0).first().map(|t| {
@@ -1118,6 +1136,11 @@ impl SiteRead for StoreSite {
                                 .run_estimate(t, now_ms())
                                 .map(|s| format!(" \u{b7} est. {} left", crate::format::eta(Some(s))))
                                 .unwrap_or_default();
+                            // A discreet account's request names no machine
+                            // (the machine's name carries its owner's).
+                            if is_private(t, &discreet) {
+                                return LiveRequest { text: format!("Searching now \u{b7} {nodes} nodes{left}"), chip: "hot".into() };
+                            }
                             let on = av2_queue::machine_label(m, q.lease_account(t));
                             LiveRequest { text: format!("Searching now on {on} \u{b7} {nodes} nodes{left}"), chip: "hot".into() }
                         }
@@ -1489,6 +1512,7 @@ impl SiteRead for StoreSite {
             leased: leased.iter().map(|t| item(t, 0)).collect(),
             pending: pending.iter().map(|t| item(t, 1)).collect(),
             done: done.iter().map(|t| item(t, 2)).collect(),
+            discreet: self.is_discreet(user),
         })
     }
 
@@ -1507,6 +1531,7 @@ impl SiteRead for StoreSite {
         let now = now_ms / 1000;
         let c = m.contributor(user, now_ms, every_worker).ok()?;
         let (leased, pending, done) = self.present_lists(&c.queue, now_ms);
+        let discreet = self.discreet_set();
         let (workers, suggestions) = self.reader.read(|v| {
             let workers = c
                 .workers
@@ -1526,8 +1551,20 @@ impl SiteRead for StoreSite {
                     nps: w.nps,
                     searches: w.searches,
                     searching: w.searching.as_ref().map(|t| {
+                        // A discreet account's request: no line on anyone's
+                        // profile, the worker owner's included.
+                        if t.source == "USER" && discreet.contains(&t.requested_by) {
+                            return Searching { budget: t.budget_nodes, private: true, ..Default::default() };
+                        }
                         let l = self.label_cached(v, t.key.as_deref().unwrap_or(""), &t.route, "the start position");
-                        Searching { key: t.key.clone().unwrap_or_default(), play: l.play, san: l.san, full: l.full, budget: t.budget_nodes }
+                        Searching {
+                            key: t.key.clone().unwrap_or_default(),
+                            play: l.play,
+                            san: l.san,
+                            full: l.full,
+                            budget: t.budget_nodes,
+                            private: false,
+                        }
                     }),
                 })
                 .collect::<Vec<_>>();
@@ -1574,6 +1611,7 @@ impl SiteRead for StoreSite {
             suggestions_more: c.suggestions_more,
             first_at: c.first_at.map(|t| t / 1000),
             spark: c.spark.iter().map(|&(day, n)| (day / 1000, n)).collect(),
+            discreet: discreet.contains(&c.username),
         })
     }
 
@@ -1671,6 +1709,7 @@ impl SiteRead for StoreSite {
             workers,
             unanalysed: m.request_default(user).ok().flatten(),
             names: m.account_names().unwrap_or_default(),
+            discreet: m.discreet(user).unwrap_or(false),
         }
     }
 
@@ -2065,6 +2104,24 @@ mod tests {
         assert_eq!(keys[1], key_hex(&reader, kid(&k, "h2h4")));
         assert_eq!(keys[2], key_hex(&reader, root), "priority 0, the lowest id");
         assert!(upnext[1].source.is_none());
+        // jean_heibig, 21-Dec-2026: with eve discreet, her request shows no
+        // line next to her machine and no name; the server's repair is as before.
+        let (db, c) = meta_db(&dir);
+        c.execute("INSERT INTO discreet_account (account, since) VALUES ('eve', 1)", []).unwrap();
+        drop(c);
+        let site = site.with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let w = site.workers();
+        let t = w.workers[1].task.as_ref().expect("still searching");
+        assert!(t.private, "{t:?}");
+        assert_eq!((t.key.as_str(), t.san.as_str(), t.play.as_str(), t.requested_by.as_str()), ("", "", "", ""));
+        assert_eq!((t.budget, t.more, t.since.as_str()), (512_000_000, 1, "2\u{a0}minutes ago"));
+        assert!(!w.workers[0].task.as_ref().unwrap().private, "the server's own work");
+        let (analyzing, _) = site.home_feeds();
+        assert!(analyzing[0].private && analyzing[0].san.is_empty() && analyzing[0].key.is_empty(), "{:?}", analyzing[0]);
+        assert_eq!(analyzing[0].machine.as_deref(), Some("box#2 (eve)"), "the machine, with no line");
+        assert!(!analyzing[1].private && analyzing[1].machine.as_deref() == Some("old (Bob)"));
+        let live = site.live_request(&key_hex(&reader, kid(&k, "g1f3"))).expect("a live request");
+        assert!(live.text.starts_with("Searching now \u{b7} 512.0M nodes"), "no machine: {}", live.text);
         done((site, reader), s, dir);
     }
 

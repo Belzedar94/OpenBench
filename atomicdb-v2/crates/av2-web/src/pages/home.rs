@@ -46,10 +46,21 @@ fn metric(value: Option<String>, label: &'static str, title: Option<String>, lin
     view! { <div class="metric" title=title><div class="v">{inner}</div><div class="l">{label}</div></div> }
 }
 
-fn feed_row(i: usize, q: &FeedRow, analyzing: bool) -> impl IntoView + use<> {
+fn feed_row(i: usize, q: &FeedRow, analyzing: bool) -> AnyView {
     let href = format!("/atomicdb/explore/{}/{}", q.key, play_query(&q.play));
     let lead =
         if analyzing { view! { <span class="chip hot"></span> }.into_any() } else { view! { <span class="t">{i + 1}</span> }.into_any() };
+    // jean_heibig, 21-Dec-2026: a discreet account's request, no line.
+    if q.private {
+        let budget = q.budget.map(|b| format!(" \u{b7} {} nodes", human(b))).unwrap_or_default();
+        let machine = q.machine.clone().map(|m| format!(" \u{b7} {m}")).unwrap_or_default();
+        let tail = format!("\u{a0}({}){budget}{machine}", title_case(q.source.as_deref().unwrap_or("")));
+        return view! {
+            <li>{lead}" "<span class="dim" title=crate::pages::workers::PRIVATE_TITLE>"a private request"</span>" "
+                <span class="dim" style="font-size:.8rem">{tail}</span></li>
+        }
+        .into_any();
+    }
     let opening = q.opening.clone().map(|o| view! { " \u{b7} "<span title="Last named Atomic opening on this line">{o}</span> });
     let tail = if analyzing {
         let budget = q.budget.map(|b| format!(" \u{b7} {} nodes", human(b))).unwrap_or_default();
@@ -68,6 +79,7 @@ fn feed_row(i: usize, q: &FeedRow, analyzing: bool) -> impl IntoView + use<> {
         q.opening.clone().map(|o| view! { <span class="dim" style="font-size:.8rem" title="Last named Atomic opening on this line">{format!("\u{a0}{o}")}</span> }.into_any())
     };
     view! { <li>{lead}" "<a class="qline" href=href title=q.full.clone()>{q.san.clone()}</a>{tail.map(|t| view! { " "{t} })}</li> }
+        .into_any()
 }
 
 fn first_move(r: &ChildRow) -> impl IntoView + use<> {

@@ -156,6 +156,13 @@ CREATE TABLE IF NOT EXISTS request_pref (
     account    TEXT PRIMARY KEY,
     unanalysed INTEGER
 ) WITHOUT ROWID;
+-- "Discreet requests" (jean_heibig, 21-Dec-2026; `MetaOp::Discreet`): one
+-- row per account that turned it on, since when (ms).  A table of its own,
+-- as request_pref.
+CREATE TABLE IF NOT EXISTS discreet_account (
+    account TEXT PRIMARY KEY,
+    since   INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS worker_serving (
     account  TEXT NOT NULL,
     machine  TEXT NOT NULL,

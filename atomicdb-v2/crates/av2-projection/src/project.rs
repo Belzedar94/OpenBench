@@ -1016,6 +1016,14 @@ impl Projector {
                 )?
                 .execute(params![account, unanalysed])?;
             }
+            MetaOp::Discreet { account, discreet } => {
+                if discreet {
+                    c.prepare_cached("INSERT OR IGNORE INTO discreet_account(account, since) VALUES (?1, ?2)")?
+                        .execute(params![account, at])?;
+                } else {
+                    c.prepare_cached("DELETE FROM discreet_account WHERE account = ?1")?.execute([account])?;
+                }
+            }
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",

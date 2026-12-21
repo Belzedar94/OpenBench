@@ -774,3 +774,22 @@ fn the_request_default_and_the_account_names() {
     assert_eq!(r.request_default("nobody").unwrap(), None, "no row: every reply");
     assert_eq!(r.account_names().unwrap(), vec!["alice".to_string(), "Torom".to_string()]);
 }
+
+/// "Discreet requests" (jean_heibig, 21-Dec-2026): on, off, on again.
+#[test]
+fn discreet_accounts_follow_the_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let on = |a: &str, d: bool| meta(T0, MetaOp::Discreet { account: a.into(), discreet: d });
+    apply_all(
+        &mut p,
+        &[vec![on("jean", true)], vec![on("bob", true)], vec![on("bob", false)], vec![on("jean", true)], vec![on("nobody", false)]],
+    );
+    drop(p);
+    let r = MetaReader::open(&db).unwrap();
+    assert!(r.discreet("jean").unwrap());
+    assert!(!r.discreet("bob").unwrap(), "turned off again");
+    assert!(!r.discreet("nobody").unwrap());
+    assert_eq!(r.discreet_accounts().unwrap(), std::collections::HashSet::from(["jean".to_string()]));
+}

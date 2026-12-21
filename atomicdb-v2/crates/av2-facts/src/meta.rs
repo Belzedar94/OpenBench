@@ -216,6 +216,13 @@ pub enum MetaOp {
         #[serde(default)]
         unanalysed: Option<u32>,
     },
+    /// "Discreet requests" (jean_heibig, 21-Dec-2026): the account's requests
+    /// stay in the tree, but no public page ties them to the account (nor to
+    /// a machine) while they wait or run, and its profile does not list them.
+    Discreet {
+        account: String,
+        discreet: bool,
+    },
 
     // --------------------------------------------------------- trust, claims
     /// `TrustedAccount` added (writer state: the trust gate reads it).

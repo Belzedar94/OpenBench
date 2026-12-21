@@ -37,6 +37,7 @@ may derive it.
 | `CampaignVote` | projection; the writer keeps the count | meta `campaign_vote`, `campaign_unvote` | `Campaign.votes` is recounted, never incremented (v1 docstring). |
 | `ContributorPref` | writer state (queue `Pref`) + mirror | queue `Delta::Pref`; meta `notify_pref` | `notify_ready` is not in the queue's `Pref`: only notifications read it, so it is a meta op. `serve_others_first` is kept equal to `serve_order == "others"`. |
 | (v2 only) `request_pref` | mirror | meta `request_default` | The default of "Request N unanalysed" (seaside_cliff, 9-Dec-2026); no row: every reply. A table of its own, so an existing `meta.sqlite` gains it without a rebuild. |
+| (v2 only) `discreet_account` | mirror | meta `discreet` | "Discreet requests" (jean_heibig, 21-Dec-2026): one row per account that turned it on, with `since` (ms). The site and `live-request` read it at render time, so it covers past requests too. A table of its own, as `request_pref`. |
 | `WorkerServing` | writer state (queue) + mirror | queue `Delta::Serving` | `mode` `account` is written `''` as in v1. |
 | `AnalysisTask` | writer (live rows) + projection (**whole history**) | queue `Delta::Task` | The queue forgets old rows (`DropTask`). The projection keeps every row except a PENDING row the queue drops, which v1 deletes (`sweep.withdraw_pending`) and the projection deletes too; that history is what contributors, queues and served lists read. No lease token or session is projected. |
 | `ProofCampaign` | writer configuration (av2-proof) + mirror | meta `proof_campaign` | |
@@ -89,7 +90,7 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
-- notifications: `notices_seen`, `notify_pref`, `request_default`
+- notifications: `notices_seen`, `notify_pref`, `request_default`, `discreet`
 - trust and claims: `trust_add`, `trust_remove`, `trust_gate`, `tb_trusted`, `staff_flag`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
 - other: `proof_campaign`, `alice_game`
@@ -165,7 +166,7 @@ Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
 | `trust_gate`, `tb_trusted`, `staff_flag` | always | |
 | `Alice` (the Alice Atomic game API, `alice.rs`) | the request changed a game: the whole row as `alice_game` | `unchanged`; the answer is in `data` |
 
-Every other op is logged as given: `notices_seen`, `notify_pref`, `request_default`, the
+Every other op is logged as given: `notices_seen`, `notify_pref`, `request_default`, `discreet`, the
 `name_*` and `route_*` ops, flags and hides (`name_flag`,
 `name_flag_update`, and `name_suggest` with kind `HIDE` or `DEL`),
 `progress`, `main_line`, `root_extreme`, `root_record` and the claims. The

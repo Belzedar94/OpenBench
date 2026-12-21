@@ -1220,6 +1220,21 @@ impl MetaReader {
         })
     }
 
+    /// The accounts with "Discreet requests" on (jean_heibig, 21-Dec-2026).
+    pub fn discreet_accounts(&self) -> Result<HashSet<String>> {
+        self.with(|c| c.prepare_cached("SELECT account FROM discreet_account")?.query_map([], |r| r.get::<_, String>(0))?.collect())
+    }
+
+    /// Has `account` turned "Discreet requests" on?
+    pub fn discreet(&self, account: &str) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.prepare_cached("SELECT 1 FROM discreet_account WHERE account = ?1")?
+                .query_row([account], |_| Ok(()))
+                .optional()?
+                .is_some())
+        })
+    }
+
     /// The account names a share field may complete to (seaside_cliff,
     /// 9-Dec-2026): everyone who has requested an analysis or run a worker,
     /// sorted without case.  Distinct requesters are walked on the

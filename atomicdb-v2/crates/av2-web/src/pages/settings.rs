@@ -11,6 +11,11 @@ use leptos::prelude::*;
 /// v1 `preferences.WORKER_RECENT_DAYS`.
 pub const RECENT_DAYS: u32 = 30;
 
+/// "Discreet requests" (jean_heibig, 21-Dec-2026).
+pub const DISCREET_TITLE: &str =
+    "Your requests are not listed on your profile, and the public pages do not tie them to your name or to the machine searching them";
+pub const DISCREET_HINT: &str = "Results still go into the tree for everyone. Your profile shows your counts but not your queue, and the workers and home pages show your searches as a private request. It applies to your past requests too.";
+
 /// v1 `preferences.SERVE_ORDER_NAMES`.
 pub fn serve_order_name(order: &str) -> &'static str {
     match order {
@@ -220,6 +225,10 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <input type="hidden" name="lifo" value="0"/>
                     <label class="acct-check" title="Each new request goes ahead of your older ones. Other people's requests keep their turn"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
                         " Newest first in my queue"</label>
+                    <input type="hidden" name="discreet" value="0"/>
+                    <label class="acct-check" title=DISCREET_TITLE><input type="checkbox" name="discreet" value="1" id="discreet" checked=s.discreet/>
+                        " Discreet requests"</label>
+                    <p class="acct-hint">{DISCREET_HINT}</p>
                     <p class="acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
                         <input type="number" id="unanalysed" name="unanalysed" min="1" max=UNANALYSED_MAX.to_string() step="1" inputmode="numeric"
                             value=s.unanalysed.map(|n| n.to_string()).unwrap_or_default() placeholder="all" style="width:5em"/>
@@ -322,6 +331,19 @@ mod tests {
         assert!(html.contains(r#"name="unanalysed""#) && html.contains(r#"value="5""#), "{html}");
         let blank = render(AccountSettings { user: "sea".into(), ..Default::default() }, false).body;
         assert!(blank.contains(r#"placeholder="all""#), "{blank}");
+    }
+
+    /// jean_heibig, 21-Dec-2026: the checkbox, with its hidden twin.
+    #[test]
+    fn the_discreet_checkbox_shows_the_setting() {
+        let on = render(AccountSettings { user: "jean".into(), discreet: true, ..Default::default() }, false).body;
+        assert!(on.contains(r#"<input type="hidden" name="discreet" value="0">"#), "{on}");
+        let tag = on.split(r#"id="discreet""#).nth(1).and_then(|t| t.split('>').next()).unwrap_or_default().to_string();
+        assert!(tag.contains("checked"), "{on}");
+        assert!(on.contains("Discreet requests") && on.contains(DISCREET_HINT), "{on}");
+        let off = render(AccountSettings { user: "jean".into(), ..Default::default() }, false).body;
+        let tag = off.split(r#"id="discreet""#).nth(1).and_then(|t| t.split('>').next()).unwrap_or_default().to_string();
+        assert!(!tag.contains("checked"), "{off}");
     }
 
     /// seaside_cliff, 9-Dec-2026: the machines fold, the definitions go to
