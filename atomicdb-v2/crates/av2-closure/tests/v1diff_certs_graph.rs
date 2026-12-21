@@ -484,6 +484,11 @@ fn events_of(l: &Loaded) -> (Vec<Value>, Vec<Value>) {
 
 #[test]
 fn graph_matches_v1() {
+    // The differential checks the port against v1's rules.  The v2-only rule
+    // of the second opinion's finding 1 (on by default since 21 Dec) changes
+    // 8 of these scenarios, every one a win with a winning child that does not
+    // support it; it is tested in av2-rules/tests/astra_findings.rs.
+    av2_rules::config::set_supporting_winners(false);
     let path = format!("{DIR}/graph_v1.json");
     let v1: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&path).expect("v1 golden file")).unwrap();
     let sc = scenarios();

@@ -579,62 +579,108 @@ fn a_certified_line_is_adopted() {
 
 // ---------------------------------------------------------------- TB-2.4, TB-5.1
 
-/// test_clock_slack.py::TablebaseDtzTests and test_tb_integration's closure write.
-#[test]
-fn a_tablebase_closure_and_its_slack() {
-    let five = "4k3/8/8/8/8/8/8/QK6 w - - 0 1";
-    for (dtz, slack) in [(Some(7), Some(92u8)), (None, Some(0u8))] {
-        let mut g = MemGraph::new();
-        let p = pos(&mut g, five);
-        let t = ServerTables::new(|_: &str, _: usize| Some(2), 5);
-        let mut ev = vec![];
-        let d = dtz.map(|x: i64| json!(x));
-        let prepared = t.prepare_tb_closure(&g.fen(p).unwrap(), true, &json!(2), None, d.as_ref(), &mut ev).unwrap();
-        let mut h = H::new();
-        let (mut env, out) = h.parts();
-        assert!(apply_prepared_tb(&mut g, &mut env, out, p, &prepared).unwrap().is_some());
-        let c = g.core(p);
-        assert_eq!((c.status(), c.closure()), (Status::WhiteWin, Closure::Tb));
-        assert_eq!(c.slack(), slack);
-        let nc = &h.rec.closed[0];
-        assert!(nc.extra.iter().any(|(k, v)| k == "dtz_verified" && v == &json!(false)));
-        // A second application finds it closed and writes nothing.
-        let (mut env, out) = h.parts();
-        assert!(apply_prepared_tb(&mut g, &mut env, out, p, &prepared).unwrap().is_none());
-    }
-}
-
-/// Finding 2 of the 20-Dec second opinion (GPT 6.3 Astra): the server
-/// re-probes the worker's WDL, but the clock slack of the closure comes from
-/// the worker's DTZ as sent (TB-1.2: the server never derives DTZ; the
-/// closure event says `dtz_verified: false`).  A worker that sends `dtz: 0`
-/// for a win whose real DTZ is near 100 gives the position a slack of 99
-/// instead of about 0, and every parent above it through quiet moves
-/// inherits the margin (CAS-1.2, DTM-5.2).  The TB line path (TB-3.1) is
-/// already conservative: a bare WDL ends its walk with slack 0.
-///
-/// Asserts what the rule should give when the server cannot check the DTZ
-/// (these tables answer WDL only): the slack of a bare WDL.  Ignored until
-/// jean decides (semantics freeze); run it with
-/// `cargo test -p av2-closure --test doors -- --ignored`.
-#[test]
-#[ignore = "Astra finding 2: semantics, waiting for jean"]
-fn a_worker_dtz_the_server_cannot_check_gives_no_clock_margin() {
-    let five = "4k3/8/8/8/8/8/8/QK6 w - - 0 1";
+/// Close the five-man win `4k3/8/8/8/8/8/8/QK6 w` (or `fen`) through
+/// `tables` with the worker's `dtz`; the closed core and whether the closure
+/// event says the DTZ was the server's.
+fn tb_close(tables: &ServerTables, fen: &str, wdl: i64, dtz: Option<i64>) -> (av2_model::Core, bool) {
     let mut g = MemGraph::new();
-    let p = pos(&mut g, five);
-    let t = ServerTables::new(|_: &str, _: usize| Some(2), 5);
+    let p = pos(&mut g, fen);
     let mut ev = vec![];
-    // The WDL is checked and agrees; the DTZ is whatever the worker says.
-    let prepared = t.prepare_tb_closure(&g.fen(p).unwrap(), true, &json!(2), None, Some(&json!(0)), &mut ev).unwrap();
+    let d = dtz.map(|x: i64| json!(x));
+    let prepared = tables.prepare_tb_closure(&g.fen(p).unwrap(), true, &json!(wdl), None, d.as_ref(), &mut ev).unwrap();
     assert!(ev.is_empty());
     let mut h = H::new();
     let (mut env, out) = h.parts();
     assert!(apply_prepared_tb(&mut g, &mut env, out, p, &prepared).unwrap().is_some());
     let c = g.core(p);
-    assert_eq!((c.status(), c.closure()), (Status::WhiteWin, Closure::Tb));
-    // Today: Some(99), from the unchecked dtz 0.
-    assert_eq!(c.slack(), Some(0), "slack from an unchecked worker DTZ");
+    assert_eq!(c.closure(), Closure::Tb);
+    let verified = h.rec.closed[0].extra.iter().any(|(k, v)| k == "dtz_verified" && v == &json!(true));
+    // A second application finds it closed and writes nothing.
+    let (mut env, out) = h.parts();
+    assert!(apply_prepared_tb(&mut g, &mut env, out, p, &prepared).unwrap().is_none());
+    (c, verified)
+}
+
+const FIVE_WIN: &str = "4k3/8/8/8/8/8/8/QK6 w - - 0 1";
+
+/// Tables that answer WDL `wdl` and DTZ `dtz` for every position.
+struct WdlDtz {
+    wdl: i32,
+    dtz: Option<i32>,
+}
+
+impl av2_prepare::tb::WdlProbe for WdlDtz {
+    fn probe_wdl(&self, _fen: &str, _max: usize) -> Option<i32> {
+        Some(self.wdl)
+    }
+    fn probe_dtz(&self, _fen: &str, _max: usize) -> Option<i32> {
+        self.dtz
+    }
+}
+
+/// test_clock_slack.py::TablebaseDtzTests and test_tb_integration's closure
+/// write, under v1's rule (`AV2_SERVER_DTZ=0`): the margin is the worker's DTZ.
+#[test]
+fn a_tablebase_closure_and_its_slack() {
+    let t = ServerTables::new(|_: &str, _: usize| Some(2), 5).with_worker_dtz();
+    for (dtz, slack) in [(Some(7), Some(92u8)), (None, Some(0u8))] {
+        let (c, verified) = tb_close(&t, FIVE_WIN, 2, dtz);
+        assert_eq!((c.status(), c.slack(), verified), (Status::WhiteWin, slack, false));
+    }
+}
+
+/// Finding 2 of the 20-Dec second opinion (GPT 6.3 Astra), rule 2(a)
+/// approved by jean on 21 Dec.  Under v1's rule the server re-probes the
+/// worker's WDL, but the margin comes from the worker's DTZ as sent: a worker
+/// that sends `dtz: 0` for a win whose real DTZ is near 100 gives the
+/// position a slack of 99, and every parent above it through quiet moves
+/// inherits it (CAS-1.2, DTM-5.2).  Now the margin is the server's own DTZ,
+/// whatever the worker sent; tables that know no DTZ (here: WDL only) give
+/// the slack of a bare WDL, 0.
+#[test]
+fn a_worker_dtz_the_server_cannot_check_gives_no_clock_margin() {
+    let t = ServerTables::new(|_: &str, _: usize| Some(2), 5);
+    let (c, verified) = tb_close(&t, FIVE_WIN, 2, Some(0));
+    assert_eq!((c.status(), c.slack(), verified), (Status::WhiteWin, Some(0), true));
+}
+
+/// Rule 2(a): the server's DTZ decides the margin, in both directions: a
+/// worker DTZ that is too short buys nothing, and a server closure that
+/// carries no DTZ at all (the TB sweep) gets its margin back.
+#[test]
+fn the_server_dtz_decides_the_margin() {
+    let t = ServerTables::new(WdlDtz { wdl: 2, dtz: Some(95) }, 5);
+    for worker in [Some(0), Some(7), None] {
+        let (c, verified) = tb_close(&t, FIVE_WIN, 2, worker);
+        assert_eq!((c.status(), c.slack(), verified), (Status::WhiteWin, Some(4), true), "worker dtz {worker:?}");
+    }
+    let t = ServerTables::new(WdlDtz { wdl: 2, dtz: Some(7) }, 5);
+    assert_eq!(tb_close(&t, FIVE_WIN, 2, None).0.slack(), Some(92));
+    // A loss for the side to move: a negative DTZ, the same margin.
+    let t = ServerTables::new(WdlDtz { wdl: -2, dtz: Some(-7) }, 5);
+    let (c, _) = tb_close(&t, FIVE_WIN, -2, Some(-90));
+    assert_eq!((c.status(), c.slack()), (Status::BlackWin, Some(92)));
+}
+
+/// Rule 2(a), the fail-closed edges: beyond the server's DTZ tables (six men
+/// on production, where the tables are WDL only), a failed probe, or a DTZ
+/// whose sign contradicts the WDL, the closure stands with no margin.  A
+/// draw (cursed and blessed results included) carries no margin at all.
+#[test]
+fn no_server_dtz_no_margin() {
+    let six = "4k3/8/8/8/8/8/PPP5/KQ6 w - - 0 1";
+    let t = ServerTables::new(WdlDtz { wdl: 2, dtz: Some(3) }, 6);
+    assert_eq!(tb_close(&t, six, 2, Some(3)).0.slack(), Some(0));
+    assert_eq!(tb_close(&t, FIVE_WIN, 2, Some(3)).0.slack(), Some(96));
+    let t = ServerTables::new(WdlDtz { wdl: 2, dtz: None }, 5);
+    assert_eq!(tb_close(&t, FIVE_WIN, 2, Some(3)).0.slack(), Some(0));
+    let t = ServerTables::new(WdlDtz { wdl: 2, dtz: Some(-3) }, 5);
+    assert_eq!(tb_close(&t, FIVE_WIN, 2, Some(3)).0.slack(), Some(0));
+    for wdl in [1, 0, -1] {
+        let t = ServerTables::new(WdlDtz { wdl, dtz: Some(101 * wdl) }, 5);
+        let (c, _) = tb_close(&t, FIVE_WIN, i64::from(wdl), Some(1));
+        assert_eq!((c.status(), c.slack()), (Status::Draw, None));
+    }
 }
 
 /// test_tb_on_pick.py::TablesSettleQueuedPositionsTests (the plan half): the
