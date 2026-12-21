@@ -57,6 +57,7 @@
 //!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
+//!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -1464,8 +1465,13 @@ mod api_main {
                     "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
                     av2_prepare::tb::SERVER_DTZ_MEN
                 );
+                // TB-3.1 at the tables' entry (jean's fifty-move question,
+                // 21-Dec-2026): off until decided; the rejection events say
+                // what it would find either way.
+                let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
+                eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
                 if tb.is_open() {
-                    let tables = av2_prepare::tb::ServerTables::new(tb, max_men);
+                    let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
                     let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
                     lander.tables = Some(Arc::new(tables));
                 }
