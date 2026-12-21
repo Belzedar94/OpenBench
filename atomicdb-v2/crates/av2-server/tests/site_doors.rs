@@ -238,12 +238,13 @@ fn the_position_box() {
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "Zzyzx Gambit")], None));
     assert_eq!(r.status, 400);
     assert!(text(&r).contains("No opening is called &quot;Zzyzx Gambit&quot; yet, and it is not a FEN or a PGN either."), "{}", text(&r));
-    // A PGN lands on the end of its line (seeded).
+    // A PGN lands on the end of its line, linked into the tree and opened
+    // through it.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. e4 e5 2. Nf3")], None));
     let after =
         av2_chess::apply_move(&av2_chess::apply_move(&av2_chess::apply_move(START, "e2e4").unwrap(), "e7e5").unwrap(), "g1f3").unwrap();
     let k = T::key_of(&after);
-    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{k}/")));
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{k}/?play=e2e4,e7e5,g1f3")));
     assert!(t.exists(&k));
     // An illegal SAN in the line names the move and the side.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. e4 e5 2. Ke3")], None));
@@ -253,6 +254,71 @@ fn the_position_box() {
     let r = t.send(&post("/atomicdb/fen/", &[("fen", &format!("[FEN \"{START}\"]\n1. d4"))], None));
     let d4 = T::key_of(&av2_chess::apply_move(START, "d2d4").unwrap());
     assert_eq!(location(&r), format!("/atomicdb/explore/{d4}/"));
+}
+
+/// The fens of a line of UCI moves from the start position, start first.
+fn replay(ucis: &[&str]) -> Vec<String> {
+    let mut fens = vec![START.to_string()];
+    for u in ucis {
+        let next = av2_chess::apply_move(fens.last().unwrap(), u).unwrap();
+        fens.push(next);
+    }
+    fens
+}
+
+/// A quiet 70-ply line (no capture, no position twice).
+const LONG_SAN: &str = "c4 g6 d3 f5 e3 e6 Qh5 Nf6 Kd2 Ng8 Na3 Bb4+ Kc2 a5 e4 Ke7 e5 Nh6 Nb1 Qf8 Qd1 c6 Ne2 a4 Bd2 Ra5 Be3 Rd5 Bc1 Qg7 f4 Rb5 g4 Qg8 Ng3 Bd6 Be2 c5 Na3 Bc7 b4 g5 Kb2 Qg6 Re1 Kd8 Nh5 Ng8 d4 Qg7 Kc2 Nc6 h4 Na7 Bd3 h6 Qe2 Bb6 Qe4 Nc6 Kc3 Rh7 Rh1 Qf6 Qe2 Nge7 Bd2 Ke8 Bb1 Bc7";
+const LONG_UCI: &str = "c2c4 g7g6 d2d3 f7f5 e2e3 e7e6 d1h5 g8f6 e1d2 f6g8 b1a3 f8b4 d2c2 a7a5 e3e4 e8e7 e4e5 g8h6 a3b1 d8f8 h5d1 c7c6 g1e2 a5a4 c1d2 a8a5 d2e3 a5d5 e3c1 f8g7 f2f4 d5b5 g2g4 g7g8 e2g3 b4d6 f1e2 c6c5 b1a3 d6c7 b2b4 g6g5 c2b2 g8g6 h1e1 e7d8 g3h5 h6g8 d3d4 g6g7 b2c2 b8c6 h2h4 c6a7 e2d3 h7h6 d1e2 c7b6 e2e4 a7c6 c2c3 h8h7 e1h1 g7f6 e4e2 g8e7 c1d2 d8e8 d3b1 b6c7";
+
+/// math_god, 21-Dec-2026: a PGN whose last move the tree did not have yet
+/// was seeded alone, with no parent, and its page said "move order unknown".
+/// The box now makes the missing moves as `goto/` would, reusing a position
+/// already seeded alone, and opens the end through the line.
+#[test]
+fn a_pgn_links_its_line() {
+    let t = server();
+    let start = t.start();
+    let line = ["g1f3", "f7f6", "e2e3"];
+    let fens = replay(&line);
+    t.walk(&line[..2]);
+    // The last position, seeded alone first (what the box used to do).
+    let end = T::key_of(&fens[3]);
+    assert_eq!(location(&t.send(&post("/atomicdb/fen/", &[("fen", &fens[3])], None))), format!("/atomicdb/explore/{end}/"));
+    assert_eq!(t.edge(&T::key_of(&fens[2]), "e2e3"), None);
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. Nf3 f6 2. e3")], None));
+    assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{end}/?play=g1f3,f7f6,e2e3")));
+    assert_eq!(t.edge(&T::key_of(&fens[2]), "e2e3"), Some(end.clone()), "the seeded position got its parent");
+    // The route the box sends opens: every prefix is in the tree.
+    let ok = t.st.reader.read(|g| api::site::validated_play_route(g, Some("g1f3,f7f6,e2e3"), &end));
+    assert!(matches!(ok, Ok(Some(_))), "{ok:?}");
+    // A line that comes back to a position writes nothing new and lands as
+    // before, without a route.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "1. Nc3 Nc6 2. Nb1 Nb8")], None));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{start}/"));
+    assert_eq!(t.edge(&start, "b1c3"), None);
+}
+
+/// The box adds at most one link's worth of positions; a longer line than a
+/// link carries opens without `?play=`.
+#[test]
+fn a_long_pgn_in_the_box() {
+    let t = server();
+    t.start();
+    let ucis: Vec<&str> = LONG_UCI.split(' ').collect();
+    assert_eq!(ucis.len(), 70);
+    let fens = replay(&ucis);
+    let end = T::key_of(&fens[70]);
+    // 70 new positions: more than the box adds, the end is seeded alone.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", LONG_SAN)], None));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{end}/"));
+    assert!(t.exists(&end));
+    assert_eq!(t.edge(&T::key_of(START), "c2c4"), None, "nothing linked");
+    // With its first 10 moves in the tree, 60 are missing: linked, and the
+    // explorer finds the line itself (70 plies do not fit a link).
+    t.walk(&ucis[..10]);
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", LONG_SAN)], None));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{end}/"));
+    assert_eq!(t.edge(&T::key_of(&fens[69]), ucis[69]), Some(end));
 }
 
 /// `test_opening_lookup.py`: a name the catalogue knows; several matches list them.
