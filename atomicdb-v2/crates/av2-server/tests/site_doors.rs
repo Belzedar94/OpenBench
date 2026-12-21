@@ -298,10 +298,12 @@ fn a_pgn_links_its_line() {
     assert_eq!(t.edge(&start, "b1c3"), None);
 }
 
-/// The box adds at most one link's worth of positions; a longer line than a
-/// link carries opens without `?play=`.
+/// The box adds at most 64 positions; a 70-ply line fits a link (150 plies
+/// since rhaxier, 21-Dec-2026).
 #[test]
 fn a_long_pgn_in_the_box() {
+    assert_eq!(av2_view::lineage::PLAY_ROUTE_MAX_PLIES, 150);
+    assert!(api::site::PLAY_ROUTE_TOO_LONG.contains(&format!("at most {} plies", av2_view::lineage::PLAY_ROUTE_MAX_PLIES)));
     let t = server();
     t.start();
     let ucis: Vec<&str> = LONG_UCI.split(' ').collect();
@@ -313,12 +315,19 @@ fn a_long_pgn_in_the_box() {
     assert_eq!(location(&r), format!("/atomicdb/explore/{end}/"));
     assert!(t.exists(&end));
     assert_eq!(t.edge(&T::key_of(START), "c2c4"), None, "nothing linked");
-    // With its first 10 moves in the tree, 60 are missing: linked, and the
-    // explorer finds the line itself (70 plies do not fit a link).
+    // With its first 10 moves in the tree, 60 are missing: linked, and opened
+    // through the whole line.
     t.walk(&ucis[..10]);
     let r = t.send(&post("/atomicdb/fen/", &[("fen", LONG_SAN)], None));
-    assert_eq!(location(&r), format!("/atomicdb/explore/{end}/"));
-    assert_eq!(t.edge(&T::key_of(&fens[69]), ucis[69]), Some(end));
+    assert_eq!(location(&r), format!("/atomicdb/explore/{end}/?play={}", ucis.join(",")));
+    assert_eq!(t.edge(&T::key_of(&fens[69]), ucis[69]), Some(end.clone()));
+    let route = ucis.join(",");
+    let ok = t.st.reader.read(|g| api::site::validated_play_route(g, Some(&route), &end));
+    assert!(matches!(ok, Ok(Some(_))), "{ok:?}");
+    // 151 plies is one too many for a link.
+    let long: String = vec!["g1f3"; 151].join(",");
+    let refused = t.st.reader.read(|g| api::site::validated_play_route(g, Some(&long), &end));
+    assert!(matches!(&refused, Err(api::site::PlayRouteError::Refused(400, m)) if m == api::site::PLAY_ROUTE_TOO_LONG), "{refused:?}");
 }
 
 /// `test_opening_lookup.py`: a name the catalogue knows; several matches list them.

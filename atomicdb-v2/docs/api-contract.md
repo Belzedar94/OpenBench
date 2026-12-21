@@ -610,7 +610,7 @@ Reasons: `already-requested` "this address already has a live request on
 this position; wait for it to land"; `queue-full-account` "you already have
 the maximum number of requests waiting; let some land or clear your queue";
 `saturated` "nothing left to buy here or below it". `moves_ignored`
-sentences: `the line is longer than 64 plies`, `ply N (<uci>) is not a UCI move`,
+sentences: `the line is longer than 150 plies` (64 until 23-Dec-2026), `ply N (<uci>) is not a UCI move`,
 `ply N (<uci>) is not a legal move in that position`,
 `the line repeats a position at ply N`,
 `the line does not end at the requested position`,

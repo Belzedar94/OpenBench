@@ -41,7 +41,7 @@ pub const OPENING_ANCHOR_SALT: &str = "atomicdb.explorer.opening-anchor.v1";
 pub const OPENING_ANCHOR_MAX_CHARS: usize = 1024;
 pub const OPENING_ANCHOR_PLAY_PREFIX: &str = "signed-opening.";
 /// `views.PLAY_ROUTE_TOO_LONG`.
-pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at most 64 plies. Open the position without ?play= instead";
+pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at most 150 plies. Open the position without ?play= instead";
 
 /// The paths of the site doors (under `/atomicdb/`), for the listener that
 /// routes them here.
@@ -1249,9 +1249,9 @@ pub fn public_position_line(raw: &str) -> Result<(String, Option<Vec<String>>), 
     }
 }
 
-/// The most positions one PGN in the box may add to the tree: one link's
-/// worth of moves.
-pub const PGN_LINK_MAX_NEW: usize = PLAY_ROUTE_MAX_PLIES;
+/// The most positions one PGN in the box may add to the tree (v1's link
+/// length, 64).
+pub const PGN_LINK_MAX_NEW: usize = 64;
 
 /// A PGN from the start position, linked into the tree (math_god,
 /// 21-Dec-2026): each of its moves the tree lacks is made as a click on
