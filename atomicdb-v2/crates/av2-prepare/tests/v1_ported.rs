@@ -301,6 +301,65 @@ fn a_quiet_move_into_the_ending_is_refused() {
     assert!(p.lines.is_empty());
     assert_eq!(p.events[0].payload["reason"], "fifty-move-margin");
     assert_eq!(p.events[0].payload["plies"], 3);
+    // The child is already in the tables: no entry to check.
+    assert!(p.events[0].payload.get("entry_ply").is_none());
+}
+
+// Not v1: TB-3.1 at the tables' entry (`AV2_TB_LINE_ENTRY`, jean's
+// fifty-move question of 21-Dec-2026).  Seven men; Rxa5 enters the tables
+// (five men), then the line ends on two quiet moves.
+const ENTRY_PARENT: &str = "4k3/8/8/n6b/8/8/6P1/R2QK3 w - - 0 1";
+const ENTRY_LINE: &[&str] = &["d1d2", "e8f7", "a1a5", "f7e6", "d2d3"];
+
+/// Tables that answer `end_wdl` at the line's end and `entry_wdl` where it
+/// enters them.
+fn entry_tables(end_wdl: i32, entry_wdl: i32) -> ServerTables {
+    let (end, entry) = (canon(&after(ENTRY_PARENT, ENTRY_LINE)), canon(&after(ENTRY_PARENT, &ENTRY_LINE[..3])));
+    ServerTables::new(
+        move |fen: &str, _m: usize| {
+            if fen == end {
+                Some(end_wdl)
+            } else if fen == entry {
+                Some(entry_wdl)
+            } else {
+                None
+            }
+        },
+        6,
+    )
+}
+
+#[test]
+fn a_line_refused_at_its_end_says_what_its_entry_would_give() {
+    let t = entry_tables(-2, -2);
+    let p = prepare_mate_proofs(&canon(ENTRY_PARENT), &[tb_line(ENTRY_LINE, 9500)], 200_000, None, Some(&t)).unwrap();
+    assert!(p.lines.is_empty(), "off by default");
+    let e = &p.events[0].payload;
+    assert_eq!(e["reason"], "fifty-move-margin");
+    assert_eq!(e["plies"], 5);
+    assert_eq!(e["entry_ply"], 3);
+    assert_eq!(e["entry_wdl"], -2);
+    assert_eq!(e["entry_would_stand"], true);
+}
+
+#[test]
+fn with_the_entry_check_the_line_stands_up_to_where_it_enters_the_tables() {
+    let t = entry_tables(-2, -2).with_tb_line_entry(true);
+    let p = prepare_mate_proofs(&canon(ENTRY_PARENT), &[tb_line(ENTRY_LINE, 9500)], 200_000, None, Some(&t)).unwrap();
+    // Rxa5 resets the clock, Kf7 spends one ply; the quiet tail is gone.
+    assert_eq!(p.lines[&0], PreparedLine::TbLine { winner_white: true, pv_rest: vec!["e8f7".into(), "a1a5".into()], slack: 99 });
+    assert!(p.events.is_empty());
+}
+
+#[test]
+fn the_entry_check_needs_the_tables_to_agree_where_the_line_enters() {
+    for entry_wdl in [0, 1, 2] {
+        let t = entry_tables(-2, entry_wdl).with_tb_line_entry(true);
+        let p = prepare_mate_proofs(&canon(ENTRY_PARENT), &[tb_line(ENTRY_LINE, 9500)], 200_000, None, Some(&t)).unwrap();
+        assert!(p.lines.is_empty(), "entry wdl {entry_wdl}");
+        assert_eq!(p.events[0].payload["entry_wdl"], entry_wdl);
+        assert_eq!(p.events[0].payload["entry_would_stand"], false);
+    }
 }
 
 /// The zeroing oracle agrees with v1's `is_zeroing` fixtures

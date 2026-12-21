@@ -31,6 +31,9 @@
 //! see their functions.  `--no-stale` skips the stale probe (and with it the
 //! candidates `diet` and `repair` read).
 //!
+//! Probe `fifty` (`--fifty` [`--fifty-tb PATHS`]): what dropping the
+//! fifty-move rule would close (jean, 21-Dec-2026), see its function.
+//!
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
 //! without is what the rule rewrites.  `AV2_WALKED_ONE_PLY=0` does the same
@@ -136,6 +139,12 @@ fn main() {
     }
     if let Some(paths) = a.get("tb-dtz") {
         tb_dtz(&v, paths, a.n("tb-dtz-men", 5) as usize, offset, stop, every, keep, &out);
+    }
+    if a.flag("fifty") {
+        fifty(&v, a.get("fifty-tb"), offset, stop, every, keep, &out);
+    }
+    if let Some(p) = a.get("status-keys") {
+        status_keys(&v, p, &out);
     }
     if a.flag("no-stale") {
         return;
@@ -585,6 +594,189 @@ fn tb_dtz(v: &View, paths: &str, men: usize, offset: u64, stop: u64, every: u64,
             "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
+}
+
+/// Probe `fifty` (`--fifty`), jean's question of 21-Dec-2026: what would
+/// close if the fifty-move rule were dropped.  Two sources:
+///
+/// - a tablebase draw that is a cursed win or a blessed loss (WDL ±1, which
+///   TB-1.3 counts as a draw) becomes decisive (`--fifty-tb PATHS`, the
+///   server's tables, probed up to six men);
+/// - an open, expanded position is decided from its children's statuses as
+///   stored (CAS-1.1 with `fresh_context` off): a decisive child reached by a
+///   quiet move without clock margin counts (CAS-1.2 makes it UNKNOWN today).
+///
+/// With `--every 1` the flips climb: each parent of a flipped row that is
+/// open, or a MINIMAX draw, is decided again from its children (the flipped
+/// ones included) until nothing changes.  Statuses only: no grade, distance
+/// or event.  With a sample it reports the first level only.  No stored win
+/// or loss can change: dropping the rule only takes a resource away from the
+/// defender.
+fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
+    use av2_model::Closure;
+    use av2_rules::conv::{is_decisive, mover_win, stm_white};
+    use av2_rules::exact::{BoardZeroing, Zeroing, backup_status, supporting_status};
+    use std::collections::HashMap;
+    let t0 = Instant::now();
+    let n = v.len();
+    let tb = tb_paths.map(av2_tb::Tablebases::open_list);
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut t = Tally::default();
+    let mut buf = Vec::new();
+    let mut z = BoardZeroing;
+    let mut flipped: HashMap<PosId, Status> = HashMap::new();
+    let mut work: Vec<PosId> = Vec::new();
+    let mut i = offset;
+    while i < stop {
+        let id = PosId(i);
+        i += every;
+        let core = v.core(id);
+        if core.closure() == Closure::Tb && core.status() == Status::Draw {
+            *counts.entry("tb_draws").or_default() += 1;
+            let (Some(tb), Some(fen)) = (&tb, v.fen(id)) else { continue };
+            match tb.probe_wdl(&fen, 6) {
+                Some(w @ (1 | -1)) => {
+                    // TB-1.3 with the rule gone: the side to move wins a
+                    // cursed win (+1) and loses a blessed loss (-1).
+                    let white = fen.split_whitespace().nth(1) == Some("w");
+                    let s = if (w == 1) == white { Status::WhiteWin } else { Status::BlackWin };
+                    *counts.entry(if w == 1 { "tb_cursed_wins" } else { "tb_blessed_losses" }).or_default() += 1;
+                    t.add("a tablebase draw decided without the rule", || json!({"key": key_of(v, id), "wdl": w}), keep);
+                    flipped.insert(id, s);
+                    work.push(id);
+                }
+                Some(_) => {}
+                None => *counts.entry("tb_probe_failed").or_default() += 1,
+            }
+            continue;
+        }
+        if core.status() != Status::Unknown || !core.expanded() {
+            continue;
+        }
+        *counts.entry("open_expanded").or_default() += 1;
+        let kids = av2_rules::read::kids_by_move(v, id, &mut buf);
+        if kids.is_empty() || kids.iter().any(|k| k.id.0 >= n) {
+            continue;
+        }
+        let stm = stm_white(&core);
+        let fen = v.fen(id);
+        let raw: Vec<Status> = kids.iter().map(|k| k.core.status()).collect();
+        let sup: Vec<Status> =
+            kids.iter().map(|k| supporting_status(k, true, |m| fen.as_deref().is_some_and(|f| z.is_zeroing(f, m)))).collect();
+        if raw != sup {
+            *counts.entry("open_with_a_child_result_held_back_by_the_clock").or_default() += 1;
+        }
+        let (r, s) = (backup_status(stm, true, &raw), backup_status(stm, true, &sup));
+        if r != s {
+            let b = if r == mover_win(stm) {
+                "open: the side to move wins without the rule"
+            } else if is_decisive(r) {
+                "open: the side to move loses without the rule"
+            } else {
+                "open: a draw without the rule"
+            };
+            t.add(b, || json!({"key": key_of(v, id), "children": kids.len()}), keep);
+            flipped.insert(id, r);
+            work.push(id);
+        }
+    }
+    let first_level = flipped.len() as u64;
+    let mut climb: BTreeMap<&str, u64> = BTreeMap::new();
+    if every == 1 {
+        let mut parents = Vec::new();
+        while let Some(id) = work.pop() {
+            parents.clear();
+            v.parents(id, &mut parents);
+            for p in std::mem::take(&mut parents) {
+                if p.0 >= n {
+                    continue;
+                }
+                let pc = v.core(p);
+                let current = flipped.get(&p).copied().unwrap_or(pc.status());
+                let open = pc.status() == Status::Unknown || (pc.status() == Status::Draw && pc.closure() == Closure::Minimax);
+                if !pc.expanded() || is_decisive(current) || !(open || flipped.contains_key(&p)) {
+                    continue;
+                }
+                let kids = av2_rules::read::kids_by_move(v, p, &mut buf);
+                if kids.iter().any(|k| k.id.0 >= n) {
+                    continue;
+                }
+                let st: Vec<Status> = kids.iter().map(|k| flipped.get(&k.id).copied().unwrap_or(k.core.status())).collect();
+                let r = backup_status(stm_white(&pc), true, &st);
+                if r == current || r == Status::Unknown {
+                    continue;
+                }
+                let b = match (current, is_decisive(r)) {
+                    (Status::Draw, _) => "climb: a draw becomes decisive",
+                    (_, true) => "climb: an open position becomes decisive",
+                    _ => "climb: an open position becomes a draw",
+                };
+                *climb.entry(b).or_default() += 1;
+                t.add(b, || json!({"key": key_of(v, p)}), keep);
+                flipped.insert(p, r);
+                work.push(p);
+            }
+        }
+    }
+    let mut by_result: BTreeMap<String, u64> = BTreeMap::new();
+    for s in flipped.values() {
+        *by_result.entry(format!("{s:?}")).or_default() += 1;
+    }
+    let root = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint());
+    let root_now = root.map(|r| format!("{:?}", flipped.get(&r).copied().unwrap_or(v.core(r).status())));
+    let est: BTreeMap<&str, u64> = counts.iter().map(|(k, c)| (*k, c * every)).collect();
+    emit(
+        out,
+        &json!({"stage": "fifty", "counts": counts, "estimate": est, "first_level_flips": first_level,
+            "first_level_estimate": first_level * every, "climbed": every == 1, "climb": climb,
+            "all_flips": flipped.len(), "flips_by_result": by_result, "root_without_the_rule": root_now,
+            "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+/// `--status-keys FILE` (hex keys, one per line): where those positions stand
+/// now, by status and closure, and for the open ones whether they are
+/// expanded and how many men they have (e.g. the parents of the TB lines
+/// rejected for no fifty-move margin).
+fn status_keys(v: &View, path: &str, out: &Option<std::path::PathBuf>) {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for l in text.lines() {
+        let Ok(k) = Key::from_hex(l.trim()) else {
+            *counts.entry("bad key".into()).or_default() += 1;
+            continue;
+        };
+        let Some(id) = v.lookup(&k.fingerprint()) else {
+            *counts.entry("not in the graph".into()).or_default() += 1;
+            continue;
+        };
+        let c = v.core(id);
+        let b = if c.is_open() {
+            let men = v.fen(id).map(|f| f.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_alphabetic()).count());
+            let men = match men {
+                None => "?",
+                Some(..=10) => "up to 10 men",
+                Some(11..=16) => "11-16 men",
+                Some(_) => "17+ men",
+            };
+            // The stored eval is White's; the band is the tablebase-win band
+            // the rejected lines claimed (TB-3.1).
+            let band = av2_rules::bands::BIG_LOW;
+            let mover = c.eval().map(|e| if c.black_to_move() { -i32::from(e) } else { i32::from(e) });
+            let eval = match mover {
+                None => "no eval",
+                Some(e) if e >= band => "the mover wins by the eval",
+                Some(e) if e <= -band => "the mover loses by the eval",
+                Some(_) => "eval below the band",
+            };
+            format!("open, {}, {men}, {eval}", if c.expanded() { "expanded" } else { "not expanded" })
+        } else {
+            format!("{:?} {:?}", c.status(), c.closure())
+        };
+        *counts.entry(b).or_default() += 1;
+    }
+    emit(out, &json!({"stage": "status-keys", "file": path, "counts": counts}).to_string());
 }
 
 /// Probe `diet` (docs/rule-diet.md): for each rule that reads text, how

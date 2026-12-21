@@ -22,6 +22,13 @@ pub struct ServerTables {
     /// (`AV2_SERVER_DTZ=0`).  Finding 2 of the 20-Dec second opinion,
     /// approved by jean on 21 Dec.
     pub server_dtz_men: Option<usize>,
+    /// TB-3.1 at the tables' entry: a line refused for no clock margin at
+    /// its end is checked again where it first enters the tables, a capture
+    /// away from the position before (only captures lower the men), and
+    /// stands when the tables agree there (`AV2_TB_LINE_ENTRY=1`; off by
+    /// default until jean decides, 21-Dec-2026).  Off, the event still says
+    /// what the check would have found.
+    pub tb_line_entry: bool,
 }
 
 /// How far the server's DTZ tables reach on production
@@ -57,12 +64,18 @@ impl<F: Fn(&str, usize) -> Option<i32> + Send + Sync> WdlProbe for F {
 
 impl ServerTables {
     pub fn new(tables: impl WdlProbe + 'static, server_max_men: usize) -> ServerTables {
-        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN) }
+        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), tb_line_entry: false }
     }
 
     /// v1's rule: the clock margin comes from the worker's DTZ as sent.
     pub fn with_worker_dtz(mut self) -> ServerTables {
         self.server_dtz_men = None;
+        self
+    }
+
+    /// [`ServerTables::tb_line_entry`].
+    pub fn with_tb_line_entry(mut self, on: bool) -> ServerTables {
+        self.tb_line_entry = on;
         self
     }
 
@@ -239,14 +252,49 @@ impl ServerTables {
         match av2_rules::exact::line_clock_slack(&zeroing, Some(0)) {
             Some(slack) => Some((winner_white, pv[1..].to_vec(), slack)),
             None => {
+                let entry = self.tb_line_entry_check(&fens, &zeroing, claimed);
+                if self.tb_line_entry
+                    && let Some(TbEntry { ply, slack: Some(slack), .. }) = entry
+                {
+                    return Some((winner_white, pv[1..ply].to_vec(), slack));
+                }
                 let mut p = Map::new();
                 p.insert("reason".into(), json!("fifty-move-margin"));
                 p.insert("key".into(), json!(parent_key));
                 p.insert("move".into(), json!(mv));
                 p.insert("plies".into(), json!(pv.len()));
+                if let Some(e) = entry {
+                    p.insert("entry_ply".into(), json!(e.ply));
+                    p.insert("entry_wdl".into(), json!(e.wdl));
+                    p.insert("entry_would_stand".into(), json!(e.slack.is_some()));
+                }
                 events.push(Event { kind: "TB_LINE_REJECTED", payload: p });
                 None
             }
         }
     }
+
+    /// The line's first position within the tables (`fens[ply]`, past the
+    /// child: `ply >= 2`, so the walk has a move), what they say there and,
+    /// when it is `claimed`, the line's clock margin up to it.  `None`: the
+    /// line enters the tables at the child, or the probe failed.
+    fn tb_line_entry_check(&self, fens: &[String], zeroing: &[bool], claimed: Status) -> Option<TbEntry> {
+        let ply = (1..fens.len()).find(|&i| chess::tb_applicable(&fens[i], self.server_max_men))?;
+        if ply < 2 {
+            return None;
+        }
+        let wdl = self.server_tables_wdl(&fens[ply])?;
+        let actual = chess::wdl_to_status(wdl, fens[ply].split_whitespace().nth(1) == Some("w"));
+        // `zeroing[i - 1]` is ply `i`'s; the walk covers plies 1..ply.
+        let slack = if actual == claimed { av2_rules::exact::line_clock_slack(&zeroing[..ply - 1], Some(0)) } else { None };
+        Some(TbEntry { ply, wdl, slack })
+    }
+}
+
+/// [`ServerTables::tb_line_entry_check`]'s answer.
+#[derive(Clone, Copy, Debug)]
+struct TbEntry {
+    ply: usize,
+    wdl: i32,
+    slack: Option<u8>,
 }
