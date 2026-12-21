@@ -130,6 +130,10 @@ fn people_writes_reach_the_projection() {
     send(m(MetaOp::StaffFlag { username: "staffer".into(), staff: true }));
     send(m(MetaOp::WatchKey { key: k('a'), source: "community".into(), added: None }));
     send(m(MetaOp::NotifyPref { account: "alice".into(), notify_ready: false }));
+    // jean_heibig, 21-Dec-2026.
+    send(m(MetaOp::Discreet { account: "jean".into(), discreet: true }));
+    send(m(MetaOp::Discreet { account: "bob".into(), discreet: true }));
+    send(m(MetaOp::Discreet { account: "bob".into(), discreet: false }));
     send(m(MetaOp::NameSuggest {
         id: Some(1),
         key: k('b'),
@@ -166,6 +170,7 @@ fn people_writes_reach_the_projection() {
     assert_eq!(r.trusted().unwrap(), vec!["math_god".to_string()]);
     assert_eq!(r.watched_keys().unwrap()[0].0, k('a'));
     assert!(!r.notify_ready("alice").unwrap());
+    assert!(r.discreet("jean").unwrap() && !r.discreet("bob").unwrap());
     assert_eq!(r.community_names().unwrap().names[&k('b')].name, "The Wolf");
     let games = r.alice_games().unwrap();
     assert_eq!((games.len(), games[0]["moves"].as_str(), games[0]["white_name"].as_str()), (1, Some("Ae2e4"), Some("ann")));

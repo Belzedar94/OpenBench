@@ -133,9 +133,13 @@ pub fn workers_table(c: &ContributorView) -> String {
                 }
                 let build = w.build.map(|b| view! { " \u{b7} "<span title="AtomicDB worker build">{format!("build {b}")}</span> });
                 let searching = w.searching.map(|t| {
+                    let what = if t.private {
+                        view! { <span class="dim" title=crate::pages::workers::PRIVATE_TITLE>"a private request"</span> }.into_any()
+                    } else {
+                        view! { <a class="qline" href=play_href(&t.key, &t.play) title=t.full.clone()>{t.san.clone()}</a> }.into_any()
+                    };
                     view! {
-                        <div class="contrib-spec">"searching "
-                            <a class="qline" href=play_href(&t.key, &t.play) title=t.full.clone()>{t.san.clone()}</a>" "
+                        <div class="contrib-spec">"searching "{what}" "
                             <span class="dim">{format!("\u{b7} {} nodes", human(t.budget))}</span></div>
                     }
                 });
@@ -278,7 +282,27 @@ fn hidden_back(user: &str) -> impl IntoView + use<> {
     view! { <input type="hidden" name="back" value=format!("/atomicdb/user/{}/", query_value(user))/> }
 }
 
+/// What a visitor reads instead of a discreet account's queue (jean_heibig,
+/// 21-Dec-2026).
+pub const DISCREET_QUEUE: &str =
+    "This account keeps its requests private. What it asks for goes into the tree as usual, but it is not listed here.";
+
 fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Option<(String, Option<String>)>) -> AnyView {
+    if c.discreet && !is_self {
+        return view! {
+            <section class="contrib-section">
+                <h2>{format!("{owner} queue")}</h2>
+                <p class="dim">{DISCREET_QUEUE}</p>
+            </section>
+        }
+        .into_any();
+    }
+    let discreet_note = (c.discreet && is_self).then(|| {
+        view! {
+            <p class="dim">"Discreet requests is on: only you see this list. "
+                <a href="/atomicdb/notifications/settings/">"Account settings"</a></p>
+        }
+    });
     let user = c.user.clone();
     let waiting_total = c.pending.len() as u64 + c.pending_more;
     let served_total = c.done.len() as u64 + c.done_more;
@@ -426,6 +450,7 @@ fn queue_section(c: &ContributorView, is_self: bool, owner: &str, receipt: Optio
     view! {
         <section class="contrib-section">
             <h2>{format!("{owner} queue")}{head_count}</h2>
+            {discreet_note}
             {receipt}
             {body}
         </section>
@@ -650,6 +675,41 @@ mod tests {
         // Without the all-time denominator (fixture data), only the 24 h share.
         let t = workers_table(&ContributorView { fleet_nodes_all: 0, ..c });
         assert_eq!(t.matches("of fleet nodes").count(), 2, "{t}");
+    }
+
+    /// jean_heibig, 21-Dec-2026: a discreet account's queue is shown to the
+    /// account itself only; the counts stay; a worker's private search shows
+    /// no line.
+    #[test]
+    fn a_discreet_queue_is_shown_to_the_account_only() {
+        use crate::read::{ProfileTask, ProfileWorker, Searching};
+        let task = |san: &str| ProfileTask { key: "k1".into(), san: san.into(), full: san.into(), budget: 1_000, ..Default::default() };
+        let c = ContributorView {
+            user: "jean".into(),
+            requests_total: 3,
+            pending: vec![task("1. Nf3 secret-line")],
+            done: vec![task("1. e3 served-line")],
+            workers: vec![ProfileWorker {
+                machine: "jean-box".into(),
+                online: true,
+                searching: Some(Searching { budget: 500, private: true, ..Default::default() }),
+                ..Default::default()
+            }],
+            discreet: true,
+            ..Default::default()
+        };
+        let other = render(c.clone(), false, &HashMap::new()).body;
+        assert!(other.contains(DISCREET_QUEUE), "{other}");
+        assert!(!other.contains("secret-line") && !other.contains("served-line"), "{other}");
+        assert!(!other.contains("/atomicdb/queue/jean/"), "no link to the queue page: {other}");
+        assert!(other.contains("<strong>3</strong>"), "the request count stays: {other}");
+        assert!(other.contains(">a private request<"), "{other}");
+        let own = render(c.clone(), true, &HashMap::new()).body;
+        assert!(own.contains("secret-line") && own.contains("served-line"), "{own}");
+        assert!(own.contains("Discreet requests is on") && !own.contains(DISCREET_QUEUE), "{own}");
+        // Off: everyone sees the lists, with no note.
+        let open = render(ContributorView { discreet: false, ..c }, false, &HashMap::new()).body;
+        assert!(open.contains("secret-line") && !open.contains("Discreet requests is on"), "{open}");
     }
 
     #[test]

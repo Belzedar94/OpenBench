@@ -222,6 +222,9 @@ fn title_case(s: &str) -> String {
     out
 }
 
+/// The tooltip of a discreet account's request (jean_heibig, 21-Dec-2026).
+pub const PRIVATE_TITLE: &str = "Asked for by an account with discreet requests on: the result goes into the tree as usual";
+
 fn requester(t: &crate::read::FleetTask) -> AnyView {
     match t.requester.as_str() {
         "account" => {
@@ -258,6 +261,19 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
                 view! { <span class="dim">"no search finished in the last hour"</span> }.into_any()
             };
             let task = match &w.task {
+                // jean_heibig, 21-Dec-2026: a discreet account's request.
+                Some(t) if t.private => {
+                    let mut spec = format!("{} nodes \u{b7} {}", human(t.budget), title_case(&t.source));
+                    if !t.since.is_empty() {
+                        spec.push_str(&format!(" \u{b7} started {}", t.since));
+                    }
+                    view! {
+                        <td><span class="chip hot"></span><span class="dim" title=PRIVATE_TITLE>"a private request"</span>
+                            <div class="dim contrib-spec">{spec}</div></td>
+                        <td><span class="dim" title=PRIVATE_TITLE>"a user"</span></td>
+                    }
+                    .into_any()
+                }
                 Some(t) => {
                     let href = if t.play.is_empty() {
                         format!("/atomicdb/explore/{}/", t.key)
@@ -445,6 +461,31 @@ mod tests {
         assert_eq!(server_of("box"), "box");
         assert_eq!(server_of("#3"), "#3");
         assert_eq!(server_of("a#b"), "a#b");
+    }
+
+    /// jean_heibig, 21-Dec-2026: a discreet account's request shows neither
+    /// its line nor its requester; an open one keeps both.
+    #[test]
+    fn a_private_request_shows_no_line_and_no_name() {
+        let mut hidden = w("jean", "jean-box", 100, Some("USER"));
+        hidden.task =
+            Some(FleetTask { budget: 1_000_000, source: "USER".into(), requester: "account".into(), private: true, ..Default::default() });
+        let mut open = w("bob", "bob-box", 100, Some("USER"));
+        open.task = Some(FleetTask {
+            key: "k2".into(),
+            san: "1. e3 open-line".into(),
+            full: "1. e3".into(),
+            budget: 1_000,
+            source: "USER".into(),
+            requester: "account".into(),
+            requested_by: "carol".into(),
+            ..Default::default()
+        });
+        let html = render(WorkersView { workers: vec![hidden, open], quiet: vec![], now: 0 }).body;
+        assert!(html.contains(">a private request<") && html.contains(">a user<"), "{html}");
+        assert!(html.contains("1.0M nodes"), "the budget stays: {html}");
+        assert!(html.contains("open-line") && html.contains("/atomicdb/user/carol/"), "{html}");
+        assert!(!html.contains("/atomicdb/explore//"), "no link to an empty key: {html}");
     }
 
     #[test]

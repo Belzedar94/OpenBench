@@ -1062,6 +1062,7 @@ mod web {
                 MetaWrite::RequestDefault { account, unanalysed } => {
                     PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }
                 }
+                MetaWrite::Discreet { account, discreet } => PeopleInput::Meta { now, op: MetaOp::Discreet { account, discreet } },
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }

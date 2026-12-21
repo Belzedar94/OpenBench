@@ -899,6 +899,13 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, 
     if let Err(e) = w.meta(MetaWrite::NotifyPref { account: u.username.clone(), notify_ready }) {
         return busy(e);
     }
+    // jean_heibig, 21-Dec-2026.  Hidden 0 + checkbox 1, like `ready`; a form
+    // without the field leaves it alone.
+    if let Some(v) = last("discreet")
+        && let Err(e) = w.meta(MetaWrite::Discreet { account: u.username.clone(), discreet: v == "1" })
+    {
+        return busy(e);
+    }
     // seaside_cliff, 9-Dec-2026: blank (or anything unreadable) is every reply.
     if let Some(raw) = last("unanalysed") {
         let unanalysed = crate::pages::settings::parse_unanalysed(&raw);
@@ -1165,14 +1172,22 @@ async fn sitemap(State(s): State<Shared>) -> Response<Body> {
 /// `queue/anonymous/` and `queue/<user>/`: one account's requests.
 async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let is_self = r.user.is_some();
         match s.site.account_queue(r.param(0)) {
+            // jean_heibig, 21-Dec-2026: only the account itself.
+            Some(q) if q.discreet && !is_self => (pages::missing(Some(pages::contributor::DISCREET_QUEUE)), StatusCode::NOT_FOUND),
             Some(q) => (pages::account_queue::render(q), StatusCode::OK),
             None => (pages::missing(Some("No requests from this account.")), StatusCode::NOT_FOUND),
         }
     }
     let user = user.map(|Path(u)| u).unwrap_or_default();
-    let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![user]))
+    // The account's own copy is cached apart from everyone else's.
+    let viewer = identity(&s, &h, &uri).user.filter(|v| !user.is_empty() && v.username == user);
+    let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
+    let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy };
+    let mut r = req(&uri, HashMap::new(), vec![user]);
+    r.user = viewer;
+    serve(&s, &h, &uri, route, r)
 }
 
 pub(crate) fn redirect(status: StatusCode, to: &str) -> Response<Body> {
@@ -2185,6 +2200,17 @@ mod tests {
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
         assert!(!log.contains("someone-else"), "{log}");
+        // jean_heibig, 21-Dec-2026: a form without "discreet" leaves it alone;
+        // the checkbox wins over its hidden twin, as "ready" does.
+        assert!(!log.contains("Discreet"), "{log}");
+        let r =
+            post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}&discreet=0&discreet=1"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
+        let log = w.log.lock().unwrap().join("\n");
+        assert!(log.contains("Discreet { account: \"belzedar\", discreet: true }"), "{log}");
+        post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}&discreet=0"), &ok).await;
+        let log = w.log.lock().unwrap().join("\n");
+        assert!(log.contains("Discreet { account: \"belzedar\", discreet: false }"), "{log}");
         // House first (8-Dec-2026) is a mode the form accepts; an unknown word follows the account.
         let body = format!(
             "csrfmiddlewaretoken={tok}&worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=house&campaign%3Abelzedar-desk-atomicdb="

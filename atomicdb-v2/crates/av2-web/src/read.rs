@@ -498,6 +498,9 @@ pub struct AccountQueue {
     pub leased: Vec<QueueItem>,
     pub pending: Vec<QueueItem>,
     pub done: Vec<QueueItem>,
+    /// "Discreet requests" is on: only the account itself sees this page.
+    #[serde(default)]
+    pub discreet: bool,
 }
 // ---------------------------------------------------------------- people
 
@@ -543,6 +546,10 @@ pub struct FleetTask {
     /// For `server`: `repair`, `sweep` or empty.
     #[serde(default)]
     pub reason: String,
+    /// A request of a discreet account (jean_heibig, 21-Dec-2026): the page
+    /// shows neither its line nor its requester.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// One live worker (`WorkerPing` heard in the last `LIVE_SECONDS`), in v1
@@ -642,6 +649,10 @@ pub struct Searching {
     pub san: String,
     pub full: String,
     pub budget: u64,
+    /// A discreet account's request: shown only on the worker owner's own
+    /// view of the page.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// One row of a contributor's workers table (v1 `contributors._worker_rows`),
@@ -740,6 +751,10 @@ pub struct ContributorView {
     /// Unix seconds, nodes)`; empty when the account has no machine.
     #[serde(default)]
     pub spark: Vec<(i64, u64)>,
+    /// "Discreet requests" is on (jean_heibig, 21-Dec-2026): the queue lists
+    /// are shown to the account itself only.
+    #[serde(default)]
+    pub discreet: bool,
 }
 
 /// One node club (v1 `contributors._measure_clubs`): the accounts whose
@@ -867,6 +882,9 @@ pub struct FeedRow {
     pub opening: Option<String>,
     pub budget: Option<u64>,
     pub machine: Option<String>,
+    /// A discreet account's request: the feed shows no line.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -992,6 +1010,9 @@ pub struct AccountSettings {
     /// The names a share field completes to (`account_names`).
     #[serde(default)]
     pub names: Vec<String>,
+    /// "Discreet requests" (jean_heibig, 21-Dec-2026).
+    #[serde(default)]
+    pub discreet: bool,
 }
 
 // ---------------------------------------------------------------- moderation

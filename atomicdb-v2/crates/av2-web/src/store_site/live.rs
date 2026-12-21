@@ -26,7 +26,7 @@
 //! short slices (each `Reader::read` is a seqlock that re-runs when a batch
 //! lands), so it never holds the writer up and never starves.
 
-use super::{StoreSite, label, now_ms};
+use super::{StoreSite, is_private, label, now_ms};
 use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
 use av2_queue::{Source, TState, Task};
@@ -694,6 +694,7 @@ impl StoreSite {
             m
         };
         let speed = self.meta.as_ref().and_then(|m| m.speeds(&machines, now).ok()).unwrap_or_default();
+        let discreet = self.discreet_set();
         out.workers = self.reader.read(|v| {
             live.iter()
                 .zip(&current)
@@ -707,6 +708,20 @@ impl StoreSite {
                         os: r.p.os.clone(),
                         build: r.p.worker_build,
                         task: t.map(|t| {
+                            let since = t.leased_at.map(|at| crate::time::ago(at / 1000, now / 1000)).unwrap_or_default();
+                            // The row is the machine, and the machine's name
+                            // carries its owner's: neither line nor requester.
+                            if is_private(t, &discreet) {
+                                return FleetTask {
+                                    budget: t.budget,
+                                    source: t.source.v1().to_string(),
+                                    since,
+                                    requester: "account".into(),
+                                    more: t.also.len() as u32,
+                                    private: true,
+                                    ..Default::default()
+                                };
+                            }
                             let key = key_of(v, t.pos);
                             let l = self.label_cached(v, &key, &t.route, "start position");
                             let (requester, requested_by, more, reason) = requester(t);
@@ -717,11 +732,12 @@ impl StoreSite {
                                 full: l.full,
                                 budget: t.budget,
                                 source: t.source.v1().to_string(),
-                                since: t.leased_at.map(|at| crate::time::ago(at / 1000, now / 1000)).unwrap_or_default(),
+                                since,
                                 requester,
                                 requested_by,
                                 more,
                                 reason,
+                                private: false,
                             }
                         }),
                         nps: nps.round_ties_even() as u64,
@@ -780,9 +796,11 @@ impl StoreSite {
         };
         let leased_pos: HashSet<u64> = leased.iter().map(|t| t.pos).collect();
         let top = self.up_next_ids(&leased_pos);
+        let discreet = self.discreet_set();
         // The first PENDING row of each up-next position (by generation):
-        // its source, and the route its line is labelled by.
-        let pending: Vec<Option<(String, String)>> = match queue.read() {
+        // its source, the route its line is labelled by, and whether it is
+        // a discreet account's request.
+        let pending: Vec<Option<(String, String, bool)>> = match queue.read() {
             Ok(q) => top
                 .iter()
                 .map(|&pos| {
@@ -791,7 +809,7 @@ impl StoreSite {
                         .into_iter()
                         .filter(|t| t.state == TState::Pending)
                         .min_by_key(|t| (t.generation, t.id))
-                        .map(|t| (t.source.v1().to_string(), t.route.clone()))
+                        .map(|t| (t.source.v1().to_string(), t.route.clone(), is_private(t, &discreet)))
                 })
                 .collect(),
             Err(_) => vec![None; top.len()],
@@ -801,6 +819,16 @@ impl StoreSite {
                 .iter()
                 .zip(&on)
                 .map(|(t, on)| {
+                    // A discreet account's request: the machine, no line.
+                    if is_private(t, &discreet) {
+                        return FeedRow {
+                            source: Some(t.source.v1().to_string()),
+                            budget: Some(t.budget),
+                            machine: Some(on.clone()),
+                            private: true,
+                            ..Default::default()
+                        };
+                    }
                     let key = key_of(v, t.pos);
                     let l = label(v, &key, &t.route, "start position", names);
                     FeedRow {
@@ -812,6 +840,7 @@ impl StoreSite {
                         opening: (!l.opening.is_empty()).then_some(l.opening),
                         budget: Some(t.budget),
                         machine: Some(on.clone()),
+                        private: false,
                     }
                 })
                 .collect();
@@ -819,6 +848,9 @@ impl StoreSite {
                 .iter()
                 .zip(&pending)
                 .map(|(&pos, p)| {
+                    if let Some((source, _, true)) = p {
+                        return FeedRow { source: Some(source.clone()), private: true, ..Default::default() };
+                    }
                     let key = key_of(v, pos);
                     let route = p.as_ref().map(|p| p.1.as_str()).unwrap_or("");
                     let l = label(v, &key, route, "start position", names);
@@ -831,6 +863,7 @@ impl StoreSite {
                         opening: (!l.opening.is_empty()).then_some(l.opening),
                         budget: None,
                         machine: None,
+                        private: false,
                     }
                 })
                 .collect();

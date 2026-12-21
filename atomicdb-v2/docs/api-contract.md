@@ -517,7 +517,9 @@ No key validation: anything that is not a stored key is
 flight (or the position is closed); else
 `{"live": true, "text": "<sentence>", "chip": "cold"|"hot"}`. The sentence
 depends on the clock, the caller's session ("N of them yours") and the
-machine's speed, so `text` and `chip` are volatile.
+machine's speed, so `text` and `chip` are volatile. A request of an account
+with "Discreet requests" on says "a worker" instead of the machine's name
+(jean_heibig, 21-Dec-2026): the machine's name carries its owner's.
 
 ### 3.6 `GET /atomicdb/api/roots` and `/atomicdb/api/roots/`
 

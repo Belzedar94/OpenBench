@@ -100,6 +100,9 @@ pub enum MetaWrite {
     /// `notifications/settings/`: the default of "Request N unanalysed"
     /// (seaside_cliff, 9-Dec-2026); `None`: every reply.
     RequestDefault { account: String, unanalysed: Option<u32> },
+    /// `notifications/settings/`: "Discreet requests" (jean_heibig,
+    /// 21-Dec-2026).
+    Discreet { account: String, discreet: bool },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }
