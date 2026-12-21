@@ -1186,8 +1186,9 @@ fn public_fen(raw: &str) -> Result<String, PositionError> {
     av2_chess::checked_fen(raw).map_err(|e| PositionError { reason: e.reason.to_string(), detail: e.detail.to_string() })
 }
 
-/// `_parse_public_pgn(raw)`.
-fn public_pgn(raw: &str) -> Result<String, PositionError> {
+/// `_parse_public_pgn(raw)`: the position the line ends on and, when the line
+/// starts at the start position (no FEN header), its moves in UCI.
+fn public_pgn(raw: &str) -> Result<(String, Option<Vec<String>>), PositionError> {
     let err = |r: &str, d: String| PositionError { reason: r.into(), detail: d };
     if raw.chars().count() > PGN_MAX_CHARS {
         return Err(err("malformed", "PGN is too long".into()));
@@ -1207,13 +1208,14 @@ fn public_pgn(raw: &str) -> Result<String, PositionError> {
     let tokens = av2_view::routes::pgn_tokens(raw);
     if tokens.is_empty() {
         if header.is_some() {
-            return Ok(fen);
+            return Ok((fen, None));
         }
         return Err(err("empty", "no moves found in the PGN".into()));
     }
     if tokens.len() > PGN_MAX_PLIES {
         return Err(err("malformed", format!("PGN longer than {PGN_MAX_PLIES} plies")));
     }
+    let mut ucis = Vec::with_capacity(tokens.len());
     for token in &tokens {
         let black = fen.split_whitespace().nth(1) == Some("b");
         let Some(uci) = av2_view::routes::uci_for_san(&fen, token) else {
@@ -1227,17 +1229,79 @@ fn public_pgn(raw: &str) -> Result<String, PositionError> {
             number += 1;
         }
         fen = av2_chess::apply_move(&fen, &uci).map_err(|_| err("illegal", "the atomic rules reject this position".into()))?;
+        ucis.push(uci);
     }
-    Ok(av2_chess::canonical_fen(&fen))
+    Ok((av2_chess::canonical_fen(&fen), header.is_none().then_some(ucis)))
 }
 
 /// `_parse_public_position(raw)`: a FEN, else (movetext) a PGN.
 pub fn public_position(raw: &str) -> Result<String, PositionError> {
+    public_position_line(raw).map(|(fen, _)| fen)
+}
+
+/// [`public_position`] with the moves of a PGN that starts at the start
+/// position.
+pub fn public_position_line(raw: &str) -> Result<(String, Option<Vec<String>>), PositionError> {
     match public_fen(raw) {
-        Ok(f) => Ok(f),
+        Ok(f) => Ok((f, None)),
         Err(e) if !looks_like_movetext(raw) => Err(e),
         Err(_) => public_pgn(raw),
     }
+}
+
+/// The most positions one PGN in the box may add to the tree: one link's
+/// worth of moves.
+pub const PGN_LINK_MAX_NEW: usize = PLAY_ROUTE_MAX_PLIES;
+
+/// A PGN from the start position, linked into the tree (math_god,
+/// 21-Dec-2026): each of its moves the tree lacks is made as a click on
+/// `goto/` makes it, so the position it ends on has the line as its history.
+/// v1 seeded only that last position, with no parent, and the explorer could
+/// only say "move order unknown" over it.  `Ok(false)`, nothing written, when
+/// the line repeats a position, when it would add more than
+/// [`PGN_LINK_MAX_NEW`] positions or when the start position is missing; the
+/// box then seeds the position alone as before.
+fn link_pgn_line(st: &ApiState, ucis: &[String]) -> Result<bool, Resp> {
+    let mut fens = vec![av2_chess::start_fen()];
+    for uci in ucis {
+        let Ok(next) = av2_chess::apply_move(fens.last().unwrap(), uci) else { return Ok(false) };
+        fens.push(next);
+    }
+    let keys: Vec<String> = fens.iter().map(|f| av2_chess::key_of(f).to_hex()).collect();
+    if keys.iter().collect::<std::collections::HashSet<_>>().len() != keys.len() {
+        return Ok(false);
+    }
+    // Is ply `i` in the tree: its position, and the edge to the next one?
+    let linked = |g: &dyn GraphRead, i: usize| -> (Option<PosId>, bool) {
+        let Some(parent) = by_key(g, &keys[i]) else { return (None, false) };
+        let mut es = Vec::new();
+        g.children(parent, &mut es);
+        let edge =
+            es.iter().any(|e| e.mv.to_uci() == ucis[i] && g.fen(e.child).is_some_and(|f| av2_chess::key_of(&f).to_hex() == keys[i + 1]));
+        (Some(parent), edge)
+    };
+    let missing = st.reader.read(|g| (0..ucis.len()).filter(|&i| !linked(g, i).1).count());
+    if missing > PGN_LINK_MAX_NEW {
+        return Ok(false);
+    }
+    for i in 0..ucis.len() {
+        let (parent, edge) = st.reader.read(|g| linked(g, i));
+        if edge {
+            continue;
+        }
+        let Some(parent) = parent else { return Ok(false) };
+        let (Ok(mv), Ok(child), Ok(parent_moves)) =
+            (av2_model::Move::parse(&ucis[i]), av2_expand::NewPosition::from_fen(&fens[i + 1]), av2_landing::link::prepare_moves(&fens[i]))
+        else {
+            return Err(Resp::error(500, "movegen"));
+        };
+        let child_moves = av2_landing::link::prepare_moves(&child.fen).unwrap_or_default();
+        let click = crate::landing::Door::Click { now: st.now(), parent, mv, child, child_moves, parent_moves: Some(parent_moves) };
+        if st.write(PipelineInput::Door(Box::new(click))).is_err() {
+            return Err(busy());
+        }
+    }
+    Ok(true)
 }
 
 /// One named position of the catalogue as the position box reads it.
@@ -1450,7 +1514,8 @@ fn opening_jump(st: &ApiState, req: &Req, raw: &str) -> Option<Resp> {
 }
 
 /// `POST /atomicdb/fen/` (`views.fen_jump`): a FEN, a PGN or an opening name;
-/// a position the tree does not have is seeded.
+/// a PGN from the start position is linked into the tree ([`link_pgn_line`]),
+/// any other position the tree does not have is seeded.
 fn fen_jump(st: &ApiState, req: &Req) -> Resp {
     if req.method != "POST" {
         return redirect("/atomicdb/");
@@ -1464,7 +1529,7 @@ fn fen_jump(st: &ApiState, req: &Req) -> Resp {
     if let Some(r) = opening_jump(st, req, raw) {
         return r;
     }
-    let fen = match public_position(raw) {
+    let (fen, line) = match public_position_line(raw) {
         Ok(f) => f,
         Err(e) => {
             let stripped = raw.trim();
@@ -1476,6 +1541,14 @@ fn fen_jump(st: &ApiState, req: &Req) -> Resp {
         }
     };
     let key = av2_chess::key_of(&fen).to_hex();
+    if let Some(ucis) = line.filter(|u| !u.is_empty()) {
+        match link_pgn_line(st, &ucis) {
+            Err(r) => return r,
+            Ok(true) if ucis.len() <= PLAY_ROUTE_MAX_PLIES => return redirect(&explore_url(&key, Some(&ucis), None)),
+            Ok(true) => return redirect(&explore_url(&key, None, None)),
+            Ok(false) => {}
+        }
+    }
     if !st.reader.read(|g| by_key(g, &key).is_some()) {
         let (Ok(new), Ok(moves)) = (av2_expand::NewPosition::from_fen(&fen), av2_landing::link::prepare_moves(&fen)) else {
             return page(st, req, &SitePage::Missing { fen_error: Some("that FEN could not be read"), note: None }, 400);
