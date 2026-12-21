@@ -480,6 +480,7 @@ dependencies = [
  "av2-queue",
  "av2-rules",
  "av2-store",
+ "av2-tb",
  "csv",
  "flate2",
  "memmap2",

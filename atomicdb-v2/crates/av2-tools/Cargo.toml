@@ -14,6 +14,8 @@ av2-store.workspace = true
 av2-rules.workspace = true
 # Cut-over seeding of the queue arms (src/queue_seed.rs).
 av2-queue = { path = "../av2-queue" }
+# av2-impact's tb-dtz probe (the tables' own DTZ).
+av2-tb = { path = "../av2-tb" }
 csv.workspace = true
 memmap2.workspace = true
 serde_json.workspace = true
