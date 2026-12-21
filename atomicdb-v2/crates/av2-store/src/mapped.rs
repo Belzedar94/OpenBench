@@ -95,7 +95,18 @@ impl Mapped {
     pub fn open_read_only(path: &Path) -> io::Result<Mapped> {
         let file = OpenOptions::new().read(true).open(path)?;
         let len = file.metadata()?.len();
-        let map = if len > 0 { Some(MmapOptions::new().len(len as usize).map_raw_read_only(&file)?) } else { None };
+        let map = if len > 0 {
+            let m = MmapOptions::new().len(len as usize).map_raw_read_only(&file)?;
+            // The same hint as the writer's mappings, so that a probe can
+            // compare them beside it (`AV2_MMAP_ADVICE`).
+            #[cfg(unix)]
+            if let Some(a) = hints().advice {
+                let _ = m.advise(a);
+            }
+            Some(m)
+        } else {
+            None
+        };
         Ok(Mapped { file, map, len, path: path.to_path_buf() })
     }
 
