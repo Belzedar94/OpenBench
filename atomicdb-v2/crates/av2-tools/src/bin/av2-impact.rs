@@ -34,6 +34,9 @@
 //! Probe `fifty` (`--fifty` [`--fifty-tb PATHS`]): what dropping the
 //! fifty-move rule would close (jean, 21-Dec-2026), see its function.
 //!
+//! Probe `worth` (`--worth FILE` [`--cap 20000`] [`--near 50`]): where the
+//! searches of a list of tasks stand in the tree now, see its function.
+//!
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
 //! without is what the rule rewrites.  `AV2_WALKED_ONE_PLY=0` does the same
@@ -142,6 +145,9 @@ fn main() {
     }
     if a.flag("fifty") {
         fifty(&v, a.get("fifty-tb"), offset, stop, every, keep, &out);
+    }
+    if let Some(p) = a.get("worth") {
+        worth(&v, p, a.n("cap", 20_000) as usize, a.n("near", 50) as i32, &out);
     }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
@@ -731,6 +737,129 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
             "first_level_estimate": first_level * every, "climbed": every == 1, "climb": climb,
             "all_flips": flipped.len(), "flips_by_result": by_result, "root_without_the_rule": root_now,
             "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+/// Probe `worth` (`--worth FILE`; one task per line, tab-separated: weight,
+/// position id, group): what the searches of a sample of tasks are worth to
+/// a proof that White wins, as the tree stands now.
+///
+/// From each position it climbs to the start position through open parents
+/// only.  A Black move costs nothing (every defence has to be answered).  A
+/// White move costs nothing when it is the parent's best move (the backed
+/// one, else the search's own), and one "departure" otherwise.  So:
+/// - 0 departures: the position is in the tree the proof needs if White's
+///   current choices stand;
+/// - n: White has to change its mind n times on the way for it to matter;
+/// - no open way: everything above it is decided, no proof needs it.
+///
+/// `--near` also counts, apart, the climbs where a White move within that
+/// many centipawns of the parent's value is free.  `--cap` bounds the
+/// positions one climb visits; a climb that hits it is counted as such.
+fn worth(v: &View, path: &str, cap: usize, near: i32, out: &Option<std::path::PathBuf>) {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let t0 = Instant::now();
+    let n = v.len();
+    let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()) else { die("no start position") };
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
+    // (departures or why not, positions visited)
+    let climb = |from: PosId, near: Option<i32>| -> (String, usize) {
+        let mut best: HashMap<PosId, u32> = HashMap::from([(from, 0)]);
+        let mut done: HashSet<PosId> = HashSet::new();
+        let mut q: VecDeque<(PosId, u32)> = VecDeque::from([(from, 0)]);
+        let mut parents = Vec::new();
+        let mut edges = Vec::new();
+        while let Some((id, d)) = q.pop_front() {
+            if !done.insert(id) {
+                continue;
+            }
+            if id == root {
+                return (if d > 5 { "6+".into() } else { d.to_string() }, done.len());
+            }
+            if done.len() >= cap {
+                return (format!("cap reached at {d}"), done.len());
+            }
+            parents.clear();
+            v.parents(id, &mut parents);
+            let child_value = v.core(id).backed().or(v.core(id).eval());
+            for &p in &parents {
+                if p.0 >= n || done.contains(&p) {
+                    continue;
+                }
+                let c = v.core(p);
+                if !c.is_open() {
+                    continue;
+                }
+                let free = c.black_to_move() || {
+                    let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
+                    edges.clear();
+                    v.children(p, &mut edges);
+                    edges.iter().any(|e| e.child == id && e.mv == mv)
+                        || near.is_some_and(|w| match (c.backed().or(c.eval()), child_value) {
+                            (Some(a), Some(b)) => i32::from(a) - i32::from(b) <= w,
+                            _ => false,
+                        })
+                };
+                let nd = d + u32::from(!free);
+                if best.get(&p).is_some_and(|b| *b <= nd) {
+                    continue;
+                }
+                best.insert(p, nd);
+                if free { q.push_front((p, nd)) } else { q.push_back((p, nd)) }
+            }
+        }
+        ("no open way".into(), done.len())
+    };
+    // table -> bucket -> (tasks, weight)
+    let mut tables: BTreeMap<String, BTreeMap<String, (u64, f64)>> = BTreeMap::new();
+    let mut add = |table: &str, bucket: &str, w: f64| {
+        let e = tables.entry(table.to_string()).or_default().entry(bucket.to_string()).or_default();
+        e.0 += 1;
+        e.1 += w;
+    };
+    let (mut read, mut visited) = (0u64, 0u64);
+    for l in text.lines() {
+        let mut f = l.split('\t');
+        let (Some(w), Some(id), Some(group)) =
+            (f.next().and_then(|x| x.parse::<f64>().ok()), f.next().and_then(|x| x.parse::<u64>().ok()), f.next())
+        else {
+            continue;
+        };
+        if id >= n {
+            continue;
+        }
+        read += 1;
+        let id = PosId(id);
+        let c = v.core(id);
+        let now = if c.is_open() { "open".to_string() } else { format!("{:?} {:?}", c.status(), c.closure()) };
+        add("now", &now, w);
+        // The value now, White's point of view, of the open ones.
+        if c.is_open() {
+            let b = match c.backed().or(c.eval()).map(i32::from) {
+                None => "no value",
+                Some(x) if x >= 1500 => "white +15 or more",
+                Some(x) if x >= 500 => "white +5 to +15",
+                Some(x) if x >= 150 => "white +1.5 to +5",
+                Some(x) if x > -150 => "within 1.5",
+                Some(x) if x > -500 => "black +1.5 to +5",
+                Some(_) => "black +5 or more",
+            };
+            add("value of the open ones", b, w);
+        }
+        let (b, k) = climb(id, None);
+        visited += k as u64;
+        add("departures", &b, w);
+        add(&format!("departures, {group}"), &b, w);
+        add(if c.black_to_move() { "departures, black to move" } else { "departures, white to move" }, &b, w);
+        let (b, k) = climb(id, Some(near));
+        visited += k as u64;
+        add(&format!("departures, moves within {near} cp free"), &b, w);
+    }
+    emit(
+        out,
+        &json!({"stage": "worth", "tasks": read, "cap": cap, "tables": tables, "visited": visited,
+            "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
 }
