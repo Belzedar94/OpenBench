@@ -56,7 +56,9 @@ pub fn preview(san: &str) -> String {
 }
 
 /// v1 `roots.PLAY_LINK_MAX_PLIES`: a longer line links without `?play=`.
-pub const PLAY_LINK_MAX_PLIES: usize = 64;
+/// The explorer's `PLAY_ROUTE_MAX_PLIES` (150 since 21-Dec-2026; checked
+/// against it in `store_site::live`).
+pub const PLAY_LINK_MAX_PLIES: usize = 150;
 
 fn day(iso: &str) -> String {
     iso.get(..10).unwrap_or_default().to_string()

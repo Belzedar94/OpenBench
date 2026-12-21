@@ -350,8 +350,10 @@ pub const SAN_HEAD_PLIES: usize = 6;
 pub const FULL_LINE_PLIES: usize = 512;
 /// `_line_labels_many`'s default preview budget.
 pub const PREVIEW_PLIES: usize = 10;
-/// `views.PLAY_ROUTE_MAX_PLIES`, `PLAY_ROUTE_MAX_CHARS`.
-pub const PLAY_ROUTE_MAX_PLIES: usize = 64;
+/// `views.PLAY_ROUTE_MAX_PLIES`, `PLAY_ROUTE_MAX_CHARS`: the most a `?play=`
+/// link (and the API's `moves=`) carries.  v1 had 64; 150 since rhaxier,
+/// 21-Dec-2026 ("75 moves is a reasonable cap"), for middlegame lines.
+pub const PLAY_ROUTE_MAX_PLIES: usize = 150;
 pub const PLAY_ROUTE_MAX_CHARS: usize = PLAY_ROUTE_MAX_PLIES * 6;
 
 /// One ply of a breadcrumb (v1's `{'uci', 'san', 'key', 'white'}`).

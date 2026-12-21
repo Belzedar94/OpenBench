@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// `opening_routes.MAX_PLIES` (the explorer's `PLAY_ROUTE_MAX_PLIES`).
-pub const MAX_PLIES: usize = 64;
+pub const MAX_PLIES: usize = crate::lineage::PLAY_ROUTE_MAX_PLIES;
 /// `opening_routes.MAX_CHARS`.
 pub const MAX_CHARS: usize = MAX_PLIES * 6;
 /// `opening_routes.RAW_MAX_CHARS`: what may be typed.

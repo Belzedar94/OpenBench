@@ -74,7 +74,8 @@ const REACH_FRESH: Duration = Duration::from_secs(24 * 3600);
 const ROOTS_FRESH: Duration = Duration::from_secs(30);
 /// v1 `roots.MAIN_LINE_MAX_PLIES`, `PLAY_LINK_MAX_PLIES`, `HISTORY_DAYS`.
 const MAIN_LINE_MAX_PLIES: u32 = 120;
-const PLAY_LINK_MAX_PLIES: usize = 64;
+const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
+const _: () = assert!(PLAY_LINK_MAX_PLIES == crate::pages::roots::PLAY_LINK_MAX_PLIES);
 const HISTORY_DAYS: u32 = 30;
 /// v1 `roots._UNNAMED`.
 const UNNAMED: &str = "Unnamed position";

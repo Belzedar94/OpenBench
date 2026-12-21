@@ -377,7 +377,7 @@ fn request_priority(f: &super::http::Form) -> Result<bool, Resp> {
 }
 
 /// `views.API_MOVES_MAX_PLIES` (`PLAY_ROUTE_MAX_PLIES`).
-pub const API_MOVES_MAX_PLIES: usize = 64;
+pub const API_MOVES_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
 
 /// `PLAY_UCI_RE`: a UCI move as the explorer's `?play=` takes it.
 fn is_uci(s: &str) -> bool {
