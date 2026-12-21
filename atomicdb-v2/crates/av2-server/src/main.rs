@@ -55,6 +55,7 @@
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
+//!   AV2_SUPPORTING_WINNERS=1               (a win's grade, move and distance come only from the winners that support it; off by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -161,6 +162,12 @@ fn main() {
     let line_rule = std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_line_stands(line_rule);
     eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
+    // Second opinion, finding 1 (proposed to jean, 21-Dec-2026): a win takes
+    // its grade, move and distance only from the winners that support it.
+    // Off unless `AV2_SUPPORTING_WINNERS=1`.
+    let supporting = std::env::var("AV2_SUPPORTING_WINNERS").map(|v| v.trim() == "1").unwrap_or(false);
+    av2_rules::config::set_supporting_winners(supporting);
+    eprintln!("av2-server: a win speaks only through the winners that support it: {supporting}");
     let db = std::path::PathBuf::from(arg("--db").expect("--db DIR"));
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).
@@ -591,8 +598,10 @@ fn start_maintenance(
     {
         // The one-off pass of the losing side's own mate (jean, 20-Dec-2026),
         // by hand only: `POST /admin/own-mate-pass[?dry_run=1]`.
-        let min_line_depth =
-            av2_landing::apply::min_line_depth_setting(arg("--min-line-depth").as_deref(), std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref());
+        let min_line_depth = av2_landing::apply::min_line_depth_setting(
+            arg("--min-line-depth").as_deref(),
+            std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref(),
+        );
         let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, ..Default::default() }));
         let metrics = Arc::new(m::JobMetrics::default());
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());

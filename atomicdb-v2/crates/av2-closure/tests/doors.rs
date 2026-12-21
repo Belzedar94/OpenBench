@@ -604,6 +604,39 @@ fn a_tablebase_closure_and_its_slack() {
     }
 }
 
+/// Finding 2 of the 20-Dec second opinion (GPT 6.3 Astra): the server
+/// re-probes the worker's WDL, but the clock slack of the closure comes from
+/// the worker's DTZ as sent (TB-1.2: the server never derives DTZ; the
+/// closure event says `dtz_verified: false`).  A worker that sends `dtz: 0`
+/// for a win whose real DTZ is near 100 gives the position a slack of 99
+/// instead of about 0, and every parent above it through quiet moves
+/// inherits the margin (CAS-1.2, DTM-5.2).  The TB line path (TB-3.1) is
+/// already conservative: a bare WDL ends its walk with slack 0.
+///
+/// Asserts what the rule should give when the server cannot check the DTZ
+/// (these tables answer WDL only): the slack of a bare WDL.  Ignored until
+/// jean decides (semantics freeze); run it with
+/// `cargo test -p av2-closure --test doors -- --ignored`.
+#[test]
+#[ignore = "Astra finding 2: semantics, waiting for jean"]
+fn a_worker_dtz_the_server_cannot_check_gives_no_clock_margin() {
+    let five = "4k3/8/8/8/8/8/8/QK6 w - - 0 1";
+    let mut g = MemGraph::new();
+    let p = pos(&mut g, five);
+    let t = ServerTables::new(|_: &str, _: usize| Some(2), 5);
+    let mut ev = vec![];
+    // The WDL is checked and agrees; the DTZ is whatever the worker says.
+    let prepared = t.prepare_tb_closure(&g.fen(p).unwrap(), true, &json!(2), None, Some(&json!(0)), &mut ev).unwrap();
+    assert!(ev.is_empty());
+    let mut h = H::new();
+    let (mut env, out) = h.parts();
+    assert!(apply_prepared_tb(&mut g, &mut env, out, p, &prepared).unwrap().is_some());
+    let c = g.core(p);
+    assert_eq!((c.status(), c.closure()), (Status::WhiteWin, Closure::Tb));
+    // Today: Some(99), from the unchecked dtz 0.
+    assert_eq!(c.slack(), Some(0), "slack from an unchecked worker DTZ");
+}
+
 /// test_tb_on_pick.py::TablesSettleQueuedPositionsTests (the plan half): the
 /// sweep takes the covered positions of PENDING tasks, all their tasks, in
 /// task order, and the attribution of the first task.

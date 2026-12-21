@@ -13,7 +13,7 @@
 //! run itself.
 
 use crate::config::RulesConfig;
-use crate::conv::{is_decisive, mate_of, stm_white, store_mate};
+use crate::conv::{is_decisive, mate_of, mover_win, stm_white, store_mate};
 use crate::distance::{DtmOpts, mate_distance_refresh};
 use crate::effects::{Attribution, Effects, Event, NodeClosed};
 use crate::exact::{Kid, Zeroing, backup_status, minimax_proof, minimax_witness, node_minimax_slack, supporting_status};
@@ -132,10 +132,24 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
                 let statuses: Vec<Status> = kids.iter().map(|k| supporting_status(k, cfg.fresh_context, |m| z.is_zeroing(m))).collect();
                 backup_status(stm, pos.expanded(), &statuses)
             };
+            // The children a win stands on (`config::supporting_winners`):
+            // the winners that support it.  Everything else reads all the
+            // children, as does a win none of whose winners supports it now.
+            let view: Vec<Kid>;
+            let rule_kids: &[Kid] = if crate::config::supporting_winners() && cfg.fresh_context && new_status == mover_win(stm) {
+                view = kids
+                    .iter()
+                    .filter(|k| k.core.status() == new_status && supporting_status(k, true, |m| z.is_zeroing(m)) == new_status)
+                    .copied()
+                    .collect();
+                if view.is_empty() { &kids } else { &view }
+            } else {
+                &kids
+            };
             if new_status != pos.status() && pos.status() == Status::Unknown {
-                let proof = minimax_proof(stm, &kids, new_status);
+                let proof = minimax_proof(stm, rule_kids, new_status);
                 pos.set_status(new_status, Closure::Minimax, proof);
-                if let Some(w) = minimax_witness(&kids, new_status) {
+                if let Some(w) = minimax_witness(rule_kids, new_status) {
                     pos.best_move = w;
                 }
                 dirty = true;
@@ -150,12 +164,12 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
                 });
             }
             if pos.closure() == Closure::Minimax && pos.status() != Status::Unknown {
-                let inherited = minimax_proof(stm, &kids, pos.status());
+                let inherited = minimax_proof(stm, rule_kids, pos.status());
                 if inherited != pos.proof() {
                     pos.set_status(pos.status(), pos.closure(), inherited);
                     dirty = true;
                 }
-                let slack = node_minimax_slack(stm, pos.status(), &kids, |m| z.is_zeroing(m));
+                let slack = node_minimax_slack(stm, pos.status(), rule_kids, |m| z.is_zeroing(m));
                 if slack != pos.slack() {
                     pos.clock_slack = slack.unwrap_or(NO_SLACK);
                     dirty = true;
@@ -164,7 +178,7 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
             if is_decisive(pos.status()) {
                 // The DTM-1.1 repair only for a row this cascade already wrote.
                 let opts = DtmOpts { hops: cfg.mate_support_hops, repair: rewrites.contains_key(&key), ..DtmOpts::default() };
-                let (m, b) = mate_distance_refresh(gr, key, &pos, &kids, opts);
+                let (m, b) = mate_distance_refresh(gr, key, &pos, rule_kids, opts);
                 if (m, b) != (mate_of(&pos), pos.best_move) {
                     pos.mate_in = store_mate(m);
                     pos.best_move = b;

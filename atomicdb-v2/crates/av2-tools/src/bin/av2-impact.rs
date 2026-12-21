@@ -26,6 +26,11 @@
 //! Output: one JSON object per probe on stdout (and `--json`), with counts,
 //! the estimate for the whole store (count x every) and examples by key.
 //!
+//! Probe `winners` (`--winners`) and probe `tb-dtz` (`--tb-dtz PATHS`
+//! [`--tb-dtz-men 5`]): the two findings of the 20-Dec-2026 second opinion,
+//! see their functions.  `--no-stale` skips the stale probe (and with it the
+//! candidates `diet` and `repair` read).
+//!
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
 //! without is what the rule rewrites.  `AV2_WALKED_ONE_PLY=0` does the same
@@ -126,6 +131,15 @@ fn main() {
         ),
     );
 
+    if a.flag("winners") {
+        winners(&v, offset, stop, every, keep, &out);
+    }
+    if let Some(paths) = a.get("tb-dtz") {
+        tb_dtz(&v, paths, a.n("tb-dtz-men", 5) as usize, offset, stop, every, keep, &out);
+    }
+    if a.flag("no-stale") {
+        return;
+    }
     let t0 = Instant::now();
     let mut read = 0u64;
     let mut candidates: Vec<PosId> = Vec::new();
@@ -412,6 +426,165 @@ fn replay<'a>(
         "first_ascents": ascents,
     });
     (j, g)
+}
+
+/// Probe `winners` (`--winners`), finding 1 of the 20-Dec-2026 second
+/// opinion: the decided MINIMAX wins with a winning child that does not
+/// support the win under the fresh-context rule (CAS-1.2), and what
+/// `config::supporting_winners` would give them instead: the grade (CAS-3.1),
+/// the witness (CAS-1.3) and the distance the winners give (DTM-1, before the
+/// node's own line).  The stored move is reported too: whether it points at
+/// a child that does not support the win.  Zeroing from the board
+/// (`exact::BoardZeroing`, the rules' default oracle).
+fn winners(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
+    use av2_model::Closure;
+    use av2_rules::conv::{mate_of, mover_win, stm_white};
+    use av2_rules::exact::{BoardZeroing, Kid, Zeroing, minimax_proof, minimax_witness, supporting_status};
+    let t0 = Instant::now();
+    let n = v.len();
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut t = Tally::default();
+    let mut buf = Vec::new();
+    let mut z = BoardZeroing;
+    let dist = |ks: &[Kid], win: Status| ks.iter().filter(|k| k.core.status() == win).filter_map(|k| mate_of(&k.core)).min().map(|m| m + 1);
+    let mut i = offset;
+    while i < stop {
+        let id = PosId(i);
+        i += every;
+        let core = v.core(id);
+        let stm = stm_white(&core);
+        let win = mover_win(stm);
+        if core.closure() != Closure::Minimax || core.status() != win {
+            continue;
+        }
+        *counts.entry("minimax_wins").or_default() += 1;
+        let kids = av2_rules::read::kids_by_move(v, id, &mut buf);
+        if kids.iter().any(|k| k.id.0 >= n) {
+            continue;
+        }
+        let fen = v.fen(id);
+        let winners: Vec<Kid> = kids.iter().filter(|k| k.core.status() == win).copied().collect();
+        let supporting: Vec<Kid> = winners
+            .iter()
+            .filter(|k| supporting_status(k, true, |m| fen.as_deref().is_some_and(|f| z.is_zeroing(f, m))) == win)
+            .copied()
+            .collect();
+        if supporting.len() == winners.len() {
+            continue;
+        }
+        *counts.entry("with_a_winner_that_does_not_support").or_default() += 1;
+        if supporting.is_empty() {
+            *counts.entry("no_winner_supports_it_now").or_default() += 1;
+            t.add(
+                "no winner supports it now (the switch keeps today's rule)",
+                || json!({"key": key_of(v, id), "winners": winners.len()}),
+                keep,
+            );
+            continue;
+        }
+        let (g_all, g_sup) = (minimax_proof(stm, &kids, win), minimax_proof(stm, &supporting, win));
+        let (w_all, w_sup) = (minimax_witness(&kids, win), minimax_witness(&supporting, win));
+        let (d_all, d_sup) = (dist(&kids, win), dist(&supporting, win));
+        let stored_unsupported = !supporting.iter().any(|k| k.mv == core.best_move);
+        let mut what: Vec<&str> = Vec::new();
+        if g_all != g_sup {
+            what.push("grade");
+            *counts.entry("grade_changes").or_default() += 1;
+            if core.proof() == av2_model::Proof::AndOr && g_sup != av2_model::Proof::AndOr {
+                *counts.entry("andor_lost").or_default() += 1;
+            }
+        }
+        if w_all != w_sup {
+            what.push("witness");
+            *counts.entry("witness_changes").or_default() += 1;
+        }
+        if d_all != d_sup {
+            what.push("distance");
+            *counts.entry("distance_changes").or_default() += 1;
+        }
+        if stored_unsupported {
+            what.push("stored move does not support");
+            *counts.entry("stored_move_does_not_support").or_default() += 1;
+        }
+        let bucket = if what.is_empty() { "nothing changes".to_string() } else { what.join(" + ") };
+        t.add(
+            &bucket,
+            || {
+                json!({"key": key_of(v, id), "stored": [format!("{:?}", core.proof()), core.best_move.to_uci(), core.mate()],
+                "all_winners": [format!("{g_all:?}"), w_all.map(|m| m.to_uci()), d_all],
+                "supporting": [format!("{g_sup:?}"), w_sup.map(|m| m.to_uci()), d_sup],
+                "winners": winners.len(), "supporting_winners": supporting.len()})
+            },
+            keep,
+        );
+    }
+    let est: BTreeMap<&str, u64> = counts.iter().map(|(k, c)| (*k, c * every)).collect();
+    emit(
+        out,
+        &json!({"stage": "winners", "counts": counts, "estimate": est, "buckets": t.json(every),
+            "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+/// Probe `tb-dtz` (`--tb-dtz PATHS`, `;`-separated table directories),
+/// finding 2 of the 20-Dec-2026 second opinion: the clock slack of a TB win
+/// comes from the DTZ the worker sent, unchecked (TB-1.2; a server-closed
+/// one has none, slack 0).  For the TB wins the DTZ tables cover (up to
+/// `--tb-dtz-men`), the stored slack against the slack of the tables' own
+/// DTZ (`exact::slack_from_dtz`); above it, how many carry a slack at all.
+#[allow(clippy::too_many_arguments)]
+fn tb_dtz(v: &View, paths: &str, men: usize, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
+    use av2_model::Closure;
+    use av2_rules::conv::is_decisive;
+    use av2_rules::exact::slack_from_dtz;
+    let t0 = Instant::now();
+    let tb = av2_tb::Tablebases::open_list(paths);
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut t = Tally::default();
+    let mut i = offset;
+    while i < stop {
+        let id = PosId(i);
+        i += every;
+        let core = v.core(id);
+        if core.closure() != Closure::Tb || !is_decisive(core.status()) {
+            continue;
+        }
+        *counts.entry("tb_wins").or_default() += 1;
+        let Some(fen) = v.fen(id) else { continue };
+        let stored = core.slack();
+        if !av2_tb::is_applicable(&fen, men) {
+            let b =
+                if stored.unwrap_or(0) > 0 { "beyond the dtz tables, slack > 0 (worker dtz)" } else { "beyond the dtz tables, slack 0" };
+            *counts.entry(b).or_default() += 1;
+            continue;
+        }
+        let Some(dtz) = tb.probe_dtz(&fen, men) else {
+            *counts.entry("dtz probe failed").or_default() += 1;
+            continue;
+        };
+        let real = slack_from_dtz(Some(i64::from(dtz)));
+        let s = stored.unwrap_or(0);
+        let b = if s == real {
+            "equal"
+        } else if s == 0 {
+            "stored 0 (no worker dtz): below the tables, safe"
+        } else if s < real {
+            "stored below the tables, safe"
+        } else if s == real + 1 {
+            "stored above the tables by 1 (dtz rounding?)"
+        } else {
+            "stored above the tables by 2+ (over-claim)"
+        };
+        t.add(b, || json!({"key": key_of(v, id), "stored_slack": stored, "tables_dtz": dtz, "tables_slack": real}), keep);
+    }
+    let est: BTreeMap<&str, u64> = counts.iter().map(|(k, c)| (*k, c * every)).collect();
+    emit(
+        out,
+        &json!({"stage": "tb-dtz", "tables": tb.files(), "men": men, "counts": counts, "estimate": est, "covered": t.json(every),
+            "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
 }
 
 /// Probe `diet` (docs/rule-diet.md): for each rule that reads text, how
