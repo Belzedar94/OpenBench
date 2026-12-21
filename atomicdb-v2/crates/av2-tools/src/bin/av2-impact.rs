@@ -143,6 +143,9 @@ fn main() {
     if a.flag("fifty") {
         fifty(&v, a.get("fifty-tb"), offset, stop, every, keep, &out);
     }
+    if let Some(p) = a.get("status-keys") {
+        status_keys(&v, p, &out);
+    }
     if a.flag("no-stale") {
         return;
     }
@@ -730,6 +733,34 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
             "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
+}
+
+/// `--status-keys FILE` (hex keys, one per line): where those positions stand
+/// now, by status and closure, and for the open ones whether they are
+/// expanded and how many men they have (e.g. the parents of the TB lines
+/// rejected for no fifty-move margin).
+fn status_keys(v: &View, path: &str, out: &Option<std::path::PathBuf>) {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for l in text.lines() {
+        let Ok(k) = Key::from_hex(l.trim()) else {
+            *counts.entry("bad key".into()).or_default() += 1;
+            continue;
+        };
+        let Some(id) = v.lookup(&k.fingerprint()) else {
+            *counts.entry("not in the graph".into()).or_default() += 1;
+            continue;
+        };
+        let c = v.core(id);
+        let b = if c.is_open() {
+            let men = v.fen(id).map(|f| f.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_alphabetic()).count());
+            format!("open, {}, {} men", if c.expanded() { "expanded" } else { "not expanded" }, men.map_or("?".into(), |m| m.to_string()))
+        } else {
+            format!("{:?} {:?}", c.status(), c.closure())
+        };
+        *counts.entry(b).or_default() += 1;
+    }
+    emit(out, &json!({"stage": "status-keys", "file": path, "counts": counts}).to_string());
 }
 
 /// Probe `diet` (docs/rule-diet.md): for each rule that reads text, how
