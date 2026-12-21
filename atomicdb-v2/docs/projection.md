@@ -103,8 +103,9 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 - `RequestQueued`, `RequestChanged` and `LeaseEvent`: the queue logs kind 11
   instead.
 
-`PositionCreated` fills `pos_key` (id to key). `Genesis` is recorded in
-`meta`.
+`PositionCreated` fills `pos_key` (id to key) only when the projector's
+resolver does not answer for every id; the service's does, from the graph.
+`Genesis` is recorded in `meta`.
 
 **The log clock.** A frame's time is its `Clock` fact. Without one, it is the
 latest time any fact of the log carried so far: a queue input's `now`, a
@@ -325,6 +326,9 @@ FILE`.
 - `upto` is the writer's applied sequence number (`Reader::applied_seq`), so
   a frame written but not yet durable is never projected.
 - The resolver is the graph (`key_from_graph`: `sha256` of the stored FEN).
+  It holds every position of the frames up to `upto`, so `pos_key` stays
+  empty. Until 21-Dec-2026 each key was also stored there: 636M rows, about
+  46 GB of the file's 102.
 - It commits every 512 frames and sleeps 250 ms when caught up.
 - An error is logged, counted, and retried after 5 s from the file's
   checkpoint. A hole in the log stops the projector (`failed`) until the
@@ -333,9 +337,18 @@ FILE`.
   `av2_projection_lag_frames`.
 
 **Standalone.** `av2-projection catch-up --store DIR --db meta.sqlite
-[--follow]` reads `log/` and `archive/` without opening the store. Without
-the graph, v2 ids resolve only through `PositionCreated` facts and the rows
-the import loaded.
+[--follow]` reads `log/` and `archive/` without opening the store. v2 ids
+resolve through `PositionCreated` facts, the rows the import loaded and, when
+`DIR/graph` exists, its files (mapped read-only).
+
+**Dropping the old `pos_key` rows.** `av2-projection compact --store DIR --db
+meta.sqlite --out NEW` copies every other table and its indexes from one read
+snapshot of the live file, after comparing 20,000 keys (`--sample`), spread
+over the ids, with the graph's. Any difference stops it before it copies
+anything. The copy stands at the snapshot's `applied_seq`. To use it: stop the service, move
+`meta.sqlite` and its `-wal` and `-shm` aside, move the copy in with the same
+owner, start. The projector carries on from there out of `log/` and
+`archive/`. To go back, put the old file back the same way: it catches up too.
 
 **Restart.** The projector continues from `applied_seq`, which is written in
 the same transaction as the rows. A crash loses only the open transaction,

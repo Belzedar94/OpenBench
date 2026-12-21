@@ -19,6 +19,7 @@
 //! The model inventory (graph / projection / dropped, for every v1 model)
 //! and the facts each table is fed from are in `docs/projection.md`.
 
+pub mod compact;
 pub mod import;
 pub mod project;
 pub mod query;
