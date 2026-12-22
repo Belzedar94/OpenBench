@@ -264,6 +264,37 @@ window.atomicdbMultiSelect = function () {
       refresh();
     });
   }
+  // "Add all replies" (jean_heibig, 22-Dec-2026): every legal reply enters
+  // the tree, nothing is requested.  The reload shows them as rows.
+  const add = document.getElementById('msadd');
+  if (add) {
+    const label = add.textContent;
+    add.addEventListener('click', function () {
+      if (sending || add.disabled) { return; }
+      add.disabled = true;
+      add.textContent = 'Adding...';
+      const body = new URLSearchParams({search: '0', route:
+        new URLSearchParams(location.search).get('play') || ''}).toString();
+      const failed = function (text) {
+        add.disabled = false;
+        add.textContent = label;
+        say(text);
+        refresh();
+      };
+      fetch('/atomicdb/request-moves/' + key + '/', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded',
+                  'X-CSRFToken': csrf()},
+        body: body})
+        .then(r => r.json().catch(() => null))
+        .then(d => {
+          if (d && d.status === 'done') { location.reload(); return; }
+          failed(d ? REFUSED[d.status] || 'Something went wrong'
+                   : 'Server error, try again');
+        })
+        .catch(() => failed('Network error, try again'));
+    });
+  }
   clear.addEventListener('click', function () {
     boxes().forEach(box => { box.checked = false; });
     leftOut = 0;

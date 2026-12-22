@@ -119,6 +119,12 @@ impl T {
         }
         Vec::new()
     }
+    /// How many live tasks the queue copy shows now, without waiting.
+    fn queued_now(&self, key: &str) -> usize {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        let id = self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint())).unwrap();
+        self.st.queue.read().unwrap().state.live_tasks_of(id.0).len()
+    }
     fn exists(&self, key: &str) -> bool {
         let k = av2_model::Key::from_hex(key).unwrap();
         self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint()).is_some())
@@ -459,6 +465,41 @@ fn the_multi_select() {
     let r =
         t.send(&post(&format!("/atomicdb/request-moves/{back}/"), &[("moves", "f6g8"), ("route", "g1f3,g8f6,f3g1")], Some("ana-session")));
     assert_eq!(body(&r)["moves"][0]["status"], "blocked", "{}", text(&r));
+}
+
+/// "Add all replies" (jean_heibig, 22-Dec-2026): `search=0` puts the moves
+/// in the tree and queues nothing.
+#[test]
+fn adding_every_reply_queues_nothing() {
+    let t = server();
+    let key = t.walk(&["e2e4"]);
+    let path = format!("/atomicdb/request-moves/{key}/");
+    let r = t.send(&post(&path, &[("search", "0")], None));
+    assert_eq!(r.status, 403, "signed in only");
+    let r = t.send(&post(&path, &[("search", "0"), ("moves", "e7e5")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"added": 1}), "{}", text(&r));
+    let r = t.send(&post(&path, &[("search", "0")], Some("ana-session")));
+    assert_eq!(r.status, 200);
+    assert_eq!(body(&r)["counts"], serde_json::json!({"added": 19, "in-tree": 1}), "{}", text(&r));
+    // Again: every reply is there already.
+    let r = t.send(&post(&path, &[("search", "0")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"in-tree": 20}));
+    // A reply that repeats a position of the line is a reply too.
+    let back = t.walk(&["g1f3", "g8f6", "f3g1"]);
+    let all = [("search", "0"), ("route", "g1f3,g8f6,f3g1")];
+    let r = t.send(&post(&format!("/atomicdb/request-moves/{back}/"), &all, Some("ana-session")));
+    let counts = body(&r)["counts"].clone();
+    assert!(counts.get("blocked").is_none() && t.edge(&back, "f6g8").is_some(), "{counts}");
+    // A search asked for afterwards is the only live task: the queue copy
+    // that shows it is newer than the additions.
+    let child = t.edge(&key, "g8f6").expect("added");
+    let r = t.send(&post(&path, &[("moves", "g8f6")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"queued": 1}));
+    assert_eq!(t.live_tasks(&child).len(), 1);
+    for uci in ["e7e5", "d7d5", "b8c6", "a7a6"] {
+        let k = t.edge(&key, uci).expect("added");
+        assert_eq!(t.queued_now(&k), 0, "{uci} was queued");
+    }
 }
 
 // ------------------------------------------------------------ pv-verify/

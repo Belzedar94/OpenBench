@@ -786,7 +786,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     });
     // v1 `multi_request`: a signed-in visitor on an open position.
     let multi = viewer.is_some() && open;
-    let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose)));
+    // "Add all replies" (jean_heibig, 22-Dec-2026): a proof needs every Black
+    // reply, so it is offered with Black to move.
+    let missing = if white { 0 } else { offtree.len() };
+    let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), missing));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
