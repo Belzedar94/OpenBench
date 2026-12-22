@@ -465,6 +465,46 @@ fn request_children_seeds_links_completes_and_requests() {
     assert_eq!(r.status, 400);
 }
 
+/// `api/request-children` with `search=0` (jean_heibig, 22-Dec-2026): the
+/// moves enter the tree and nothing is queued.
+#[test]
+fn request_children_without_a_search_only_adds() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    let mut call = |login: bool, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("fen".into(), fen.into())];
+        if login {
+            f.extend([("username".into(), USER.into()), ("password".into(), PASSWORD.into())]);
+        }
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post("/atomicdb/api/request-children", f)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    let (status, v) = call(false, &[("search", "0")]);
+    assert_eq!((status, v["reason"].as_str()), (403, Some("search=0 needs your username and password")), "{v}");
+    let (status, v) = call(true, &[("search", "no")]);
+    assert_eq!(status, 400, "{v}");
+    // Named moves, an illegal one among them.
+    let (status, v) = call(true, &[("search", "0"), ("select", "e7e5,zz9")]);
+    assert_eq!(status, 200, "{v}");
+    assert_eq!((v["seeded"].as_bool(), v["status"].as_str()), (Some(true), Some("done")), "{v}");
+    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1, "illegal": 1}), "{v}");
+    assert_eq!(v["added"][0]["move"], "e7e5");
+    assert_eq!(v["added"][0]["key"].as_str().map(str::len), v["key"].as_str().map(str::len), "{v}");
+    // Every other reply.
+    let (_, v) = call(true, &[("search", "0")]);
+    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 19, "in-tree": 1}), "{v}");
+    assert_eq!(v["skipped"][0]["move"], "e7e5");
+    let (_, v) = call(true, &[("search", "0")]);
+    assert_eq!(v["status"], "nothing-to-do", "{v}");
+    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 0, "in-tree": 20}), "{v}");
+    // Without `search=0` the same twenty are still unanalysed and unasked for.
+    let (_, v) = call(true, &[]);
+    assert_eq!(v["counts"], serde_json::json!({"queued": 20}), "{v}");
+    assert!(v.get("added").is_none(), "only a search=0 answer has it: {v}");
+}
+
 /// `api/roots` from the projection: the first table (start, twenty first
 /// moves, three replies) with the graph's values and the projection's
 /// records, the catalogue's openings, v1's headers.

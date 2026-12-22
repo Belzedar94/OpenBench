@@ -18,7 +18,9 @@ reading and requesting work without an account.</p>
   position, exactly like the explorer button.</td></tr>
 <tr><td><code>POST /atomicdb/api/request-children</code></td><td>Ask for
   analysis of every move of a position that has not been analysed yet, like
-  the explorer's "Analyse the unanalysed moves" button.</td></tr>
+  the explorer's "Analyse the unanalysed moves" button. With
+  <code>search=0</code>, only <a href="#add-without-search">put the moves in
+  the tree</a>.</td></tr>
 <tr><td><code>POST /atomicdb/api/my-queue/</code></td><td>List your own
   waiting and running requests (credentials needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-workers/</code></td><td>List your own
@@ -404,6 +406,8 @@ the explorer would add them. A FEN the tree does not have is seeded.</p>
 <tr><td><code>priority</code></td><td>Optional, as for
   <a href="#priority"><code>/api/request</code></a>: <code>low</code> (the
   default) or <code>normal</code>, for every move of the call.</td></tr>
+<tr><td><code>search=0</code></td><td>Optional. Put the moves in the tree and
+  request no search; see <a href="#add-without-search">below</a>.</td></tr>
 </table></div>
 <p>At most __CHILDREN_CAP__ moves are requested per call. If your queue fills
 up partway, the moves requested so far stay requested and the rest are skipped
@@ -431,6 +435,26 @@ button does:</p>
 </ul>
 <div class="raw"><div class="rawline">curl --data-urlencode "fen=rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1" -d select=e7e5,g8f6,c7c5 -d username=me -d password=secret https://belzedar.duckdns.org/atomicdb/api/request-children</div></div>
 
+<p id="add-without-search"><strong>Adding the moves without a search.</strong>
+With <code>search=0</code> the call does what the explorer's
+<a href="/atomicdb/docs/queue/#add-replies">Add all replies</a> button does:
+every legal move of <code>fen</code> goes in the tree and nothing is
+queued.</p>
+<ul>
+<li>It needs <code>username</code> and <code>password</code>.</li>
+<li>With <code>select</code>, only the moves you name are added.</li>
+<li>It works with either side to move, and a full queue does not stop
+  it.</li>
+<li>The new moves are listed in <code>added</code>, with the
+  <code>key</code> of the position each one leads to. The ones that were there
+  already come back in <code>skipped</code> as <code>in-tree</code>.</li>
+<li><code>budget</code>, <code>priority</code> and
+  <code>only_if_missing</code> have no effect.</li>
+<li>The server also chooses positions to search by itself, so it can still
+  search one of them later.</li>
+</ul>
+<div class="raw"><div class="rawline">curl --data-urlencode "fen=rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1" -d search=0 -d username=me -d password=secret https://belzedar.duckdns.org/atomicdb/api/request-children</div></div>
+
 <h4>The reply</h4>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
@@ -449,6 +473,9 @@ button does:</p>
   <code>task_state</code> (<code>waiting</code> or <code>searching</code>) and
   <code>priority</code> (<code>low</code> or <code>normal</code>), as for
   <code>/api/request</code>.</td></tr>
+<tr><td><code>added</code></td><td>Only with <code>search=0</code>: one entry
+  per move put in the tree, with <code>move</code> and
+  <code>key</code>.</td></tr>
 <tr><td><code>skipped</code></td><td>One entry per other legal move:
   <code>move</code>, <code>key</code> and <code>reason</code> (see
   below).</td></tr>
@@ -487,6 +514,8 @@ button does:</p>
 <tr><td><code>illegal</code></td><td>Only with <code>select</code>: not a
   legal move in <code>fen</code>. <code>key</code> is
   <code>null</code>.</td></tr>
+<tr><td><code>in-tree</code></td><td>Only with <code>search=0</code>: the
+  move was in the tree already.</td></tr>
 <tr><td><code>ladder-spent</code></td><td>Only with <code>select</code>: the
   move has been searched up to the last rung.</td></tr>
 <tr><td><code>batch-cap</code></td><td>Without <code>select</code>: more than __CHILDREN_CAP__ moves

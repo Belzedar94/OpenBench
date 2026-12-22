@@ -606,6 +606,8 @@ fn serde_to_json(v: &serde_json::Value) -> Json {
 /// (`DoorInput::Children`): seed, the button's or the caller's moves, the
 /// off-tree ones made by `Door::Click` without completing the parent, one
 /// `Door::Complete` (EXP-1.2), and a `one_search` request per candidate.
+/// With `search=0` (v2 only) the moves only enter the tree. That needs an
+/// account: nothing is queued, so the queue cap does not bound the call.
 fn request_children(st: &ApiState, req: &Req) -> Resp {
     if req.method != "POST" {
         return refused(405, "POST only");
@@ -614,6 +616,14 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
     let (user, bad) = request_identity(st, &f);
     if bad {
         return refused(403, "bad credentials");
+    }
+    let search = match f.get("search").map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("1") => true,
+        Some("0") => false,
+        Some(_) => return refused(400, "search must be 1 (the default) or 0"),
+    };
+    if !search && user.is_none() {
+        return refused(403, "search=0 needs your username and password");
     }
     let fen = match av2_chess::checked_fen(f.str("fen")) {
         Ok(fen) => fen,
@@ -727,6 +737,7 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
         chosen,
         only_if_missing,
         background,
+        search,
     };
     let ack = match st.write(PipelineInput::Api(Box::new(DoorInput::Children(Box::new(door))))) {
         Ok(a) => a,
@@ -749,6 +760,10 @@ fn request_children(st: &ApiState, req: &Req) -> Resp {
     }
     pairs.push(("status".into(), Json::str(out.status)));
     pairs.push(("queued".into(), Json::Arr(out.queued.iter().map(child_entry).collect())));
+    if !search {
+        let row = |(uci, key): &(String, String)| obj(vec![("move", Json::str(uci.clone())), ("key", Json::str(key.clone()))]);
+        pairs.push(("added".into(), Json::Arr(out.added.iter().map(row).collect())));
+    }
     pairs.push(("skipped".into(), Json::Arr(out.skipped.iter().map(child_entry).collect())));
     pairs.push(("counts".into(), Json::Obj(out.counts.into_iter().map(|(k, n)| (k, Json::Int(n as i64))).collect())));
     Resp::json(200, &Json::Obj(pairs))
