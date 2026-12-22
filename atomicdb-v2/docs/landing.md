@@ -240,6 +240,37 @@ search in the 28-Nov golden rows stored a line below depth 7. The shim and
 the golden replays run with the threshold off (v1 had none). Tests:
 `crates/av2-landing/tests/write_depth.rs`.
 
+## 5c. A search writes its line (MoKy, 21-Dec-2026; a trial)
+
+`AV2_WRITE_LINES_BELOW=<fen>` (unset or empty: off): a search of that
+position, or of any position below it, also writes the positions of its best
+line (`av2_landing::line`). Approved by jean on 22-Dec-2026 for 1.Nf3 f6 only,
+to compare how many replies close per day before and after.
+
+- **What is written.** At most seven moves, and only while the search still
+  covered 24 plies below (`verify::line_plies`: a depth-30 line writes seven,
+  a depth-26 one three). Each position is made as a click makes it. One with
+  no value takes the line's eval, as the first move of every line always has
+  (CLM-1): no nodes, "from lines only" on the page, replaced by the first
+  search of the position.
+- **What is not.** Nothing closes: a defender's position needs all its
+  replies written. The walk stops at a closed position or at one with a search
+  of its own, and a value already there stays. A line that mates, a search of
+  some moves only, a tablebase result and a pass shallower than the stored one
+  write nothing.
+- **No backed values over it.** The line's positions are not climbed, so none
+  of them becomes a floor (BKD-3). A parent from another move order reads the
+  value like any other nobody searched: if it beats that parent's own search
+  it does not count and one search checks it (BKD-5.2).
+- **Where the work is done.** The preparer finds out whether the position is
+  below the chosen one (at most `LINES_BELOW_LIMIT` = 512 ancestors, first
+  parents first; one it cannot place is left out) and runs the movegen. The
+  writer only writes.
+- **Counters** on `/metrics`: `av2_line_searches_total`,
+  `av2_line_positions_created_total`, `av2_line_positions_valued_total`.
+
+Tests: `av2-server/tests/write_line.rs`.
+
 ## 6. Coordination with the stage (a) agent
 
 The closure doors are the stage (a) agent's (`av2-closure`, #377). The

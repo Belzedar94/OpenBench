@@ -252,6 +252,7 @@ fn main() {
         let api = api_main::prepare(&mut rules);
         let (proofs, people_state) = (rules.proofs.clone(), rules.people.clone());
         let trust_people = rules.people.clone();
+        let line_counts = rules.line_counts.clone();
         #[cfg(feature = "api")]
         let lander_people = rules.people.clone();
         // The selector (PRI-4.3/4.4, `selector.rs`): the lease's refill and
@@ -302,6 +303,7 @@ fn main() {
             #[cfg(not(feature = "api"))]
             let accounts = None;
             av2_server::trust_admin::register(&svc, trust_people, accounts);
+            svc.add_metrics(Box::new(move || line_counts.metrics_text()));
         }
         // The one-off v1 ladder backfill (`ladder_backfill.rs`): files under
         // `<store>/../ladder-backfill/`, `POST /admin/ladder-backfill` and
@@ -1477,6 +1479,18 @@ mod api_main {
                     lander.tables = Some(Arc::new(tables));
                 }
             }
+            // A search writes the positions of its best line (MoKy's idea,
+            // approved by jean, 22-Dec-2026, as a trial below one position):
+            // off unless `AV2_WRITE_LINES_BELOW` names that position's FEN.
+            if let Ok(fen) = std::env::var("AV2_WRITE_LINES_BELOW")
+                && !fen.trim().is_empty()
+            {
+                match av2_expand::NewPosition::from_fen(fen.trim()) {
+                    Ok(p) => lander.lines_below = Some(p.key.fingerprint()),
+                    Err(e) => eprintln!("av2-server: AV2_WRITE_LINES_BELOW ignored: {e}"),
+                }
+            }
+            eprintln!("av2-server: searches write the positions of their line: {}", lander.lines_below.is_some());
             // `--tb-trusted` adds to the people tables' staff and TB-trusted.
             let (trusted, people_tb) = (st.tb_trusted.clone(), lander.tb_trusted.clone());
             lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u) || people_tb(u));

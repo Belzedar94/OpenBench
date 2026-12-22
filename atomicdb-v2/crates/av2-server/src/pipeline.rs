@@ -279,6 +279,26 @@ pub struct PipelineRules {
     /// The losing side's own mate closes the position (`LandEnv::own_mate`,
     /// the 17-Dec-2026 poll); `AV2_LOSER_OWN_MATE=0` turns it off.
     pub own_mate: bool,
+    /// What the written lines added since the start (`/metrics`).
+    pub line_counts: Arc<LineCounts>,
+}
+
+/// Counters of `av2_landing::line`.
+#[derive(Debug, Default)]
+pub struct LineCounts {
+    pub lines: std::sync::atomic::AtomicU64,
+    pub created: std::sync::atomic::AtomicU64,
+    pub valued: std::sync::atomic::AtomicU64,
+}
+
+impl LineCounts {
+    pub fn metrics_text(&self) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let row = |name: &str, v: &std::sync::atomic::AtomicU64| {
+            format!("# TYPE av2_line_{name}_total counter\nav2_line_{name}_total {}\n", v.load(Relaxed))
+        };
+        row("searches", &self.lines) + &row("positions_created", &self.created) + &row("positions_valued", &self.valued)
+    }
 }
 
 /// v1's `root-white-win` ProofCampaign root (`atomicdb_proofcampaign.root_id`):
@@ -314,6 +334,7 @@ impl PipelineRules {
             improve_distance: false,
             min_line_depth: av2_landing::apply::DEFAULT_MIN_LINE_DEPTH,
             own_mate: true,
+            line_counts: Default::default(),
         }
     }
 
@@ -863,6 +884,21 @@ impl PipelineRules {
             self.queue_apply(g, &av2_queue::Input::WitnessRefuted { now, pos, parents: parents.clone() }, facts);
             self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
             self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior_a) }, facts);
+        }
+        // The positions of the best line (`av2_landing::line`), below the
+        // position the operator chose: the preparer put the line here.
+        if let Some(line) = p.line.as_ref().filter(|_| o.landing.is_some()) {
+            let mut line = (**line).clone();
+            let w = {
+                let mut env = VerifyWalk { rules: self, facts, calls, now, account: String::new() };
+                av2_landing::line::write_line(g, p.pos, &mut line, &mut |g, step| {
+                    av2_landing::verify::WalkEnv::after_step(&mut env, g, step)
+                })?
+            };
+            use std::sync::atomic::Ordering::Relaxed;
+            self.line_counts.lines.fetch_add(1, Relaxed);
+            self.line_counts.created.fetch_add(w.created as u64, Relaxed);
+            self.line_counts.valued.fetch_add(w.valued as u64, Relaxed);
         }
         // "Request ... then verify its line" (`ingest_queue._verify_after`,
         // MPV-6.6): once the search has landed and climbed, the Verify-PV

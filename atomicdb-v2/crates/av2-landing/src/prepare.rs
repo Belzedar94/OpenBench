@@ -66,6 +66,10 @@ pub struct PreparedLanding {
     /// The task's `requested_by`: whose line verification `then_verify`
     /// buys, under whose queue cap (`ingest_queue._verify_after`).
     pub verify_by: String,
+    /// The best line with its movegen, when the landing also writes its
+    /// positions ([`crate::line`]); the preparer decides ([`prepare_from`]
+    /// leaves it `None`).
+    pub line: Option<Box<crate::line::PreparedSpine>>,
     /// The task's `improve` (the "improve distance" request): on a measured
     /// or unmeasured win the landing lets a shorter proven line replace a
     /// distance (an unmeasured win is measured by any proven line anyway).
@@ -294,6 +298,7 @@ pub fn prepare_from(snap: &Snapshot, search: &Search, task: &TaskContext, ctx: &
         task: task.task,
         then_verify: task.then_verify,
         verify_by: task.requested_by.clone(),
+        line: None,
         improve: task.improve,
         now: ctx.now,
         events,
