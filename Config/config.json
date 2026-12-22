@@ -51,6 +51,7 @@
     "engines": [
         "Spell-Stockfish",
         "Atomic-Stockfish",
+        "Varifish",
         "Alice-Stockfish",
         "Fairy-Stockfish-Atomic-Baseline",
         "Horde-Stockfish",
