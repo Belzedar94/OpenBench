@@ -129,6 +129,8 @@ pub struct Projector {
     pub stats: Stats,
 }
 
+/// Unseen notices a visit to a position looks back through, newest first.
+const SEEN_LOOK_BACK: i64 = 1_000;
 /// Entries of the id -> key cache before it is cleared.
 const KEY_CACHE: usize = 1 << 20;
 
@@ -1017,12 +1019,22 @@ impl Projector {
                     at
                 ])?;
             }
-            MetaOp::NoticesSeen { username, key, up_to } => {
+            // A visit to one position.  No index has the key, so only the
+            // newest unseen notices are looked at: the site sends this input
+            // for one of the newest 50, and reading all of an account's
+            // unseen notices held the projection back (millions of rows).
+            MetaOp::NoticesSeen { username, key: Some(key), up_to } => {
                 c.prepare_cached(
-                    "UPDATE notification SET seen = 1 WHERE username = ?1 AND seen = 0
-                         AND (?2 IS NULL OR key = ?2) AND (?3 IS NULL OR id <= ?3)",
+                    "UPDATE notification SET seen = 1 WHERE id IN (
+                         SELECT id FROM (SELECT id, key FROM notification WHERE username = ?1 AND seen = 0
+                             AND (?3 IS NULL OR id <= ?3) ORDER BY created DESC, id DESC LIMIT ?4)
+                         WHERE key = ?2)",
                 )?
-                .execute(params![username, key, up_to.map(|x| x as i64)])?;
+                .execute(params![username, key, up_to.map(|x| x as i64), SEEN_LOOK_BACK])?;
+            }
+            MetaOp::NoticesSeen { username, key: None, up_to } => {
+                c.prepare_cached("UPDATE notification SET seen = 1 WHERE username = ?1 AND seen = 0 AND (?2 IS NULL OR id <= ?2)")?
+                    .execute(params![username, up_to.map(|x| x as i64)])?;
             }
             MetaOp::NotifyPref { account, notify_ready } => {
                 c.prepare_cached(

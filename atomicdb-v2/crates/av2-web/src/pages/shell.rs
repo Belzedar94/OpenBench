@@ -605,7 +605,8 @@ pub fn identity_zone(id: &Identity) -> String {
             // not, and the unseen count on the badge (99+ above 99).
             let notices = id.notices.clone().unwrap_or_default();
             let unseen = notices.unseen;
-            let quiet = if unseen > 0 { format!("Analyses you asked for, {unseen} new") } else { "Analyses you asked for".into() };
+            let count = if unseen >= crate::read::UNSEEN_CAP { format!("{}+", crate::read::UNSEEN_CAP) } else { unseen.to_string() };
+            let quiet = if unseen > 0 { format!("Analyses you asked for, {count} new") } else { "Analyses you asked for".into() };
             let badge = if unseen > 99 { "99+".to_string() } else { unseen.to_string() };
             s.push_str(&format!(
                 r#"    <div class="bell-wrap" id="bell-wrap">
@@ -621,7 +622,7 @@ pub fn identity_zone(id: &Identity) -> String {
             ));
             if unseen > 0 {
                 s.push_str(&format!(
-                    "        <span class=\"bell-badge\" aria-hidden=\"true\" title=\"{unseen} unread result{}\">{badge}</span>\n",
+                    "        <span class=\"bell-badge\" aria-hidden=\"true\" title=\"{count} unread result{}\">{badge}</span>\n",
                     if unseen == 1 { "" } else { "s" }
                 ));
             }
