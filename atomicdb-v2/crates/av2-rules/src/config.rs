@@ -94,6 +94,23 @@ pub fn set_line_stands(on: bool) {
     LINE_STANDS.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static REPLIES_SEARCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// jean, 22-Dec-2026 (BKD-3.5, v2 only): "as soon as all replies are searched,
+/// take the value from them".  A Black position nobody searched whose every
+/// reply is searched or proven counts as searched: its value is no floor, and
+/// the quality arm does not buy it a search (`backed::replies_searched`).  On
+/// by default; the server reads `AV2_REPLIES_SEARCHED` (`0` turns it off) once
+/// at startup.
+pub fn replies_searched() -> bool {
+    REPLIES_SEARCHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`replies_searched`] (server startup only).
+pub fn set_replies_searched(on: bool) {
+    REPLIES_SEARCHED.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 static SUPPORTING_WINNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Finding 1 of the 20-Dec-2026 second opinion (CAS-1.3, CAS-3.1, DTM-1, v2

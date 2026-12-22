@@ -446,6 +446,11 @@ pub fn backup_backed_evals(
             let stored = stored_of(&*g, r.id);
             if stored == d {
                 report.rested_keys.push(r.id);
+                // BKD-3.5: the last reply's search may leave the value as it
+                // was and still make it one the parents can take.
+                if d.value.is_some() && crate::backed::replies_searched(&*g, r.id) {
+                    level.wake.extend(parents_to_wake(&*g, &[r.id]));
+                }
                 continue;
             }
             if cfg.hold_oscillations && d.value != stored.value {

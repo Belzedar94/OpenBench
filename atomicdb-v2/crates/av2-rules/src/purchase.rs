@@ -192,6 +192,10 @@ pub fn queue_quality_convergence(
         if ext.nodes_invested >= budget {
             continue;
         }
+        // BKD-3.5: its replies are searched, so it needs no search of its own.
+        if crate::backed::replies_searched(g, child) {
+            continue;
+        }
         budget = server_picked_budget(budget, Some(interior), cfg);
         if sink.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: ext.visits, budget }) {
             made += 1;

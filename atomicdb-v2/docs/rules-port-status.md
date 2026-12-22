@@ -133,6 +133,7 @@ coverage arm or the drainer: they come with stage (a) and the queue model.
 | BKD-3.1 `is_floor` | `backed::is_floor` | yes | `test_backprop_floor.py::FloorTests` 8/8 | none |
 | BKD-3.2 `_showcase_lines` | `backed::showcase_of` | yes | unit, FloorTests | A head that is not a UCI move is dropped (it can name no child, so no comparison changes). |
 | BKD-3.3 the certificate against a floor | `backed::beats_certificate`, inside `backed_for` | yes | FloorTests, `FloorAndTheBulkButtonTests` (floor half) 2/2 | none |
+| BKD-3.5 a Black position with every reply searched is no floor (v2 only) | `backed::replies_searched`, `backed::settle_floors`; switch `config::replies_searched` (server: `AV2_REPLIES_SEARCHED=0` turns it off) | v2 rule, no v1 original | `replies_searched.rs` (8 tests), `replies_searched_off.rs` | **Intended deviation, approved by jean on 22-Dec-2026.** See `rules-spec.md` BKD-3.5. |
 | BKD-3.4 `refuses_floor` | `backed::refuses_floor` | yes | `FloorAndTheBulkButtonTests` | none |
 | BKD-4.1 `_showcase_bound` | `backed::showcase_of`, `backed::showcase_from_graph` | yes | `test_showcase_bound.py::ShowcaseBoundTests` 7/7, unit | The bound is parsed from the `last_analysis` blob per level for gap rows only, as v1 reads it. |
 | BKD-4.2 `coverage_is_partial` | `backed::coverage_is_partial` | yes | unit, ShowcaseBoundTests | none |

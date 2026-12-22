@@ -6,7 +6,7 @@ use crate::json::Json;
 use crate::lines::{LineBudget, line_moves};
 use crate::source::{Pos, ViewSource, to_mover};
 use av2_model::{Closure, Edge, GraphRead, Move, PosId, Proof, Status};
-use av2_rules::backed::{refuses_floor, showcase_from_graph};
+use av2_rules::backed::{refuses_floor, replies_searched, showcase_from_graph};
 use std::collections::BTreeMap;
 
 /// The returning line of a `returns` row (`views._returning_lines`, the
@@ -266,7 +266,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             walked = false;
             line_value = Some(0);
         }
-        let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv);
+        let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
         let foreign = walked
             && backed_plies == 0
             && !floor
