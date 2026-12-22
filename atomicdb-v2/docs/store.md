@@ -279,6 +279,19 @@ file mappings, so if the hints do not close the gap the alternative is an
 anonymous in-memory copy of the hot columns (core, out, parent, key map)
 refreshed from the maps, which is a design change and a separate PR.
 
+`AV2_MMAP_ADVICE_FILES=a,b` limits the advice to the files whose name starts
+with one of these (unset: all). Do not set `random` for a file some job reads
+in order: it takes away the read-ahead, and the job then faults one 4 KiB
+page at a time. The censuses read `core.col` and `ext.col` in order, and the
+page checksums (section 6) read every changed chunk, most of `keymap.arena`.
+
+Production, 22-Dec-2026, 58 hours after a start: 327 MB/s read on average,
+with 158 GB of graph beside 53 GB of cache. Two jobs were about 95 of those:
+the page checksums at every checkpoint (59 MB/s) and the hourly frontier
+statistics (36 MB/s). Since then the server recomputes the checksums every
+240 checkpoints, and the statistics read the open rows lowest `pn` first and
+stop when no later row can count.
+
 ### Lock-free reads
 
 `Reader::read(|view| ...)` runs the closure on the committed graph and
@@ -293,7 +306,8 @@ in about 0.1 s, and the site's readers run in the same process.
 
 ## 6. Page checksums, scrubber, backup
 
-**Manifest**: at each checkpoint (every `manifest_every` checkpoints), the
+**Manifest**: at each checkpoint (every `manifest_every` checkpoints; the
+server takes `AV2_MANIFEST_EVERY`, 240 by default, about a day), the
 xxh3 of every 1 MiB chunk of the live part of every file, for chunks no batch
 touched after the checkpoint's sequence number (the writer marks the chunks a
 frame touches *before* applying it; the checkpoint re-checks after hashing).

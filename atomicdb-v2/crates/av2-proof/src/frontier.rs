@@ -117,6 +117,16 @@ pub struct DnCandidates {
     pub impossible: Vec<PosId>,
 }
 
+impl DnCandidates {
+    /// Order the rows by `(pn, id)`, so that a [`DnScan`] fed in this order
+    /// can stop at [`DnScan::worst_kept`], and reads the graph forwards within
+    /// one `pn`.  Memory only; the table's own order is a hash map's.
+    pub fn sort(&mut self) {
+        self.finite.sort_unstable_by_key(|&(id, pn, _)| (pn, id.0));
+        self.impossible.sort_unstable();
+    }
+}
+
 /// The table half of [`frontier_dn_stats`].
 pub fn dn_candidates(t: &ProofTable) -> DnCandidates {
     let mut c = DnCandidates::default();
@@ -175,6 +185,14 @@ impl DnScan {
         self.rows.extend(o.rows);
         self.saturated += o.saturated;
         self.trim();
+    }
+
+    /// The highest `pn` among the best `limit` rows, once there are that
+    /// many: no row above it can be in the result (one equal to it still can,
+    /// by its key).
+    pub fn worst_kept(&mut self) -> Option<u64> {
+        self.keep_best();
+        if self.rows.len() < self.limit { None } else { Some(self.rows.iter().map(|r| r.0).max().unwrap_or(0)) }
     }
 
     /// Bound the memory: only the best `limit` rows can be in the result.

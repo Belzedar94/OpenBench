@@ -18,7 +18,10 @@ use std::sync::Arc;
 /// rebuild:
 /// - `AV2_MMAP_POPULATE=1`: `MAP_POPULATE` (prefault the page tables at open
 ///   and after growth: no minor faults on first touch, slower open);
-/// - `AV2_MMAP_ADVICE=random|willneed|hugepage|sequential|normal`: `madvise`.
+/// - `AV2_MMAP_ADVICE=random|willneed|hugepage|sequential|normal`: `madvise`;
+/// - `AV2_MMAP_ADVICE_FILES=fen.col,keymap.arena`: only the files whose name
+///   starts with one of these (unset or empty: every file).  Jobs that read
+///   a file in order want the kernel's read-ahead (docs/store.md, "Readers").
 #[derive(Clone, Copy, Default)]
 pub struct Hints {
     pub populate: bool,
@@ -41,6 +44,15 @@ pub fn hints() -> Hints {
             _ => None,
         },
     })
+}
+
+/// Whether `AV2_MMAP_ADVICE` applies to the file `path`, given the value of
+/// `AV2_MMAP_ADVICE_FILES`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn advised(files: Option<&str>, path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let mut wanted = files.unwrap_or("").split(',').map(str::trim).filter(|f| !f.is_empty()).peekable();
+    wanted.peek().is_none() || wanted.any(|f| name.starts_with(f))
 }
 
 pub struct Mapped {
@@ -76,7 +88,9 @@ impl Mapped {
             }
             let m = o.map_raw(&file)?;
             #[cfg(unix)]
-            if let Some(a) = hints().advice {
+            if let Some(a) = hints().advice
+                && advised(std::env::var("AV2_MMAP_ADVICE_FILES").ok().as_deref(), path)
+            {
                 let _ = m.advise(a);
             }
             Some(m)
@@ -278,6 +292,15 @@ impl Maps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advice_names_its_files() {
+        let all =
+            |f: Option<&str>| ["core.col", "fen.col", "keymap.arena.1", "keymap.dir"].map(|n| advised(f, &Path::new("graph").join(n)));
+        assert_eq!(all(None), [true; 4]);
+        assert_eq!(all(Some(" , ")), [true; 4], "empty is every file");
+        assert_eq!(all(Some("fen.col, keymap.arena")), [false, true, true, false], "any generation of the arena");
+    }
 
     #[test]
     fn grow_while_old_mapping_is_alive() {
