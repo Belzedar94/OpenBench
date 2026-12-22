@@ -62,7 +62,23 @@ map "$atomicdb_exempt$cookie_sessionid" $atomicdb_anon {
     '0'      anon;
 }
 # 30-Nov-2026 (v2 live): v2 renders a tree page in ~5 ms; 40/s, burst 80 (was 4/s, 12).
-limit_req_zone $atomicdb_anon zone=tree_anon:1m rate=40r/s;
+# 18-Dec-2026: a distributed scrape of /explore/ (~185k/h, 11k+ IPs, rotating browser agents,
+# since at least 17-Dec) kept 8090 saturated (nginx 'upstream timed out while connecting', 504s).
+# 40/s -> 20/s; signed-in users are not counted.
+# 22-Dec-2026: the scrape is back at ~45 pages/s from 50k+ addresses an hour, one request each, no
+# cookies, nothing else loaded.  It took the whole anonymous bucket, so visitors without an account
+# were refused with it.  A browser gets the cookie adb_ok from the site's scripts, or from the "one moment"
+# page below, which reloads itself.  With the cookie: the bucket as before.  Without it: a small one.
+map "$atomicdb_anon:$cookie_adb_ok" $atomicdb_tree_known {
+    default   '';
+    "anon:1"  known;
+}
+map "$atomicdb_anon:$cookie_adb_ok" $atomicdb_tree_new {
+    default          '';
+    "~^anon:(?!1$)"  new;
+}
+limit_req_zone $atomicdb_tree_known zone=tree_known:1m rate=20r/s;
+limit_req_zone $atomicdb_tree_new zone=tree_new:1m rate=2r/s;
 
 server {
     server_name belzedar.duckdns.org 178.104.66.19;
@@ -118,6 +134,8 @@ server {
     location ^~ /static/atomicdb/pkg/ {
         root $atomicdb_static_root;
         add_header Cache-Control "no-cache";
+        # Only a real browser loads this file: see tree_known above.
+        add_header Set-Cookie "adb_ok=1; Path=/atomicdb/; Max-Age=2592000; Secure; SameSite=Lax";
         add_header X-AtomicDB-Backend $atomicdb_backend_name always;
     }
     location /media/  { alias /opt/openbench/Media/; }
@@ -134,7 +152,8 @@ server {
     }
     location ~ ^/atomicdb/(goto|explore|lite|backed-source|proven-line-end)/ {
         limit_req zone=crawlers burst=12 nodelay;
-        limit_req zone=tree_anon burst=80 nodelay;
+        limit_req zone=tree_known burst=80 nodelay;
+        limit_req zone=tree_new burst=5 nodelay;
         limit_req_status 429;
         error_page 429 = @atomicdb_busy;
         # Sin esto cada rechazo escribe una linea en error.log: con Meta
@@ -211,9 +230,10 @@ server {
 
     location @atomicdb_busy {
         default_type text/html;
-        add_header Retry-After 10 always;
+        add_header Retry-After 2 always;
         add_header Cache-Control "no-store" always;
-        return 429 '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AtomicDB is busy</title></head><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em"><h1>AtomicDB is busy</h1><p>The site is receiving more page requests than it can serve right now. Please try again in a few seconds.</p><p>Signed-in users are not affected.</p></body></html>\n';
+        add_header Set-Cookie "adb_ok=1; Path=/atomicdb/; Max-Age=2592000; Secure; SameSite=Lax" always;
+        return 429 '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="2"><title>AtomicDB: one moment</title></head><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em"><h1>One moment</h1><p>This page opens by itself in 2 seconds. If it does not, reload it.</p><p>We check this because robots read the site very heavily. It needs cookies. Signed-in users do not see this page.</p></body></html>\n';
     }
 
     location / {
