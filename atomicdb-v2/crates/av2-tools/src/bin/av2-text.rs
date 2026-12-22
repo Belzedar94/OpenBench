@@ -21,6 +21,7 @@
 //! the `pv` arrays, the score and the depth), and a deflate estimate on every
 //! N-th blob.
 
+use av2_store::blobcodec::{PACKED, unpack};
 use av2_store::layout::{C_BLOB_TAIL, C_EXTS, C_POSITIONS};
 use av2_tools::{Args, die, emit};
 use std::fs::File;
@@ -87,13 +88,19 @@ fn main() {
     while pos + 4 <= tail {
         let mut lb = [0u8; 4];
         r.read_exact(&mut lb).unwrap_or_else(|e| die(&format!("at {pos}: {e}")));
-        let len = u32::from_le_bytes(lb) as usize;
+        let word = u32::from_le_bytes(lb);
+        let len = (word & !PACKED) as usize;
         if pos + 4 + len as u64 > tail {
             die(&format!("blob at {pos} of {len} bytes runs past the tail {tail}"));
         }
         buf.resize(len, 0);
         r.read_exact(&mut buf).unwrap();
         pos += 4 + len as u64;
+        // A packed blob counts as the text it stands for.
+        if word & PACKED != 0 {
+            buf = unpack(&buf).unwrap_or_else(|| die(&format!("the packed blob before {pos} does not unpack")));
+        }
+        let len = buf.len();
         let b = &buf[..];
         match b.first() {
             Some(b'{') => {

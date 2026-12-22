@@ -4,6 +4,7 @@
 //! races with the writer can read stale or torn bytes but never fault; the
 //! epoch check in `Reader` makes it retry in that case.
 
+use crate::blobcodec::{self, PACKED};
 use crate::layout::*;
 use crate::mapped::Maps;
 use av2_model::fen::FenSlot;
@@ -197,9 +198,9 @@ impl<'a> View<'a> {
             return None;
         }
         let a = self.maps.f(F_BLOB_ARENA);
-        let h = a.get(r.0, 4)?;
-        let n = u32::from_le_bytes(h.try_into().unwrap()) as usize;
-        a.get(r.0 + 4, n).map(|b| b.to_vec())
+        let h = u32::from_le_bytes(a.get(r.0, 4)?.try_into().unwrap());
+        let b = a.get(r.0 + 4, (h & !PACKED) as usize)?;
+        if h & PACKED != 0 { blobcodec::unpack(b) } else { Some(b.to_vec()) }
     }
 
     pub fn packed_fen(&self, id: u64) -> PackedFen {

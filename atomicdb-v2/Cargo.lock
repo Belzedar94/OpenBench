@@ -458,6 +458,7 @@ dependencies = [
  "crc32fast",
  "memmap2",
  "ruzstd",
+ "serde_json",
  "tempfile",
  "xxhash-rust",
 ]

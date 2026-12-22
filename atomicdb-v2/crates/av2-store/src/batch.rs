@@ -7,6 +7,7 @@
 //! redo records of a batch are a pure function of the committed state and the
 //! calls made on it.
 
+use crate::blobcodec::{self, PACKED};
 use crate::layout::*;
 use crate::mapped::Maps;
 use crate::view::{Shard, View, filter_bits, shard_of};
@@ -60,8 +61,13 @@ pub struct Batch {
     /// Every other parent added in this batch, in the order added: all of
     /// them for existing positions, the second and later for new ones.
     more_parents: BTreeMap<u64, Vec<u64>>,
-    blobs: BTreeMap<u64, Vec<u8>>,
+    /// By offset: the bytes to store, and whether they are packed.
+    blobs: BTreeMap<u64, (bool, Vec<u8>)>,
     blob_tail: u64,
+    /// `Config::pack_blobs`.
+    pub(crate) pack_blobs: bool,
+    /// The graph format once this batch is applied.
+    format: u64,
     /// D4 claim blocks written by this batch, by offset in `claim.arena`:
     /// (capacity, claims).  A block that keeps its offset is rewritten in
     /// place; a block that outgrew its capacity moved to the tail.
@@ -100,7 +106,7 @@ impl Batch {
     pub(crate) fn new(maps: Arc<Maps>, compact_min: u64) -> Batch {
         let v = View::new(&maps);
         let (n0, ext0, blob0, shard_bits) = (v.counter(C_POSITIONS), v.counter(C_EXTS), v.counter(C_BLOB_TAIL), v.shard_bits);
-        let claim0 = v.counter(C_CLAIM_TAIL);
+        let (claim0, format) = (v.counter(C_CLAIM_TAIL), v.counter(C_FORMAT));
         Batch {
             maps,
             shard_bits,
@@ -120,6 +126,8 @@ impl Batch {
             more_parents: BTreeMap::new(),
             blobs: BTreeMap::new(),
             blob_tail: blob0,
+            pack_blobs: false,
+            format,
             claim_blocks: BTreeMap::new(),
             claim_tail: claim0,
             claim_mode: None,
@@ -136,6 +144,7 @@ impl Batch {
         b.blob0 = prev.blob_tail;
         b.blob_tail = prev.blob_tail;
         b.claim_tail = prev.claim_tail;
+        b.format = prev.format;
         b.prev = Some(prev);
         b
     }
@@ -234,7 +243,7 @@ impl Batch {
                 BODY_HEADER
                     + facts.len()
                     + n_new * (CORE_SIZE + FEN_SIZE + PARENT_SIZE + INSERT_LEN + 16)
-                    + self.blobs.values().map(|b| b.len() + 16).sum::<usize>()
+                    + self.blobs.values().map(|(_, b)| b.len() + 16).sum::<usize>()
                     + self.cores.len() * (CORE_SIZE + 8)
                     + self.children.values().map(|e| e.len() * EDGE_SIZE + 24).sum::<usize>()
                     + self.claim_blocks.values().map(|(_, c)| c.len() * CLAIM_ENTRY + 24).sum::<usize>()
@@ -290,9 +299,9 @@ impl Batch {
             op(&mut f, F_EXT, idx * EXT_SIZE as u64, &e.to_bytes());
         }
         // 4. Blobs, in offset order.
-        for (off, b) in &self.blobs {
+        for (off, (packed, b)) in &self.blobs {
             let mut rec = Vec::with_capacity(4 + b.len());
-            rec.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&(b.len() as u32 | if *packed { PACKED } else { 0 }).to_le_bytes());
             rec.extend_from_slice(b);
             op(&mut f, F_BLOB_ARENA, *off, &rec);
         }
@@ -523,17 +532,15 @@ impl Batch {
             ctl[k * 8..k * 8 + 8].copy_from_slice(&val.to_le_bytes());
         }
         op(&mut f, F_CTL, C_COUNTERS as u64, &ctl);
-        // D4: the claim tail and mode; a format-5 graph becomes format 6 with
-        // its first claim or mode switch (it had neither, layout.rs).
-        let claims_touched = !self.claim_blocks.is_empty() || self.claim_mode.is_some();
+        // D4: the claim tail and mode.
         if self.claim_tail != v.counter(C_CLAIM_TAIL) {
             op(&mut f, F_CTL, C_CLAIM_TAIL as u64, &self.claim_tail.to_le_bytes());
         }
         if let Some(on) = self.claim_mode {
             op(&mut f, F_CTL, C_CLAIM_MODE as u64, &(on as u64).to_le_bytes());
         }
-        if claims_touched && v.counter(C_FORMAT) != FORMAT_VERSION {
-            op(&mut f, F_CTL, C_FORMAT as u64, &FORMAT_VERSION.to_le_bytes());
+        if self.format != v.counter(C_FORMAT) {
+            op(&mut f, F_CTL, C_FORMAT as u64, &self.format.to_le_bytes());
         }
         if cursor != cursor0 || next_tail != next_tail0 || cursor != 0 {
             let mut m = [0u8; 24];
@@ -777,7 +784,8 @@ impl GraphRead for Batch {
     }
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         if r.0 >= self.blob0 {
-            return self.blobs.get(&r.0).cloned();
+            let (packed, b) = self.blobs.get(&r.0)?;
+            return if *packed { blobcodec::unpack(b) } else { Some(b.clone()) };
         }
         match &self.prev {
             Some(p) => p.blob(r),
@@ -880,12 +888,17 @@ impl GraphWrite for Batch {
     }
 
     fn put_blob(&mut self, bytes: &[u8]) -> Result<BlobRef, GraphError> {
-        if bytes.len() > u32::MAX as usize {
-            return Err(GraphError::Store("blob larger than 4 GiB".into()));
+        if bytes.len() >= PACKED as usize {
+            return Err(GraphError::Store("blob of 2 GiB or more".into()));
         }
+        let packed = if self.pack_blobs { blobcodec::pack(bytes) } else { None };
+        if packed.is_some() {
+            self.format = FORMAT_PACKED;
+        }
+        let rec = (packed.is_some(), packed.unwrap_or_else(|| bytes.to_vec()));
         let off = self.blob_tail;
-        self.blob_tail += 4 + bytes.len() as u64;
-        self.blobs.insert(off, bytes.to_vec());
+        self.blob_tail += 4 + rec.1.len() as u64;
+        self.blobs.insert(off, rec);
         Ok(BlobRef(off))
     }
 
@@ -920,12 +933,16 @@ impl GraphWrite for Batch {
         // Touch the core so that its version records the change.
         let _ = self.core_mut(parent.0);
         self.claim_blocks.insert(off, (cap, cs));
+        // A format-5 graph becomes format 6 with its first claim or mode
+        // switch (it had neither, layout.rs).
+        self.format = self.format.max(FORMAT_VERSION);
         Ok(())
     }
 
     fn set_claims_on_edges(&mut self, on: bool) -> Result<(), GraphError> {
         if on != self.claims_on_edges() {
             self.claim_mode = Some(on);
+            self.format = self.format.max(FORMAT_VERSION);
         }
         Ok(())
     }

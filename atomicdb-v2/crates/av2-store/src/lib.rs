@@ -17,6 +17,7 @@
 
 pub mod batch;
 pub mod checkpoint;
+pub mod blobcodec;
 pub mod digest;
 pub mod group;
 pub mod layout;

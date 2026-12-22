@@ -40,7 +40,8 @@ was measured. Code: `crates/av2-store`; tools: `crates/av2-tools`.
               fen.col        36 B per position   packed canonical FEN (or a blob reference)
               out.arena      blocks [count u16][child u40 + move u16]*, append-only
               inx.arena      parent-list cells [parent u40][next u40], append-only
-              blob.arena     [len u32][bytes], append-only (analysis JSON, witness lines, odd FENs)
+              blob.arena     [len u32][bytes], append-only (analysis JSON, witness lines, odd FENs);
+                             top bit of the length: the bytes are packed (format 7)
               claim.arena    D4 claim blocks [count u16][capacity u16][move u16 + eval i16]*capacity (format 6)
               keymap.dir     2^shard_bits entries [region u64][slots u32][count u32]
               keymap.arena   shard regions [Bloom filter][slots of 17 B], append-only;
@@ -69,6 +70,24 @@ valid prefix.
 | `analysis.log` | `blob.arena` | One arena for all immutable blobs. |
 | parents: 10 B per *extra* parent | **10 B per parent once a position has two or more** | `parent.col` holds one value: a parent, or the head of a list that then holds all of them. |
 
+### Packed blobs (format 7)
+
+An engine line is stored as JSON that says most of it twice: the engine's own
+`raw` text, and the evaluation, move and variation again as fields.
+`blobcodec` keeps each number and move once and writes the text back byte for
+byte; what would not come back exactly, or would not get smaller, is stored as
+it is. On 231,272 blobs taken at 60 places of production's arena (22-Dec-2026)
+all of them packed: analyses 7.9 times smaller, search summaries 7.5, won lines
+2.2, together 5.3. Packing takes 2.7 us per blob and unpacking 0.7 us.
+
+A packed blob has the top bit of its length word set; `GraphRead::blob` always
+returns the text, so nothing above the store knows. Reading them needs no
+setting. Writing them does (`Config::pack_blobs`, the server's
+`AV2_PACK_BLOBS=1`, off by default): the first packed blob writes format 7 into
+`ctl`, and a build that does not know the format refuses the graph instead of
+missing its text. **So turn it on only after a release that reads format 7 has
+run long enough that nobody will want to go back to the one before.** Turning
+it off again stops packing new blobs; the graph stays format 7.
 ### Claims on edges (format 6, owner decision D4)
 
 The claims a search seeds on its replies (CLM-1) live on the edges of the
