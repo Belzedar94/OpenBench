@@ -41,7 +41,8 @@ pub struct Config {
     pub shard_bits: u32,
     /// Write analyses packed (`blobcodec`).  Packed blobs are read whatever
     /// this says; the first one written makes the graph format 7, which
-    /// builds before 23-Dec-2026 do not open.
+    /// builds without `blobcodec` (the release of 23-Dec-2026 included) do
+    /// not open.
     pub pack_blobs: bool,
     /// Capacity reserved at creation, in positions (files grow on demand).
     pub initial_positions: u64,

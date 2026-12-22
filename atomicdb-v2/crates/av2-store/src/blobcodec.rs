@@ -49,6 +49,10 @@ pub fn pack(b: &[u8]) -> Option<Vec<u8>> {
 
 /// The text a packed body stands for (`None`: not a body `pack` wrote).
 pub fn unpack(p: &[u8]) -> Option<Vec<u8>> {
+    // A reader that races with the writer can hand over any length word.
+    if p.len() > MAX_IN {
+        return None;
+    }
     let mut r = Rd { b: p, at: 1 };
     let mut o = String::with_capacity(p.len() * 8);
     match *p.first()? {
@@ -621,6 +625,9 @@ mod tests {
 
     #[test]
     fn a_damaged_body_never_panics() {
+        for tag in 0..=PASSES_PG {
+            assert_eq!(unpack(&vec![tag; MAX_IN + 1]), None, "longer than any body `pack` writes");
+        }
         for t in [NEW, PG, PASS, PASS_PG, "e2e4 e7e5 g7g8q"] {
             let p = pack(t.as_bytes()).unwrap();
             for cut in 0..p.len() {
