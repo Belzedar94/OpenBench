@@ -247,6 +247,14 @@ position, or of any position below it, also writes the positions of its best
 line (`av2_landing::line`). Approved by jean on 22-Dec-2026 for 1.Nf3 f6 only,
 to compare how many replies close per day before and after.
 
+`AV2_WRITE_LINES_HALF=1` takes half of those searches, by the position's key
+(its 24th hex character is even). The other half, searched on the same days,
+is the comparison: sampled on 22-Dec-2026, nearly every search and closure of
+the day before was below 1.Nf3 f6, and closures went from 3.0 to 5.2 million a
+day within the week, so days cannot be compared with each other.
+`POST /admin/write-lines?on=0` on the listener stops the trial without a
+restart (`on=1` starts it again; a restart goes back to the environment).
+
 - **What is written.** At most seven moves, and only while the search still
   covered 24 plies below (`verify::line_plies`: a depth-30 line writes seven,
   a depth-26 one three). Each position is made as a click makes it. One with

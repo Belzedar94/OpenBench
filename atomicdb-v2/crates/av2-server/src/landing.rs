@@ -67,14 +67,13 @@ pub struct Lander {
     /// Accounts believed beyond the server's tables (TB-2.2).
     pub tb_trusted: Trust,
     pub budget: ProofBudget,
-    /// Searches of this position and below also write the positions of their
-    /// best line (`av2_landing::line`; `AV2_WRITE_LINES_BELOW=<fen>`).
-    /// `None`: no search does.
-    pub lines_below: Option<av2_model::Fingerprint>,
+    /// Which searches also write the positions of their best line
+    /// (`av2_landing::line`).  `None`: no search does.
+    pub line_trial: Option<Arc<crate::line_trial::LineTrial>>,
 }
 
 /// How many ancestors [`Lander`] looks at to place a search below
-/// [`Lander::lines_below`]; a position that needs more is left out.
+/// `LineTrial::below`; a position that needs more is left out.
 pub const LINES_BELOW_LIMIT: usize = 512;
 
 impl Lander {
@@ -85,7 +84,7 @@ impl Lander {
             trust: Arc::new(|_| false),
             tb_trusted: Arc::new(|_| false),
             budget: ProofBudget::Default,
-            lines_below: None,
+            line_trial: None,
         }
     }
 
@@ -122,17 +121,18 @@ impl Lander {
             now: micros(now),
         };
         let mut p = prepare_from(&snap, search, task, &ctx)?;
-        if self.writes_line(pos) {
+        if self.writes_line(pos, &p.key) {
             p.line = av2_landing::line::prepare_line(&p).map_err(|e| PrepareError::Chess(e.to_string()))?.map(Box::new);
         }
         Ok(p)
     }
 
-    /// Whether a search of `pos` writes its line ([`Lander::lines_below`]).
+    /// Whether a search of `pos` writes its line ([`Lander::line_trial`]).
     /// One short read per ancestor, none inside another.
-    fn writes_line(&self, pos: PosId) -> bool {
+    fn writes_line(&self, pos: PosId, key: &av2_model::Key) -> bool {
         use av2_model::GraphRead;
-        let Some(root) = self.lines_below.and_then(|fp| self.reader.read(|v| v.lookup(&fp))) else { return false };
+        let Some(trial) = self.line_trial.as_ref().filter(|t| t.takes(key)) else { return false };
+        let Some(root) = self.reader.read(|v| v.lookup(&trial.below)) else { return false };
         av2_landing::line::is_below(pos, root, LINES_BELOW_LIMIT, |p| {
             self.reader.read(|v| {
                 let mut out = Vec::new();
