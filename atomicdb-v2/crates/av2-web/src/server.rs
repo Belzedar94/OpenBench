@@ -223,6 +223,13 @@ pub(crate) fn identity(state: &AppState, h: &HeaderMap, uri: &Uri) -> Identity {
     identity_of(state, h.get(header::COOKIE).and_then(|v| v.to_str().ok()), path)
 }
 
+/// Who is signed in, without the bell's notices: for the doors and the parts
+/// of a page that need the account only.
+fn account(state: &AppState, h: &HeaderMap) -> Option<User> {
+    let cookies = h.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
+    state.sessions.user(cookie(cookies, "sessionid")?)
+}
+
 /// The visitor's identity zone from its `Cookie` header (`path`: the page's
 /// path and query, which the sign-in links carry).
 fn identity_of(state: &AppState, cookies: Option<&str>, path: &str) -> Identity {
@@ -308,9 +315,13 @@ pub(crate) fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, st
             let s = rendered.with_identity(&id);
             // The visitor's own pieces count too: the bell and the
             // moderation link change the bytes without a new page version.
+            // The count stops at `UNSEEN_CAP`, so the rows count as well.
             let unseen = id.notices.as_ref().map_or(0, |n| n.unseen);
+            let bell = id.notices.iter().flat_map(|n| &n.rows).fold(0u64, |a, r| {
+                xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)))
+            });
             let pending = id.suggestions_pending.map_or(String::new(), |p| format!("-s{p}"));
-            let etag = format!("{}-u{}-n{unseen}{pending}\"", c.etag.trim_end_matches('"'), u.id);
+            let etag = format!("{}-u{}-n{unseen}-{bell:x}{pending}\"", c.etag.trim_end_matches('"'), u.id);
             match enc {
                 Enc::Identity => (etag, Bytes::from(s), Enc::Identity),
                 _ => (etag, Bytes::from(gzip(s.as_bytes(), 1)), Enc::Gz),
@@ -483,7 +494,7 @@ fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, rout
 /// writes nothing.
 fn mark_visit(s: &AppState, user: &User, key: &str) {
     let Some(w) = &s.writer else { return };
-    if s.site.notices(user.id, &user.username, 50).rows.iter().any(|n| n.key == key && !n.seen) {
+    if s.site.unseen_at(user.id, &user.username, key) {
         let _ = w.meta(MetaWrite::NoticesSeen { username: user.username.clone(), key: Some(key.to_string()) });
     }
 }
@@ -491,7 +502,7 @@ fn mark_visit(s: &AppState, user: &User, key: &str) {
 /// The explorer route for this visitor: signed in, a page of its own (one
 /// cache entry per account and URL, the anonymous copy stays shared).
 fn explore_req(s: &AppState, h: &HeaderMap, uri: &Uri, q: HashMap<String, String>, key: String, output: Output) -> (Route, Req) {
-    let user = identity(s, h, uri).user;
+    let user = account(s, h);
     if let Some(u) = &user {
         mark_visit(s, u, &key);
     }
@@ -611,18 +622,18 @@ fn csrf_failed() -> Response<Body> {
 }
 
 /// CSRF, then a session, else the sign-in page coming back to `next`.
-fn gate_login(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, next: &str) -> Gate {
+fn gate_login(s: &AppState, h: &HeaderMap, body: &Bytes, next: &str) -> Gate {
     let f = match csrf_form(s, h, body) {
         Ok(f) => f,
         Err(r) => return Gate::Answer(*r),
     };
-    match identity(s, h, uri).user {
+    match account(s, h) {
         Some(u) => Gate::Ok(u, f),
         None => Gate::Answer(redirect(StatusCode::FOUND, &format!("/login/?next={next}"))),
     }
 }
 
-fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) -> Gate {
+fn gate(s: &AppState, h: &HeaderMap, body: &Bytes, json_401: bool) -> Gate {
     let f = form(body);
     let hv = |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cookie_hdr = hv(header::COOKIE).unwrap_or_default();
@@ -636,7 +647,7 @@ fn gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes, json_401: bool) ->
     ) {
         return Gate::Answer(csrf_failed());
     }
-    match identity(s, h, uri).user {
+    match account(s, h) {
         Some(u) => Gate::Ok(u, f),
         None if json_401 => Gate::Answer(json_response(StatusCode::UNAUTHORIZED, serde_json::json!({"error": "login required"}))),
         None => Gate::Answer(redirect(StatusCode::FOUND, "/login/?next=%2Fatomicdb%2Fme%2F")),
@@ -652,8 +663,8 @@ fn status_word(a: &QueueAnswer) -> String {
 
 /// v1 `api_queue_bump`: `back` (a path of this site) or the account's page,
 /// else JSON `{status, moved}`.
-async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
         Gate::Ok(u, f) => (u, f),
         Gate::Answer(r) => return r,
     };
@@ -669,8 +680,8 @@ async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, 
 }
 
 /// v1 `api_queue_cancel` (and its undo): back with `?<status>=<id>`.
-async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
         Gate::Ok(u, f) => (u, f),
         Gate::Answer(r) => return r,
     };
@@ -687,8 +698,8 @@ async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap
 }
 
 /// v1 `api_queue_clear`: needs `confirm=1`; back with `?cleared=N&handed=M`.
-async fn queue_clear(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f) = match gate(&s, &h, &uri, &body, false) {
+async fn queue_clear(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
         Gate::Ok(u, f) => (u, f),
         Gate::Answer(r) => return r,
     };
@@ -739,8 +750,8 @@ async fn queue_clear(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Byte
 }
 
 /// v1 `api_pref_lifo`: the settings menu's "newest first" switch.
-async fn queue_lifo(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f) = match gate(&s, &h, &uri, &body, true) {
+async fn queue_lifo(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, true) {
         Gate::Ok(u, f) => (u, f),
         Gate::Answer(r) => return r,
     };
@@ -771,10 +782,10 @@ const BACKLOG_PAGE: &str = "/atomicdb/queue/";
 /// A backlog door's caller: the account, the form, and whether it wants JSON.
 type BacklogCaller = (User, HashMap<String, String>, bool);
 
-fn backlog_gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes) -> Result<BacklogCaller, Box<Response<Body>>> {
+fn backlog_gate(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<BacklogCaller, Box<Response<Body>>> {
     let f = csrf_form(s, h, body)?;
     let wants_json = f.get("format").is_some_and(|v| v == "json");
-    match identity(s, h, uri).user {
+    match account(s, h) {
         Some(u) => Ok((u, f, wants_json)),
         None if wants_json => Err(Box::new(json_response(StatusCode::UNAUTHORIZED, serde_json::json!({"status": "sign-in"})))),
         None => Err(Box::new(redirect(StatusCode::FOUND, "/login/?next=/atomicdb/queue/%23backlog"))),
@@ -784,8 +795,8 @@ fn backlog_gate(s: &AppState, h: &HeaderMap, uri: &Uri, body: &Bytes) -> Result<
 /// v1 `backlog.api_adopt`: the box's Adopt buttons.  Back to the queue page
 /// with the outcome in the query (`?adopt=&backlog=&n=&dropped=#backlog`),
 /// or JSON with `format=json`.
-async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f, wants_json) = match backlog_gate(&s, &h, &uri, &body) {
+async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f, wants_json) = match backlog_gate(&s, &h, &body) {
         Ok(g) => g,
         Err(r) => return *r,
     };
@@ -818,8 +829,8 @@ async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Byte
 
 /// v1 `backlog.api_subscribe`: Subscribe (with a batch size, by default the
 /// backlog's middle one) and Unsubscribe; back with `?sub=&backlog=#backlog`.
-async fn queue_subscribe(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f, wants_json) = match backlog_gate(&s, &h, &uri, &body) {
+async fn queue_subscribe(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f, wants_json) = match backlog_gate(&s, &h, &body) {
         Ok(g) => g,
         Err(r) => return *r,
     };
@@ -856,8 +867,8 @@ async fn queue_subscribe(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: 
 /// v1 `notifications_page` POST: "Mark all read".  Back to `back` when it
 /// is a path of this site (else the notifications page); without `back`,
 /// JSON `{ok, seen}`.
-async fn notifications_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let (u, f) = match gate_login(&s, &h, &uri, &body, "/atomicdb/notifications/") {
+async fn notifications_post(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate_login(&s, &h, &body, "/atomicdb/notifications/") {
         Gate::Ok(u, f) => (u, f),
         Gate::Answer(r) => return r,
     };
@@ -875,8 +886,8 @@ async fn notifications_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, bod
 /// v1 `preferences.notification_settings` POST.  A field the form does not
 /// carry is left as it was; the per-machine rows are written only for
 /// machines the account is known to run; then back with `?saved=1`.
-async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, uri: Uri, body: Bytes) -> Response<Body> {
-    let u = match gate_login(&s, &h, &uri, &body, "%2Fatomicdb%2Fnotifications%2Fsettings%2F") {
+async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let u = match gate_login(&s, &h, &body, "%2Fatomicdb%2Fnotifications%2Fsettings%2F") {
         Gate::Ok(u, _) => u,
         Gate::Answer(r) => return r,
     };
@@ -1025,7 +1036,7 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
     // The backlog box offers its adopt buttons, the account's subscriptions
     // and the receipt of a click: one entry per account (and query).
     let mut r = req(&uri, q, vec![]);
-    r.user = identity(&s, &h, &uri).user;
+    r.user = account(&s, &h);
     let route = Route { kind: PageKind::Queue, render, output: Output::Html, policy: Policy::PerAccount };
     serve(&s, &h, &uri, route, r)
 }
@@ -1182,7 +1193,7 @@ async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: H
     }
     let user = user.map(|Path(u)| u).unwrap_or_default();
     // The account's own copy is cached apart from everyone else's.
-    let viewer = identity(&s, &h, &uri).user.filter(|v| !user.is_empty() && v.username == user);
+    let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
     let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy };
     let mut r = req(&uri, HashMap::new(), vec![user]);
@@ -1200,8 +1211,8 @@ async fn method() -> Response<Body> {
 }
 
 /// v1 `me/`: the signed-in account's profile, or sign in first.
-async fn me(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    match identity(&s, &h, &uri).user {
+async fn me(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
+    match account(&s, &h) {
         Some(u) => redirect(StatusCode::FOUND, &format!("/atomicdb/user/{}/", crate::format::query_value(&u.username))),
         None => redirect(StatusCode::FOUND, "/login/?next=/atomicdb/me/"),
     }
@@ -1255,7 +1266,7 @@ async fn contributor(
         }
     }
     let user = username_param(&user);
-    let viewer = identity(&s, &h, &uri).user;
+    let viewer = account(&s, &h);
     let is_self = viewer.as_ref().is_some_and(|v| v.username == user);
     // The account lookup first: building the whole contributor view on every
     // request (cache hits included) just to know it is empty cost 0.3 to
@@ -1338,7 +1349,7 @@ fn personal(s: &AppState, h: &HeaderMap, uri: &Uri, page: Page, started: Instant
 /// `notifications/settings/` (GET): the account's settings; sign in first.
 async fn account_settings(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let started = Instant::now();
-    let Some(user) = identity(&s, &h, &uri).user else {
+    let Some(user) = account(&s, &h) else {
         return redirect(StatusCode::FOUND, "/login/?next=%2Fatomicdb%2Fnotifications%2Fsettings%2F");
     };
     let saved = q.get("saved").is_some_and(|v| v == "1");
@@ -1351,7 +1362,7 @@ async fn account_settings(State(s): State<Shared>, Query(q): Query<HashMap<Strin
 /// OpenBench's index).
 async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let started = Instant::now();
-    match identity(&s, &h, &uri).user {
+    match account(&s, &h) {
         None => redirect(StatusCode::FOUND, "/login/"),
         Some(u) if !u.approver => redirect(StatusCode::FOUND, "/index/"),
         Some(_) => {
@@ -2460,6 +2471,23 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         assert!(text(r).await.contains("notif-row unseen"));
     }
+
+    /// A click inside the explorer needs the account only: it must not read
+    /// the bell's notices (an account can have millions of unseen ones).
+    #[tokio::test]
+    async fn a_click_does_not_read_the_notices() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let app = router(state(site.clone(), Arc::new(OneUser), FsPath::new("does-not-exist"), "https://example.org"));
+        let cookie = [("cookie", "sessionid=s1")];
+        let before = site.notices_read();
+        let r = get(&app, &format!("/atomicdb/nav/explore/{ROOT}/"), &cookie).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(site.notices_read(), before);
+        let r = get(&app, &format!("/atomicdb/explore/{ROOT}/"), &cookie).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(site.notices_read(), before + 1, "the whole page draws the bell once");
+    }
+
     #[test]
     fn negotiation() {
         let mut h = HeaderMap::new();

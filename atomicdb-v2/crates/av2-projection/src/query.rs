@@ -59,6 +59,10 @@ pub const HUMAN_CLOSE_WINDOW_DAYS: i64 = 7;
 pub const HUMAN_CLOSE_MAX_EVENTS: i64 = 5_000;
 // v1 `notifications.py`.
 pub const DROPDOWN_ROWS: usize = 10;
+/// The unseen count stops here: an account can have millions of unseen
+/// notices (jean_heibig, 22-Dec-2026: 8.2 million, 0.5 s for every count, and
+/// each click counted twice), and the badge says "99+" above 99.
+pub const UNSEEN_CAP: u64 = 1_000;
 pub const PAGE_ROWS: usize = 50;
 pub const BADGE_CAP: u32 = 99;
 // v1 `views.py`.
@@ -1169,14 +1173,15 @@ impl MetaReader {
     // ---------------------------------------------------- notifications
 
     /// `notifications._rows` + `unseen_count`: unseen first, newest first
-    /// inside each group.
+    /// inside each group.  The count stops at [`UNSEEN_CAP`].
     pub fn notices(&self, username: &str, limit: usize) -> Result<Notices> {
         if username.is_empty() {
             return Ok(Notices::default());
         }
         self.with(|c| {
-            let unseen: i64 =
-                c.prepare_cached("SELECT COUNT(*) FROM notification WHERE username = ?1 AND seen = 0")?.query_row([username], |r| r.get(0))?;
+            let unseen: i64 = c
+                .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM notification WHERE username = ?1 AND seen = 0 LIMIT ?2)")?
+                .query_row(params![username, UNSEEN_CAP as i64], |r| r.get(0))?;
             let rows = c
                 .prepare_cached(
                     "SELECT id, key, route, created, seen FROM notification WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
@@ -1192,6 +1197,17 @@ impl MetaReader {
                 })?
                 .collect::<Result<_>>()?;
             Ok(Notices { unseen: unseen as u64, rows })
+        })
+    }
+
+    /// Is `key` among the account's `latest` newest unseen notices?
+    pub fn unseen_at(&self, username: &str, key: &str, latest: usize) -> Result<bool> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM (SELECT key FROM notification WHERE username = ?1 AND seen = 0
+                     ORDER BY created DESC, id DESC LIMIT ?3) WHERE key = ?2)",
+            )?
+            .query_row(params![username, key, latest as i64], |r| r.get(0))
         })
     }
 

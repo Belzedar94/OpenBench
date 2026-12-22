@@ -178,6 +178,8 @@ pub struct FixtureSite {
     people: FxPeople,
     account: FxAccount,
     epoch: AtomicU64,
+    /// Times the notices were read (tests).
+    notices_read: AtomicU64,
 }
 
 impl FixtureSite {
@@ -207,6 +209,7 @@ impl FixtureSite {
             people: serde_json::from_str(PEOPLE_JSON)?,
             account: serde_json::from_str(ACCOUNT_JSON)?,
             epoch: AtomicU64::new(1),
+            notices_read: AtomicU64::new(0),
         })
     }
 
@@ -282,6 +285,13 @@ impl FixtureSite {
             at = self.positions.get(&m.key)?;
         }
         Some((steps, at.key.clone()))
+    }
+}
+
+impl FixtureSite {
+    /// How often the notices were read.
+    pub fn notices_read(&self) -> u64 {
+        self.notices_read.load(Ordering::Relaxed)
     }
 }
 
@@ -440,6 +450,7 @@ impl SiteRead for FixtureSite {
     /// The fixture has no accounts' notices: one sample, so the bell and
     /// the page have something to show.
     fn notices(&self, _user_id: i64, _username: &str, _limit: usize) -> Notices {
+        self.notices_read.fetch_add(1, Ordering::Relaxed);
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {

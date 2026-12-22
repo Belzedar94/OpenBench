@@ -1433,7 +1433,14 @@ impl SiteRead for StoreSite {
                 })
                 .collect()
         });
-        Notices { unseen: n.unseen.min(u64::from(u32::MAX)) as u32, rows }
+        Notices { unseen: n.unseen.min(u64::from(crate::read::UNSEEN_CAP)) as u32, rows }
+    }
+
+    fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
+        match &self.meta {
+            Some(m) => m.unseen_at(username, key, 50).unwrap_or(false),
+            None => self.rest(|f| f.unseen_at(user_id, username, key)),
+        }
     }
 
     /// Projection (`MetaReader::account_queue` / `anonymous_queue`) worded as

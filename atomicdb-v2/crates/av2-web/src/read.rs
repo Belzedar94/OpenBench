@@ -797,7 +797,11 @@ pub struct Notice {
     pub seen: bool,
 }
 
-/// A signed-in account's notices: the unseen count and the latest rows.
+/// The unseen count stops here ("1000+").
+pub const UNSEEN_CAP: u32 = 1_000;
+
+/// A signed-in account's notices: the unseen count (at most [`UNSEEN_CAP`])
+/// and the latest rows.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Notices {
     pub unseen: u32,
@@ -1228,6 +1232,11 @@ pub trait SiteRead: Send + Sync {
     /// The notices of account `user_id` (bell and notifications page).
     /// `limit`: the bell shows 10 rows, the notifications page 50 (v1`notifications.DROPDOWN_ROWS`, `PAGE_ROWS`).
     fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices;
+    /// Is the position among the account's 50 newest unseen notices?  Every
+    /// signed-in visit asks this, so it words no notice.
+    fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
+        self.notices(user_id, username, 50).rows.iter().any(|n| n.key == key && !n.seen)
+    }
     /// The queue page of `user` (empty for the anonymous visitors), or
     /// `None` for an account with no requests.
     fn account_queue(&self, user: &str) -> Option<AccountQueue>;

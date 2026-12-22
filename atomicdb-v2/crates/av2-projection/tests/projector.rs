@@ -192,6 +192,53 @@ fn notifications_on_landing() {
     assert_eq!(created, T0);
 }
 
+/// An account with very many unseen notices: the count stops, and a visit
+/// looks at the newest ones only.
+#[test]
+fn many_unseen_notices() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    p.conn()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+             INSERT INTO notification(username, key, route, created, seen) SELECT 'jean', 'k' || i, '', i, 0 FROM n;
+             INSERT INTO notification(username, key, route, created, seen) VALUES ('jean', 'k2990', '', 3001, 0), ('dan', 'k2990', '', 5, 0);",
+        )
+        .unwrap();
+    let read = |p: &Projector| {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("m.sqlite");
+        p.conn().execute("VACUUM INTO ?1", [db.to_str().unwrap()]).unwrap();
+        (MetaReader::open(&db).unwrap(), dir)
+    };
+    let (r, _d) = read(&p);
+    let n = r.notices("jean", 10).unwrap();
+    assert_eq!((n.unseen, n.rows.len(), n.rows[0].key.as_str()), (av2_projection::query::UNSEEN_CAP, 10, "k2990"));
+    assert_eq!(r.notices("dan", 10).unwrap().unseen, 1);
+    assert!(r.unseen_at("jean", "k2990", 50).unwrap() && r.unseen_at("jean", "k2952", 50).unwrap());
+    assert!(
+        !r.unseen_at("jean", "k2951", 50).unwrap()
+            && !r.unseen_at("jean", "nope", 50).unwrap()
+            && !r.unseen_at("nobody", "k1", 50).unwrap()
+    );
+    // A visit marks both notices of the position, and nobody else's.
+    let seen = |p: &Projector| -> Vec<(String, String)> {
+        let mut st = p.conn().prepare("SELECT username, key FROM notification WHERE seen = 1 ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let visit = |key: Option<&str>| meta(T0, MetaOp::NoticesSeen { username: "jean".into(), key: key.map(str::to_string), up_to: None });
+    apply_all(&mut p, &[vec![visit(Some("k2990"))]]);
+    assert_eq!(seen(&p), vec![("jean".to_string(), "k2990".to_string()); 2]);
+    let (r, _d) = read(&p);
+    assert!(!r.unseen_at("jean", "k2990", 50).unwrap());
+    // "Mark all read" still marks every one.
+    apply_all(&mut p, &[vec![visit(None)]]);
+    let left: Vec<String> = {
+        let mut st = p.conn().prepare("SELECT username FROM notification WHERE seen = 0").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(left, ["dan"]);
+}
+
 fn notices(p: &Projector) -> Vec<(String, String)> {
     p.conn()
         .prepare("SELECT username, key FROM notification ORDER BY username")
