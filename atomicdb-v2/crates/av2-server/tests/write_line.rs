@@ -214,3 +214,78 @@ fn another_move_order_checks_the_value_before_it_counts() {
     assert_eq!((with.0, with.1), (Some(700), 1));
     assert_eq!(without.2, with.2, "the unchecked value moves nothing");
 }
+
+/// `AV2_WRITE_LINES_HALF`, and the switch that needs no restart.
+#[test]
+fn the_trial_takes_half_and_can_be_stopped() {
+    use av2_server::line_trial::{LineTrial, in_half};
+    let env = |below: &'static str, half: &'static str| {
+        LineTrial::from_env(&move |k| match k {
+            "AV2_WRITE_LINES_BELOW" => Some(below.to_string()),
+            "AV2_WRITE_LINES_HALF" => Some(half.to_string()),
+            _ => None,
+        })
+    };
+    assert!(LineTrial::from_env(&|_| None).unwrap().is_none());
+    assert!(env(" ", "1").unwrap().is_none(), "empty is off");
+    assert!(env("not a fen", "1").is_err());
+    // The FEN as the site shows it, with other counters: the same position.
+    let f6 = "rnbqkbnr/ppppp1pp/5p2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0";
+    let key = NewPosition::from_fen(&format!("{f6} 1")).unwrap().key;
+    assert_eq!(key.to_string(), "8352fea64a2934e866d26babebc69423a6d8996d79a280e9503afdaee417d282");
+    let half = env("rnbqkbnr/ppppp1pp/5p2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2", "1").unwrap().unwrap();
+    assert_eq!(half.below, key.fingerprint());
+    let all = env("rnbqkbnr/ppppp1pp/5p2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2", "").unwrap().unwrap();
+    let keys: Vec<_> = (0..64u8).map(|i| av2_model::Key([i; 32])).collect();
+    for k in &keys {
+        let hex = k.to_string();
+        assert_eq!(in_half(k), "02468ace".contains(&hex[23..24]), "{hex}");
+        assert_eq!((half.takes(k), all.takes(k)), (in_half(k), true));
+    }
+    assert_eq!(keys.iter().filter(|k| half.takes(k)).count(), 32);
+    assert_eq!(all.admin("").unwrap()["on"], true, "asking changes nothing");
+    assert_eq!(all.admin("on=0").unwrap()["on"], false);
+    assert!(!all.takes(&keys[0]));
+    assert!(all.admin("on=yes").is_err());
+    assert_eq!(all.admin("on=1").unwrap()["on"], true);
+    assert!(all.takes(&keys[0]));
+}
+
+/// The production lander: it prepares the line only for a search the trial
+/// takes, of its position or of one below it.
+#[test]
+fn the_lander_prepares_the_line_of_the_searches_in_the_trial() {
+    use av2_server::landing::Lander;
+    use av2_server::line_trial::{LineTrial, in_half};
+    use av2_server::{Service, ServiceConfig};
+    let d = tempfile::tempdir().unwrap();
+    let cfg = av2_store::Config {
+        durable: false,
+        background_checkpoint: false,
+        prealloc: false,
+        initial_positions: 4096,
+        shard_bits: 2,
+        ..Default::default()
+    };
+    let store = av2_store::Store::create(d.path(), cfg).unwrap();
+    let svc = Service::start(store, PipelineRules::with_defaults(PosId(0)), ServiceConfig::default()).unwrap();
+    let start = NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
+    let below = start.key.fingerprint();
+    let half = in_half(&start.key);
+    svc.submit_wait(PipelineInput::Door(Box::new(Door::Create { now: 1, new: start, campaign: None, moves: Vec::new() }))).unwrap();
+    let elsewhere = NewPosition::from_fen("4k3/8/8/8/8/8/8/4K2Q w - - 0 1").unwrap().key.fingerprint();
+    let mut lander = Lander::new(svc.reader());
+    let s = Search { lines: vec![line(&LINE, 700, 40)], nodes: 128_000_000, elapsed: 10.0, ..Default::default() };
+    let mut has = |t: Option<LineTrial>| {
+        lander.line_trial = t.map(std::sync::Arc::new);
+        lander.prepare(PosId(0), &s, &TaskContext::default(), 5).unwrap().line.is_some()
+    };
+    assert!(!has(None));
+    assert!(has(Some(LineTrial::new(below, false))));
+    assert_eq!(has(Some(LineTrial::new(below, true))), half);
+    assert!(!has(Some(LineTrial::new(elsewhere, false))), "that position is not in the tree");
+    let off = LineTrial::new(below, false);
+    off.admin("on=0").unwrap();
+    assert!(!has(Some(off)));
+    drop(svc.shutdown());
+}

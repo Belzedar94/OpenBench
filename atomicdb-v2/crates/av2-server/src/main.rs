@@ -1481,16 +1481,20 @@ mod api_main {
             }
             // A search writes the positions of its best line (MoKy's idea,
             // approved by jean, 22-Dec-2026, as a trial below one position):
-            // off unless `AV2_WRITE_LINES_BELOW` names that position's FEN.
-            if let Ok(fen) = std::env::var("AV2_WRITE_LINES_BELOW")
-                && !fen.trim().is_empty()
-            {
-                match av2_expand::NewPosition::from_fen(fen.trim()) {
-                    Ok(p) => lander.lines_below = Some(p.key.fingerprint()),
-                    Err(e) => eprintln!("av2-server: AV2_WRITE_LINES_BELOW ignored: {e}"),
-                }
+            // off unless `AV2_WRITE_LINES_BELOW` names that position's FEN
+            // (`line_trial.rs`).
+            match av2_server::line_trial::LineTrial::from_env(&|k| std::env::var(k).ok()) {
+                Ok(t) => lander.line_trial = t.map(Arc::new),
+                Err(e) => eprintln!("av2-server: ignored: {e}"),
             }
-            eprintln!("av2-server: searches write the positions of their line: {}", lander.lines_below.is_some());
+            eprintln!(
+                "av2-server: searches write the positions of their line: {}, half of them: {}",
+                lander.line_trial.is_some(),
+                lander.line_trial.as_ref().is_some_and(|t| t.half)
+            );
+            if let Some(t) = lander.line_trial.clone() {
+                svc.add_admin("/admin/write-lines", Box::new(move |q: &str| t.admin(q)));
+            }
             // `--tb-trusted` adds to the people tables' staff and TB-trusted.
             let (trusted, people_tb) = (st.tb_trusted.clone(), lander.tb_trusted.clone());
             lander.tb_trusted = Arc::new(move |u: &str| trusted.contains(u) || people_tb(u));

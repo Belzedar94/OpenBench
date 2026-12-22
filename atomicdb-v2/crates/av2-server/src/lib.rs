@@ -20,6 +20,7 @@ pub mod follow;
 pub mod http;
 pub mod ladder_backfill;
 pub mod landing;
+pub mod line_trial;
 pub mod maintenance;
 pub mod measure;
 pub mod metrics;
