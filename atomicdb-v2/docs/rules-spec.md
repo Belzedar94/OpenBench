@@ -836,6 +836,13 @@ nodes that support it, or `PROVEN_QUALITY` = 2^60 for an exact value).
 - **History.** #62.
 - **Ordering.** Read side only.
 
+### BKD-3.5 A Black position with every reply searched is no floor (v2 only)
+- **Statement.** An UNKNOWN position with Black to move, `nodes_invested` 0, `expanded`, whose every child is decided or has `nodes_invested > 0`, counts as searched: BKD-3.3 and BKD-3.4 do not refuse its value, and BKD-11.1 buys it no search. A visit that finds such a position's value unchanged wakes its parents (the last reply's search can complete the list without moving the value). BKD-11.3 (repetitions) still buys.
+- **Code.** `backed::replies_searched`, `backed::settle_floors`; `ascent::backup_backed_evals`; `purchase::queue_quality_convergence`; `av2-view/src/moves.rs`. Switch `config::replies_searched` (server: `AV2_REPLIES_SEARCHED=0` turns it off).
+- **Tests.** `av2-rules/tests/replies_searched.rs`, `replies_searched_off.rs`.
+- **Determinism.** None.
+- **History.** jean, 22-Dec-2026: "as soon as all replies are searched, take the value from them". No v1 original.
+
 ### BKD-4.1 The showcase bound
 - **Statement.** `_showcase_bound(last_analysis)`: with two or more current lines (excluding `prior_pass`), the `eval_cp` of the **last** current line when it is an int; otherwise none (one line is the node's own eval; a mate line without `eval_cp` bounds nothing). It certifies that no move outside the showcase is better for the mover than that number.
 - **Code.** `atomicdb/ingest.py:_showcase_bound:3150`.

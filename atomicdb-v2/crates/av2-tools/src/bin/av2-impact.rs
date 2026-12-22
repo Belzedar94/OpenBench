@@ -110,6 +110,8 @@ fn main() {
     av2_rules::config::set_leftover_cap(std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true));
     // The same for the walked-value rule (BKD-1.4): `AV2_WALKED_ONE_PLY=0`.
     av2_rules::config::set_walked_one_ply(std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true));
+    // And for the searched-replies rule (BKD-3.5): `AV2_REPLIES_SEARCHED=0`.
+    av2_rules::config::set_replies_searched(std::env::var("AV2_REPLIES_SEARCHED").map(|v| v.trim() != "0").unwrap_or(true));
     // And for the line rule (BKD-1.5): `AV2_LINE_STANDS=0`.
     av2_rules::config::set_line_stands(std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true));
     let db = a.path("db");

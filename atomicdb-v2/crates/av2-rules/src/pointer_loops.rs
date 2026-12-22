@@ -168,6 +168,7 @@ pub fn region_children(
             let ext = Ext { nodes_invested: row.nodes_invested, backed_nodes: d.quality, ..Ext::default() };
             *k = child_contribution_with(k.mv, k.id, &core, &ext, echo_plies);
         }
+        crate::backed::settle_floors(g, m, &mut kids);
         if !kids.is_empty() {
             out.insert(m, kids);
         }
@@ -316,7 +317,8 @@ pub fn loop_at_best_exit(
             c.plies = v.plies;
             c.spine = v.mv;
             let r = &rows[&key].0;
-            c.floor = is_floor(r.core.status(), r.nodes_invested, if v.mv.is_none() { None } else { v.value });
+            c.floor = is_floor(r.core.status(), r.nodes_invested, if v.mv.is_none() { None } else { v.value })
+                && !crate::backed::replies_searched(g, key);
             c.returns = true;
             c
         };

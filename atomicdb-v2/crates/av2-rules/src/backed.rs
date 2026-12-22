@@ -8,7 +8,9 @@
 //!   (`lines_stand`, `config::line_stands`, jean 20-Dec-2026)
 //! - BKD-2 comparisons (`conv::better_for_mover`, the quality tolerance)
 //! - BKD-3 floors (`is_floor`, `_showcase_lines`, `_beats_certificate`,
-//!   `refuses_floor`)
+//!   `refuses_floor`), and BKD-3.5, v2 only: a Black position whose every
+//!   reply is searched is no floor (`replies_searched`,
+//!   `config::replies_searched`, jean 22-Dec-2026)
 //! - BKD-4 coverage (`_showcase_bound`, `coverage_is_partial`, bounded and
 //!   complete), and BKD-4.4, v2 only: math_god's leftover-replies cap
 //!   (`leftover_capped`, poll 16-Dec-2026)
@@ -164,7 +166,54 @@ pub fn children_of_with(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::E
     if crate::config::line_stands() {
         lines_stand(g, id, &exts, &mut kids);
     }
+    settle_floors(g, id, &mut kids);
     kids
+}
+
+// ---------------------------------------------------------------- BKD-3.5
+
+/// BKD-3.5 (v2 only; jean, 22-Dec-2026): is `id` an open position with Black
+/// to move that nobody searched, whose every legal reply is in the tree
+/// (`expanded`) and either decided or searched itself?  Its value is then the
+/// best of a complete, searched list of replies, not a floor.  Always false
+/// with the rule off ([`crate::config::replies_searched`]).
+///
+/// It reads every reply's row: ask it only where the answer matters.
+pub fn replies_searched(g: &dyn GraphRead, id: PosId) -> bool {
+    if !crate::config::replies_searched() {
+        return false;
+    }
+    let core = g.core(id);
+    if stm_white(&core) || core.status() != Status::Unknown || !core.expanded() {
+        return false;
+    }
+    let invested = |p: PosId| g.ext(p).map(|e| e.nodes_invested).unwrap_or(0);
+    if invested(id) != 0 {
+        return false;
+    }
+    let mut replies = Vec::new();
+    g.children(id, &mut replies);
+    !replies.is_empty() && replies.iter().all(|e| status_eval(g.core(e.child).status()).is_some() || invested(e.child) > 0)
+}
+
+/// BKD-3.5 on the children of `parent`: those whose replies are all searched
+/// ([`replies_searched`]) are no floors.  Only a floor that beats the
+/// parent's bound is looked into, the only case BKD-3.3 would hold back.
+pub fn settle_floors(g: &dyn GraphRead, parent: PosId, kids: &mut [ChildValue]) {
+    if !crate::config::replies_searched() || !kids.iter().any(|c| c.floor) || !stm_white(&g.core(parent)) {
+        return;
+    }
+    let Some(ext) = g.ext(parent).filter(|x| !x.analysis.is_none()) else { return };
+    let bound = match av2_model::record::derived::bound_of(ext.showcase_word) {
+        Some(None) => return,
+        Some(bound) => bound,
+        None => None, // not derived: look into every floor
+    };
+    for c in kids.iter_mut().filter(|c| c.floor) {
+        if bound.is_none_or(|b| c.value.is_some_and(|v| better_for_mover(v, b, true))) && replies_searched(g, c.id) {
+            c.floor = false;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- BKD-1.5

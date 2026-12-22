@@ -139,6 +139,10 @@ example.</figcaption>
 <li>So an unsearched move outside those lines is not taken at a number that
   beats them: the position stands on its other moves, and an analysis of that
   move is queued to settle it.</li>
+<li>A position with Black to move needs no search of its own once
+  <strong>every</strong> legal reply is in the tree and is searched or proven
+  (approved on 22 Dec 2026). Its value, Black's best reply, is used at once,
+  and no analysis of that position is queued to settle it.</li>
 <li>A move an engine did search always backs up. A move that heads one of the
   lines refines its line as before. A position with fewer than two lines still
   shows what a walked line leads to.</li>
