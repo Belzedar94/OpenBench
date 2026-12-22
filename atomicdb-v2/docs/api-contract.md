@@ -109,7 +109,8 @@ From `/etc/nginx/sites-enabled/openbench` on production:
 |---|---|---|---|---|---|
 | `atomicdb_api` | client IP | 10 r/s | 100, `nodelay` | `^/atomicdb/api/(query\|principal-variations\|backed-source\|request\|request-children\|live-request\|frontier\|my-queue\|my-workers\|queue-bump\|queue-cancel\|map\|roots)(/\|$)` | **429**, `application/json`, `Retry-After: 2`, body `{"status":"rate-limited","detail":"Too many requests from this address. The API allows 10 requests/second (bursts up to 100). Wait a moment and retry."}` followed by a newline |
 | `crawlers` | User-Agent class (`meta`, `crawler`, else none) | 6 r/m | 12 | `^/atomicdb/(goto\|explore\|lite\|backed-source\|proven-line-end)/` (pages, not the API) | 429 HTML "AtomicDB is busy", `Retry-After: 10`, `Cache-Control: no-store` |
-| `tree_anon` | one bucket for every request without `sessionid` | 4 r/s | 12 | same page locations | same |
+| `tree_known` | one bucket for every request without `sessionid` that has the cookie `adb_ok=1` (browsers get it from the scripts bundle or the 429 page) | 20 r/s | 80 | same page locations | same |
+| `tree_new` | one bucket for every request with neither cookie | 2 r/s | 5 | same page locations | same; the page sets the cookie and reloads itself after 2 s |
 
 The worker protocol (`api/lease`, `api/heartbeat`, `api/submit`,
 `api/release`, `api/solve/*`) matches none of these and is **not rate
