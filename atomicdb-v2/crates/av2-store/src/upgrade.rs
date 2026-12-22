@@ -17,7 +17,7 @@
 //! `ctl` says the new format; a run that finds the marker finishes the
 //! remaining steps (they do not depend on the old format).
 
-use crate::layout::{C_EXTS, C_FORMAT, C_MAGIC, FORMAT_NO_CLAIMS, FORMAT_VERSION, MAGIC};
+use crate::layout::{C_EXTS, C_FORMAT, C_MAGIC, FORMAT_NO_CLAIMS, FORMAT_PACKED, FORMAT_VERSION, MAGIC};
 use crate::store::{Config, Store};
 use crate::{Result, StoreError};
 use std::fs::{File, OpenOptions};
@@ -63,15 +63,16 @@ pub(crate) fn upgrade(dir: &Path, cfg: &Config) -> Result<u64> {
     let marker = g.join("upgrade-ext");
     let tmp = g.join("ext.col.new");
     let found = ctl_u64(&ctl, C_FORMAT)?;
-    // Format 6 (claims on edges) has format 5's ext record.
-    if (found == FORMAT_NO_CLAIMS || found == FORMAT_VERSION) && !marker.exists() {
+    // Formats 6 (claims on edges) and 7 (packed blobs) have format 5's ext record.
+    let current = matches!(found, FORMAT_NO_CLAIMS | FORMAT_VERSION | FORMAT_PACKED);
+    if current && !marker.exists() {
         return Ok(found);
     }
     if ctl_u64(&ctl, C_MAGIC)? != MAGIC {
         return Err(StoreError::Corrupt(format!("{} is not an AtomicDB v2 graph", g.display())));
     }
     let old = ext_size(found);
-    if old.is_none() && found != FORMAT_NO_CLAIMS && found != FORMAT_VERSION {
+    if old.is_none() && !current {
         return Err(StoreError::Corrupt(format!("graph format {found}: no upgrade path to {FORMAT_NO_CLAIMS}")));
     }
     if let (Some(old), false) = (old, marker.exists()) {

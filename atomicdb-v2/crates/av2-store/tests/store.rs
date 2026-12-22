@@ -765,3 +765,96 @@ fn a_format_5_graph_takes_claims_and_the_mode_switches_every_reader() {
         assert_eq!(v.claim(p, m2), Some(300));
     });
 }
+
+/// An analysis, its summaries and a won line on a position, and a text that
+/// does not pack.
+fn step_text(g: &mut dyn GraphWrite, seq: u64) {
+    let id = PosId(seq % g.len());
+    let mut e = g.ext(id).unwrap_or_default();
+    let raw = format!(
+        "info depth 30 seldepth 41 multipv 1 score cp {seq} nodes 128000000 nps 900000 hashfull 9 tbhits 0 time 142222 pv e2e4 e7e5"
+    );
+    let analysis = format!(r#"[{{"_budget":128000000,"eval_cp":{seq},"mate":null,"move":"e2e4","pv":["e2e4","e7e5"],"raw":"{raw}"}}]"#);
+    e.analysis = g.put_blob(analysis.as_bytes()).unwrap();
+    assert_eq!(g.blob(e.analysis).unwrap(), analysis.as_bytes(), "read back inside its own batch");
+    e.passes = g.put_blob(format!("[{{\"seq\": {seq}}}]").as_bytes()).unwrap();
+    e.won_line = g.put_blob(b"e2e4 e7e5 g1f3 g8f6").unwrap();
+    g.put_ext(id, e).unwrap();
+}
+
+/// Packed blobs (format 7): the content is the model's whether packing is on
+/// or off, through reopens, pipelined commits, replays, claims and a backup.
+#[test]
+fn packed_blobs_match_the_model_across_reopens_and_pipelining() {
+    use av2_store::layout::{C_FORMAT, FORMAT_PACKED};
+    let ctl = |s: &Store, off| s.reader().read(|v| v.counter(off));
+    let cfg = |pack_blobs| Config { pack_blobs, ..small_cfg(false) };
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Store::create(d.path(), cfg(false)).unwrap();
+    let mut m = MemGraph::new();
+    let work = |g: &mut dyn GraphWrite, seq: u64| {
+        random_batch(g, &mut batch_rng(seq), size_of(seq)).unwrap();
+        step_text(g, seq);
+        // The first claims come after the first packed blobs: they must not
+        // take the format back to 6.
+        if seq > 150 {
+            random_claims(g, &mut batch_rng(seq ^ 0xC1A1), claims_k(seq)).unwrap();
+        }
+    };
+    let mut on = false;
+    let mut seq = 0;
+    for round in 0..6u64 {
+        for _ in 0..25 {
+            // Two commits in flight, the second built on the first.
+            seq += 1;
+            let mut a = s.batch();
+            work(&mut a, seq);
+            let f = s.commit_start(a, &[]).unwrap();
+            let mut b = s.batch_after(&f);
+            work(&mut b, seq + 1);
+            s.commit_finish(f).unwrap();
+            seq += 1;
+            s.commit(b, &[]).unwrap();
+            for q in [seq - 1, seq] {
+                m.seq = q;
+                work(&mut m, q);
+            }
+        }
+        assert_eq!(store_digest(&s), model_digest(&m), "round {round}, packing {on}");
+        assert_eq!(ctl(&s, C_FORMAT) == FORMAT_PACKED, round > 0, "format 7 from the first packed blob on");
+        // On and off in turn, each time over a log to replay.
+        on = !on;
+        drop(s);
+        s = Store::open(d.path(), cfg(on)).unwrap();
+        assert_eq!(store_digest(&s), model_digest(&m), "after the reopen of round {round}");
+    }
+    let to = tempfile::tempdir().unwrap();
+    let copy = to.path().join("copy");
+    s.backup(&copy).unwrap();
+    s.close().unwrap();
+    let c = Store::open(&copy, cfg(false)).unwrap();
+    assert_eq!(store_digest(&c), model_digest(&m), "a copy opens and reads the same");
+    assert_eq!(ctl(&c, C_FORMAT), FORMAT_PACKED);
+}
+
+/// The same analyses take less than a third of the room.
+#[test]
+fn packed_blobs_take_less_room() {
+    use av2_store::layout::C_BLOB_TAIL;
+    let size = |pack_blobs| {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::create(d.path(), Config { pack_blobs, ..small_cfg(false) }).unwrap();
+        let mut b = s.batch();
+        random_batch(&mut b, &mut batch_rng(1), 10).unwrap();
+        s.commit(b, &[]).unwrap();
+        let before = s.reader().read(|v| v.counter(C_BLOB_TAIL));
+        for seq in 2..=50 {
+            let mut b = s.batch();
+            step_text(&mut b, seq);
+            s.commit(b, &[]).unwrap();
+        }
+        s.reader().read(|v| v.counter(C_BLOB_TAIL)) - before
+    };
+    let (plain, packed) = (size(false), size(true));
+    assert!(packed * 3 < plain, "{packed} of {plain}");
+}

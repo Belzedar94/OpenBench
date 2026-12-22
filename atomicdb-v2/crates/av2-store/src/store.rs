@@ -39,6 +39,11 @@ pub struct Config {
     pub archive: Archive,
     /// Key-map shards = 2^shard_bits (fixed at creation).
     pub shard_bits: u32,
+    /// Write analyses packed (`blobcodec`).  Packed blobs are read whatever
+    /// this says; the first one written makes the graph format 7, which
+    /// builds without `blobcodec` (the release of 23-Dec-2026 included) do
+    /// not open.
+    pub pack_blobs: bool,
     /// Capacity reserved at creation, in positions (files grow on demand).
     pub initial_positions: u64,
     /// Compact the key map once its garbage reaches its live size and at
@@ -67,6 +72,7 @@ impl Default for Config {
             manifest_every: 1,
             archive: Archive::Facts,
             shard_bits: 12,
+            pack_blobs: false,
             initial_positions: 1 << 20,
             km_compact_min: 64 << 20,
             archive_zstd_level: 3,
@@ -850,9 +856,10 @@ impl Store {
         if maps.ctl(C_MAGIC) != MAGIC {
             return Err(StoreError::Corrupt(format!("{} is not an AtomicDB v2 graph", g.display())));
         }
-        // A format-5 graph is a format-6 graph without claims (layout.rs).
+        // A format-5 graph is a format-6 graph without claims, a format-7
+        // graph one with packed blobs (layout.rs).
         let found = maps.ctl(C_FORMAT);
-        if found != format && !(format == FORMAT_VERSION && found == FORMAT_NO_CLAIMS) {
+        if found != format && !(format == FORMAT_VERSION && matches!(found, FORMAT_NO_CLAIMS | FORMAT_PACKED)) {
             return Err(StoreError::Corrupt(format!("graph format {found} (this build reads {format})")));
         }
         let manifest = Manifest::read(&g.join("manifest"))?.unwrap_or_else(Manifest::empty);
@@ -1011,6 +1018,7 @@ impl Store {
     /// A new overlay on the committed state.
     pub fn batch(&self) -> Batch {
         let mut b = Batch::new(self.sh.maps.load_full(), self.sh.cfg.km_compact_min);
+        b.pack_blobs = self.sh.cfg.pack_blobs;
         b.can_compact = self.can_compact();
         b
     }
@@ -1108,6 +1116,7 @@ impl Store {
     /// An overlay for the next batch while `f` is in flight.
     pub fn batch_after(&self, f: &InFlight) -> Batch {
         let mut b = Batch::new_after(f.batch.clone(), self.sh.maps.load_full(), self.sh.cfg.km_compact_min);
+        b.pack_blobs = self.sh.cfg.pack_blobs;
         b.can_compact = self.can_compact();
         b
     }

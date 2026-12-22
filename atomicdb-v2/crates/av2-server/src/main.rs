@@ -58,6 +58,7 @@
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
+//!   AV2_PACK_BLOBS=1                       (write analyses packed; older builds then refuse the store)
 //!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
@@ -183,9 +184,13 @@ fn main() {
         // backups do not carry them.  At every checkpoint they re-read about
         // 21 GB of changed chunks, 12 TB in 58 hours (22-Dec-2026).
         manifest_every: std::env::var("AV2_MANIFEST_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MANIFEST_EVERY),
+        // Off until a release that reads packed text has run for a while:
+        // after the first packed write an older build cannot open the graph.
+        pack_blobs: std::env::var("AV2_PACK_BLOBS").is_ok_and(|v| v.trim() == "1"),
         ..Config::default()
     };
     eprintln!("av2-server: page checksums every {} checkpoints (0: never)", cfg.manifest_every);
+    eprintln!("av2-server: new analyses are written packed: {}", cfg.pack_blobs);
     let fresh = flag("--create") && !db.join("graph").join("ctl").exists();
     #[allow(unused_mut)]
     let mut store = if fresh { Store::create(&db, cfg) } else { Store::open(&db, cfg) }.unwrap_or_else(|e| {

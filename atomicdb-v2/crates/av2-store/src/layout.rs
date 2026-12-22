@@ -17,6 +17,10 @@ pub const MAGIC: u64 = 0x4850_4152_4732_5641;
 pub const FORMAT_VERSION: u64 = 6;
 /// The ext layout's format, read as a format-6 graph without claims.
 pub const FORMAT_NO_CLAIMS: u64 = 5;
+/// 7: a format 5 or 6 graph with packed blobs (`blobcodec`).  It becomes 7
+/// with the first frame that writes one (`Config::pack_blobs`), so that a
+/// build that cannot read them refuses the graph instead of missing text.
+pub const FORMAT_PACKED: u64 = 7;
 
 pub type FileId = u8;
 pub const F_CTL: FileId = 0;
