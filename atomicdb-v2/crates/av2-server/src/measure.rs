@@ -298,10 +298,12 @@ impl GraphReads for Reader {
 /// pieces may come from different snapshots: these are display numbers, and
 /// with a graph that did not move between them they are the one-pass ones.
 pub fn proof_headline(reader: &Reader, proofs: &SharedProofs) -> ProofHeadline {
-    proof_headline_by(reader, proofs, FRONTIER_SLICE)
+    proof_headline_by(reader, proofs, FRONTIER_SLICE, frontier::PROOF_FRONTIER_SCAN)
 }
 
-pub fn proof_headline_by<R: GraphReads + ?Sized>(reads: &R, proofs: &SharedProofs, slice: usize) -> ProofHeadline {
+/// [`proof_headline`] with `slice` candidates per graph read and the
+/// statistics over the best `limit` rows.
+pub fn proof_headline_by<R: GraphReads + ?Sized>(reads: &R, proofs: &SharedProofs, slice: usize, limit: usize) -> ProofHeadline {
     let (root_pn, root_dn, todo) = {
         let p = proofs.read().unwrap_or_else(|e| e.into_inner());
         let (root_pn, root_dn) = reads.read_graph(&mut |v| p.headline_numbers(v));
@@ -309,19 +311,29 @@ pub fn proof_headline_by<R: GraphReads + ?Sized>(reads: &R, proofs: &SharedProof
             av2_proof::campaign::headline_campaign(&p.campaigns).and_then(|c| p.table(c.id).map(|t| (c.goal, frontier::dn_candidates(t))));
         (root_pn, root_dn, todo)
     };
-    let frontier = todo.map(|(goal, c)| {
+    let frontier = todo.map(|(goal, mut c)| {
         let slice = slice.max(1);
-        let mut scan = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+        // Lowest `pn` first, and stop when no later row can be among the ones
+        // the statistics keep: reading the node and the FEN of every open row
+        // was 130 GB of disk an hour (22-Dec-2026, 15 M rows for 20,000 kept).
+        c.sort();
+        let mut scan = frontier::DnScan::new(limit);
+        let mut read = 0;
         for part in c.finite.chunks(slice) {
+            if scan.worst_kept().is_some_and(|w| part[0].1 > w) {
+                break;
+            }
+            read += part.len();
             scan.merge(reads.read_graph(&mut |v| {
-                let mut s = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+                let mut s = frontier::DnScan::new(limit);
                 s.add_finite(&ByKey(v), part);
                 s
             }));
         }
+        eprintln!("av2-measure: frontier statistics read {read} of {} open rows", c.finite.len());
         for part in c.impossible.chunks(slice) {
             scan.merge(reads.read_graph(&mut |v| {
-                let mut s = frontier::DnScan::new(frontier::PROOF_FRONTIER_SCAN);
+                let mut s = frontier::DnScan::new(limit);
                 s.add_impossible(&ByKey(v), part);
                 s
             }));
@@ -913,7 +925,7 @@ mod tests {
     fn the_proof_headline_scans_the_graph_without_the_proofs_lock() {
         let (g, proofs) = proof_fixture(300);
         let probe = Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) };
-        let h = proof_headline_by(&probe, &proofs, 16);
+        let h = proof_headline_by(&probe, &proofs, 16, frontier::PROOF_FRONTIER_SCAN);
         let locked = probe.locked.into_inner();
         assert!(locked.len() > 10, "{locked:?}");
         assert!(locked[0], "the root numbers are read under the lock");
@@ -927,8 +939,32 @@ mod tests {
         assert_eq!((h.root_pn, h.root_dn), (pn, dn));
         // One read or many: the same numbers.
         drop(p);
-        let whole = proof_headline_by(&Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) }, &proofs, usize::MAX);
+        let whole = proof_headline_by(
+            &Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) },
+            &proofs,
+            usize::MAX,
+            frontier::PROOF_FRONTIER_SCAN,
+        );
         assert_eq!(whole, h);
+    }
+
+    /// The scan stops once no row left can be kept, and the numbers are still
+    /// the one-pass ones, ties in `pn` included (they go by the key).
+    #[test]
+    fn the_headline_scan_stops_early_with_the_same_numbers() {
+        let (g, proofs) = proof_fixture(5000);
+        let reads = |limit: usize| {
+            let probe = Probe { g: &g, proofs: &proofs, locked: RefCell::new(Vec::new()) };
+            let h = proof_headline_by(&probe, &proofs, 16, limit);
+            assert_eq!(h.frontier, Some(one_pass(&g, &proofs.read().unwrap(), limit)), "limit {limit}");
+            probe.locked.into_inner().len()
+        };
+        let all = reads(usize::MAX);
+        for limit in [0, 1, 5, 100, 400, 1000, 2500, frontier::PROOF_FRONTIER_SCAN] {
+            let n = reads(limit);
+            assert!(n <= all, "limit {limit}: {n} reads of {all}");
+            assert!(limit > 400 || n < all / 2, "limit {limit}: {n} reads of {all}");
+        }
     }
 
     /// The scan in pieces keeps the best `limit` rows, the rows one pass

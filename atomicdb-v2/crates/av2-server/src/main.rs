@@ -57,6 +57,7 @@
 //!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
+//!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
 //!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
@@ -64,6 +65,10 @@
 #[cfg(feature = "mimalloc-override")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Checkpoints between two passes of the page checksums (a checkpoint is
+/// about 6 minutes in production: once a day).
+const MANIFEST_EVERY: u64 = 240;
 
 use av2_server::pipeline::{PipelineInput, PipelineRules};
 use av2_server::stub::{StubInput, StubRules};
@@ -174,8 +179,13 @@ fn main() {
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).
         fsync_delay: Duration::from_secs_f64(arg("--fsync-delay-ms").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 1e3),
+        // The page checksums are for a scrub of this store (`av2-check`);
+        // backups do not carry them.  At every checkpoint they re-read about
+        // 21 GB of changed chunks, 12 TB in 58 hours (22-Dec-2026).
+        manifest_every: std::env::var("AV2_MANIFEST_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MANIFEST_EVERY),
         ..Config::default()
     };
+    eprintln!("av2-server: page checksums every {} checkpoints (0: never)", cfg.manifest_every);
     let fresh = flag("--create") && !db.join("graph").join("ctl").exists();
     #[allow(unused_mut)]
     let mut store = if fresh { Store::create(&db, cfg) } else { Store::open(&db, cfg) }.unwrap_or_else(|e| {
