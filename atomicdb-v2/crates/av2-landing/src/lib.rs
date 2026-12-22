@@ -25,6 +25,7 @@
 pub mod apply;
 pub mod claims;
 pub mod landing;
+pub mod line;
 pub mod link;
 pub mod payload;
 pub mod prepare;

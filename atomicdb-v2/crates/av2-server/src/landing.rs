@@ -67,11 +67,26 @@ pub struct Lander {
     /// Accounts believed beyond the server's tables (TB-2.2).
     pub tb_trusted: Trust,
     pub budget: ProofBudget,
+    /// Searches of this position and below also write the positions of their
+    /// best line (`av2_landing::line`; `AV2_WRITE_LINES_BELOW=<fen>`).
+    /// `None`: no search does.
+    pub lines_below: Option<av2_model::Fingerprint>,
 }
+
+/// How many ancestors [`Lander`] looks at to place a search below
+/// [`Lander::lines_below`]; a position that needs more is left out.
+pub const LINES_BELOW_LIMIT: usize = 512;
 
 impl Lander {
     pub fn new(reader: Reader) -> Lander {
-        Lander { reader, tables: None, trust: Arc::new(|_| false), tb_trusted: Arc::new(|_| false), budget: ProofBudget::Default }
+        Lander {
+            reader,
+            tables: None,
+            trust: Arc::new(|_| false),
+            tb_trusted: Arc::new(|_| false),
+            budget: ProofBudget::Default,
+            lines_below: None,
+        }
     }
 
     /// Answer trust from the writer's people tables (REV-2.1
@@ -106,7 +121,25 @@ impl Lander {
             recorded_tb: None,
             now: micros(now),
         };
-        prepare_from(&snap, search, task, &ctx)
+        let mut p = prepare_from(&snap, search, task, &ctx)?;
+        if self.writes_line(pos) {
+            p.line = av2_landing::line::prepare_line(&p).map_err(|e| PrepareError::Chess(e.to_string()))?.map(Box::new);
+        }
+        Ok(p)
+    }
+
+    /// Whether a search of `pos` writes its line ([`Lander::lines_below`]).
+    /// One short read per ancestor, none inside another.
+    fn writes_line(&self, pos: PosId) -> bool {
+        use av2_model::GraphRead;
+        let Some(root) = self.lines_below.and_then(|fp| self.reader.read(|v| v.lookup(&fp))) else { return false };
+        av2_landing::line::is_below(pos, root, LINES_BELOW_LIMIT, |p| {
+            self.reader.read(|v| {
+                let mut out = Vec::new();
+                v.parents(p, &mut out);
+                out
+            })
+        })
     }
 
     /// Prepare an accepted claim.
