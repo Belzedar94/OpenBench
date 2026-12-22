@@ -163,6 +163,10 @@ fn main() {
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
     }
+    if let Some(p) = a.get("below-keys") {
+        let root = a.get("below-root").unwrap_or_else(|| die("--below-keys needs --below-root KEY"));
+        below_keys(&v, p, root, a.n("below-limit", 512) as usize, &out);
+    }
     if a.flag("no-stale") {
         return;
     }
@@ -1205,6 +1209,54 @@ fn census(v: &View, cap: u64, secs: u64, out: &Option<std::path::PathBuf>) {
             "levels": levels, "secs": t0.elapsed().as_secs()})
         .to_string(),
     );
+}
+
+/// `--below-keys FILE --below-root KEY` [`--below-limit 512`] (lines of
+/// `label<TAB>key`): per label and side to move, how many of those positions
+/// are below the root, with the walk the line trial uses
+/// (`av2_landing::line::is_below`: first parents first, up to the limit).
+/// `gave up` counts the positions whose ancestors did not fit in the limit.
+fn below_keys(v: &View, path: &str, root: &str, limit: usize, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    let find = |k: &str| Key::from_hex(k.trim()).ok().and_then(|k| v.lookup(&k.fingerprint()));
+    let root = find(root).unwrap_or_else(|| die("--below-root is not in the graph"));
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
+    let mut counts: BTreeMap<String, BTreeMap<&str, u64>> = BTreeMap::new();
+    let mut parents = Vec::new();
+    for l in text.lines() {
+        let Some((label, key)) = l.split_once('\t') else { continue };
+        let Some(id) = find(key) else {
+            *counts.entry(label.to_string()).or_default().entry("not in the graph").or_default() += 1;
+            continue;
+        };
+        let mut seen = std::collections::HashSet::from([id]);
+        let mut stack = vec![id];
+        let mut found = false;
+        while let Some(p) = stack.pop() {
+            if p == root {
+                found = true;
+                break;
+            }
+            if seen.len() >= limit {
+                continue;
+            }
+            parents.clear();
+            v.parents(p, &mut parents);
+            for &q in parents.iter().rev() {
+                if seen.insert(q) {
+                    stack.push(q);
+                }
+            }
+        }
+        let verdict = match (found, seen.len() >= limit) {
+            (true, _) => "below",
+            (false, true) => "gave up",
+            (false, false) => "not below",
+        };
+        let side = if v.core(id).black_to_move() { "black to move" } else { "white to move" };
+        *counts.entry(format!("{label}, {side}")).or_default().entry(verdict).or_default() += 1;
+    }
+    emit(out, &json!({"stage": "below-keys", "limit": limit, "counts": counts, "secs": t0.elapsed().as_secs()}).to_string());
 }
 
 /// `--status-keys FILE` (hex keys, one per line): where those positions stand
