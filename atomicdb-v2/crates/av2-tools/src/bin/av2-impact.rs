@@ -1113,7 +1113,13 @@ fn replies_sample(v: &View, n: u64, secs: u64, path: &str, out: &Option<std::pat
             for (k, l) in list.as_array().into_iter().flatten().enumerate() {
                 let mv = |i: usize| l.get("pv").and_then(|pv| pv.get(i)).and_then(Value::as_str);
                 if mv(0) == Some(e.mv.to_uci().as_str()) && mv(1).is_some() {
-                    expected.push(json!([mv(1), k, nodes]));
+                    // The line's own fields (its value), and the parent, to
+                    // compare siblings.
+                    let mut line = l.clone();
+                    if let Some(o) = line.as_object_mut() {
+                        o.remove("pv");
+                    }
+                    expected.push(json!([mv(1), k, nodes, line, p.0]));
                 }
             }
         }
