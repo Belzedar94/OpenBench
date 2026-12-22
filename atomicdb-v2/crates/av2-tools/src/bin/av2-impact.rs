@@ -34,6 +34,9 @@
 //! Probe `fifty` (`--fifty` [`--fifty-tb PATHS`]): what dropping the
 //! fifty-move rule would close (jean, 21-Dec-2026), see its function.
 //!
+//! Probe `lineage` (`--lineage FILE`): what the explorer's history line costs
+//! to compute, see its function.
+//!
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
 //! without is what the rule rewrites.  `AV2_WALKED_ONE_PLY=0` does the same
@@ -148,6 +151,9 @@ fn main() {
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
     }
+    if let Some(p) = a.get("lineage") {
+        lineage(&v, p, &out);
+    }
     if a.flag("no-stale") {
         return;
     }
@@ -231,6 +237,83 @@ fn main() {
             a.n("repair-rows", 2_000) as usize,
             keep,
             &out,
+        );
+    }
+}
+
+/// A view that counts what is read through it.
+struct Counting<'a> {
+    base: &'a View<'a>,
+    cores: std::cell::Cell<u64>,
+    lists: std::cell::Cell<u64>,
+    fens: std::cell::Cell<u64>,
+}
+
+impl av2_model::GraphRead for Counting<'_> {
+    fn len(&self) -> u64 {
+        self.base.len()
+    }
+    fn core(&self, id: PosId) -> av2_model::Core {
+        self.cores.set(self.cores.get() + 1);
+        self.base.core(id)
+    }
+    fn ext(&self, id: PosId) -> Option<av2_model::Ext> {
+        self.base.ext(id)
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        self.lists.set(self.lists.get() + 1);
+        self.base.children(id, out)
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        self.lists.set(self.lists.get() + 1);
+        self.base.parents(id, out)
+    }
+    fn lookup(&self, fp: &av2_model::Fingerprint) -> Option<PosId> {
+        self.base.lookup(fp)
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        self.fens.set(self.fens.get() + 1);
+        self.base.fen(id)
+    }
+    fn blob(&self, r: av2_model::BlobRef) -> Option<Vec<u8>> {
+        self.base.blob(r)
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.base.claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<av2_model::Claim>) {
+        self.base.claims(parent, out)
+    }
+}
+
+/// Probe `lineage` (`--lineage FILE`, one key a line): what the explorer's
+/// history line costs (jean, 22-Dec-2026).  The most accurate line
+/// (`best_line_to_root`) on the even keys and the breadth-first one
+/// (`line_to_root`) on the odd ones, so neither warms the other's pages:
+/// seconds, major faults and records read, one row a key.
+fn lineage(v: &View, path: &str, out: &Option<std::path::PathBuf>) {
+    use av2_view::lineage::{EXPLORER_LINE_PLIES, best_line_to_root, line_to_root};
+    // Field 12 of /proc/self/stat; 0 elsewhere.
+    let faults = || -> u64 {
+        let s = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        s.rsplit(')').next().and_then(|r| r.split_whitespace().nth(9)).and_then(|f| f.parse().ok()).unwrap_or(0)
+    };
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&e.to_string()));
+    let keys = text.lines().filter_map(|l| Key::from_hex(l.trim()).ok());
+    for (i, id) in keys.filter_map(|k| v.lookup(&k.fingerprint())).enumerate() {
+        let c = Counting { base: v, cores: Default::default(), lists: Default::default(), fens: Default::default() };
+        let best = i % 2 == 0;
+        let (f0, t0) = (faults(), Instant::now());
+        let l = if best { best_line_to_root(&c, id, EXPLORER_LINE_PLIES) } else { line_to_root(&c, id, EXPLORER_LINE_PLIES) };
+        let secs = t0.elapsed().as_secs_f64();
+        emit(
+            out,
+            &json!({
+                "stage": "lineage", "best": best, "secs": secs, "faults": faults() - f0,
+                "cores": c.cores.get(), "lists": c.lists.get(), "fens": c.fens.get(),
+                "plies": l.as_ref().map(|l| l.steps.len()), "rooted": l.is_some_and(|l| l.from_root()),
+            })
+            .to_string(),
         );
     }
 }
