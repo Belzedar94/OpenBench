@@ -521,6 +521,9 @@ pub struct DoorChildren {
     pub chosen: Option<u64>,
     pub only_if_missing: bool,
     pub background: bool,
+    /// `false` (`search=0`): put the moves in the tree and request nothing
+    /// (jean_heibig, 22-Dec-2026), as `SiteMoves::search`.
+    pub search: bool,
 }
 
 /// The task fields of a child request (`task`, `budget_nodes`, `task_state`, `priority`).
@@ -558,6 +561,8 @@ pub struct DoorChildrenOut {
     /// `done`, `partial`, `nothing-to-do`, `already-solved`, `queue-full-account`.
     pub status: String,
     pub queued: Vec<ChildEntry>,
+    /// `(move, key)` of the moves a `search=0` call put in the tree.
+    pub added: Vec<(String, String)>,
     pub skipped: Vec<ChildEntry>,
     /// In v1's order: `queued`, then each reason as it first appears.
     pub counts: Vec<(String, usize)>,
@@ -619,6 +624,7 @@ impl PipelineRules {
             seeded,
             status: String::new(),
             queued: Vec::new(),
+            added: Vec::new(),
             skipped: Vec::new(),
             counts: Vec::new(),
         };
@@ -626,7 +632,8 @@ impl PipelineRules {
             out.status = "already-solved".into();
             return Ok(out);
         }
-        if self.cap_reached(g, c.now, &c.account, facts) {
+        // The cap counts waiting requests, and `search=0` makes none.
+        if c.search && self.cap_reached(g, c.now, &c.account, facts) {
             out.status = "queue-full-account".into();
             return Ok(out);
         }
@@ -673,6 +680,17 @@ impl PipelineRules {
         for uci in &order {
             let Some(m) = by_uci.get(uci.as_str()) else { continue };
             let child_key = m.child.key;
+            if !c.search {
+                // A repetition too: the position is complete only with every move.
+                if edges.contains_key(uci) {
+                    skipped.push(skip(uci, child_key.to_hex(), "in-tree"));
+                } else {
+                    let id = self.click(g, c.now, pos, m, facts, calls)?;
+                    edges.insert(uci.clone(), id);
+                    out.added.push((uci.clone(), child_key.to_hex()));
+                }
+                continue;
+            }
             if on_line.contains(&child_key) {
                 skipped.push(skip(uci, child_key.to_hex(), "blocked"));
                 continue;
@@ -792,6 +810,9 @@ impl PipelineRules {
         let n = position.len();
         skipped.sort_by_key(|e| position.get(e.uci.as_str()).copied().unwrap_or(n));
         let mut counts: Vec<(String, usize)> = vec![("queued".into(), queued.len())];
+        if !c.search {
+            counts.push(("added".into(), out.added.len()));
+        }
         for e in &skipped {
             let r = e.reason.clone().unwrap_or_default();
             match counts.iter_mut().find(|(k, _)| *k == r) {
@@ -807,12 +828,16 @@ impl PipelineRules {
         }
         facts.push(opaque(
             "BULK_REQUEST",
-            serde_json::json!({"ip": c.ip, "key": key, "via": if named { "api-children-select" } else { "api-children" },
-                               "queued": queued.len(), "candidates": candidates.len()}),
+            serde_json::json!({"ip": c.ip, "key": key, "via": match (c.search, named) {
+                                   (false, _) => "api-children-add",
+                                   (true, true) => "api-children-select",
+                                   (true, false) => "api-children",
+                               },
+                               "queued": queued.len(), "candidates": candidates.len() + out.added.len()}),
         ));
         out.status = if left_out {
             "partial".into()
-        } else if candidates.is_empty() {
+        } else if candidates.is_empty() && out.added.is_empty() {
             "nothing-to-do".into()
         } else {
             "done".into()

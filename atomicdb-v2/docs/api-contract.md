@@ -645,6 +645,15 @@ Answer: `{"key", "fen", "seeded", "moves"?|"moves_ignored"?, "status", "queued",
 where they apply. `counts`: `{"queued": n, "<reason>": n, ...}`. At most
 `UNEXPLORED_CLICK_CAP = 64` new requests per call.
 
+`search=0` (v2 only, added 22-Dec-2026; default `1`, any other value 400
+`search must be 1 (the default) or 0`) puts the moves in the tree and requests
+nothing: every legal move, or the ones in `select`, repetitions included. It
+needs credentials (403 `search=0 needs your username and password`), because
+no queue cap bounds it. The answer gains `added`, `[{"move", "key"}]`, after
+`queued` (always empty here); a move already there is `skipped` as `in-tree`;
+`counts` is `{"queued": 0, "added": n, ...}`; `status` is `done`,
+`nothing-to-do` or `already-solved`. Calls without `search=0` answer as before.
+
 ### 4.3 `POST /atomicdb/api/queue-bump/<id>` and `/atomicdb/api/queue-cancel/<id>` (with or without slash)
 
 Script credentials. 405 `{"error": "POST only"}`; 403 bad credentials.
