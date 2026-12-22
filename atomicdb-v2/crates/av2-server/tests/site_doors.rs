@@ -371,6 +371,21 @@ fn opening_names_in_the_box() {
     assert!(html.contains("&middot; 1. Nf3"));
     // A bare position link where the line is not in the tree.
     assert!(html.contains(&format!("href=\"/atomicdb/explore/{}/\"", T::key_of(&nf3))), "{html}");
+    // Same words in another order, without the punctuation: opened.
+    for typed in ["opening kings pawn", "Pawn, King", "opengame"] {
+        let r = t.send(&post("/atomicdb/fen/", &[("fen", typed)], None));
+        assert_eq!((r.status, location(&r)), (302, format!("/atomicdb/explore/{}/?play=e2e4", T::key_of(&e4))), "{typed}");
+    }
+    // Misspelt: offered, not opened, even when there is only one.
+    for typed in ["zukertrot", "zuckertort opning", "zukker tort"] {
+        let r = t.send(&post("/atomicdb/fen/", &[("fen", typed)], None));
+        let html = text(&r);
+        assert!(r.status == 200 && html.contains("Did you mean:") && html.contains("Zukertort Opening"), "{typed}: {html}");
+        assert!(!html.contains("Pawn Opening"), "{typed}: {html}");
+    }
+    // Too far from any name: the refusal as before.
+    let r = t.send(&post("/atomicdb/fen/", &[("fen", "banana split")], None));
+    assert!(r.status == 400 && text(&r).contains("No opening is called"), "{}", text(&r));
 }
 
 // ------------------------------------------------------------ request/

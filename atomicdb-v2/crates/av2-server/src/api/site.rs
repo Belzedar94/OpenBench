@@ -33,6 +33,8 @@ pub const MULTI_REQUEST_CAP: usize = 64;
 /// `views.OPENING_QUERY_MAX_CHARS`, `OPENING_RESULTS_MAX`.
 pub const OPENING_QUERY_MAX_CHARS: usize = 80;
 pub const OPENING_RESULTS_MAX: usize = 40;
+/// The most guesses at a misspelt name.
+const OPENING_GUESSES_MAX: usize = 10;
 /// `views.PGN_MAX_CHARS`, `PGN_MAX_PLIES`.
 pub const PGN_MAX_CHARS: usize = 20_000;
 pub const PGN_MAX_PLIES: usize = 300;
@@ -1380,13 +1382,38 @@ fn folded(s: &str) -> String {
     s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `_opening_matches(query)`: exact names first (by name), else the names
-/// that contain it, shortest first.
-fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
-    let wanted = folded(query);
-    if wanted.is_empty() {
-        return Vec::new();
+/// A named position as the search reads it.
+struct NamedRow {
+    key: String,
+    fen: String,
+    name: String,
+    /// Every name, the shown one first.
+    all: Vec<String>,
+    line: String,
+}
+
+impl NamedRow {
+    /// The row as a hit; `by` is the name that matched.
+    fn hit(&self, by: &str) -> OpeningHit {
+        let also = if by == self.name { String::new() } else { by.to_string() };
+        OpeningHit {
+            key: self.key.clone(),
+            fen: self.fen.clone(),
+            name: self.name.clone(),
+            also,
+            line: self.line.clone(),
+            url: String::new(),
+        }
     }
+
+    /// The row when one of its names has the typed words ([`same_words`]).
+    fn with_words(&self, typed: &[String]) -> Option<OpeningHit> {
+        self.all.iter().find(|n| same_words(typed, &name_words(n))).map(|n| self.hit(n))
+    }
+}
+
+/// The catalogue with the community's names over it, hidden ones left out.
+fn named_rows(st: &ApiState) -> Vec<NamedRow> {
     let names = st.openings.as_ref().map(|o| o.current());
     let hidden = |k: &str| names.as_ref().is_some_and(|n| n.hidden.contains(k));
     // key -> (fen, shown name, names, line), in catalogue order then the community's.
@@ -1416,15 +1443,27 @@ fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
             entries.insert(key.clone(), (fen, row.name.clone(), all, line));
         }
     }
+    order.into_iter().filter_map(|key| entries.remove(&key).map(|(fen, name, all, line)| NamedRow { key, fen, name, all, line })).collect()
+}
+
+/// `_opening_matches(query)`: exact names first (by name), else the names
+/// that contain it, with the ones that say it with other punctuation, order
+/// or spelling of "defence", shortest first.
+fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
+    let wanted = folded(query);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
     let (mut exact, mut partial): (Vec<OpeningHit>, Vec<OpeningHit>) = (Vec::new(), Vec::new());
-    for key in &order {
-        let Some((fen, name, all, line)) = entries.get(key) else { continue };
-        let hits: Vec<&String> = all.iter().filter(|n| !n.is_empty() && folded(n).contains(&wanted)).collect();
+    let rows = named_rows(st);
+    let mut others: Vec<&NamedRow> = Vec::new();
+    for r in &rows {
+        let hits: Vec<&String> = r.all.iter().filter(|n| !n.is_empty() && folded(n).contains(&wanted)).collect();
         if hits.is_empty() {
+            others.push(r);
             continue;
         }
-        let also = if folded(name).contains(&wanted) { String::new() } else { hits[0].clone() };
-        let row = OpeningHit { key: key.clone(), fen: fen.clone(), name: name.clone(), also, line: line.clone(), url: String::new() };
+        let row = r.hit(if folded(&r.name).contains(&wanted) { &r.name } else { hits[0] });
         if hits.iter().any(|n| folded(n) == wanted) {
             exact.push(row);
         } else {
@@ -1435,8 +1474,102 @@ fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
         exact.sort_by_key(|r| r.name.to_lowercase());
         return exact;
     }
+    if !partial.is_empty() {
+        let typed = name_words(query);
+        partial.extend(others.iter().filter_map(|r| r.with_words(&typed)));
+    }
     partial.sort_by_key(|r| (r.name.chars().count(), r.name.to_lowercase()));
     partial
+}
+
+/// The words of a name as people type them: lower case, no punctuation, no
+/// final "s" ("King's", "Kings" and "King" are one), one spelling of
+/// "defence".
+fn name_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .replace(['\'', '\u{2019}', '`'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| match w {
+            "defence" | "defences" => "defense",
+            w if w.len() > 3 => w.strip_suffix('s').unwrap_or(w),
+            w => w,
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// The fewest edits (insert, delete, replace, swap two neighbours) that turn
+/// `a` into `b`, or into some part of `b` when `inside`.
+fn edits(a: &[char], b: &[char], inside: bool) -> usize {
+    let mut before: Vec<usize> = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).map(|j| if inside { 0 } else { j }).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let mut d = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            row.push(d);
+        }
+        before = std::mem::replace(&mut last, row);
+    }
+    if inside { last.into_iter().min().unwrap_or(a.len()) } else { last[b.len()] }
+}
+
+/// Whether a name has the typed words, in any order: each starts a word of
+/// it, or is four letters or more inside one, or the name holds them all once
+/// the spaces are gone ("wild killer", "trojan knight", "opengame").
+fn same_words(typed: &[String], name: &[String]) -> bool {
+    let holds = |w: &String| name.iter().any(|n| n.starts_with(w.as_str()) || (w.len() > 3 && n.contains(w.as_str())));
+    let glued = typed.concat();
+    !typed.is_empty() && (typed.iter().all(holds) || (glued.len() > 3 && name.concat().contains(&glued)))
+}
+
+/// The letters to correct between the typed words and a name, at most one in
+/// every four of a word; `None` when that is not enough.
+fn name_distance(typed: &[String], name: &[String]) -> Option<usize> {
+    let chars = |s: &str| s.chars().collect::<Vec<char>>();
+    let word = |w: &String| {
+        if same_words(std::slice::from_ref(w), name) {
+            return Some(0);
+        }
+        let w = chars(w);
+        name.iter().map(|n| edits(&w, &chars(n), false)).min().filter(|&d| d <= w.len() / 4)
+    };
+    let by_word = typed.iter().map(word).sum::<Option<usize>>();
+    // Words split in the wrong place. A short text is close to a part of
+    // almost any name, so it does not count.
+    let glued = chars(&typed.concat());
+    let whole = (glued.len() >= 8).then(|| edits(&glued, &chars(&name.concat()), true)).filter(|&d| d <= glued.len() / 4);
+    by_word.into_iter().chain(whole).min()
+}
+
+/// What to offer when no name contains the text (rhaxier and cz_eclipsia,
+/// 22-Dec-2026): the names with the same words, whatever the punctuation and
+/// the order (`false`), else the closest spellings, best first (`true`).
+fn opening_guesses(st: &ApiState, query: &str) -> (Vec<OpeningHit>, bool) {
+    let typed = name_words(query);
+    if typed.is_empty() || query.chars().count() > OPENING_QUERY_MAX_CHARS {
+        return (Vec::new(), false);
+    }
+    let rows = named_rows(st);
+    let same = rows.iter().filter_map(|r| r.with_words(&typed));
+    let mut found: Vec<(usize, OpeningHit)> = same.map(|h| (0, h)).collect();
+    let close = found.is_empty();
+    if close {
+        found.extend(rows.iter().filter_map(|r| {
+            let near = r.all.iter().filter_map(|n| name_distance(&typed, &name_words(n)).map(|d| (d, n)));
+            near.min_by_key(|(d, _)| *d).map(|(d, n)| (d, r.hit(n)))
+        }));
+    }
+    // The shown names before the ones that match by another name.
+    found.sort_by_key(|(d, r)| (*d, !r.also.is_empty(), r.name.chars().count(), r.name.to_lowercase()));
+    if close {
+        found.truncate(OPENING_GUESSES_MAX);
+    }
+    (found.into_iter().map(|(_, r)| r).collect(), close)
 }
 
 /// The declared lines of named positions (`opening_routes.routes()`):
@@ -1478,12 +1611,17 @@ fn opening_jump(st: &ApiState, req: &Req, raw: &str) -> Option<Resp> {
     if raw.contains('/') || raw.chars().count() > OPENING_QUERY_MAX_CHARS {
         return None;
     }
-    let found = opening_matches(st, raw);
+    opening_answer(st, req, raw, opening_matches(st, raw), false)
+}
+
+/// One match opens its position, several are listed. `close`: they are
+/// guesses at a misspelt name, so even one is only offered.
+fn opening_answer(st: &ApiState, req: &Req, raw: &str, found: Vec<OpeningHit>, close: bool) -> Option<Resp> {
     if found.is_empty() {
         return None;
     }
     let declared = declared_routes(st);
-    if found.len() == 1 {
+    if found.len() == 1 && !close {
         let hit = &found[0];
         let known = st.reader.read(|g| by_key(g, &hit.key).is_some());
         if !hit.fen.is_empty() && !known {
@@ -1515,7 +1653,7 @@ fn opening_jump(st: &ApiState, req: &Req, raw: &str) -> Option<Resp> {
         })
         .collect();
     let more = found.len().saturating_sub(OPENING_RESULTS_MAX);
-    Some(page(st, req, &SitePage::OpeningSearch { query: raw, results: &results, more }, 200))
+    Some(page(st, req, &SitePage::OpeningSearch { query: raw, results: &results, more, close }, 200))
 }
 
 /// `POST /atomicdb/fen/` (`views.fen_jump`): a FEN, a PGN or an opening name;
@@ -1539,6 +1677,10 @@ fn fen_jump(st: &ApiState, req: &Req) -> Resp {
         Err(e) => {
             let stripped = raw.trim();
             if e.reason == "malformed" && !stripped.contains('/') && !looks_like_movetext(stripped) {
+                let (guesses, close) = opening_guesses(st, stripped);
+                if let Some(r) = opening_answer(st, req, stripped, guesses, close) {
+                    return r;
+                }
                 let note = format!("No opening is called \"{stripped}\" yet, and it is not a FEN or a PGN either.");
                 return page(st, req, &SitePage::Missing { fen_error: None, note: Some(&note) }, 400);
             }
@@ -1571,7 +1713,7 @@ fn fen_jump(st: &ApiState, req: &Req) -> Resp {
 /// `opening_search.html`).
 pub enum SitePage<'a> {
     Missing { fen_error: Option<&'a str>, note: Option<&'a str> },
-    OpeningSearch { query: &'a str, results: &'a [OpeningHit], more: usize },
+    OpeningSearch { query: &'a str, results: &'a [OpeningHit], more: usize, close: bool },
 }
 
 /// Renders them in the site's shell (the website, when it shares the
@@ -1614,10 +1756,15 @@ pub fn page_content(p: &SitePage) -> (String, String) {
             };
             ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the map</a></p>"))
         }
-        SitePage::OpeningSearch { query, results, more } => {
+        SitePage::OpeningSearch { query, results, more, close } => {
             let q = escape(query);
+            let heading = if *close {
+                format!("No opening is called &ldquo;{q}&rdquo;. Did you mean:")
+            } else {
+                format!("Openings matching &ldquo;{q}&rdquo;")
+            };
             let mut body = format!(
-                "<h1 style=\"font-size:1.15rem\">Openings matching &ldquo;{q}&rdquo;</h1>\n<ul class=\"opening-results\" style=\"line-height:1.8;padding-left:1.2rem\">\n"
+                "<h1 style=\"font-size:1.15rem\">{heading}</h1>\n<ul class=\"opening-results\" style=\"line-height:1.8;padding-left:1.2rem\">\n"
             );
             for h in results.iter() {
                 body.push_str(&format!("<li><a href=\"{}\">{}</a>", escape(&h.url), escape(&h.name)));
