@@ -157,6 +157,9 @@ fn main() {
     if a.flag("pv") {
         pv_holds(&v, n, a.n("pv-secs", 60), &out);
     }
+    if let Some(p) = a.get("replies") {
+        replies_sample(&v, n, a.n("replies-secs", 60), p, &out);
+    }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
     }
@@ -1038,6 +1041,73 @@ fn pv_holds(v: &View, n: u64, secs: u64, out: &Option<std::path::PathBuf>) {
     let v = json!({"probe": "pv", "secs": t0.elapsed().as_secs_f64(), "ids_read": read, "searches": roots,
         "with_a_later_position_searched": lines_met, "decided": decided, "rows": rows});
     emit(out, &v.to_string());
+}
+
+/// Probe `replies` (`--replies FILE` [`--replies-secs S`]; jean, 22-Dec-2026:
+/// what does a search with Black to move buy?).  Open positions with Black
+/// to move and a search of their own, picked evenly over the ids, where at
+/// least three replies are still open and at most a fifth of the open ones
+/// lacks a search of 100M nodes or more.  One JSON line per position: the
+/// moves its own search ranked, and each open reply with its own search.
+/// People choose what to search, so this is not a random sample.
+fn replies_sample(v: &View, n: u64, secs: u64, path: &str, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    let step = ((n as f64 * 0.618_033_988_75) as u64) | 1;
+    let (mut at, mut read, mut searched) = (n / 5, 0u64, 0u64);
+    let mut rows: Vec<String> = Vec::new();
+    while read < n && t0.elapsed().as_secs() < secs {
+        let id = PosId(at);
+        at = (at + step) % n;
+        read += 1;
+        let c = v.core(id);
+        if !c.black_to_move() || !c.is_open() || !c.expanded() {
+            continue;
+        }
+        let Some(top) = top_line(v, id) else { continue };
+        if top.nodes < 100_000_000 {
+            continue;
+        }
+        searched += 1;
+        let edges = edges_of(v, id);
+        let open: Vec<&Edge> = edges.iter().filter(|e| e.child.0 < n && v.core(e.child).is_open()).collect();
+        if open.len() < 3 {
+            continue;
+        }
+        let mut replies: Vec<Value> = Vec::new();
+        for e in &open {
+            let Some(own) = top_line(v, e.child).filter(|t| t.nodes >= 100_000_000) else { continue };
+            replies.push(json!([e.mv.to_uci(), own.eval, own.nodes, v.core(e.child).backed()]));
+        }
+        if (open.len() - replies.len()) * 5 > open.len() {
+            continue;
+        }
+        let ranked: Vec<Value> = v
+            .ext(id)
+            .and_then(|x| v.blob(x.analysis))
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|l| {
+                Some(
+                    l.as_array()?
+                        .iter()
+                        .filter(|l| !l.get("prior_pass").and_then(Value::as_bool).unwrap_or(false))
+                        .filter_map(|l| Some(json!([l.get("pv")?.get(0)?, l.get("eval_cp"), l.get("mate")])))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        rows.push(
+            json!({"fen": v.fen(id), "eval": top.eval, "nodes": top.nodes, "legal": edges.len(), "open": open.len(),
+            "ranked": ranked, "replies": replies})
+            .to_string(),
+        );
+    }
+    std::fs::write(path, rows.join("\n") + "\n").unwrap_or_else(|e| die(&e.to_string()));
+    emit(
+        out,
+        &json!({"probe": "replies", "secs": t0.elapsed().as_secs_f64(), "ids_read": read, "black_searched": searched,
+        "written": rows.len()})
+        .to_string(),
+    );
 }
 
 /// Probe `census` (`--census` [`--census-cap N`] [`--census-secs S`]): what is
