@@ -1,12 +1,11 @@
 //! Rewrite `meta.sqlite` without the rows of `pos_key` (docs/projection.md 6).
 //!
-//! `pos_key` held one 64-character key per position (about 46 GB on
-//! 21-Dec-2026), a copy of what the graph already answers: the key is the
-//! sha256 of the stored FEN.  The service no longer writes it
-//! ([`crate::Resolver::answers_all`]).  Dropping the table in place would read
-//! and free eleven million pages inside one transaction and leave the file as
-//! large as before, so the file is copied instead: every other table, then its
-//! indexes, from one read snapshot of the live file.
+//! `pos_key` held 64-character keys (1 to 2 GB on 22-Dec-2026), a copy of
+//! what the graph already answers: the key is the sha256 of the stored FEN.
+//! The service no longer writes it ([`crate::Resolver::answers_all`]).
+//! Dropping the table in place would leave the file as large as before, so the
+//! file is copied instead: every other table, then its indexes, from one read
+//! snapshot of the live file.
 //!
 //! The copy stands at the `applied_seq` of that snapshot.  Put in the file's
 //! place with the service stopped, the projector carries on from there out of

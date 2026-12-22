@@ -327,8 +327,10 @@ FILE`.
   a frame written but not yet durable is never projected.
 - The resolver is the graph (`key_from_graph`: `sha256` of the stored FEN).
   It holds every position of the frames up to `upto`, so `pos_key` stays
-  empty. Until 21-Dec-2026 each key was also stored there: 636M rows, about
-  46 GB of the file's 102.
+  empty. Until 21-Dec-2026 the projector also stored there the key of each
+  position it created: ids up to 646M, but a row for only about 2.4 % of them
+  (sampled 22-Dec-2026), so 1 to 2 GB of the file's 104. The first estimate,
+  46 GB, took the highest id for the number of rows.
 - It commits every 512 frames and sleeps 250 ms when caught up.
 - An error is logged, counted, and retried after 5 s from the file's
   checkpoint. A hole in the log stops the projector (`failed`) until the
@@ -349,6 +351,11 @@ anything. The copy stands at the snapshot's `applied_seq`. To use it: stop the s
 `meta.sqlite` and its `-wal` and `-shm` aside, move the copy in with the same
 owner, start. The projector carries on from there out of `log/` and
 `archive/`. To go back, put the old file back the same way: it catches up too.
+
+Not worth it on production today: on 22-Dec-2026 the copy's tables alone came
+to 73 GB, with every index still to build, against 104 GB for the live file.
+It was stopped there. Its long read snapshot also keeps the live WAL from
+being reset (2 to 5.6 GB in an hour).
 
 **Restart.** The projector continues from `applied_seq`, which is written in
 the same transaction as the rows. A crash loses only the open transaction,
