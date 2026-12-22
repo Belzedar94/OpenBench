@@ -1095,8 +1095,26 @@ fn replies_sample(v: &View, n: u64, secs: u64, path: &str, out: &Option<std::pat
                 )
             })
             .unwrap_or_default();
+        // The reply each searched White parent expects here: the second move
+        // of its line that starts with the move into this position.
+        let mut ps = Vec::new();
+        v.parents(id, &mut ps);
+        let mut expected: Vec<Value> = Vec::new();
+        for &p in ps.iter().filter(|p| p.0 < n) {
+            let Some(e) = edges_of(v, p).into_iter().find(|e| e.child == id) else { continue };
+            let Some(list) = v.ext(p).and_then(|x| v.blob(x.analysis)).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+                continue;
+            };
+            let nodes = top_line(v, p).map_or(0, |t| t.nodes);
+            for (k, l) in list.as_array().into_iter().flatten().enumerate() {
+                let mv = |i: usize| l.get("pv").and_then(|pv| pv.get(i)).and_then(Value::as_str);
+                if mv(0) == Some(e.mv.to_uci().as_str()) && mv(1).is_some() {
+                    expected.push(json!([mv(1), k, nodes]));
+                }
+            }
+        }
         rows.push(
-            json!({"fen": v.fen(id), "eval": top.eval, "nodes": top.nodes, "legal": edges.len(), "open": open.len(),
+            json!({"fen": v.fen(id), "expected": expected, "eval": top.eval, "nodes": top.nodes, "legal": edges.len(), "open": open.len(),
             "ranked": ranked, "replies": replies})
             .to_string(),
         );
