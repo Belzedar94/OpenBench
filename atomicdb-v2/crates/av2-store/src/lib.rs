@@ -16,8 +16,8 @@
 //! See `docs/store.md` for the design decisions and the numbers.
 
 pub mod batch;
-pub mod checkpoint;
 pub mod blobcodec;
+pub mod checkpoint;
 pub mod digest;
 pub mod group;
 pub mod layout;
