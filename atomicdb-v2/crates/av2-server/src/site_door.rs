@@ -82,6 +82,9 @@ pub struct SiteMoves {
     /// The page's validated route, `""` when none.
     pub route: String,
     pub chosen: Option<u64>,
+    /// `false`: put the moves in the tree and request nothing (jean_heibig,
+    /// 22-Dec-2026: "Add all replies").
+    pub search: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,7 +383,10 @@ impl PipelineRules {
     /// `request-moves/<key>/` from the account's cap on: each move is made
     /// as following it would make it (`Door::Click` without completing the
     /// parent), then requested as from its own button with `one_search`; one
-    /// `Door::Complete` at the end (`_complete_parent`).
+    /// `Door::Complete` at the end (`_complete_parent`).  With `search`
+    /// off nothing is requested: a move is `added` or already `in-tree`
+    /// (a repetition too: the position is complete only with every move), and
+    /// the account's cap, which counts waiting requests, does not apply.
     pub(crate) fn site_moves(
         &mut self,
         g: &mut dyn GraphWrite,
@@ -388,7 +394,7 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<MovesOut, RulesError> {
-        if self.cap_reached(g, s.now, &s.account, facts) {
+        if s.search && self.cap_reached(g, s.now, &s.account, facts) {
             return Ok(MovesOut { status: "queue-full-account".into(), outcomes: Vec::new() });
         }
         let mut edges: std::collections::HashMap<String, PosId> = std::collections::HashMap::new();
@@ -401,18 +407,22 @@ impl PipelineRules {
         }
         let mut outcomes: Vec<(String, String)> = Vec::new();
         for (index, m) in s.wanted.iter().enumerate() {
-            if s.on_line.contains(&m.child.key) {
+            if s.search && s.on_line.contains(&m.child.key) {
                 outcomes.push((m.uci.clone(), "blocked".into()));
                 continue;
             }
-            let child = match edges.get(&m.uci) {
-                Some(&c) => c,
+            let (child, made) = match edges.get(&m.uci) {
+                Some(&c) => (c, false),
                 None => {
                     let c = self.click_child(g, s.now, s.pos, m, facts, calls)?;
                     edges.insert(m.uci.clone(), c);
-                    c
+                    (c, true)
                 }
             };
+            if !s.search {
+                outcomes.push((m.uci.clone(), if made { "added" } else { "in-tree" }.into()));
+                continue;
+            }
             let req = RequestReq {
                 now: s.now,
                 account: s.account.clone(),
@@ -440,7 +450,8 @@ impl PipelineRules {
         let key = key_of(&*g, s.pos);
         facts.push(opaque(
             "BULK_REQUEST",
-            serde_json::json!({"ip": s.ip, "key": key, "via": "moves", "queued": queued, "candidates": s.wanted.len()}),
+            serde_json::json!({"ip": s.ip, "key": key, "via": if s.search { "moves" } else { "add" },
+                               "queued": queued, "candidates": s.wanted.len()}),
         ));
         Ok(MovesOut { status: "done".into(), outcomes })
     }

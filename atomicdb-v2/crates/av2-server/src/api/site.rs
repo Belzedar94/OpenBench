@@ -557,6 +557,8 @@ fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
 }
 
 /// `POST /atomicdb/request-moves/<key>/` (`views.api_request_moves`, `_request_moves`).
+/// With `search=0` the moves only enter the tree and nothing is queued; an
+/// empty `moves` then means every legal move.
 fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
@@ -582,13 +584,15 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         }
     }
     let legal = av2_chess::legal_moves(&fen).unwrap_or_default();
-    let wanted: Vec<String> = tokens.iter().filter(|t| legal.contains(t)).cloned().collect();
+    let search = f.get("search") != Some("0");
+    let every_move = !search && tokens.is_empty();
+    let wanted: Vec<String> = if every_move { legal.clone() } else { tokens.iter().filter(|t| legal.contains(t)).cloned().collect() };
     let dropped: Vec<&String> = tokens.iter().filter(|t| !legal.contains(t)).collect();
     let ignored: Vec<Json> = dropped.iter().take(MULTI_REQUEST_CAP).map(|t| Json::str(t.chars().take(8).collect::<String>())).collect();
     if wanted.is_empty() {
         return json(400, vec![("status", Json::str("no-moves")), ("ignored", Json::Arr(ignored))]);
     }
-    if wanted.len() > MULTI_REQUEST_CAP {
+    if wanted.len() > MULTI_REQUEST_CAP && !every_move {
         return json(400, vec![("status", Json::str("too-many")), ("cap", Json::Int(MULTI_REQUEST_CAP as i64))]);
     }
     let raw_route = f.str("route").trim().to_string();
@@ -608,6 +612,7 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         on_line,
         route,
         chosen,
+        search,
     };
     let out = match door(st, DoorInput::SiteMoves(Box::new(site))) {
         Ok(DoorOutput::SiteMoves(o)) => o,
