@@ -102,6 +102,40 @@ impl Tally {
     }
 }
 
+/// The analysis of a position, parsed.
+fn analysis_of(v: &View, id: PosId) -> Option<serde_json::Value> {
+    let x = v.ext(id)?;
+    if x.analysis.is_none() {
+        return None;
+    }
+    serde_json::from_slice(&v.blob(x.analysis)?).ok()
+}
+
+/// MoKy (23-Dec-2026): the depth that comes up with the value.  The plies
+/// from `id` to the position whose own search gives the value, and the depth
+/// of that search.  `None` where the line ends in a decided position or a
+/// depth is not known.
+fn depth_below(v: &View, id: PosId) -> Option<(u32, u32)> {
+    let (mut at, mut seen, mut buf) = (id, Vec::new(), Vec::new());
+    loop {
+        if seen.contains(&at) || seen.len() >= 128 {
+            return None;
+        }
+        seen.push(at);
+        let core = v.core(at);
+        if core.status() != av2_model::Status::Unknown {
+            return None;
+        }
+        if core.backed_move.is_none() {
+            let d = av2_rules::backed::own_depth(&analysis_of(v, at)?)?;
+            return Some((seen.len() as u32 - 1, d));
+        }
+        buf.clear();
+        v.children(at, &mut buf);
+        at = buf.iter().find(|e| e.mv == core.backed_move)?.child;
+    }
+}
+
 /// Probe `line-sum` (celierra, 23-Dec-2026): BKD-1.5 with the sum of the
 /// searches down the child's best line in place of the largest one.  How many
 /// moves the parent's line still values, and which positions change value.
@@ -115,6 +149,7 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
     // its own it is never bought one.
     let mut fate: BTreeMap<String, u64> = BTreeMap::new();
     let mut bill = 0u64;
+    let mut depth: BTreeMap<String, u64> = BTreeMap::new();
     let mut tally = Tally::default();
     let mut buf: Vec<Edge> = Vec::new();
     for chunk in candidates.chunks(batch) {
@@ -123,8 +158,26 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
             let own = v.ext(id).map(|x| x.nodes_invested).unwrap_or(0);
             let kids = backed::children_of(v, id, &mut buf);
             let mut any = false;
+            let lines = if kids.iter().any(|c| c.line) {
+                analysis_of(v, id).map(|a| backed::line_values(&a)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             for c in kids.iter().filter(|c| c.line) {
                 moves += 1;
+                let d = match (depth_below(v, c.id), lines.iter().find(|l| l.mv == c.mv)) {
+                    (Some((plies, d)), Some(l)) if plies + d + 1 >= l.depth => {
+                        if d + 1 >= l.depth {
+                            "depth frees, without the plies"
+                        } else {
+                            "depth frees, with the plies"
+                        }
+                    }
+                    (Some(_), Some(_)) => "depth keeps",
+                    _ => "depth not known",
+                };
+                let by_sum = backed::best_line_nodes(v, c.id).saturating_mul(2) > own;
+                *depth.entry(format!("{d} | sum {}", if by_sum { "frees" } else { "keeps" })).or_default() += 1;
                 let sum = backed::best_line_nodes(v, c.id);
                 let r = match sum as f64 / own.max(1) as f64 {
                     r if r <= 0.25 => "a: up to 1/4",
@@ -184,7 +237,7 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
             "line_moves": moves, "line_moves_estimate": moves * every,
             "freed": freed, "freed_estimate": freed * every,
             "rows_with_freed": rows,
-            "sum_over_parent": ratio, "fate": fate, "nodes_to_unstick_estimate": bill.saturating_mul(every),
+            "sum_over_parent": ratio, "fate": fate, "depth": depth, "nodes_to_unstick_estimate": bill.saturating_mul(every),
             "buckets": tally.json(every),
             "secs": t0.elapsed().as_secs_f64(),
         })
