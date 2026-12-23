@@ -42,6 +42,25 @@ moves, seen from the side to move. Numbers are made up for the
 example.</figcaption>
 </figure>
 
+<h3 id="held">Why an eval can stay below the best move</h3>
+<p>Sometimes Black is to move, the best move in the table gives White +12.83,
+and the position shows only +12.61. This is correct, and it happens because
+some replies were never searched:</p>
+<ul>
+<li>An engine search gives its best lines, for example five. It says that every
+  other reply is not better for Black than the last line, here +12.61.</li>
+<li>So a reply that nobody searched can still be as good as +12.61 for Black.
+  Until somebody searches it, the position cannot show more for White.</li>
+<li>To lift the eval, search the missing replies: the button "Request N
+  unanalysed" on that page asks for them. When all replies are searched, the
+  eval of the best reply counts.</li>
+</ul>
+<p>Every position above it uses the same eval, so one missing reply can hold a
+long line. The page of the position tells you when its eval is held and how
+many replies are missing. In the table of the position above, the move has the
+mark <em>leftover</em>. With White to move this never happens: one good move
+is enough.</p>
+
 <h3 id="rules">The five rules, in short</h3>
 <ol>
 <li><strong>The best informed move always counts.</strong> A move analysed
