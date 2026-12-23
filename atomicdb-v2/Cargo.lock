@@ -293,9 +293,11 @@ dependencies = [
  "av2-tb",
  "flate2",
  "libc",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shakmaty",
 ]
 
 [[package]]
