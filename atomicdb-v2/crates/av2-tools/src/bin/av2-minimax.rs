@@ -16,6 +16,10 @@
 //! without a number, the position is not worth more for White than the last
 //! line of its own search.
 //!
+//! **Three rules** (the proposal to jean, 23-Dec-2026): the same as plain, but
+//! with Black to move the best reply counts only when every reply has a
+//! number.  Before that the position is worth its own search, or nothing.
+//!
 //! Cycles are solved exactly: the least and the greatest solution of the
 //! minimax equations (an endless game counts as lost, then as won, for
 //! White); the value is the middle one of the two and 0.
@@ -35,6 +39,14 @@ use std::time::Instant;
 const NONE: i16 = i16::MIN;
 const LOW: i16 = -20_000;
 const HIGH: i16 = 20_000;
+
+/// Which numbering (module doc).
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Plain,
+    Leftover,
+    Three,
+}
 
 /// An open position with moves in the tree.
 struct Node {
@@ -81,12 +93,12 @@ impl Tree {
     }
 
     /// Which nodes have a value at all.
-    fn informed(&self) -> Vec<bool> {
-        let mut inf: Vec<bool> = self.nodes.iter().map(|n| n.own != NONE || n.leaf != NONE).collect();
+    fn informed(&self, way: Way) -> Vec<bool> {
+        let mut inf: Vec<bool> = self.nodes.iter().map(|n| n.own != NONE).collect();
         loop {
             let mut changed = false;
             for i in (0..inf.len()).rev() {
-                if !inf[i] && self.edges_of(i).iter().any(|e| e.1 != NONE || inf[e.0 as usize]) {
+                if !inf[i] && self.stands(i, &inf, way) {
                     inf[i] = true;
                     changed = true;
                 }
@@ -102,9 +114,15 @@ impl Tree {
         usize::from(self.nodes[i].leaves) + self.edges_of(i).iter().filter(|e| e.1 != NONE || inf[e.0 as usize]).count()
     }
 
+    /// Whether a node is worth its best move, not its own search.
+    fn stands(&self, i: usize, inf: &[bool], way: Way) -> bool {
+        let numbered = self.numbered(i, inf);
+        numbered > 0 && (way != Way::Three || !self.nodes[i].black || numbered == usize::from(self.nodes[i].moves))
+    }
+
     /// One solution: what an endless game counts as is `start`.
-    fn solution(&self, inf: &[bool], start: i16, capped: bool) -> (Vec<i16>, usize) {
-        let inner: Vec<bool> = (0..self.nodes.len()).map(|i| self.numbered(i, inf) > 0).collect();
+    fn solution(&self, inf: &[bool], start: i16, way: Way) -> (Vec<i16>, usize) {
+        let inner: Vec<bool> = (0..self.nodes.len()).map(|i| self.stands(i, inf, way)).collect();
         let mut val: Vec<i16> = self.nodes.iter().zip(&inner).map(|(n, &x)| if x { start } else { n.own }).collect();
         let mut rounds = 0;
         loop {
@@ -117,7 +135,7 @@ impl Tree {
                 for e in self.edges_of(i) {
                     v = better(n.black, v, if inf[e.0 as usize] { val[e.0 as usize] } else { e.1 });
                 }
-                if capped && n.black && n.bound != NONE {
+                if way == Way::Leftover && n.black && n.bound != NONE {
                     v = v.min(n.bound);
                 }
                 if val[i] != v {
@@ -131,15 +149,56 @@ impl Tree {
         }
     }
 
-    fn solve(&self, inf: &[bool], capped: bool) -> (Vec<i16>, [usize; 2]) {
-        let (mut low, a) = self.solution(inf, LOW, capped);
-        let (high, b) = self.solution(inf, HIGH, capped);
+    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 2]) {
+        let (mut low, a) = self.solution(inf, LOW, way);
+        let (high, b) = self.solution(inf, HIGH, way);
         for (l, h) in low.iter_mut().zip(high) {
             if *l != NONE {
                 *l = if *l > 0 { *l } else { h.min(0) };
             }
         }
         (low, [a, b])
+    }
+}
+
+/// `--sample N`: Black positions near White's best moves whose every reply was
+/// searched with 100M nodes or more, or is proven, with those evals: what a
+/// search that lists all replies can be measured against.  A walk from the
+/// start position, `--walk` positions at most.
+fn sample(v: &View, want: usize, walk: usize, out: &Option<std::path::PathBuf>) {
+    const DEEP: u64 = 100_000_000;
+    let root = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()).unwrap_or_else(|| die("no start position"));
+    let value = |id: PosId| {
+        let c = v.core(id);
+        av2_rules::conv::status_eval(c.status()).map(|e| e as i16).or(c.backed()).or(c.eval())
+    };
+    let nodes = |id: PosId| v.ext(id).map_or(0, |x| x.nodes_invested);
+    let (mut seen, mut queue) = (HashSet::from([root.0]), std::collections::VecDeque::from([root]));
+    let (mut es, mut found) = (Vec::new(), 0);
+    while let Some(id) = queue.pop_front() {
+        let c = v.core(id);
+        es.clear();
+        v.children(id, &mut es);
+        let open = |p: PosId| av2_rules::conv::status_eval(v.core(p).status()).is_none();
+        if !c.black_to_move() {
+            let best = es.iter().filter_map(|e| value(e.child).map(|x| (x, e.child))).max_by_key(|x| x.0);
+            queue.extend(best.map(|b| b.1).filter(|&p| open(p) && seen.insert(p.0)));
+            continue;
+        }
+        let searched = |p: PosId| !open(p) || (nodes(p) >= DEEP && v.core(p).eval().is_some());
+        let plain = c.eval().is_some_and(|e| (300..3_000).contains(&e));
+        if plain && c.expanded() && es.len() >= 10 && nodes(id) >= DEEP && es.iter().all(|e| searched(e.child)) {
+            found += 1;
+            let replies: BTreeMap<String, (i16, u64, bool)> =
+                es.iter().map(|e| (e.mv.to_uci(), (own_of(&v.core(e.child)), nodes(e.child), open(e.child)))).collect();
+            emit(out, &json!({"fen": v.fen(id), "eval": c.eval(), "nodes": nodes(id), "replies": replies}).to_string());
+            if found == want {
+                return;
+            }
+        }
+        if seen.len() < walk {
+            queue.extend(es.iter().map(|e| e.child).filter(|&p| open(p) && seen.insert(p.0)));
+        }
     }
 }
 
@@ -215,6 +274,9 @@ fn main() {
     let out = a.get("json").map(std::path::PathBuf::from);
     let maps = Maps::open_read_only(&db.join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
+    if a.n("sample", 0) > 0 {
+        return sample(&v, a.n("sample", 0) as usize, a.n("walk", 200_000) as usize, &out);
+    }
     let covered = maps.f(av2_store::layout::F_CORE).len() / CORE_SIZE as u64;
     let mut n = v.len().min(covered).min(u64::from(u32::MAX));
     if a.n("limit", 0) > 0 {
@@ -224,12 +286,23 @@ fn main() {
     let secs = || t0.elapsed().as_secs();
     let (mut t, own) = load(&v, n);
     emit(&out, &json!({"stage": "load", "positions": n, "with_moves": t.nodes.len(), "edges": t.edges.len(), "secs": secs()}).to_string());
-    let inf = t.informed();
+    let inf = t.informed(Way::Plain);
+    let inf3 = t.informed(Way::Three);
     let read = bounds(&v, &mut t, &inf);
     emit(&out, &json!({"stage": "bounds", "black_with_a_reply_without_a_number": read, "secs": secs()}).to_string());
-    let (plain, r1) = t.solve(&inf, false);
-    let (capped, r2) = t.solve(&inf, true);
-    emit(&out, &json!({"stage": "solved", "rounds_plain": r1, "rounds_leftover": r2, "secs": secs()}).to_string());
+    let (plain, r1) = t.solve(&inf, Way::Plain);
+    let (capped, r2) = t.solve(&inf, Way::Leftover);
+    let (three, r3) = t.solve(&inf3, Way::Three);
+    let missing = |i: usize| usize::from(t.nodes[i].moves) - t.numbered(i, &inf3);
+    // Black positions with a search that need one more, for their missing replies.
+    let waiting = (0..t.nodes.len()).filter(|&i| t.nodes[i].black && t.nodes[i].own != NONE && missing(i) > 0).count();
+    let all_black = t.nodes.iter().filter(|x| x.black && x.own != NONE).count();
+    emit(
+        &out,
+        &json!({"stage": "solved", "rounds_plain": r1, "rounds_leftover": r2, "rounds_three": r3, "black_with_an_eval": all_black,
+            "of_them_with_a_reply_without_a_number": waiting, "secs": secs()})
+        .to_string(),
+    );
 
     let stored = |id: u64| {
         let c = v.core(PosId(id));
@@ -242,7 +315,7 @@ fn main() {
     let shown = |x: i16| (x != NONE).then_some(x);
     let row = |id: u64| {
         json!({"key": v.fen(PosId(id)).map(|f| Key::of_canonical_fen(&f).to_hex()), "stored": shown(stored(id)),
-            "leftover": shown(by(&capped, id)), "plain": shown(by(&plain, id))})
+            "leftover": shown(by(&capped, id)), "plain": shown(by(&plain, id)), "three": shown(by(&three, id))})
     };
     // The best move of a position by one of the three numberings.
     let best = |id: u64, of: &dyn Fn(u64) -> i16| -> Option<(String, u64)> {
@@ -253,8 +326,12 @@ fn main() {
         let pick = if black { numbered.min_by_key(|x| x.0) } else { numbered.max_by_key(|x| x.0) };
         pick.map(|(_, e)| (e.mv.to_uci(), e.child.0))
     };
-    let ways: [(&str, Box<dyn Fn(u64) -> i16 + '_>); 3] =
-        [("stored", Box::new(stored)), ("leftover", Box::new(|i| by(&capped, i))), ("plain", Box::new(|i| by(&plain, i)))];
+    let ways: [(&str, Box<dyn Fn(u64) -> i16 + '_>); 4] = [
+        ("stored", Box::new(stored)),
+        ("leftover", Box::new(|i| by(&capped, i))),
+        ("plain", Box::new(|i| by(&plain, i))),
+        ("three", Box::new(|i| by(&three, i))),
+    ];
     for (name, of) in &ways {
         let (mut id, mut line, mut seen) = (root.0, Vec::new(), HashSet::from([root.0]));
         for _ in 0..a.n("plies", 40) {
@@ -264,7 +341,7 @@ fn main() {
             r["move"] = json!(mv);
             if let Some(i) = t.node(id) {
                 r["replies"] = json!(t.nodes[i].moves);
-                r["with_number"] = json!(t.numbered(i, &inf));
+                r["with_number"] = json!(t.numbered(i, &inf3));
             }
             line.push(r);
             if !seen.insert(id) {
@@ -287,47 +364,57 @@ fn main() {
             _ => "d: 3 or more",
         }
     };
-    let mut apart: BTreeMap<&str, [u64; 3]> = BTreeMap::new();
-    let mut thin = [0u64; 4];
     let start = t.node(root.0).unwrap_or_else(|| die("the start position has no moves"));
-    let mut seen = vec![false; t.nodes.len()];
-    seen[start] = true;
-    let (mut level, mut positions) = (vec![start], 0u64);
-    while let Some(i) = level.pop() {
-        positions += 1;
-        let x = &t.nodes[i];
-        let s = stored(u64::from(x.id));
-        apart.entry(far(plain[i], capped[i])).or_default()[0] += 1;
-        apart.entry(far(plain[i], s)).or_default()[1] += 1;
-        apart.entry(far(capped[i], s)).or_default()[2] += 1;
-        let mut push = |j: usize| {
-            if !std::mem::replace(&mut seen[j], true) {
-                level.push(j);
-            }
-        };
-        if x.black {
-            thin[0] += 1;
-            if x.bound != NONE && plain[i] > x.bound {
-                thin[1] += 1;
-                thin[2] += u64::from(plain[i] - x.bound >= 100);
-                thin[3] += u64::from(t.numbered(i, &inf) <= 5);
-            }
-            t.edges_of(i).iter().for_each(|e| push(e.0 as usize));
-        } else if let Some(e) = t.edges_of(i).iter().filter(|e| plain[e.0 as usize] != NONE).max_by_key(|e| plain[e.0 as usize]) {
-            // Unless the best move leads to a position without moves.
-            if plain[e.0 as usize] >= x.leaf {
-                push(e.0 as usize);
+    for (name, guide) in [("plain", &plain), ("three", &three)] {
+        let mut apart: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+        let mut thin = [0u64; 4];
+        let mut wait = [0u64; 3];
+        let mut seen = vec![false; t.nodes.len()];
+        seen[start] = true;
+        let (mut level, mut positions) = (vec![start], 0u64);
+        while let Some(i) = level.pop() {
+            positions += 1;
+            let x = &t.nodes[i];
+            let s = stored(u64::from(x.id));
+            apart.entry(far(plain[i], capped[i])).or_default()[0] += 1;
+            apart.entry(far(plain[i], s)).or_default()[1] += 1;
+            apart.entry(far(capped[i], s)).or_default()[2] += 1;
+            apart.entry(far(three[i], s)).or_default()[3] += 1;
+            let mut push = |j: usize| {
+                if !std::mem::replace(&mut seen[j], true) {
+                    level.push(j);
+                }
+            };
+            if x.black {
+                thin[0] += 1;
+                if missing(i) > 0 {
+                    wait[0] += 1;
+                    wait[1] += u64::from(x.own == NONE);
+                    wait[2] += missing(i) as u64;
+                }
+                if x.bound != NONE && plain[i] > x.bound {
+                    thin[1] += 1;
+                    thin[2] += u64::from(plain[i] - x.bound >= 100);
+                    thin[3] += u64::from(t.numbered(i, &inf) <= 5);
+                }
+                t.edges_of(i).iter().for_each(|e| push(e.0 as usize));
+            } else if let Some(e) = t.edges_of(i).iter().filter(|e| guide[e.0 as usize] != NONE).max_by_key(|e| guide[e.0 as usize]) {
+                // Unless the best move leads to a position without moves.
+                if guide[e.0 as usize] >= x.leaf {
+                    push(e.0 as usize);
+                }
             }
         }
-    }
-    emit(
-        &out,
-        &json!({"stage": "whites_best_moves", "positions": positions,
-            "apart_plain_leftover_then_plain_stored_then_leftover_stored": apart,
+        emit(
+            &out,
+            &json!({"stage": "whites_best_moves", "by": name, "positions": positions,
+            "apart_plain_leftover_plain_stored_leftover_stored_three_stored": apart,
+            "black_with_a_reply_without_a_number": wait[0], "of_them_never_searched": wait[1], "replies_without_a_number": wait[2],
             "black_positions": thin[0], "plain_above_the_last_line": thin[1], "by_a_pawn_or_more": thin[2],
             "with_5_numbered_replies_or_fewer": thin[3], "secs": secs()})
-        .to_string(),
-    );
+            .to_string(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -355,8 +442,8 @@ mod tests {
         t
     }
 
-    fn at_root(t: &Tree, capped: bool) -> i16 {
-        t.solve(&t.informed(), capped).0[0]
+    fn at_root(t: &Tree, way: Way) -> i16 {
+        t.solve(&t.informed(way), way).0[0]
     }
 
     #[test]
@@ -364,21 +451,26 @@ mod tests {
         // White: a searched leaf, or a position where Black has one reply
         // with a number and one without.
         let t = tree(&[(false, 50, NONE, &[100], &[(1, NONE)]), (true, 999, 1300, &[1800, NONE], &[])]);
-        assert_eq!(at_root(&t, false), 1800);
-        assert_eq!(at_root(&t, true), 1300, "the reply without a number may be as good as the last line");
+        assert_eq!(at_root(&t, Way::Plain), 1800);
+        assert_eq!(at_root(&t, Way::Leftover), 1300, "the reply without a number may be as good as the last line");
+        assert_eq!(at_root(&t, Way::Three), 999, "its own search until every reply has a number");
+        let unsearched = tree(&[(false, 50, NONE, &[100], &[(1, NONE)]), (true, NONE, NONE, &[1800, NONE], &[])]);
+        assert_eq!(at_root(&unsearched, Way::Three), 100, "an unsearched Black position passes nothing up");
+        let complete = tree(&[(false, 50, NONE, &[100], &[(1, NONE)]), (true, NONE, NONE, &[1800, 1700], &[])]);
+        assert_eq!(at_root(&complete, Way::Three), 1700);
         // The parent's own number for a move counts until its position has one.
         let t = tree(&[(true, 50, NONE, &[40], &[(1, 30)]), (false, NONE, NONE, &[NONE], &[])]);
-        assert_eq!(at_root(&t, false), 30);
+        assert_eq!(at_root(&t, Way::Plain), 30);
         // No move has a number: its own search.
         let t = tree(&[(true, 50, NONE, &[NONE], &[])]);
-        assert_eq!(at_root(&t, false), 50);
+        assert_eq!(at_root(&t, Way::Plain), 50);
     }
 
     #[test]
     fn going_round_is_a_draw() {
         // 0 (White) <-> 1 (Black); each may leave instead.
         let round = |white_leaves: i16, black_leaves: i16| {
-            at_root(&tree(&[(false, 7, NONE, &[white_leaves], &[(1, NONE)]), (true, 7, NONE, &[black_leaves], &[(0, NONE)])]), false)
+            at_root(&tree(&[(false, 7, NONE, &[white_leaves], &[(1, NONE)]), (true, 7, NONE, &[black_leaves], &[(0, NONE)])]), Way::Plain)
         };
         assert_eq!(round(-300, 400), 0, "both prefer the repetition");
         assert_eq!(round(200, 400), 200, "White leaves");
