@@ -279,27 +279,41 @@ pub struct ApiState {
 /// that each gets a number (proposed by Torom and jean_heibig, 23-Dec-2026;
 /// it goes with `av2_rules::config::three_rules`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AllLines {
-    #[default]
-    Off,
-    /// With Black to move.
-    Black,
-    Both,
+pub struct AllLines {
+    /// With Black to move, with White to move.
+    pub black: bool,
+    pub white: bool,
+    /// Only half of those positions ([`AllLines::in_half`]): the trial, whose
+    /// other half is searched on the same days as before.
+    pub half: bool,
 }
 
 impl AllLines {
-    /// `AV2_ALL_LINES`: `black`, `both`; anything else is off.
+    /// `AV2_ALL_LINES`: `black`, `both`, `black-half` or `both-half`;
+    /// anything else is off.
     pub fn parse(raw: Option<&str>) -> AllLines {
-        match raw.map(str::trim) {
-            Some("black") => AllLines::Black,
-            Some("both") => AllLines::Both,
-            _ => AllLines::Off,
+        let raw = raw.unwrap_or_default().trim();
+        let (side, half) = raw.strip_suffix("-half").map_or((raw, false), |side| (side, true));
+        match side {
+            "black" => AllLines { black: true, white: false, half },
+            "both" => AllLines { black: true, white: true, half },
+            _ => AllLines::default(),
         }
     }
-    /// The lines a task asks for: `asked`, or every one (the engine stops at
-    /// the legal moves).  A search for one line is after one move or a mate.
-    pub fn lines(self, asked: u32, open: bool, black: bool) -> u32 {
-        let every = open && asked > 1 && (self == AllLines::Both || (self == AllLines::Black && black));
+
+    /// The half of the trial: the 23rd hex character of the key is even
+    /// (`substr(key, 23, 1) IN ('0','2','4','6','8','a','c','e')` in SQL), so
+    /// it does not follow the line trial's half (`line_trial::in_half`).
+    pub fn in_half(key: &av2_model::Key) -> bool {
+        key.fingerprint().0[11] & 0x10 == 0
+    }
+
+    /// The lines a task on the position `fen` asks for: `asked`, or every one
+    /// (the engine stops at the legal moves).  A search for one line is after
+    /// one move or a mate.
+    pub fn lines(self, asked: u32, open: bool, black: bool, fen: &str) -> u32 {
+        let side = if black { self.black } else { self.white };
+        let every = side && open && asked > 1 && (!self.half || Self::in_half(&av2_model::Key::of_canonical_fen(fen)));
         if every { av2_queue::consts::MAX_SUBMIT_LINES as u32 } else { asked }
     }
 }
@@ -332,7 +346,7 @@ impl ApiState {
             people: None,
             places: Default::default(),
             provari: None,
-            all_lines: AllLines::Off,
+            all_lines: AllLines::default(),
         }
     }
 

@@ -151,7 +151,9 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         Output::Lease(LeaseOut::Task { grant }) => {
             let (fen, searchmoves, multipv) = st.reader.read(|v| {
                 let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
-                (v.fen(id).unwrap_or_default(), live_moves(v, id), st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move()))
+                let fen = v.fen(id).unwrap_or_default();
+                let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
+                (fen, live_moves(v, id), multipv)
             });
             let mut task = vec![
                 ("id", Json::Int(grant.id as i64)),
