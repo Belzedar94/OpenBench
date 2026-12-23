@@ -489,6 +489,19 @@ fn request(st: &ApiState, req: &Req) -> Resp {
             ),
         );
     }
+    // The explorer's "Improve mate distance" (cz_eclipsia, 23-Dec-2026).
+    let improve = matches!(f.get("improve"), Some("1") | Some("true"));
+    if improve && user.is_none() {
+        return refused(403, "improve=1 needs your username and password");
+    }
+    if improve && (only_if_missing || asks_for_subtree(raw_budget)) {
+        return refused(
+            400,
+            &format!(
+                "improve=1 buys one search of the position itself: send it without only_if_missing and without budget {SUBTREE_REQUEST_NODES}"
+            ),
+        );
+    }
     let new = match av2_expand::NewPosition::from_fen(&fen) {
         Ok(n) => n,
         Err(_) => return refused(400, "that FEN could not be read"),
@@ -512,7 +525,7 @@ fn request(st: &ApiState, req: &Req) -> Resp {
             only_unexplored: false,
             background,
             then_verify: false,
-            improve: false,
+            improve,
             with_place: true,
         },
         via: "api".into(),
