@@ -20,6 +20,9 @@
 //! with Black to move the best reply counts only when every reply has a
 //! number.  Before that the position is worth its own search, or nothing.
 //!
+//! **Both sides** (jean's proposal, 23-Dec-2026): the same as three rules, with
+//! White to move as well: minimax only where every move has a number.
+//!
 //! Cycles are solved exactly: the least and the greatest solution of the
 //! minimax equations (an endless game counts as lost, then as won, for
 //! White); the value is the middle one of the two and 0.
@@ -46,6 +49,7 @@ enum Way {
     Plain,
     Leftover,
     Three,
+    Both,
 }
 
 /// An open position with moves in the tree.
@@ -117,7 +121,13 @@ impl Tree {
     /// Whether a node is worth its best move, not its own search.
     fn stands(&self, i: usize, inf: &[bool], way: Way) -> bool {
         let numbered = self.numbered(i, inf);
-        numbered > 0 && (way != Way::Three || !self.nodes[i].black || numbered == usize::from(self.nodes[i].moves))
+        let all = numbered == usize::from(self.nodes[i].moves);
+        numbered > 0
+            && match way {
+                Way::Plain | Way::Leftover => true,
+                Way::Three => all || !self.nodes[i].black,
+                Way::Both => all,
+            }
     }
 
     /// One solution: what an endless game counts as is `start`.
@@ -293,6 +303,28 @@ fn main() {
     let (plain, r1) = t.solve(&inf, Way::Plain);
     let (capped, r2) = t.solve(&inf, Way::Leftover);
     let (three, r3) = t.solve(&inf3, Way::Three);
+    let (both, _) = t.solve(&t.informed(Way::Both), Way::Both);
+    // What a number for every move would take, by side to move.
+    for black in [false, true] {
+        let (mut c, mut some) = ([0u64; 6], 0u64);
+        for i in (0..t.nodes.len()).filter(|&i| t.nodes[i].black == black) {
+            let (x, with) = (&t.nodes[i], t.numbered(i, &inf3) as u64);
+            let missing = u64::from(x.moves) - with;
+            c[0] += 1;
+            c[1] += u64::from(x.own != NONE);
+            c[2] += u64::from(v.core(PosId(u64::from(x.id))).expanded());
+            c[3] += u64::from(missing > 0);
+            c[4] += u64::from(x.moves);
+            c[5] += missing;
+            some += u64::from(missing > 0 && x.own != NONE);
+        }
+        emit(
+            &out,
+            &json!({"stage": "coverage", "to_move": if black { "black" } else { "white" }, "positions_with_moves": c[0], "searched": c[1],
+                "expanded": c[2], "with_a_move_without_a_number": c[3], "of_them_searched": some, "moves": c[4], "moves_without_a_number": c[5]})
+            .to_string(),
+        );
+    }
     let missing = |i: usize| usize::from(t.nodes[i].moves) - t.numbered(i, &inf3);
     // Black positions with a search that need one more, for their missing replies.
     let waiting = (0..t.nodes.len()).filter(|&i| t.nodes[i].black && t.nodes[i].own != NONE && missing(i) > 0).count();
@@ -315,7 +347,7 @@ fn main() {
     let shown = |x: i16| (x != NONE).then_some(x);
     let row = |id: u64| {
         json!({"key": v.fen(PosId(id)).map(|f| Key::of_canonical_fen(&f).to_hex()), "stored": shown(stored(id)),
-            "leftover": shown(by(&capped, id)), "plain": shown(by(&plain, id)), "three": shown(by(&three, id))})
+            "leftover": shown(by(&capped, id)), "plain": shown(by(&plain, id)), "three": shown(by(&three, id)), "both": shown(by(&both, id))})
     };
     // The best move of a position by one of the three numberings.
     let best = |id: u64, of: &dyn Fn(u64) -> i16| -> Option<(String, u64)> {
@@ -326,11 +358,12 @@ fn main() {
         let pick = if black { numbered.min_by_key(|x| x.0) } else { numbered.max_by_key(|x| x.0) };
         pick.map(|(_, e)| (e.mv.to_uci(), e.child.0))
     };
-    let ways: [(&str, Box<dyn Fn(u64) -> i16 + '_>); 4] = [
+    let ways: [(&str, Box<dyn Fn(u64) -> i16 + '_>); 5] = [
         ("stored", Box::new(stored)),
         ("leftover", Box::new(|i| by(&capped, i))),
         ("plain", Box::new(|i| by(&plain, i))),
         ("three", Box::new(|i| by(&three, i))),
+        ("both", Box::new(|i| by(&both, i))),
     ];
     for (name, of) in &ways {
         let (mut id, mut line, mut seen) = (root.0, Vec::new(), HashSet::from([root.0]));
@@ -456,6 +489,7 @@ mod tests {
         assert_eq!(at_root(&t, Way::Three), 999, "its own search until every reply has a number");
         let unsearched = tree(&[(false, 50, NONE, &[100], &[(1, NONE)]), (true, NONE, NONE, &[1800, NONE], &[])]);
         assert_eq!(at_root(&unsearched, Way::Three), 100, "an unsearched Black position passes nothing up");
+        assert_eq!(at_root(&unsearched, Way::Both), 50, "White's own search too, until every move has a number");
         let complete = tree(&[(false, 50, NONE, &[100], &[(1, NONE)]), (true, NONE, NONE, &[1800, 1700], &[])]);
         assert_eq!(at_root(&complete, Way::Three), 1700);
         // The parent's own number for a move counts until its position has one.
