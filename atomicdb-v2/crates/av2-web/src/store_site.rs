@@ -180,6 +180,41 @@ fn board_rows(boards: &[av2_projection::query::Board], window: &str) -> Vec<Cont
         .unwrap_or_default()
 }
 
+/// Whether the value of an open position is the bound of BKD-4.4
+/// (`leftover_capped`) and not its best reply's: Black to move, the value is
+/// the last line of its own search, the best reply known gives White more,
+/// and some replies have no value.  `replies`: their values, White's side.
+fn held_by(core: &av2_model::Core, analysis: impl FnOnce() -> Option<Vec<u8>>, replies: &[Option<i32>]) -> Option<crate::read::Held> {
+    let value = i32::from(core.backed()?);
+    if !core.is_open() || !core.black_to_move() {
+        return None;
+    }
+    let missing = replies.iter().filter(|r| r.is_none()).count() as u32;
+    let best = replies.iter().copied().flatten().min()?;
+    if missing == 0 || best <= value {
+        return None;
+    }
+    let shown: serde_json::Value = serde_json::from_slice(&analysis()?).ok()?;
+    (av2_rules::backed::showcase_of(Some(&shown)).bound == Some(value))
+        .then_some(crate::read::Held { replies: missing, best: (best < av2_rules::conv::MATE_BAND).then_some(-best) })
+}
+
+/// [`held_by`] of a stored position.
+fn held_at(v: &dyn GraphRead, id: PosId) -> Option<crate::read::Held> {
+    let core = v.core(id);
+    if !core.is_open() || !core.black_to_move() || core.backed().is_none() {
+        return None;
+    }
+    let ext = av2_rules::read::ext_of(v, id);
+    if ext.analysis.is_none() {
+        return None;
+    }
+    let mut edges = Vec::new();
+    v.children(id, &mut edges);
+    let replies: Vec<Option<i32>> = edges.iter().map(|e| av2_rules::conv::best_known_eval(&v.edge_core(id, e))).collect();
+    held_by(&core, || v.blob(ext.analysis), &replies)
+}
+
 /// What one explorer read copies out of the store.
 struct Raw {
     id: PosId,
@@ -191,6 +226,9 @@ struct Raw {
     /// The move table and header values, from the rules (`av2_view`): the
     /// same rows `api/query` prints, plus the page's words and marks.
     table: av2_view::explorer::ExplorerTable,
+    /// What holds its value (BKD-4.4), and its moves', by UCI.
+    held: Option<crate::read::Held>,
+    held_moves: std::collections::HashMap<String, crate::read::Held>,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
     /// The key the line starts from when it does not reach the start
@@ -557,6 +595,11 @@ impl StoreSite {
             let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
             let table =
                 av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
+            let mut edges = Vec::new();
+            if !core.black_to_move() {
+                v.children(id, &mut edges);
+            }
+            let held_moves = edges.iter().filter_map(|e| Some((e.mv.to_uci(), held_at(v, e.child)?))).collect();
             let mut ps = Vec::new();
             v.parents(id, &mut ps);
             let mut parents = Vec::new();
@@ -609,6 +652,8 @@ impl StoreSite {
                 won_line: (!ext.won_line.is_none()).then(|| v.blob(ext.won_line)).flatten(),
                 ext,
                 table,
+                held: held_at(v, id),
+                held_moves,
                 parents,
                 line,
                 line_top,
@@ -1114,6 +1159,7 @@ impl SiteRead for StoreSite {
                     // carries plies, so the n of the rules goes back as 2n - 1.
                     mate_plies: m.mate.map(|n| (2 * n.unsigned_abs()).saturating_sub(1) as u32),
                     backed: r.backed.then_some(Backed { plies: m.backed_plies as u32, light: r.backed_light }),
+                    held: raw.held_moves.get(&m.uci).copied(),
                     borrowed: m.borrowed,
                     claim: r.claim.clone(),
                     repetition: m.repetition,
@@ -1204,6 +1250,7 @@ impl SiteRead for StoreSite {
                 trust: closed.then(|| av2_view::query::trust_of(&core).to_string()),
                 score: if closed { None } else { for_mover(av2_rules::conv::best_known_eval(&core), mover_white) },
                 backed: backed(&core, &raw.ext),
+                held: raw.held,
                 walked: walked && core.backed().is_some(),
                 mate_in: closed.then(|| core.mate().map(u32::from)).flatten(),
                 won_line_san: won_san.join(" "),
@@ -1943,6 +1990,56 @@ mod tests {
         let v1 = site.page_version(PageKind::Explorer, Some(&root));
         assert_eq!(v1, site.page_version(PageKind::Explorer, Some(&root)));
         assert!(site.explorer(&"0".repeat(64), &[]).is_none());
+        done(site, s, dir);
+    }
+
+    /// BKD-4.4 on the page (math_god, 23-Dec-2026): his position after
+    /// 10.Ne5, +12.61 with a best reply at +12.83 and 27 replies unsearched.
+    #[test]
+    fn a_held_value_says_what_holds_it() {
+        let mut core = Core { backed_eval: 1261, ..Default::default() };
+        core.set_flag(av2_model::record::F_BLACK_TO_MOVE, true);
+        let lines = || Some(br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","eval_cp":1261}]"#.to_vec());
+        let replies = [Some(1283), Some(1370), None, None];
+        assert_eq!(held_by(&core, lines, &replies), Some(crate::read::Held { replies: 2, best: Some(-1283) }));
+        // Every known reply loses: no eval to name.
+        assert_eq!(held_by(&core, lines, &[Some(10_000), None]), Some(crate::read::Held { replies: 1, best: None }));
+        // All replies known, or the best reply is the value: nothing holds it.
+        assert_eq!(held_by(&core, lines, &replies[..2]), None);
+        assert_eq!(held_by(&core, lines, &[Some(1261), None]), None);
+        // A value that is not the last line's is not this rule's.
+        assert_eq!(held_by(&Core { backed_eval: 1250, ..core }, lines, &replies), None);
+        // White to move is never held.
+        assert_eq!(held_by(&Core { backed_eval: 1261, ..Default::default() }, lines, &replies), None);
+    }
+
+    /// The mark in the table of the position above, from the store.
+    #[test]
+    fn the_row_of_a_held_position_is_marked() {
+        let (mut s, dir) = store();
+        let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap());
+        let root = site.root_key();
+        let nf3 = site.explorer(&root, &[]).unwrap().rows[0].key.clone();
+        let id = s.reader().read(|v| StoreSite::lookup(v, &nf3)).unwrap();
+        let fen = s.reader().read(|v| v.fen(id)).unwrap();
+        let mut b = s.batch();
+        let mut edges = Vec::new();
+        for c in av2_chess::expansion(&fen).unwrap() {
+            let cc = Core { eval_cp: if c.uci == "e7e5" { 700 } else { av2_model::record::NO_CP }, ..Default::default() };
+            let child = b.create(av2_chess::key_of(&c.fen).fingerprint(), Some(&c.fen), cc).unwrap();
+            edges.push(Edge { child, mv: Move::parse(&c.uci).unwrap() });
+        }
+        b.set_children(id, &edges).unwrap();
+        let blob = b.put_blob(br#"[{"move":"e7e5","eval_cp":500},{"move":"g8f6","eval_cp":600}]"#).unwrap();
+        b.put_core(id, Core { backed_eval: 600, backed_plies: 1, ..b.core(id) }).unwrap();
+        b.put_ext(id, av2_model::Ext { analysis: blob, nodes_invested: 128_000_000, ..Default::default() }).unwrap();
+        s.commit(b, &[]).unwrap();
+        let above = site.explorer(&root, &[]).unwrap();
+        let row = above.rows.iter().find(|r| r.key == nf3).unwrap();
+        assert_eq!(row.held, Some(crate::read::Held { replies: edges.len() as u32 - 1, best: Some(-700) }));
+        assert!(above.pos.held.is_none() && above.rows.iter().filter(|r| r.held.is_some()).count() == 1);
+        assert_eq!(site.explorer(&nf3, &["g1f3".into()]).unwrap().pos.held, row.held);
+        assert!(crate::pages::explore::render(above, &[]).body.contains("leftover"));
         done(site, s, dir);
     }
 

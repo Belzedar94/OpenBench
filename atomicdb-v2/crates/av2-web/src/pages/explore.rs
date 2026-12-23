@@ -153,8 +153,25 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
     let borrowed = (r.borrowed && has_value).then(|| {
         view! { <span class="backed-mark light eval-borrowed" title="this number was written by a search of another parent of this position">"borrowed"</span> }
     });
+    // math_god's word for it (23-Dec-2026).
+    let leftover = r.held.filter(|_| has_value).map(|h| {
+        view! { <span class="backed-mark light leftover-mark" title=leftover_title(h)>"leftover"</span> }
+    });
     let line_chip = has_value.then(|| line_chip(r)).flatten();
-    view! { <td>{value}{backed}{borrowed}{line_chip}{wdl}</td> }
+    view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{wdl}</td> }
+}
+
+/// What the "leftover" mark of a move says.
+fn leftover_title(h: crate::read::Held) -> String {
+    let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
+    let best = match h.best {
+        // `best` is for Black, who is to move there; the row is White's.
+        Some(b) => format!("The best reply known gives {}", cp_signed(-b)),
+        None => "All replies known lose for Black".to_string(),
+    };
+    format!(
+        "{missing} no eval yet after this move, so the value stays at the last line of the search. {best}. Search the missing replies to lift it"
+    )
 }
 
 /// v1's chip of a row valued on the route (explore.html): `repeat = draw` on
@@ -548,6 +565,27 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
     view! { <div class="pos-tools">{eval}{state}{crumb}{transpositions}{suggest}{campaign}</div> }
 }
 
+/// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
+/// request row, whose "Request N unanalysed" is what lifts it.
+fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
+    let h = p.held?;
+    let ev = |s: i32| {
+        let text = cp_signed(s);
+        view! { <strong class="ev" data-cp=s.to_string() data-stm="b" data-orig=text.clone()>{text.clone()}</strong> }
+    };
+    let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
+    let best = match h.best {
+        Some(b) => view! { "The best reply known gives "{ev(b)}"." }.into_any(),
+        None => view! { "All replies known lose." }.into_any(),
+    };
+    Some(view! {
+        <p class="dim held-note" style="font-size:.8rem;margin:.45rem 0">
+            "The eval stays at "{p.score.map(ev)}" because "{missing}" no eval yet. "{best}" "
+            <a href="/atomicdb/docs/backing/#held">"Why?"</a>
+        </p>
+    })
+}
+
 fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let p = &e.pos;
     if !p.status.is_closed() {
@@ -860,6 +898,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             <div class="board-col">
                 <Board props=board_props/>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
+                {held_note(&p)}
                 {request}
                 {own_row}
                 {receipt}
@@ -1103,6 +1142,29 @@ mod lost_to_move_tests {
     use super::*;
 
     /// Black to move, White mates in 12: lost for the side to move.
+    #[test]
+    fn a_held_eval_is_explained() {
+        let mut e = ExplorerView {
+            pos: PositionView {
+                key: "a".repeat(64),
+                fen: "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into(),
+                score: Some(-1261),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!render(e.clone(), &[]).body.contains("held-note"));
+        e.pos.held = Some(crate::read::Held { replies: 27, best: Some(-1283) });
+        let html = render(e.clone(), &[]).body;
+        assert!(
+            html.contains("27 replies have") && html.contains("data-cp=\"-1283\"") && html.contains("/atomicdb/docs/backing/#held"),
+            "{html}"
+        );
+        e.pos.held = Some(crate::read::Held { replies: 1, best: None });
+        let html = render(e, &[]).body;
+        assert!(html.contains("1 reply has") && html.contains("All replies known lose"), "{html}");
+    }
+
     fn lost(unexplored: u32) -> ExplorerView {
         let pos = PositionView {
             key: "a".repeat(64),

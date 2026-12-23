@@ -70,6 +70,17 @@ pub struct Backed {
     pub light: bool,
 }
 
+/// The value of a position is held at the last line of its own search,
+/// because some Black replies were never searched (BKD-4.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Held {
+    /// Replies with no value yet.
+    pub replies: u32,
+    /// What the best reply searched so far gives, for the side to move;
+    /// `None` when every one of them loses.
+    pub best: Option<i32>,
+}
+
 /// One line of the raw engine output under the board (v1
 /// `_analysis_lines_for_display`).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -100,6 +111,9 @@ pub struct PositionView {
     /// when closed or never valued.
     pub score: Option<i32>,
     pub backed: Option<Backed>,
+    /// Why the eval is not the best move's (math_god, 23-Dec-2026).
+    #[serde(default)]
+    pub held: Option<Held>,
     /// v1 `_walked_value`: the value came up a walked line, no search here.
     pub walked: bool,
     /// v1 `Position.mate_in` (plies), closed positions only.
@@ -178,6 +192,9 @@ pub struct ChildRow {
     /// Plies to the end from the parent, for proven rows (v1 `mate`).
     pub mate_plies: Option<u32>,
     pub backed: Option<Backed>,
+    /// Why the value is not the best reply's (Black to move there).
+    #[serde(default)]
+    pub held: Option<Held>,
     pub borrowed: bool,
     /// v1 `claim`: an unconfirmed claim shown in italics.
     pub claim: Option<String>,
