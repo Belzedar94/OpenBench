@@ -159,15 +159,21 @@ impl Tree {
         }
     }
 
-    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 2]) {
+    /// The values, and `[rounds, rounds, positions whose value depends on what
+    /// an endless game counts as, those of them worth 0]`.
+    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 4]) {
         let (mut low, a) = self.solution(inf, LOW, way);
         let (high, b) = self.solution(inf, HIGH, way);
+        let (mut depend, mut drawn) = (0, 0);
         for (l, h) in low.iter_mut().zip(high) {
             if *l != NONE {
+                let differ = *l != h;
                 *l = if *l > 0 { *l } else { h.min(0) };
+                depend += usize::from(differ);
+                drawn += usize::from(differ && *l == 0);
             }
         }
-        (low, [a, b])
+        (low, [a, b, depend, drawn])
     }
 }
 
@@ -305,7 +311,7 @@ fn main() {
     let (plain, r1) = t.solve(&inf, Way::Plain);
     let (capped, r2) = t.solve(&inf, Way::Leftover);
     let (three, r3) = t.solve(&inf3, Way::Three);
-    let (both, _) = t.solve(&t.informed(Way::Both), Way::Both);
+    let (both, r4) = t.solve(&t.informed(Way::Both), Way::Both);
     // What a number for every move would take, by side to move.
     for black in [false, true] {
         let (mut c, mut some) = ([0u64; 6], 0u64);
@@ -333,7 +339,7 @@ fn main() {
     let all_black = t.nodes.iter().filter(|x| x.black && x.own != NONE).count();
     emit(
         &out,
-        &json!({"stage": "solved", "rounds_plain": r1, "rounds_leftover": r2, "rounds_three": r3, "black_with_an_eval": all_black,
+        &json!({"stage": "solved", "rounds_plain": r1, "rounds_leftover": r2, "rounds_three": r3, "rounds_both": r4, "black_with_an_eval": all_black,
             "of_them_with_a_reply_without_a_number": waiting, "secs": secs()})
         .to_string(),
     );
@@ -511,5 +517,7 @@ mod tests {
         assert_eq!(round(-300, 400), 0, "both prefer the repetition");
         assert_eq!(round(200, 400), 200, "White leaves");
         assert_eq!(round(-300, -100), -100, "Black leaves");
+        let t = tree(&[(false, 7, NONE, &[-300], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
+        assert_eq!(t.solve(&t.informed(Way::Plain), Way::Plain).1[2..], [2, 2], "both depend on the loop, both are draws");
     }
 }
