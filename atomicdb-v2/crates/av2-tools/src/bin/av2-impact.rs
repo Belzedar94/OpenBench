@@ -149,7 +149,7 @@ fn main() {
         held(&v, offset, stop, every, keep, &out);
     }
     if a.flag("held-best") {
-        held_best(&v, a.n("held-max", 3_000_000) as usize, a.get("held-keys"), &out);
+        held_best(&v, a.n("held-max", 3_000_000) as usize, a.n("held-lost", 200) as i64, a.get("held-keys"), &out);
     }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
@@ -838,25 +838,35 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
     );
 }
 
-/// `--held-best [--held-max N] [--held-keys FILE]` (Eclipsia, 23-Dec-2026):
+/// `--held-best [--held-lost CP] [--held-max N] [--held-keys FILE]` (Eclipsia, 23-Dec-2026):
 /// the held positions White reaches from the start position by always playing
-/// the move the tree stands on, against every reply in the tree.  Breadth
-/// first, open positions only, at most N of them.  `lost` is how much Black
-/// gave away on the shortest way there (own moves worse than the best one).
-fn held_best(v: &View, most: usize, keys: Option<&str>, out: &Option<std::path::PathBuf>) {
+/// the move the tree stands on, against every reply in the tree.  Open
+/// positions only, the least `lost` first: how much Black gave away on the
+/// way there (own moves worse than the best one), at most CP.
+#[allow(clippy::type_complexity)]
+fn held_best(v: &View, most: usize, most_lost: i64, keys: Option<&str>, out: &Option<std::path::PathBuf>) {
     let t0 = Instant::now();
     let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()) else { return };
     let value = |id: PosId| {
         let c = v.core(id);
         av2_rules::conv::status_eval(c.status()).or(c.backed().or(c.eval()).map(i32::from))
     };
-    let mut seen = std::collections::HashSet::from([root.0]);
-    let mut queue = std::collections::VecDeque::from([(root, 0u32, 0i64)]);
+    use std::cmp::Reverse;
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = std::collections::BinaryHeap::from([Reverse((0i64, 0u32, root.0))]);
     let (mut black, mut cut) = (0u64, false);
     let mut rows: Vec<(i64, u32, i32, i32, u64, bool, &str, String)> = Vec::new();
     let mut by_ply: BTreeMap<u32, u64> = BTreeMap::new();
     let mut buf = Vec::new();
-    while let Some((id, ply, lost)) = queue.pop_front() {
+    while let Some(Reverse((lost, ply, raw))) = queue.pop() {
+        if !seen.insert(raw) {
+            continue;
+        }
+        if seen.len() > most {
+            cut = true;
+            break;
+        }
+        let id = PosId(raw);
         let c = v.core(id);
         if c.status() != Status::Unknown {
             continue;
@@ -868,22 +878,17 @@ fn held_best(v: &View, most: usize, keys: Option<&str>, out: &Option<std::path::
         if !c.black_to_move() {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             for e in edges.iter().filter(|e| e.mv == mv) {
-                if seen.insert(e.child.0) {
-                    queue.push_back((e.child, ply + 1, lost));
-                }
+                queue.push(Reverse((lost, ply + 1, e.child.0)));
             }
             continue;
         }
         black += 1;
         let best_reply = edges.iter().filter_map(|e| value(e.child)).min();
         for e in &edges {
-            if seen.len() >= most {
-                cut = true;
-                break;
-            }
             let Some(x) = value(e.child) else { continue };
-            if seen.insert(e.child.0) {
-                queue.push_back((e.child, ply + 1, lost + i64::from(x - best_reply.unwrap_or(x))));
+            let l = lost + i64::from(x - best_reply.unwrap_or(x));
+            if l <= most_lost {
+                queue.push(Reverse((l, ply + 1, e.child.0)));
             }
         }
         let show = av2_rules::backed::showcase_from_graph(v, id);
@@ -927,7 +932,7 @@ fn held_best(v: &View, most: usize, keys: Option<&str>, out: &Option<std::path::
     }
     emit(
         out,
-        &json!({"stage": "held-best", "positions": seen.len(), "stopped_at_the_most": cut, "black_open": black, "held": rows.len(),
+        &json!({"stage": "held-best", "positions": seen.len(), "stopped_at_the_most": cut, "root": value(root), "black_open": black, "held": rows.len(),
             "open_by_ply": by_ply, "positions_searches_gap50": table, "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
