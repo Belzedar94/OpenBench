@@ -686,6 +686,11 @@ impl RefillIo for HIo<'_> {
             None => f(&self.h.env),
         }
     }
+    fn graph(&mut self, f: &mut dyn FnMut(&dyn GraphRead)) {
+        if let Some(g) = self.graph {
+            f(g);
+        }
+    }
     fn history(&mut self, _floor: u64, _cursor: u64) -> Result<Vec<HistoryRow>, String> {
         Ok(Vec::new())
     }
@@ -868,4 +873,141 @@ fn the_refill_loads_the_deep_wins_when_the_lap_ends() {
     // The state survives a round trip through its file.
     let back: RefillState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert_eq!(back, state);
+}
+
+// ------------------------------------------------------------ the replies that hold evals back (held)
+
+/// Three positions with Black to move that White's best moves reach:
+/// `near` (searched, its best reply searched, two replies not), `far` (the
+/// same shape, reached by a reply 100 worse for Black) and `new` (never
+/// searched).  `root` (White) -best-> `fork` (Black) -> three White
+/// positions, each -best-> one of them.
+struct HeldTree {
+    g: G,
+    root: u64,
+    near: [u64; 2],
+    far: [u64; 2],
+    new: u64,
+}
+
+fn held_position(g: &mut G, value: i16) -> (u64, [u64; 2]) {
+    // The last line of its search says `value`; the best reply known, +100 on it.
+    let analysis = json!([
+        {"move": "e8d8", "eval_cp": value - 20, "pv": ["e8d8"]},
+        {"move": "e8d7", "eval_cp": value, "pv": ["e8d7"]},
+    ]);
+    let p = g.pos(P { black: true, eval: Some(value - 20), visits: 1, nodes: ONCE, analysis: Some(analysis), ..Default::default() });
+    let mut c = g.g.core(PosId(p));
+    c.backed_eval = value;
+    c.best_move = Move::parse("e8d8").unwrap();
+    c.set_flag(av2_model::record::F_EXPANDED, true);
+    g.g.put_core(PosId(p), c).unwrap();
+    let liked = g.pos(P { eval: Some(value + 100), visits: 1, nodes: ONCE, ..Default::default() });
+    let missing = [g.pos(P::default()), g.pos(P::default())];
+    for (mv, child) in [("e8d8", liked), ("e8e7", missing[0]), ("e8f7", missing[1])] {
+        g.edge(p, mv, child);
+    }
+    (p, missing)
+}
+
+fn held_tree() -> HeldTree {
+    let mut g = G::new();
+    let root = g.pos(P { backed_move: Some("e1e2"), visits: 1, nodes: ONCE, ..Default::default() });
+    let fork = g.pos(P { black: true, visits: 1, nodes: ONCE, ..Default::default() });
+    g.edge(root, "e1e2", fork);
+    // A move White does not play leads to a held position that is not listed.
+    let off = held_position(&mut g, 700).0;
+    g.edge(root, "e1d1", off);
+    let (far, far_missing) = held_position(&mut g, 600);
+    let (near, near_missing) = held_position(&mut g, 500);
+    let new = g.pos(P { black: true, eval: Some(550), ..Default::default() });
+    let mut c = g.g.core(PosId(new));
+    c.backed_eval = 550;
+    g.g.put_core(PosId(new), c).unwrap();
+    let answer = g.pos(P { eval: Some(900), visits: 1, nodes: ONCE, ..Default::default() });
+    g.edge(new, "e8d8", answer);
+    for (mv, value, target) in [("e8d8", 600, far), ("e8e7", 500, near), ("e8f7", 550, new)] {
+        let w = g.pos(P { eval: Some(value), backed_move: Some("e1e2"), visits: 1, nodes: ONCE, ..Default::default() });
+        g.edge(fork, mv, w);
+        g.edge(w, "e1e2", target);
+    }
+    HeldTree { g, root, near: near_missing, far: far_missing, new }
+}
+
+fn held_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState) -> refill::RefillReport {
+    // The queue's own reads (adoption) see the same positions.
+    for id in 0..g.len() {
+        let (c, x) = (g.core(PosId(id)), g.ext(PosId(id)).unwrap_or_default());
+        h.env.add(id);
+        let i = h.env.info(id);
+        (i.status, i.visits) = (c.status(), x.visits);
+    }
+    let mut io = HIo { graph: Some(g), ..HIo::new(h) };
+    refill::run(cfg, state, &mut io).unwrap()
+}
+
+/// The list: where Black lost least first, then the positions nobody
+/// searched; a batch takes it in that order, as plain first searches at 128M.
+#[test]
+fn the_held_list_offers_the_replies_that_free_an_eval() {
+    let t = held_tree();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), ..Default::default() };
+    let mut state = RefillState::default();
+    let dry = held_run(&mut h, &t.g.g, &RefillConfig { dry_run: true, ..cfg.clone() }, &mut state.clone());
+    assert_eq!((dry.held_positions, dry.held_listed, dry.held_written), (3, 5, 5));
+    assert_eq!(h.q.backlog_counts()[HELD_REPLIES].0, 0, "a dry run writes nothing");
+    let rep = held_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.held_positions, rep.held_listed, rep.held_written, rep.held_gone), (3, 5, 5, 0));
+    let Output::Adoption(o) =
+        h.apply(Input::BacklogAdopt { now: h.now, account: "eclipsia".into(), backlog: HELD_REPLIES.into(), size: 25 }).output
+    else {
+        panic!()
+    };
+    let tasks: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    let order = [&t.near[..], &t.far[..], &[t.new]].concat();
+    assert_eq!(tasks.iter().map(|t| t.pos).collect::<Vec<_>>(), order);
+    assert!(tasks.iter().all(|t| t.budget == B128 && t.arm == HELD_REPLIES_ARM && t.source == Source::User));
+    h.q.check_invariants().unwrap();
+    // The next walk waits for its hour.
+    assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_walked, 0);
+}
+
+/// Made again: a searched reply leaves the list, one whose request was
+/// withdrawn comes back, and a row only moves when its place changed.
+#[test]
+fn the_held_list_follows_the_tree() {
+    let mut t = held_tree();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), ..Default::default() };
+    let mut state = RefillState::default();
+    held_run(&mut h, &t.g.g, &cfg, &mut state);
+    h.now += cfg.held_every;
+    let rep = held_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.held_listed, rep.written), (5, 0), "nothing changed");
+    // Both replies of `near` get a search: its eval is free.
+    for p in t.near {
+        let id = PosId(p);
+        let (mut c, mut x) = (t.g.g.core(id), t.g.g.ext(id).unwrap());
+        c.eval_cp = 650;
+        (x.visits, x.nodes_invested) = (1, ONCE);
+        t.g.g.put_core(id, c).unwrap();
+        t.g.g.put_ext(id, x).unwrap();
+    }
+    h.now += cfg.held_every;
+    let rep = held_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.held_listed, rep.held_written, rep.held_gone), (3, 0, 2));
+    assert!(t.near.iter().all(|&p| state_of(&h, HELD_REPLIES, p) == ItemState::Dropped));
+    // A withdrawn request: the reply is offered again, a waiting one is not.
+    let adopt = Input::BacklogAdopt { now: h.now, account: "eclipsia".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    assert_eq!(o.adopted, 3);
+    let withdrawn = h.t(o.task_ids[0]).pos;
+    h.apply(Input::Withdraw { now: h.now, account: "eclipsia".into(), task: o.task_ids[0] });
+    h.now += cfg.held_every;
+    let rep = held_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.held_listed, rep.held_written), (3, 1));
+    assert_eq!(state_of(&h, HELD_REPLIES, withdrawn), ItemState::Open);
+    h.q.check_invariants().unwrap();
+    assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
 }

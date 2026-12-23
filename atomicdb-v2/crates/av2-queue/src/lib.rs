@@ -32,6 +32,7 @@ pub mod eta;
 pub mod fact;
 pub mod frontier;
 pub mod gate;
+pub mod held;
 pub mod input;
 pub mod lease;
 pub mod model;

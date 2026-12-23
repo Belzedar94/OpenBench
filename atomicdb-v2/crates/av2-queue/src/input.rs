@@ -637,6 +637,13 @@ pub enum Input {
         now: Ms,
         moves: Vec<crate::backlog_load::TierMove>,
     },
+    /// The `held` list as its last walk left it (`QueueState::held_changes`):
+    /// rows to open or move, and OPEN rows no longer needed.
+    BacklogHeld {
+        now: Ms,
+        rows: Vec<crate::held::HeldRow>,
+        gone: Vec<u64>,
+    },
     /// `idle_repair.reset_backlog_state()` / `autosolve.reset_backlog_state()`
     /// (operator): forget that walk's cursor (v1 deleted its state file).
     ResetBacklogState {
@@ -766,6 +773,7 @@ impl Input {
             | Input::Backfill { now }
             | Input::BacklogLoadClearWins { now, .. }
             | Input::BacklogTier { now, .. }
+            | Input::BacklogHeld { now, .. }
             | Input::ResetBacklogState { now, .. }
             | Input::DisputedReanalysis { now, .. }
             | Input::ClaimReanalysis { now, .. }

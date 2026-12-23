@@ -47,15 +47,18 @@ pub const SHALLOW: &str = "shallow";
 pub const CLEAR_WINS: &str = "clear-wins";
 pub const DEEP_WINS: &str = "deep-wins";
 pub const BEST_LINE: &str = "best-line";
-/// `backlog.ORDER`.
-pub const ORDER: [&str; 5] = [LOST_LINES, SHALLOW, CLEAR_WINS, DEEP_WINS, BEST_LINE];
+/// v2 only: the replies nobody searched that hold evals back (`held`).
+pub const HELD_REPLIES: &str = "held-replies";
+/// `backlog.ORDER`, and v2's own list.
+pub const ORDER: [&str; 6] = [LOST_LINES, SHALLOW, CLEAR_WINS, DEEP_WINS, BEST_LINE, HELD_REPLIES];
 /// `backlog.DEEP_ARM`.
 pub const DEEP_ARM: &str = "deep25";
 pub const BEST_LINE_ARM: &str = "bestline";
 pub const RELINES_ARM: &str = "relines";
 pub const SHALLOW_ARM: &str = "shallow";
+pub const HELD_REPLIES_ARM: &str = "heldreplies";
 /// `backlog.ARMS`.
-pub const ARMS: [&str; 5] = [RELINES_ARM, SHALLOW_ARM, ARM_SWEEP16, DEEP_ARM, BEST_LINE_ARM];
+pub const ARMS: [&str; 6] = [RELINES_ARM, SHALLOW_ARM, ARM_SWEEP16, DEEP_ARM, BEST_LINE_ARM, HELD_REPLIES_ARM];
 
 /// `backlog.ADOPT_SIZES`.
 pub const ADOPT_SIZES: &[i64] = &[25, 50, 100];
@@ -113,6 +116,7 @@ pub fn arm_of(backlog: &str) -> Option<&'static str> {
         CLEAR_WINS => ARM_SWEEP16,
         DEEP_WINS => DEEP_ARM,
         BEST_LINE => BEST_LINE_ARM,
+        HELD_REPLIES => HELD_REPLIES_ARM,
         _ => return None,
     })
 }
@@ -232,7 +236,12 @@ pub fn best_line_shallow(analysis: Option<&Value>) -> Option<i128> {
 }
 
 fn base_budget(backlog: &str) -> u64 {
-    if backlog == DEEP_WINS { DEEP_BUDGET } else { ADOPT_BUDGET }
+    match backlog {
+        DEEP_WINS => DEEP_BUDGET,
+        // A first search: no shown one to bid over.
+        HELD_REPLIES => REPAIR_MIN_NODES,
+        _ => ADOPT_BUDGET,
+    }
 }
 
 /// `adopt_budget(backlog, last_analysis, base)`.
@@ -298,6 +307,14 @@ pub struct BacklogItem {
     #[serde(default)]
     pub task: Option<u64>,
     pub added: Ms,
+    /// Its place among the OPEN rows of its list, before the id (v2, the
+    /// `held` list only: 0 everywhere else).
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub rank: crate::held::Rank,
+}
+
+fn is_first(rank: &crate::held::Rank) -> bool {
+    *rank == 0
 }
 
 /// `BacklogSubscription`.
@@ -350,8 +367,8 @@ pub struct TopUpSummary {
 pub struct Backlogs {
     pub(crate) items: BTreeMap<u64, BacklogItem>,
     pub(crate) subs: BTreeMap<u64, BacklogSub>,
-    /// OPEN rows per backlog, by id.
-    open: BTreeMap<String, BTreeSet<u64>>,
+    /// OPEN rows per backlog, by `(rank, id)`.
+    open: BTreeMap<String, BTreeSet<(crate::held::Rank, u64)>>,
     /// `(backlog, position)` -> row (`uniq_backlog_item`).
     by_key: HashMap<(String, u64), u64>,
     /// `(username, backlog)` -> subscription (`uniq_backlog_subscription`).
@@ -363,14 +380,14 @@ pub struct Backlogs {
 impl Backlogs {
     fn index_item(&mut self, i: &BacklogItem) {
         if i.state == ItemState::Open {
-            self.open.entry(i.backlog.clone()).or_default().insert(i.id);
+            self.open.entry(i.backlog.clone()).or_default().insert((i.rank, i.id));
         }
         self.by_key.insert((i.backlog.clone(), i.pos), i.id);
     }
 
     fn unindex_item(&mut self, i: &BacklogItem) {
         if let Some(s) = self.open.get_mut(&i.backlog) {
-            s.remove(&i.id);
+            s.remove(&(i.rank, i.id));
             if s.is_empty() {
                 self.open.remove(&i.backlog);
             }
@@ -580,6 +597,15 @@ impl QueueState {
                 }
                 return None;
             }
+            HELD_REPLIES => {
+                if row.info.visits > 0 {
+                    return Some(DONE);
+                }
+                if !still_reachable(row.pos, env) {
+                    return Some(CLOSED);
+                }
+                return None;
+            }
             _ => {}
         }
         if backlog == LOST_LINES {
@@ -666,7 +692,8 @@ impl QueueState {
         while places < want && (out.adopted as i64) < room && !capped && scanned < scan_max {
             let ceil = -((-(want - places)) / smallest).floor();
             let take = (ceil as i64 + ADOPT_SLACK).min(room - out.adopted as i64 + ADOPT_SLACK).min(scan_max - scanned);
-            let items: Vec<u64> = self.backlog.open.get(backlog).into_iter().flatten().take(take.max(0) as usize).copied().collect();
+            let items: Vec<u64> =
+                self.backlog.open.get(backlog).into_iter().flatten().take(take.max(0) as usize).map(|&(_, id)| id).collect();
             if items.is_empty() {
                 break;
             }
@@ -766,6 +793,7 @@ impl QueueState {
                 adopted_at: None,
                 task: None,
                 added: now,
+                rank: 0,
             });
             added += 1;
         }
@@ -807,6 +835,67 @@ impl QueueState {
             self.put_backlog_item(item);
         }
         Output::Tiered { held, opened, dropped }
+    }
+
+    /// Is a search of `pos` waiting, running or just done?  (`held` lists
+    /// only positions nobody searched.)
+    fn held_waits(&self, pos: u64) -> bool {
+        self.is_dead(pos) || self.has_live_task(pos) || self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed)
+    }
+
+    /// What `held`'s walk changes in the list: `(rows to write, OPEN rows to
+    /// drop)`.  A row that left the list (its search was withdrawn or
+    /// failed) and is still needed comes back.
+    pub fn held_changes(&self, found: &[crate::held::HeldRow]) -> (Vec<crate::held::HeldRow>, Vec<u64>) {
+        let row_of = |pos: u64| self.backlog.by_key.get(&(HELD_REPLIES.to_string(), pos)).map(|id| &self.backlog.items[id]);
+        let write = found
+            .iter()
+            .filter(|r| match row_of(r.pos) {
+                Some(i) if i.state == ItemState::Open => i.rank != r.rank,
+                _ => !self.held_waits(r.pos),
+            })
+            .copied()
+            .collect();
+        let found: std::collections::HashSet<u64> = found.iter().map(|r| r.pos).collect();
+        let open = self.backlog.open.get(HELD_REPLIES).into_iter().flatten().map(|(_, id)| &self.backlog.items[id]);
+        (write, open.filter(|i| !found.contains(&i.pos)).map(|i| i.id).collect())
+    }
+
+    /// The write half of [`held_changes`](Self::held_changes); what a
+    /// concurrent adoption took meanwhile stays taken.
+    pub(crate) fn backlog_held(&mut self, rows: &[crate::held::HeldRow], gone: &[u64], now: Ms) -> Output {
+        let (mut opened, mut dropped) = (0, 0);
+        for r in rows {
+            let old = self.backlog.by_key.get(&(HELD_REPLIES.to_string(), r.pos)).map(|id| self.backlog.items[id].clone());
+            let open = old.as_ref().is_some_and(|i| i.state == ItemState::Open);
+            if (open && old.as_ref().is_some_and(|i| i.rank == r.rank)) || (!open && self.held_waits(r.pos)) {
+                continue;
+            }
+            self.put_backlog_item(BacklogItem {
+                id: old.as_ref().map_or(self.backlog.next_item.max(1), |i| i.id),
+                backlog: HELD_REPLIES.to_string(),
+                pos: r.pos,
+                state: ItemState::Open,
+                reason: String::new(),
+                adopted_by: String::new(),
+                adopted_at: None,
+                task: None,
+                added: old.map_or(now, |i| i.added),
+                rank: r.rank,
+            });
+            opened += 1;
+        }
+        for id in gone {
+            let Some(item) = self.backlog.items.get(id).filter(|i| i.backlog == HELD_REPLIES && i.state == ItemState::Open) else {
+                continue;
+            };
+            let mut item = item.clone();
+            item.state = ItemState::Dropped;
+            item.reason = DONE.to_string();
+            self.put_backlog_item(item);
+            dropped += 1;
+        }
+        Output::Tiered { held: 0, opened, dropped }
     }
 
     /// Is `pos` on `backlog`, in any state (`load_keys`'s "already there",

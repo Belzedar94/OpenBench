@@ -86,6 +86,7 @@ fn v1_queue(tasks: u64) -> QueueState {
         adopted_at: None,
         task: None,
         added: T0 - 99,
+        rank: 0,
     });
     q.import_backlog_sub(BacklogSub {
         id: 2,

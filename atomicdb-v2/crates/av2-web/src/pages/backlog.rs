@@ -16,8 +16,9 @@ pub const ADOPT_WAITING_MAX: u32 = 500;
 /// v1 `backlog.SUBSCRIBE_DEFAULT_SIZE`.
 pub const SUBSCRIBE_DEFAULT_SIZE: i64 = 50;
 
-/// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`.
-pub const BACKLOGS: [(&str, &str, &str, u32); 5] = [
+/// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`,
+/// then v2's own list (Eclipsia, 23-Dec-2026).
+pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
     (
         "lost-lines",
         "Lost lines",
@@ -46,6 +47,12 @@ pub const BACKLOGS: [(&str, &str, &str, u32); 5] = [
         "best-line",
         "White's best line",
         "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes.",
+        1,
+    ),
+    (
+        "held-replies",
+        "Replies that hold evals back",
+        "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 128M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day.",
         1,
     ),
 ];

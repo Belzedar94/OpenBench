@@ -1424,6 +1424,7 @@ fn queue_with_backlog(ctx: &Ctx<'_>) -> Result<av2_queue::QueueState, EntryError
             adopted_at: r.get("adopted_at").and_then(Value::as_i64),
             task: r.get("task_id").and_then(Value::as_u64),
             added: r.get("added").and_then(Value::as_i64).unwrap_or(0),
+            rank: 0,
         });
     }
     for r in ctx.extra.prepared.get("backlog_subs").and_then(Value::as_array).unwrap_or(&empty) {
