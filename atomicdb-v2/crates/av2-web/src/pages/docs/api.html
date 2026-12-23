@@ -21,6 +21,9 @@ reading and requesting work without an account.</p>
   the explorer's "Analyse the unanalysed moves" button. With
   <code>search=0</code>, only <a href="#add-without-search">put the moves in
   the tree</a>.</td></tr>
+<tr><td><code>POST /atomicdb/api/proof</code></td><td>Upload a
+  <a href="#proof">provari proof</a> that closes a position (credentials
+  needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-queue/</code></td><td>List your own
   waiting and running requests (credentials needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-workers/</code></td><td>List your own
@@ -523,6 +526,39 @@ queued.</p>
   the call again for the rest.</td></tr>
 </table></div>
 <p>Refusals use the same HTTP codes as <code>/api/request</code>.</p>
+
+<h3 id="proof">Upload a proof</h3>
+<p><code>POST /atomicdb/api/proof</code> does what the
+<a href="/atomicdb/docs/method/#upload-proof">Upload a proof</a> button on a
+position page does. Send a form with <code>username</code>,
+<code>password</code>, the file as <code>proof</code>, and the position as
+<code>fen</code> (or as <code>key</code>, if it is in the tree). A position
+that is not in the tree yet is added. The answer comes when the check is over,
+which can take up to 2 minutes.</p>
+<div class="raw"><div class="rawline">curl -F username=me -F password=secret -F "fen=rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1" -F proof=@proof.pvr https://belzedar.duckdns.org/atomicdb/api/proof</div></div>
+<div class="docs-table-wrap"><table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>status</code></td><td><code>accepted</code>, or
+  <code>rejected</code> with a <code>reason</code>.</td></tr>
+<tr><td><code>key</code>, <code>fen</code>, <code>seeded</code></td><td>As
+  for <code>/api/request</code>.</td></tr>
+<tr><td><code>outcome</code></td><td><code>closed</code>: the position is now
+  a proven win. <code>improved</code>: it was closed already and now has a
+  shorter mate. <code>unchanged</code>: the proof is correct, but the position
+  has a result that is as good.</td></tr>
+<tr><td><code>attacker</code></td><td>The side that wins, <code>white</code>
+  or <code>black</code>.</td></tr>
+<tr><td><code>bound</code></td><td>The largest number of moves to mate.
+  <code>null</code> when the proof ends in the tablebases.</td></tr>
+<tr><td><code>mate_in</code></td><td>The position's mate distance in plies
+  after the upload.</td></tr>
+<tr><td><code>tablebases</code>, <code>provari</code></td><td>The pieces of
+  the tablebases that the proof uses (0: none), and the provari version that
+  checked it.</td></tr>
+</table></div>
+<p>Past the upload limit, or with another check of yours running, the reply is
+<code>429</code>. When the server is busy with the proof of somebody else, it
+is <code>503</code>. Both have a <code>Retry-After</code> header.</p>
 
 <h3 id="my-queue">Your queue</h3>
 <ul>

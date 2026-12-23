@@ -151,3 +151,47 @@ fn an_accepted_proof_seeds_and_closes_its_position() {
     assert_eq!((core.status(), core.closure(), core.proof(), core.mate()), (Status::WhiteWin, Closure::Solve, Proof::Provari, Some(31)));
     w.finish();
 }
+
+struct Sessions;
+impl django::Sessions for Sessions {
+    fn user(&self, key: &str) -> Option<django::Account> {
+        (key == "ana-session").then(|| django::Account { id: 1, username: "ana".into(), is_staff: false })
+    }
+}
+
+/// The page's button (`proof-upload.js`): no password, the site's session
+/// and Django's token in `X-CSRFToken`.
+#[test]
+fn the_page_uploads_with_its_session() {
+    let Some(bin) = std::env::var("AV2_PROVARI_BIN").ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: AV2_PROVARI_BIN is not set");
+        return;
+    };
+    const CSRF: &str = "abcdefghijklmnopqrstuvwxyzABCDEF";
+    let mut w = world();
+    let mut checker = Checker::new(PathBuf::from(&bin), &file_sha256(bin.as_ref()).unwrap(), Sandbox::None).unwrap();
+    checker.work_dir = w.dir.path().to_path_buf();
+    w.st.provari = Some(Arc::new(ProvariDoor::new(checker)));
+    w.st.sessions = Arc::new(Sessions);
+    w.st.origin = "https://atomicdb.test".into();
+    let from_page = |token: &str, session: &str| {
+        let mut r = upload(&[("fen", FEN)], &proof());
+        r.headers.push(("origin".into(), "https://atomicdb.test".into()));
+        r.headers.push(("cookie".into(), format!("csrftoken={CSRF}; sessionid={session}")));
+        r.headers.push(("x-csrftoken".into(), token.into()));
+        r
+    };
+    let other = "ABCDEFabcdefghijklmnopqrstuvwxyz";
+    for (token, session) in [(other, "ana-session"), (CSRF, "nobody")] {
+        let r = api::handle(&w.st, &from_page(token, session)).unwrap();
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = api::handle(&w.st, &from_page(CSRF, "ana-session")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!((r.status, v["status"].as_str(), v["outcome"].as_str()), (200, Some("accepted"), Some("closed")), "{v}");
+    // The same file again: correct, and it changes nothing.
+    let r = api::handle(&w.st, &from_page(CSRF, "ana-session")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!((v["status"].as_str(), v["outcome"].as_str()), (Some("accepted"), Some("unchanged")), "{v}");
+    w.finish();
+}

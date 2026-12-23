@@ -80,6 +80,7 @@
     // (its old script still watched the table that was just replaced): bind
     // it, or it never shows and "Request N selected" stays at 0.
     if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
+    if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
     return true;
   }
 

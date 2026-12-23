@@ -858,6 +858,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {improve}
                 <script type="application/json" id="atomicdb-playline" inner_html=json_script(&playline_json)></script>
                 {fen_box(&p.fen)}
+                {(viewer.is_some() && !terminal).then(|| super::viewer::proof_box(&p.fen))}
                 <p class="dim" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
                 <p class="dim" style="font-size:.8rem">
                     {format!("visits {} \u{b7} nodes {} \u{b7} {}", p.visits, human(p.nodes_invested), seconds(p.time_invested))}{summary}
@@ -901,9 +902,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         // multiselect.js for every signed-in visitor, not only on an open
         // position: the in-place navigation (explore-nav.js) can move from a
         // closed position to an open one, whose bar must then come to life.
-        // On a page without a bar it does nothing.
+        // On a page without a bar it does nothing.  proof-upload.js the same.
         scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js"]
+            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js"]
         } else {
             vec!["explore.js", "explore-nav.js"]
         },
