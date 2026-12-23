@@ -25,6 +25,27 @@ pub const BACKED_GUARD_KEYS: usize = 2_000;
 /// `ingest.CARRY_MAX_KEYS` (BKD-9.2, read by whoever carries a cut on).
 pub const CARRY_MAX_KEYS: usize = 64;
 
+static THREE_RULES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The three rules (proposed to jean on 23-Dec-2026, from Torom's "plain
+/// minimax"; not approved yet, so off).  They replace BKD-1.4, BKD-3, BKD-4
+/// and BKD-5.2 to BKD-5.4:
+///
+/// 1. White to move: the best move that has a number.
+/// 2. Black to move: the best reply, once **every** legal reply has a number;
+///    before that the position's own search, and without one nothing.
+/// 3. Proven results are exact, and a repetition is a draw.
+///
+/// The server reads `AV2_THREE_RULES` (`1` turns them on) once at startup.
+pub fn three_rules() -> bool {
+    THREE_RULES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`three_rules`] (server startup only).
+pub fn set_three_rules(on: bool) {
+    THREE_RULES.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 static LEFTOVER_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// math_god's leftover-replies rule (BKD-4.4, adopted by poll 16-Dec-2026):

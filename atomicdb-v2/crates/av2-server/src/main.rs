@@ -150,6 +150,11 @@ fn main() {
     let leftover = std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_leftover_cap(leftover);
     eprintln!("av2-server: a Black position's unsearched replies count at its worst multipv line: {leftover}");
+    // The three rules (proposed 23-Dec-2026, off until approved);
+    // `AV2_THREE_RULES=1`.  Set before anything decides a value.
+    let three = std::env::var("AV2_THREE_RULES").is_ok_and(|v| v.trim() == "1");
+    av2_rules::config::set_three_rules(three);
+    eprintln!("av2-server: only the three simple rules decide a value: {three}");
     // jean, 20-Dec-2026: no automatic search re-buys a budget already
     // searched; `AV2_AUTO_REBUY_GUARD=0` restores the visit ladder alone.
     let rebuy = std::env::var("AV2_AUTO_REBUY_GUARD").map(|v| v.trim() != "0").unwrap_or(true);

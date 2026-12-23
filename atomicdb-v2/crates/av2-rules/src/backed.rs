@@ -83,10 +83,11 @@ impl ChildValue {
 }
 
 /// BKD-3.1 `is_floor`: a backed value on a child never searched and not
-/// decided.
+/// decided.  Never with the three rules: such a Black position has a value
+/// only when all its replies have one.
 #[inline]
 pub fn is_floor(status: Status, nodes_invested: u64, backed_eval: Option<i32>) -> bool {
-    backed_eval.is_some() && nodes_invested == 0 && status_eval(status).is_none()
+    backed_eval.is_some() && nodes_invested == 0 && status_eval(status).is_none() && !crate::config::three_rules()
 }
 
 /// BKD-1.1 to BKD-1.3 `_child_contribution`, with v1's `BACKED_ECHO_PLIES`.
@@ -120,7 +121,7 @@ pub fn child_contribution_with(mv: Move, id: PosId, child: &Core, ext: &Ext, ech
     // A draw (0) is left alone: it is the loop rules' repetition verdict,
     // weightless by design, and they decide how far it counts.
     let walked = ext.backed_nodes == 0 && ext.nodes_invested == 0 && backed != Some(0);
-    let cut = if walked && crate::config::walked_one_ply() { 0 } else { echo_plies };
+    let cut = if walked && crate::config::walked_one_ply() && !crate::config::three_rules() { 0 } else { echo_plies };
     if backed.is_some() && child.backed_plies <= cut {
         c.value = backed;
         c.quality = ext.backed_nodes.max(ext.nodes_invested);
@@ -180,7 +181,7 @@ pub fn children_of_with(g: &dyn GraphRead, id: PosId, buf: &mut Vec<av2_model::E
 ///
 /// It reads every reply's row: ask it only where the answer matters.
 pub fn replies_searched(g: &dyn GraphRead, id: PosId) -> bool {
-    if !crate::config::replies_searched() {
+    if !crate::config::replies_searched() || crate::config::three_rules() {
         return false;
     }
     let core = g.core(id);
@@ -618,6 +619,9 @@ pub fn backed_for(
         Some(o) => Backed { value: Some(o), mv: Move::NONE, plies: 0, quality: own_quality },
         None => Backed::NOTHING,
     };
+    if crate::config::three_rules() {
+        return three_rules_for(row, children, own_back(own), discrepancies, cycle_picks);
+    }
     // BKD-3.3: the certificate holds against a floor.
     let floors: Vec<usize> = (0..children.len())
         .filter(|&i| {
@@ -711,6 +715,44 @@ pub fn backed_for(
         quality = row.nodes_invested;
     }
     Backed { value: Some(leftover_capped(bv, bounded, stm, show)), mv: b.mv, plies: 1 + b.plies, quality }
+}
+
+/// [`crate::config::three_rules`]: the value of an open position with some
+/// informed child.  `own` is what it is worth without its moves.
+///
+/// Two searches are still asked for, and neither changes the value: of the
+/// chosen move when it claims more than the position's own search on half its
+/// weight or less (BKD-5.6), and of a chosen repetition (BKD-11.3).
+fn three_rules_for(
+    row: &Row,
+    kids: &[ChildValue],
+    own: Backed,
+    discrepancies: Option<&mut Vec<Discrepancy>>,
+    cycle_picks: Option<&mut Vec<Discrepancy>>,
+) -> Backed {
+    let stm = stm_white(&row.core);
+    let complete = !coverage_is_partial(row.core.expanded(), kids);
+    if !stm && !complete {
+        return own;
+    }
+    let informed: Vec<usize> = (0..kids.len()).filter(|&i| kids[i].value.is_some()).collect();
+    let b = kids[best_child(kids, &informed, stm, row.core.best_move)];
+    let bv = b.value.expect("an informed child");
+    let ask = (b.mv, row.id, row.nodes_invested);
+    if b.cycles {
+        if let Some(p) = cycle_picks {
+            p.push(ask);
+        }
+    } else if own.value.is_some_and(|o| better_for_mover(bv, o, stm))
+        && (b.quality as u128) * BACKED_QUALITY_TOLERANCE_DEN < row.nodes_invested as u128
+        && let Some(d) = discrepancies
+        && !d.iter().any(|&(m, p, _)| m == b.mv && p == row.id)
+    {
+        d.push(ask);
+    }
+    // BKD-5.5: a proof lends its weight only to a position it decides.
+    let quality = if !complete && b.quality >= PROVEN_QUALITY { row.nodes_invested } else { b.quality };
+    Backed { value: Some(bv), mv: b.mv, plies: 1 + b.plies, quality }
 }
 
 /// BKD-4.4 math_god's leftover-replies rule (poll 16-Dec-2026): with Black
