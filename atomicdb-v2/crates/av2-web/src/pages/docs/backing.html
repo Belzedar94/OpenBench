@@ -171,24 +171,6 @@ example.</figcaption>
 </ul>
 </details>
 
-<details>
-<summary>Rule 7: a position's own line stands over a shallower search of the move</summary>
-<ul>
-<li>When a position's analysis has a line through a move, that line's
-  number is the move's value while the search of the position it leads to is
-  more than one ply shallower than the line (proposed after math_god's and
-  Eclipsia's cases, approved on 20 Dec 2026).</li>
-<li>A deeper search of that position is queued. Once it reaches the line's
-  depth less one, its own value decides the move again.</li>
-<li>Only plain numbers count: a mate score, a tablebase result, a bound
-  line, or a line with no depth is left to the other rules.</li>
-<li>Only a cheaper search gives way: one with at most half the nodes of the
-  position above. A position nobody searched keeps its own number. So does
-  one searched on about the same budget as the position above, or one whose
-  value stands on such a search further down.</li>
-</ul>
-</details>
-
 <h3 id="displace">One value never displaces another for free</h3>
 <p>A position does not give up a measured evaluation for a number nothing has
 paid for. Instead it queues the analysis that would settle the question.</p>

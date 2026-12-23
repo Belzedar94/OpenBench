@@ -54,7 +54,7 @@
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
-//!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
+//!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
@@ -164,9 +164,10 @@ fn main() {
     av2_rules::config::set_walked_one_ply(walked);
     eprintln!("av2-server: a walked value counts for one ply: {walked}");
     // math_god / Eclipsia / jean, 20-Dec-2026 (BKD-1.5): the parent's line
-    // stands over a child searched shallower than it; `AV2_LINE_STANDS=0`
-    // lets the child decide as v1 did.  Set before anything decides a value.
-    let line_rule = std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true);
+    // stands over a child searched shallower than it; `AV2_LINE_STANDS=1`
+    // turns it on (off since 23-Dec-2026: the child decides, as in v1).  Set
+    // before anything decides a value.
+    let line_rule = std::env::var("AV2_LINE_STANDS").is_ok_and(|v| v.trim() == "1");
     av2_rules::config::set_line_stands(line_rule);
     eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
     // Second opinion, finding 1 (approved by jean, 21-Dec-2026): a win takes

@@ -37,7 +37,7 @@
 //! `AV2_LEFTOVER_CAP=0` switches math_god's leftover-replies rule (BKD-4.4)
 //! off, as on the server: the difference between a run with it and one
 //! without is what the rule rewrites.  `AV2_WALKED_ONE_PLY=0` does the same
-//! for the walked-value rule (BKD-1.4), and `AV2_LINE_STANDS=0` for the
+//! for the walked-value rule (BKD-1.4), and `AV2_LINE_STANDS=1` for the
 //! parent's line over a shallower child (BKD-1.5).
 
 use av2_model::record::CORE_SIZE;
@@ -110,8 +110,8 @@ fn main() {
     av2_rules::config::set_leftover_cap(std::env::var("AV2_LEFTOVER_CAP").map(|v| v.trim() != "0").unwrap_or(true));
     // The same for the walked-value rule (BKD-1.4): `AV2_WALKED_ONE_PLY=0`.
     av2_rules::config::set_walked_one_ply(std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true));
-    // And for the line rule (BKD-1.5): `AV2_LINE_STANDS=0`.
-    av2_rules::config::set_line_stands(std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true));
+    // And for the line rule (BKD-1.5, off by default): `AV2_LINE_STANDS=1`.
+    av2_rules::config::set_line_stands(std::env::var("AV2_LINE_STANDS").is_ok_and(|v| v.trim() == "1"));
     let db = a.path("db");
     let every = a.n("every", 100).max(1);
     let offset = a.n("offset", 0);
