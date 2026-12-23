@@ -253,6 +253,64 @@ fn a_dry_run_writes_nothing_and_without_a_log_the_receipt_stays_in_memory() {
     assert!(line.contains("stale=0"), "{line}");
 }
 
+/// Feed 5: the keys of an operator's file are checked and repaired by the
+/// runs that follow, a bounded part each; unknown keys are passed over, a
+/// row that is not stale is left alone, and the file goes away at the end.
+#[test]
+fn the_sweep_rechecks_the_keys_of_a_file() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root).backed_eval;
+    corrupt(&host, root, 900);
+    let path = std::env::temp_dir().join(format!("av2-recheck-{}.keys", std::process::id()));
+    let root_hex = av2_chess::root_key().to_hex();
+    let mut lines: Vec<String> = (0..sweep::RECHECK_KEYS).map(|i| format!("{i:064x}")).collect();
+    lines.push(root_hex);
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    // `max_changes: 0` holds every repair back; the file lifts it.
+    let quiet = sweep::SweepConfig { rotation: false, spine: false, max_changes: 0, recheck: Some(path.clone()), ..Default::default() };
+    let mut dry = sweep_job(sweep::SweepConfig { dry_run: true, ..quiet.clone() });
+    run(&mut dry, &host);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), sweep::RECHECK_KEYS + 1, "a dry run keeps the file");
+    let mut job = sweep_job(quiet);
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["recheck"], json!({"keys": sweep::RECHECK_KEYS, "known": 0, "left": 1}));
+    assert_eq!(host.g().core(root).backed_eval, 900, "the root is in the next run's part");
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((&r["recheck"], &r["confirmed"]), (&json!({"keys": 1, "known": 1, "left": 0}), &json!(1)));
+    assert!(r["valve"].is_null());
+    assert_eq!(host.g().core(root).backed_eval, good);
+    assert!(!path.exists());
+    run(&mut job, &host);
+    assert!(host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap().get("recheck").is_none());
+}
+
+/// Feed 5 with keys held back: they come before the file's, and the file
+/// stays, empty, until a run holds nothing back.
+#[test]
+fn a_recheck_that_runs_out_of_time_goes_on_with_what_it_held_back() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root).backed_eval;
+    corrupt(&host, root, 900);
+    let path = std::env::temp_dir().join(format!("av2-recheck-held-{}.keys", std::process::id()));
+    std::fs::write(&path, av2_chess::root_key().to_hex() + "\n").unwrap();
+    let quiet = sweep::SweepConfig { rotation: false, spine: false, recheck: Some(path.clone()), ..Default::default() };
+    run(&mut sweep_job(sweep::SweepConfig { max_seconds: 100.0, ..quiet.clone() }), &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((&r["valve"], r["pending"].as_array().unwrap().len()), (&json!("max-seconds"), 1));
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "");
+    run(&mut sweep_job(quiet), &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((&r["pending_in"], &r["recheck"]["keys"], &r["confirmed"]), (&json!(1), &json!(0), &json!(1)));
+    assert_eq!(host.g().core(root).backed_eval, good);
+    assert!(!path.exists());
+}
+
 /// Feed 1 (BKD-12.2 with BKD-9.1): a `BACKED_GUARD` frontier is carried on
 /// with the next generation, without a check; one at `max_generation` is
 /// held back; the event cursor moves past both.
@@ -1133,3 +1191,4 @@ fn a_proof_that_cannot_be_walked_is_not_tried_again() {
     write_proofs(&host, 10);
     assert_eq!(host.log().of_kind(proof_positions::EVENT).len(), 2);
 }
+

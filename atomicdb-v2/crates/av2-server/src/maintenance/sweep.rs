@@ -14,6 +14,16 @@
 //! 4. `spine`: the start position's support spine with every open reply on
 //!    it, then the side spines of the first moves.
 //!
+//! 5. `recheck` (v2 only): the keys of a file an operator left
+//!    ([`RECHECK_FILE`] in the store's directory, one hex key per line), at
+//!    most [`RECHECK_KEYS`] a run; the file keeps the rest and goes away
+//!    when it is done.  After a change of rule it corrects the rows known
+//!    to be wrong in hours.  While the file is there `max_changes` and
+//!    `max_cut` are off and `max_seconds` alone bounds a run: one repair
+//!    ascent rewrites up to 50,000 rows, so those valves let one batch of
+//!    50 through a run, which is less than the rotation finds.  Removing
+//!    the file ends it.
+//!
 //! plus the keys a valve held back last time.  What 3 and 4 (and the held
 //! keys) find stale is checked again after `settle`, and repaired, with
 //! `open_only`, only if still stale with the same stored numbers; then the
@@ -47,6 +57,11 @@ pub const MAX_INTERVAL_SECONDS: f64 = 86_400.0;
 /// Keys a run hands to the next one (held back by a valve), at most.
 pub const PENDING_KEYS: usize = 2_000;
 pub const EXAMPLES: usize = 5;
+/// Feed 5: the file's name, and the keys a run works on, the ones held back
+/// last time included (fewer than [`PENDING_KEYS`]: a run cut short by its
+/// time loses none).
+pub const RECHECK_FILE: &str = "recheck.keys";
+pub const RECHECK_KEYS: usize = 1_500;
 /// The stale-fraction valve only judges a rotation slice this large.
 pub const ROTATION_MIN_SAMPLE: usize = 200;
 /// How far the spine walk goes down (`BACKED_ECHO_PLIES`).
@@ -80,6 +95,8 @@ pub struct SweepConfig {
     /// each one took.  After the deadline the run is the default one again,
     /// without a restart.
     pub boost: Option<SweepBoost>,
+    /// Feed 5's file (none = no such feed).
+    pub recheck: Option<std::path::PathBuf>,
     /// The rules the writer's repair ascents run with (the pipeline's
     /// `RulesConfig`, the default one in `av2-server`): the check decides a
     /// level exactly as they do, so what it finds stale is what they change.
@@ -149,6 +166,7 @@ impl Default for SweepConfig {
             spine: true,
             dry_run: false,
             boost: None,
+            recheck: None,
             rules: RulesConfig::default(),
         }
     }
@@ -198,6 +216,31 @@ fn backed_json(b: &Backed) -> Value {
 /// The strings of a JSON array (nothing for anything else).
 fn hex_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Feed 5: the keys of this run (at most `room`) and the ones the file
+/// keeps.  No file, no feed; an unreadable one is reported and left alone.
+fn take_recheck(path: &std::path::Path, room: usize) -> Option<(Vec<String>, Vec<String>)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("av2-server: sweep_stale_backed: {}: {e}", path.display());
+            return None;
+        }
+    };
+    let mut keys: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let rest = keys.split_off(keys.len().min(room));
+    Some((keys, rest))
+}
+
+/// The file after a run: the rest; it goes away once nothing is left in it
+/// or held back.
+fn keep_recheck(path: &std::path::Path, rest: &[String], held_back: bool) {
+    let r = if rest.is_empty() && !held_back { std::fs::remove_file(path) } else { std::fs::write(path, rest.join("\n") + "\n") };
+    if let Err(e) = r {
+        eprintln!("av2-server: sweep_stale_backed: {}: {e}", path.display());
+    }
 }
 
 fn dedup(v: Vec<PosId>) -> Vec<PosId> {
@@ -321,7 +364,7 @@ impl Sweep {
     pub fn run(&mut self, ctx: &Ctx) -> Result<String, String> {
         let host = ctx.host;
         let t0 = host.now_ms();
-        let cfg = self.cfg.at(t0);
+        let mut cfg = self.cfg.at(t0);
         let elapsed = || (host.now_ms() - t0) as f64 / 1000.0;
         let log = host.log();
         let last: Option<LoggedEvent> = match log {
@@ -389,6 +432,13 @@ impl Sweep {
             summary.insert("spine".into(), s);
             summary.insert("side_spines".into(), side);
             candidates.extend(keys);
+        }
+        let recheck_file = cfg.recheck.as_deref().and_then(|p| Some((p, take_recheck(p, RECHECK_KEYS.saturating_sub(pending_in.len()))?)));
+        if let Some((_, (keys, rest))) = &recheck_file {
+            let ids: Vec<PosId> = read(host, |g| keys.iter().filter_map(|k| id_of(g, k)).collect());
+            summary.insert("recheck".into(), json!({"keys": keys.len(), "known": ids.len(), "left": rest.len()}));
+            candidates.extend(ids);
+            (cfg.max_changes, cfg.max_cut) = (u64::MAX, u64::MAX);
         }
         let mut guards: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         if cfg.guards {
@@ -631,6 +681,10 @@ impl Sweep {
             ctx.submit(MaintInput::Record { now, kind: SWEEP_EVENT.into(), payload: payload.clone() })?;
             if log.is_none() {
                 self.memory = Some(LoggedEvent { id: 0, ts: now, payload: payload.clone() });
+            }
+            // Only now: a run that failed takes the same keys again.
+            if let Some((p, (_, rest))) = &recheck_file {
+                keep_recheck(p, rest, !pending.is_empty());
             }
         }
         Ok(format!(
