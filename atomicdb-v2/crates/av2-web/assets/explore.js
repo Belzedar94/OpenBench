@@ -272,6 +272,9 @@ window.atomicdbExploreInit = function () {
         open = v;
         rows.forEach(function (r) { r.style.display = v ? '' : 'none'; });
         btn.textContent = (v ? 'Hide the ' : 'Show the ') + rows.length + ' moves with no analysis yet';
+        // What the last search says of them, in the page's own units.
+        const limit = document.querySelector('.eval-limit > .ev');
+        if (limit) { btn.append(' (', limit.cloneNode(true), ')'); }
         btn.setAttribute('aria-expanded', v ? 'true' : 'false');
       }
       btn.addEventListener('click', function () {

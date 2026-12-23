@@ -205,6 +205,21 @@ fn held_by(
         .then_some(crate::read::Held { replies: missing, best: (best < av2_rules::conv::MATE_BAND).then_some(-best) })
 }
 
+/// What the last search of an open position says of the moves outside its
+/// lines, for the side to move.
+fn limit_of(core: &av2_model::Core, analysis: Option<&[u8]>) -> Option<crate::read::Limit> {
+    if !core.is_open() {
+        return None;
+    }
+    let shown: serde_json::Value = serde_json::from_slice(analysis?).ok()?;
+    let show = av2_rules::backed::showcase_of(Some(&shown));
+    let bound = show.bound.filter(|b| b.abs() < av2_rules::conv::MATE_BAND)?;
+    Some(crate::read::Limit {
+        cp: if core.black_to_move() { -bound } else { bound },
+        lines: show.lines.iter().map(|m| m.to_uci()).collect(),
+    })
+}
+
 /// [`held_by`] of a stored position.
 fn held_at(v: &dyn GraphRead, id: PosId) -> Option<crate::read::Held> {
     let core = v.core(id);
@@ -1257,6 +1272,7 @@ impl SiteRead for StoreSite {
                 score: if closed { None } else { for_mover(av2_rules::conv::best_known_eval(&core), mover_white) },
                 backed: backed(&core, &raw.ext),
                 held: raw.held,
+                limit: limit_of(&core, raw.analysis.as_deref()),
                 walked: walked && core.backed().is_some(),
                 mate_in: closed.then(|| core.mate().map(u32::from)).flatten(),
                 won_line_san: won_san.join(" "),
@@ -2023,6 +2039,24 @@ mod tests {
         assert_eq!(held_by(&Core { backed_eval: 1261, ..Default::default() }, false, lines, &replies), None);
     }
 
+    /// The moves without a value: no better than the last line, for the side
+    /// to move; nothing with one line, a mate line or a solved position.
+    #[test]
+    fn the_last_line_limits_the_other_moves() {
+        let two = br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","eval_cp":1261}]"#;
+        let mut black = Core::default();
+        black.set_flag(av2_model::record::F_BLACK_TO_MOVE, true);
+        let want = |cp| Some(crate::read::Limit { cp, lines: vec!["g5g4".into(), "c8e6".into()] });
+        assert_eq!(limit_of(&black, Some(two)), want(-1261));
+        assert_eq!(limit_of(&Core::default(), Some(two)), want(1261));
+        assert_eq!(limit_of(&black, Some(br#"[{"move":"g5g4","eval_cp":1056}]"#)), None);
+        assert_eq!(limit_of(&black, Some(br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","mate":5}]"#)), None);
+        assert_eq!(limit_of(&black, None), None);
+        let mut solved = black;
+        solved.set_status(av2_model::Status::WhiteWin, av2_model::Closure::Tb, av2_model::Proof::None);
+        assert_eq!(limit_of(&solved, Some(two)), None);
+    }
+
     /// The mark in the table of the position above, from the store.
     #[test]
     fn the_row_of_a_held_position_is_marked() {
@@ -2048,7 +2082,12 @@ mod tests {
         let row = above.rows.iter().find(|r| r.key == nf3).unwrap();
         assert_eq!(row.held, Some(crate::read::Held { replies: edges.len() as u32 - 1, best: Some(-700) }));
         assert!(above.pos.held.is_none() && above.rows.iter().filter(|r| r.held.is_some()).count() == 1);
-        assert_eq!(site.explorer(&nf3, &["g1f3".into()]).unwrap().pos.held, row.held);
+        let page = site.explorer(&nf3, &["g1f3".into()]).unwrap();
+        assert_eq!(page.pos.held, row.held);
+        // Every reply without a value shows the last line, but not the one
+        // that heads it.
+        let html = crate::pages::explore::render(page, &["g1f3".into()]).body;
+        assert_eq!(html.matches("data-orig=\"&lt;-600\"").count() + html.matches("data-orig=\"<-600\"").count(), edges.len() - 2, "{html}");
         assert!(crate::pages::explore::render(above, &[]).body.contains("leftover"));
         done(site, s, dir);
     }

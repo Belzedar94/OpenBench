@@ -111,7 +111,27 @@ fn backed_title(b: Backed, own: Option<(i32, u64)>) -> String {
     t
 }
 
-fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> impl IntoView + use<> {
+/// The eval cell of a move with no value: `none`, or what the last search
+/// here says of it, "no better than its last line", pale and with a sign
+/// (math_god, 23-Dec-2026).  "<" for the side to move; the Pawns setting
+/// shows White's side, so ">" with Black to move.
+fn no_eval(uci: &str, limit: Option<&crate::read::Limit>, stm: &'static str, none: &'static str) -> AnyView {
+    let Some(l) = limit.filter(|l| !l.lines.iter().any(|m| m == uci)) else {
+        return view! { <span class="dim" data-fold="">{none}</span> }.into_any();
+    };
+    let text = format!("<{}", l.cp);
+    view! {
+        <span class="dim eval-limit" style="opacity:.75" data-fold="" title=LIMIT_TITLE>
+            <span class="ev" data-cp=l.cp.to_string() data-stm=stm data-orig=text.clone() data-limit="">{text.clone()}</span>
+        </span>
+    }
+    .into_any()
+}
+
+/// The tooltip of [`no_eval`]'s limit.
+const LIMIT_TITLE: &str = "no eval yet. The last search of this position shows only its best lines, and it says that every other move is not better than the last of them for the side to move. This is that limit, not an eval of the move";
+
+fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, limit: Option<&crate::read::Limit>) -> impl IntoView + use<> {
     let win_here = r.status == win;
     // midbored, 16-Dec-2026: a proven result carries its label from White's
     // side too (`data-white`), so the Pawns setting turns it like the cp.
@@ -140,7 +160,7 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str) -> 
                 None => ev.into_any(),
             }
         }
-        (None, None) => view! { <span class="dim" data-fold="">"not analysed"</span> }.into_any(),
+        (None, None) => no_eval(&r.uci, limit, stm, "not analysed"),
     };
     let has_value = mate.is_some() || undistanced.is_some() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
@@ -247,7 +267,14 @@ fn chip_cell(css: &'static str, ticks: Ticks, pick: Option<(&str, &str, bool)>) 
     }
 }
 
-fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], ticks: Ticks) -> impl IntoView + use<> {
+fn tree_row(
+    r: ChildRow,
+    win: Status,
+    stm: &'static str,
+    route: &[String],
+    ticks: Ticks,
+    limit: Option<&crate::read::Limit>,
+) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
     let chip = chip_cell(css, ticks, (!r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
@@ -305,7 +332,7 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], ticks
     let enters = r.enters_opening.clone();
     let link_title = enters.as_ref().map(|o| format!("Enters {o}"));
     let san_title = (r.san != r.uci).then(|| r.uci.clone());
-    let eval = eval_cell(&r, win, stm, &child_play);
+    let eval = eval_cell(&r, win, stm, &child_play, limit);
     // v1: a move back onto the route keeps its row but no link (`blocked`).
     let move_link = if r.blocked {
         view! { <strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong> }.into_any()
@@ -328,17 +355,25 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], ticks
     }
 }
 
-fn offtree_row(m: LegalMove, key: &str, play: &str, ticks: Ticks) -> impl IntoView + use<> {
+fn offtree_row(
+    m: LegalMove,
+    key: &str,
+    play: &str,
+    ticks: Ticks,
+    stm: &'static str,
+    limit: Option<&crate::read::Limit>,
+) -> impl IntoView + use<> {
     let url = crate::islands::board::goto_url(key, &m.uci, play);
     let san_title = (m.san != m.uci).then(|| m.uci.clone());
     // A reply not in the tree counts as unanalysed (v1 `data-unanalysed`).
     let chip = chip_cell("cold", ticks, Some((m.uci.as_str(), m.san.as_str(), true)));
+    let eval = no_eval(&m.uci, limit, stm, "-");
     view! {
         <tr>
             {chip}
             <td><a href=url><strong data-uci=m.uci.clone() title=san_title>{m.san}</strong></a></td>
             <td><span class="dim">"not in tree"</span></td>
-            <td><span class="dim" data-fold="">"-"</span></td>
+            <td>{eval}</td>
             <td class="dim proofnums"></td>
             <td class="dim estproof estcol"></td>
             <td class="dim depthcol">"-"</td>
@@ -875,8 +910,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
-        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, ticks)).collect_view();
-        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks)).collect_view();
+        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref())).collect_view();
+        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks, stm, p.limit.as_ref())).collect_view();
         view! { {tree}{off} }.into_any()
     };
 
@@ -998,7 +1033,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -1007,7 +1042,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A blocked repetition that is the arrow: no link, `repeat = draw`.
         let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
@@ -1027,14 +1062,14 @@ mod row_chip_tests {
             ..Default::default()
         };
         // Black to move and Black wins: M3 for the side to move, -M3 for White.
-        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], Ticks::None).to_html();
+        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], Ticks::None, None).to_html();
         assert!(html.contains("data-orig=\"M3\" data-white=\"-M3\" class=\"ev-proven\">M3</strong>"), "{html}");
         // White to move and Black wins: both read -M3.
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("data-orig=\"-M3\" data-white=\"-M3\" class=\"ev-proven\">-M3</strong>"), "{html}");
         // Black to move, a tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
-        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None).to_html();
+        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None).to_html();
         assert!(html.contains("data-orig=\"-TB win\" data-white=\"TB win\"") && html.contains(">-TB win</strong>"), "{html}");
     }
 }
@@ -1056,28 +1091,28 @@ mod est_proof_tests {
             est_bits: Some(40.0),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
         assert!(html.contains(">12.04</td>"), "{html}");
         assert!(html.contains("entropy 40.000 bits"), "{html}");
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
-        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
         let none = ChildRow { est_bits: None, ..r.clone() };
-        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
         // jean / bmanbj, 3-Dec: a value from an eval shows apart (~, muted
         // italic, its own tooltip) and sorts with the finite values by its
         // number.
         let guess = ChildRow { est_bits: Some(40.0), est_estimate: true, unexplored: true, ..r.clone() };
-        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(html.contains("est-guess") && html.contains("font-style:italic"), "{html}");
         assert!(html.contains(">~12.04</td>"), "{html}");
         assert!(html.contains("Estimate from this move's eval") && html.contains("counts toward the parent like any other"), "{html}");
         assert!(html.contains("data-est=\"40\"") && html.contains("data-est-guess=\"1\""), "{html}");
         // An infinite value is never shown as an estimate.
         let inf_guess = ChildRow { est_bits: Some(f64::INFINITY), est_estimate: true, ..r };
-        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None).to_html();
+        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
         assert!(!html.contains("est-guess") && !html.contains("data-est-guess") && html.contains("data-est=\"inf\""), "{html}");
 
         let pos2 = || PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
@@ -1161,6 +1196,32 @@ mod lost_to_move_tests {
         e.pos.held = Some(crate::read::Held { replies: 1, best: None });
         let html = render(e, &[]).body;
         assert!(html.contains("1 reply has") && html.contains("All replies known lose"), "{html}");
+    }
+
+    /// A move with no eval shows the limit of the last search, on both kinds
+    /// of row; a move that heads a line and a page with no limit do not.
+    #[test]
+    fn a_move_with_no_eval_shows_its_limit() {
+        let row = |uci: &str, score| ChildRow { uci: uci.into(), san: uci.into(), key: "b".repeat(64), score, ..Default::default() };
+        let mv = |uci: &str| LegalMove { uci: uci.into(), san: uci.into() };
+        let mut e = ExplorerView {
+            pos: PositionView {
+                key: "a".repeat(64),
+                fen: "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into(),
+                score: Some(-1261),
+                limit: Some(crate::read::Limit { cp: -1261, lines: vec!["e8d8".into(), "e8f8".into()] }),
+                ..Default::default()
+            },
+            rows: vec![row("e8d8", Some(-1283)), row("e8f8", None), row("e8d7", None)],
+            legal: ["e8d8", "e8f8", "e8d7", "e8e7"].map(mv).into(),
+            ..Default::default()
+        };
+        let html = render(e.clone(), &[]).body;
+        assert_eq!(html.matches("data-limit").count(), 2, "e8d7 and e8e7: {html}");
+        assert_eq!(html.matches("not analysed").count(), 1, "e8f8 heads a line: {html}");
+        e.pos.limit = None;
+        let html = render(e, &[]).body;
+        assert!(!html.contains("data-limit") && html.matches("not analysed").count() == 2, "{html}");
     }
 
     fn lost(unexplored: u32) -> ExplorerView {
@@ -1306,17 +1367,18 @@ mod lost_to_move_tests {
             ..Default::default()
         };
         for (t, word, tip) in [("ENGINE", "MINIMAX", ENGINE_TIP), ("ANDOR", "ANDOR", ANDOR_TIP)] {
-            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
+            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], Ticks::None, None).to_html().replace("<!>", "");
             let want = format!("WHITE_WIN <span title=\"{tip}\" class=\"dim\">{word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
         }
         for c in ["MATE_PV", "TB", "TERMINAL"] {
-            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
+            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], Ticks::None, None).to_html().replace("<!>", "");
             assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")), "{html}");
         }
         // No label known (an older record): the closure alone, no tooltip.
-        let html =
-            tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
+        let html = tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], Ticks::None, None)
+            .to_html()
+            .replace("<!>", "");
         assert!(html.contains("<span class=\"dim\">MINIMAX</span>"), "{html}");
         // The page without JavaScript names it the same way.
         assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX");
