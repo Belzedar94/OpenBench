@@ -182,8 +182,13 @@ example.</figcaption>
   number is the move's value while the search of the position it leads to is
   more than one ply shallower than the line (proposed after math_god's and
   Eclipsia's cases, approved on 20 Dec 2026).</li>
-<li>A deeper search of that position is queued. Once it reaches the line's
-  depth less one, its own value decides the move again.</li>
+<li>The depth of a value comes up with it, plus one for each move in between
+  (MoKy's idea, approved on 23 Dec 2026). So a value that comes from a search
+  further down also decides the move, once that depth reaches the line's
+  depth less one.</li>
+<li>Otherwise a deeper search of that position is queued, at most a few an
+  hour. Once it reaches the line's depth less one, or more than half the
+  nodes of the position above, its own value decides the move again.</li>
 <li>Only plain numbers count: a mate score, a tablebase result, a bound
   line, or a line with no depth is left to the other rules.</li>
 <li>Only a cheaper search gives way: one with at most half the nodes of the

@@ -6,8 +6,8 @@
 
 use av2_model::PosId;
 use av2_model::record::F_EXPANDED;
-use av2_rules::backed::{LineValue, line_values, own_depth, raw_depth};
-use av2_rules::purchase::PurchaseKind;
+use av2_rules::backed::{LineValue, line_values, own_depth, raw_depth, value_depth};
+use av2_rules::purchase::{PurchaseKind, line_budget};
 use av2_rules::testkit::{Fixture, mv};
 
 const PARENT: u64 = 640_000_000;
@@ -76,10 +76,7 @@ fn a_child_searched_to_the_lines_depth_takes_over() {
 fn a_line_with_no_depth_leaves_the_child_alone() {
     let mut f = Fixture::new();
     let (p, _, _) = nxg5(&mut f, 33);
-    f.set_analysis(
-        p,
-        r#"[{"move": "a1a2", "eval_cp": 1270, "mate": null}, {"move": "a1a3", "eval_cp": 900, "mate": null}]"#,
-    );
+    f.set_analysis(p, r#"[{"move": "a1a2", "eval_cp": 1270, "mate": null}, {"move": "a1a3", "eval_cp": 900, "mate": null}]"#);
     f.ascent(&[p]);
     assert_eq!(f.stored(p).value, Some(1079));
 }
@@ -177,6 +174,101 @@ fn half_the_parents_nodes_is_still_a_cheaper_search() {
     assert_eq!(f.stored(p).value, Some(1270));
 }
 
+/// The Nxg5 shape with a line of searched positions below the child, one per
+/// depth given: the child's +10.79 now comes from the last of them.
+fn below(f: &mut Fixture, a: PosId, depths: &[u32]) -> Vec<PosId> {
+    let mut at = a;
+    let mut out = Vec::new();
+    for (i, &d) in depths.iter().enumerate() {
+        let n = f.named(&format!("LS-below-{i}"), i % 2 == 1);
+        f.edge(at, "c1c2", n);
+        let plies = (depths.len() - i) as u16;
+        f.set(at, |c| {
+            c.backed_eval = 1100;
+            c.backed_move = mv("c1c2");
+            c.backed_plies = plies;
+        });
+        f.set_ext(at, |e| e.backed_nodes = CHILD);
+        f.set(n, |c| c.eval_cp = 1100);
+        f.set_ext(n, |e| e.nodes_invested = CHILD);
+        f.set_analysis(n, &format!("[{}]", line("d1d2", 1100, d, 1)));
+        out.push(n);
+        at = n;
+    }
+    out
+}
+
+/// seaside_cliff's line of 23-Dec-2026: a value from a search further down.
+/// Depth 33 three moves below the child is depth 36 from it, the line's depth
+/// less one, so the value from below decides.
+#[test]
+fn the_depth_of_a_value_comes_up_with_it() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 30);
+    below(&mut f, a, &[31, 30, 33]);
+    assert_eq!(value_depth(&f.g, a), Some(36));
+    let (_, _, tasks) = f.ascent(&[p]);
+    assert_eq!((f.stored(p).value, f.stored(p).mv), (Some(1100), mv("a1a2")));
+    assert!(!bought(&tasks, a), "{:?}", tasks.log);
+}
+
+/// One ply less and the line stands.
+#[test]
+fn a_value_from_below_that_is_not_deep_enough_waits() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 30);
+    below(&mut f, a, &[31, 30, 32]);
+    assert_eq!(value_depth(&f.g, a), Some(35));
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1270));
+}
+
+/// Where the stored distance does not fall by one, the value is that
+/// position's own: a line stands there, and the depth further down is not
+/// its depth.
+#[test]
+fn the_depth_stops_where_the_value_does() {
+    let mut f = Fixture::new();
+    let (_, a, _) = nxg5(&mut f, 30);
+    let ids = below(&mut f, a, &[31, 30, 33]);
+    f.set(ids[0], |c| c.backed_plies = 1);
+    f.set(a, |c| c.backed_plies = 2);
+    assert_eq!(value_depth(&f.g, a), Some(1 + 31), "the first position's own line, not the search two moves on");
+    // A move nobody searched adds nothing to the search above it.
+    let mut f = Fixture::new();
+    let (_, a, _) = nxg5(&mut f, 30);
+    let ids = below(&mut f, a, &[31]);
+    f.set_ext(ids[0], |e| e.nodes_invested = 0);
+    assert_eq!(value_depth(&f.g, a), Some(30));
+}
+
+/// The search that the rule waits for is bought on a child with a value from
+/// below too, past the 128M interior cap: 512M brings it over half of the
+/// parent's 640M.
+#[test]
+fn the_search_that_ends_the_line_is_bought_past_the_interior_cap() {
+    let mut f = Fixture::new();
+    let (p, a, _) = nxg5(&mut f, 30);
+    below(&mut f, a, &[31]);
+    let (_, _, tasks) = f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1270));
+    let budgets: Vec<u64> = tasks.log.iter().filter(|t| t.child == a).map(|t| t.budget).collect();
+    assert_eq!(budgets, vec![512_000_000]);
+    // Searched there, the child decides the move.
+    f.set_ext(a, |e| e.nodes_invested = CHILD + 512_000_000);
+    f.ascent(&[p]);
+    assert_eq!(f.stored(p).value, Some(1100));
+}
+
+#[test]
+fn the_smallest_search_that_ends_the_line() {
+    assert_eq!(line_budget(640_000_000, 128_000_000), 512_000_000);
+    assert_eq!(line_budget(512_000_000, 8_000_000), 512_000_000);
+    assert_eq!(line_budget(512_000_000, 129_000_000), 128_000_000);
+    assert_eq!(line_budget(2_000_000_000, 128_000_000), 2_000_000_000);
+    assert_eq!(line_budget(10_000_000_000, 128_000_000), 2_000_000_000, "the top rung, though it is not over half");
+}
+
 #[test]
 fn the_lines_and_depths_it_reads() {
     assert_eq!(raw_depth("info depth 37 seldepth 50 multipv 1 score cp 12 pv e2e4"), Some(37));
@@ -192,7 +284,11 @@ fn the_lines_and_depths_it_reads() {
         line("a1a2", 5, 19, 4),
     ))
     .unwrap();
-    assert_eq!(line_values(&v), vec![LineValue { mv: mv("a1a2"), eval: 30, depth: 20 }], "bounds, bands, prior passes and repeats are skipped");
+    assert_eq!(
+        line_values(&v),
+        vec![LineValue { mv: mv("a1a2"), eval: 30, depth: 20 }],
+        "bounds, bands, prior passes and repeats are skipped"
+    );
     assert_eq!(own_depth(&v), Some(20));
     assert_eq!(own_depth(&serde_json::json!([])), None);
 }

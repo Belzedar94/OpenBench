@@ -94,6 +94,39 @@ pub fn set_line_stands(on: bool) {
     LINE_STANDS.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static LINE_DEPTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// MoKy's idea, approved by jean on 23-Dec-2026 (BKD-1.5, v2 only): the depth
+/// of a value comes up with it.  The parent's line gives way as well when the
+/// child's value comes from a search that reaches the line's depth counted
+/// from the child (`backed::value_depth`), not only when the child's own
+/// search does.  On by default; the server reads `AV2_LINE_DEPTH` (`0` turns
+/// it off) once at startup.
+pub fn line_depth() -> bool {
+    LINE_DEPTH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`line_depth`] (server startup only).
+pub fn set_line_depth(on: bool) {
+    LINE_DEPTH.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+static LINE_SEARCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The other half of BKD-1.5 (jean, 23-Dec-2026): the search that the rule
+/// promises the child is really bought.  The interior cap (PRI-5.7, 128M)
+/// held it back on every child that already had a value from below, so the
+/// parent's line never gave way (`purchase::line_budget`).  On by default;
+/// the server reads `AV2_LINE_SEARCH` (`0` turns it off) once at startup.
+pub fn line_search() -> bool {
+    LINE_SEARCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`line_search`] (server startup only).
+pub fn set_line_search(on: bool) {
+    LINE_SEARCH.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 static REPLIES_SEARCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// jean, 22-Dec-2026 (BKD-3.5, v2 only): "as soon as all replies are searched,

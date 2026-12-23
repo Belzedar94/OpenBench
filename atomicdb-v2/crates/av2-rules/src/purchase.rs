@@ -39,6 +39,15 @@ pub fn rung_matching(nodes: u64) -> u64 {
     BUDGET_LADDER.iter().copied().find(|&r| (nodes as u128) * 100 <= (r as u128) * 101).unwrap_or(BUDGET_LADDER[4])
 }
 
+/// BKD-1.5: the search that ends the parent's line over a child: the first
+/// rung that, with the nodes the child already has, is more than half of the
+/// parent's search (`backed::lines_stand` then reads the child's own value).
+/// The top rung where none is.
+pub fn line_budget(parent_nodes: u64, child_nodes: u64) -> u64 {
+    let enough = |r: u64| r.saturating_add(child_nodes).saturating_mul(2) > parent_nodes;
+    BUDGET_LADDER.iter().copied().find(|&r| enough(r)).unwrap_or(BUDGET_LADDER[4])
+}
+
 /// `ingest.caps_interior`: would the automatic policy hold this purchase at
 /// the first request rung?  Interior = the child's value already stands on a
 /// child of its own (`backed_move` set).
@@ -157,6 +166,11 @@ fn edge_child(g: &dyn GraphRead, parent: PosId, mv: av2_model::Move, buf: &mut V
     buf.iter().find(|e| e.mv == mv).map(|e| e.child)
 }
 
+/// Is the child of `mv` valued at its parent's line (BKD-1.5)?
+fn held_by_line(g: &dyn GraphRead, parent: PosId, mv: av2_model::Move, cfg: &RulesConfig) -> bool {
+    crate::backed::children_of_with(g, parent, &mut Vec::new(), cfg.echo_plies).iter().any(|c| c.line && c.mv == mv)
+}
+
 /// BKD-11.1 `_queue_quality_convergence`.
 pub fn queue_quality_convergence(
     g: &dyn GraphRead,
@@ -186,7 +200,12 @@ pub fn queue_quality_convergence(
         let ext = g.ext(child).unwrap_or_default();
         let interior = !core.backed_move.is_none();
         let mut budget = rung_matching(own_quality);
-        if caps_interior(interior, budget, cfg) {
+        // BKD-1.5: the parent's line stands over this child until it is
+        // searched deeper, so the interior cap does not hold that search back.
+        let held = budget > AUTO_INTERIOR_MAX_NODES && crate::config::line_search() && held_by_line(g, parent, mv, cfg);
+        if held {
+            budget = line_budget(own_quality, ext.nodes_invested).max(SERVER_PICKED_MIN_NODES);
+        } else if caps_interior(interior, budget, cfg) {
             budget = AUTO_INTERIOR_MAX_NODES;
         }
         if ext.nodes_invested >= budget {
@@ -196,7 +215,9 @@ pub fn queue_quality_convergence(
         if crate::backed::replies_searched(g, child) {
             continue;
         }
-        budget = server_picked_budget(budget, Some(interior), cfg);
+        if !held {
+            budget = server_picked_budget(budget, Some(interior), cfg);
+        }
         if sink.buy(&Purchase { kind: PurchaseKind::QualityConvergence, child, generation: ext.visits, budget }) {
             made += 1;
         }

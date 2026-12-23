@@ -311,7 +311,10 @@ fn analysis_value(g: &dyn GraphRead, ext: &Ext) -> Option<Value> {
 ///   cheap search the rule is for;
 /// - its own search ([`own_depth`]) is shallower than the line by more than
 ///   one ply: `child depth + 1 < line depth`.  Where either depth is not
-///   known, the child keeps its value.
+///   known, the child keeps its value;
+/// - its value does not come from a search further down that reaches the same
+///   depth ([`value_depth`]; MoKy, approved by jean on 23-Dec-2026;
+///   [`crate::config::line_depth`]).
 ///
 /// The move then weighs the parent's own search, at distance 0, and the
 /// child is bought a deeper search (`ChildValue::line`, a discrepancy at
@@ -340,12 +343,50 @@ pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [C
         if depth + 1 >= line.depth {
             continue;
         }
+        if crate::config::line_depth() && value_depth(g, c.id).is_some_and(|d| d + 1 >= line.depth) {
+            continue;
+        }
         c.value = Some(line.eval);
         c.quality = own;
         c.plies = 0;
         c.spine = Move::NONE;
         c.floor = false;
         c.line = true;
+    }
+}
+
+/// The depth that comes up with the value of `id`: the plies down to the
+/// position whose own search gives it, plus the depth of that search
+/// ([`own_depth`]).  It follows the backed moves while the stored distance
+/// falls by one at each step; where it does not (a parent's line stands
+/// there, or the row is not settled yet), the value is that position's own.
+/// `None` for a decided position, a loop, or a search with no known depth.
+pub fn value_depth(g: &dyn GraphRead, id: PosId) -> Option<u32> {
+    let (mut at, mut seen, mut buf) = (id, Vec::new(), Vec::new());
+    loop {
+        if seen.contains(&at) || seen.len() > BACKED_ECHO_PLIES as usize {
+            return None;
+        }
+        seen.push(at);
+        let core = g.core(at);
+        if status_eval(core.status()).is_some() {
+            return None;
+        }
+        let next = if core.backed_move.is_none() {
+            None
+        } else {
+            buf.clear();
+            g.children(at, &mut buf);
+            buf.iter().find(|e| e.mv == core.backed_move).map(|e| e.child).filter(|&c| {
+                let below = g.core(c);
+                let informed = !below.backed_move.is_none() || g.ext(c).is_some_and(|x| x.nodes_invested > 0);
+                informed && below.backed_plies + 1 == core.backed_plies
+            })
+        };
+        match next {
+            Some(c) => at = c,
+            None => return Some(seen.len() as u32 - 1 + own_depth(&analysis_value(g, &g.ext(at)?)?)?),
+        }
     }
 }
 

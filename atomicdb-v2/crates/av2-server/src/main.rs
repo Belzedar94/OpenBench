@@ -56,6 +56,8 @@
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_LINE_STANDS=0                      (a child's shallower search outweighs the parent's line through it, as v1; on by default)
+//!   AV2_LINE_DEPTH=0                       (that line also stands over a value whose depth, counted from the child, reaches it; on by default)
+//!   AV2_LINE_SEARCH=0                      (the search that ends that line is held at 128M on a child with a value from below; on by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
@@ -171,6 +173,14 @@ fn main() {
     let line_rule = std::env::var("AV2_LINE_STANDS").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_line_stands(line_rule);
     eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
+    // MoKy / jean, 23-Dec-2026: the depth of a value comes up with it
+    // (`AV2_LINE_DEPTH=0`), and the search that ends the line is bought
+    // (`AV2_LINE_SEARCH=0`).
+    let line_depth = std::env::var("AV2_LINE_DEPTH").map(|v| v.trim() != "0").unwrap_or(true);
+    let line_search = std::env::var("AV2_LINE_SEARCH").map(|v| v.trim() != "0").unwrap_or(true);
+    av2_rules::config::set_line_depth(line_depth);
+    av2_rules::config::set_line_search(line_search);
+    eprintln!("av2-server: the depth of a value comes up with it: {line_depth}; the line's search is bought: {line_search}");
     // jean, 22-Dec-2026 (BKD-3.5): a Black position whose every reply is
     // searched needs no search of its own; `AV2_REPLIES_SEARCHED=0`.
     let replies = std::env::var("AV2_REPLIES_SEARCHED").map(|v| v.trim() != "0").unwrap_or(true);
