@@ -12,7 +12,7 @@
 use crate::conv::{is_decisive, is_verified, mate_of, mover_win, stm_white, uci_order};
 use crate::exact::Kid;
 use crate::read::own_witness;
-use av2_model::{Core, Edge, GraphRead, Move, PosId, Status};
+use av2_model::{Closure, Core, Edge, GraphRead, Move, PosId, Proof, Status};
 use std::collections::HashMap;
 
 /// `ingest.MATE_SUPPORT_HOPS`.
@@ -56,6 +56,18 @@ impl Default for DtmOpts<'_> {
     }
 }
 
+/// Closed by a provari proof of its own.
+fn by_provari(core: &Core) -> bool {
+    core.closure() == Closure::Solve && core.proof() == Proof::Provari
+}
+
+/// The distance itself is proved, not only the result: the end of the game, or
+/// the bound of a provari proof.  (An `ANDOR` win may owe its distance to an
+/// engine's line.)
+fn distance_proved(core: &Core) -> bool {
+    core.mate().is_some() && (core.closure() == Closure::Terminal || by_provari(core))
+}
+
 /// DTM-1.1 / DTM-2.1 `mate_distance_refresh`: `(mate_in, best_move)` of a
 /// closed decisive node from its children (`kids` in edge order by move).
 pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], opts: DtmOpts) -> (Option<i64>, Move) {
@@ -66,7 +78,12 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
     // winners in edge order; `min` keeps the first of equal keys.
     let mut best: Option<&Kid> = None;
     let rank = |k: &Kid| (mate_of(&k.core).unwrap(), if is_verified(&k.core) { 0 } else { 1 });
-    for k in kids.iter().filter(|k| k.core.status() == core.status() && k.core.mate().is_some()) {
+    // The distance of a provari proof is a proved bound: only a proved one
+    // shortens it (an engine's shorter line may be refuted, and the bound
+    // would stay).
+    let proved = by_provari(core);
+    let gives = |k: &&Kid| k.core.status() == core.status() && k.core.mate().is_some() && (!proved || distance_proved(&k.core));
+    for k in kids.iter().filter(gives) {
         if best.is_none_or(|b| rank(k) < rank(b)) {
             best = Some(k);
         }
@@ -114,6 +131,13 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
 
 /// DTM-2.1 and DTM-3.1 `_loser_distance`.
 pub fn loser_distance(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], opts: DtmOpts) -> (Option<i64>, Move) {
+    if by_provari(core) {
+        // The same for the loser: the bound stands, unless every move has a
+        // proved distance and all are shorter.
+        let all = core.expanded() && !kids.is_empty() && kids.iter().all(|k| k.core.status() == core.status() && distance_proved(&k.core));
+        let kids = all.then(|| kids.iter().filter_map(|k| mate_of(&k.core)).max()).flatten().map(|m| m + 1);
+        return (mate_of(core).into_iter().chain(kids).min(), core.best_move);
+    }
     let DtmOpts { loop_check, overrides, hops, .. } = opts;
     let full = !kids.is_empty() && kids.iter().all(|k| k.core.mate().is_some());
     let own = own_witness(g, id, core);
@@ -213,6 +237,10 @@ pub fn support_next(
     }
     let mate_in = mate_in.unwrap();
     if status == mw {
+        // A provari bound stands on its proof, not on a child.
+        if by_provari(core) && own.is_some_and(|o| o <= mate_in) {
+            return None;
+        }
         let best = same.iter().min_by_key(|c| (c.mate_in.unwrap(), c.mv != best_move, uci_order(c.mv)))?;
         if own.is_some_and(|o| o <= 1 + best.mate_in.unwrap()) {
             return None;

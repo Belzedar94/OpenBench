@@ -8,6 +8,7 @@
 //! | `backfill_reachable` (POS-5.1) | 03:30 UTC (`atomicdb-backfill-reachable.timer`), **stopped since 5-Oct-2026** | [`reachable`], off by default |
 //! | `recascade_backed --chunk 2000` (BKD-12.3) | 04:30 UTC (`atomicdb-recascade.timer`), **stopped since 5-Oct-2026** | [`recascade`], off by default |
 //! | `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins` (Q-10) | by hand | [`backlog`], hourly with `--maint-backlog`, off by default |
+//! | (v2 only) the positions of the accepted provari proofs (jean, 23-Dec-2026) | every minute | [`proof_positions`], off with `AV2_PROOF_POSITIONS=0` |
 //! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
@@ -30,6 +31,7 @@
 
 pub mod backlog;
 pub mod own_mate;
+pub mod proof_positions;
 pub mod reachable;
 pub mod recascade;
 pub mod recertify;
@@ -80,6 +82,8 @@ pub enum MaintInput {
     /// `close_by_own_line` and climb from it, if the rule is on and `pos` is
     /// still open with the stored showcase `analysis` the pass read.
     OwnMate { now: Ms, pos: PosId, child: PosId, line: Vec<String>, winner_white: bool, analysis: av2_model::BlobRef },
+    /// Some positions of an accepted provari proof ([`proof_positions`]).
+    ProofRows { now: Ms, part: proof_positions::Part },
 }
 
 impl MaintInput {
@@ -92,7 +96,8 @@ impl MaintInput {
             | MaintInput::RevokeUnwitnessed { now, .. }
             | MaintInput::FleetOwned { now }
             | MaintInput::Record { now, .. }
-            | MaintInput::OwnMate { now, .. } => *now,
+            | MaintInput::OwnMate { now, .. }
+            | MaintInput::ProofRows { now, .. } => *now,
         }
     }
 }
@@ -114,6 +119,7 @@ pub enum MaintOutput {
     /// The own-mate pass closed the position (false: it changed meanwhile,
     /// or the rule is off).
     OwnMate(bool),
+    ProofRows(av2_closure::proof_rows::RowsOut),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -243,6 +249,17 @@ impl PipelineRules {
                     Ok(closed)
                 })?;
                 Ok(MaintOutput::OwnMate(closed))
+            }
+            MaintInput::ProofRows { now, part: p } => {
+                static SOLVE: Attribution = Attribution { source: av2_rules::effects::ClosureSource::Solve, provenance: None };
+                let mut out = av2_closure::Out::default();
+                let known = |j: u32| p.known.binary_search_by_key(&j, |k| k.0).ok().map(|i| p.known[i].1);
+                let extra = [("proof_blob".to_string(), Value::from(p.proof.0))];
+                let o = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| {
+                    env.attribution = &SOLVE;
+                    av2_closure::proof_rows::write_rows(g, env, p.win, &p.rows.0, p.from, p.to, &known, &extra, p.climbs, p.root_margin)
+                })?;
+                Ok(MaintOutput::ProofRows(o))
             }
         }
     }

@@ -13,6 +13,8 @@
 //!   solver submission's verification hands the queue and the writer.
 //! - [`provari_check`]: a `.pvr` proof checked by the pinned provari release
 //!   in its sandbox (`docs/specs/provari-certificates.md`, phase 1).
+//! - [`provari_walk`]: the positions of such a proof, listed from its root
+//!   down.
 //! - [`FsfZeroing`]:`av2_rules::exact::Zeroing` answered by the
 //!   Fairy-Stockfish build, as v1's `logic.is_zeroing` does.
 //!
@@ -23,6 +25,7 @@ pub mod container;
 pub mod line;
 pub mod mate;
 pub mod provari_check;
+pub mod provari_walk;
 pub mod py;
 pub mod rejection;
 pub mod route;

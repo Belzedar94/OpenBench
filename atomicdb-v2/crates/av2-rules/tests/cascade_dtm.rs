@@ -8,7 +8,7 @@ use av2_rules::distance::{DtmOpts, mate_distance_refresh, support_reaches};
 use av2_rules::effects::Event;
 use av2_rules::testkit::{Fixture, START_FEN, after, developed_moves, mv, opening_moves};
 
-use Closure::{MatePv, Minimax, Tb, Terminal};
+use Closure::{MatePv, Minimax, Solve, Tb, Terminal};
 use Status::*;
 
 fn mate(f: &Fixture, id: PosId) -> Option<u16> {
@@ -556,6 +556,50 @@ fn a_stored_move_backed_by_the_own_line_stays() {
     let repair = DtmOpts { repair: true, ..DtmOpts::default() };
     let got = mate_distance_refresh(&f.g, node, &f.core(node), &kids, repair);
     assert_eq!(got, (Some(15), mv("b1c3")));
+}
+
+/// The bound of a provari proof is shortened by a proved child only: an
+/// engine's shorter line may be refuted, and the bound would stay.
+#[test]
+fn a_provari_bound_is_shortened_by_a_proved_child_only() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3", "g8f6"]));
+    f.closed(node, WhiteWin, Solve, Proof::Provari, Some(31), Some(20), "b1c3");
+    let (engines, proofs) = (f.child(node, "a2a3"), f.child(node, "b1c3"));
+    f.closed(engines, WhiteWin, MatePv, Proof::Engine, Some(4), Some(90), "");
+    f.closed(proofs, WhiteWin, Solve, Proof::Provari, Some(30), Some(20), "");
+    let kids = f.kids(node);
+    let got =
+        |f: &Fixture, kids: &[_]| mate_distance_refresh(&f.g, node, &f.core(node), kids, DtmOpts { repair: true, ..Default::default() });
+    assert_eq!(got(&f, &kids), (Some(31), mv("b1c3")));
+    // Verified is not enough: its distance may still be an engine's.
+    f.closed(engines, WhiteWin, Minimax, Proof::AndOr, Some(4), Some(90), "");
+    let kids = f.kids(node);
+    assert_eq!(got(&f, &kids), (Some(31), mv("b1c3")));
+    f.closed(engines, WhiteWin, Solve, Proof::Provari, Some(4), Some(20), "");
+    let kids = f.kids(node);
+    assert_eq!(got(&f, &kids), (Some(5), mv("a2a3")));
+}
+
+/// The same with the loser to move: every reply must have a proved distance.
+#[test]
+fn a_provari_bound_of_the_loser_is_shortened_by_proved_replies_only() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3"]));
+    f.expand_with(node, &["g8f6".into(), "d7d5".into(), "a7a6".into()]);
+    f.closed(node, WhiteWin, Solve, Proof::Provari, Some(30), Some(20), "");
+    let kids = f.kids(node);
+    for k in &kids {
+        f.closed(k.id, WhiteWin, MatePv, Proof::Engine, Some(9), Some(90), "");
+    }
+    let got = |f: &Fixture| mate_distance_refresh(&f.g, node, &f.core(node), &f.kids(node), DtmOpts::default()).0;
+    assert_eq!(got(&f), Some(30));
+    for k in &kids[1..] {
+        f.closed(k.id, WhiteWin, Solve, Proof::Provari, Some(9), Some(20), "");
+    }
+    assert_eq!(got(&f), Some(30));
+    f.closed(kids[0].id, WhiteWin, Solve, Proof::Provari, Some(11), Some(20), "");
+    assert_eq!(got(&f), Some(12));
 }
 
 /// The other half of the same rule, as v1: a stored move whose child gives

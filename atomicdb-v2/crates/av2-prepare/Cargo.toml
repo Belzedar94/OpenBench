@@ -17,6 +17,9 @@ serde_json.workspace = true
 flate2 = "1"
 # The pinned provari binary's hash (provari_check.rs).
 sha2.workspace = true
+# The positions of a provari proof (provari_walk.rs).
+ruzstd.workspace = true
+shakmaty = { version = "0.30", features = ["variant"] }
 
 # The provari sandbox: the child's limits and namespaces (provari_check.rs).
 [target.'cfg(unix)'.dependencies]

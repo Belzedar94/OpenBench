@@ -20,6 +20,7 @@
 //! | [`tb`] | TB-2.4, TB-5.1 |
 //! | [`solve`] | SOL-2.1 to SOL-2.5, SOL-3.4 (verification is `av2_prepare::solve`) |
 //! | [`provari`] | provari proofs, phase 1 (the check is `av2_prepare::provari_check`) |
+//! | [`proof_rows`] | the positions of a provari proof (listed by `av2_prepare::provari_walk`) |
 //!
 //! See `docs/stage-a.md`, section "Closure doors", for how the landing wires
 //! them.
@@ -27,6 +28,7 @@
 pub mod chain;
 pub mod claims;
 pub mod mate;
+pub mod proof_rows;
 pub mod provari;
 pub mod regrade;
 pub mod revoke;

@@ -49,6 +49,7 @@
 //!   [--fixture tests/golden/v1-20261128]   (with --create: load the api-golden rows first)
 //!   [--test-accounts user:password,...]    (a throwaway Django-shaped account file, local tests only)
 //!   AV2_PROVARI=1 AV2_PROVARI_BIN=... AV2_PROVARI_SHA256=...   (api/proof: provari proofs, off by default; api/proof.rs)
+//!   AV2_PROOF_POSITIONS=0                  (accepted provari proofs do not write their positions; 1,000,000 a proof by default)
 //!   AV2_LOSER_OWN_MATE=0                   (a position's own search that mates its mover does not close it; on by default)
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
@@ -581,6 +582,18 @@ fn start_maintenance(
     if flag("--maint-recascade") {
         let cfg = m::recascade::RecascadeConfig::default();
         jobs.push(Job::new("recascade_backed", daily("--maint-recascade-at", "04:30"), move |ctx| m::recascade::run(&cfg, ctx)));
+    }
+    // The positions of the accepted provari proofs (jean, 23-Dec-2026): the
+    // most a proof writes, counted with the winner to move; 0 writes none.
+    let most = std::env::var("AV2_PROOF_POSITIONS").ok().and_then(|v| v.trim().parse().ok());
+    let cfg = m::proof_positions::Config::default();
+    let cfg = m::proof_positions::Config { most: most.unwrap_or(cfg.most), ..cfg };
+    eprintln!("av2-server: a provari proof writes its positions, up to {}", cfg.most);
+    if cfg.most > 0 {
+        let tables = arg("--tb-paths").map(|p| av2_tb::Tablebases::open_list_with(&p, av2_tb::Access::Mmap));
+        let job = m::proof_positions::ProofPositions::new(cfg, tables);
+        let every = Duration::from_secs(60);
+        jobs.push(Job::new("proof_positions", Cadence::Every { first: every, every }, move |ctx| job.run(ctx)));
     }
     let host: Arc<dyn m::Host> = Arc::new(m::ServiceHost::new(svc, projection.map(|p| p.reader())));
     let stop = Arc::new(AtomicBool::new(false));
