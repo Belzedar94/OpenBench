@@ -346,6 +346,23 @@ fn requests_on_a_leased_row() {
     assert_eq!(h.q.live_tasks_of(p).len(), 1);
 }
 
+/// OQ-35 (Eclipsia, 23-Dec-2026): asking for the deeper search somebody else
+/// already asked for, while a shallower one runs, joins that request.
+#[test]
+fn a_follow_up_of_someone_else_is_joined() {
+    let mut h = H::new();
+    let running = h.auto(B128);
+    let p = h.t(running).pos;
+    h.lease("w", "m");
+    let deep = |h: &mut H, who: &str| h.request(who, p, |r| r.budget_floor = Some(B512)).status;
+    assert_eq!(deep(&mut h, "x"), "queued");
+    assert_eq!(deep(&mut h, "y"), "queued");
+    assert_eq!(deep(&mut h, "y"), "queued");
+    let f = h.q.live_tasks_of(p).into_iter().find(|t| t.state == TState::Pending).unwrap().clone();
+    assert_eq!((f.requested_by.as_str(), f.also.as_slice()), ("x", &["y".to_string()][..]));
+    assert_eq!(h.q.live_tasks_of(p).len(), 2, "the running search and one follow-up");
+}
+
 /// math_god, 23-Dec-2026: 512M asked while a 128M search of the position
 /// runs, withdrawn, and asked again.  The new row stands after the withdrawn
 /// one, and is served once the running search lands, not after one more.

@@ -4276,7 +4276,7 @@ The port cannot settle these questions on its own. Each one has options and a re
 **OQ-34 `multipv` is not recomputed when a pending request's budget is raised** (Q-6.9).
 - **Recommendation:** port exactly. Decide later whether to recompute it with `multipv_for`.
 
-**OQ-35 A backer is lost on the follow-up path** (Q-6.10). When a deeper request lands on an existing follow-up generation owned by someone else, the second person is not recorded.
+**OQ-35 A backer is lost on the follow-up path** (Q-6.10). When a deeper request lands on an existing follow-up generation owned by someone else, the second person is not recorded. **v2 (23-Dec-2026): recorded, as when joining any waiting request** (`requests.rs::a_follow_up_of_someone_else_is_joined`).
 - **Recommendation:** call `add_requester` there.
 
 **OQ-36 Requests change other people's rows** (Q-6.13, Q-6.26). `then_verify` and the background lift touch every live USER row of the position.
