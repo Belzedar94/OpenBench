@@ -488,7 +488,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       }
     });
   });
-  // The tick boxes of a solved position (multiselect.js makes them).
+  // The tick boxes of a solved position.
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");
