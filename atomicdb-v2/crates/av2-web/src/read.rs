@@ -755,6 +755,9 @@ pub struct ContributorView {
     /// are shown to the account itself only.
     #[serde(default)]
     pub discreet: bool,
+    /// Proofs the account uploaded: `(accepted, all)`.
+    #[serde(default)]
+    pub proofs: (u64, u64),
 }
 
 /// One node club (v1 `contributors._measure_clubs`): the accounts whose
@@ -816,6 +819,22 @@ pub struct Milestone {
     pub san: Option<String>,
     pub full: Option<String>,
     pub key: Option<String>,
+}
+
+/// One row of the uploaded proofs (seaside_cliff, 23-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct ProofUpload {
+    pub ts: i64,
+    /// Who sent it; empty for an account with "Discreet requests" on (its
+    /// own page has the name).
+    pub user: String,
+    /// The position, when it is in the tree (a rejected proof adds none).
+    pub key: Option<String>,
+    pub san: String,
+    pub full: String,
+    pub accepted: bool,
+    /// What the proof did, or why it was rejected.
+    pub text: String,
 }
 
 /// How far a proposed campaign's line reaches (v1 `proposed_campaigns.stored`).
@@ -1185,6 +1204,7 @@ pub enum PageKind {
     Contributors,
     Map,
     Milestones,
+    Proofs,
     Campaigns,
     AccountQueue,
     Workers,
@@ -1227,6 +1247,14 @@ pub trait SiteRead: Send + Sync {
     fn home(&self) -> HomeView;
     /// The latest events, newest first (v1 shows 12).
     fn milestones(&self) -> Vec<Milestone>;
+    /// Has `user` turned "Discreet requests" on?
+    fn keeps_requests_private(&self, _user: &str) -> bool {
+        false
+    }
+    /// The latest proof uploads, newest first: of `user`, or of everybody.
+    fn proofs(&self, _user: Option<&str>) -> Vec<ProofUpload> {
+        Vec::new()
+    }
     /// Every proposed campaign, most voted first.
     fn campaigns(&self) -> Vec<CampaignRow>;
     /// The notices of account `user_id` (bell and notifications page).

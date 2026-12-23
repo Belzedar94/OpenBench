@@ -472,7 +472,8 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
             }
         });
         let has_counters = c.requests_total > 0 || c.nodes_all > 0;
-        let stats = (has_counters || c.first_at.is_some()).then(|| {
+        let has_proofs = c.proofs.1 > 0;
+        let stats = (has_counters || has_proofs || c.first_at.is_some()).then(|| {
             let rank = (c.rank_all.is_some() || c.rank_24h.is_some()).then(|| {
                 let all = c.rank_all.map(|r| {
                     view! { <span title="Standing among every account with workers, by engine nodes, all time"><strong>{format!("#{}", r.rank)}</strong>{format!(" of {} all time", r.of)}</span> }
@@ -491,8 +492,12 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
             let requests = has_counters.then(|| {
                 view! { <div><dt>"Requests"</dt><dd><span title="Analyses this account asked for from the explorer"><strong>{human(c.requests_total)}</strong>" made"</span></dd></div> }
             });
+            let proofs = (c.proofs.1 > 0 && (is_self || !c.discreet)).then(|| {
+                let (accepted, all) = c.proofs;
+                view! { <div><dt>"Proofs"</dt><dd><a href=format!("/atomicdb/proofs/{}/", query_value(&c.user)) title="Proof files this account uploaded"><strong>{accepted}</strong>{format!(" accepted of {all}")}</a></dd></div> }
+            });
             let since = c.first_at.map(|t| view! { <div><dt>"Since"</dt><dd><span title="First contribution"><strong>{md_y(t)}</strong></span></dd></div> });
-            view! { <dl class="contrib-stats">{rank}{nodes}{requests}{since}</dl> }
+            view! { <dl class="contrib-stats">{rank}{nodes}{requests}{proofs}{since}</dl> }
         });
         let workers = if c.workers.is_empty() {
             view! {

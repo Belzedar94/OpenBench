@@ -12,9 +12,9 @@
 //!
 //! Who may upload: any signed-in account (credentials in the form, as the
 //! other API doors, or the site's session with Django's CSRF token).
-//! Untrusted accounts run one check at a time and at most 20 an hour;
-//! trusted and staff accounts two and 100.  A rejected proof costs its slot
-//! like an accepted one.  The server also runs at most
+//! Untrusted accounts run one check at a time and 10 minutes of checks an
+//! hour; trusted and staff accounts two and 40 minutes ([`Limits`]).  A
+//! rejected proof costs its time like an accepted one.  The server also runs at most
 //! [`ProvariDoor::max_running`] checks at once (each may take 120 s and
 //! 10 GB).
 //!
@@ -31,10 +31,24 @@ use av2_view::json::Json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// The account limits (spec "Doors"): checks at a time, uploads an hour.
-pub const UNTRUSTED_LIMITS: (usize, usize) = (1, 20);
-pub const TRUSTED_LIMITS: (usize, usize) = (2, 100);
+/// The account limits (spec "Doors").  They bound the time the checker
+/// works for one account, not the number of files: seaside_cliff's first 100
+/// proofs took a second each at most, and used up a limit of 100 an hour that
+/// was there for proofs of 120 s (23-Dec-2026).
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Checks at a time.
+    pub at_once: usize,
+    /// Checking time an hour.
+    pub hour_ms: u64,
+}
+pub const UNTRUSTED_LIMITS: Limits = Limits { at_once: 1, hour_ms: 10 * 60_000 };
+pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
+/// What a check costs at least: the upload has a price beyond its check (the
+/// writer's part, the stored file), and this caps the number of uploads.
+const MIN_COST_MS: u64 = 1_000;
 const HOUR_MS: i64 = 3_600_000;
 /// Checks the server runs at once, whoever asks (`AV2_PROVARI_SLOTS`).
 pub const MAX_RUNNING: usize = 1;
@@ -42,14 +56,49 @@ pub const MAX_RUNNING: usize = 1;
 #[derive(Default)]
 struct Usage {
     running: usize,
-    /// The admission times of the last hour.
-    recent: VecDeque<i64>,
+    /// The checks of the last hour: when each was admitted, and its cost.
+    recent: VecDeque<(i64, u64)>,
 }
 
 #[derive(Default)]
 struct Book {
     running: usize,
     accounts: HashMap<String, Usage>,
+}
+
+impl Book {
+    fn admit(&mut self, account: &str, trusted: bool, now: i64, max_running: usize) -> Result<(), Resp> {
+        let Limits { at_once, hour_ms } = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
+        let u = self.accounts.entry(account.to_string()).or_default();
+        while u.recent.front().is_some_and(|(t, _)| *t <= now - HOUR_MS) {
+            u.recent.pop_front();
+        }
+        if u.running >= at_once {
+            let s = if at_once == 1 { "" } else { "s" };
+            return Err(too_many(&format!("you already have {at_once} proof check{s} running; wait for it to finish")));
+        }
+        if u.recent.iter().map(|(_, cost)| cost).sum::<u64>() >= hour_ms {
+            return Err(too_many(&format!("at most {} minutes of proof checks an hour; try again later", hour_ms / 60_000)));
+        }
+        if self.running >= max_running {
+            return Err(
+                Resp::json(503, &obj(vec![("error", Json::str("the proof checkers are busy, retry"))])).with_header("Retry-After", "30")
+            );
+        }
+        self.running += 1;
+        let u = self.accounts.get_mut(account).expect("entry made above");
+        u.running += 1;
+        Ok(())
+    }
+
+    /// Frees the place and charges the check to the hour it was admitted in.
+    fn release(&mut self, account: &str, admitted: i64, took: Duration) {
+        self.running = self.running.saturating_sub(1);
+        if let Some(u) = self.accounts.get_mut(account) {
+            u.running = u.running.saturating_sub(1);
+            u.recent.push_back((admitted, (took.as_millis() as u64).max(MIN_COST_MS)));
+        }
+    }
 }
 
 /// The open door: the checker and the admission book.
@@ -63,15 +112,13 @@ pub struct ProvariDoor {
 pub struct Slot<'a> {
     door: &'a ProvariDoor,
     account: String,
+    admitted: i64,
+    started: Instant,
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        let mut b = self.door.book.lock().unwrap_or_else(|e| e.into_inner());
-        b.running = b.running.saturating_sub(1);
-        if let Some(u) = b.accounts.get_mut(&self.account) {
-            u.running = u.running.saturating_sub(1);
-        }
+        self.door.book.lock().unwrap_or_else(|e| e.into_inner()).release(&self.account, self.admitted, self.started.elapsed());
     }
 }
 
@@ -128,32 +175,11 @@ impl ProvariDoor {
         Some(Arc::new(door))
     }
 
-    /// A place for one check by `account`, or the refusal.  Admission is
-    /// what an upload costs: the hour counts it whatever the verdict.
+    /// A place for one check by `account`, or the refusal.  The check's time
+    /// is charged when the place is freed, whatever the verdict.
     pub fn admit(&self, account: &str, trusted: bool, now: i64) -> Result<Slot<'_>, Resp> {
-        let (at_once, per_hour) = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
-        let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
-        let u = b.accounts.entry(account.to_string()).or_default();
-        while u.recent.front().is_some_and(|t| *t <= now - HOUR_MS) {
-            u.recent.pop_front();
-        }
-        if u.running >= at_once {
-            let s = if at_once == 1 { "" } else { "s" };
-            return Err(too_many(&format!("you already have {at_once} proof check{s} running; wait for it to finish")));
-        }
-        if u.recent.len() >= per_hour {
-            return Err(too_many(&format!("at most {per_hour} proof uploads an hour")));
-        }
-        if b.running >= self.max_running {
-            return Err(
-                Resp::json(503, &obj(vec![("error", Json::str("the proof checkers are busy, retry"))])).with_header("Retry-After", "30")
-            );
-        }
-        b.running += 1;
-        let u = b.accounts.get_mut(account).expect("entry made above");
-        u.running += 1;
-        u.recent.push_back(now);
-        Ok(Slot { door: self, account: account.to_string() })
+        self.book.lock().unwrap_or_else(|e| e.into_inner()).admit(account, trusted, now, self.max_running)?;
+        Ok(Slot { door: self, account: account.to_string(), admitted: now, started: Instant::now() })
     }
 }
 
@@ -261,4 +287,40 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
             ("provari", Json::str(format!("{} {}", report.version, report.commit))),
         ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many checks of `took` each, one after the other, an account gets
+    /// before the first refusal.
+    fn room(trusted: bool, took: Duration) -> usize {
+        let mut b = Book::default();
+        (0..10_000).take_while(|i| b.admit("eve", trusted, *i, 1).map(|()| b.release("eve", *i, took)).is_ok()).count()
+    }
+
+    /// seaside_cliff, 23-Dec-2026: small proofs are cheap, long ones are not.
+    #[test]
+    fn the_hour_counts_checking_time() {
+        assert_eq!(room(false, Duration::from_millis(50)), 600, "a small proof costs a second");
+        assert_eq!(room(true, Duration::from_millis(50)), 2_400);
+        assert_eq!(room(false, Duration::from_secs(120)), 5);
+        assert_eq!(room(true, Duration::from_secs(120)), 20);
+    }
+
+    #[test]
+    fn a_used_up_hour_comes_back_and_is_one_account_s() {
+        let mut b = Book::default();
+        for _ in 0..5 {
+            b.admit("eve", false, 0, 1).unwrap();
+            b.release("eve", 0, Duration::from_secs(120));
+        }
+        assert_eq!(b.admit("eve", false, 1, 1).unwrap_err().status, 429);
+        b.admit("bob", false, 1, 1).unwrap();
+        assert_eq!(b.admit("bob", false, 1, 1).unwrap_err().status, 429, "one at a time");
+        assert_eq!(b.admit("amy", false, 1, 1).unwrap_err().status, 503, "the server's own places");
+        b.release("bob", 1, Duration::ZERO);
+        b.admit("eve", false, HOUR_MS, 1).unwrap();
+    }
 }
