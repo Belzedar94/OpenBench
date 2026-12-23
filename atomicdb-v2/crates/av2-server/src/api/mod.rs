@@ -271,6 +271,37 @@ pub struct ApiState {
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
     /// (`AV2_PROVARI`, off by default).
     pub provari: Option<Arc<proof::ProvariDoor>>,
+    /// The searches that list every legal move (`AV2_ALL_LINES`, off).
+    pub all_lines: AllLines,
+}
+
+/// Which open positions are searched with a line for every legal move, so
+/// that each gets a number (proposed by Torom and jean_heibig, 23-Dec-2026;
+/// it goes with `av2_rules::config::three_rules`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AllLines {
+    #[default]
+    Off,
+    /// With Black to move.
+    Black,
+    Both,
+}
+
+impl AllLines {
+    /// `AV2_ALL_LINES`: `black`, `both`; anything else is off.
+    pub fn parse(raw: Option<&str>) -> AllLines {
+        match raw.map(str::trim) {
+            Some("black") => AllLines::Black,
+            Some("both") => AllLines::Both,
+            _ => AllLines::Off,
+        }
+    }
+    /// The lines a task asks for: `asked`, or every one (the engine stops at
+    /// the legal moves).  A search for one line is after one move or a mate.
+    pub fn lines(self, asked: u32, open: bool, black: bool) -> u32 {
+        let every = open && asked > 1 && (self == AllLines::Both || (self == AllLines::Black && black));
+        if every { av2_queue::consts::MAX_SUBMIT_LINES as u32 } else { asked }
+    }
 }
 
 impl ApiState {
@@ -301,6 +332,7 @@ impl ApiState {
             people: None,
             places: Default::default(),
             provari: None,
+            all_lines: AllLines::Off,
         }
     }
 

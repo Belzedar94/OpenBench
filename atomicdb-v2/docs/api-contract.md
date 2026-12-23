@@ -291,7 +291,7 @@ Request: 2.1 plus
 | Field | Type | Rules |
 |---|---|---|
 | `task_id` | int | required |
-| `lines` | JSON text | required, at most 512 KiB UTF-8, a list of at most 32 objects; each object: `move` non-empty string <= 16 chars; `eval_cp`, `mate` int or null (booleans refused); `pv` list of <= 512 strings of <= 16 chars, or null; `raw` string <= 65,536 chars or null. Extra keys are kept. `eval_cp`/`mate` are **White-POV** (the worker flips them). A TB result sends `[]`. |
+| `lines` | JSON text | required, at most 512 KiB UTF-8, a list of at most 256 objects (32 before 23-Dec-2026); each object: `move` non-empty string <= 16 chars; `eval_cp`, `mate` int or null (booleans refused); `pv` list of <= 512 strings of <= 16 chars, or null; `raw` string <= 65,536 chars or null. Extra keys are kept. `eval_cp`/`mate` are **White-POV** (the worker flips them). A TB result sends `[]`. |
 | `elapsed` | float string | clamped to `[0, 86400]`, unparseable or non-finite -> 0 |
 | `nodes` | int | `max(0, int)`, unparseable -> 0; stored as `min(nodes, 2 * budget_nodes)` |
 | `tb_wdl` | int, optional | Syzygy WDL; unparseable -> 400 |
@@ -305,7 +305,7 @@ Errors and answers, in the order v1 checks them:
 | Status | Body | When |
 |---|---|---|
 | 403 | `{"error": "bad credentials"}` | |
-| 400 | `{"error": "malformed: <reason>"}` | missing `task_id`/`lines`, not an int, bad JSON, any rule above. Reasons: `lines payload is too large`, `lines must be a list with at most 32 entries`, `each line must be an object`, `invalid root move`, `invalid eval_cp`, `invalid mate`, `invalid or excessively long PV`, `raw line is too large`, Python's own `KeyError`/`ValueError`/`JSONDecodeError` text otherwise (e.g. `malformed: 'task_id'`) |
+| 400 | `{"error": "malformed: <reason>"}` | missing `task_id`/`lines`, not an int, bad JSON, any rule above. Reasons: `lines payload is too large`, `lines must be a list with at most 256 entries`, `each line must be an object`, `invalid root move`, `invalid eval_cp`, `invalid mate`, `invalid or excessively long PV`, `raw line is too large`, Python's own `KeyError`/`ValueError`/`JSONDecodeError` text otherwise (e.g. `malformed: 'task_id'`) |
 | 400 | `{"error": "malformed: invalid tb_wdl"}` | |
 | 400 | `{"error": "malformed: unknown task"}` | no such task |
 | 400 | `{"error": "not-leased"}` | task is neither `LEASED` nor `COMPLETED` (PENDING after a recycle or release, CANCELLED, ...) |

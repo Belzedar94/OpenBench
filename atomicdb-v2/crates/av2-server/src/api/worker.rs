@@ -17,7 +17,7 @@ use av2_model::{GraphRead, PosId, Status};
 use av2_queue::consts::LEASE_TOKEN_BUILD;
 use av2_queue::protocol::{
     parse_build_capability, parse_elapsed, parse_hash, parse_max_budget, parse_nodes, parse_nps, parse_release, parse_tb_dtz, parse_tb_wdl,
-    parse_threads, parse_worker_build, sha_field, validate_lines,
+    parse_threads, parse_worker_build, sha_field, trim_lines, validate_lines,
 };
 use av2_queue::{
     HeartbeatOut, HeartbeatReq, Input, LeaseOut, LeaseReq, Output, ReleaseReq, SolveAcquireReq, SolveHeartbeatReq, SolveSubmitOut,
@@ -149,12 +149,15 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
     let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
     match out {
         Output::Lease(LeaseOut::Task { grant }) => {
-            let (fen, searchmoves) = st.reader.read(|v| (v.fen(PosId(grant.pos)).unwrap_or_default(), live_moves(v, PosId(grant.pos))));
+            let (fen, searchmoves, multipv) = st.reader.read(|v| {
+                let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
+                (v.fen(id).unwrap_or_default(), live_moves(v, id), st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move()))
+            });
             let mut task = vec![
                 ("id", Json::Int(grant.id as i64)),
                 ("fen", Json::str(fen)),
                 ("budget_nodes", Json::Int(grant.budget as i64)),
-                ("multipv", Json::Int(grant.multipv as i64)),
+                ("multipv", Json::Int(multipv as i64)),
                 ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
                 ("lease_token", Json::str(grant.token)),
                 ("source", Json::str(source_word(grant.source))),
@@ -251,7 +254,7 @@ fn check_lines(raw: &str) -> Result<(), String> {
         Err(m) => {
             let known = [
                 "lines payload is too large",
-                "lines must be a list with at most 32 entries",
+                "lines must be a list with at most 256 entries",
                 "each line must be an object",
                 "invalid root move",
                 "invalid eval_cp",
@@ -280,6 +283,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     if let Err(reason) = check_lines(lines) {
         return malformed(&reason);
     }
+    let lines = trim_lines(lines, av2_landing::showcase::SHOWCASE_LINES).unwrap_or_else(|| lines.to_string());
     let elapsed = parse_elapsed(f.get("elapsed"));
     let nodes = parse_nodes(f.get("nodes"));
     let Ok(tb_wdl) = parse_tb_wdl(f.get("tb_wdl")) else { return malformed("invalid tb_wdl") };
@@ -299,12 +303,12 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         tb_wdl,
         tb_dtz,
         restricted: f.str("searchmoves").split_whitespace().next().is_some(),
-        lines: lines.to_string(),
+        lines: lines.clone(),
     };
     let transaction = Instant::now();
     // The rollback's copy of the form (docs/ops.md section 10): the replayed
     // fields only, never the password or the lease token.
-    let form = crate::door::submit_form_json(&|k| f.get(k).map(str::to_string));
+    let form = crate::door::submit_form_json(&|k| if k == "lines" { Some(lines.clone()) } else { f.get(k).map(str::to_string) });
     let door = crate::door::DoorSubmit { req: input, form };
     // Held until the accepted search is handed to the landers: the shutdown
     // drain waits for it.  Once the drain began the result is refused with

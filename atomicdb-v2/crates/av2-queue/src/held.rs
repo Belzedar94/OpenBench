@@ -95,7 +95,8 @@ pub fn held_step(g: &dyn GraphRead, batch: &[(i64, u64)]) -> HeldStep {
 /// The searches that free `id`, if replies nobody searched hold it.
 fn held_rows(g: &dyn GraphRead, id: PosId, c: &av2_model::Core, lost: i64, out: &mut HeldStep) {
     let Some(value) = c.backed().map(i32::from) else { return };
-    let hold = av2_rules::backed::showcase_from_graph(g, id).bound.or(c.eval().map(i32::from));
+    let show = av2_rules::backed::showcase_from_graph(g, id);
+    let hold = av2_rules::backed::held_value(c, &show, av2_rules::config::three_rules()).or(c.eval().map(i32::from));
     if hold != Some(value) {
         return;
     }

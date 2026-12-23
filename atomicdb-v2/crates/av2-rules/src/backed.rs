@@ -771,6 +771,13 @@ pub fn leftover_capped(value: i32, bounded: bool, stm_white: bool, show: &Showca
     }
 }
 
+/// The number an open position with Black to move keeps while some of its
+/// replies have none: its own search's with the three rules, else the last
+/// line that search showed (BKD-4.4).
+pub fn held_value(core: &Core, show: &Showcase, three_rules: bool) -> Option<i32> {
+    if three_rules { core.eval().map(i32::from) } else { show.bound }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

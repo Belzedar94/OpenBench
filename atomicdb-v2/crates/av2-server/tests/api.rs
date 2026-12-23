@@ -506,6 +506,47 @@ fn request_children_without_a_search_only_adds() {
     assert!(v.get("added").is_none(), "only a search=0 answer has it: {v}");
 }
 
+/// `AV2_ALL_LINES=black` (Torom, jean_heibig, 23-Dec-2026): a search with
+/// Black to move lists every legal move, and more than 32 lines land.
+#[test]
+fn a_black_search_lists_every_reply() {
+    let s = server_with(false, |st, _| st.all_lines = api::AllLines::Black);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    // 34 legal moves for Black in the second one.
+    let white = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let black = "r1bqk2r/ppp2ppp/2n5/3pp3/1b1P4/2N5/PPP2PPP/R1BQKB1R b KQkq - 0 1";
+    let mut tasks = Vec::new();
+    for (machine, fen) in [("m1", white), ("m2", black)] {
+        assert_eq!(call("request", &[("fen", fen)]).1["status"], "queued");
+        let (status, v) =
+            call("lease", &[("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine)]);
+        assert_eq!((status, v["tasks"][0]["fen"].as_str()), (200, Some(fen)), "{v}");
+        tasks.push(v["tasks"][0].clone());
+    }
+    assert_eq!((tasks[0]["multipv"].as_i64(), tasks[1]["multipv"].as_i64()), (Some(5), Some(256)));
+    let moves: Vec<String> = av2_landing::link::prepare_moves(black).unwrap().iter().map(|(m, _)| m.to_uci()).collect();
+    assert!(moves.len() > 32, "{}", moves.len());
+    let lines: Vec<serde_json::Value> = moves
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let raw = format!("info depth 30 seldepth 40 multipv {} score cp {i} nodes 128000000 pv {m} a2a3", i + 1);
+            serde_json::json!({"move": m, "eval_cp": i, "mate": null, "pv": [m, "a2a3"], "raw": raw})
+        })
+        .collect();
+    let (id, lines) = (tasks[1]["id"].to_string(), serde_json::Value::Array(lines).to_string());
+    let token = tasks[1]["lease_token"].as_str().unwrap();
+    let (status, v) =
+        call("submit", &[("machine", "m2"), ("task_id", &id), ("lease_token", token), ("nodes", "128000000"), ("lines", &lines)]);
+    assert_eq!(status, 200, "{v}");
+}
+
 /// `api/request` with `improve=1` (cz_eclipsia, 23-Dec-2026): one more search
 /// of a won position, as the explorer's button asks for it.
 #[test]

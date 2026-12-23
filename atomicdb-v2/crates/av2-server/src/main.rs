@@ -54,6 +54,8 @@
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
+//!   AV2_THREE_RULES=1                      (White takes the best move with a number, Black the best reply once every reply has one; off by default)
+//!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
@@ -1412,6 +1414,8 @@ mod api_main {
         };
         let mut st = ApiState::new(svc.clone(), queue);
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
+        st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
+        eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
         st.proofs = Some(proofs);

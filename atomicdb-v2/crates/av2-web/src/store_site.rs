@@ -180,11 +180,16 @@ fn board_rows(boards: &[av2_projection::query::Board], window: &str) -> Vec<Cont
         .unwrap_or_default()
 }
 
-/// Whether the value of an open position is the bound of BKD-4.4
-/// (`leftover_capped`) and not its best reply's: Black to move, the value is
-/// the last line of its own search, the best reply known gives White more,
-/// and some replies have no value.  `replies`: their values, White's side.
-fn held_by(core: &av2_model::Core, analysis: impl FnOnce() -> Option<Vec<u8>>, replies: &[Option<i32>]) -> Option<crate::read::Held> {
+/// Whether the value of an open position is held (`backed::held_value`) and
+/// not its best reply's: Black to move, the best reply known gives White
+/// more, and some replies have no value.  `replies`: their values, White's
+/// side.
+fn held_by(
+    core: &av2_model::Core,
+    three_rules: bool,
+    analysis: impl FnOnce() -> Option<Vec<u8>>,
+    replies: &[Option<i32>],
+) -> Option<crate::read::Held> {
     let value = i32::from(core.backed()?);
     if !core.is_open() || !core.black_to_move() {
         return None;
@@ -195,7 +200,8 @@ fn held_by(core: &av2_model::Core, analysis: impl FnOnce() -> Option<Vec<u8>>, r
         return None;
     }
     let shown: serde_json::Value = serde_json::from_slice(&analysis()?).ok()?;
-    (av2_rules::backed::showcase_of(Some(&shown)).bound == Some(value))
+    let show = av2_rules::backed::showcase_of(Some(&shown));
+    (av2_rules::backed::held_value(core, &show, three_rules) == Some(value))
         .then_some(crate::read::Held { replies: missing, best: (best < av2_rules::conv::MATE_BAND).then_some(-best) })
 }
 
@@ -212,7 +218,7 @@ fn held_at(v: &dyn GraphRead, id: PosId) -> Option<crate::read::Held> {
     let mut edges = Vec::new();
     v.children(id, &mut edges);
     let replies: Vec<Option<i32>> = edges.iter().map(|e| av2_rules::conv::best_known_eval(&v.edge_core(id, e))).collect();
-    held_by(&core, || v.blob(ext.analysis), &replies)
+    held_by(&core, av2_rules::config::three_rules(), || v.blob(ext.analysis), &replies)
 }
 
 /// What one explorer read copies out of the store.
@@ -2001,16 +2007,20 @@ mod tests {
         core.set_flag(av2_model::record::F_BLACK_TO_MOVE, true);
         let lines = || Some(br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","eval_cp":1261}]"#.to_vec());
         let replies = [Some(1283), Some(1370), None, None];
-        assert_eq!(held_by(&core, lines, &replies), Some(crate::read::Held { replies: 2, best: Some(-1283) }));
+        assert_eq!(held_by(&core, false, lines, &replies), Some(crate::read::Held { replies: 2, best: Some(-1283) }));
         // Every known reply loses: no eval to name.
-        assert_eq!(held_by(&core, lines, &[Some(10_000), None]), Some(crate::read::Held { replies: 1, best: None }));
+        assert_eq!(held_by(&core, false, lines, &[Some(10_000), None]), Some(crate::read::Held { replies: 1, best: None }));
         // All replies known, or the best reply is the value: nothing holds it.
-        assert_eq!(held_by(&core, lines, &replies[..2]), None);
-        assert_eq!(held_by(&core, lines, &[Some(1261), None]), None);
+        assert_eq!(held_by(&core, false, lines, &replies[..2]), None);
+        assert_eq!(held_by(&core, false, lines, &[Some(1261), None]), None);
         // A value that is not the last line's is not this rule's.
-        assert_eq!(held_by(&Core { backed_eval: 1250, ..core }, lines, &replies), None);
+        assert_eq!(held_by(&Core { backed_eval: 1250, ..core }, false, lines, &replies), None);
+        // With the three rules it is held at its own search's number.
+        let own = Core { eval_cp: 1056, backed_eval: 1056, ..core };
+        assert_eq!(held_by(&own, false, lines, &replies), None);
+        assert_eq!(held_by(&own, true, lines, &replies), Some(crate::read::Held { replies: 2, best: Some(-1283) }));
         // White to move is never held.
-        assert_eq!(held_by(&Core { backed_eval: 1261, ..Default::default() }, lines, &replies), None);
+        assert_eq!(held_by(&Core { backed_eval: 1261, ..Default::default() }, false, lines, &replies), None);
     }
 
     /// The mark in the table of the position above, from the store.
