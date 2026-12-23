@@ -320,7 +320,8 @@ window.atomicdbExploreInit = function () {
             const cell = document.querySelector('a > strong[data-uci="' + best + '"]');
             if (!cell) { return; }
             stopLine();
-            window.location.href = cell.parentNode.href;
+            // In place, like a click on the row (.max44444, 23-Dec-2026).
+            if (window.atomicdbNavigate) { window.atomicdbNavigate(cell.parentNode.href); } else { window.location.href = cell.parentNode.href; }
             break;
           }
           case 'q':

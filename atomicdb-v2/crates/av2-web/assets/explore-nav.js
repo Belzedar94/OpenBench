@@ -107,8 +107,20 @@
     return true;
   }
 
+  // A board move always asks for the goto, which waits for the server's one
+  // writer.  When the table already links the move's position, go there.
+  function tableLink(href) {
+    const u = explorerUrl(href);
+    const uci = u && u.pathname.startsWith(GOTO) && u.pathname.split('/')[4];
+    if (!uci || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) { return href; }
+    const cell = document.querySelector('main a[href] > strong[data-uci="' + uci + '"]');
+    const row = cell && explorerUrl(cell.parentNode.getAttribute('href'));
+    return row && row.pathname.startsWith(EXPLORE) ? row.href : href;
+  }
+
   // Board moves and play-a-line go through here (islands/board.rs, explore.js).
   window.atomicdbNavigate = function (href) {
+    href = tableLink(href);
     go(href, true).then(done => { if (!done) { location.assign(href); } });
   };
 
