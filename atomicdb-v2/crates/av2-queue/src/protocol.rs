@@ -129,7 +129,7 @@ pub fn validate_lines(raw: &str) -> Result<serde_json::Value, String> {
     }
     let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let Some(list) = v.as_array().filter(|l| l.len() <= MAX_SUBMIT_LINES) else {
-        return Err("lines must be a list with at most 32 entries".into());
+        return Err("lines must be a list with at most 256 entries".into());
     };
     for line in list {
         let Some(obj) = line.as_object() else { return Err("each line must be an object".into()) };
@@ -158,6 +158,34 @@ pub fn validate_lines(raw: &str) -> Result<serde_json::Value, String> {
         }
     }
     Ok(v)
+}
+
+/// The `lines` field as it is logged and landed: the lines after the first
+/// `whole` keep their move, number and depth, but not the moves that follow,
+/// which nobody reads (the page shows 8 lines).  A search that lists every
+/// legal move would make the log five times bigger otherwise.  A line that
+/// may prove something, a mate or a tablebase score, stays whole.  `None`:
+/// nothing to cut.
+pub fn trim_lines(raw: &str, whole: usize) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let mut cut = false;
+    for line in v.as_array_mut()?.iter_mut().skip(whole).filter_map(|l| l.as_object_mut()) {
+        let number = line.get("eval_cp").and_then(|e| e.as_i64());
+        if line.get("mate").is_some_and(|m| !m.is_null()) || number.is_none_or(|e| e.abs() >= 9_000) {
+            continue;
+        }
+        if let Some(pv) = line.get_mut("pv").and_then(|p| p.as_array_mut()).filter(|p| p.len() > 1) {
+            pv.truncate(1);
+            cut = true;
+        }
+        if let Some(serde_json::Value::String(info)) = line.get_mut("raw")
+            && let Some(at) = info.find(" pv ")
+        {
+            info.truncate(at);
+            cut = true;
+        }
+    }
+    cut.then(|| v.to_string())
 }
 
 /// Q-2.47: parse the `leases` field of a release.  `Err(message)` is the
@@ -448,9 +476,24 @@ mod tests {
         assert_eq!(validate_lines(r#"[{"move":"e2e4","eval_cp":true}]"#).unwrap_err(), "invalid eval_cp");
         assert_eq!(validate_lines(r#"[{"move":""}]"#).unwrap_err(), "invalid root move");
         assert_eq!(validate_lines(r#"[1]"#).unwrap_err(), "each line must be an object");
-        let many = serde_json::Value::Array((0..33).map(|_| serde_json::json!({"move": "a2a3"})).collect()).to_string();
-        assert_eq!(validate_lines(&many).unwrap_err(), "lines must be a list with at most 32 entries");
+        let many = serde_json::Value::Array((0..257).map(|_| serde_json::json!({"move": "a2a3"})).collect()).to_string();
+        assert_eq!(validate_lines(&many).unwrap_err(), "lines must be a list with at most 256 entries");
         assert!(validate_lines("not json").is_err());
+    }
+
+    #[test]
+    fn the_lines_nobody_reads_lose_their_moves() {
+        let info = |i: u32| format!("info depth 30 seldepth 40 multipv {i} score cp 50 nodes 9 pv e2e4 e7e5");
+        let line = |i: u32, cp: i32, mate: Option<i32>| serde_json::json!({"move": "e2e4", "eval_cp": cp, "mate": mate, "pv": ["e2e4", "e7e5"], "raw": info(i)});
+        let all = serde_json::json!([line(1, 50, None), line(2, 40, None), line(3, 9_990, Some(10)), line(4, 9_500, None)]).to_string();
+        assert_eq!(trim_lines(&all, 4), None);
+        let v: serde_json::Value = serde_json::from_str(&trim_lines(&all, 1).unwrap()).unwrap();
+        assert_eq!(v[0]["pv"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v[1],
+            serde_json::json!({"move": "e2e4", "eval_cp": 40, "mate": null, "pv": ["e2e4"], "raw": "info depth 30 seldepth 40 multipv 2 score cp 50 nodes 9"})
+        );
+        assert_eq!((&v[2], &v[3]), (&line(3, 9_990, Some(10)), &line(4, 9_500, None)), "a mate or a tablebase line may prove something");
     }
 
     #[test]

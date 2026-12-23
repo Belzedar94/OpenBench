@@ -39,6 +39,21 @@ reading and requesting work without an account.</p>
 <h3 id="example">Example</h3>
 <div class="raw"><div class="rawline">curl "https://belzedar.duckdns.org/atomicdb/api/query?fen=rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR%20w%20KQkq%20-%200%201"</div><div class="rawline">curl --data-urlencode "fen=rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" https://belzedar.duckdns.org/atomicdb/api/request</div></div>
 
+<h3 id="parameters">Where the parameters go</h3>
+<ul>
+<li><code>GET</code>: in the URL, after the <code>?</code>.</li>
+<li><code>POST</code>: all of them in the body, as an ordinary form
+  (<code>application/x-www-form-urlencoded</code>, what <code>curl -d</code>
+  sends). Not as JSON, and not in the URL: a parameter there is ignored
+  without an error. When this page writes <code>only_if_missing=1</code>, it
+  means a form field with that name and value. Only <code>limit</code> and
+  <code>offset</code> of <code>my-queue</code> work in both places.</li>
+<li>Uploading a proof takes a file, so that form is
+  <code>multipart/form-data</code> (<code>curl -F</code>).</li>
+<li>Answers are always JSON.</li>
+</ul>
+<div class="raw"><div class="rawline">fetch("https://belzedar.duckdns.org/atomicdb/api/request", { method: "POST", body: new URLSearchParams({ fen, only_if_missing: "1" }) })</div></div>
+
 <h3 id="pace">Rate limit</h3>
 <ul>
 <li>The endpoints a script can call (<code>query</code>,

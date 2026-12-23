@@ -60,7 +60,10 @@ pub const LEGACY_MAX_BUDGET: u64 = 128_000_000;
 pub const MAX_SUBMIT_LINES_BYTES: usize = 512 * 1024;
 /// `views.MAX_SUBMIT_PV_PLIES`.
 pub const MAX_SUBMIT_PV_PLIES: usize = 512;
-pub const MAX_SUBMIT_LINES: usize = 32;
+///
+/// 32 in v1; a search may list every legal move since 23-Dec-2026
+/// (`AV2_ALL_LINES`), and no position has 256.
+pub const MAX_SUBMIT_LINES: usize = 256;
 pub const MAX_SUBMIT_MOVE_LEN: usize = 16;
 pub const MAX_SUBMIT_RAW_LEN: usize = 65_536;
 /// Q-2.36: elapsed is clamped to one day.

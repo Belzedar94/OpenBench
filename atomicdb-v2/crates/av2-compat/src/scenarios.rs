@@ -585,7 +585,7 @@ fn auth_and_validation(run: &mut Run) -> Outcome {
     run.expect_error("solve submit without task_id", &response, 400, "malformed: task_id")?;
     let unknown = "2147483646";
     for (step, lines, error) in [
-        ("lines not a list", "{}", "malformed: lines must be a list with at most 32 entries"),
+        ("lines not a list", "{}", "malformed: lines must be a list with at most 256 entries"),
         ("line not an object", "[1]", "malformed: each line must be an object"),
         ("empty root move", r#"[{"move": ""}]"#, "malformed: invalid root move"),
         ("eval_cp a boolean", r#"[{"move": "e2e4", "eval_cp": true}]"#, "malformed: invalid eval_cp"),
@@ -597,10 +597,10 @@ fn auth_and_validation(run: &mut Run) -> Outcome {
         let (response, _) = run.post(step, "/atomicdb/api/submit", form)?;
         run.expect_error(step, &response, 400, error)?;
     }
-    let thirty_three = serde_json::Value::Array((0..33).map(|_| json!({"move": "e2e4"})).collect()).to_string();
-    let form = run.with_auth(&[("task_id", unknown), ("lines", &thirty_three)]);
-    let (response, _) = run.post("33 lines", "/atomicdb/api/submit", form)?;
-    run.expect_error("33 lines", &response, 400, "malformed: lines must be a list with at most 32 entries")?;
+    let too_many = serde_json::Value::Array((0..257).map(|_| json!({"move": "e2e4"})).collect()).to_string();
+    let form = run.with_auth(&[("task_id", unknown), ("lines", &too_many)]);
+    let (response, _) = run.post("257 lines", "/atomicdb/api/submit", form)?;
+    run.expect_error("257 lines", &response, 400, "malformed: lines must be a list with at most 256 entries")?;
     let form = run.with_auth(&[("task_id", unknown), ("lines", "not json")]);
     let (response, _) = run.post("lines not JSON", "/atomicdb/api/submit", form)?;
     run.expect_error_prefix("lines not JSON", &response, 400, "malformed: ")?;

@@ -169,9 +169,7 @@ fn leftover_title(h: crate::read::Held) -> String {
         Some(b) => format!("The best reply known gives {}", cp_signed(-b)),
         None => "All replies known lose for Black".to_string(),
     };
-    format!(
-        "{missing} no eval yet after this move, so the value stays at the last line of the search. {best}. Search the missing replies to lift it"
-    )
+    format!("{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to lift it")
 }
 
 /// v1's chip of a row valued on the route (explore.html): `repeat = draw` on

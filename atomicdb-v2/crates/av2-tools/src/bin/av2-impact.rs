@@ -112,6 +112,8 @@ fn main() {
     av2_rules::config::set_walked_one_ply(std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true));
     // And for the searched-replies rule (BKD-3.5): `AV2_REPLIES_SEARCHED=0`.
     av2_rules::config::set_replies_searched(std::env::var("AV2_REPLIES_SEARCHED").map(|v| v.trim() != "0").unwrap_or(true));
+    // The three simple rules in place of all of them: `AV2_THREE_RULES=1`.
+    av2_rules::config::set_three_rules(std::env::var("AV2_THREE_RULES").is_ok_and(|v| v.trim() == "1"));
     // And for the line rule (BKD-1.5, off by default): `AV2_LINE_STANDS=1`.
     av2_rules::config::set_line_stands(std::env::var("AV2_LINE_STANDS").is_ok_and(|v| v.trim() == "1"));
     let db = a.path("db");
