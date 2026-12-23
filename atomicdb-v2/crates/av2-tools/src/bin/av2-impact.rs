@@ -145,6 +145,9 @@ fn main() {
     if a.flag("fifty") {
         fifty(&v, a.get("fifty-tb"), offset, stop, every, keep, &out);
     }
+    if a.flag("held") {
+        held(&v, offset, stop, every, keep, &out);
+    }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
     }
@@ -732,6 +735,86 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
         &json!({"stage": "fifty", "counts": counts, "estimate": est, "first_level_flips": first_level,
             "first_level_estimate": first_level * every, "climbed": every == 1, "climb": climb,
             "all_flips": flipped.len(), "flips_by_result": by_result, "root_without_the_rule": root_now,
+            "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
+        .to_string(),
+    );
+}
+
+/// `--held` (Eclipsia, 23-Dec-2026): the open positions with Black to move
+/// whose value the leftover-replies rule (BKD-4.4) holds at the last line of
+/// their own search: every informed reply is better for White than that, and
+/// some legal replies were never searched.  By how far the value would go up
+/// if the rest changed nothing, and whether an open parent's value would go
+/// up with it.  `searches` counts the replies that inform nothing.
+fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    let mut t = Tally::default();
+    let (mut black, mut n_held, mut searches, mut lifts, mut lift_searches) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut lift_missing: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut lift_level: BTreeMap<&str, u64> = BTreeMap::new();
+    let (mut buf, mut parents) = (Vec::new(), Vec::new());
+    let mut i = offset;
+    while i < stop {
+        let id = PosId(i);
+        i += every;
+        let c = v.core(id);
+        if c.status() != Status::Unknown || !c.black_to_move() || c.backed().is_none() {
+            continue;
+        }
+        black += 1;
+        let show = av2_rules::backed::showcase_from_graph(v, id);
+        let Some(bound) = show.bound else { continue };
+        let kids = av2_rules::backed::children_of(v, id, &mut buf);
+        let Some(best) = kids.iter().filter_map(|k| k.value).min() else { continue };
+        if best <= bound || i64::from(c.backed().unwrap()) != i64::from(bound) {
+            continue;
+        }
+        let Some(fen) = v.fen(id) else { continue };
+        let Ok(legal) = av2_chess::legal_moves(&fen) else { continue };
+        let missing = (legal.len() as u64).saturating_sub(kids.iter().filter(|k| k.value.is_some()).count() as u64);
+        if missing == 0 {
+            continue;
+        }
+        n_held += 1;
+        searches += missing;
+        let gap = match best - bound {
+            1..=9 => "1-9 cp",
+            10..=49 => "10-49 cp",
+            50..=299 => "50-299 cp",
+            _ => "300+ cp",
+        };
+        t.add(&format!("held {gap}"), || json!(null), 0);
+        parents.clear();
+        v.parents(id, &mut parents);
+        let raises = parents.iter().any(|&p| {
+            let pc = v.core(p);
+            pc.status() == Status::Unknown && pc.backed().or(pc.eval()).is_some_and(|x| best > i32::from(x))
+        });
+        if raises {
+            lifts += 1;
+            lift_searches += missing;
+            let m = match missing {
+                1 => "1",
+                2..=5 => "2-5",
+                6..=15 => "6-15",
+                _ => "16+",
+            };
+            *lift_missing.entry(m).or_default() += every;
+            let l = match best {
+                ..=-1 => "below 0",
+                0..=499 => "0 to +5",
+                500..=999 => "+5 to +10",
+                _ => "+10 and more",
+            };
+            *lift_level.entry(l).or_default() += every;
+            t.add(&format!("raises a parent {gap}"), || json!({"key": key_of(v, id), "now": bound, "then": best, "missing": missing}), keep);
+        }
+    }
+    emit(
+        out,
+        &json!({"stage": "held", "black_backed": black, "held": n_held, "held_estimate": n_held * every, "searches_estimate": searches * every,
+            "raises_a_parent": lifts, "raises_estimate": lifts * every, "raises_searches_estimate": lift_searches * every,
+            "raises_by_missing_replies": lift_missing, "raises_by_value": lift_level,
             "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
