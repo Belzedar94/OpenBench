@@ -119,14 +119,19 @@ An accepted proof also writes the positions below its root (jean,
 
 - all of them, up to 1,000,000 positions with the winner to move per proof. A
   larger proof is written from its root down to that many. A move of the
-  winner is written only with every reply to it.
+  winner is written only with every reply to it. A proof of more than
+  4,000,000 such positions is not read at all, for its memory: its receipt
+  says so.
 - Each one closes as the root does (`SOLVE`, `PROVARI`), with the mate bound
   that its own part of the proof gives and the 50-move counter up to which
   that part holds as its margin.
-- A position the tree already has: an open one closes; one won by the same
-  side takes a lower bound and a larger margin; TERMINAL and TB closures are
-  not touched. A position closed as something else is left alone and named in
-  the receipt.
+- A position the tree already has: an open one closes. One won by the same
+  side without a proof (an engine's line) takes everything from the proof, a
+  longer distance and a smaller margin too. One with its own proof takes a
+  lower bound and a larger margin. TERMINAL and TB closures are not touched.
+- The whole list is compared with the tree first. If it contradicts a proven
+  result, nothing is written and the receipt names the positions. An unproved
+  result of another kind is left alone and named.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.

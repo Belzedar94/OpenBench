@@ -115,6 +115,11 @@ fn header(line: &[u8]) -> Result<Header, String> {
     Ok(Header { root, attacker, tablebases: number("tablebases")? as usize, moves, positions: number("positions")? as usize })
 }
 
+/// The pieces of the tablebases a proof stands on (0: none, or no proof).
+pub fn tablebases(bytes: &[u8]) -> usize {
+    bytes.iter().position(|b| *b == b'\n').and_then(|end| header(&bytes[..end]).ok()).map_or(0, |h| h.tablebases)
+}
+
 /// The header and the written indices.
 fn decode(bytes: &[u8], most: usize) -> Result<(Header, Vec<u32>), String> {
     let end = bytes.iter().position(|b| *b == b'\n').ok_or("not a proof: no header line")?;

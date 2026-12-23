@@ -1116,19 +1116,25 @@ fn a_proof_meets_the_positions_the_tree_has() {
         write_proofs(&h, 1_000_000);
         (h.g(), r)
     };
-    // White's move and three of Black's replies to it, in the tree already.
+    // White's move and four of Black's replies to it, in the tree already.
     let mut edges = Vec::new();
     whole.0.children(whole.1, &mut edges);
     whole.0.children(edges[0].child, &mut edges);
-    let fens: Vec<String> = edges[..3].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
+    let fens: Vec<String> = edges[..4].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
     let mut ids = Vec::new();
     host.edit(|g| {
         for f in &fens {
             ids.push(av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(f).unwrap(), None).unwrap().0);
         }
         let mut c = g.core(ids[1]);
-        c.set_status(Status::Draw, Closure::Minimax, Proof::AndOr);
+        c.set_status(Status::Draw, Closure::Minimax, Proof::Engine);
         g.put_core(ids[1], c).unwrap();
+        // An engine's mate, shorter than the proof's, with a margin nobody
+        // proved.
+        let mut c = g.core(ids[3]);
+        c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+        (c.mate_in, c.clock_slack) = (1, 100);
+        g.put_core(ids[3], c).unwrap();
         let mut c = g.core(ids[2]);
         c.set_status(Status::WhiteWin, Closure::MatePv, Proof::AndOr);
         (c.mate_in, c.clock_slack) = (1, 99);
@@ -1143,6 +1149,8 @@ fn a_proof_meets_the_positions_the_tree_has() {
     assert_eq!((g.core(ids[1]).status(), g.core(ids[1]).closure()), (Status::Draw, Closure::Minimax));
     assert_eq!(r["conflict_keys"], json!([hex_of(&g, ids[1])]));
     assert_eq!((g.core(ids[2]).closure(), g.core(ids[2]).mate()), (Closure::MatePv, Some(1)));
+    let (got, want) = (g.core(ids[3]), whole.0.core(id_of(&whole.0, &hex_of(&g, ids[3])).unwrap()));
+    assert_eq!((got.closure(), got.proof(), got.mate(), got.slack()), (Closure::Solve, Proof::Provari, want.mate(), want.slack()));
     assert_eq!(g.core(root).status(), Status::WhiteWin);
 }
 
@@ -1186,9 +1194,63 @@ fn a_proof_that_cannot_be_walked_is_not_tried_again() {
     host.log().push(T0, "PROVARI_ACCEPTED", json!({"key": hex_of(&host.g(), root), "proof_blob": 999_999}));
     write_proofs(&host, 10);
     let receipts = host.log().of_kind(proof_positions::EVENT);
-    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
     assert!(receipts[1]["error"].is_string(), "{}", receipts[1]);
     write_proofs(&host, 10);
     assert_eq!(host.log().of_kind(proof_positions::EVENT).len(), 2);
 }
 
+#[test]
+fn a_proof_against_a_proven_result_writes_nothing() {
+    let (host, root, _) = proved();
+    let mut edges = Vec::new();
+    let (whole, r) = {
+        let (h, r, _) = proved();
+        write_proofs(&h, 1_000_000);
+        (h.g(), r)
+    };
+    whole.children(r, &mut edges);
+    whole.children(edges[0].child, &mut edges);
+    let fen = whole.fen(edges.last().unwrap().child).unwrap();
+    let mut id = root;
+    host.edit(|g| {
+        id = av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&fen).unwrap(), None).unwrap().0;
+        let mut c = g.core(id);
+        c.set_status(Status::BlackWin, Closure::Solve, Proof::AndOr);
+        g.put_core(id, c).unwrap();
+    });
+    let n = host.g().len();
+    let r = write_proofs(&host, 1_000_000);
+    assert_eq!((&r["conflicts"], &r["conflict_keys"]), (&json!(1), &json!([hex_of(&host.g(), id)])), "{r}");
+    assert!(r["error"].is_string());
+    assert_eq!(host.g().len(), n);
+}
+
+/// An upload that improved an engine's closure kept its margin (until
+/// 23-Dec-2026): the proof's own replaces it.
+#[test]
+fn the_margin_of_the_proofs_own_position_is_the_proofs() {
+    let (host, root, _) = proved();
+    write_proofs(&host, 1_000_000);
+    let want = host.g().core(root).slack().unwrap();
+    assert!(want < 100, "{want}");
+    let (host, root, _) = proved();
+    host.edit(|g| {
+        let mut c = g.core(root);
+        c.clock_slack = 100;
+        g.put_core(root, c).unwrap();
+    });
+    write_proofs(&host, 1_000_000);
+    assert_eq!(host.g().core(root).slack(), Some(want));
+}
+
+#[test]
+fn a_walk_that_never_ends_is_given_up() {
+    let (host, _, _) = proved();
+    let blob = host.log().of_kind("PROVARI_ACCEPTED")[0]["proof_blob"].clone();
+    for _ in 0..proof_positions::TRIES {
+        host.log().push(T0, proof_positions::STARTED, json!({"proof_blob": blob}));
+    }
+    let r = write_proofs(&host, 1_000_000);
+    assert!(r["error"].as_str().unwrap().contains("never ended"), "{r}");
+}

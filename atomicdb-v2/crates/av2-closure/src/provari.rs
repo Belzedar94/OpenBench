@@ -20,11 +20,11 @@
 //! caller runs it under `SOLVE` attribution.
 
 use crate::{Out, Result, emit_closure, key_hex, winner_status, winner_word};
-use av2_model::record::NO_MATE;
+use av2_model::record::{NO_MATE, NO_SLACK};
 use av2_model::{BlobRef, Closure, GraphWrite, PosId, Proof};
 use av2_prepare::provari_check::Report;
 use av2_rules::climb::{ClimbEnv, climb};
-use av2_rules::conv::mate_moves_to_plies;
+use av2_rules::conv::{closure_is_independent, mate_moves_to_plies};
 use serde_json::{Value, json};
 
 /// One accepted proof as the writer receives it.
@@ -114,6 +114,11 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         refuse(out, &mut s, reason);
         return Ok(s);
     } else if !matches!(c.closure(), Closure::Terminal | Closure::Tb) && plies.is_some_and(|b| c.mate().is_none_or(|m| b < m)) {
+        // The margin of a closure without a proof of its own goes with it;
+        // `proof_rows` writes the proof's.
+        if !closure_is_independent(&c) {
+            c.clock_slack = NO_SLACK;
+        }
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap();
         g.put_core(p.pos, c)?;
