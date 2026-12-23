@@ -54,6 +54,7 @@ fn the_listing_is_a_proof_tree() {
                     }
                 }
             }
+            assert_eq!(r.fen, av2_chess::canonical_fen(&r.fen));
             for (m, j) in &r.next {
                 assert_eq!(
                     av2_chess::key_of(&av2_chess::fen_after(&r.fen, m).unwrap()),
