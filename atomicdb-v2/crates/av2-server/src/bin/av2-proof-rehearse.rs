@@ -1,0 +1,221 @@
+//! `av2-proof-rehearse --db DIR [--most N] [--part N] [--climbs N] FILE.pvr...`:
+//! the job that writes a proof's positions, run on a store opened read-only,
+//! every write kept in memory.  Measurement only.
+
+use av2_model::graph::GraphError;
+use av2_model::{BlobRef, Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, PosId, Status};
+use av2_server::maintenance::{Ctx, EventLog, Host, JobMetrics, LoggedEvent, MaintInput, MaintOutput, proof_positions as pp};
+use av2_server::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
+use av2_store::mapped::Maps;
+use av2_store::view::View;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+struct Overlay {
+    maps: Maps,
+    base: u64,
+    cores: HashMap<u64, Core>,
+    exts: HashMap<u64, Ext>,
+    kids: HashMap<u64, Vec<Edge>>,
+    parents: HashMap<u64, Vec<PosId>>,
+    fens: Vec<Option<String>>,
+    by_key: HashMap<Fingerprint, PosId>,
+    proof: Vec<u8>,
+}
+
+impl Overlay {
+    fn v(&self) -> View<'_> {
+        View::new(&self.maps)
+    }
+}
+
+const PROOF: BlobRef = BlobRef(u64::MAX - 7);
+
+impl GraphRead for Overlay {
+    fn len(&self) -> u64 {
+        self.base + self.fens.len() as u64
+    }
+    fn core(&self, id: PosId) -> Core {
+        self.cores.get(&id.0).copied().unwrap_or_else(|| self.v().core(id))
+    }
+    fn ext(&self, id: PosId) -> Option<Ext> {
+        self.exts.get(&id.0).copied().or_else(|| (id.0 < self.base).then(|| self.v().ext(id)).flatten())
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        match self.kids.get(&id.0) {
+            Some(k) => out.extend_from_slice(k),
+            None if id.0 < self.base => self.v().children(id, out),
+            None => {}
+        }
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        if id.0 < self.base {
+            self.v().parents(id, out);
+        }
+        out.extend(self.parents.get(&id.0).into_iter().flatten());
+    }
+    fn lookup(&self, fp: &Fingerprint) -> Option<PosId> {
+        self.by_key.get(fp).copied().or_else(|| self.v().lookup(fp).filter(|p| p.0 < self.base))
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        if id.0 < self.base { self.v().fen(id) } else { self.fens[(id.0 - self.base) as usize].clone() }
+    }
+    fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
+        if r == PROOF { Some(self.proof.clone()) } else { self.v().blob(r) }
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.v().claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<av2_model::Claim>) {
+        if parent.0 < self.base {
+            self.v().claims(parent, out)
+        }
+    }
+}
+
+impl GraphWrite for Overlay {
+    fn create(&mut self, fp: Fingerprint, fen: Option<&str>, core: Core) -> Result<PosId, GraphError> {
+        let id = PosId(self.len());
+        self.fens.push(fen.map(str::to_string));
+        self.cores.insert(id.0, core);
+        self.by_key.insert(fp, id);
+        Ok(id)
+    }
+    fn put_core(&mut self, id: PosId, core: Core) -> Result<(), GraphError> {
+        self.cores.insert(id.0, core);
+        Ok(())
+    }
+    fn put_ext(&mut self, id: PosId, ext: Ext) -> Result<(), GraphError> {
+        self.exts.insert(id.0, ext);
+        Ok(())
+    }
+    fn set_children(&mut self, id: PosId, edges: &[Edge]) -> Result<(), GraphError> {
+        let mut old = Vec::new();
+        self.children(id, &mut old);
+        for e in edges.iter().filter(|e| !old.iter().any(|o| o.child == e.child)) {
+            self.parents.entry(e.child.0).or_default().push(id);
+        }
+        self.kids.insert(id.0, edges.to_vec());
+        Ok(())
+    }
+    fn put_blob(&mut self, _: &[u8]) -> Result<BlobRef, GraphError> {
+        Ok(BlobRef(u64::MAX - 9))
+    }
+}
+
+struct Rehearsal {
+    state: Mutex<(Overlay, PipelineRules)>,
+    accepted: Vec<LoggedEvent>,
+    took: Mutex<Vec<f64>>,
+    receipts: Mutex<Vec<Value>>,
+    closed: Mutex<Vec<String>>,
+}
+
+impl EventLog for Rehearsal {
+    fn last_with(&self, _: &str, _: &str) -> Result<Option<LoggedEvent>, String> {
+        Ok(None)
+    }
+    fn since(&self, kind: &str, _: Option<i64>, _: i64, _: i64) -> Result<Vec<LoggedEvent>, String> {
+        Ok(if kind == "PROVARI_ACCEPTED" { self.accepted.clone() } else { Vec::new() })
+    }
+    fn ts_of(&self, _: i64) -> Result<Option<i64>, String> {
+        Ok(None)
+    }
+    fn payloads_for_key(&self, _: &str, _: &str) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
+    }
+}
+
+impl Host for Rehearsal {
+    fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
+        f(&self.state.lock().unwrap().0)
+    }
+    fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
+        if let MaintInput::Record { payload, .. } = &input {
+            self.receipts.lock().unwrap().push(payload.clone());
+            return Ok(MaintOutput::Recorded);
+        }
+        let mut s = self.state.lock().unwrap();
+        let (g, rules) = &mut *s;
+        let mut facts = Vec::new();
+        let t = Instant::now();
+        let out = av2_rules::Rules::apply(rules, g, &[PipelineInput::Maint(Box::new(input))], &mut facts).map_err(|e| e.to_string())?;
+        self.took.lock().unwrap().push(t.elapsed().as_secs_f64() * 1e3);
+        for f in facts {
+            if let av2_facts::Fact::Closure(c) = f {
+                self.closed.lock().unwrap().push(format!("{} {} {}", c.key, c.status, c.closure));
+            }
+        }
+        match out.into_iter().next() {
+            Some(PipelineOutput::Maint(o)) => Ok(o),
+            other => Err(format!("unexpected output {other:?}")),
+        }
+    }
+    fn log(&self) -> Option<&dyn EventLog> {
+        Some(self)
+    }
+    fn now_ms(&self) -> i64 {
+        av2_server::maintenance::wall_ms()
+    }
+    fn sleep(&self, _: Duration, _: &AtomicBool) -> bool {
+        true
+    }
+}
+
+fn main() {
+    let (mut db, mut cfg, mut tb, mut files) = (String::new(), pp::Config::default(), None, Vec::new());
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut v = || args.next().expect("a value");
+        match a.as_str() {
+            "--db" => db = v(),
+            "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
+            "--most" => cfg.most = v().parse().expect("--most N"),
+            "--part" => cfg.part = v().parse().expect("--part N"),
+            "--climbs" => cfg.climbs = v().parse().expect("--climbs N"),
+            _ => files.push(a),
+        }
+    }
+    let job = pp::ProofPositions::new(cfg, tb);
+    for f in files {
+        let maps = Maps::open_read_only(&std::path::Path::new(&db).join("graph")).expect("the store");
+        let base = View::new(&maps).len();
+        let proof = std::fs::read(&f).expect("the proof");
+        let g = Overlay {
+            maps,
+            base,
+            cores: HashMap::new(),
+            exts: HashMap::new(),
+            kids: HashMap::new(),
+            parents: HashMap::new(),
+            fens: Vec::new(),
+            by_key: HashMap::new(),
+            proof,
+        };
+        let h = Rehearsal {
+            state: Mutex::new((g, PipelineRules::with_defaults(PosId(0)))),
+            accepted: vec![LoggedEvent { id: 1, ts: 0, payload: json!({"key": "", "proof_blob": PROOF.0}) }],
+            took: Mutex::default(),
+            receipts: Mutex::default(),
+            closed: Mutex::default(),
+        };
+        let t = Instant::now();
+        let r = job.run(&Ctx { host: &h, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() });
+        let total = t.elapsed().as_secs_f64();
+        let mut ms = h.took.into_inner().unwrap();
+        ms.sort_by(f64::total_cmp);
+        let at = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0).round();
+        let s = h.state.into_inner().unwrap();
+        let old: Vec<(&u64, &Core)> = s.0.cores.iter().filter(|(k, _)| **k < base).collect();
+        let decided = old.iter().filter(|(k, c)| c.status() != Status::Unknown && View::new(&s.0.maps).core(PosId(**k)).is_open()).count();
+        println!(
+            "{}",
+            json!({"file": f, "result": r.err(), "receipt": h.receipts.into_inner().unwrap().pop(), "total_s": total, "inputs": ms.len(),
+                "writer_s": ms.iter().sum::<f64>() / 1e3, "ms_p50": at(0.5), "ms_p95": at(0.95), "ms_p99": at(0.99), "ms_max": at(1.0),
+                "tree_rows_written": old.len(), "tree_rows_solved": decided, "closures": h.closed.into_inner().unwrap().into_iter().take(30).collect::<Vec<_>>()})
+        );
+    }
+}
