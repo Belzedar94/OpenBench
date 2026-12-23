@@ -18,7 +18,11 @@
 //!    ([`RECHECK_FILE`] in the store's directory, one hex key per line), at
 //!    most [`RECHECK_KEYS`] a run; the file keeps the rest and goes away
 //!    when it is done.  After a change of rule it corrects the rows known
-//!    to be wrong in minutes, where the rotation takes a week.
+//!    to be wrong in hours.  While the file is there `max_changes` and
+//!    `max_cut` are off and `max_seconds` alone bounds a run: one repair
+//!    ascent rewrites up to 50,000 rows, so those valves let one batch of
+//!    50 through a run, which is less than the rotation finds.  Removing
+//!    the file ends it.
 //!
 //! plus the keys a valve held back last time.  What 3 and 4 (and the held
 //! keys) find stale is checked again after `settle`, and repaired, with
@@ -53,8 +57,9 @@ pub const MAX_INTERVAL_SECONDS: f64 = 86_400.0;
 /// Keys a run hands to the next one (held back by a valve), at most.
 pub const PENDING_KEYS: usize = 2_000;
 pub const EXAMPLES: usize = 5;
-/// Feed 5: the file's name, and the keys a run takes from it (fewer than
-/// [`PENDING_KEYS`]: a valve that holds them all back loses none).
+/// Feed 5: the file's name, and the keys a run works on, the ones held back
+/// last time included (fewer than [`PENDING_KEYS`]: a run cut short by its
+/// time loses none).
 pub const RECHECK_FILE: &str = "recheck.keys";
 pub const RECHECK_KEYS: usize = 1_500;
 /// The stale-fraction valve only judges a rotation slice this large.
@@ -213,9 +218,9 @@ fn hex_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
-/// Feed 5: the keys of this run and the ones the file keeps.  No file, no
-/// feed; an unreadable one is reported and left alone.
-fn take_recheck(path: &std::path::Path) -> Option<(Vec<String>, Vec<String>)> {
+/// Feed 5: the keys of this run (at most `room`) and the ones the file
+/// keeps.  No file, no feed; an unreadable one is reported and left alone.
+fn take_recheck(path: &std::path::Path, room: usize) -> Option<(Vec<String>, Vec<String>)> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
@@ -225,13 +230,14 @@ fn take_recheck(path: &std::path::Path) -> Option<(Vec<String>, Vec<String>)> {
         }
     };
     let mut keys: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    let rest = keys.split_off(keys.len().min(RECHECK_KEYS));
+    let rest = keys.split_off(keys.len().min(room));
     Some((keys, rest))
 }
 
-/// The file after a run: the rest, or nothing.
-fn keep_recheck(path: &std::path::Path, rest: &[String]) {
-    let r = if rest.is_empty() { std::fs::remove_file(path) } else { std::fs::write(path, rest.join("\n") + "\n") };
+/// The file after a run: the rest; it goes away once nothing is left in it
+/// or held back.
+fn keep_recheck(path: &std::path::Path, rest: &[String], held_back: bool) {
+    let r = if rest.is_empty() && !held_back { std::fs::remove_file(path) } else { std::fs::write(path, rest.join("\n") + "\n") };
     if let Err(e) = r {
         eprintln!("av2-server: sweep_stale_backed: {}: {e}", path.display());
     }
@@ -358,7 +364,7 @@ impl Sweep {
     pub fn run(&mut self, ctx: &Ctx) -> Result<String, String> {
         let host = ctx.host;
         let t0 = host.now_ms();
-        let cfg = self.cfg.at(t0);
+        let mut cfg = self.cfg.at(t0);
         let elapsed = || (host.now_ms() - t0) as f64 / 1000.0;
         let log = host.log();
         let last: Option<LoggedEvent> = match log {
@@ -427,11 +433,12 @@ impl Sweep {
             summary.insert("side_spines".into(), side);
             candidates.extend(keys);
         }
-        let recheck_file = cfg.recheck.as_deref().and_then(|p| Some((p, take_recheck(p)?)));
+        let recheck_file = cfg.recheck.as_deref().and_then(|p| Some((p, take_recheck(p, RECHECK_KEYS.saturating_sub(pending_in.len()))?)));
         if let Some((_, (keys, rest))) = &recheck_file {
             let ids: Vec<PosId> = read(host, |g| keys.iter().filter_map(|k| id_of(g, k)).collect());
             summary.insert("recheck".into(), json!({"keys": keys.len(), "known": ids.len(), "left": rest.len()}));
             candidates.extend(ids);
+            (cfg.max_changes, cfg.max_cut) = (u64::MAX, u64::MAX);
         }
         let mut guards: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         if cfg.guards {
@@ -677,7 +684,7 @@ impl Sweep {
             }
             // Only now: a run that failed takes the same keys again.
             if let Some((p, (_, rest))) = &recheck_file {
-                keep_recheck(p, rest);
+                keep_recheck(p, rest, !pending.is_empty());
             }
         }
         Ok(format!(

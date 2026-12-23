@@ -821,8 +821,10 @@ and a run never overlaps itself (v1: advisory lock, `flock`).
 
 After a change of a value rule, the rows known to be wrong need not wait for the
 sweep's weekly rotation: write their keys (hex, one per line) to
-`<db>/recheck.keys`, owned by the service's user. Each run checks 1,500 of them,
-repairs those that are stale, and removes the file when it is done; the
+`<db>/recheck.keys`, owned by the service's user. Each run checks up to 1,500 of
+them and repairs the stale ones for up to 10 minutes in all (the settle
+included), with the writer busy about half of that; the change and cut valves are
+off while the file is there. It goes away when it is done; remove it to stop. The
 `BACKED_SWEEP` receipt says `recheck: {keys, known, left}`.
 
 `--no-maint` turns every job off; a run with `--bench-secs` starts none.
