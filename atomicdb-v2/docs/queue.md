@@ -825,6 +825,8 @@ the flag only with its switch on (`av2-server --improve-distance` or
   which give no distance). Page: `av2-web` `explore::improvable`; model:
   `Core::improvable`; queue: `PosInfo::improvable` (in the tables' range a
   worker answers with the tables, so the queue reads `tb_applicable`).
+  Scripts: `POST /atomicdb/api/request` with `improve=1` and credentials
+  (cz_eclipsia, 23-Dec-2026).
 - **Queue.** `request_improve`: one USER search at the next rung of the
   position's ladder (the top rung again once it is spent, where a plain
   request only walks below the position), at least `budget_for`, marked

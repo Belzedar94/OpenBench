@@ -44,6 +44,7 @@ fn server_with(gate: bool, customize: impl FnOnce(&mut ApiState, &std::path::Pat
     let dir = tempfile::tempdir().unwrap();
     let store = av2_store::Store::create(&dir.path().join("db"), small_store()).unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
+    rules.improve_distance = true; // as in production
     let (queue, stale) = api::install_publisher(&mut rules);
     // The writer's own people tables, as `main.rs` hands them to the API.
     let people = rules.people.clone();
@@ -503,6 +504,45 @@ fn request_children_without_a_search_only_adds() {
     let (_, v) = call(true, &[]);
     assert_eq!(v["counts"], serde_json::json!({"queued": 20}), "{v}");
     assert!(v.get("added").is_none(), "only a search=0 answer has it: {v}");
+}
+
+/// `api/request` with `improve=1` (cz_eclipsia, 23-Dec-2026): one more search
+/// of a won position, as the explorer's button asks for it.
+#[test]
+fn a_request_for_a_shorter_mate() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let fen = "7k/6p1/8/8/8/8/P1PP3P/Q3K3 w - - 0 1";
+    let mut call = |door: &str, login: bool, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("fen".into(), fen.into())];
+        if login {
+            f.extend([("username".into(), USER.into()), ("password".into(), PASSWORD.into())]);
+        }
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    // Qxg7 blows the king up: with it in the tree the position is won.
+    let (_, v) = call("request-children", true, &[("search", "0"), ("select", "a1g7")]);
+    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1}), "{v}");
+    let (status, v) = call("request", true, &[]);
+    assert_eq!((status, v["status"].as_str()), (200, Some("already-solved")), "{v}");
+    assert!(v["task"].is_null(), "{v}");
+    let (status, v) = call("request", false, &[("improve", "1")]);
+    assert_eq!((status, v["reason"].as_str()), (403, Some("improve=1 needs your username and password")), "{v}");
+    for extra in [("only_if_missing", "1"), ("budget", "10000000000")] {
+        let (status, v) = call("request", true, &[("improve", "1"), extra]);
+        assert_eq!((status, v["status"].as_str()), (400, Some("refused")), "{v}");
+    }
+    let (status, v) = call("request", true, &[("improve", "1")]);
+    assert_eq!((status, v["status"].as_str()), (200, Some("queued")), "{v}");
+    assert_eq!((v["task_state"].as_str(), v["priority"].as_str()), (Some("waiting"), Some("low")), "{v}");
+    assert!(v["budget_nodes"].as_u64().is_some_and(|n| n > 0), "{v}");
+    // Asked again before it lands, it is the same search.
+    let task = v["task"].clone();
+    let (_, v) = call("request", true, &[("improve", "1")]);
+    assert_eq!(v["task"], task, "{v}");
+    assert_ne!(v["status"], "queued", "{v}");
 }
 
 /// `api/roots` from the projection: the first table (start, twenty first
