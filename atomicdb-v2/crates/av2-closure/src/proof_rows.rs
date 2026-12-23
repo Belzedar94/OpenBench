@@ -1,0 +1,135 @@
+//! The positions of an accepted provari proof, writer side
+//! (`docs/specs/provari-certificates.md`, "The positions of a proof").
+//!
+//! [`apply_provari`](crate::provari::apply_provari) closes the position a
+//! proof is for.  [`write_rows`] writes the rest of the proof below it, some
+//! rows at a time and children before parents: a position the tree lacks is
+//! created closed; an open one closes; one already won by the same side takes
+//! a lower mate bound and a larger 50-move margin.  TERMINAL and TB closures
+//! are never touched, and a position closed otherwise is left alone and named
+//! in the answer, for a human to look at.
+//!
+//! Every row closes as the proof's own position does (`SOLVE`, `PROVARI`), so
+//! the closures of a provari release can still be listed.  A position created
+//! here is born closed and emits nothing, as a terminal child does; one that
+//! was in the tree emits its closure and is climbed from.
+
+use crate::{Result, emit_closure};
+use av2_expand::NewPosition;
+use av2_model::record::{F_EXPANDED, NO_MATE, NO_SLACK};
+use av2_model::{Closure, Edge, GraphWrite, Move, PosId, Proof, Status};
+use av2_rules::climb::{ClimbEnv, climb};
+use serde_json::Value;
+
+/// One position of a proof, ready to write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProofRow {
+    pub new: NewPosition,
+    /// Plies to mate at most (`None`: a line may end in the tablebases).
+    pub mate: Option<u16>,
+    /// The 50-move counter up to which the proof holds.
+    pub slack: u8,
+    /// The winner's move (`Move::NONE` with the loser to move).
+    pub best: Move,
+    /// The proof's moves, each to an earlier row.
+    pub next: Vec<(Move, u32)>,
+    /// `next` is every legal move.
+    pub whole: bool,
+}
+
+/// What one part wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowsOut {
+    /// The positions of the rows handled, in order.  Fewer than asked when
+    /// `most_climbs` was reached.
+    pub ids: Vec<PosId>,
+    pub created: u64,
+    pub closed: u64,
+    pub improved: u64,
+    /// Positions closed as something else.
+    pub conflicts: Vec<PosId>,
+}
+
+/// Write `rows[from..to]`; `known` gives the positions of the earlier rows
+/// they lead to.  Stops after `most_climbs` positions the tree already had
+/// changed, and climbs from those once.
+#[allow(clippy::too_many_arguments)]
+pub fn write_rows(
+    g: &mut dyn GraphWrite,
+    env: &mut ClimbEnv,
+    win: Status,
+    rows: &[ProofRow],
+    from: usize,
+    to: usize,
+    known: &dyn Fn(u32) -> Option<PosId>,
+    extra: &[(String, Value)],
+    most_climbs: usize,
+) -> Result<RowsOut> {
+    let mut out = RowsOut::default();
+    let mut seeds = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    for row in &rows[from..to] {
+        if seeds.len() >= most_climbs {
+            break;
+        }
+        let (id, created) = av2_expand::get_or_create_position(g, &row.new, None)?;
+        let before = g.core(id);
+        let mut c = before;
+        let same = c.status() == win && !matches!(c.closure(), Closure::Terminal | Closure::Tb);
+        let lower = same && row.mate.is_some_and(|m| c.mate().is_none_or(|old| m < old));
+        if c.is_open() || lower {
+            c.set_status(win, Closure::Solve, Proof::Provari);
+            c.mate_in = row.mate.unwrap_or(NO_MATE);
+            c.best_move = row.best;
+        } else if same && c.best_move.is_none() && c.mate() == row.mate {
+            c.best_move = row.best;
+        } else if c.status() != win {
+            out.conflicts.push(id);
+        }
+        // Both margins are proved, each by its own line.
+        if c.status() == win
+            && !matches!(c.closure(), Closure::Terminal | Closure::Tb)
+            && (c.clock_slack == NO_SLACK || c.clock_slack < row.slack)
+        {
+            c.clock_slack = row.slack;
+        }
+        // The moves first: a climb from here reads them.
+        edges.clear();
+        g.children(id, &mut edges);
+        let had = edges.len();
+        for (mv, to) in &row.next {
+            if !edges.iter().any(|e| e.mv == *mv) {
+                let child = match (*to as usize).checked_sub(from) {
+                    Some(i) => out.ids.get(i).copied(),
+                    None => known(*to),
+                };
+                let child = child.ok_or_else(|| crate::DoorError::Expand(format!("row {to} of the proof is not written yet")))?;
+                edges.push(Edge { child, mv: *mv });
+            }
+        }
+        if edges.len() > had {
+            g.set_children(id, &edges)?;
+        }
+        if row.whole {
+            c.set_flag(F_EXPANDED, true);
+        }
+        if c != before {
+            g.put_core(id, c)?;
+        }
+        if created {
+            out.created += 1;
+        } else if before.is_open() {
+            emit_closure(g, env, id, extra.to_vec());
+            out.closed += 1;
+            seeds.push(id);
+        } else if (c.mate_in, c.clock_slack) != (before.mate_in, before.clock_slack) {
+            out.improved += 1;
+            seeds.push(id);
+        }
+        out.ids.push(id);
+    }
+    if !seeds.is_empty() {
+        climb(g, &seeds, &seeds, env)?;
+    }
+    Ok(out)
+}

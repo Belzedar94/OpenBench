@@ -445,7 +445,8 @@ impl Walked {
     }
 }
 
-fn uci(m: Move) -> String {
+/// A move as the tree writes it.
+pub fn uci(m: Move) -> String {
     m.to_uci(CastlingMode::Standard).to_string()
 }
 

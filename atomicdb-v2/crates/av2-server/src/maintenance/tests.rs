@@ -64,6 +64,8 @@ struct TestHost {
     /// `backup_running` answers true this many more times.
     backup: AtomicU64,
     inputs: Mutex<Vec<String>>,
+    /// The keys of the closures logged.
+    closed: Mutex<Vec<String>>,
 }
 
 impl TestHost {
@@ -74,6 +76,7 @@ impl TestHost {
             log: with_log.then(MemLog::default),
             backup: AtomicU64::new(0),
             inputs: Mutex::new(Vec::new()),
+            closed: Mutex::new(Vec::new()),
         }
     }
     fn g(&self) -> TestGraph {
@@ -100,6 +103,11 @@ impl Host for TestHost {
         let out = av2_rules::Rules::apply(rules, g, &[PipelineInput::Maint(Box::new(input))], &mut facts).map_err(|e| e.to_string())?;
         *seq += 1;
         av2_rules::Rules::after_commit(rules, &*g, *seq);
+        for f in &facts {
+            if let Fact::Closure(c) = f {
+                self.closed.lock().unwrap().push(c.key.clone());
+            }
+        }
         if let Some(log) = &self.log {
             for f in &facts {
                 if let Fact::Opaque(o) = f
@@ -954,4 +962,174 @@ fn the_own_mate_writer_checks_the_row_and_the_rule() {
     host.state.lock().unwrap().1.own_mate = true;
     assert_eq!(host.submit(input(analysis)).unwrap(), MaintOutput::OwnMate(true));
     assert_eq!(host.g().core(lost).status(), Status::WhiteWin);
+}
+// ------------------------------------------------- the positions of a proof
+
+/// jean's M<=16 (white to move), and the position before Black's ...Qf6.
+const PROVED: &str = "rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq -";
+const BEFORE: &str = "rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq -";
+
+/// The proved position closed as its upload left it, in a tree where Black
+/// has only that move before it; the upload's event is in the log.
+fn proved() -> (TestHost, PosId, PosId) {
+    let mut f = Fixture::new();
+    f.pos(START);
+    let (root, before) = (f.pos(&av2_chess::canonical_fen(PROVED)), f.pos(&av2_chess::canonical_fen(BEFORE)));
+    f.edge(before, "d8f6", root);
+    f.set(before, |c| c.set_flag(F_EXPANDED, true));
+    f.closed(root, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(31), None, "");
+    let host = TestHost::new(f.g, true);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/jean-m16.pvr");
+    let mut blob = av2_model::BlobRef(0);
+    host.edit(|g| blob = g.put_blob(&std::fs::read(path).unwrap()).unwrap());
+    host.log().push(T0, "PROVARI_ACCEPTED", json!({"key": hex_of(&host.g(), root), "proof_blob": blob.0}));
+    (host, root, before)
+}
+
+fn write_proofs(host: &TestHost, most: usize) -> Value {
+    let cfg = proof_positions::Config { most, ..Default::default() };
+    let job = proof_positions::ProofPositions::new(cfg, None);
+    let metrics = JobMetrics::default();
+    job.run(&Ctx { host, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
+    host.log().of_kind(proof_positions::EVENT).pop().unwrap()
+}
+
+/// Every position below `root` is a win for White that its moves bear out;
+/// how many there are with White to move.
+fn check_proof(g: &TestGraph, root: PosId) -> usize {
+    let (mut seen, mut stack, mut white) = (std::collections::HashSet::from([root]), vec![root], 0);
+    while let Some(p) = stack.pop() {
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof()), (Status::WhiteWin, Closure::Solve, Proof::Provari));
+        let mut edges = Vec::new();
+        g.children(p, &mut edges);
+        let kids: Vec<u16> = edges.iter().map(|e| g.core(e.child).mate().unwrap()).collect();
+        if c.black_to_move() {
+            let legal = av2_chess::legal_moves(&g.fen(p).unwrap()).unwrap();
+            assert_eq!(edges.len(), legal.len());
+            assert!(c.expanded());
+            assert_eq!(c.mate(), kids.iter().max().map(|m| m + 1));
+        } else {
+            white += 1;
+            assert!(edges.iter().all(|e| e.mv == c.best_move) && edges.len() <= 1);
+            assert!(!c.best_move.is_none());
+            assert!(kids.iter().all(|m| c.mate() == Some(m + 1)));
+        }
+        assert!(c.clock_slack <= 100, "a margin is known");
+        stack.extend(edges.iter().map(|e| e.child).filter(|k| seen.insert(*k)));
+    }
+    white
+}
+
+#[test]
+fn an_accepted_proof_writes_all_of_its_positions() {
+    let (host, root, before) = proved();
+    assert!(host.g().core(before).is_open());
+    let r = write_proofs(&host, 1_000_000);
+    assert_eq!((&r["complete"], &r["accepted"], &r["conflicts"]), (&json!(true), &json!(1), &json!(0)), "{r}");
+    let g = host.g();
+    assert_eq!(json!(check_proof(&g, root)), r["winner_positions"]);
+    assert_eq!(g.core(root).mate(), Some(31));
+    // The proof knows the margin its upload did not: the quiet move before
+    // it now loses.
+    assert_eq!((g.core(before).status(), g.core(before).mate()), (Status::WhiteWin, Some(32)));
+    // The new positions are born closed: one receipt, not a closure each.
+    assert_eq!(*host.closed.lock().unwrap(), [hex_of(&g, before)]);
+    // Nothing is left to do.
+    let n = host.inputs.lock().unwrap().len();
+    write_proofs(&host, 1_000_000);
+    assert_eq!(host.inputs.lock().unwrap().len(), n);
+}
+
+#[test]
+fn a_large_proof_is_written_from_its_root_to_the_maximum() {
+    let (host, root, _) = proved();
+    let r = write_proofs(&host, 200);
+    assert_eq!(r["complete"], json!(false));
+    let white = check_proof(&host.g(), root);
+    assert!((100..=200).contains(&white), "{white}");
+}
+
+#[test]
+fn a_proof_meets_the_positions_the_tree_has() {
+    let (host, root, _) = proved();
+    let whole = {
+        let (h, r, _) = proved();
+        write_proofs(&h, 1_000_000);
+        (h.g(), r)
+    };
+    // White's move and three of Black's replies to it, in the tree already.
+    let mut edges = Vec::new();
+    whole.0.children(whole.1, &mut edges);
+    whole.0.children(edges[0].child, &mut edges);
+    let fens: Vec<String> = edges[..3].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
+    let mut ids = Vec::new();
+    host.edit(|g| {
+        for f in &fens {
+            ids.push(av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(f).unwrap(), None).unwrap().0);
+        }
+        let mut c = g.core(ids[1]);
+        c.set_status(Status::Draw, Closure::Minimax, Proof::AndOr);
+        g.put_core(ids[1], c).unwrap();
+        let mut c = g.core(ids[2]);
+        c.set_status(Status::WhiteWin, Closure::MatePv, Proof::AndOr);
+        (c.mate_in, c.clock_slack) = (1, 99);
+        g.put_core(ids[2], c).unwrap();
+    });
+    let r = write_proofs(&host, 1_000_000);
+    let g = host.g();
+    // An open one closes and says so; a shorter mate stays; a draw stays and
+    // is named.
+    assert_eq!((g.core(ids[0]).status(), g.core(ids[0]).proof()), (Status::WhiteWin, Proof::Provari));
+    assert!(host.closed.lock().unwrap().contains(&hex_of(&g, ids[0])));
+    assert_eq!((g.core(ids[1]).status(), g.core(ids[1]).closure()), (Status::Draw, Closure::Minimax));
+    assert_eq!(r["conflict_keys"], json!([hex_of(&g, ids[1])]));
+    assert_eq!((g.core(ids[2]).closure(), g.core(ids[2]).mate()), (Closure::MatePv, Some(1)));
+    assert_eq!(g.core(root).status(), Status::WhiteWin);
+}
+
+#[test]
+fn a_proof_cut_by_a_restart_starts_again() {
+    let (host, root, _) = proved();
+    let job = proof_positions::ProofPositions::new(Default::default(), None);
+    // Stops after a few parts.
+    struct Cut<'a>(&'a TestHost, AtomicU64);
+    impl Host for Cut<'_> {
+        fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
+            self.0.read(f)
+        }
+        fn submit(&self, i: MaintInput) -> Result<MaintOutput, String> {
+            self.0.submit(i)
+        }
+        fn log(&self) -> Option<&dyn EventLog> {
+            self.0.log.as_ref().map(|l| l as &dyn EventLog)
+        }
+        fn now_ms(&self) -> i64 {
+            self.0.now_ms()
+        }
+        fn sleep(&self, _: Duration, stop: &AtomicBool) -> bool {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 5 {
+                stop.store(true, Ordering::SeqCst);
+            }
+            !stop.load(Ordering::SeqCst)
+        }
+    }
+    let (cut, metrics) = (Cut(&host, AtomicU64::new(0)), JobMetrics::default());
+    assert!(job.run(&Ctx { host: &cut, stop: &AtomicBool::new(false), metrics: &metrics }).is_err());
+    assert!(host.log().of_kind(proof_positions::EVENT).is_empty());
+    assert!(host.g().len() > 1_000);
+    let r = write_proofs(&host, 1_000_000);
+    assert_eq!(json!(check_proof(&host.g(), root)), r["winner_positions"]);
+}
+
+#[test]
+fn a_proof_that_cannot_be_walked_is_not_tried_again() {
+    let (host, root, _) = proved();
+    host.log().push(T0, "PROVARI_ACCEPTED", json!({"key": hex_of(&host.g(), root), "proof_blob": 999_999}));
+    write_proofs(&host, 10);
+    let receipts = host.log().of_kind(proof_positions::EVENT);
+    assert_eq!(receipts.len(), 2);
+    assert!(receipts[1]["error"].is_string(), "{}", receipts[1]);
+    write_proofs(&host, 10);
+    assert_eq!(host.log().of_kind(proof_positions::EVENT).len(), 2);
 }
