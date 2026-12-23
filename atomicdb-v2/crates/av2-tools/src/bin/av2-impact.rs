@@ -741,8 +741,8 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
 }
 
 /// `--held` (Eclipsia, 23-Dec-2026): the open positions with Black to move
-/// whose value the leftover-replies rule (BKD-4.4) holds at the last line of
-/// their own search: every informed reply is better for White than that, and
+/// whose value stays at the last line of their own search (BKD-4.4), or at
+/// their own number when they have no such line: every informed reply is better for White than that, and
 /// some legal replies were never searched.  By how far the value would go up
 /// if the rest changed nothing, and whether an open parent's value would go
 /// up with it.  `searches` counts the replies that inform nothing.
@@ -752,6 +752,7 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
     let (mut black, mut n_held, mut searches, mut lifts, mut lift_searches) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut lift_missing: BTreeMap<&str, u64> = BTreeMap::new();
     let mut lift_level: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut holds: BTreeMap<&str, u64> = BTreeMap::new();
     let (mut buf, mut parents) = (Vec::new(), Vec::new());
     let mut i = offset;
     while i < stop {
@@ -763,10 +764,16 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
         }
         black += 1;
         let show = av2_rules::backed::showcase_from_graph(v, id);
-        let Some(bound) = show.bound else { continue };
+        // Several lines: held at the last one (BKD-4.4).  One line, or no
+        // current lines: held at the position's own number (BKD-5).
+        let (hold, how) = match (show.bound, c.eval()) {
+            (Some(b), _) => (b, "last line"),
+            (None, Some(e)) => (i32::from(e), "own number"),
+            _ => continue,
+        };
         let kids = av2_rules::backed::children_of(v, id, &mut buf);
         let Some(best) = kids.iter().filter_map(|k| k.value).min() else { continue };
-        if best <= bound || i64::from(c.backed().unwrap()) != i64::from(bound) {
+        if best <= hold || i32::from(c.backed().unwrap()) != hold {
             continue;
         }
         let Some(fen) = v.fen(id) else { continue };
@@ -777,12 +784,13 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
         }
         n_held += 1;
         searches += missing;
-        let gap = match best - bound {
+        let gap = match best - hold {
             1..=9 => "1-9 cp",
             10..=49 => "10-49 cp",
             50..=299 => "50-299 cp",
             _ => "300+ cp",
         };
+        *holds.entry(how).or_default() += every;
         t.add(&format!("held {gap}"), || json!(null), 0);
         parents.clear();
         v.parents(id, &mut parents);
@@ -807,14 +815,14 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
                 _ => "+10 and more",
             };
             *lift_level.entry(l).or_default() += every;
-            t.add(&format!("raises a parent {gap}"), || json!({"key": key_of(v, id), "now": bound, "then": best, "missing": missing}), keep);
+            t.add(&format!("raises a parent {gap}"), || json!({"key": key_of(v, id), "by": how, "now": hold, "then": best, "missing": missing}), keep);
         }
     }
     emit(
         out,
         &json!({"stage": "held", "black_backed": black, "held": n_held, "held_estimate": n_held * every, "searches_estimate": searches * every,
             "raises_a_parent": lifts, "raises_estimate": lifts * every, "raises_searches_estimate": lift_searches * every,
-            "raises_by_missing_replies": lift_missing, "raises_by_value": lift_level,
+            "held_at": holds, "raises_by_missing_replies": lift_missing, "raises_by_value": lift_level,
             "buckets": t.json(every), "secs": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0})
         .to_string(),
     );
