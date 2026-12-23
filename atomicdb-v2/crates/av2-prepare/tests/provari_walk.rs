@@ -7,7 +7,7 @@ use std::collections::HashSet;
 const MOST: usize = 5_000_000;
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provari").join(name)).unwrap()
 }
 
 /// provari 0.8.0 says `won_positions` 19000 for this file, and reads it to
