@@ -283,6 +283,15 @@ pub fn line_values(v: &Value) -> Vec<LineValue> {
     out
 }
 
+/// The nodes of the search that wrote the current lines (the last `nodes N`
+/// of the first one).  `nodes_invested` adds up every search of a position:
+/// two of 128M are 256M there, but the lines come from one of them.
+pub fn pass_nodes(v: &Value) -> Option<u64> {
+    let raw = current_lines(v).next()?.get("raw")?.as_str()?;
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    words.windows(2).rev().find(|w| w[0] == "nodes").and_then(|w| w[1].parse().ok())
+}
+
 /// The depth of a position's own search: that of the first current line of
 /// its analysis.
 pub fn own_depth(v: &Value) -> Option<u32> {
@@ -312,6 +321,8 @@ fn analysis_value(g: &dyn GraphRead, ext: &Ext) -> Option<Value> {
 /// - its own search ([`own_depth`]) is shallower than the line by more than
 ///   one ply: `child depth + 1 < line depth`.  Where either depth is not
 ///   known, the child keeps its value;
+/// - half of the parent's nodes means half of the one search the lines come
+///   from ([`pass_nodes`]), not of all its searches together;
 /// - its value does not come from a search further down that reaches the same
 ///   depth ([`value_depth`]; MoKy, approved by jean on 23-Dec-2026;
 ///   [`crate::config::line_depth`]).
@@ -333,9 +344,17 @@ pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [C
     if p.analysis.is_none() || !kids.iter().zip(exts).any(|(c, x)| candidate(c, x)) {
         return;
     }
-    let Some(lines) = analysis_value(g, &p).map(|v| line_values(&v)) else { return };
+    let Some(analysis) = analysis_value(g, &p) else { return };
+    let lines = line_values(&analysis);
+    // math_god's case of 23-Dec-2026: the lines are one search's, so a child
+    // is cheap against that search, not against every search of the parent.
+    let pass = if crate::config::line_depth() { pass_nodes(&analysis).unwrap_or(own).min(own) } else { own };
+    let lighter = |q: u64| q.saturating_mul(2) <= pass;
     for (c, x) in kids.iter_mut().zip(exts) {
         if !candidate(c, x) {
+            continue;
+        }
+        if !lighter(x.nodes_invested) || !lighter(c.quality) {
             continue;
         }
         let Some(line) = lines.iter().find(|l| l.mv == c.mv) else { continue };
