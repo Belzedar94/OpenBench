@@ -27,13 +27,13 @@ pub const CARRY_MAX_KEYS: usize = 64;
 
 static THREE_RULES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The three rules (proposed to jean on 23-Dec-2026, from Torom's "plain
-/// minimax"; not approved yet, so off).  They replace BKD-1.4, BKD-3, BKD-4
-/// and BKD-5.2 to BKD-5.4:
+/// The three rules (jean's design of 23-Dec-2026, from Torom's "plain
+/// minimax"; off until the whole tree has been compared).  They replace
+/// BKD-1.4, BKD-3, BKD-4 and BKD-5.2 to BKD-5.4, the same for both colours:
 ///
-/// 1. White to move: the best move that has a number.
-/// 2. Black to move: the best reply, once **every** legal reply has a number;
-///    before that the position's own search, and without one nothing.
+/// 1. A position is worth its own search until **every** legal move has a
+///    number, and nothing when it has no search.
+/// 2. From then on it is worth its best move, whatever its own search says.
 /// 3. Proven results are exact, and a repetition is a draw.
 ///
 /// The server reads `AV2_THREE_RULES` (`1` turns them on) once at startup.

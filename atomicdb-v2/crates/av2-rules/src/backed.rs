@@ -83,8 +83,8 @@ impl ChildValue {
 }
 
 /// BKD-3.1 `is_floor`: a backed value on a child never searched and not
-/// decided.  Never with the three rules: such a Black position has a value
-/// only when all its replies have one.
+/// decided.  Never with the three rules: such a position has a value only
+/// when all its moves have one.
 #[inline]
 pub fn is_floor(status: Status, nodes_invested: u64, backed_eval: Option<i32>) -> bool {
     backed_eval.is_some() && nodes_invested == 0 && status_eval(status).is_none() && !crate::config::three_rules()
@@ -731,8 +731,7 @@ fn three_rules_for(
     cycle_picks: Option<&mut Vec<Discrepancy>>,
 ) -> Backed {
     let stm = stm_white(&row.core);
-    let complete = !coverage_is_partial(row.core.expanded(), kids);
-    if !stm && !complete {
+    if coverage_is_partial(row.core.expanded(), kids) {
         return own;
     }
     let informed: Vec<usize> = (0..kids.len()).filter(|&i| kids[i].value.is_some()).collect();
@@ -750,9 +749,7 @@ fn three_rules_for(
     {
         d.push(ask);
     }
-    // BKD-5.5: a proof lends its weight only to a position it decides.
-    let quality = if !complete && b.quality >= PROVEN_QUALITY { row.nodes_invested } else { b.quality };
-    Backed { value: Some(bv), mv: b.mv, plies: 1 + b.plies, quality }
+    Backed { value: Some(bv), mv: b.mv, plies: 1 + b.plies, quality: b.quality }
 }
 
 /// BKD-4.4 math_god's leftover-replies rule (poll 16-Dec-2026): with Black

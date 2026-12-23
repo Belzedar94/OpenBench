@@ -44,7 +44,7 @@ fn black_needs_a_number_on_every_reply() {
 }
 
 #[test]
-fn an_unsearched_black_position_passes_nothing_up() {
+fn an_unsearched_position_passes_nothing_up() {
     let mut f = Fixture::new();
     let root = pos(&mut f, "R", 'w', Some(1000), 128 * M, true);
     let known = pos(&mut f, "K", 'b', Some(1050), 128 * M, true);
@@ -58,7 +58,7 @@ fn an_unsearched_black_position_passes_nothing_up() {
     f.ascent(&[walked]);
     f.ascent(&[root]);
     assert_eq!(value(&f, walked).0, None);
-    assert_eq!(value(&f, root), (Some(1050), "e2e4".into()));
+    assert_eq!(value(&f, root).0, Some(1000), "its own search: d4 has no number");
     // Its last reply gets a number: now it counts, searched or not.
     f.set(other, |x| x.eval_cp = 1700);
     f.set_ext(other, |e| e.nodes_invested = 128 * M);
@@ -68,7 +68,7 @@ fn an_unsearched_black_position_passes_nothing_up() {
 }
 
 #[test]
-fn white_takes_the_best_move_with_a_number_even_below_its_own_search() {
+fn white_needs_a_number_on_every_move_too() {
     let mut f = Fixture::new();
     let p = pos(&mut f, "P", 'w', Some(1200), 512 * M, true);
     let a = pos(&mut f, "A", 'b', Some(900), 128 * M, true);
@@ -76,8 +76,11 @@ fn white_takes_the_best_move_with_a_number_even_below_its_own_search() {
     f.edge(p, "e2e4", a);
     f.edge(p, "d2d4", b);
     f.ascent(&[p]);
-    assert_eq!(value(&f, p), (Some(900), "e2e4".into()));
-    // A proven win decides at once, and lends no more weight than the search.
+    assert_eq!(value(&f, p).0, Some(1200), "its own search: d4 has no number");
+    f.set(b, |x| x.eval_cp = 800);
+    f.ascent(&[p]);
+    assert_eq!(value(&f, p), (Some(900), "e2e4".into()), "the best move, even below its own search");
+    // A proven win decides at once.
     f.close(b, Status::WhiteWin, Closure::None, Proof::None);
     f.ascent(&[p]);
     let s = f.stored(p);
