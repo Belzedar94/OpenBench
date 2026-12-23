@@ -79,7 +79,14 @@ fn main() {
             let t = Instant::now();
             let mut b = store.batch();
             for (j, r) in rows.iter().enumerate().filter(|(_, r)| !r.next.is_empty()) {
-                let edges: Vec<Edge> = r.next.iter().map(|(m, to)| Edge { child: ids[*to], mv: Move::parse(m).expect("a move") }).collect();
+                let new: Vec<Edge> = r.next.iter().map(|(m, to)| Edge { child: ids[*to], mv: Move::parse(m).expect("a move") }).collect();
+                let mut edges = Vec::new();
+                b.children(ids[i * part + j], &mut edges);
+                for e in new {
+                    if !edges.iter().any(|x| x.mv == e.mv) {
+                        edges.push(e);
+                    }
+                }
                 b.set_children(ids[i * part + j], &edges).expect("edges");
             }
             store.commit(b, b"").expect("commit");
