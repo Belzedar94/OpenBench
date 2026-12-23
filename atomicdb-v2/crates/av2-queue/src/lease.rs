@@ -426,6 +426,23 @@ impl QueueState {
         (full.into_iter().map(|x| x.1).collect(), lazy)
     }
 
+    /// Q-2.22: a follow-up (a generation past the position's `visits`) waits
+    /// for the search before it.  One that was withdrawn or absorbed brings
+    /// no visit, so it is not waited for: math_god, 23-Dec-2026, a request
+    /// asked again after a cancel took the generation after the cancelled
+    /// row and waited two days for a visit nobody was going to make.
+    fn waits_for_a_visit(&self, t: &Task, visits: i32) -> bool {
+        t.generation > visits
+            && self
+                .idx
+                .by_pos
+                .get(&t.pos)
+                .into_iter()
+                .flatten()
+                .map(|id| &self.tasks[id])
+                .any(|o| (visits..t.generation).contains(&o.generation) && o.state != TState::Cancelled && !o.is_absorbed())
+    }
+
     /// `choose_pending` (Q-2.20..Q-2.27): the first eligible row.
     pub(crate) fn choose_pending(
         &self,
@@ -447,7 +464,7 @@ impl QueueState {
             if r.max_budget.map(|m| t.budget > m).unwrap_or(false) {
                 return None;
             }
-            if !env.serves_task(t) || t.generation > env.visits(t.pos) {
+            if !env.serves_task(t) || self.waits_for_a_visit(t, env.visits(t.pos)) {
                 return None;
             }
             if t.budget >= DEEP_TASK_NODES && t.source == Source::User && capped.contains(&t.requested_by) {
