@@ -743,7 +743,8 @@ fn fifty(v: &View, tb_paths: Option<&str>, offset: u64, stop: u64, every: u64, k
 /// `--held` (Eclipsia, 23-Dec-2026): the open positions with Black to move
 /// whose value stays at the last line of their own search (BKD-4.4), or at
 /// their own number when they have no such line: every informed reply is better for White than that, and
-/// some legal replies were never searched.  By how far the value would go up
+/// some legal replies were never searched, but the one its own search liked
+/// best was.  By how far the value would go up
 /// if the rest changed nothing, and whether an open parent's value would go
 /// up with it.  `searches` counts the replies that inform nothing.
 fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
@@ -780,6 +781,12 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
         let Ok(legal) = av2_chess::legal_moves(&fen) else { continue };
         let missing = (legal.len() as u64).saturating_sub(kids.iter().filter(|k| k.value.is_some()).count() as u64);
         if missing == 0 {
+            continue;
+        }
+        // One searched blunder says nothing about the rest: only where the
+        // reply its own search liked best was searched too.
+        if !kids.iter().any(|k| k.mv == c.best_move && k.value.is_some()) {
+            *holds.entry("best reply not searched").or_default() += every;
             continue;
         }
         n_held += 1;
