@@ -160,20 +160,79 @@ impl Tree {
     }
 
     /// The values, and `[rounds, rounds, positions whose value depends on what
-    /// an endless game counts as, those of them worth 0]`.
-    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 4]) {
+    /// an endless game counts as, those of them worth 0, positions worth more
+    /// than 0, positions that only a cycle makes worth more than 0]` (the last
+    /// ones are not, in the values).
+    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 6]) {
         let (mut low, a) = self.solution(inf, LOW, way);
         let (high, b) = self.solution(inf, HIGH, way);
-        let (mut depend, mut drawn) = (0, 0);
+        let (mut depend, mut drawn, mut plus, mut hollow) = (0, 0, 0, 0);
         for (l, h) in low.iter_mut().zip(high) {
             if *l != NONE {
                 let differ = *l != h;
+                plus += usize::from(*l > 0);
+                hollow += usize::from(*l <= 0 && h > 0);
                 *l = if *l > 0 { *l } else { h.min(0) };
                 depend += usize::from(differ);
                 drawn += usize::from(differ && *l == 0);
             }
         }
-        (low, [a, b, depend, drawn])
+        (low, [a, b, depend, drawn, plus, hollow])
+    }
+
+    /// The cycles among the nodes `keep` holds: `[groups of positions that
+    /// reach each other, positions in them, the largest group]` (Tarjan,
+    /// without recursion).
+    fn cycles(&self, inf: &[bool], keep: &dyn Fn(usize) -> bool) -> [usize; 3] {
+        const NEW: u32 = u32::MAX;
+        let n = self.nodes.len();
+        let (mut index, mut low, mut on) = (vec![NEW; n], vec![0u32; n], vec![false; n]);
+        let (mut stack, mut work, mut next, mut out) = (Vec::new(), Vec::new(), 0u32, [0usize; 3]);
+        for root in 0..n {
+            if index[root] != NEW || !keep(root) {
+                continue;
+            }
+            work.push((root, 0usize));
+            while let Some(&mut (i, ref mut at)) = work.last_mut() {
+                if *at == 0 {
+                    index[i] = next;
+                    low[i] = next;
+                    next += 1;
+                    stack.push(i);
+                    on[i] = true;
+                }
+                if let Some(e) = self.edges_of(i).get(*at) {
+                    *at += 1;
+                    let c = e.0 as usize;
+                    if !inf[c] || !keep(c) {
+                        // Only the parent's own number is read, or nothing.
+                    } else if index[c] == NEW {
+                        work.push((c, 0));
+                    } else if on[c] {
+                        low[i] = low[i].min(index[c]);
+                    }
+                    continue;
+                }
+                work.pop();
+                if let Some(&(parent, _)) = work.last() {
+                    low[parent] = low[parent].min(low[i]);
+                }
+                if low[i] == index[i] {
+                    let mut size = 0;
+                    while let Some(x) = stack.pop() {
+                        on[x] = false;
+                        size += 1;
+                        if x == i {
+                            break;
+                        }
+                    }
+                    if size > 1 {
+                        out = [out[0] + 1, out[1] + size, out[2].max(size)];
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -312,6 +371,21 @@ fn main() {
     let (capped, r2) = t.solve(&inf, Way::Leftover);
     let (three, r3) = t.solve(&inf3, Way::Three);
     let (both, r4) = t.solve(&t.informed(Way::Both), Way::Both);
+    // How common cycles are (jean, 23-Dec-2026): among the positions worth
+    // their best move, then among those of them worth more than 0.
+    for (name, way, of, r) in [("plain", Way::Plain, &plain, r1), ("both", Way::Both, &both, r4)] {
+        let inf = t.informed(way);
+        let inner: Vec<bool> = (0..t.nodes.len()).map(|i| t.stands(i, &inf, way)).collect();
+        emit(
+            &out,
+            &json!({"stage": "cycles", "by": name, "worth_their_best_move": inner.iter().filter(|&&x| x).count(),
+                "groups_positions_largest": t.cycles(&inf, &|i| inner[i]),
+                "above_0_groups_positions_largest": t.cycles(&inf, &|i| inner[i] && of[i] > 0),
+                "value_depends_on_endless_play": r[2], "of_them_worth_0": r[3], "worth_more_than_0": r[4],
+                "only_a_cycle_would_make_them_more_than_0": r[5], "secs": secs()})
+            .to_string(),
+        );
+    }
     // What a number for every move would take, by side to move.
     for black in [false, true] {
         let (mut c, mut some) = ([0u64; 6], 0u64);
@@ -518,6 +592,18 @@ mod tests {
         assert_eq!(round(200, 400), 200, "White leaves");
         assert_eq!(round(-300, -100), -100, "Black leaves");
         let t = tree(&[(false, 7, NONE, &[-300], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
-        assert_eq!(t.solve(&t.informed(Way::Plain), Way::Plain).1[2..], [2, 2], "both depend on the loop, both are draws");
+        assert_eq!(t.solve(&t.informed(Way::Plain), Way::Plain).1[2..], [2, 2, 0, 2], "both depend on the loop, both are draws");
+        let inf = t.informed(Way::Plain);
+        assert_eq!(t.cycles(&inf, &|_| true), [1, 2, 2]);
+        assert_eq!(t.cycles(&inf, &|i| i == 0), [0, 0, 0]);
+        // Two cycles that share a position are one group; a tail is in none.
+        let n: &[i16] = &[];
+        let t = tree(&[
+            (false, 1, NONE, n, &[(1, NONE)]),
+            (true, 1, NONE, n, &[(2, NONE), (0, NONE)]),
+            (false, 1, NONE, n, &[(1, NONE), (3, NONE)]),
+            (true, 1, NONE, &[5], &[]),
+        ]);
+        assert_eq!(t.cycles(&t.informed(Way::Plain), &|_| true), [1, 3, 3]);
     }
 }
