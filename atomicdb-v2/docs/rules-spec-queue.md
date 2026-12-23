@@ -989,6 +989,7 @@ Vocabulary used below: a *slot* is the `machine` string a worker sends (for `--j
 
 ### Q-2.22 Runnable gate: open position and current generation
 - **Statement.** A locked candidate is skipped (scan continues) if its position's `status != 'UNKNOWN'` (re-read with the lock's snapshot) or `generation > position.visits` (a follow-up for a visit that has not landed yet). A follow-up whose previous visit closed the position is never run (it stays PENDING on a closed position until absorbed by a closure or `_absorb_requeued` does not apply since it never had a lease; see Part 5 `_absorb_shadowed`/CAS-7).
+- **v2 (math_god, 23-Dec-2026).** The follow-up waits only while a row of a generation from `visits` up to its own is still to bring a visit: a CANCELLED or absorbed one brings none and is not waited for. In v1 a request asked again after a cancel took the generation after the cancelled row and was never served.
 - **Inputs / outputs.** `Position.status`, `Position.visits`, `AnalysisTask.generation`.
 - **Code.** `atomicdb/views.py:api_lease.choose_pending:1303-1309`.
 - **Tests.** `tests.py::RequestTests::test_request_during_shallow_lease_preserves_deep_follow_up`; `tests.py::RequestTests::test_deep_follow_up_is_not_run_after_shallow_visit_solves_position`; `test_lease_heads.py::HeadLeaseEquivalenceTests::test_an_account_whose_whole_head_is_on_closed_positions`. **Gaps:** none.
