@@ -1,8 +1,8 @@
 //! BKD-1.5 (v2 only; math_god's Nxg5 and Eclipsia's 104d5f97, approved by
 //! jean on 20-Dec-2026): the parent's line for a move stands until the
 //! child's own search reaches about the line's depth (child depth >= line
-//! depth - 1).  The switch off (`AV2_LINE_STANDS=0`) is in
-//! `line_stands_off.rs`.
+//! depth - 1).  The rule is off by default since 23-Dec-2026; these tests
+//! turn it on.  The default is in `line_stands_off.rs`.
 
 use av2_model::PosId;
 use av2_model::record::F_EXPANDED;
@@ -12,6 +12,12 @@ use av2_rules::testkit::{Fixture, mv};
 
 const PARENT: u64 = 640_000_000;
 const CHILD: u64 = 128_000_000;
+
+/// A fixture with the rule on (the switch is process-wide).
+fn fixture() -> Fixture {
+    av2_rules::config::set_line_stands(true);
+    Fixture::new()
+}
 
 /// One analysis line, as a worker sends it (`eval_cp` White's point of view).
 fn line(m: &str, eval: i32, depth: u32, k: u32) -> String {
@@ -52,7 +58,7 @@ fn bought(tasks: &av2_rules::purchase::MemTasks, child: PosId) -> bool {
 /// ply: the move keeps the line's +12.70 and the child is bought deeper.
 #[test]
 fn the_parents_line_stands_over_a_shallower_child() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     let (_, _, tasks) = f.ascent(&[p]);
     let s = f.stored(p);
@@ -63,7 +69,7 @@ fn the_parents_line_stands_over_a_shallower_child() {
 /// At depth 36 (the line's depth - 1) the child's own search decides.
 #[test]
 fn a_child_searched_to_the_lines_depth_takes_over() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 36);
     let (_, _, tasks) = f.ascent(&[p]);
     let s = f.stored(p);
@@ -74,12 +80,9 @@ fn a_child_searched_to_the_lines_depth_takes_over() {
 /// Lines without a depth (no `raw`) stand on nothing: the child decides.
 #[test]
 fn a_line_with_no_depth_leaves_the_child_alone() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, _, _) = nxg5(&mut f, 33);
-    f.set_analysis(
-        p,
-        r#"[{"move": "a1a2", "eval_cp": 1270, "mate": null}, {"move": "a1a3", "eval_cp": 900, "mate": null}]"#,
-    );
+    f.set_analysis(p, r#"[{"move": "a1a2", "eval_cp": 1270, "mate": null}, {"move": "a1a3", "eval_cp": 900, "mate": null}]"#);
     f.ascent(&[p]);
     assert_eq!(f.stored(p).value, Some(1079));
 }
@@ -87,7 +90,7 @@ fn a_line_with_no_depth_leaves_the_child_alone() {
 /// A mate line is the mate rules', and is not imposed.
 #[test]
 fn a_mate_line_is_not_imposed() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, _, _) = nxg5(&mut f, 33);
     let mate = r#"{"move": "a1a2", "eval_cp": 9990, "mate": 5, "pv": ["a1a2"], "raw": "info depth 37 multipv 1 score mate 5 pv a1a2"}"#;
     f.set_analysis(p, &format!("[{mate}, {}]", line("a1a3", 900, 37, 2)));
@@ -99,7 +102,7 @@ fn a_mate_line_is_not_imposed() {
 /// (here a 1B search below it) keeps that value.
 #[test]
 fn a_heavier_search_below_the_child_keeps_its_value() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set(a, |c| {
         c.backed_eval = 1100;
@@ -115,7 +118,7 @@ fn a_heavier_search_below_the_child_keeps_its_value() {
 /// floor or walked, and those rules decide (BKD-3, BKD-1.4).
 #[test]
 fn an_unsearched_child_is_not_affected() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set_ext(a, |e| e.nodes_invested = 0);
     f.ascent(&[p]);
@@ -125,7 +128,7 @@ fn an_unsearched_child_is_not_affected() {
 /// A child as heavy as the parent is taken at its own number, depth unread.
 #[test]
 fn a_child_as_heavy_as_the_parent_is_not_read_through_the_line() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set_ext(a, |e| e.nodes_invested = PARENT);
     f.ascent(&[p]);
@@ -137,7 +140,7 @@ fn a_child_as_heavy_as_the_parent_is_not_read_through_the_line() {
 /// is not a cheap one: it keeps its number even when it is shallower.
 #[test]
 fn a_child_searched_on_the_parents_budget_is_not_overruled() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set_ext(p, |e| e.nodes_invested = 128_000_903);
     f.set_ext(a, |e| e.nodes_invested = 128_000_725);
@@ -150,7 +153,7 @@ fn a_child_searched_on_the_parents_budget_is_not_overruled() {
 /// not overruled by the parent's line.
 #[test]
 fn a_value_backed_on_the_parents_budget_keeps_its_number() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set_ext(p, |e| e.nodes_invested = 128_000_903);
     f.set_ext(a, |e| {
@@ -170,7 +173,7 @@ fn a_value_backed_on_the_parents_budget_keeps_its_number() {
 /// is a cheaper search, and the line stands over it.
 #[test]
 fn half_the_parents_nodes_is_still_a_cheaper_search() {
-    let mut f = Fixture::new();
+    let mut f = fixture();
     let (p, a, _) = nxg5(&mut f, 33);
     f.set_ext(a, |e| e.nodes_invested = PARENT / 2);
     f.ascent(&[p]);
@@ -192,7 +195,11 @@ fn the_lines_and_depths_it_reads() {
         line("a1a2", 5, 19, 4),
     ))
     .unwrap();
-    assert_eq!(line_values(&v), vec![LineValue { mv: mv("a1a2"), eval: 30, depth: 20 }], "bounds, bands, prior passes and repeats are skipped");
+    assert_eq!(
+        line_values(&v),
+        vec![LineValue { mv: mv("a1a2"), eval: 30, depth: 20 }],
+        "bounds, bands, prior passes and repeats are skipped"
+    );
     assert_eq!(own_depth(&v), Some(20));
     assert_eq!(own_depth(&serde_json::json!([])), None);
 }

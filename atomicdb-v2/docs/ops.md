@@ -819,6 +819,14 @@ and a run never overlaps itself (v1: advisory lock, `flock`).
 | `recascade_backed --chunk 2000` (BKD-12.3) | `atomicdb-recascade.timer`, 04:30 UTC, stopped since 5-Oct-2026 | off | `--maint-recascade`, `--maint-recascade-at HH:MM` |
 | `backlog_refill` (Q-10: `atomicdb_backlog tier-clear-wins`, `load-clear-wins`, `scan-shallow`, `load-deep-wins`) | run by hand | off | `--maint-backlog`, `--maint-backlog-every-secs 3600`, `--maint-backlog-first-secs 900`, `--maint-backlog-max-writes 50000`, `--maint-backlog-scan-steps 5000`, `--maint-backlog-quiet 04:30-07:15` (or `off`), `--maint-backlog-below-mate` |
 
+After a change of a value rule, the rows known to be wrong need not wait for the
+sweep's weekly rotation: write their keys (hex, one per line) to
+`<db>/recheck.keys`, owned by the service's user. Each run checks up to 1,500 of
+them and repairs the stale ones for up to 10 minutes in all (the settle
+included), with the writer busy about half of that; the change and cut valves are
+off while the file is there. It goes away when it is done; remove it to stop. The
+`BACKED_SWEEP` receipt says `recheck: {keys, known, left}`.
+
 `--no-maint` turns every job off; a run with `--bench-secs` starts none.
 
 Clear-wins re-searches (the sweep16 arm, `ATOMICDB_SWEEP16_SHARE`, 0.14 by
