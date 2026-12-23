@@ -556,7 +556,8 @@ fn start_maintenance(
                 b.until_ms, b.rotation_days, b.max_changes
             );
         }
-        let cfg = m::sweep::SweepConfig { dry_run: flag("--maint-sweep-dry-run"), boost, ..Default::default() };
+        let recheck = arg("--db").map(|d| std::path::PathBuf::from(d).join(m::sweep::RECHECK_FILE));
+        let cfg = m::sweep::SweepConfig { dry_run: flag("--maint-sweep-dry-run"), boost, recheck, ..Default::default() };
         let mut sweep = m::sweep::Sweep::new(cfg);
         let cadence = Cadence::Every { first: secs("--maint-sweep-first-secs", 600), every: secs("--maint-sweep-every-secs", 900) };
         jobs.push(Job::new("sweep_stale_backed", cadence, move |ctx| sweep.run(ctx)));
