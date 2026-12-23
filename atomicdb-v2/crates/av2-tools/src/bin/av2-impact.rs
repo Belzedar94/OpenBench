@@ -132,7 +132,13 @@ fn depth_below(v: &View, id: PosId) -> Option<(u32, u32)> {
         }
         buf.clear();
         v.children(at, &mut buf);
-        at = buf.iter().find(|e| e.mv == core.backed_move)?.child;
+        let next = buf.iter().find(|e| e.mv == core.backed_move)?.child;
+        // A move nobody searched: the value is this position's own search.
+        if v.core(next).status() == av2_model::Status::Unknown && v.ext(next).is_none_or(|x| x.nodes_invested == 0) {
+            let d = av2_rules::backed::own_depth(&analysis_of(v, at)?)?;
+            return Some((seen.len() as u32 - 1, d));
+        }
+        at = next;
     }
 }
 
@@ -174,7 +180,8 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
                         }
                     }
                     (Some(_), Some(_)) => "depth keeps",
-                    _ => "depth not known",
+                    (None, _) => "depth not known",
+                    _ => "line not found",
                 };
                 let by_sum = backed::best_line_nodes(v, c.id).saturating_mul(2) > own;
                 *depth.entry(format!("{d} | sum {}", if by_sum { "frees" } else { "keeps" })).or_default() += 1;
