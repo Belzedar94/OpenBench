@@ -144,6 +144,20 @@ impl Tablebases {
         Some(i32::from(wdl))
     }
 
+    /// [`Tablebases::probe_wdl`] for the walk of a provari proof, which reads
+    /// the tables with an en passant capture on the board too, as provari does.
+    pub fn probe_wdl_en_passant(&self, fen: &str, max_pieces: usize) -> Option<i32> {
+        let mut parts: Vec<&str> = fen.split_whitespace().collect();
+        if let Some(p) = parts.get_mut(3) {
+            *p = "-";
+        }
+        if !is_applicable(&parts.join(" "), max_pieces) {
+            return None;
+        }
+        let pos = atomic_position(fen)?;
+        self.tables.as_ref()?.probe_wdl_after_zeroing(&pos).ok().map(i32::from)
+    }
+
     /// DTZ for the comparison tools (`None` on any failure).
     pub fn probe_dtz(&self, fen: &str, max_pieces: usize) -> Option<i32> {
         if !is_applicable(fen, max_pieces) {

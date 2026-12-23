@@ -1,4 +1,4 @@
-//! BKD-1.5 switched off (`AV2_LINE_STANDS=0`), in its own test binary: the
+//! BKD-1.5 off, the default since 23-Dec-2026, in its own test binary: the
 //! switch is process-wide.
 
 use av2_model::record::F_EXPANDED;
@@ -8,7 +8,7 @@ use av2_rules::testkit::{Fixture, mv};
 /// decides the move, as v1.
 #[test]
 fn without_the_switch_the_shallower_child_decides() {
-    av2_rules::config::set_line_stands(false);
+    assert!(!av2_rules::config::line_stands());
     let mut f = Fixture::new();
     let p = f.named("LSO-P", false);
     let a = f.named("LSO-a", true);
