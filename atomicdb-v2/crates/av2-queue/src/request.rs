@@ -598,6 +598,10 @@ impl QueueState {
                                     f.route = route.to_string();
                                 }
                             });
+                            // v2: somebody else's follow-up is joined like
+                            // any waiting request (OQ-35: v1 forgot the
+                            // second person; Eclipsia, 23-Dec-2026).
+                            self.add_requester(fid, user, now, env);
                         }
                     }
                     return Outcome::Queued;
