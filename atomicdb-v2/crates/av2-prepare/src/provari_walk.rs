@@ -71,6 +71,7 @@ pub struct Walked {
 /// One listed position.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
+    /// Canonical, as the tree keys it (no counters).
     pub fen: String,
     /// The proof's word on it; `None` with the loser to move.
     pub step: Option<Step>,
@@ -457,7 +458,7 @@ struct Lister<'a> {
 
 impl Lister<'_> {
     fn row(&mut self, pos: &Atomic, key: Setup, step: Option<Step>) -> usize {
-        self.out.rows.push(Row { fen: show(pos), step, next: Vec::new() });
+        self.out.rows.push(Row { fen: av2_chess::canonical_fen(&show(pos)), step, next: Vec::new() });
         self.at.insert(key, self.out.rows.len() - 1);
         self.out.rows.len() - 1
     }
