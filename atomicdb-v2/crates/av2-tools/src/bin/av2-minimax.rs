@@ -161,23 +161,27 @@ impl Tree {
 
     /// The values, and `[rounds, rounds, positions whose value depends on what
     /// an endless game counts as, those of them worth 0, positions worth more
-    /// than 0, positions that only a cycle makes worth more than 0]` (the last
-    /// ones are not, in the values).
-    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 6]) {
+    /// than 0, positions that only a cycle makes worth more than 0 (they are
+    /// not, in the values), positions worth more than 0 that a cycle could hold
+    /// higher, those by 100 or more, those by 500 or more]`.
+    fn solve(&self, inf: &[bool], way: Way) -> (Vec<i16>, [usize; 9]) {
         let (mut low, a) = self.solution(inf, LOW, way);
         let (high, b) = self.solution(inf, HIGH, way);
-        let (mut depend, mut drawn, mut plus, mut hollow) = (0, 0, 0, 0);
+        let (mut depend, mut drawn, mut plus, mut hollow, mut raised) = (0, 0, 0, 0, [0; 3]);
         for (l, h) in low.iter_mut().zip(high) {
             if *l != NONE {
                 let differ = *l != h;
                 plus += usize::from(*l > 0);
                 hollow += usize::from(*l <= 0 && h > 0);
+                for (count, by) in raised.iter_mut().zip([1, 100, 500]) {
+                    *count += usize::from(*l > 0 && h - *l >= by);
+                }
                 *l = if *l > 0 { *l } else { h.min(0) };
                 depend += usize::from(differ);
                 drawn += usize::from(differ && *l == 0);
             }
         }
-        (low, [a, b, depend, drawn, plus, hollow])
+        (low, [a, b, depend, drawn, plus, hollow, raised[0], raised[1], raised[2]])
     }
 
     /// The cycles among the nodes `keep` holds: `[groups of positions that
@@ -382,7 +386,8 @@ fn main() {
                 "groups_positions_largest": t.cycles(&inf, &|i| inner[i]),
                 "above_0_groups_positions_largest": t.cycles(&inf, &|i| inner[i] && of[i] > 0),
                 "value_depends_on_endless_play": r[2], "of_them_worth_0": r[3], "worth_more_than_0": r[4],
-                "only_a_cycle_would_make_them_more_than_0": r[5], "secs": secs()})
+                "only_a_cycle_would_make_them_more_than_0": r[5],
+                "more_than_0_and_a_cycle_could_raise_them_by_1_100_500": r[6..], "secs": secs()})
             .to_string(),
         );
     }
@@ -592,7 +597,12 @@ mod tests {
         assert_eq!(round(200, 400), 200, "White leaves");
         assert_eq!(round(-300, -100), -100, "Black leaves");
         let t = tree(&[(false, 7, NONE, &[-300], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
-        assert_eq!(t.solve(&t.informed(Way::Plain), Way::Plain).1[2..], [2, 2, 0, 2], "both depend on the loop, both are draws");
+        assert_eq!(t.solve(&t.informed(Way::Plain), Way::Plain).1[2..], [2, 2, 0, 2, 0, 0, 0], "both depend on the loop, both are draws");
+        // jean's example: 600 by leaving, 1800 if the cycle held itself up.
+        let t = tree(&[(false, 7, NONE, &[600], &[(1, NONE)]), (true, 7, NONE, &[1800], &[(0, NONE)])]);
+        let (values, counts) = t.solve(&t.informed(Way::Plain), Way::Plain);
+        assert_eq!((values, &counts[2..]), (vec![600, 600], &[2, 0, 2, 0, 2, 2, 2][..]));
+        let t = tree(&[(false, 7, NONE, &[-300], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
         let inf = t.informed(Way::Plain);
         assert_eq!(t.cycles(&inf, &|_| true), [1, 2, 2]);
         assert_eq!(t.cycles(&inf, &|i| i == 0), [0, 0, 0]);
