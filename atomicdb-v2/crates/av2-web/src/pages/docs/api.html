@@ -225,6 +225,8 @@ does not have is seeded (added) rather than refused.</p>
   __SUBTREE_CAP__ searches of 128M below the position.</td></tr>
 <tr><td><code>only_if_missing=1</code></td><td>Optional. Only make sure a
   search exists; see below.</td></tr>
+<tr><td><code>improve=1</code></td><td>Optional, with an account. Look for a
+  shorter mate of a position that is already won; see below.</td></tr>
 <tr><td><code>moves</code></td><td>Optional. The line that reached the
   position, as UCI moves from the start position separated by commas or
   spaces (<code>moves=g1f3,f7f6,b1c3</code>). The queue pages and their
@@ -285,6 +287,26 @@ a target (the rung you picked, or the first one):</p>
   <code>budget=10000000000</code>.</li>
 </ul>
 
+<p id="improve"><strong>A shorter mate.</strong> A solved position normally
+answers <code>already-solved</code>. With <code>improve=1</code> the call does
+what the explorer's "Improve mate distance" button does: it queues one more
+search of a position that is already won. A shorter proven mate replaces the
+current distance, and a win that has no distance yet can get one. The result
+itself never changes.</p>
+<ul>
+<li>It needs your <code>username</code> and <code>password</code>. The request
+  counts in your queue like any other, and your own workers prefer it.</li>
+<li>Each call buys one search, at the next rung of the ladder (the top rung
+  again once it has run), or at your <code>budget</code> when that is
+  higher.</li>
+<li>Draws, positions where the game has ended and wins that come from the
+  tablebases still answer <code>already-solved</code>. On an open position it
+  is an ordinary request.</li>
+<li>It cannot be sent with <code>only_if_missing=1</code> or
+  <code>budget=10000000000</code>.</li>
+</ul>
+<div class="raw"><div class="rawline">curl --data-urlencode "fen=FEN OF A WON POSITION" -d improve=1 -d username=me -d password=secret https://belzedar.duckdns.org/atomicdb/api/request</div></div>
+
 <p><strong>Your move order.</strong> The tree reaches most positions by
 several move orders, and a request sent with only a FEN is listed under the
 one the tree uses for that position, which may not be the one you played.
@@ -335,7 +357,8 @@ Send <code>moves</code> to have it listed under yours:</p>
 <tr><td><code>moved-to-front</code></td><td>The position was already waiting
   in your own queue; it has been moved to the front.</td></tr>
 <tr><td><code>already-solved</code></td><td>The position is closed; nothing to
-  ask.</td></tr>
+  ask (see <a href="#improve"><code>improve=1</code></a> for a shorter
+  mate).</td></tr>
 <tr><td><code>already-analyzed</code></td><td>Only with
   <code>only_if_missing</code>: a search already covers the target.</td></tr>
 <tr><td><code>expanded</code></td><td>The work went to the positions below,
@@ -357,7 +380,8 @@ Send <code>moves</code> to have it listed under yours:</p>
 <li><code>400</code>: an unreadable FEN, a bad budget or a
   <code>priority</code> other than <code>low</code> or
   <code>normal</code>.</li>
-<li><code>403</code>: wrong credentials.</li>
+<li><code>403</code>: wrong credentials, or <code>improve=1</code> without
+  any.</li>
 <li><code>405</code>: anything but a <code>POST</code>.</li>
 <li><code>429</code>: too many calls, or your queue is full
   (<code>queue-full-account</code>); both carry a <code>Retry-After</code>
