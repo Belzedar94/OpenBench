@@ -51,7 +51,7 @@ fn main() {
 
         // The rows first, then their edges: a child exists before its edge.
         let t = Instant::now();
-        let before = store.view().len();
+        let before = store.batch().len();
         let (mut ids, mut parts) = (Vec::with_capacity(l.rows.len()), Vec::new());
         for (rows, keys) in l.rows.chunks(part).zip(keys.chunks(part)) {
             let t = Instant::now();
@@ -91,7 +91,7 @@ fn main() {
             "{}",
             serde_json::json!({"file": f, "rows": l.rows.len(), "winner_rows": l.winner_rows, "complete": l.complete, "prepare_s": prepare,
                 "lookup_s": lookup, "lookup_slowest_part_s": slowest, "live_open": open, "live_closed": closed, "write_s": write,
-                "created": store.view().len() - before, "parts": parts.len(), "part_p50_s": parts[parts.len() / 2], "part_max_s": parts.last()})
+                "created": store.batch().len() - before, "parts": parts.len(), "part_p50_s": parts[parts.len() / 2], "part_max_s": parts.last()})
         );
     }
 }
