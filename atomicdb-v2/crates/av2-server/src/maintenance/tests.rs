@@ -1030,6 +1030,10 @@ const BEFORE: &str = "rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq -
 /// The proved position closed as its upload left it, in a tree where Black
 /// has only that move before it; the upload's event is in the log.
 fn proved() -> (TestHost, PosId, PosId) {
+    proved_as(json!({"outcome": "closed", "margin_proved": true}))
+}
+
+fn proved_as(mut event: Value) -> (TestHost, PosId, PosId) {
     let mut f = Fixture::new();
     f.pos(START);
     let (root, before) = (f.pos(&av2_chess::canonical_fen(PROVED)), f.pos(&av2_chess::canonical_fen(BEFORE)));
@@ -1040,7 +1044,8 @@ fn proved() -> (TestHost, PosId, PosId) {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/jean-m16.pvr");
     let mut blob = av2_model::BlobRef(0);
     host.edit(|g| blob = g.put_blob(&std::fs::read(path).unwrap()).unwrap());
-    host.log().push(T0, "PROVARI_ACCEPTED", json!({"key": hex_of(&host.g(), root), "proof_blob": blob.0}));
+    (event["key"], event["proof_blob"]) = (json!(hex_of(&host.g(), root)), json!(blob.0));
+    host.log().push(T0, "PROVARI_ACCEPTED", event);
     (host, root, before)
 }
 
@@ -1226,22 +1231,77 @@ fn a_proof_against_a_proven_result_writes_nothing() {
     assert_eq!(host.g().len(), n);
 }
 
+/// A proven result that lands while the proof is written stops it there.
+#[test]
+fn a_proven_result_against_a_proof_stops_its_writing() {
+    struct Lands<'a>(&'a TestHost, AtomicU64, String);
+    impl Host for Lands<'_> {
+        fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
+            self.0.read(f)
+        }
+        fn submit(&self, i: MaintInput) -> Result<MaintOutput, String> {
+            if matches!(i, MaintInput::ProofRows { .. }) && self.1.fetch_add(1, Ordering::SeqCst) == 2 {
+                self.0.edit(|g| {
+                    let new = av2_expand::NewPosition::from_fen(&self.2).unwrap();
+                    let id = av2_expand::get_or_create_position(g, &new, None).unwrap().0;
+                    let mut c = g.core(id);
+                    c.set_status(Status::BlackWin, Closure::Solve, Proof::AndOr);
+                    g.put_core(id, c).unwrap();
+                });
+            }
+            self.0.submit(i)
+        }
+        fn log(&self) -> Option<&dyn EventLog> {
+            self.0.log.as_ref().map(|l| l as &dyn EventLog)
+        }
+        fn now_ms(&self) -> i64 {
+            self.0.now_ms()
+        }
+        fn sleep(&self, d: Duration, stop: &AtomicBool) -> bool {
+            self.0.sleep(d, stop)
+        }
+    }
+    let (whole, r, _) = proved();
+    write_proofs(&whole, 1_000_000);
+    let (whole, mut edges) = (whole.g(), Vec::new());
+    whole.children(r, &mut edges);
+    let above = whole.fen(edges[0].child).unwrap();
+    whole.children(edges[0].child, &mut edges);
+    // The reply with the longest win is written last.
+    let longest = edges[1..].iter().map(|e| e.child).max_by_key(|k| whole.core(*k).mate()).unwrap();
+    let fen = whole.fen(longest).unwrap();
+    let (host, _, _) = proved();
+    let job = proof_positions::ProofPositions::new(Default::default(), None);
+    let (lands, metrics) = (Lands(&host, AtomicU64::new(0), fen.clone()), JobMetrics::default());
+    job.run(&Ctx { host: &lands, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
+    let (g, r) = (host.g(), host.log().of_kind(proof_positions::EVENT).pop().unwrap());
+    let at = |f: &str| g.lookup(&av2_expand::NewPosition::from_fen(f).unwrap().key.fingerprint());
+    assert_eq!((&r["conflicts"], &r["conflict_keys"]), (&json!(1), &json!([hex_of(&g, at(&fen).unwrap())])), "{r}");
+    assert!(r["error"].is_string() && r["written"].as_u64().unwrap() > 500, "{r}");
+    assert_eq!(g.core(at(&fen).unwrap()).status(), Status::BlackWin);
+    // White's move, which needs an answer to that reply, is not written.
+    assert_eq!(at(&above), None);
+}
+
 /// An upload that improved an engine's closure kept its margin (until
-/// 23-Dec-2026): the proof's own replaces it.
+/// 23-Dec-2026): the proof's own replaces it.  A margin another proof gave
+/// stays.
 #[test]
 fn the_margin_of_the_proofs_own_position_is_the_proofs() {
     let (host, root, _) = proved();
     write_proofs(&host, 1_000_000);
     let want = host.g().core(root).slack().unwrap();
     assert!(want < 100, "{want}");
-    let (host, root, _) = proved();
-    host.edit(|g| {
-        let mut c = g.core(root);
-        c.clock_slack = 100;
-        g.put_core(root, c).unwrap();
-    });
-    write_proofs(&host, 1_000_000);
-    assert_eq!(host.g().core(root).slack(), Some(want));
+    for (event, want) in [(json!({"outcome": "improved"}), want), (json!({"outcome": "improved", "margin_proved": true}), 100)] {
+        let (host, root, _) = proved_as(event);
+        host.edit(|g| {
+            let mut c = g.core(root);
+            c.clock_slack = 100;
+            g.put_core(root, c).unwrap();
+        });
+        write_proofs(&host, 1_000_000);
+        assert_eq!(host.g().core(root).slack(), Some(want));
+    }
 }
 
 #[test]
@@ -1253,4 +1313,12 @@ fn a_walk_that_never_ends_is_given_up() {
     }
     let r = write_proofs(&host, 1_000_000);
     assert!(r["error"].as_str().unwrap().contains("never ended"), "{r}");
+    // Walks that ended do not count, whatever cut the writing after them.
+    let (host, _, _) = proved();
+    for _ in 0..proof_positions::TRIES {
+        host.log().push(T0, proof_positions::STARTED, json!({"proof_blob": blob}));
+        host.log().push(T0, proof_positions::STARTED, json!({"proof_blob": blob, "ended": true}));
+    }
+    let r = write_proofs(&host, 1_000_000);
+    assert_eq!(r["complete"], json!(true), "{r}");
 }

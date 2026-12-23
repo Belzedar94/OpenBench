@@ -26,6 +26,10 @@ const MOST_MOVES: u32 = 10_000;
 /// The walk recurses once a ply.
 const STACK: usize = 512 << 20;
 
+/// How the error of a walk begins when the tables do not answer (a missing or
+/// unreadable file, not a fault of the proof).
+pub const NO_VERDICT: &str = "no tablebase verdict for";
+
 /// A tablebase verdict for the side to move (`Tablebases::probe_wdl`), by
 /// FEN and the most pieces the proof allows.
 pub type Probe<'a> = &'a (dyn Fn(&str, usize) -> Option<i32> + Sync);
@@ -235,7 +239,7 @@ impl Walker<'_> {
         }
         let fen = show(pos);
         let probe = self.probe.ok_or("the proof needs tablebases")?;
-        probe(&fen, self.pieces).map(Some).ok_or(format!("no tablebase verdict for {fen}"))
+        probe(&fen, self.pieces).map(Some).ok_or(format!("{NO_VERDICT} {fen}"))
     }
 
     fn attacks(&mut self, pos: &Atomic, budget: u32) -> Result<Found, String> {

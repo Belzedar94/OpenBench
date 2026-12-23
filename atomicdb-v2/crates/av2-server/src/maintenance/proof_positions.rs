@@ -15,15 +15,15 @@
 //!
 //! A run cut by a restart leaves no receipt: the next one starts the proof
 //! again and finds the rows already there.  A proof that cannot be walked gets
-//! a receipt with the reason, and is not tried again; nor is one whose walk
-//! was started [`TRIES`] times and never ended.  What fails for another reason
+//! a receipt with the reason, and is not tried again; nor is one with [`TRIES`]
+//! walks that started and never ended (the server went down in them).  What fails for another reason
 //! (no tables, a writer that says no) is tried again after a restart.
 
 use super::{Ctx, MaintInput, MaintOutput, read};
 use av2_closure::proof_rows::{ProofRow, RowsOut};
 use av2_expand::NewPosition;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
-use av2_prepare::provari_walk::{How, Listing, tablebases, uci, walk};
+use av2_prepare::provari_walk::{How, Listing, NO_VERDICT, tablebases, uci, walk};
 use av2_rules::conv::is_verified;
 use av2_rules::exact::{Board, edge_slack};
 use serde_json::{Value, json};
@@ -33,9 +33,10 @@ use std::time::Instant;
 
 /// The receipt of a written proof.
 pub const EVENT: &str = "PROOF_POSITIONS";
-/// Logged before a walk: a walk that ends the server must not start for ever.
+/// Logged before a walk, and with `ended` after it: a walk that ends the
+/// server must not start for ever.
 pub const STARTED: &str = "PROOF_POSITIONS_STARTED";
-pub const TRIES: usize = 5;
+pub const TRIES: i64 = 5;
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
 
@@ -78,6 +79,8 @@ pub struct Part {
     pub known: Vec<(u32, PosId)>,
     pub proof: BlobRef,
     pub climbs: usize,
+    /// See `av2_closure::proof_rows::write_rows`.
+    pub root_margin: bool,
 }
 
 /// The listing as rows, children before parents, each with its bound and its
@@ -170,9 +173,11 @@ impl ProofPositions {
         if waiting.is_empty() {
             return Ok("0 proofs written".into());
         }
-        let mut started: HashMap<u64, usize> = HashMap::new();
+        // Walks that started and did not end.
+        let mut started: HashMap<u64, i64> = HashMap::new();
         for e in log.since(STARTED, None, 0, now)? {
-            *started.entry(blob_of(&e.payload).unwrap_or(0)).or_default() += 1;
+            let ended = e.payload.get("ended").and_then(Value::as_bool).unwrap_or(false);
+            *started.entry(blob_of(&e.payload).unwrap_or(0)).or_default() += if ended { -1 } else { 1 };
         }
         let (mut last, mut written) = (String::new(), 0);
         for (blob, e) in &waiting {
@@ -186,8 +191,9 @@ impl ProofPositions {
             let write = if started.get(blob).is_some_and(|n| *n >= TRIES) {
                 Err(never(format!("started {TRIES} times and never ended")))
             } else {
-                ctx.submit(MaintInput::Record { now: ctx.host.now_ms(), kind: STARTED.into(), payload: json!({"proof_blob": blob}) })?;
-                self.write(ctx, BlobRef(*blob))
+                let is = |k: &str, v: Value| e.payload.get(k) == Some(&v);
+                let root_margin = is("outcome", json!("improved")) && !is("margin_proved", json!(true));
+                self.write(ctx, BlobRef(*blob), root_margin)
             };
             let mut receipt = match write {
                 Ok(v) | Err(Stop::Never(v)) => v,
@@ -211,20 +217,36 @@ impl ProofPositions {
         Ok(format!("{written} proofs written {last}"))
     }
 
-    fn write(&self, ctx: &Ctx, blob: BlobRef) -> Result<Value, Stop> {
+    fn write(&self, ctx: &Ctx, blob: BlobRef, root_margin: bool) -> Result<Value, Stop> {
         let bytes = read(ctx.host, |g| g.blob(blob).map(|b| b.to_vec())).ok_or_else(|| never("the proof is not stored"))?;
         if tablebases(&bytes) > 0 && self.tables.is_none() {
             return Err(Stop::Now("the proof needs tablebases and none are open".into()));
         }
         let probe = |fen: &str, men: usize| self.tables.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
-        let w = walk(&bytes, self.tables.is_some().then_some(&probe), self.cfg.walk).map_err(never)?;
+        let log = |payload: Value| {
+            let kind = STARTED.into();
+            ctx.submit(MaintInput::Record { now: ctx.host.now_ms(), kind, payload }).map(drop).map_err(Stop::Now)
+        };
+        log(json!({"proof_blob": blob.0}))?;
+        let w = walk(&bytes, self.tables.is_some().then_some(&probe), self.cfg.walk);
+        let ended = || log(json!({"proof_blob": blob.0, "ended": true}));
+        let w = match w {
+            Ok(w) => w,
+            Err(e) => {
+                ended()?;
+                return Err(if e.starts_with(NO_VERDICT) { Stop::Now(e) } else { never(e) });
+            }
+        };
         let win = if w.attacker_white { Status::WhiteWin } else { Status::BlackWin };
         let tables = w.tablebases > 0;
         let l = w.list(self.cfg.most);
         drop(w);
         let (winner_rows, complete) = (l.winner_rows, l.complete);
-        let rows = Arc::new(Rows(rows(&l, tables).map_err(never)?));
+        let rows = rows(&l, tables);
         drop(l);
+        // The list is the last large thing in memory.
+        ended()?;
+        let rows = Arc::new(Rows(rows.map_err(never)?));
         let against: Vec<String> = (rows.0.chunks(LOOK).flat_map(|part| {
             read(ctx.host, |g| {
                 let ids = part.iter().filter_map(|r| g.lookup(&r.new.key.fingerprint()));
@@ -253,12 +275,12 @@ impl ProofPositions {
                 .collect();
             known.sort_unstable();
             known.dedup();
-            let part = Part { win, rows: rows.clone(), from, to, known, proof: blob, climbs: self.cfg.climbs };
+            let part = Part { win, rows: rows.clone(), from, to, known, proof: blob, climbs: self.cfg.climbs, root_margin };
             let out = match ctx.submit(MaintInput::ProofRows { now: ctx.host.now_ms(), part }).map_err(Stop::Now)? {
                 MaintOutput::ProofRows(o) => o,
                 other => return Err(Stop::Now(format!("unexpected output {other:?}"))),
             };
-            if out.ids.is_empty() {
+            if out.ids.is_empty() && !out.against {
                 return Err(Stop::Now("the writer took no row".into()));
             }
             ctx.metrics.written.inc(out.created + out.closed + out.improved);
@@ -267,8 +289,15 @@ impl ProofPositions {
             sum.improved += out.improved;
             sum.conflicts.extend(out.conflicts);
             ids.extend(out.ids);
+            if out.against {
+                break;
+            }
         }
         let named: Vec<String> = sum.conflicts.iter().take(20).map(|&p| read(ctx.host, |g| super::hex_of(g, p))).collect();
+        if ids.len() < rows.0.len() {
+            return Err(Stop::Never(json!({"error": "the tree got another proven result", "written": ids.len(),
+                                          "conflicts": sum.conflicts.len(), "conflict_keys": named})));
+        }
         Ok(json!({"positions": rows.0.len(), "winner_positions": winner_rows, "complete": complete, "created": sum.created,
                   "closed": sum.closed, "improved": sum.improved, "conflicts": sum.conflicts.len(), "conflict_keys": named}))
     }

@@ -257,7 +257,7 @@ impl PipelineRules {
                 let extra = [("proof_blob".to_string(), Value::from(p.proof.0))];
                 let o = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| {
                     env.attribution = &SOLVE;
-                    av2_closure::proof_rows::write_rows(g, env, p.win, &p.rows.0, p.from, p.to, &known, &extra, p.climbs)
+                    av2_closure::proof_rows::write_rows(g, env, p.win, &p.rows.0, p.from, p.to, &known, &extra, p.climbs, p.root_margin)
                 })?;
                 Ok(MaintOutput::ProofRows(o))
             }

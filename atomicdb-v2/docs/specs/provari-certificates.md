@@ -130,8 +130,11 @@ An accepted proof also writes the positions below its root (jean,
   longer distance and a smaller margin too. One with its own proof takes a
   lower bound and a larger margin. TERMINAL and TB closures are not touched.
 - The whole list is compared with the tree first. If it contradicts a proven
-  result, nothing is written and the receipt names the positions. An unproved
-  result of another kind is left alone and named.
+  result, nothing is written and the receipt names the positions. A proven
+  result that lands during the writing stops it there. An unproved result of
+  another kind is left alone and named.
+- The mate bound of a position closed by a proof is shortened by a proved move
+  only, not by an engine's line.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
