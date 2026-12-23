@@ -51,11 +51,17 @@ pub struct RowsOut {
     pub improved: u64,
     /// Positions closed as something else.
     pub conflicts: Vec<PosId>,
+    /// The last of `conflicts` has a proven result: nothing after it was
+    /// written.
+    pub against: bool,
 }
 
 /// Write `rows[from..to]`; `known` gives the positions of the earlier rows
 /// they lead to.  Stops after `most_climbs` positions the tree already had
-/// changed, and climbs from those once.
+/// changed, and climbs from those once; and before a position with another
+/// proven result (`RowsOut::against`).  `root_margin`: the margin found on the
+/// proof's own position, the last row, is not the proof's (an upload from
+/// before 23-Dec-2026 could keep an engine's), and the proof's replaces it.
 #[allow(clippy::too_many_arguments)]
 pub fn write_rows(
     g: &mut dyn GraphWrite,
@@ -67,6 +73,7 @@ pub fn write_rows(
     known: &dyn Fn(u32) -> Option<PosId>,
     extra: &[(String, Value)],
     most_climbs: usize,
+    root_margin: bool,
 ) -> Result<RowsOut> {
     let mut out = RowsOut::default();
     let mut seeds = Vec::new();
@@ -80,13 +87,15 @@ pub fn write_rows(
         let mut c = before;
         if !c.is_open() && c.status() != win {
             out.conflicts.push(id);
+            if is_verified(&before) {
+                out.against = true;
+                break;
+            }
             out.ids.push(id);
             continue;
         }
         if !matches!(c.closure(), Closure::Terminal | Closure::Tb) {
-            // The proof's own position, the last row: the upload closed it
-            // and knew no margin, so one found there is not the proof's.
-            let root = i + 1 == rows.len() && (before.closure(), before.proof()) == (Closure::Solve, Proof::Provari);
+            let root = root_margin && i + 1 == rows.len() && (before.closure(), before.proof()) == (Closure::Solve, Proof::Provari);
             // A margin survives only with a proof that stands on its own: a
             // MINIMAX one belongs to its children, and follows them.
             let own = closure_is_independent(&before);

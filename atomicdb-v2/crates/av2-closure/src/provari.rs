@@ -137,7 +137,14 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         payload(
             key,
             p,
-            vec![("outcome", json!(outcome)), ("status", json!(win.v1())), ("mate_in", s.mate_in.map(Value::from).unwrap_or(Value::Null))],
+            vec![
+                ("outcome", json!(outcome)),
+                ("status", json!(win.v1())),
+                ("mate_in", s.mate_in.map(Value::from).unwrap_or(Value::Null)),
+                // Any 50-move margin the position holds now is a proof's
+                // (`proof_rows`: `root_margin`).
+                ("margin_proved", json!(true)),
+            ],
         ),
     );
     if s.closed || s.improved {
