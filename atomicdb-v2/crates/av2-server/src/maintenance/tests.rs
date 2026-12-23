@@ -245,6 +245,39 @@ fn a_dry_run_writes_nothing_and_without_a_log_the_receipt_stays_in_memory() {
     assert!(line.contains("stale=0"), "{line}");
 }
 
+/// Feed 5: the keys of an operator's file are checked and repaired by the
+/// runs that follow, a bounded part each; unknown keys are passed over, a
+/// row that is not stale is left alone, and the file goes away at the end.
+#[test]
+fn the_sweep_rechecks_the_keys_of_a_file() {
+    let (f, root, _) = opening();
+    let host = TestHost::new(f.g, true);
+    at_rest(&host, &everything(&host));
+    let good = host.g().core(root).backed_eval;
+    corrupt(&host, root, 900);
+    let path = std::env::temp_dir().join(format!("av2-recheck-{}.keys", std::process::id()));
+    let root_hex = av2_chess::root_key().to_hex();
+    let mut lines: Vec<String> = (0..sweep::RECHECK_KEYS).map(|i| format!("{i:064x}")).collect();
+    lines.push(root_hex);
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let quiet = sweep::SweepConfig { rotation: false, spine: false, recheck: Some(path.clone()), ..Default::default() };
+    let mut dry = sweep_job(sweep::SweepConfig { dry_run: true, ..quiet.clone() });
+    run(&mut dry, &host);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), sweep::RECHECK_KEYS + 1, "a dry run keeps the file");
+    let mut job = sweep_job(quiet);
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!(r["recheck"], json!({"keys": sweep::RECHECK_KEYS, "known": 0, "left": 1}));
+    assert_eq!(host.g().core(root).backed_eval, 900, "the root is in the next run's part");
+    run(&mut job, &host);
+    let r = host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap();
+    assert_eq!((&r["recheck"], &r["confirmed"]), (&json!({"keys": 1, "known": 1, "left": 0}), &json!(1)));
+    assert_eq!(host.g().core(root).backed_eval, good);
+    assert!(!path.exists());
+    run(&mut job, &host);
+    assert!(host.log().of_kind(sweep::SWEEP_EVENT).pop().unwrap().get("recheck").is_none());
+}
+
 /// Feed 1 (BKD-12.2 with BKD-9.1): a `BACKED_GUARD` frontier is carried on
 /// with the next generation, without a check; one at `max_generation` is
 /// held back; the event cursor moves past both.
