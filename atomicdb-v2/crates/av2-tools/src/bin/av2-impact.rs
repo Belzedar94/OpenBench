@@ -102,6 +102,75 @@ impl Tally {
     }
 }
 
+/// Probe `line-sum` (celierra, 23-Dec-2026): BKD-1.5 with the sum of the
+/// searches down the child's best line in place of the largest one.  How many
+/// moves the parent's line still values, and which positions change value.
+fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usize, out: &Option<std::path::PathBuf>) {
+    use av2_rules::{ascent::stale_backed_rows, backed, config::set_line_sum};
+    let t0 = Instant::now();
+    let (mut moves, mut freed, mut rows) = (0u64, 0u64, 0u64);
+    let mut ratio: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut tally = Tally::default();
+    let mut buf: Vec<Edge> = Vec::new();
+    for chunk in candidates.chunks(batch) {
+        let mut touched = Vec::new();
+        for &id in chunk {
+            let own = v.ext(id).map(|x| x.nodes_invested).unwrap_or(0);
+            let kids = backed::children_of(v, id, &mut buf);
+            let mut any = false;
+            for c in kids.iter().filter(|c| c.line) {
+                moves += 1;
+                let sum = backed::best_line_nodes(v, c.id);
+                let r = match sum as f64 / own.max(1) as f64 {
+                    r if r <= 0.25 => "a: up to 1/4",
+                    r if r <= 0.5 => "b: 1/4 to 1/2",
+                    r if r <= 1.0 => "c: 1/2 to 1",
+                    r if r <= 2.0 => "d: 1 to 2",
+                    _ => "e: over 2",
+                };
+                *ratio.entry(r).or_default() += 1;
+                if sum.saturating_mul(2) > own {
+                    freed += 1;
+                    any = true;
+                }
+            }
+            if any {
+                touched.push(id);
+            }
+        }
+        if touched.is_empty() {
+            continue;
+        }
+        rows += touched.len() as u64;
+        let decide = |on: bool| -> BTreeMap<u64, Backed> {
+            set_line_sum(on);
+            let r = stale_backed_rows(v, &touched, &mut V1Loops::default()).into_iter().map(|(id, _, d)| (id.0, d)).collect();
+            set_line_sum(false);
+            r
+        };
+        let (max, sum) = (decide(false), decide(true));
+        for id in touched {
+            let stored = Backed::stored(&v.core(id), &v.ext(id).unwrap_or_default());
+            let (m, s) = (max.get(&id.0).unwrap_or(&stored), sum.get(&id.0).unwrap_or(&stored));
+            tally.add(bucket(m, s), || json!({"key": key_of(v, id), "max": backed_json(m), "sum": backed_json(s)}), keep);
+        }
+    }
+    emit(
+        out,
+        &json!({
+            "stage": "line-sum",
+            "candidates": candidates.len(),
+            "line_moves": moves, "line_moves_estimate": moves * every,
+            "freed": freed, "freed_estimate": freed * every,
+            "rows_with_freed": rows,
+            "sum_over_parent": ratio,
+            "buckets": tally.json(every),
+            "secs": t0.elapsed().as_secs_f64(),
+        })
+        .to_string(),
+    );
+}
+
 fn main() {
     let a = Args::parse();
     // The server's switch for math_god's leftover-replies rule (BKD-4.4):
@@ -169,6 +238,11 @@ fn main() {
             continue;
         }
         candidates.push(id);
+    }
+
+    if a.flag("line-sum") {
+        line_sum(&v, &candidates, batch, every, keep, &out);
+        return;
     }
 
     // Probe `stale`.

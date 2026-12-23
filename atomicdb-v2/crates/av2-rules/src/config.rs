@@ -94,6 +94,19 @@ pub fn set_line_stands(on: bool) {
     LINE_STANDS.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static LINE_SUM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Measurement only (celierra, 23-Dec-2026): BKD-1.5 weighs a child by the
+/// sum of the searches down its best line instead of the largest one.
+pub fn line_sum() -> bool {
+    LINE_SUM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`line_sum`] (av2-impact only).
+pub fn set_line_sum(on: bool) {
+    LINE_SUM.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 static REPLIES_SEARCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// jean, 22-Dec-2026 (BKD-3.5, v2 only): "as soon as all replies are searched,

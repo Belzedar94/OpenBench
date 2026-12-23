@@ -340,6 +340,9 @@ pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [C
         if depth + 1 >= line.depth {
             continue;
         }
+        if crate::config::line_sum() && !lighter(best_line_nodes(g, c.id)) {
+            continue;
+        }
         c.value = Some(line.eval);
         c.quality = own;
         c.plies = 0;
@@ -347,6 +350,28 @@ pub fn lines_stand(g: &dyn GraphRead, parent: PosId, exts: &[Ext], kids: &mut [C
         c.floor = false;
         c.line = true;
     }
+}
+
+/// The nodes of every search down the best line from `id` (its own
+/// included), as the backed moves name it; decided positions add nothing.
+pub fn best_line_nodes(g: &dyn GraphRead, id: PosId) -> u64 {
+    let (mut at, mut sum, mut seen, mut buf) = (id, 0u64, Vec::new(), Vec::new());
+    while !seen.contains(&at) && seen.len() < 128 {
+        seen.push(at);
+        let core = g.core(at);
+        if status_eval(core.status()).is_some() {
+            break;
+        }
+        sum = sum.saturating_add(g.ext(at).map(|x| x.nodes_invested).unwrap_or(0));
+        if core.backed_move.is_none() {
+            break;
+        }
+        buf.clear();
+        g.children(at, &mut buf);
+        let Some(e) = buf.iter().find(|e| e.mv == core.backed_move) else { break };
+        at = e.child;
+    }
+    sum
 }
 
 // ---------------------------------------------------------------- showcase
