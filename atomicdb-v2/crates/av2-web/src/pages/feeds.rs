@@ -93,6 +93,71 @@ pub fn milestones(events: Vec<Milestone>) -> Page {
     }
 }
 
+/// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
+/// 23-Dec-2026), newest first.
+pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
+    let user = user.map(str::to_string);
+    let title = match &user {
+        Some(u) => format!("Proofs from {u}"),
+        None => "Uploaded proofs".to_string(),
+    };
+    let heading = title.clone();
+    let body = html(move || {
+        let list = if rows.is_empty() {
+            view! { <p class="dim">"No proofs yet."</p> }.into_any()
+        } else {
+            let one = user.is_some();
+            let items = rows
+                .iter()
+                .map(|p| {
+                    let who = (!one).then(|| {
+                        let name = if p.user.is_empty() {
+                            view! { <span class="dim">"a private account"</span> }.into_any()
+                        } else {
+                            view! { <a href=format!("/atomicdb/proofs/{}/", crate::format::query_value(&p.user))>{p.user.clone()}</a> }
+                                .into_any()
+                        };
+                        view! { <td>{name}</td> }
+                    });
+                    let position = match &p.key {
+                        Some(k) => {
+                            view! { <a class="qline" href=format!("/atomicdb/explore/{k}/") title=p.full.clone()>{p.san.clone()}</a> }
+                                .into_any()
+                        }
+                        None => view! { <span class="dim">"not in the tree"</span> }.into_any(),
+                    };
+                    let (css, word) = if p.accepted { ("won", "accepted") } else { ("lost", "rejected") };
+                    view! {
+                        <tr>
+                            <td>{md_hm(p.ts)}</td>
+                            {who}
+                            <td>{position}</td>
+                            <td><span class=format!("chip {css}")></span>{word}<div class="dim contrib-spec">{p.text.clone()}</div></td>
+                        </tr>
+                    }
+                })
+                .collect_view();
+            view! {
+                <div class="contrib-scroll">
+                    <table class="contrib-names"><tbody>
+                        <tr><th>"Time (UTC)"</th>{(!one).then(|| view! { <th>"Sent by"</th> })}<th>"Position"</th><th>"Result"</th></tr>
+                        {items}
+                    </tbody></table>
+                </div>
+            }
+            .into_any()
+        };
+        let all = user.is_some().then(|| view! { " "<a href="/atomicdb/proofs/">"Proofs from everybody"</a> });
+        view! {
+            <h2 style="margin-top:0">{heading}</h2>
+            <p class="dim">"The latest proof files that people uploaded, and what the server's check said. "
+                <a href="/atomicdb/docs/method/#upload-proof">"How to upload a proof"</a>{all}</p>
+            {list}
+        }
+    });
+    Page { meta: Meta { title: format!("{title} \u{b7} AtomicDB"), ..Default::default() }, main_class: "", body, scripts: vec![] }
+}
+
 /// How many campaigns the home page shows (v1 `home_limit`).
 pub const HOME_LIMIT: usize = 6;
 

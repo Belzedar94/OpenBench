@@ -1127,6 +1127,29 @@ async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
 }
 
+/// `proofs/` and `proofs/<user>/`: the uploaded proofs, everybody's or one
+/// account's.  The page of an account with "Discreet requests" on is for the
+/// account itself.
+async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let user = Some(r.param(0)).filter(|u| !u.is_empty());
+        let rows = s.site.proofs(user);
+        let is_self = r.user.is_some();
+        if let Some(u) = user.filter(|_| !is_self)
+            && (rows.is_empty() || s.site.keeps_requests_private(u))
+        {
+            return (pages::missing(Some("No proofs from this account to show.")), StatusCode::NOT_FOUND);
+        }
+        (pages::feeds::proofs(rows, user), StatusCode::OK)
+    }
+    let user = user.map(|Path(u)| username_param(&u)).unwrap_or_default();
+    let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
+    let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
+    let mut r = req(&uri, HashMap::new(), vec![user]);
+    r.user = viewer;
+    serve(&s, &h, &uri, Route { kind: PageKind::Proofs, render, output: Output::Html, policy }, r)
+}
+
 async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
@@ -1476,6 +1499,8 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
+        .route("/atomicdb/proofs/", get(proofs))
+        .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
         .route("/atomicdb/sitemap.xml", get(sitemap))
@@ -2432,6 +2457,7 @@ mod tests {
         for (uri, needle) in [
             ("/atomicdb/milestones/", "Solved: WHITE_WIN via MINIMAX"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
+            ("/atomicdb/proofs/", "No proofs yet."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),
             ("/atomicdb/lite/", "<h1>AtomicDB lite</h1>"),
             ("/atomicdb/lite/?key=b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879&letters=1", "class=\"letters\""),
@@ -2449,6 +2475,8 @@ mod tests {
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
         let r = get(&app, "/atomicdb/docs/nope/", &[]).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = get(&app, "/atomicdb/proofs/nobody/", &[]).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         let r = get(&app, "/atomicdb/notifications/", &[]).await;
         assert_eq!(r.status(), StatusCode::FOUND, "anonymous visitors sign in first");

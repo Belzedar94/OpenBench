@@ -705,8 +705,40 @@ impl StoreSite {
 
 /// v1 `views.MILESTONES_SHOWN`.
 const MILESTONES_SHOWN: usize = 12;
+/// Rows of `proofs/` and `proofs/<user>/`.
+const PROOFS_SHOWN: usize = 50;
 /// v1 `views.HOME_PROPOSED_CAMPAIGNS`.
 const HOME_PROPOSED_CAMPAIGNS: usize = 6;
+
+/// One proof upload in words (`av2_closure::provari` and the server's check
+/// write the payload); the position's line is added by the caller.
+fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
+    let text = |k: &str| e.payload.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    let accepted = e.kind == "PROVARI_ACCEPTED";
+    let words = if accepted {
+        let side = if text("attacker") == "BLACK" { "Black" } else { "White" };
+        let mate = match (number("tablebases"), number("moves")) {
+            (0, n) if n > 0 => format!(", mate in at most {n} move{}", if n == 1 { "" } else { "s" }),
+            _ => ", with the tablebases".to_string(),
+        };
+        match text("outcome") {
+            "closed" => format!("The position closed: {side} wins{mate}."),
+            "improved" => format!("The position was closed already, and now has a shorter mate: {side} wins{mate}."),
+            _ => format!("Correct ({side} wins{mate}), but the position already had a result that is as good."),
+        }
+    } else {
+        text("reason").to_string()
+    };
+    ProofUpload {
+        ts: e.ts / 1000,
+        user: text("account").to_string(),
+        key: e.key.clone().or_else(|| Some(text("key").to_string())).filter(|k| !k.is_empty()),
+        accepted,
+        text: words,
+        ..Default::default()
+    }
+}
 
 /// v1 `_friendly_events` for one event: `Solved: <status> via <closure>`,
 /// `Campaign <n> SOLVED: <status>` (no line), else the kind; the line of
@@ -1403,6 +1435,35 @@ impl SiteRead for StoreSite {
         self.reader.read(|v| events.iter().map(|e| milestone(v, e)).collect())
     }
 
+    fn keeps_requests_private(&self, user: &str) -> bool {
+        self.is_discreet(user)
+    }
+
+    /// Projection (`MetaReader::proof_uploads`), each position labelled from
+    /// the graph; a discreet account's name is left out of the shared list.
+    fn proofs(&self, user: Option<&str>) -> Vec<ProofUpload> {
+        let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user)) };
+        let events = m.proof_uploads(user, PROOFS_SHOWN).unwrap_or_default();
+        let discreet = self.discreet_set();
+        self.reader.read(|v| {
+            events
+                .iter()
+                .map(|e| {
+                    let mut p = proof_upload(e);
+                    if user.is_none() && discreet.contains(&p.user) {
+                        p.user.clear();
+                    }
+                    p.key = p.key.filter(|k| Self::lookup(v, k).is_some());
+                    if let Some(k) = &p.key {
+                        let l = self.label_cached(v, k, "", "the start position");
+                        (p.san, p.full) = (l.san, l.full);
+                    }
+                    p
+                })
+                .collect()
+        })
+    }
+
     /// Projection: the open campaigns (proposed or paused), most voted first,
     /// then the newest (v1 `views.campaigns`), with the reach of each line (a
     /// capped walk of its subtree, measured off the request once a day: v1
@@ -1619,6 +1680,7 @@ impl SiteRead for StoreSite {
             first_at: c.first_at.map(|t| t / 1000),
             spark: c.spark.iter().map(|&(day, n)| (day / 1000, n)).collect(),
             discreet: discreet.contains(&c.username),
+            proofs: m.proof_upload_counts(&c.username).unwrap_or_default(),
         })
     }
 
@@ -1978,6 +2040,54 @@ mod tests {
         assert_eq!(site.notices(1, "Torom", 10), Notices::default());
         assert!(site.campaigns().is_empty());
         done(site, s, dir);
+    }
+
+    /// seaside_cliff, 23-Dec-2026: the uploaded proofs, everybody's and one
+    /// account's; a discreet account has no name on the shared list; a
+    /// position outside the tree has no link.
+    #[test]
+    fn proof_uploads_are_listed() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let (nf3, e3) = (key_hex(&reader, kid(&k, "g1f3")), key_hex(&reader, kid(&k, "e2e3")));
+        let (db, c) = meta_db(&dir);
+        let put = |ts: i64, kind: &str, key: &str, payload: serde_json::Value| {
+            c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (ts, kind, key, payload.to_string()))
+                .unwrap();
+        };
+        let ok = |account: &str, outcome: &str, tb: u32| serde_json::json!({"account": account, "outcome": outcome, "attacker": "WHITE", "moves": 16, "tablebases": tb});
+        put(1_000, "PROVARI_ACCEPTED", &nf3, ok("eve", "closed", 0));
+        put(2_000, "PROVARI_ACCEPTED", &e3, ok("Bob", "unchanged", 6));
+        put(
+            3_000,
+            "PROVARI_REJECTED",
+            &"ab".repeat(32),
+            serde_json::json!({"account": "eve", "reason": "a <b>bad</b> move", "stage": "check"}),
+        );
+        put(4_000, "NODE_CLOSED", &nf3, serde_json::json!({"account": "eve"}));
+        c.execute("INSERT INTO discreet_account (account, since) VALUES ('Bob', 1)", []).unwrap();
+        drop(c);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let all = site.proofs(None);
+        assert_eq!(
+            all.iter().map(|p| (p.ts, p.user.as_str(), p.accepted)).collect::<Vec<_>>(),
+            [(3, "eve", false), (2, "", true), (1, "eve", true)]
+        );
+        assert!(all[0].key.is_none() && all[0].text == "a <b>bad</b> move");
+        assert_eq!(all[1].text, "Correct (White wins, with the tablebases), but the position already had a result that is as good.");
+        assert_eq!((all[2].key.as_deref(), all[2].san.as_str()), (Some(nf3.as_str()), "1. Nf3"));
+        assert_eq!(all[2].text, "The position closed: White wins, mate in at most 16 moves.");
+        assert_eq!(site.proofs(Some("eve")).len(), 2);
+        assert_eq!(site.proofs(Some("Bob"))[0].user, "Bob");
+        assert!(site.proofs(Some("amy")).is_empty());
+        let meta = site.meta.as_ref().unwrap();
+        assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
+        assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
+        let page = crate::pages::feeds::proofs(all, None).body;
+        assert!(page.contains("a private account") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
+        assert!(page.contains(&format!("href=\"/atomicdb/explore/{nf3}/\"")) && page.contains("not in the tree"), "{page}");
+        done((site, reader), s, dir);
     }
 
     /// The end of a store test: everything that maps the store (`held`: the

@@ -119,9 +119,11 @@ on a land thread.
   position key). The answer is `accepted`, with the bound, or `rejected`,
   with the checker's reason.
 - Any signed-in account may upload (decided by jean, 15-Dec); the check is
-  the trust. Untrusted accounts: one check at a time and at most 20 uploads
-  per hour. Trusted and staff accounts (`trust.rs`): two at a time and at
-  most 100 per hour. A rejected proof costs a slot like an accepted one.
+  the trust. Untrusted accounts: one check at a time and 10 minutes of
+  checks an hour. Trusted and staff accounts (`trust.rs`): two at a time and
+  40 minutes an hour. A check costs at least one second, and a rejected proof
+  costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
+  hour, which small proofs used up in minutes.)
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.

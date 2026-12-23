@@ -174,7 +174,8 @@ pub fn proof_box(fen: &str) -> AnyView {
             <p class="dim" style="font-size:.8rem;margin:.4rem 0">
                 "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
                 " made for this position. The server checks the whole proof. If it is correct, the position closes. "
-                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>
+                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
+                <a href="/atomicdb/proofs/">"Uploaded proofs"</a>
             </p>
             <p class="reqrow">
                 <input type="file" id="prooffile" accept=".pvr" aria-label="Proof file"/>" "
