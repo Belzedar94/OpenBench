@@ -174,6 +174,23 @@ fn half_the_parents_nodes_is_still_a_cheaper_search() {
     assert_eq!(f.stored(p).value, Some(1270));
 }
 
+/// math_god, 23-Dec-2026 (after 7.Na3 a6): two searches of the parent at 128M
+/// add up to 256M, but the lines come from one of them.  A child searched at
+/// 128M is not cheap against it and keeps its number; one at 64M is cheap.
+#[test]
+fn two_searches_of_the_parent_do_not_make_a_big_one() {
+    for (child, value) in [(128_000_399, 1079), (64_000_000, 1270)] {
+        let mut f = Fixture::new();
+        let (p, a, _) = nxg5(&mut f, 33);
+        f.set_ext(p, |e| e.nodes_invested = 256_646_738);
+        let one = |l: String| l.replace("nodes 640000000", "nodes 128640339");
+        f.set_analysis(p, &format!("[{}, {}]", one(line("a1a2", 1270, 37, 1)), one(line("a1a3", 900, 37, 2))));
+        f.set_ext(a, |e| e.nodes_invested = child);
+        f.ascent(&[p]);
+        assert_eq!(f.stored(p).value, Some(value), "a child of {child} nodes");
+    }
+}
+
 /// The Nxg5 shape with a line of searched positions below the child, one per
 /// depth given: the child's +10.79 now comes from the last of them.
 fn below(f: &mut Fixture, a: PosId, depths: &[u32]) -> Vec<PosId> {
