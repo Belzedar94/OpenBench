@@ -174,7 +174,12 @@ turn with it, so M3 is then a win for White and -M3 a win for Black.</p>
   into this range in order, so they always rank below any tablebase win.</li>
 <li><strong>up to 8999</strong>: a plain engine eval, as the engine printed
   it.</li>
-<li><strong>not analysed</strong>: no value yet. These rows sort just above
+<li><strong>&lt;-1261</strong> or <strong>&gt;+12.61</strong>, pale and with a
+  sign in front: no eval yet, only a limit. The last search of this position
+  shows its best lines, for example five, and says that every other move is not
+  better than the last of them for the side to move. The number is the eval of
+  that last line, so the rows without an eval all show the same one.</li>
+<li><strong>not analysed</strong>: no value yet, and no limit either. These rows sort just above
   proven losses, so a run of them can sit between the open moves and the proven
   losses at the bottom.</li>
 </ul>

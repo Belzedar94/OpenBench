@@ -325,6 +325,7 @@ impl SiteRead for FixtureSite {
             score: if p.status.is_closed() { None } else { p.score },
             backed: p.backed_plies.filter(|&n| n > 0).map(|plies| Backed { plies, light: false }),
             held: None,
+            limit: None,
             walked: false,
             mate_in: None,
             won_line: vec![],

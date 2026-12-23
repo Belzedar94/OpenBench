@@ -70,6 +70,16 @@ pub struct Backed {
     pub light: bool,
 }
 
+/// A search with several lines says that every other move is no better than
+/// its last line.  The rows with no value show it (math_god, 23-Dec-2026).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Limit {
+    /// The last line's eval, for the side to move.
+    pub cp: i32,
+    /// The moves that head a line, by UCI: they have their own eval.
+    pub lines: Vec<String>,
+}
+
 /// The value of a position is held at the last line of its own search,
 /// because some Black replies were never searched (BKD-4.4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -114,6 +124,9 @@ pub struct PositionView {
     /// Why the eval is not the best move's (math_god, 23-Dec-2026).
     #[serde(default)]
     pub held: Option<Held>,
+    /// What the last search here says of the moves outside its lines.
+    #[serde(default)]
+    pub limit: Option<Limit>,
     /// v1 `_walked_value`: the value came up a walked line, no search here.
     pub walked: bool,
     /// v1 `Position.mate_in` (plies), closed positions only.
