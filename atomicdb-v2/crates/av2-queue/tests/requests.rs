@@ -346,6 +346,30 @@ fn requests_on_a_leased_row() {
     assert_eq!(h.q.live_tasks_of(p).len(), 1);
 }
 
+/// math_god, 23-Dec-2026: 512M asked while a 128M search of the position
+/// runs, withdrawn, and asked again.  The new row stands after the withdrawn
+/// one, and is served once the running search lands, not after one more.
+#[test]
+fn a_follow_up_asked_again_after_a_withdrawal_is_served() {
+    let mut h = H::new();
+    let running = h.auto(B128);
+    let p = h.t(running).pos;
+    assert_eq!(h.lease("w", "a"), Some(running));
+    let deep = |h: &mut H| {
+        assert_eq!(h.request("x", p, |r| r.budget_floor = Some(B512)).status, "queued");
+        h.q.live_tasks_of(p).into_iter().find(|t| t.state == TState::Pending).unwrap().id
+    };
+    let first = deep(&mut h);
+    assert_eq!(h.status(Input::Withdraw { now: h.now, account: "x".into(), task: first }), "cancelled");
+    let again = deep(&mut h);
+    assert_eq!((h.t(first).generation, h.t(again).generation), (1, 2));
+    assert_eq!(h.lease("w", "b"), None, "the 128M search still runs");
+    h.complete(running);
+    assert_eq!(h.lease("w", "b"), None, "delivered, not landed yet");
+    h.env.info(p).visits = 1;
+    assert_eq!(h.lease("w", "b"), Some(again));
+}
+
 /// test_queue_control.py::WithdrawOwnRequestTests::* / WithdrawCostsNothingTests::* / WithdrawKeepsOtherBackersTests::*
 /// test_queue_control.py::ScriptedQueueDoorTests::test_a_scripted_cancel_withdraws_and_undo_restores_the_same_row
 #[test]
