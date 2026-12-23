@@ -961,7 +961,7 @@ mod row_chip_tests {
             claim_mark: Some(("unconfirmed mate".into(), "a worker reported a forced mate".into())),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("class=\"backed-mark line-returns\""), "{html}");
         assert!(html.contains("best way to avoid going back is O-O (+0.29 for White), so here the move is worth 29"), "{html}");
         assert!(html.contains("data-uci=\"e7f8 g5h6 f8e7\""), "{html}");
@@ -970,7 +970,7 @@ mod row_chip_tests {
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
         // A blocked repetition that is the arrow: no link, `repeat = draw`.
         let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
-        let html = tree_row(blocked, Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("repeat = draw"), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
@@ -990,14 +990,14 @@ mod row_chip_tests {
             ..Default::default()
         };
         // Black to move and Black wins: M3 for the side to move, -M3 for White.
-        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], false).to_html();
+        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], Ticks::None).to_html();
         assert!(html.contains("data-orig=\"M3\" data-white=\"-M3\" class=\"ev-proven\">M3</strong>"), "{html}");
         // White to move and Black wins: both read -M3.
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("data-orig=\"-M3\" data-white=\"-M3\" class=\"ev-proven\">-M3</strong>"), "{html}");
         // Black to move, a tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
-        let html = tree_row(tb, Status::BlackWin, "b", &[], false).to_html();
+        let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None).to_html();
         assert!(html.contains("data-orig=\"-TB win\" data-white=\"TB win\"") && html.contains(">-TB win</strong>"), "{html}");
     }
 }
@@ -1019,28 +1019,28 @@ mod est_proof_tests {
             est_bits: Some(40.0),
             ..Default::default()
         };
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("class=\"dim estproof estcol\""), "{html}");
         assert!(html.contains(">12.04</td>"), "{html}");
         assert!(html.contains("entropy 40.000 bits"), "{html}");
         let inf = ChildRow { est_bits: Some(f64::INFINITY), ..r.clone() };
-        let html = tree_row(inf, Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(inf, Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains(">\u{221e}</td>") && html.contains("no proof expected"), "{html}");
         let none = ChildRow { est_bits: None, ..r.clone() };
-        let html = tree_row(none, Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(none, Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("class=\"dim estproof estcol\">-</td>"), "{html}");
         // jean / bmanbj, 3-Dec: a value from an eval shows apart (~, muted
         // italic, its own tooltip) and sorts with the finite values by its
         // number.
         let guess = ChildRow { est_bits: Some(40.0), est_estimate: true, unexplored: true, ..r.clone() };
-        let html = tree_row(guess, Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(guess, Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(html.contains("est-guess") && html.contains("font-style:italic"), "{html}");
         assert!(html.contains(">~12.04</td>"), "{html}");
         assert!(html.contains("Estimate from this move's eval") && html.contains("counts toward the parent like any other"), "{html}");
         assert!(html.contains("data-est=\"40\"") && html.contains("data-est-guess=\"1\""), "{html}");
         // An infinite value is never shown as an estimate.
         let inf_guess = ChildRow { est_bits: Some(f64::INFINITY), est_estimate: true, ..r };
-        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], false).to_html();
+        let html = tree_row(inf_guess, Status::WhiteWin, "w", &[], Ticks::None).to_html();
         assert!(!html.contains("est-guess") && !html.contains("data-est-guess") && html.contains("data-est=\"inf\""), "{html}");
 
         let pos2 = || PositionView { key: "a".repeat(64), fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1".into(), ..Default::default() };
@@ -1246,16 +1246,17 @@ mod lost_to_move_tests {
             ..Default::default()
         };
         for (t, word, tip) in [("ENGINE", "MINIMAX", ENGINE_TIP), ("ANDOR", "ANDOR", ANDOR_TIP)] {
-            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
             let want = format!("WHITE_WIN <span title=\"{tip}\" class=\"dim\">{word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
         }
         for c in ["MATE_PV", "TB", "TERMINAL"] {
-            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
             assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")), "{html}");
         }
         // No label known (an older record): the closure alone, no tooltip.
-        let html = tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], false).to_html().replace("<!>", "");
+        let html =
+            tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], Ticks::None).to_html().replace("<!>", "");
         assert!(html.contains("<span class=\"dim\">MINIMAX</span>"), "{html}");
         // The page without JavaScript names it the same way.
         assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX");
