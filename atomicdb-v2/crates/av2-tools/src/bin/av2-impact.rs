@@ -110,6 +110,11 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
     let t0 = Instant::now();
     let (mut moves, mut freed, mut rows) = (0u64, 0u64, 0u64);
     let mut ratio: BTreeMap<&str, u64> = BTreeMap::new();
+    // Does the child get the deeper search the rule counts on?  A child with
+    // a value from below is capped at 128M (`caps_interior`): with 128M of
+    // its own it is never bought one.
+    let mut fate: BTreeMap<String, u64> = BTreeMap::new();
+    let mut bill = 0u64;
     let mut tally = Tally::default();
     let mut buf: Vec<Edge> = Vec::new();
     for chunk in candidates.chunks(batch) {
@@ -129,6 +134,22 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
                     _ => "e: over 2",
                 };
                 *ratio.entry(r).or_default() += 1;
+                let nodes = v.ext(c.id).map(|x| x.nodes_invested).unwrap_or(0);
+                let interior = !v.core(c.id).backed_move.is_none();
+                let stuck = interior && nodes >= 128_000_000;
+                let below = av2_rules::backed::children_of(v, c.id, &mut Vec::new());
+                let searched = below.iter().filter(|k| k.exact || v.ext(k.id).is_some_and(|x| x.nodes_invested > 0)).count();
+                let whole = !below.is_empty() && searched == below.len();
+                let f = match (stuck, interior) {
+                    (true, _) => "stuck",
+                    (_, true) => "interior, under 128M",
+                    _ => "leaf",
+                };
+                let g = if sum.saturating_mul(2) > own { "sum frees" } else { "sum keeps" };
+                *fate.entry(format!("{f} | {g} | {}", if whole { "all replies searched" } else { "some replies" })).or_default() += 1;
+                if stuck {
+                    bill = bill.saturating_add(own);
+                }
                 if sum.saturating_mul(2) > own {
                     freed += 1;
                     any = true;
@@ -163,7 +184,7 @@ fn line_sum(v: &View, candidates: &[PosId], batch: usize, every: u64, keep: usiz
             "line_moves": moves, "line_moves_estimate": moves * every,
             "freed": freed, "freed_estimate": freed * every,
             "rows_with_freed": rows,
-            "sum_over_parent": ratio,
+            "sum_over_parent": ratio, "fate": fate, "nodes_to_unstick_estimate": bill.saturating_mul(every),
             "buckets": tally.json(every),
             "secs": t0.elapsed().as_secs_f64(),
         })
