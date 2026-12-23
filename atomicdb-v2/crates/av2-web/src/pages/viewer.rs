@@ -123,7 +123,8 @@ pub fn receipt(text: &str, undo: Option<&str>, back: &str) -> AnyView {
 /// The multi-select bar under the move table (v1 `{% if multi_request %}`):
 /// hidden until `multiselect.js` finds a box to tick.  `missing`: the
 /// replies "Add all replies" would put in the tree, 0 for no button.
-pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize) -> AnyView {
+/// `solved`: shown only in a browser with "Tick moves: Always".
+pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize, solved: bool) -> AnyView {
     let add_all = (missing > 0).then(|| {
         view! {
             <button type="button" class="reqbtn" id="msadd"
@@ -142,6 +143,7 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize) -> AnyV
     });
     view! {
         <div class="reqrow" id="msbar" data-cap=MULTI_REQUEST_CAP.to_string() data-key=key.to_string() data-fen=fen.to_string()
+            data-solved=solved.then_some("1")
             style="display:none;bottom:0;z-index:2;margin:.6rem 0 0;padding:.45rem 0;background:var(--canvas)">
             <button type="button" class="reqbtn" id="msreq" disabled>"Request 0 selected"</button>" "
             {rungs}" "
@@ -190,7 +192,7 @@ mod tests {
 
     #[test]
     fn add_all_replies_only_when_some_are_missing() {
-        let bar = |n| multi_bar("k", "f", false, n).to_html();
+        let bar = |n| multi_bar("k", "f", false, n, false).to_html();
         assert!(bar(3).contains("Add all replies (3 missing)"), "{}", bar(3));
         assert!(!bar(0).contains("msadd"));
     }

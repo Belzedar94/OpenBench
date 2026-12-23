@@ -175,6 +175,9 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
+    if (window.localStorage.getItem("atomicdb-ticks") === "always") {
+      root.dataset.ticks = "always";
+    }
   } catch (_error) {}
   try {
     if (window.localStorage.getItem("atomicdb-proofcol") === "est") {
@@ -292,6 +295,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <div class="settings-choice">
             <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
             <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Signed in, you can tick moves of a position and request them together: on open positions only, or on solved positions too">
+          <legend>Tick moves</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
+            <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
@@ -474,6 +484,24 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (window.atomicdbMarks) window.atomicdbMarks();
       } else {
         // The marks were taken out of the page's text: put them back.
+        window.location.reload();
+      }
+    });
+  });
+  // The tick boxes of a solved position (multiselect.js makes them).
+  var ticks = document.querySelectorAll('input[name="settings-ticks"]');
+  Array.prototype.forEach.call(ticks, function (input) {
+    input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "always") window.localStorage.setItem("atomicdb-ticks", "always");
+        else window.localStorage.removeItem("atomicdb-ticks");
+      } catch (_error) {}
+      if (input.value === "always") {
+        root.dataset.ticks = "always";
+        if (window.atomicdbMultiSelect) window.atomicdbMultiSelect();
+      } else {
         window.location.reload();
       }
     });
@@ -830,6 +858,10 @@ mod tests {
         assert!(page.contains(r#"localStorage.getItem("atomicdb-checkmarks") === "off""#));
         assert!(page.contains("window.atomicdbMarks = function"));
         assert!(page.contains(r#"localStorage.setItem("atomicdb-checkmarks", "off")"#));
+        // seaside_cliff, 23-Dec-2026: tick boxes on solved positions, off
+        // unless the browser says so.
+        assert!(page.contains(r#"name="settings-ticks" value="open" checked"#));
+        assert!(page.contains(r#"localStorage.getItem("atomicdb-ticks") === "always""#));
     }
 
     /// The start position's key, as the store computes it.

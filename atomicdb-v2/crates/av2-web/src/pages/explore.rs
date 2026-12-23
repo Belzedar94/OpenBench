@@ -199,10 +199,28 @@ fn line_chip(r: &ChildRow) -> Option<AnyView> {
     Some(view! { " "<span class="backed-mark line-returns" title=title>"returns"{words}</span> }.into_any())
 }
 
+/// Which rows of the move table can be ticked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ticks {
+    /// None: an anonymous visitor, or the game ended here.
+    None,
+    /// An open position.
+    Open,
+    /// A solved position: only with "Tick moves: Always" in the browser's
+    /// settings (seaside_cliff, 23-Dec-2026).
+    Setting,
+}
+
 /// The chip cell; with the multi-select, a row that can be requested is its
-/// checkbox, coloured like its chip, inside the chip's span (v1).
-fn chip_cell(css: &'static str, pick: Option<(&str, &str, bool)>) -> AnyView {
-    match pick {
+/// checkbox, coloured like its chip, inside the chip's span (v1).  On a
+/// solved position (`Ticks::Setting`) the chip only names its move, and
+/// `multiselect.js` makes the box in a browser with the setting on.
+fn chip_cell(css: &'static str, ticks: Ticks, pick: Option<(&str, &str, bool)>) -> AnyView {
+    match pick.filter(|_| ticks != Ticks::None) {
+        Some((uci, san, unexplored)) if ticks == Ticks::Setting => view! {
+            <td><span class=format!("chip {css}") data-tick=uci.to_string() data-san=san.to_string() data-new=unexplored.then_some("")></span></td>
+        }
+        .into_any(),
         Some((uci, san, unexplored)) => view! {
             <td><span class=format!("chip {css} ms-host")><label class="ms-pick">
                 <input type="checkbox" class=format!("ms-box {css}") data-ms=uci.to_string() data-unanalysed=unexplored.then_some("")
@@ -214,10 +232,9 @@ fn chip_cell(css: &'static str, pick: Option<(&str, &str, bool)>) -> AnyView {
     }
 }
 
-fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi: bool) -> impl IntoView + use<> {
+fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], ticks: Ticks) -> impl IntoView + use<> {
     let css = move_css(r.status, r.score, win);
-    let chip =
-        chip_cell(css, (multi && !r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
+    let chip = chip_cell(css, ticks, (!r.blocked && r.status == Status::Unknown).then_some((r.uci.as_str(), r.san.as_str(), r.unexplored)));
     let mut child_route = route.to_vec();
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
@@ -296,11 +313,11 @@ fn tree_row(r: ChildRow, win: Status, stm: &'static str, route: &[String], multi
     }
 }
 
-fn offtree_row(m: LegalMove, key: &str, play: &str, multi: bool) -> impl IntoView + use<> {
+fn offtree_row(m: LegalMove, key: &str, play: &str, ticks: Ticks) -> impl IntoView + use<> {
     let url = crate::islands::board::goto_url(key, &m.uci, play);
     let san_title = (m.san != m.uci).then(|| m.uci.clone());
     // A reply not in the tree counts as unanalysed (v1 `data-unanalysed`).
-    let chip = chip_cell("cold", multi.then_some((m.uci.as_str(), m.san.as_str(), true)));
+    let chip = chip_cell("cold", ticks, Some((m.uci.as_str(), m.san.as_str(), true)));
     view! {
         <tr>
             {chip}
@@ -784,12 +801,18 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             </form>
         }
     });
-    // v1 `multi_request`: a signed-in visitor on an open position.
-    let multi = viewer.is_some() && open;
+    // v1 `multi_request`: a signed-in visitor on an open position; on a
+    // solved one the browser's setting decides.
+    let ticks = match (viewer.is_some(), open) {
+        (true, true) => Ticks::Open,
+        (true, false) if !terminal => Ticks::Setting,
+        _ => Ticks::None,
+    };
     // "Add all replies" (jean_heibig, 22-Dec-2026): a proof needs every Black
     // reply, so it is offered with Black to move.
-    let missing = if white { 0 } else { offtree.len() };
-    let multi_bar = multi.then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), missing));
+    let missing = if white || !open { 0 } else { offtree.len() };
+    let multi_bar =
+        (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), missing, !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -816,8 +839,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
-        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, multi)).collect_view();
-        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, multi)).collect_view();
+        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, ticks)).collect_view();
+        let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks)).collect_view();
         view! { {tree}{off} }.into_any()
     };
 
@@ -872,7 +895,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
                         <tbody>
                             <tr>
-                                <th style=multi.then_some("min-width:3rem;box-sizing:content-box")></th>
+                                <th style=(ticks == Ticks::Open).then_some("min-width:3rem;box-sizing:content-box")></th>
                                 <th>"move"</th>
                                 {col_head("state", "state", None)}
                                 {col_head("eval", "eval", None)}
