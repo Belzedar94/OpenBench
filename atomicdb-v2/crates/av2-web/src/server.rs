@@ -2005,6 +2005,8 @@ mod tests {
             "class=\"ms-box",
             "id=\"msdepth\"",
             "/static/atomicdb/v2/multiselect.js",
+            "id=\"proofup\"",
+            "/static/atomicdb/v2/proof-upload.js",
             "Edit your pending suggestion",
             "value=\"Starting position\"",
             "Update suggestion",
@@ -2019,7 +2021,7 @@ mod tests {
         assert!(!plain.contains("queue/bump/4242") && !plain.contains("Edit your pending suggestion"));
         // Anonymous: the shared page, none of it, and the receipt is not shown.
         let anon = text(get(&app, &page, &[]).await).await;
-        for needle in ["msbar", "ms-box", "depthrow", "queue/bump", "Request withdrawn.", "multiselect.js"] {
+        for needle in ["msbar", "ms-box", "depthrow", "queue/bump", "Request withdrawn.", "multiselect.js", "proofup", "proof-upload.js"] {
             assert!(!anon.contains(needle), "anonymous: {needle}");
         }
         // The in-place navigation JSON is the account's page too.
@@ -2040,9 +2042,11 @@ mod tests {
     #[test]
     fn in_place_navigation_reruns_every_per_position_script() {
         let nav = include_str!("../assets/explore-nav.js");
-        for (file, src) in
-            [("explore.js", include_str!("../assets/explore.js")), ("multiselect.js", include_str!("../assets/multiselect.js"))]
-        {
+        for (file, src) in [
+            ("explore.js", include_str!("../assets/explore.js")),
+            ("multiselect.js", include_str!("../assets/multiselect.js")),
+            ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+        ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
                 last.strip_prefix("window.").and_then(|l| l.strip_suffix("();")).unwrap_or_else(|| panic!("{file} ends with {last}"));

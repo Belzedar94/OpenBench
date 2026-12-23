@@ -18,7 +18,9 @@ the <a href="/atomicdb/docs/#terms">glossary</a>.</p>
 <tr><td><strong>MINIMAX</strong></td><td>Every legal move has a proven result,
   so the best of them is the position's result.</td></tr>
 <tr><td><strong>SOLVE</strong></td><td>A prover on a volunteer machine sends a
-  complete winning strategy, and the server checks all of it.</td></tr>
+  complete winning strategy, and the server checks all of it. Or somebody
+  <a href="#upload-proof">uploads a proof</a>, and the server checks all of
+  it.</td></tr>
 </table></div>
 <details>
 <summary>Exact rules for each gate</summary>
@@ -59,6 +61,30 @@ the <a href="/atomicdb/docs/#terms">glossary</a>.</p>
   recorded and changes nothing.</li>
 </ul>
 </details>
+
+<h3 id="upload-proof">Uploading a proof</h3>
+<p><a href="https://github.com/aiorla/provari" rel="noopener">provari</a>, by
+aiorla, is a program that looks for a forced win. When it finds one, it writes
+the proof in a <code>.pvr</code> file. You can use such a file to close a
+position:</p>
+<ol>
+<li>Run provari on your computer, on the position that you want to
+  prove.</li>
+<li>Sign in, and open that position here.</li>
+<li>Below the board, open <strong>Upload a proof</strong>, select the file and
+  click <strong>Upload and check</strong>.</li>
+</ol>
+<p>The server checks the whole proof, which can take up to 2 minutes. If the
+proof is correct, the position closes, and the page shows the largest number
+of moves to mate. A proof that ends in the tablebases closes the position
+without a number of moves. If the proof is not correct, the page tells you
+why, and nothing changes.</p>
+<ul>
+<li>The file can have at most 4 MB and 20 million positions.</li>
+<li>You can upload 20 proofs an hour, one at a time. A trusted account can
+  upload 100 an hour.</li>
+<li>Scripts can use <a href="/atomicdb/docs/api/#proof">the API</a>.</li>
+</ul>
 
 <h3 id="trust">How much to trust a result</h3>
 <ul>
