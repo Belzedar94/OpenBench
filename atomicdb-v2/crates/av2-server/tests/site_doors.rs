@@ -482,6 +482,31 @@ fn the_multi_select() {
     assert_eq!(body(&r)["moves"][0]["status"], "blocked", "{}", text(&r));
 }
 
+/// "Tick moves: Always" (seaside_cliff, 23-Dec-2026): the page of a solved
+/// position asks for its unsolved moves with `solved=1`.
+#[test]
+fn the_multi_select_on_a_solved_position() {
+    let t = server();
+    let fen = "7k/6p1/8/8/8/8/8/Q3K3 w - - 0 1";
+    assert_eq!(t.send(&post("/atomicdb/fen/", &[("fen", fen)], None)).status, 302);
+    let key = T::key_of(fen);
+    let path = format!("/atomicdb/request-moves/{key}/");
+    // Qxg7 blows the king up: with it in the tree the position is won.
+    let r = t.send(&post(&path, &[("moves", "a1g7"), ("search", "0")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"added": 1}), "{}", text(&r));
+    let r = t.send(&post(&path, &[("moves", "a1a7")], Some("ana-session")));
+    assert_eq!(text(&r), r#"{"status": "already-solved"}"#);
+    // Asked for from the solved page: the open move is queued, the solved
+    // one is not.
+    let r = t.send(&post(&path, &[("moves", "a1a7,a1g7"), ("solved", "1")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"queued": 1, "already-solved": 1}), "{}", text(&r));
+    assert_eq!(t.live_tasks(&t.edge(&key, "a1a7").unwrap())[0].requested_by, "ana");
+    // Where the game ended there is nothing to ask for.
+    let end = t.edge(&key, "a1g7").unwrap();
+    let r = t.send(&post(&format!("/atomicdb/request-moves/{end}/"), &[("moves", "h8g8"), ("solved", "1")], Some("ana-session")));
+    assert_eq!(text(&r), r#"{"status": "already-solved"}"#);
+}
+
 /// "Add all replies" (jean_heibig, 22-Dec-2026): `search=0` puts the moves
 /// in the tree and queues nothing.
 #[test]

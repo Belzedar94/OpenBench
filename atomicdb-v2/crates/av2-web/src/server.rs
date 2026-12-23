@@ -2052,11 +2052,15 @@ mod tests {
         // The in-place navigation JSON is the account's page too.
         let nav = text(get(&app, &format!("/atomicdb/nav/explore/{ROOT}/"), &[("cookie", "sessionid=mod")]).await).await;
         assert!(nav.contains("msbar") && nav.contains("queue/bump/4242"));
-        // A closed position has no bar, but a signed-in page still loads
-        // multiselect.js: the in-place navigation can go on to an open one.
+        // A closed position has the bar for the browsers that ask for it
+        // ("Tick moves: Always"), and no box of its own.
         let closed = "44f2d0896f686292aa2f8786c74e2c1a9553508683ed96f3ac86d6a90cb9f6d6";
         let page = text(get(&app, &format!("/atomicdb/explore/{closed}/"), &[("cookie", "sessionid=plain")]).await).await;
-        assert!(!page.contains("id=\"msbar\"") && page.contains("/static/atomicdb/v2/multiselect.js"));
+        assert!(page.contains("id=\"msbar\"") && page.contains("data-solved=\"1\"") && page.contains("/static/atomicdb/v2/multiselect.js"));
+        assert!(!page.contains("class=\"ms-box") && page.contains("data-tick=\""), "{page}");
+        assert!(!mine.contains("data-solved") && !mine.contains("data-tick"));
+        let anon = text(get(&app, &format!("/atomicdb/explore/{closed}/"), &[]).await).await;
+        assert!(!anon.contains("msbar") && !anon.contains("data-tick"));
     }
 
     /// arcg3, 30-Nov-2026: after a move clicked in place, the new position's

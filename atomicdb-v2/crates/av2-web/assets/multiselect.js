@@ -9,9 +9,38 @@
 window.atomicdbMultiSelect = function () {
   const bar = document.getElementById('msbar');
   if (!bar || bar.dataset.ready) { return; }
+  // A solved position has the boxes only with "Tick moves: Always" in the
+  // settings (seaside_cliff, 23-Dec-2026).
+  const solved = bar.dataset.solved === '1';
+  if (solved && document.documentElement.dataset.ticks !== 'always') {
+    return;
+  }
   bar.dataset.ready = '1';
   const table = bar.parentNode.querySelector('table');
   if (!table) { return; }
+  if (solved) {
+    table.querySelectorAll('[data-tick]').forEach(chip => {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      label.className = 'ms-pick';
+      box.type = 'checkbox';
+      box.className = chip.className.replace('chip', 'ms-box');
+      box.autocomplete = 'off';
+      box.dataset.ms = chip.dataset.tick;
+      box.setAttribute('aria-label', 'Select ' + chip.dataset.san);
+      if (chip.hasAttribute('data-new')) {
+        box.setAttribute('data-unanalysed', '');
+      }
+      chip.classList.add('ms-host');
+      label.appendChild(box);
+      chip.appendChild(label);
+    });
+    const head = table.querySelector('th');
+    if (head) {
+      head.style.minWidth = '3rem';
+      head.style.boxSizing = 'content-box';
+    }
+  }
   function boxes() {
     return Array.from(table.querySelectorAll('input[data-ms]'));
   }
@@ -220,6 +249,7 @@ window.atomicdbMultiSelect = function () {
                            .get('play') || ''};
     const rung = pickedRung();
     if (rung) { body.budget = rung.nodes; }
+    if (solved) { body.solved = '1'; }
     sending = true;
     button.textContent = 'Requesting...';
     say('');

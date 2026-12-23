@@ -560,17 +560,20 @@ fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
 
 /// `POST /atomicdb/request-moves/<key>/` (`views.api_request_moves`, `_request_moves`).
 /// With `search=0` the moves only enter the tree and nothing is queued; an
-/// empty `moves` then means every legal move.
+/// empty `moves` then means every legal move.  `solved=1` (the page of a
+/// solved position, seaside_cliff, 23-Dec-2026) asks for its moves all the
+/// same; a move that is solved itself still answers `already-solved`.
 fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
     }
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
     let Some((pos, fen, status)) = position(st, key) else { return status_only(404, "unknown-position") };
-    if solved_for_requests(st, pos, status) {
+    let f = req.form();
+    let ended = || st.reader.read(|g| g.core(pos).closure() == av2_model::Closure::Terminal);
+    if solved_for_requests(st, pos, status) && (f.get("solved") != Some("1") || ended()) {
         return status_only(200, "already-solved");
     }
-    let f = req.form();
     let now = st.now();
     let (chosen, invalid) = QueueState::chosen_rung(f.get("budget").unwrap_or(""), may_choose(st, Some(&user), now));
     if invalid {
