@@ -147,6 +147,36 @@ reply in the tree. It requests no search and uses no worker. Then you can open
 the replies, or tick the ones that you want searched. The button shows only
 when replies are missing from the tree.</p>
 
+<h3 id="lists">Lists of useful searches</h3>
+<p>The <a href="/atomicdb/queue/#backlog">Community backlog</a> on the queue
+page is a set of lists of positions that need one more search: Clear wins, Deep
+wins and others. Each list says what is on it and how deep it searches. You
+need an account to take positions from a list.</p>
+<ul>
+<li><strong>Adopt</strong> puts a batch of the list in your own queue. From
+  then on they are ordinary requests of yours: your workers take them first,
+  and you can withdraw them.</li>
+<li><strong>Subscribe</strong> does it for you. When fewer than one batch from
+  that list is waiting in your queue, the site adds up to two more. It checks
+  every five minutes, and stops when the list is empty.</li>
+<li>An account can have 500 places of adopted positions waiting. One place is
+  one search of 128M nodes, so a search of 512M takes four.</li>
+</ul>
+
+<h3 id="automatic">What the site searches by itself</h3>
+<p>When a worker finds no request to take, it gets a search that the site chose:
+this is the <em>automatic queue</em>. It works on the open lines of the tree,
+and gives extra weight to the campaign with the most votes on the
+<a href="/atomicdb/">overview page</a>.</p>
+<ul>
+<li>You cannot add positions to it. Request them, or vote for a campaign.</li>
+<li>To choose what your own workers do when there is no request, see
+  <a href="#settings">Account settings</a>.</li>
+<li>Programs that people write to request positions for them are not part of
+  the site. They use <a href="/atomicdb/docs/api/">the API</a>, and what they
+  request is in the queue of the account that runs them.</li>
+</ul>
+
 <h3 id="manage">Managing your own requests</h3>
 <p>While a request of yours is waiting, the position it was asked for offers
 two controls, and your contributor page lists all your waiting requests in one
