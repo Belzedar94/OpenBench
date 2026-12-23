@@ -412,45 +412,80 @@ impl Walked {
 
     /// The proof's positions from the root down, breadth first, with at most
     /// `most` positions with the winner to move.  A move of the winner is
-    /// followed only when every reply to it fits, so a position with the
-    /// loser to move always has all of its replies.
+    /// followed only when every reply to it fits, so a listed position with
+    /// the loser to move always has all of its replies.
     pub fn list(&self, most: usize) -> Listing {
+        let mut l =
+            Lister { walked: self, at: HashMap::new(), queue: VecDeque::new(), out: Listing { complete: true, ..Listing::default() } };
         let attacker = if self.attacker_white { Color::White } else { Color::Black };
-        let mut out = Listing { complete: true, ..Listing::default() };
-        let mut at: HashMap<Setup, usize> = HashMap::new();
-        let mut queue: VecDeque<(Atomic, usize)> = VecDeque::new();
-        let mut add = |out: &mut Listing, queue: &mut VecDeque<(Atomic, usize)>, pos: Atomic| -> usize {
-            *at.entry(place(&pos)).or_insert_with_key(|key| {
-                let step = (pos.turn() == attacker).then(|| self.proven.get(key).copied()).flatten();
-                out.winner_rows += usize::from(pos.turn() == attacker);
-                out.rows.push(Row { fen: show(&pos), step, next: Vec::new() });
-                queue.push_back((pos, out.rows.len() - 1));
-                out.rows.len() - 1
-            })
-        };
-        add(&mut out, &mut queue, self.root.clone());
-        while let Some((pos, i)) = queue.pop_front() {
-            let follow = |m: Move| m.to_uci(CastlingMode::Standard).to_string();
-            if pos.turn() != attacker {
-                // Reached only when its replies fit (or as the root).
-                for m in in_order(&pos) {
-                    let next = after(&pos, m);
-                    if self.proven.contains_key(&place(&next)) {
-                        let j = add(&mut out, &mut queue, next);
-                        out.rows[i].next.push((follow(m), j));
-                    }
-                }
-                continue;
-            }
-            let Some(Step { how: How::Move, mv: Some(m), .. }) = out.rows[i].step else { continue };
-            let next = after(&pos, m);
-            if out.winner_rows + next.legal_moves().len() > most {
-                out.complete = false;
-                continue;
-            }
-            let j = add(&mut out, &mut queue, next);
-            out.rows[i].next.push((follow(m), j));
+        if self.root.turn() == attacker {
+            l.winner(self.root.clone());
+        } else {
+            l.loser(&self.root);
         }
-        out
+        while let Some((pos, i)) = l.queue.pop_front() {
+            let Some(Step { how: How::Move, mv: Some(m), .. }) = l.out.rows[i].step else { continue };
+            let next = after(&pos, m);
+            let j = match l.at.get(&place(&next)) {
+                Some(&j) => j,
+                None => {
+                    let new: HashSet<Setup> =
+                        next.legal_moves().into_iter().map(|r| place(&after(&next, r))).filter(|p| !l.at.contains_key(p)).collect();
+                    if l.out.winner_rows + new.len() > most {
+                        l.out.complete = false;
+                        continue;
+                    }
+                    l.loser(&next)
+                }
+            };
+            l.out.rows[i].next.push((uci(m), j));
+        }
+        l.out
+    }
+}
+
+fn uci(m: Move) -> String {
+    m.to_uci(CastlingMode::Standard).to_string()
+}
+
+struct Lister<'a> {
+    walked: &'a Walked,
+    at: HashMap<Setup, usize>,
+    queue: VecDeque<(Atomic, usize)>,
+    out: Listing,
+}
+
+impl Lister<'_> {
+    fn row(&mut self, pos: &Atomic, key: Setup, step: Option<Step>) -> usize {
+        self.out.rows.push(Row { fen: show(pos), step, next: Vec::new() });
+        self.at.insert(key, self.out.rows.len() - 1);
+        self.out.rows.len() - 1
+    }
+
+    /// A position with the winner to move, queued for its own move.
+    fn winner(&mut self, pos: Atomic) -> usize {
+        let key = place(&pos);
+        if let Some(&i) = self.at.get(&key) {
+            return i;
+        }
+        let step = self.walked.proven.get(&key).copied();
+        let i = self.row(&pos, key, step);
+        self.out.winner_rows += 1;
+        self.queue.push_back((pos, i));
+        i
+    }
+
+    /// A position with the loser to move, with all of its replies.  It has
+    /// none where the tablebases ended the line.
+    fn loser(&mut self, pos: &Atomic) -> usize {
+        let i = self.row(pos, place(pos), None);
+        let replies: Vec<(Move, Atomic)> = in_order(pos).into_iter().map(|m| (m, after(pos, m))).collect();
+        if replies.iter().all(|(_, next)| self.walked.proven.contains_key(&place(next))) {
+            for (m, next) in replies {
+                let j = self.winner(next);
+                self.out.rows[i].next.push((uci(m), j));
+            }
+        }
+        i
     }
 }
