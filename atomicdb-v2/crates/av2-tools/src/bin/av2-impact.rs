@@ -149,7 +149,7 @@ fn main() {
         held(&v, offset, stop, every, keep, &out);
     }
     if a.flag("held-best") {
-        held_best(&v, a.n("held-max", 3_000_000) as usize, a.n("held-lost", 200) as i64, a.get("held-keys"), &out);
+        held_best(&v, a.n("held-max", 3_000_000) as usize, a.n("held-lost", 200) as i64, a.get("held-keys"), a.get("among"), &out);
     }
     if let Some(p) = a.get("status-keys") {
         status_keys(&v, p, &out);
@@ -844,8 +844,17 @@ fn held(v: &View, offset: u64, stop: u64, every: u64, keep: usize, out: &Option<
 /// positions only, the least `lost` first: how much Black gave away on the
 /// way there (own moves worse than the best one), at most CP.
 #[allow(clippy::type_complexity)]
-fn held_best(v: &View, most: usize, most_lost: i64, keys: Option<&str>, out: &Option<std::path::PathBuf>) {
+fn held_best(v: &View, most: usize, most_lost: i64, keys: Option<&str>, among: Option<&str>, out: &Option<std::path::PathBuf>) {
     let t0 = Instant::now();
+    // `--among FILE`: which of these keys the walk meets, printed to
+    // FILE.met in the walk's order (the least `lost` first).
+    let mut wanted: std::collections::HashMap<u64, String> = among
+        .map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| die(&e.to_string())))
+        .iter()
+        .flat_map(|t| t.lines())
+        .filter_map(|l| Some((v.lookup(&Key::from_hex(l.trim()).ok()?.fingerprint())?.0, l.trim().to_string())))
+        .collect();
+    let mut met = String::new();
     let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()) else { return };
     let value = |id: PosId| {
         let c = v.core(id);
@@ -870,6 +879,9 @@ fn held_best(v: &View, most: usize, most_lost: i64, keys: Option<&str>, out: &Op
         let c = v.core(id);
         if c.status() != Status::Unknown {
             continue;
+        }
+        if let Some(k) = wanted.remove(&raw) {
+            met += &format!("{k}\n");
         }
         *by_ply.entry(ply / 10 * 10).or_default() += 1;
         buf.clear();
@@ -910,6 +922,9 @@ fn held_best(v: &View, most: usize, most_lost: i64, keys: Option<&str>, out: &Op
         }
         let liked = kids.iter().any(|k| k.mv == c.best_move && k.value.is_some());
         rows.push((lost, ply, hold, best, missing, liked, how, Key::of_canonical_fen(&fen).to_hex()));
+    }
+    if let Some(p) = among {
+        std::fs::write(format!("{p}.met"), met).unwrap_or_else(|e| die(&e.to_string()));
     }
     rows.sort();
     let mut table: BTreeMap<String, [u64; 3]> = BTreeMap::new();
