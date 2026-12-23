@@ -175,7 +175,8 @@ impl Tree {
 /// searched with 100M nodes or more, or is proven, with those evals: what a
 /// search that lists all replies can be measured against.  A walk from the
 /// start position, `--walk` positions at most.
-fn sample(v: &View, want: usize, walk: usize, out: &Option<std::path::PathBuf>) {
+/// With `--white`, White positions instead.
+fn sample(v: &View, want: usize, walk: usize, white: bool, out: &Option<std::path::PathBuf>) {
     const DEEP: u64 = 100_000_000;
     let root = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()).unwrap_or_else(|| die("no start position"));
     let value = |id: PosId| {
@@ -190,14 +191,10 @@ fn sample(v: &View, want: usize, walk: usize, out: &Option<std::path::PathBuf>) 
         es.clear();
         v.children(id, &mut es);
         let open = |p: PosId| av2_rules::conv::status_eval(v.core(p).status()).is_none();
-        if !c.black_to_move() {
-            let best = es.iter().filter_map(|e| value(e.child).map(|x| (x, e.child))).max_by_key(|x| x.0);
-            queue.extend(best.map(|b| b.1).filter(|&p| open(p) && seen.insert(p.0)));
-            continue;
-        }
         let searched = |p: PosId| !open(p) || (nodes(p) >= DEEP && v.core(p).eval().is_some());
         let plain = c.eval().is_some_and(|e| (300..3_000).contains(&e));
-        if plain && c.expanded() && es.len() >= 10 && nodes(id) >= DEEP && es.iter().all(|e| searched(e.child)) {
+        let wanted = c.black_to_move() != white && plain && c.expanded() && es.len() >= 10 && nodes(id) >= DEEP;
+        if wanted && es.iter().all(|e| searched(e.child)) {
             found += 1;
             let replies: BTreeMap<String, (i16, u64, bool)> =
                 es.iter().map(|e| (e.mv.to_uci(), (own_of(&v.core(e.child)), nodes(e.child), open(e.child)))).collect();
@@ -205,6 +202,11 @@ fn sample(v: &View, want: usize, walk: usize, out: &Option<std::path::PathBuf>) 
             if found == want {
                 return;
             }
+        }
+        if !c.black_to_move() {
+            let best = es.iter().filter_map(|e| value(e.child).map(|x| (x, e.child))).max_by_key(|x| x.0);
+            queue.extend(best.map(|b| b.1).filter(|&p| open(p) && seen.insert(p.0)));
+            continue;
         }
         if seen.len() < walk {
             queue.extend(es.iter().map(|e| e.child).filter(|&p| open(p) && seen.insert(p.0)));
@@ -285,7 +287,7 @@ fn main() {
     let maps = Maps::open_read_only(&db.join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
     if a.n("sample", 0) > 0 {
-        return sample(&v, a.n("sample", 0) as usize, a.n("walk", 200_000) as usize, &out);
+        return sample(&v, a.n("sample", 0) as usize, a.n("walk", 200_000) as usize, a.flag("white"), &out);
     }
     let covered = maps.f(av2_store::layout::F_CORE).len() / CORE_SIZE as u64;
     let mut n = v.len().min(covered).min(u64::from(u32::MAX));
