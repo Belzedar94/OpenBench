@@ -205,6 +205,100 @@ those lines. The position does not use that number, and
 </ul>
 </details>
 
+<details id="query-types">
+<summary>The reply as TypeScript types</summary>
+<pre style="overflow-x:auto;font-size:.8rem"><code>type Status = "UNKNOWN" | "WHITE_WIN" | "BLACK_WIN" | "DRAW";
+type Closure = "TERMINAL" | "TB" | "MATE_PV" | "MINIMAX" | "SOLVE";
+type Trust = "VERIFIED" | "PROVARI" | "ANDOR" | "TB_LINE" | "ENGINE"
+           | "DISPUTED" | "UNCLASSIFIED" | "UNPROVEN";
+type Uci = string;    // "g1f3", "a7a8q"
+type Score = number;  // centipawns, higher is better for the side to move
+
+interface Position {
+  fen: string;
+  key: string;                 // 64 hex characters
+  status: Status;
+  closure: Closure | null;     // null while the position is open
+  score: Score | null;         // the best known value
+  point: Score | null;         // its own engine eval
+  backed_plies: number;
+  best_move: Uci | null;
+  tier: "PRACTICAL";
+  trust: Trust;
+  history_scope: "COUNTERS_AND_REPETITION_IGNORED";
+  visits: number;
+  nodes: number;
+  entropy_bits: number | null;
+  entropy_estimate: boolean;
+  moves: Move[];               // best first
+  analysis: Analysis | null;
+  opening?: string | null;     // both only with opening=1
+  opening_named_by?: string | null;
+}
+
+interface Move {
+  uci: Uci;
+  status: Status;              // of the position after the move
+  closure: Closure | null;
+  score: Score | null;         // null: nothing is known yet
+  point: Score | null;
+  mate: number | null;         // moves to mate, negative when it loses
+  backed_plies: number;
+  node_backed_plies: number | null;
+  visits: number;
+  searched_nodes: number | null;
+  floor: boolean;              // true: the position does not use this score
+  borrowed: boolean;
+  repetition: boolean;
+  returns: boolean;
+  returns_line: Uci[] | null;
+  returns_exit: { index: number; uci: Uci; score: Score | null } | null;
+  entropy_bits: number | null;
+  entropy_estimate: boolean;
+}
+
+interface Analysis {
+  lines: Line[];
+  previous: Line[];
+  budget_nodes: number | null;
+  passes: Pass[];              // newest first, at most 6
+  passes_complete: boolean;
+  visits: number;
+  nodes: number;
+  seconds: number;
+}
+
+interface Line {
+  move: Uci;
+  cp: Score | null;
+  mate: number | null;
+  pv: Uci[];
+  pv_truncated: boolean;
+  raw?: string;                // the engine's own "info" line
+  depth?: number;              // these six are read from raw
+  seldepth?: number;
+  nodes?: number;
+  nps?: number;
+  time?: number;
+  hashfull?: number;
+}
+
+interface Pass {
+  budget: number;
+  lines: number;
+  eval_cp: number | null;      // for White, not for the side to move
+  move: Uci | null;
+  mate: number | null;         // for White too
+  restricted: boolean;
+  showcase: boolean;
+  at: string;                  // ISO 8601
+  depth?: number;
+  seldepth?: number;
+  nodes?: number;
+}</code></pre>
+<p>New fields can be added later, so ignore the ones you do not know.</p>
+</details>
+
 <h3 id="request">Request analysis</h3>
 <p><code>POST /atomicdb/api/request</code> takes exactly the path the explorer
 button takes: the same budget ladder, the same deduplication, the same queue
@@ -389,6 +483,49 @@ Send <code>moves</code> to have it listed under yours:</p>
 <li><code>503</code>: the database is busy (<code>refused</code> with a
   <code>Retry-After</code>).</li>
 </ul>
+
+<details id="request-types">
+<summary>The request and its reply as TypeScript types</summary>
+<pre style="overflow-x:auto;font-size:.8rem"><code>interface RequestForm {        // sent as an ordinary form, not as JSON
+  fen: string;
+  username?: string;
+  password?: string;
+  budget?: 128000000 | 512000000 | 2000000000 | 10000000000;
+  only_if_missing?: 1;
+  improve?: 1;
+  moves?: string;              // "g1f3,f7f6"
+  priority?: "low" | "normal";
+}
+
+type RequestReply = Refused | Answer;
+
+interface Refused {
+  status: "refused";
+  reason: string;
+}
+
+interface Answer {
+  status: "queued" | "already-queued" | "moved-to-front"
+        | "already-requested" | "already-solved" | "already-analyzed"
+        | "expanded" | "saturated" | "queue-full-account";
+  key: string;
+  fen: string;
+  seeded: boolean;
+  task: number | null;
+  budget_nodes: number | null;
+  task_state: "waiting" | "searching" | null;
+  priority: "low" | "normal" | null;
+  backed: boolean;
+  ahead?: number;
+  reason?: string;
+  message?: string;
+  completed_budget?: number;   // with "already-analyzed"
+  moves?: string;
+  moves_ignored?: string;
+}</code></pre>
+<p><code>expanded</code> and <code>saturated</code> also count what was
+queued below the position.</p>
+</details>
 
 <h3 id="request-children">Request every unanalysed move</h3>
 <p><code>POST /atomicdb/api/request-children</code> does in one call what the
