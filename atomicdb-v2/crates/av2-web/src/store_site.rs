@@ -2103,7 +2103,7 @@ mod tests {
         assert!(q.rows.is_empty());
         assert_eq!(
             q.backlog.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
-            ["lost-lines", "shallow", "clear-wins", "deep-wins", "best-line"]
+            ["lost-lines", "shallow", "clear-wins", "deep-wins", "best-line", "held-replies"]
         );
         assert!(q.backlog.iter().all(|b| b.open == 0 && !b.fully_adopted));
         let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());

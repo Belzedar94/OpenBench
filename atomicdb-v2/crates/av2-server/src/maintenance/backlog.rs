@@ -206,6 +206,10 @@ impl RefillIo for CtxIo<'_> {
         self.ctx.host.read(&mut |g| f(&GraphEnv { graph: g, priority: prio, trusted: None }));
     }
 
+    fn graph(&mut self, f: &mut dyn FnMut(&dyn av2_model::GraphRead)) {
+        self.ctx.host.read(f);
+    }
+
     fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String> {
         match self.history {
             Some(h) => h(floor, cursor),

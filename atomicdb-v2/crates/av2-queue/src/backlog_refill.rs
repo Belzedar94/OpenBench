@@ -21,6 +21,9 @@
 //! 4. **the deep scan** (`load-deep-wins` without `--tree`): the same walk;
 //!    the finds are kept and loaded when the lap reaches its floor, ordered by
 //!    [`order_deep_wins`] (highest value first), as v1 loaded at the end.
+//! 5. **the held list** (v2 only, [`crate::held`]): the walk down White's
+//!    best moves, once per `held_every` (a day), and the changes it makes to
+//!    the list.  It starts over if the run is stopped before its end.
 //!
 //! # Laps (the scans' cursors)
 //!
@@ -46,8 +49,10 @@
 use crate::backlog::{CLEAR_WINS, DEEP_WINS, SHALLOW};
 use crate::backlog_load::*;
 use crate::env::QueueEnv;
+use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldWalk, held_step};
 use crate::history_walk::HistoryRow;
 use crate::{Input, Ms, Output, QueueState};
+use av2_model::GraphRead;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -60,6 +65,9 @@ pub trait RefillIo {
     /// `f` over the committed graph.  `f` may run more than once (a seqlock
     /// retry) and must be short: one chunk or one step.
     fn read(&mut self, f: &mut dyn FnMut(&dyn QueueEnv));
+    /// The same over the graph itself; not called where there is none (the
+    /// `held` walk is then skipped).
+    fn graph(&mut self, _f: &mut dyn FnMut(&dyn GraphRead)) {}
     /// COMPLETED task rows with `floor <= id < cursor` the queue may have
     /// folded out of memory (the projection).
     fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String>;
@@ -98,6 +106,10 @@ pub struct RefillConfig {
     pub deep: bool,
     /// v1 `load-deep-wins --below-mate`.
     pub below_mate: bool,
+    /// Milliseconds between two walks of the `held` list; 0 = off.
+    pub held_every: Ms,
+    /// Where the `held` walk starts; `None` = the start position.
+    pub held_root: Option<u64>,
     /// Read only: count what would be written, send nothing (v1 `--dry-run`).
     /// The caller runs it on a copy of the state and drops it.
     pub dry_run: bool,
@@ -115,6 +127,8 @@ impl Default for RefillConfig {
             shallow: true,
             deep: true,
             below_mate: false,
+            held_every: 86_400_000,
+            held_root: None,
             dry_run: false,
         }
     }
@@ -188,6 +202,9 @@ pub struct RefillState {
     /// How far into the current sweep list a cut-short load got.
     #[serde(default)]
     pub clear_wins_at: usize,
+    /// When the last finished walk of the `held` list began.
+    #[serde(default)]
+    pub held_at: Ms,
     #[serde(default)]
     pub runs: u64,
 }
@@ -217,6 +234,13 @@ pub struct RefillReport {
     pub deep_pending: usize,
     pub deep_cursor: u64,
     pub deep_laps: u64,
+    /// The `held` list: positions walked, held positions, the searches that
+    /// free them, rows opened or moved, rows dropped.
+    pub held_walked: usize,
+    pub held_positions: usize,
+    pub held_listed: usize,
+    pub held_written: usize,
+    pub held_gone: usize,
     /// Rows written (or that would be).
     pub written: usize,
     /// Why the run stopped early (`cap`, a hold), if it did.
@@ -431,9 +455,68 @@ impl Run<'_> {
         self.rep.deep_laps = state.deep.laps;
         Ok(())
     }
+
+    fn held(&mut self, q: &QueueState, state: &mut RefillState) -> Result<(), String> {
+        if !self.cfg.dry_run && self.now < state.held_at.saturating_add(self.cfg.held_every) {
+            return Ok(());
+        }
+        let mut root = self.cfg.held_root;
+        if root.is_none() {
+            let start = av2_model::key::Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint();
+            self.io.graph(&mut |g| root = g.lookup(&start).map(|id| id.0));
+        }
+        let Some(root) = root else { return Ok(()) };
+        let mut walk = HeldWalk::new(root, HELD_MAX_POSITIONS);
+        loop {
+            if !self.cfg.dry_run
+                && let Some(why) = self.io.hold()
+            {
+                self.rep.stopped = Some(why);
+                return Ok(());
+            }
+            let batch = walk.batch(HELD_BATCH);
+            if batch.is_empty() {
+                break;
+            }
+            let mut step = None;
+            self.io.graph(&mut |g| step = Some(held_step(g, &batch)));
+            let Some(step) = step else { return Ok(()) };
+            walk.absorb(step);
+        }
+        self.rep.held_walked = walk.positions();
+        self.rep.held_positions = walk.held;
+        let complete = walk.complete();
+        let found = walk.into_rows();
+        self.rep.held_listed = found.len();
+        let (rows, mut gone) = q.held_changes(&found);
+        if !complete {
+            // What a cut walk did not meet may still be needed.
+            gone.clear();
+        }
+        let size = self.cfg.chunk.max(1);
+        let parts = rows.chunks(size).map(|r| (r.to_vec(), Vec::new())).chain(gone.chunks(size).map(|g| (Vec::new(), g.to_vec())));
+        for (rows, gone) in parts {
+            if let Gate::Stop = self.gate() {
+                return Ok(());
+            }
+            let (opened, dropped) = if self.cfg.dry_run {
+                (rows.len(), gone.len())
+            } else {
+                match self.io.submit(Input::BacklogHeld { now: self.now, rows, gone })? {
+                    Output::Tiered { opened, dropped, .. } => (opened, dropped),
+                    o => return Err(format!("held: unexpected output {o:?}")),
+                }
+            };
+            self.rep.held_written += opened;
+            self.rep.held_gone += dropped;
+            self.rep.written += opened + dropped;
+        }
+        state.held_at = self.now;
+        Ok(())
+    }
 }
 
-/// One refill run: tier, the sweep's list, the shallow scan, the deep scan
+/// One refill run: tier, the sweep's list, the two scans, the `held` list
 /// (module doc).  `state` is updated in place; with `dry_run` the caller
 /// gives a copy and drops it.
 pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -> Result<RefillReport, String> {
@@ -451,6 +534,9 @@ pub fn run(cfg: &RefillConfig, state: &mut RefillState, io: &mut dyn RefillIo) -
     }
     if cfg.deep {
         r.deep(&q, state)?;
+    }
+    if cfg.held_every > 0 {
+        r.held(&q, state)?;
     }
     state.runs += 1;
     Ok(r.rep)

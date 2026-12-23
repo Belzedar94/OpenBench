@@ -512,7 +512,8 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
 /// `--maint-backlog-max-writes` (50,000) rows and `--maint-backlog-scan-steps`
 /// (5,000) steps per scan per run, no input inside `--maint-backlog-quiet`
 /// (`04:30-07:15` UTC, or `off`); `--maint-backlog-below-mate` is v1's
-/// `load-deep-wins --below-mate`.  With it on, `POST /admin/backlog-refill`
+/// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
+/// 0 = off) is how often the list of unsearched replies is made again.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
@@ -610,6 +611,7 @@ fn start_maintenance(
                 max_writes: arg("--maint-backlog-max-writes").and_then(|v| v.parse().ok()).unwrap_or(d.max_writes),
                 scan_steps: arg("--maint-backlog-scan-steps").and_then(|v| v.parse().ok()).unwrap_or(d.scan_steps),
                 below_mate: flag("--maint-backlog-below-mate"),
+                held_every: arg("--maint-backlog-held-every-secs").and_then(|v| v.parse::<i64>().ok()).map_or(d.held_every, |s| s * 1000),
                 ..d
             },
             quiet,

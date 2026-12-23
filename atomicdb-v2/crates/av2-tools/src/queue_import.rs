@@ -407,6 +407,7 @@ pub fn build(
                 adopted_at: r.t("adopted_at")?,
                 task: r.opt_u("task_id")?,
                 added: r.t("added")?.unwrap_or(0),
+                rank: 0,
             });
             Ok(())
         })?;

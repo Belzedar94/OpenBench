@@ -150,6 +150,7 @@ impl QueueState {
             Input::HistoryWalk { now, step } => Output::Made { count: self.history_walk_step(step, *now, env) },
             Input::BacklogLoadClearWins { now, rows } => self.backlog_load_clear_wins(rows, *now),
             Input::BacklogTier { moves, .. } => self.backlog_tier(moves),
+            Input::BacklogHeld { now, rows, gone } => self.backlog_held(rows, gone, *now),
             Input::ResetBacklogState { arm, .. } => {
                 self.reset_backlog_state(*arm);
                 Output::Ok
