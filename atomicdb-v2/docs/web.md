@@ -50,6 +50,7 @@ Abbreviations in the cache column:
 | `workers/` | `active_workers.workers_page` active_workers.py:378 | workers.html, _workers_rows | anon | cache_page(15) + VC | live `WorkerPing`, current leases, speeds, line labels | **ported** (step 4) |
 | `contributors/` | `contributors_page` l.6694 | contributors.html | anon | cache_page(30) + VC | `contributors.leaderboard` (today, 24 h, all time) | **ported** |
 | `clubs/`, `clubs/<slug>/` | `clubs_page` l.6714 | clubs.html | anon | cache_page(30) + VC | `contributors.present_clubs` | **ported** (step 4) |
+| `proofs/`, `proofs/<user>/` | none (v2 only, 23-Dec-2026) | none | anon (a discreet account's own page: the account) | page cache | `PROVARI_ACCEPTED` / `PROVARI_REJECTED` events (50 rows) | new |
 | `milestones/` | `milestones_page` l.6731 | milestones.html | anon | cache_page(15) + VC | `DBEvent` feed (12 rows) | **ported** (step 2) |
 | `campaigns/` | `campaigns` l.8959 | campaigns.html | anon (staff buttons) | none | waiting `Campaign`s, reach, root pn/dn | **ported** (step 2; staff buttons step 8) |
 | `docs/`, `docs/<slug>/` | `docs`, `docs_page` l.10094 | docs.html, docs/*.html | anon | cache_page(30) + VC | constants only | **ported** (step 2: v1 bodies extracted by `pages/docs/extract.py`) |

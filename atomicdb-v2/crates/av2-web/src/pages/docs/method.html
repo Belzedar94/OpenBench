@@ -79,10 +79,14 @@ proof is correct, the position closes, and the page shows the largest number
 of moves to mate. A proof that ends in the tablebases closes the position
 without a number of moves. If the proof is not correct, the page tells you
 why, and nothing changes.</p>
+<p>The page <a href="/atomicdb/proofs/">Uploaded proofs</a> lists the latest
+ones, accepted and rejected. Your profile links to your own. If "Discreet
+requests" is on in your settings, the list does not show your name.</p>
 <ul>
 <li>The file can have at most 4 MB and 20 million positions.</li>
-<li>You can upload 20 proofs an hour, one at a time. A trusted account can
-  upload 100 an hour.</li>
+<li>The server spends at most 10 minutes an hour on your proofs, one at a
+  time. For a trusted account it is 40 minutes. The check of a small proof
+  takes about a second.</li>
 <li>Scripts can use <a href="/atomicdb/docs/api/#proof">the API</a>.</li>
 </ul>
 

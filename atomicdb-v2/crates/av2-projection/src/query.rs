@@ -1106,6 +1106,30 @@ impl MetaReader {
         })
     }
 
+    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`),
+    /// newest first; of one account, or of everybody.
+    pub fn proof_uploads(&self, account: Option<&str>, limit: usize) -> Result<Vec<Event>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                 AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1) ORDER BY ts DESC, id DESC LIMIT ?2",
+            )?
+            .query_map(params![account, limit as i64], event_row)?
+            .collect()
+        })
+    }
+
+    /// How many proofs an account uploaded: `(accepted, all)`.
+    pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT COALESCE(SUM(kind = 'PROVARI_ACCEPTED'), 0), COUNT(*) FROM db_event
+                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND json_extract(payload, '$.account') = ?1",
+            )?
+            .query_row([account], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+        })
+    }
+
     pub fn provenance(&self, key: &str) -> Result<Option<Provenance>> {
         self.with(|c| {
             c.prepare_cached(
