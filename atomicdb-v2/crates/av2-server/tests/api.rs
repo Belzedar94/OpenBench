@@ -592,15 +592,15 @@ fn shown_evals_change_the_answers_and_not_the_store() {
         post("submit", &[("machine", "m1"), ("task_id", &id), ("lease_token", token), ("nodes", "128000000"), ("lines", &lines)]);
     assert_eq!(status, 200, "{v}");
     let stored = s.svc.reader();
-    let of_root = || stored.read(|v| v.core(PosId(0)));
-    for _ in 0..200 {
-        if of_root().eval_cp == 60 {
-            break;
-        }
+    // The start position is the only one with this search.
+    let find = || stored.read(|v| (0..v.len()).find(|&i| v.core(PosId(i)).eval_cp == 60));
+    let root = (0..200).find_map(|_| {
         std::thread::sleep(Duration::from_millis(50));
-    }
+        find()
+    });
+    let root = root.expect("the search never landed");
+    let of_root = || stored.read(|v| v.core(PosId(root)));
     let kept = of_root();
-    assert_eq!(kept.eval_cp, 60);
     let mut score = || {
         let q = Request {
             method: "GET".into(),
@@ -622,7 +622,7 @@ fn shown_evals_change_the_answers_and_not_the_store() {
     });
     assert_eq!(score(), (Some(60), Some("g1f3".into())));
     // Another eval in the file: the answer moves, the store does not.
-    file.put(0, Some(Entry { eval: 777, mv: av2_model::Move::parse("e2e4").unwrap(), plies: 3 }));
+    file.put(root, Some(Entry { eval: 777, mv: av2_model::Move::parse("e2e4").unwrap(), plies: 3 }));
     assert_eq!(score(), (Some(777), Some("e2e4".into())));
     let after = of_root();
     assert_eq!((after.backed_eval, after.backed_move, after.backed_plies), (kept.backed_eval, kept.backed_move, kept.backed_plies));
