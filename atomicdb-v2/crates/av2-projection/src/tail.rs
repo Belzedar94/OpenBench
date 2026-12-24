@@ -74,6 +74,8 @@ pub struct LogTail {
     store: PathBuf,
     archive: PathBuf,
     cursor: Option<Cursor>,
+    /// Deliver the redo records instead of the facts.
+    redo: bool,
     /// Bytes of segment data read (for the benchmark).
     pub bytes_read: u64,
 }
@@ -87,7 +89,13 @@ impl LogTail {
 
     /// A store configured with `Archive::FactsIn(dir)`.
     pub fn with_archive(store_dir: &Path, archive_dir: &Path) -> LogTail {
-        LogTail { store: store_dir.to_path_buf(), archive: archive_dir.to_path_buf(), cursor: None, bytes_read: 0 }
+        LogTail { store: store_dir.to_path_buf(), archive: archive_dir.to_path_buf(), cursor: None, redo: false, bytes_read: 0 }
+    }
+
+    /// The redo records of the live segments (the archive keeps none): the
+    /// callback gets them in place of the facts.
+    pub fn redo(store_dir: &Path) -> LogTail {
+        LogTail { redo: true, ..LogTail::with_archive(store_dir, &store_dir.join("no-archive")) }
     }
 
     fn segments(&self) -> io::Result<Vec<SegFile>> {
@@ -238,7 +246,7 @@ impl LogTail {
             if fr.seq != *want {
                 return Err(ReadErr::Tail(TailError::OutOfOrder { want: *want, got: fr.seq, path: path.to_path_buf() }));
             }
-            f(fr.seq, fr.facts).map_err(ReadErr::Cb)?;
+            f(fr.seq, if self.redo { fr.redo } else { fr.facts }).map_err(ReadErr::Cb)?;
             *delivered += 1;
             *want += 1;
             pos = next_pos;

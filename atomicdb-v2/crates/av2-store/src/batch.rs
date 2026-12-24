@@ -184,7 +184,7 @@ impl Batch {
 
     #[inline]
     fn view(&self) -> View<'_> {
-        View { maps: &self.maps, shard_bits: self.shard_bits }
+        View { maps: &self.maps, shard_bits: self.shard_bits, shown: None }
     }
 
     /// True when the batch changes nothing (a frame is still logged if the
@@ -233,7 +233,7 @@ impl Batch {
 
     /// Turn the batch into a frame body for sequence number `seq`.
     pub(crate) fn finalize(&self, seq: u64, facts: &[u8]) -> Result<Finalized, GraphError> {
-        let v = View { maps: &self.maps, shard_bits: self.shard_bits };
+        let v = View { maps: &self.maps, shard_bits: self.shard_bits, shown: None };
         if self.prev.is_some() || v.counter(C_POSITIONS) != self.n0 {
             return Err(GraphError::Store("batch finalized before the batch it was built on was applied".into()));
         }

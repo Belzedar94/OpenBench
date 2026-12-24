@@ -259,6 +259,7 @@ pub struct Store {
 #[derive(Clone)]
 pub struct Reader {
     sh: Arc<Shared>,
+    shown: Option<Arc<crate::shown::Shown>>,
 }
 
 fn graph_dir(dir: &Path) -> PathBuf {
@@ -1032,7 +1033,7 @@ impl Store {
     }
 
     pub fn reader(&self) -> Reader {
-        Reader { sh: self.sh.clone() }
+        Reader { sh: self.sh.clone(), shown: None }
     }
 
     /// Commit `batch` with the encoded `facts` as the next frame.  Returns its
@@ -1439,6 +1440,13 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
 }
 
 impl Reader {
+    /// This reader with the evals of `shown` in place of the stored ones: for
+    /// pages and answers, never for the rules or a job that writes.
+    pub fn showing(mut self, shown: Option<Arc<crate::shown::Shown>>) -> Reader {
+        self.shown = shown;
+        self
+    }
+
     /// Run `f` on a consistent snapshot of the committed graph.  `f` may run
     /// more than once (if a batch was applied meanwhile) and must not have
     /// side effects other than building its result.  Keep `f` short: one
@@ -1448,7 +1456,7 @@ impl Reader {
         loop {
             let e = self.sh.wait_even();
             let maps = self.sh.maps.load();
-            let r = f(&View::new(&maps));
+            let r = f(&View { shown: self.shown.as_deref(), ..View::new(&maps) });
             std::sync::atomic::fence(Ordering::Acquire);
             if self.sh.epoch.load(Ordering::Acquire) == e {
                 return r;
@@ -1472,7 +1480,7 @@ impl Reader {
         let e = self.sh.wait_even();
         // A full `Arc`: `f` may hold it for minutes.
         let maps = self.sh.maps.load_full();
-        let r = f(&View::new(&maps));
+        let r = f(&View { shown: self.shown.as_deref(), ..View::new(&maps) });
         std::sync::atomic::fence(Ordering::Acquire);
         let consistent = self.sh.epoch.load(Ordering::Acquire) == e;
         (r, consistent)
