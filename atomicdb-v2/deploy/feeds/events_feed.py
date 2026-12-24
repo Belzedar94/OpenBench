@@ -175,9 +175,20 @@ def opening_values():
     return out, solved
 
 
-def opening_records(values, sealed):
-    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'last'}}``, ``rose``
-    is ``[(name, value, old best, key)]``.
+# The records without a date of their own are from the first day.
+OPENINGS_FROM = '2026-12-24'
+
+
+def short_day(iso):
+    """`2026-12-24` as `24 Dec`."""
+    d = datetime.strptime(iso, '%Y-%m-%d')
+    return '%d %s' % (d.day, d.strftime('%b'))
+
+
+def opening_records(values, sealed, today):
+    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'last'}}``,
+    ``at`` the day of the best; ``rose`` is ``[(name, value, old best, its day,
+    key)]``.
 
     An opening is sealed at its value the first time it is seen.  After that a
     value counts once two runs in a row (15 minutes apart) are at least
@@ -188,14 +199,14 @@ def opening_records(values, sealed):
     for name, (value, key) in values.items():
         was = sealed.get(name)
         if was is None:
-            new[name] = {'best': value, 'last': value}
+            new[name] = {'best': value, 'at': today, 'last': value}
             continue
         held = min(value, was['last'])
-        best = was['best']
+        best, at = was['best'], was.get('at', OPENINGS_FROM)
         if held >= best + OPENING_STEP:
-            rose.append((name, held, best, key))
-            best = held
-        new[name] = {'best': best, 'last': value}
+            rose.append((name, held, best, at, key))
+            best, at = held, today
+        new[name] = {'best': best, 'at': at, 'last': value}
     return new, rose
 
 
@@ -311,7 +322,8 @@ def main():
     # the rest of the feed.
     try:
         values, solved = opening_values()
-        sealed, rose = opening_records(values, state.get('openings', {}))
+        today = utc(now).strftime('%Y-%m-%d')
+        sealed, rose = opening_records(values, state.get('openings', {}), today)
         # A solved one leaves the list; section 1 announces it by its name
         # when the position has one.
         for name, (status, key) in solved.items():
@@ -325,17 +337,17 @@ def main():
                 budget -= 1
             del sealed[name]
         if rose and budget > 0:
-            lines = ['[%s](%s): **%s**, up from %s'
-                     % (name, explore(key), m.value_text(value),
-                        m.value_text(old))
-                     for name, value, old, key in rose]
+            lines = ['[%s](%s): %s (%s) \u2192 **%s** (%s)'
+                     % (name, explore(key), m.value_text(old), short_day(at),
+                        m.value_text(value), short_day(today))
+                     for name, value, old, at, key in rose]
             send('record', 'New opening record%s'
                  % ('s' if len(rose) > 1 else ''),
-                 '\n'.join(lines) + '\nRecords count since 24 December.')
+                 '\n'.join(lines))
             budget -= 1
         else:
-            for name, _, old, _ in rose:       # the next run announces them
-                sealed[name]['best'] = old
+            for name, _, old, at, _ in rose:   # the next run announces them
+                sealed[name].update(best=old, at=at)
         state['openings'] = sealed
     except Exception as exc:
         print('aperturas: error %r' % (exc,))
