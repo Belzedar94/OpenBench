@@ -19,7 +19,7 @@ use av2_store::layout::F_CORE;
 use av2_store::mapped::Maps;
 use av2_store::shown::Shown;
 use av2_store::view::View;
-use av2_tools::minimax::{Live, NONE, load_ready};
+use av2_tools::minimax::{Live, NONE, around, load_ready};
 use av2_tools::{Args, die, emit};
 use serde_json::json;
 use std::cell::RefCell;
@@ -361,18 +361,38 @@ fn main() {
                 std::thread::sleep(QUIET);
                 since.extend(frames);
             }
-            if !since.is_empty() {
+            let (mut later, mut missed) = (0, Vec::new());
+            if let Some(last) = since.iter().map(|f| f.0).max() {
                 // Both read the same state of whatever was written meanwhile.
                 let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
                 let still = Still::new(&maps);
                 take(&mut live, &still, &since, file, &mut Cost::default());
                 take(&mut new, &still, &since, None, &mut Cost::default());
+                // The writer goes on, so some positions around these hold a
+                // frame after `last`, and the two trees do not read the same
+                // ones: now both read all of them.  One with other data than
+                // this tree has, and nothing later in it, is a change missed.
+                let ids = around(&still, since.iter().flat_map(|f| f.1.iter().copied()));
+                for id in live.stale(&still, &ids) {
+                    let mut es = Vec::new();
+                    still.children(PosId(id), &mut es);
+                    let newest = es.iter().map(|e| still.core(e.child).version).chain([still.core(PosId(id)).version]).max();
+                    if newest > Some(last) {
+                        later += 1;
+                    } else {
+                        missed.push(id);
+                    }
+                }
+                let all = [(last, ids)];
+                take(&mut live, &still, &all, file, &mut Cost::default());
+                take(&mut new, &still, &all, None, &mut Cost::default());
             }
             let (x, y) = (live.apart(&new), new.apart(&live));
             emit(
                 &out,
                 &json!({"stage": "compared", "hours": age(), "positions": y[0], "other_value": x[2], "other_data": x[3],
-                    "which": live.differences(&new, 10),
+                    "which": live.differences(&new, 10), "missed": missed.len(), "which_missed": &missed[..missed.len().min(10)],
+                    "with_a_later_frame": later,
                     "only_here_only_there": [x[1], y[1]], "wrong_here": live.check(), "wrong_there": new.check(),
                     "wrong_in_file": file.map(|f| new.wrong_in(|id| f.get(id))),
                     "root_here_there": [at(&live), at(&new)], "groups_here_there": [live.members.len(), new.members.len()],

@@ -443,6 +443,27 @@ pub fn load_ready(v: &impl GraphRead) -> Tree {
     t
 }
 
+/// `ids`, their parents, and the parents of each of these that is not a node:
+/// whatever two trees may read again for `ids`.  Which positions one of them
+/// reads depends on what it holds: a position proven since it was read is
+/// still a node of the older tree, so only the newer one reads its parents.
+/// Two trees that read all of these from the same graph hold the same there.
+pub fn around(g: &impl GraphRead, ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let mut all: BTreeSet<u64> = ids.into_iter().collect();
+    let mut todo: Vec<u64> = all.iter().copied().collect();
+    let mut ps = Vec::new();
+    while let Some(id) = todo.pop() {
+        ps.clear();
+        g.parents(PosId(id), &mut ps);
+        for p in &ps {
+            if all.insert(p.0) && !is_node(&g.core(*p)) {
+                todo.push(p.0);
+            }
+        }
+    }
+    all.into_iter().collect()
+}
+
 /// The values kept exact one change at a time (jean, 24-Dec-2026), with
 /// [`Way::Defaults`].  The positions that reach each other form a group; the
 /// groups have an order, children first.  A change works out its own group
@@ -829,6 +850,20 @@ impl Live {
         (0..val.len()).filter(|&i| val[i] != self.val[i] || inf[i] != self.inf[i]).count()
     }
 
+    /// Those of `ids` that the graph now holds with other data than this tree.
+    pub fn stale(&self, g: &impl GraphRead, ids: &[u64]) -> Vec<u64> {
+        let old = |id: u64| self.t.node(id).filter(|&i| !self.t.nodes[i].closed || g.core(PosId(id)).is_open());
+        let differs = |id: u64, i: usize| {
+            let (mut n, edges) = read(&self.t, g, id);
+            // The last line is read at the start only where it is needed.
+            if self.t.nodes[i].bound == NONE {
+                n.bound = NONE;
+            }
+            !self.t.nodes[i].same(&n) || self.t.edges_of(i) != edges
+        };
+        ids.iter().copied().filter(|&id| old(id).is_some_and(|i| differs(id, i))).collect()
+    }
+
     /// Up to `most` positions with another value or other data, and both.
     pub fn differences(&self, other: &Live, most: usize) -> Vec<String> {
         let of = |l: &Live, i: usize| {
@@ -1096,6 +1131,54 @@ mod tests {
             (true, 1, NONE, &[5], &[]),
         ]);
         assert_eq!(t.cycles(&t.informed(Way::Plain), &|_| true), [1, 3, 3]);
+    }
+
+    /// Two trees that read the positions of one batch again may read different
+    /// ones, and see a later batch in some: no change was missed.
+    #[test]
+    fn two_trees_are_compared_on_the_same_positions() {
+        use av2_model::record::{Closure, F_EXPANDED, Proof};
+        use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status};
+        let mut g = av2_store::mem::MemGraph::new();
+        // 0 leads to 1 (expanded) and 2; 3 leads to 4.
+        for (id, eval_cp) in [10, 20, 324, 40, 50].into_iter().enumerate() {
+            g.create(Fingerprint([id as u8; 12]), None, Core { eval_cp, ..Core::default() }).unwrap();
+        }
+        for (p, children) in [(0, vec![1, 2]), (1, vec![2]), (3, vec![4])] {
+            let mut c = g.core(PosId(p));
+            c.set_flag(F_EXPANDED, true);
+            g.put_core(PosId(p), c).unwrap();
+            let es: Vec<Edge> = children.iter().map(|&c| Edge { child: PosId(c), mv: Move(c as u16) }).collect();
+            g.set_children(PosId(p), &es).unwrap();
+        }
+        let search = |g: &mut av2_store::mem::MemGraph, id: u64, eval_cp: i16| {
+            let c = Core { eval_cp, ..g.core(PosId(id)) };
+            g.put_core(PosId(id), c).unwrap();
+        };
+        let mut live = Live::new(load_ready(&g));
+        let mut c = g.core(PosId(1));
+        c.set_status(Status::BlackWin, Closure::Minimax, Proof::None);
+        g.put_core(PosId(1), c).unwrap();
+        live.refresh(&g, &[1]);
+        let mut new = Live::new(load_ready(&g));
+        assert_eq!(live.apart(&new)[1..], [0, 0, 0]);
+        // A later batch, seen while both read position 1 again.
+        search(&mut g, 2, 328);
+        live.refresh(&g, &[1]);
+        new.refresh(&g, &[1]);
+        assert_eq!(live.apart(&new)[1..], [0, 1, 0], "only the newer one read 0 again");
+        let ids = around(&g, [1]);
+        assert_eq!(ids, [0, 1]);
+        assert_eq!(live.stale(&g, &ids), [0]);
+        live.refresh(&g, &ids);
+        new.refresh(&g, &ids);
+        assert_eq!((live.apart(&new)[1..].to_vec(), live.stale(&g, &ids)), (vec![0, 0, 0], vec![]));
+        // A change that one of them really missed still shows.
+        search(&mut g, 4, 60);
+        let new = Live::new(load_ready(&g));
+        live.refresh(&g, &around(&g, [1]));
+        assert_eq!(live.apart(&new)[1..], [0, 1, 0]);
+        assert_eq!(live.stale(&g, &[0, 1, 3]), [3]);
     }
 
     /// Small random graphs full of cycles: after every batch (searches, first
