@@ -139,6 +139,29 @@ impl T {
             Some(av2_model::Key::of_canonical_fen(&av2_model::GraphRead::fen(g, e.child)?).to_hex())
         })
     }
+    /// One search of 128M nodes lands on a position, with a single line.
+    fn land(&self, key: &str, mv: &str, eval: i64) {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        let input = self.st.reader.read(|g| {
+            let id = av2_model::GraphRead::lookup(g, &k.fingerprint()).unwrap();
+            let search = av2_landing::Search {
+                lines: vec![serde_json::json!({"move": mv, "eval_cp": eval, "pv": [mv]})],
+                nodes: 128_000_000,
+                elapsed: 1.0,
+                ..Default::default()
+            };
+            let ctx = av2_landing::PrepareCtx {
+                tables: None,
+                trusted: false,
+                submitter_trusted_beyond_tables: false,
+                budget: av2_landing::ProofBudget::Recorded(Default::default()),
+                recorded_tb: None,
+                now: 3_000_000,
+            };
+            av2_landing::prepare(g, id, &search, &Default::default(), &ctx).unwrap()
+        });
+        self.st.write(av2_server::pipeline::PipelineInput::Search(Box::new(input))).map_err(|_| "busy").unwrap();
+    }
     /// Seed the start position through the position box.
     fn start(&self) -> String {
         let r = self.send(&post("/atomicdb/fen/", &[("fen", START)], None));
@@ -505,6 +528,49 @@ fn the_multi_select_on_a_solved_position() {
     let end = t.edge(&key, "a1g7").unwrap();
     let r = t.send(&post(&format!("/atomicdb/request-moves/{end}/"), &[("moves", "h8g8"), ("solved", "1")], Some("ana-session")));
     assert_eq!(text(&r), r#"{"status": "already-solved"}"#);
+}
+
+/// "Replies down the line" (seaside_cliff, 24-Dec-2026): the Black replies
+/// nobody has searched on the way down a backed line, then the page's own
+/// `request-moves/` calls for them.
+#[test]
+fn the_replies_down_a_line() {
+    let t = server();
+    let e4 = t.walk(&["e2e4"]);
+    let start = T::key_of(START);
+    let path = format!("/atomicdb/line-replies/{start}/");
+    let signed = |query: &[(&str, &str)]| {
+        let mut r = get(&path, query);
+        r.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+        t.send(&r)
+    };
+    let r = t.send(&get(&path, &[("moves", "e2e4")]));
+    assert_eq!((r.status, text(&r)), (403, r#"{"status": "login-required"}"#.to_string()));
+    let r = signed(&[]);
+    assert_eq!((r.status, text(&r)), (400, r#"{"status": "no-moves"}"#.to_string()));
+    // No value came up to e4 yet, and d4 is not in the tree: nothing.
+    let r = signed(&[("moves", "e2e4,d2d4"), ("play", "")]);
+    assert_eq!(text(&r), r#"{"status": "ok", "replies": 0, "waiting": 0, "more": false, "positions": []}"#);
+    // A search of e4 e5 gives e4 its value: e4 is on the way down.
+    t.walk(&["e2e4", "e7e5"]);
+    let e5 = t.edge(&e4, "e7e5").unwrap();
+    t.land(&e5, "g1f3", 150);
+    // d5 already waits in the queue, c5 is in the tree without a search.
+    let moves = format!("/atomicdb/request-moves/{e4}/");
+    let r = t.send(&post(&moves, &[("moves", "d7d5")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"queued": 1}));
+    assert_eq!(t.live_tasks(&t.edge(&e4, "d7d5").unwrap()).len(), 1);
+    t.send(&post(&moves, &[("moves", "c7c5"), ("search", "0")], Some("ana-session")));
+    let v = body(&signed(&[("moves", "e2e4"), ("play", "")]));
+    assert_eq!((v["replies"].as_i64(), v["waiting"].as_i64()), (Some(18), Some(1)), "{v}");
+    let positions = v["positions"].as_array().unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!((positions[0]["key"].as_str(), positions[0]["route"].as_str()), (Some(e4.as_str()), Some("e2e4")));
+    let list: Vec<&str> = positions[0]["moves"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+    assert!(list.contains(&"c7c5") && !list.contains(&"e7e5") && !list.contains(&"d7d5"), "{list:?}");
+    // The second click: all of them enter the queue.
+    let r = t.send(&post(&moves, &[("moves", &list.join(",")), ("route", "e2e4")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"queued": 18}), "{}", text(&r));
 }
 
 /// "Add all replies" (jean_heibig, 22-Dec-2026): `search=0` puts the moves

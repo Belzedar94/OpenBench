@@ -327,9 +327,12 @@ window.atomicdbExploreInit = function () {
             if (window.atomicdbNavigate) { window.atomicdbNavigate(cell.parentNode.href); } else { window.location.href = cell.parentNode.href; }
             break;
           }
+          case 'u':
+          case 'U':   // "Request N unanalysed" (seaside_cliff, 24-Dec-2026)
           case 'q':
           case 'Q': {
-            const request = document.getElementById('reqbtn');
+            const request = document.getElementById(
+              /u/i.test(event.key) ? 'allbtn' : 'reqbtn');
             if (!request || request.disabled) { return; }
             request.click();
             break;
