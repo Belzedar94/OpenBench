@@ -30,6 +30,9 @@
 //! move has a number.  A position none of whose moves has a number is worth
 //! its own search.
 //!
+//! **Incremental** (`--incremental`): `Defaults`, kept exact one change at a
+//! time, checked against the whole calculation (module `Live`).
+//!
 //! Cycles are solved exactly: the least and the greatest solution of the
 //! minimax equations (an endless game counts as lost, then as won, for
 //! White); the value is the middle one of the two and 0.
@@ -43,7 +46,8 @@ use av2_store::mapped::Maps;
 use av2_store::view::View;
 use av2_tools::{Args, die, emit};
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
 
 const NONE: i16 = i16::MIN;
@@ -217,6 +221,57 @@ impl Tree {
             }
         }
         (low, [a, b, depend, drawn, plus, hollow, raised[0], raised[1], raised[2]])
+    }
+
+    /// The groups of positions that reach each other by any move: the group of
+    /// each node, named by a member; by that member, its place in an order
+    /// with the children first; and the members of the groups of two or more.
+    fn groups(&self) -> (Vec<u32>, Vec<u32>, HashMap<u32, Vec<u32>>) {
+        const NEW: u32 = u32::MAX;
+        let n = self.nodes.len();
+        let (mut index, mut low, mut comp, mut ord) = (vec![NEW; n], vec![0u32; n], vec![NEW; n], vec![0u32; n]);
+        let (mut stack, mut work, mut next, mut done) = (Vec::<u32>::new(), Vec::new(), 0u32, 0u32);
+        let mut members = HashMap::new();
+        for root in 0..n {
+            if index[root] != NEW {
+                continue;
+            }
+            work.push((root, 0usize));
+            while let Some(&mut (i, ref mut at)) = work.last_mut() {
+                if *at == 0 {
+                    index[i] = next;
+                    low[i] = next;
+                    next += 1;
+                    stack.push(i as u32);
+                }
+                if let Some(e) = self.edges_of(i).get(*at) {
+                    *at += 1;
+                    let c = e.0 as usize;
+                    if index[c] == NEW {
+                        work.push((c, 0));
+                    } else if comp[c] == NEW {
+                        low[i] = low[i].min(index[c]);
+                    }
+                    continue;
+                }
+                work.pop();
+                if let Some(&(parent, _)) = work.last() {
+                    low[parent] = low[parent].min(low[i]);
+                }
+                if low[i] == index[i] {
+                    let at = stack.iter().rposition(|&x| x as usize == i).unwrap_or(0);
+                    let mut m = stack.split_off(at);
+                    m.iter().for_each(|&x| comp[x as usize] = i as u32);
+                    ord[i] = done;
+                    done += 1;
+                    if m.len() > 1 {
+                        m.sort_unstable();
+                        members.insert(i as u32, m);
+                    }
+                }
+            }
+        }
+        (comp, ord, members)
     }
 
     /// The cycles among the nodes `keep` holds: `[groups of positions that
@@ -598,6 +653,413 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
     );
 }
 
+/// `--incremental` (jean, 24-Dec-2026): the values kept exact one change at a
+/// time.  The positions that reach each other form a group; the groups have an
+/// order, children first.  A change works out its own group again, whole, and
+/// then the groups above it whose numbers moved.
+struct Live {
+    t: Tree,
+    inf: Vec<bool>,
+    val: Vec<i16>,
+    /// The group of a node, named by one of its members.
+    comp: Vec<u32>,
+    /// By that member: children have smaller numbers than their parents.
+    ord: Vec<u32>,
+    /// The groups of two or more.
+    members: HashMap<u32, Vec<u32>>,
+    /// The moves into a node: `(parent, edge)`, by `from[node]..from[node + 1]`.
+    up: Vec<(u32, u32)>,
+    from: Vec<u32>,
+    low: Vec<i16>,
+    high: Vec<i16>,
+    /// Positions worked out, and groups of two or more solved, by the last change.
+    looks: u64,
+    solved: u64,
+    largest: usize,
+}
+
+const WAY: Way = Way::Defaults;
+
+/// The moves into every node, before any edge is hidden.
+fn parents_of(t: &Tree) -> (Vec<(u32, u32)>, Vec<u32>) {
+    let mut from = vec![0u32; t.nodes.len() + 1];
+    for e in &t.edges {
+        from[e.0 as usize + 1] += 1;
+    }
+    for i in 1..from.len() {
+        from[i] += from[i - 1];
+    }
+    let (mut at, mut up) = (from.clone(), vec![(0, 0); t.edges.len()]);
+    let mut e = 0;
+    for i in 0..t.nodes.len() {
+        while e < t.nodes[i].end {
+            let c = t.edges[e as usize].0 as usize;
+            up[at[c] as usize] = (i as u32, e);
+            at[c] += 1;
+            e += 1;
+        }
+    }
+    (up, from)
+}
+
+impl Live {
+    fn new(t: Tree, up: Vec<(u32, u32)>, from: Vec<u32>) -> Live {
+        let inf = t.informed(WAY);
+        let (val, _) = t.solve(&inf, WAY);
+        let (comp, ord, members) = t.groups();
+        let n = val.len();
+        Live { t, inf, val, comp, ord, members, up, from, low: vec![0; n], high: vec![0; n], looks: 0, solved: 0, largest: 0 }
+    }
+
+    /// The parents of a node by the edges that are not hidden.
+    fn parents(&self, c: u32) -> impl Iterator<Item = u32> + '_ {
+        let r = self.from[c as usize] as usize..self.from[c as usize + 1] as usize;
+        self.up[r].iter().filter(move |x| self.t.edges[x.1 as usize].0 == c).map(|x| x.0)
+    }
+
+    fn group(&self, rep: u32) -> Vec<u32> {
+        self.members.get(&rep).cloned().unwrap_or_else(|| vec![rep])
+    }
+
+    /// Whether a new number for one move leaves the value of `p` as it is,
+    /// inside a cycle too: the move was worse than the value, and is not
+    /// better now.
+    fn idle(&self, p: usize, old: i16, new: i16) -> bool {
+        let v = self.val[p];
+        if !self.inf[p] || old == NONE || new == NONE {
+            return false;
+        }
+        if self.t.nodes[p].black { old > v && new >= v } else { old < v && new <= v }
+    }
+
+    /// Works out one group; the members that changed, with their old values.
+    fn work(&mut self, rep: u32) -> Vec<(u32, i16)> {
+        let m = self.group(rep);
+        self.looks += m.len() as u64;
+        if m.len() > 1 {
+            self.solved += 1;
+            self.largest = self.largest.max(m.len());
+        }
+        for &i in &m {
+            self.inf[i as usize] = self.t.nodes[i as usize].own != NONE;
+        }
+        loop {
+            let mut changed = false;
+            for &i in m.iter().rev() {
+                if !self.inf[i as usize] && self.t.stands(i as usize, &self.inf, WAY) {
+                    self.inf[i as usize] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let how: Vec<(bool, bool)> =
+            m.iter().map(|&i| (self.t.stands(i as usize, &self.inf, WAY), self.t.defaults(i as usize, &self.inf, WAY))).collect();
+        for (start, high) in [(LOW, false), (HIGH, true)] {
+            let mut x = std::mem::take(if high { &mut self.high } else { &mut self.low });
+            for (&i, h) in m.iter().zip(&how) {
+                x[i as usize] = if h.0 { start } else { self.t.nodes[i as usize].own };
+            }
+            loop {
+                let mut changed = false;
+                for (&i, h) in m.iter().zip(&how).rev().filter(|k| k.1.0) {
+                    let at = |c: usize| if self.comp[c] == rep { x[c] } else { self.val[c] };
+                    let v = self.t.best(i as usize, &self.inf, h.1, &at);
+                    if x[i as usize] != v {
+                        x[i as usize] = v;
+                        changed = true;
+                    }
+                }
+                if !changed || m.len() == 1 {
+                    break;
+                }
+            }
+            *(if high { &mut self.high } else { &mut self.low }) = x;
+        }
+        let mut out = Vec::new();
+        for &i in &m {
+            let (l, h, old) = (self.low[i as usize], self.high[i as usize], self.val[i as usize]);
+            let v = if l == NONE || l > 0 { l } else { h.min(0) };
+            if v != old {
+                self.val[i as usize] = v;
+                out.push((i, old));
+            }
+        }
+        out
+    }
+
+    /// After the data of node `i` changed: every value exact again.
+    fn settle(&mut self, i: u32) {
+        (self.looks, self.solved, self.largest) = (0, 0, 0);
+        let first = self.comp[i as usize];
+        let mut heap = BinaryHeap::from([Reverse((self.ord[first as usize], first))]);
+        let mut waiting = HashSet::from([first]);
+        while let Some(Reverse((_, rep))) = heap.pop() {
+            waiting.remove(&rep);
+            for (c, old) in self.work(rep) {
+                let new = self.val[c as usize];
+                let above: Vec<u32> =
+                    self.parents(c).filter(|&p| self.comp[p as usize] != rep && !self.idle(p as usize, old, new)).collect();
+                for p in above {
+                    let g = self.comp[p as usize];
+                    if waiting.insert(g) {
+                        heap.push(Reverse((self.ord[g as usize], g)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Edge `e` of node `u` now leads to node `w`: the groups and their order
+    /// are kept (Pearce and Kelly), then the values.  The groups it looked at.
+    fn insert(&mut self, e: u32, u: u32, w: u32) -> usize {
+        self.t.edges[e as usize].0 = w;
+        let (cu, cw) = (self.comp[u as usize], self.comp[w as usize]);
+        let (bottom, top) = (self.ord[cu as usize], self.ord[cw as usize]);
+        let mut seen = 0;
+        if cu != cw && top > bottom {
+            let walk = |start: u32, down: bool| {
+                let (mut set, mut todo) = (HashSet::from([start]), vec![start]);
+                while let Some(g) = todo.pop() {
+                    for i in self.group(g) {
+                        let next: Vec<u32> =
+                            if down { self.t.edges_of(i as usize).iter().map(|e| e.0).collect() } else { self.parents(i).collect() };
+                        for j in next {
+                            let k = self.comp[j as usize];
+                            let o = self.ord[k as usize];
+                            if o >= bottom && o <= top && set.insert(k) {
+                                todo.push(k);
+                            }
+                        }
+                    }
+                }
+                set
+            };
+            let (below, above) = (walk(cw, true), walk(cu, false));
+            seen = below.len() + above.len();
+            let mut slots: Vec<u32> = below.union(&above).map(|&g| self.ord[g as usize]).collect();
+            slots.sort_unstable();
+            let sorted = |x: Vec<u32>| {
+                let mut x = x;
+                x.sort_unstable_by_key(|&g| self.ord[g as usize]);
+                x
+            };
+            let (down, over) = (sorted(below.difference(&above).copied().collect()), sorted(above.difference(&below).copied().collect()));
+            let one: Vec<u32> = below.intersection(&above).copied().collect();
+            for (k, &g) in down.iter().enumerate() {
+                self.ord[g as usize] = slots[k];
+            }
+            for (k, &g) in over.iter().rev().enumerate() {
+                self.ord[g as usize] = slots[slots.len() - 1 - k];
+            }
+            if let Some(&rep) = one.iter().max_by_key(|g| self.members.get(g).map_or(1, Vec::len)) {
+                let mut all = self.members.remove(&rep).unwrap_or_else(|| vec![rep]);
+                for g in one.into_iter().filter(|&g| g != rep) {
+                    let more = self.members.remove(&g).unwrap_or_else(|| vec![g]);
+                    more.iter().for_each(|&i| self.comp[i as usize] = rep);
+                    all.extend(more);
+                }
+                all.sort_unstable();
+                self.members.insert(rep, all);
+                self.ord[rep as usize] = slots[down.len()];
+            }
+        }
+        self.settle(u);
+        seen
+    }
+
+    /// Everything worked out from nothing: the nodes with another value, and
+    /// whether the groups are the same.
+    fn check(&self) -> (usize, bool) {
+        let inf = self.t.informed(WAY);
+        let (val, _) = self.t.solve(&inf, WAY);
+        let apart = (0..val.len()).filter(|&i| val[i] != self.val[i] || inf[i] != self.inf[i]).count();
+        let (comp, _, members) = self.t.groups();
+        let same = members.len() == self.members.len()
+            && members.values().all(|m| {
+                m.iter().all(|&i| self.comp[i as usize] == self.comp[m[0] as usize])
+                    && self.group(self.comp[m[0] as usize]).len() == m.len()
+            });
+        (apart, same && comp.len() == self.comp.len())
+    }
+
+    /// A made-up result for node `i`: a new search of a position below it, of
+    /// itself, or its first one; sometimes a proven one.
+    fn change(&mut self, i: u32, dice: &mut Dice) {
+        let step = [-300, -100, -30, -5, 5, 30, 100, 300][dice.below(8)];
+        let proven = [-10_000, 10_000][dice.below(2)];
+        let far = dice.below(50) == 0;
+        let moved = |x: i16| if far { proven } else { (x + step).clamp(-10_000, 10_000) };
+        let x = &mut self.t.nodes[i as usize];
+        if x.own == NONE {
+            x.own = [-400, 0, 500, 1200][dice.below(4)];
+            x.bound = if x.black { x.own + 60 } else { x.own - 60 };
+        } else if x.leaf != NONE && dice.below(4) > 0 {
+            x.leaf = moved(x.leaf);
+        } else {
+            x.own = moved(x.own);
+            x.bound = if x.bound == NONE { NONE } else { moved(x.bound) };
+        }
+        self.settle(i);
+    }
+}
+
+/// Repeatable random numbers.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 16) % n.max(1) as u64) as usize
+    }
+}
+
+/// A node no edge should lead to: where hidden edges point.  It never has a
+/// value, so a hidden move counts as one whose position is not in the tree.
+fn add_nowhere(t: &mut Tree) -> u32 {
+    t.nodes.push(Node { id: u32::MAX, end: t.edges.len() as u32, black: false, own: NONE, leaf: NONE, bound: NONE, moves: 1, leaves: 0 });
+    t.nodes.len() as u32 - 1
+}
+
+fn incremental_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    let ms = || t0.elapsed().as_millis() as u64;
+    let (mut t, _) = load(v, n);
+    let first = t.informed(Way::Both);
+    let line = |x: &Node| last_line(v, PosId(u64::from(x.id)), x.black, x.own).0;
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].own != NONE && t.numbered(i, &first) < usize::from(t.nodes[i].moves) {
+            t.nodes[i].bound = line(&t.nodes[i]);
+        }
+    }
+    drop(first);
+    let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()).and_then(|r| t.node(r.0)) else {
+        die("no start position")
+    };
+    // The whole tree, and the positions White's best moves lead through.
+    let inf = t.informed(WAY);
+    let start = ms();
+    let (val, _) = t.solve(&inf, WAY);
+    let solve_ms = ms() - start;
+    let (mut seen, mut level, mut near) = (vec![false; t.nodes.len()], vec![root], Vec::new());
+    let mut unknown = [0u64; 2];
+    seen[root] = true;
+    while let Some(i) = level.pop() {
+        near.push(i as u32);
+        unknown[usize::from(t.nodes[i].black)] += u64::from(!inf[i]);
+        for e in t.edges_of(i) {
+            let c = e.0 as usize;
+            if (t.nodes[i].black || inf[c] && val[c] == val[i]) && !std::mem::replace(&mut seen[c], true) {
+                level.push(c);
+            }
+        }
+    }
+    let (_, _, members) = t.groups();
+    let mut sizes: Vec<usize> = members.values().map(Vec::len).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let reach = near.iter().filter(|&&i| members.values().next().is_some() && inf[i as usize]).count();
+    emit(
+        out,
+        &json!({"stage": "tree", "positions": n, "with_moves": t.nodes.len(), "edges": t.edges.len(), "root": val[root], "solve_ms": solve_ms,
+            "no_value": inf.iter().filter(|x| !**x).count(), "near_whites_best_moves": near.len(), "near_with_a_value": reach,
+            "near_without_a_value_white_black": unknown, "groups": sizes.len(), "in_groups": sizes.iter().sum::<usize>(),
+            "largest": sizes.iter().take(8).collect::<Vec<_>>(), "ms": ms()})
+        .to_string(),
+    );
+
+    // Hide some moves, to add them one by one later: any, and inside cycles.
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let (up, from) = parents_of(&t);
+    let owner = |t: &Tree, e: u32| t.nodes.partition_point(|x| x.end <= e) as u32;
+    let (cyclic, _, _) = t.groups();
+    let nowhere = add_nowhere(&mut t);
+    let mut from = from;
+    from.push(*from.last().unwrap_or(&0));
+    let want = a.n("changes", 5_000) as usize;
+    let mut hidden: [Vec<(u32, u32, u32)>; 2] = [Vec::new(), Vec::new()];
+    let mut tries = 0;
+    while (hidden[0].len() < want || hidden[1].len() < want) && tries < 200_000_000 {
+        tries += 1;
+        let e = dice.below(t.edges.len()) as u32;
+        let w = t.edges[e as usize].0;
+        if w == nowhere {
+            continue;
+        }
+        let u = owner(&t, e);
+        let k = usize::from(cyclic[u as usize] == cyclic[w as usize]);
+        if hidden[k].len() < want {
+            hidden[k].push((e, u, w));
+            t.edges[e as usize].0 = nowhere;
+            if t.nodes[u as usize].own != NONE && t.nodes[u as usize].bound == NONE {
+                t.nodes[u as usize].bound = line(&t.nodes[u as usize]);
+            }
+        }
+    }
+    let mut live = Live::new(t, up, from);
+    let spread = |x: &mut Vec<u64>| {
+        x.sort_unstable();
+        [500, 900, 990, 999, 1000].map(|q| x.get((x.len() * q / 1000).min(x.len().saturating_sub(1))).copied().unwrap_or(0))
+    };
+    let big: Vec<u32> = live.members.values().max_by_key(|m| m.len()).cloned().unwrap_or_default();
+    let grouped: Vec<u32> = live.members.values().flatten().copied().collect();
+    let len = live.val.len() - 1;
+    let report = |name: &str, live: &Live, mut c: [Vec<u64>; 4], total: u64| {
+        let start = Instant::now();
+        let (apart, same) = live.check();
+        emit(
+            out,
+            &json!({"stage": name, "changes": c[0].len(), "columns": "50 90 99 99.9 100 percent", "microseconds": spread(&mut c[0]),
+                "positions_worked_out": spread(&mut c[1]), "groups_solved": spread(&mut c[2]), "groups_looked_at_for_the_order": spread(&mut c[3]),
+                "all_changes_ms": total / 1000, "positions_that_differ_from_a_full_calculation": apart, "same_groups": same,
+                "full_calculation_ms": start.elapsed().as_millis() as u64, "root": live.val[root], "ms": ms()})
+            .to_string(),
+        );
+    };
+    for (name, list) in [("add_any_move", &hidden[0]), ("add_a_move_inside_a_cycle", &hidden[1])] {
+        let mut c: [Vec<u64>; 4] = Default::default();
+        for &(e, u, w) in list {
+            let t1 = Instant::now();
+            let seen = live.insert(e, u, w);
+            c[0].push(t1.elapsed().as_micros() as u64);
+            c[1].push(live.looks);
+            c[2].push(live.solved);
+            c[3].push(seen as u64);
+        }
+        let total = c[0].iter().sum();
+        report(name, &live, c, total);
+    }
+    let same = live.val[..len].iter().zip(&val).filter(|x| x.0 != x.1).count();
+    emit(out, &json!({"stage": "all_moves_back", "positions_that_differ_from_the_first_calculation": same}).to_string());
+    for (name, from) in [
+        ("newest_fifth", None),
+        ("near_whites_best_moves", Some(&near)),
+        ("in_a_cycle", Some(&grouped)),
+        ("in_the_largest_group", Some(&big)),
+    ] {
+        for round in 0..a.n("rounds", 3) {
+            let mut c: [Vec<u64>; 4] = Default::default();
+            for _ in 0..want {
+                let i = match from {
+                    None => (len - 1 - dice.below(len / 5 + 1)) as u32,
+                    Some(l) if l.is_empty() => continue,
+                    Some(l) => l[dice.below(l.len())],
+                };
+                let t1 = Instant::now();
+                live.change(i, &mut dice);
+                c[0].push(t1.elapsed().as_micros() as u64);
+                c[1].push(live.looks);
+                c[2].push(live.solved);
+                c[3].push(live.largest as u64);
+            }
+            let total = c[0].iter().sum();
+            report(&format!("{name} {round}"), &live, c, total);
+        }
+    }
+}
 fn main() {
     let a = Args::parse();
     let db = a.path("db");
@@ -611,6 +1073,9 @@ fn main() {
     let mut n = v.len().min(covered).min(u64::from(u32::MAX));
     if a.n("limit", 0) > 0 {
         n = n.min(a.n("limit", 0));
+    }
+    if a.flag("incremental") {
+        return incremental_run(&a, &v, n, &out);
     }
     if a.flag("defaults") {
         return defaults_run(&a, &v, n, &out);
@@ -889,5 +1354,69 @@ mod tests {
             (true, 1, NONE, &[5], &[]),
         ]);
         assert_eq!(t.cycles(&t.informed(Way::Plain), &|_| true), [1, 3, 3]);
+    }
+
+    /// Small random trees full of cycles: after every change, and after every
+    /// move that is added, the values are those of a whole calculation.
+    #[test]
+    fn one_change_at_a_time_gives_the_whole_calculation() {
+        let (mut grouped, mut merged, mut negative) = (0, 0, 0);
+        for seed in 1..=1_500u64 {
+            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let n = 3 + dice.below(14);
+            let mut t = Tree::default();
+            for id in 0..n {
+                let black = dice.below(2) == 0;
+                let number = |d: &mut Dice| [NONE, -500, -200, -1, 0, 1, 200, 500, 700, 900][d.below(10)];
+                let (own, leaf) = (number(&mut dice), number(&mut dice));
+                let edges = dice.below(4);
+                for _ in 0..edges {
+                    t.edges.push((dice.below(n) as u32, if dice.below(3) == 0 { number(&mut dice) } else { NONE }));
+                }
+                let bound = if own == NONE {
+                    NONE
+                } else if black {
+                    own + 50
+                } else {
+                    own - 50
+                };
+                let leaves = u16::from(leaf != NONE);
+                let moves = edges as u16 + leaves + dice.below(2) as u16;
+                t.nodes.push(Node { id: id as u32, end: t.edges.len() as u32, black, own, leaf, bound, moves, leaves });
+            }
+            let (up, mut from) = parents_of(&t);
+            from.push(from[n]);
+            let nowhere = add_nowhere(&mut t);
+            let mut hidden = Vec::new();
+            for e in 0..t.edges.len() as u32 {
+                if dice.below(3) == 0 {
+                    let u = t.nodes.partition_point(|x| x.end <= e) as u32;
+                    hidden.push((e, u, t.edges[e as usize].0));
+                    t.edges[e as usize].0 = nowhere;
+                }
+            }
+            let mut live = Live::new(t, up, from);
+            assert_eq!(live.check(), (0, true));
+            for step in 0..40 {
+                if step % 3 == 0 && !hidden.is_empty() {
+                    let (e, u, w) = hidden.swap_remove(dice.below(hidden.len()));
+                    let before = live.members.values().map(Vec::len).sum::<usize>();
+                    live.insert(e, u, w);
+                    merged += usize::from(live.members.values().map(Vec::len).sum::<usize>() > before);
+                } else {
+                    live.change(dice.below(n) as u32, &mut dice);
+                }
+                assert_eq!(live.check(), (0, true), "seed {seed} step {step}");
+                for i in 0..n {
+                    for e in live.t.edges_of(i) {
+                        let (p, c) = (live.comp[i], live.comp[e.0 as usize]);
+                        assert!(p == c || live.ord[p as usize] > live.ord[c as usize], "children first");
+                    }
+                }
+                grouped += usize::from(live.solved > 0);
+                negative += usize::from(live.val.iter().any(|&x| x != NONE && x < 0));
+            }
+        }
+        assert!(grouped > 5_000 && merged > 500 && negative > 5_000, "the trees have cycles: {grouped} {merged} {negative}");
     }
 }
