@@ -419,6 +419,10 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
     let first = t.informed(Way::Both);
     let mut kinds = [[0u64; 5]; 2];
     let mut none = [0u64; 2];
+    // Searched positions by how many moves have a number, and those whose
+    // best number is a pawn or more from the search itself while no more than
+    // five moves have one: are the lines of the search all there?
+    let (mut few, mut off) = ([[0u64; 6]; 2], [0u64; 2]);
     for i in 0..t.nodes.len() {
         let x = &t.nodes[i];
         if t.numbered(i, &first) == usize::from(x.moves) {
@@ -430,11 +434,16 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
         }
         let (b, kind) = last_line(v, PosId(u64::from(x.id)), x.black, x.own);
         kinds[usize::from(x.black)][kind] += 1;
+        let (numbered, side) = (t.numbered(i, &first), usize::from(x.black));
+        few[side][numbered.min(5)] += 1;
+        let claims = t.edges_of(i).iter().fold(x.leaf, |a, e| better(x.black, a, e.1));
+        off[side] += u64::from(numbered <= 5 && kind == 0 && (claims == NONE || (i32::from(claims) - i32::from(x.own)).abs() >= 100));
         t.nodes[i].bound = b;
     }
     emit(
         out,
         &json!({"stage": "defaults", "white_word_text_oneline_mate_notext": kinds[0], "black": kinds[1],
+        "numbered_moves_0_1_2_3_4_5plus_white": few[0], "numbered_black": few[1], "best_number_not_the_search_white_black": off,
         "moves_missing_and_no_search_white_black": none, "ms": ms()})
         .to_string(),
     );
