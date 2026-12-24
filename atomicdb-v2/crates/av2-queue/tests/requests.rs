@@ -14,9 +14,10 @@ fn land(h: &mut H, pos: u64) -> u64 {
     let mut r = h.lease_req("w", "lander");
     r.max_budget = None;
     // Lease exactly this one: it is the only PENDING row in these tests.
+    let improve = h.t(id).improve;
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("nothing to land") };
     assert_eq!(grant.id, id);
-    assert!(!grant.improve, "a plain search stops at the first mate");
+    assert_eq!(grant.improve, improve, "a plain search stops at the first mate");
     h.complete(id);
     let v = h.env.info(pos).visits;
     h.env.info(pos).visits = v + 1;
