@@ -594,13 +594,13 @@ fn shown_evals_change_the_answers_and_not_the_store() {
     let stored = s.svc.reader();
     let of_root = || stored.read(|v| v.core(PosId(0)));
     for _ in 0..200 {
-        if of_root().search_eval != av2_model::NO_CP {
+        if of_root().eval_cp == 60 {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let kept = of_root();
-    assert_eq!(kept.search_eval, 60);
+    assert_eq!(kept.eval_cp, 60);
     let mut score = || {
         let q = Request {
             method: "GET".into(),
