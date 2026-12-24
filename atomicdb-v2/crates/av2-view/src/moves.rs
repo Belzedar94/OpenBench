@@ -51,10 +51,6 @@ pub struct MoveRow {
     pub returns: bool,
     /// The value on the line, from the side to move (0 on a repetition).
     pub line_value: Option<i32>,
-    /// A move worth 0 because the visitor's route repeats: what it is worth
-    /// by another line, when that is another number (math_god, 24-Dec-2026).
-    /// Not on a `returns` row: that loop is there on every line.
-    pub off_line: Option<i32>,
     pub returning: Option<ReturningRow>,
     /// The child's own search nodes (`nodes_invested`).
     pub nodes_invested: u64,
@@ -185,29 +181,17 @@ pub fn arrow_move_with(rows: &[MoveRow], p: &Pos, blocked: &[&str]) -> Option<St
     (!blocked.contains(&best.as_str()) && !lost).then_some(best)
 }
 
-/// Whether a reply from `child` lands on a position of the route (the
-/// current position included): the opponent can repeat one ply deeper.
-fn opponent_can_repeat(g: &dyn GraphRead, child: PosId, route: &[PosId]) -> bool {
-    let mut replies: Vec<Edge> = Vec::new();
-    g.children(child, &mut replies);
-    replies.iter().any(|r| route.contains(&r.child))
-}
-
-/// `_child_moves(pos, route_keys)`: the rows, sorted.  `route` is the line
-/// the visitor came by, the position included (empty for the API).
-pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut LineBudget) -> Vec<MoveRow> {
+/// `_child_moves(pos)`: the rows, sorted.  The same rows whatever line the
+/// visitor came by (jean, 24-Dec-2026: no repetition rules in the display);
+/// what stays is the way out of a loop through the position itself, which the
+/// position's own value uses too.
+pub fn child_moves(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Vec<MoveRow> {
     let g = src.graph();
     let white = p.white_to_move();
     let (win, loss) = if white { (Status::WhiteWin, Status::BlackWin) } else { (Status::BlackWin, Status::WhiteWin) };
     let open = p.core.status() == Status::Unknown;
-    let on_route: &[PosId] = if open { route } else { &[] };
     // `_repetition_moves`: a proven position never reads its children.
-    let (on_line, detail) = if open {
-        let line: Vec<PosId> = route.iter().copied().filter(|&k| k != p.id).collect();
-        line_moves(g, p.id, &line, budget)
-    } else {
-        Default::default()
-    };
+    let (on_line, detail) = if open { line_moves(g, p.id, &[], budget) } else { Default::default() };
     let mut edges: Vec<Edge> = Vec::new();
     g.children(p.id, &mut edges);
     let analysis = last_analysis(g, p);
@@ -241,12 +225,10 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             (score, rank, tier) = (None, -9_999.5, 1);
         }
         let seen = on_line.get(&e.mv).copied();
-        let repetition = on_route.contains(&c.id) || seen.is_some_and(|s| s.repeats);
+        let repetition = seen.is_some_and(|s| s.repeats);
         let returns = !repetition && seen.is_some();
         let mut line_value = None;
-        let mut off_line = None;
         if repetition {
-            off_line = score.filter(|_| on_route.contains(&c.id));
             (score, rank, tier) = (Some(0), 0.0, 2);
             backed_plies = 0;
             walked = false;
@@ -258,20 +240,6 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             backed_plies = 0;
             walked = false;
             line_value = Some(v);
-        } else if !on_route.is_empty()
-            && status == Status::Unknown
-            && score.is_some_and(|s| s > 0)
-            && opponent_can_repeat(g, c.id, on_route)
-        {
-            // jean, 2-Dec-2026: the line walk follows stored best moves, so
-            // a reply that steps back onto the route was missed when it is
-            // not the child's stored best.  The opponent can take that
-            // repetition, so the move is worth at most 0 to the mover.
-            off_line = score;
-            (score, rank, tier) = (Some(0), 0.0, 2);
-            backed_plies = 0;
-            walked = false;
-            line_value = Some(0);
         }
         let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
         let foreign = walked
@@ -342,7 +310,6 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             repetition,
             returns,
             line_value,
-            off_line: off_line.filter(|&s| s != 0 && status == Status::Unknown),
             returning,
             nodes_invested: c.ext.nodes_invested,
             searched: !walked_value(&c),

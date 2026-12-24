@@ -4,7 +4,7 @@
 //! engine eval on both.
 
 use av2_model::record::F_EXPANDED;
-use av2_model::{Closure, PosId, Proof, Status};
+use av2_model::{Closure, Proof, Status};
 use av2_rules::testkit::Fixture;
 use av2_view::lines::LineBudget;
 use av2_view::moves::child_moves;
@@ -29,7 +29,7 @@ fn order(black_to_move: bool) -> Vec<String> {
     f.set(eval, |c| c.eval_cp = 500);
     let src = Bare(&f.g);
     let p = Pos::load(&f.g, root);
-    child_moves(&src, &p, &[] as &[PosId], &mut LineBudget::per_table()).into_iter().map(|r| r.uci).collect()
+    child_moves(&src, &p, &mut LineBudget::per_table()).into_iter().map(|r| r.uci).collect()
 }
 
 #[test]

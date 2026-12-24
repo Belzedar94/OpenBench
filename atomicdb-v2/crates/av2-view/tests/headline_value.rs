@@ -119,7 +119,7 @@ fn one_node_quotes_one_number_on_every_surface() {
     assert_eq!(header_str(&f, node).as_deref(), Some("+180cp"));
     // The node's row in its parent's table: -180 for White.
     let rp = Pos::load(&f.g, root);
-    let rows = child_moves(&Bare(&f.g), &rp, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &rp, &mut LineBudget::per_table());
     assert_eq!(rows.iter().find(|r| r.uci == "e2e4").unwrap().score, Some(-180));
     // API: the mover's side, like the header.
     let payload = api(&f, node);

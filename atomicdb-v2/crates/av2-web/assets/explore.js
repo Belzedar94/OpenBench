@@ -101,6 +101,7 @@ window.atomicdbExploreInit = function () {
       // Why nothing can be played from here, or '' when something can.
       function blocked() {
         if (!data.open) { return 'this position is closed'; }
+        if (data.repeats) { return 'the best move here goes back to a position on your line'; }
         if (!data.rows.length) { return 'no stored moves here'; }
         if (!data.rows.some(r => r.uci === data.best)) {
           return 'the best move here is not a stored move to follow';

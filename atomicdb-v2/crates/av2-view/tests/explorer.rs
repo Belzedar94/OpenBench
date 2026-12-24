@@ -98,24 +98,25 @@ fn the_page_row_carries_the_api_row_and_its_words() {
     assert_eq!(t.arrow.as_deref(), Some("b1b2"));
     assert_eq!(t.moves_summary, "Moves here: 1 searched \u{b7} 1 from lines only \u{b7} 1 queued");
     assert_eq!(t.node_story, "This position: analysed (1.0M nodes)");
-    assert!(!t.line_note, "no route");
 }
 
+/// jean and math_god, 24-Dec-2026: the line the visitor came by changes no
+/// value, no order and no arrow.  It only blocks the move back onto it.
 #[test]
-fn on_a_route_the_move_back_is_blocked_and_valued_0() {
+fn a_route_blocks_the_move_back_and_changes_nothing_else() {
     let (mut f, r, a) = loop_graph();
     let x = f.edge_child(a, "h7h6");
     f.set(x, |c| c.eval_cp = 400);
     let src = Bare(&f.g);
-    let t = explorer_table(&src, a, Some(&[r, a]), Some(vec![]), &mut LineBudget::per_table());
-    let rep = t.rows.iter().find(|x| x.row.uci == "a2a1").unwrap();
-    assert!(rep.blocked && rep.row.repetition);
-    assert_eq!(rep.row.score, Some(0));
-    assert_eq!(t.arrow.as_deref(), Some("a2a1"), "the draw is Black's best: the arrow may point at the blocked row");
-    // The header quotes A's stored 300 (-300 for Black); the best row says 0.
-    assert_eq!(t.header.eval_stm, Some(-300));
-    assert!(t.header.eval_backed);
-    assert!(t.line_note);
+    let table = |route| explorer_table(&src, a, route, Some(vec![]), &mut LineBudget::per_table());
+    let (on, alone) = (table(Some(&[r, a][..])), table(None));
+    let values = |t: &av2_view::explorer::ExplorerTable| {
+        t.rows.iter().map(|x| (x.row.uci.clone(), x.row.score, x.row.line_value)).collect::<Vec<_>>()
+    };
+    assert_eq!(values(&on), values(&alone));
+    assert_eq!(on.arrow, alone.arrow);
+    assert_eq!(on.rows.iter().filter(|x| x.blocked).map(|x| x.row.uci.as_str()).collect::<Vec<_>>(), ["a2a1"]);
+    assert!(alone.rows.iter().all(|x| !x.blocked));
 }
 
 #[test]

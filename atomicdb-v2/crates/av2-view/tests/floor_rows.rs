@@ -47,7 +47,7 @@ fn family(name: &str, reply: i16, searched: i16) -> (Fixture, PosId, PosId) {
 
 fn table(f: &Fixture, node: PosId) -> (Vec<MoveRow>, BTreeMap<String, MoveRow>, Option<String>) {
     let p = Pos::load(&f.g, node);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     let arrow = arrow_move(&rows, &p);
     let by = rows.iter().map(|r| (r.uci.clone(), r.clone())).collect();
     (rows, by, arrow)

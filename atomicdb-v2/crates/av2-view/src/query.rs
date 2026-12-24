@@ -218,7 +218,7 @@ fn point_of(p: &Pos) -> Json {
 /// `_query_block(pos)`.
 pub fn query_block(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Json {
     let white = p.white_to_move();
-    let rows = child_moves(src, p, &[], budget);
+    let rows = child_moves(src, p, budget);
     let best = if p.core.closure() == Closure::Terminal { None } else { arrow_move(&rows, p) };
     let mut block = vec![
         ("fen".into(), Json::str(p.fen.clone())),
@@ -307,7 +307,7 @@ pub fn principal_variations(src: &dyn ViewSource, root: PosId, line_count: usize
                 Some(k) => k.clone(),
                 None => {
                     let best =
-                        if p.core.closure() == Closure::Terminal { None } else { arrow_move(&child_moves(src, &p, &[], &mut budget), &p) };
+                        if p.core.closure() == Closure::Terminal { None } else { arrow_move(&child_moves(src, &p, &mut budget), &p) };
                     let record = Json::Obj(vec![
                         ("key".into(), Json::str(p.key.clone())),
                         ("status".into(), Json::str(p.core.status().v1())),

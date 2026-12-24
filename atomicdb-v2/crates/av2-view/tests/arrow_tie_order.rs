@@ -40,14 +40,14 @@ fn tied(order: &[&str], value: i16, edit: impl FnOnce(&mut av2_model::Core)) -> 
 
 fn order(f: &Fixture, parent: PosId) -> Vec<String> {
     let p = Pos::load(&f.g, parent);
-    child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table()).into_iter().map(|r| r.uci).collect()
+    child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table()).into_iter().map(|r| r.uci).collect()
 }
 
 #[test]
 fn the_arrows_move_leads_a_tie() {
     let (f, parent) = tied(&TIED, 0, |_| {});
     let p = Pos::load(&f.g, parent);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     assert_eq!(rows[0].uci, "c8a6");
     assert_eq!(arrow_move(&rows, &p).as_deref(), Some("c8a6"));
     let ucis: Vec<&str> = rows.iter().map(|r| r.uci.as_str()).collect();
@@ -69,7 +69,7 @@ fn a_backed_move_leads_the_tie_it_is_part_of() {
         c.backed_move = Move::parse("h7h5").unwrap();
     });
     let p = Pos::load(&f.g, parent);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     assert_eq!(header_move(&p).map(|m| m.to_uci()).as_deref(), Some("h7h5"));
     assert_eq!(rows[0].uci, "h7h5");
     assert_eq!(arrow_move(&rows, &p).as_deref(), Some("h7h5"));
@@ -95,7 +95,7 @@ fn a_proven_position_puts_its_best_move_first_among_equal_wins() {
         });
     }
     let p = Pos::load(&f.g, parent);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     assert_eq!(rows[0].uci, "e8e7");
     assert_eq!(arrow_move(&rows, &p).as_deref(), Some("e8e7"));
 }
@@ -120,7 +120,7 @@ fn a_refused_floor_does_not_lead_a_tie() {
     f.set(searched, |c| c.eval_cp = 40);
     f.set_ext(searched, |e| e.nodes_invested = 128_000_000);
     let p = Pos::load(&f.g, parent);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.uci.as_str(), r.floor)).collect();
     assert_eq!(got, [("b1c3", false), ("a2a3", true)]);
     assert_eq!(arrow_move(&rows, &p).as_deref(), Some("b1c3"));
