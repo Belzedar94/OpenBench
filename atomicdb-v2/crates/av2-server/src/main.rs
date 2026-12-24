@@ -421,6 +421,10 @@ fn main() {
         if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
         }
+        #[cfg(any(feature = "web", feature = "api"))]
+        if let Some(s) = shown_evals() {
+            svc.add_metrics(Box::new(move || shown_metrics(&s)));
+        }
         #[cfg(feature = "web")]
         let writer = web::writer(&svc, &web, Some(people));
         #[cfg(all(feature = "web", feature = "api"))]
@@ -462,6 +466,27 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
         }
     })
     .clone()
+}
+
+/// How old the shown evals are: `av2-shown` stamps the file with every frame it
+/// has placed, so this grows only while that program is stopped or behind.
+#[cfg(any(feature = "web", feature = "api"))]
+fn shown_metrics(s: &av2_store::shown::Shown) -> String {
+    use av2_server::metrics::{Family, render};
+    let (frame, unix) = s.stamped();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    render(&[
+        Family::Gauge {
+            name: "av2_shown_evals_frame",
+            help: "Last log frame in the evals shown on the site",
+            samples: vec![(String::new(), frame as f64)],
+        },
+        Family::Gauge {
+            name: "av2_shown_evals_age_seconds",
+            help: "Seconds since that frame was placed",
+            samples: vec![(String::new(), now.saturating_sub(unix) as f64)],
+        },
+    ])
 }
 
 /// `--meta FILE`: the relational projection (`meta.sqlite`), started on the

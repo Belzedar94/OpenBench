@@ -1,0 +1,38 @@
+# /etc/systemd/system/atomicdb-v2-shown.service
+#
+# The evals pages and answers show with AV2_SHOWN_EVALS set: av2-shown reads
+# the whole tree once (about 5 minutes), then follows the log of the writer and
+# keeps one file of evals. It never writes to the database.
+#
+#   Turn on:  systemctl enable --now atomicdb-v2-shown, wait for the stage
+#             "file" in /var/lib/atomicdb-shown/report.jsonl, then set
+#             AV2_SHOWN_EVALS=/var/lib/atomicdb-shown/evals for atomicdb-v2
+#             and restart it.
+#   Go back:  remove that setting and restart atomicdb-v2. The evals in the
+#             database were kept up to date all along.
+#
+# While it is stopped the site shows the evals of its last frame:
+# av2_shown_evals_age_seconds on /metrics grows.
+
+[Unit]
+Description=AtomicDB v2 evals shown on the site (plain minimax)
+After=atomicdb-v2.service
+
+[Service]
+Type=simple
+User=atomicdb-v2
+StateDirectory=atomicdb-shown
+ExecStart=/opt/atomicdb-v2/current/bin/av2-shown --db /var/lib/atomicdb-v2/db --values /var/lib/atomicdb-shown/evals --hours 0 --check-hours 24 --first-check-hours 1 --json /var/lib/atomicdb-shown/report.jsonl
+Restart=always
+RestartSec=30
+Nice=10
+MemoryHigh=8G
+MemoryMax=10G
+MemorySwapMax=0
+ReadOnlyPaths=/var/lib/atomicdb-v2
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

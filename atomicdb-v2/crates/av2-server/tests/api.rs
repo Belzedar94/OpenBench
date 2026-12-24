@@ -547,6 +547,87 @@ fn a_black_search_lists_every_reply() {
     assert_eq!(status, 200, "{v}");
 }
 
+/// `AV2_SHOWN_EVALS` (jean_heibig, 24-Dec-2026): answers show the evals of
+/// `av2-shown`'s file, and the store keeps its own, so taking the setting
+/// away is the whole way back.
+#[test]
+fn shown_evals_change_the_answers_and_not_the_store() {
+    use av2_model::{GraphRead, PosId};
+    use av2_store::shown::{Entry, Shown};
+    use av2_tools::minimax::{Live, load_ready};
+    let mut file = None;
+    let s = server_with(false, |st, dir| {
+        let path = dir.join("evals");
+        assert!(Shown::open(&path).is_err(), "no file yet");
+        let f = Shown::create(&path, 4096).unwrap();
+        assert!(Shown::open(&path).is_err(), "not complete yet");
+        f.complete();
+        st.reader = st.reader.clone().showing(Some(Arc::new(Shown::open(&path).unwrap())));
+        file = Some(f);
+    });
+    let file = file.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let mut post = |door: &str, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    assert_eq!(post("request", &[("fen", start)]).1["status"], "queued");
+    let (_, v) = post("lease", &[("machine", "m1"), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", "m1")]);
+    let task = v["tasks"][0].clone();
+    let lines: Vec<serde_json::Value> = ["g1f3", "e2e4", "d2d4", "b1c3", "g1h3"]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let cp = 60 - 10 * i as i32;
+            let raw = format!("info depth 30 seldepth 40 multipv {} score cp {cp} nodes 128000000 pv {m}", i + 1);
+            serde_json::json!({"move": m, "eval_cp": cp, "mate": null, "pv": [m], "raw": raw})
+        })
+        .collect();
+    let (id, lines) = (task["id"].to_string(), serde_json::Value::Array(lines).to_string());
+    let token = task["lease_token"].as_str().unwrap();
+    let (status, v) =
+        post("submit", &[("machine", "m1"), ("task_id", &id), ("lease_token", token), ("nodes", "128000000"), ("lines", &lines)]);
+    assert_eq!(status, 200, "{v}");
+    let stored = s.svc.reader();
+    let of_root = || stored.read(|v| v.core(PosId(0)));
+    for _ in 0..200 {
+        if of_root().search_eval != av2_model::NO_CP {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let kept = of_root();
+    assert_eq!(kept.search_eval, 60);
+    let mut score = || {
+        let q = Request {
+            method: "GET".into(),
+            path: "/atomicdb/api/query".into(),
+            query: vec![("fen".into(), start.into())],
+            ..Request::default()
+        };
+        let v: serde_json::Value = serde_json::from_str(&t.send(&q).unwrap().text()).unwrap();
+        (v["score"].as_i64(), v["best_move"].as_str().map(str::to_string))
+    };
+    // The file as av2-shown fills it: the best line of the only search.
+    stored.read(|v| {
+        let mut live = Live::new(load_ready(v));
+        assert_eq!(live.check(), 0);
+        live.place_all(v, |id, e| {
+            file.put(id, e);
+        });
+        assert_eq!(live.wrong_in(|id| file.get(id)), 0);
+    });
+    assert_eq!(score(), (Some(60), Some("g1f3".into())));
+    // Another eval in the file: the answer moves, the store does not.
+    file.put(0, Some(Entry { eval: 777, mv: av2_model::Move::parse("e2e4").unwrap(), plies: 3 }));
+    assert_eq!(score(), (Some(777), Some("e2e4".into())));
+    let after = of_root();
+    assert_eq!((after.backed_eval, after.backed_move, after.backed_plies), (kept.backed_eval, kept.backed_move, kept.backed_plies));
+}
+
 /// The trial takes half of the positions, by the key's 23rd character.
 #[test]
 fn the_trial_of_all_lines_takes_half() {
