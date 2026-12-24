@@ -181,7 +181,7 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
     // The eval the line hides (math_god, 24-Dec-2026).
     let off_line = r.off_line.map(|s| {
         view! {
-            " "<span class="dim off-line" style="font-size:.8em" title="the eval of this move when the line you came by does not count">
+            " "<span class="dim off-line" style="font-size:.8em;white-space:nowrap" title="the eval of this move when the line you came by does not count">
                 "otherwise "<span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span>
             </span>
         }
