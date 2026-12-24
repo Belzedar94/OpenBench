@@ -216,13 +216,14 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
     // rest on a default, and how far they are from the ones stored now.
     let start = t.node(root.0).unwrap_or_else(|| die("the start position has no moves"));
     let (mut seen, mut level) = (vec![false; t.nodes.len()], vec![start]);
-    let (mut count, mut on, mut apart) = ([0u64; 2], [0u64; 2], [0u64; 4]);
+    let (mut count, mut on, mut apart, mut no_value) = ([0u64; 2], [0u64; 2], [0u64; 4], [0u64; 2]);
     seen[start] = true;
     while let Some(i) = level.pop() {
         let x = &t.nodes[i];
         let b = usize::from(x.black);
         count[b] += 1;
         on[b] += u64::from(rests(i));
+        no_value[b] += u64::from(!inf[i]);
         let s = stored(u64::from(x.id));
         if s != NONE && val[i] != NONE {
             let d = (i32::from(val[i]) - i32::from(s)).abs();
@@ -238,6 +239,7 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
     emit(
         out,
         &json!({"stage": "whites_best_moves", "positions_white_black": count, "rest_on_a_default_white_black": on,
+        "no_value_white_black": no_value,
         "from_stored_under_10_50_300_more": apart, "ms": ms()})
         .to_string(),
     );
