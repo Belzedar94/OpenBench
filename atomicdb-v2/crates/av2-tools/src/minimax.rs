@@ -829,6 +829,25 @@ impl Live {
         (0..val.len()).filter(|&i| val[i] != self.val[i] || inf[i] != self.inf[i]).count()
     }
 
+    /// Up to `most` positions with another value or other data, and both.
+    pub fn differences(&self, other: &Live, most: usize) -> Vec<String> {
+        let of = |l: &Live, i: usize| {
+            let n = &l.t.nodes[i];
+            let edges: Vec<_> = l.t.edges_of(i).iter().map(|e| (l.t.nodes[e.0 as usize].id, l.inf[e.0 as usize], e.1)).collect();
+            let numbered = l.t.numbered(i, &l.inf);
+            (l.val[i], l.inf[i], n.own, n.black, n.moves, numbered, n.leaf, n.leaves, n.bound, edges)
+        };
+        let open = self.t.nodes.iter().enumerate().filter(|x| !x.1.closed);
+        open.filter_map(|(i, n)| {
+            let j = other.t.node(u64::from(n.id))?;
+            let (a, b) = (of(self, i), of(other, j));
+            let key = |x: &(i16, bool, i16, bool, u16, usize, i16, u16, i16, Vec<_>)| (x.0, x.1, x.2, x.3, x.4, x.5);
+            (key(&a) != key(&b)).then(|| format!("{}: {a:?} / {b:?}", n.id))
+        })
+        .take(most)
+        .collect()
+    }
+
     /// Against another one: `[open positions of this one, not in the other,
     /// with another value, with other data]`.
     pub fn apart(&self, other: &Live) -> [usize; 4] {

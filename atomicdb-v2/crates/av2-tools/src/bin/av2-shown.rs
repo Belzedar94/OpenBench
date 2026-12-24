@@ -78,14 +78,60 @@ fn arrived(rx: &Receiver<Result<Frame, String>>) -> Vec<Frame> {
     }
 }
 
-/// The graph with these frames in it: a frame is in the log before the writer
+/// The frames that have arrived and may not be whole in the files yet.
+///
+/// The writer puts a frame into the files record by record: the positions
+/// first, then their searches, claims, moves and parents.  So a frame whose
+/// positions are there may still lack the rest.  It is whole once the next
+/// frame has begun.  With no next frame it is read after `QUIET`, and again
+/// when the next one has begun.
+#[derive(Default)]
+struct Held {
+    frames: Vec<Frame>,
+    since: Option<Instant>,
+    /// The frame read with no next one.
+    again: Option<Frame>,
+}
+
+const QUIET: Duration = Duration::from_millis(1500);
+
+impl Held {
+    fn add(&mut self, frames: Vec<Frame>) {
+        // One that wrote no position changes no eval.
+        let n = self.frames.len();
+        self.frames.extend(frames.into_iter().filter(|f| !f.1.is_empty()));
+        if self.frames.len() > n {
+            self.since = Some(Instant::now());
+        }
+    }
+
+    /// The frames to read, and the newest one, which must have begun first.
+    fn ready(&mut self) -> Option<(Vec<Frame>, Frame)> {
+        self.ready_at(self.since.is_some_and(|s| s.elapsed() >= QUIET))
+    }
+
+    fn ready_at(&mut self, quiet: bool) -> Option<(Vec<Frame>, Frame)> {
+        let newest = self.frames.last()?.clone();
+        let whole = self.frames.len() - usize::from(!quiet);
+        if whole == 0 {
+            return None;
+        }
+        let mut out: Vec<Frame> = self.again.take().into_iter().collect();
+        out.extend(self.frames.drain(..whole));
+        if quiet {
+            self.again = Some(newest.clone());
+        }
+        Some((out, newest))
+    }
+}
+
+/// The graph once `frame` has begun: a frame is in the log before the writer
 /// puts it into the files, and every record it wrote carries its number.
-fn applied(graph: &Path, frames: &[Frame]) -> Maps {
+fn applied(graph: &Path, frame: &Frame) -> Maps {
     for _ in 0..600 {
         let maps = Maps::open_read_only(graph).unwrap_or_else(|e| die(&e.to_string()));
         let v = View::new(&maps);
-        let there = |f: &Frame| f.1.iter().all(|&id| v.core_bytes(id).is_some_and(|b| Core::decode(b).version >= f.0));
-        if frames.iter().rev().take(3).all(there) {
+        if frame.1.iter().all(|&id| v.core_bytes(id).is_some_and(|b| Core::decode(b).version >= frame.0)) {
             return maps;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -221,17 +267,18 @@ fn main() {
         let maps = Maps::open_read_only(graph).unwrap_or_else(|e| die(&e.to_string()));
         Live::new(load_ready(&View::new(&maps)))
     };
-    let step = |live: &mut Live, frames: &[Frame], cost: &mut Cost| {
-        if !frames.is_empty() {
-            let maps = applied(&graph, frames);
-            take(live, &View::new(&maps), frames, file.filter(|f| f.stamped().0 > 0), cost);
-        }
+    let mut held = Held::default();
+    let step = |live: &mut Live, held: &mut Held, cost: &mut Cost| -> Vec<Frame> {
+        let Some((frames, newest)) = held.ready() else { return Vec::new() };
+        let maps = applied(&graph, &newest);
+        take(live, &View::new(&maps), &frames, file.filter(|f| f.stamped().0 > 0), cost);
+        frames
     };
     let mut live = from_nothing(&graph);
     std::thread::sleep(Duration::from_secs(5));
-    let frames = arrived(&rx);
+    held.add(arrived(&rx));
     let mut cost = Cost::default();
-    step(&mut live, &frames, &mut cost);
+    let frames = step(&mut live, &mut held, &mut cost);
     let root = {
         let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
         View::new(&maps)
@@ -274,8 +321,8 @@ fn main() {
         if let Some(file) = file {
             file.stamp(file.stamped().0, now());
         }
-        let frames = arrived(&rx);
-        step(&mut live, &frames, &mut cost);
+        held.add(arrived(&rx));
+        let frames = step(&mut live, &mut held, &mut cost);
         if let Some((_, since)) = &mut second {
             since.extend(frames);
         }
@@ -302,10 +349,21 @@ fn main() {
             let t = Instant::now();
             let (thread, mut since) = second.take().unwrap_or_else(|| unreachable!());
             let mut new = thread.join().unwrap_or_else(|_| die("the second reading failed"));
-            since.extend(arrived(&rx));
+            // Whatever was written while it read is in the log, and whole.
+            for _ in 0..2 {
+                std::thread::sleep(QUIET);
+                held.add(arrived(&rx));
+            }
+            if let Some((frames, newest)) = held.ready_at(true) {
+                // Those before `newest` are whole; `newest` itself, once more
+                // with the next one, and here the same for both.
+                drop(applied(&graph, &newest));
+                std::thread::sleep(QUIET);
+                since.extend(frames);
+            }
             if !since.is_empty() {
                 // Both read the same state of whatever was written meanwhile.
-                let maps = applied(&graph, &since);
+                let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
                 let still = Still::new(&maps);
                 take(&mut live, &still, &since, file, &mut Cost::default());
                 take(&mut new, &still, &since, None, &mut Cost::default());
@@ -314,6 +372,7 @@ fn main() {
             emit(
                 &out,
                 &json!({"stage": "compared", "hours": age(), "positions": y[0], "other_value": x[2], "other_data": x[3],
+                    "which": live.differences(&new, 10),
                     "only_here_only_there": [x[1], y[1]], "wrong_here": live.check(), "wrong_there": new.check(),
                     "wrong_in_file": file.map(|f| new.wrong_in(|id| f.get(id))),
                     "root_here_there": [at(&live), at(&new)], "groups_here_there": [live.members.len(), new.members.len()],
@@ -324,4 +383,29 @@ fn main() {
         }
     }
     emit(&out, &json!({"stage": "end", "hours": age()}).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_read_once_the_next_one_has_begun() {
+        let f = |n: u64| (n, vec![n]);
+        let of = |x: Option<(Vec<Frame>, Frame)>| x.map(|(a, b)| (a.iter().map(|f| f.0).collect::<Vec<_>>(), b.0));
+        let mut h = Held::default();
+        assert_eq!(of(h.ready_at(true)), None);
+        h.add(vec![f(1), (2, vec![]), f(3)]);
+        assert_eq!(of(h.ready_at(false)), Some((vec![1], 3)));
+        assert_eq!(of(h.ready_at(false)), None, "3 may still lack its moves");
+        h.add(vec![f(4)]);
+        assert_eq!(of(h.ready_at(false)), Some((vec![3], 4)));
+        // Nothing follows 4: it is read, and again after 5 has begun.
+        assert_eq!(of(h.ready_at(true)), Some((vec![4], 4)));
+        assert_eq!(of(h.ready_at(true)), None);
+        h.add(vec![f(5)]);
+        assert_eq!(of(h.ready_at(false)), None);
+        h.add(vec![f(6)]);
+        assert_eq!(of(h.ready_at(false)), Some((vec![4, 5], 6)));
+    }
 }
