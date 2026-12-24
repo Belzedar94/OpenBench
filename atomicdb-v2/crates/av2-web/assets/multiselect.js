@@ -504,7 +504,6 @@ window.atomicdbMultiSelect = function () {
   refresh();
   bar.style.display = '';
 };
-window.atomicdbMultiSelect();
 // Ctrl+A or Cmd+A ticks every move the table shows (seaside_cliff,
 // 24-Dec-2026).  With all of them ticked already, or no boxes on the page,
 // the keys select the text of the page as usual.
@@ -524,3 +523,4 @@ document.addEventListener('keydown', function (event) {
   event.preventDefault();
   document.getElementById('msall').click();
 });
+window.atomicdbMultiSelect();
