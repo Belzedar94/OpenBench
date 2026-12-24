@@ -2,6 +2,7 @@
 //! summaries, the v1 export format and its mapping onto v2 records.
 
 pub mod export;
+pub mod minimax;
 pub mod pgdump;
 pub mod queue_import;
 pub mod queue_seed;

@@ -16,6 +16,8 @@ av2-rules.workspace = true
 av2-queue = { path = "../av2-queue" }
 # av2-impact's tb-dtz probe (the tables' own DTZ).
 av2-tb = { path = "../av2-tb" }
+# av2-shadow follows the log.
+av2-projection = { path = "../av2-projection" }
 csv.workspace = true
 memmap2.workspace = true
 serde_json.workspace = true
