@@ -987,7 +987,9 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
         // order per `PLACES_TTL` at most, under this read guard of the copy;
         // a page without waiting rows never asks for it.
         let any_waiting = own.iter().chain(backed.iter()).any(|t| t.state == TState::Pending);
-        let places = any_waiting.then(|| st.places.get(now, || q.state.queue_places(now, &GraphEnv::new(g)))).flatten();
+        // The order of service, by the evals the queue itself reads.
+        let order = || st.svc.reader().read(|g| q.state.queue_places(now, &GraphEnv::new(g)));
+        let places = any_waiting.then(|| st.places.get(now, order)).flatten();
         let since = places.as_ref().map(|p| p.served_since(&q.state, now)).unwrap_or(0);
         let places = places.as_deref().map(|p| (p, since));
         let row = |t: &av2_queue::Task, backed: bool| task_row(t, g, backed, row_eta(&q.state, t, places, starts, now));

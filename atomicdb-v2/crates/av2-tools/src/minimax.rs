@@ -2,7 +2,7 @@
 //! ([`Tree`]) and kept exact one batch at a time ([`Live`]).  See `av2-minimax`
 //! for the rules it can calculate; read-only, nothing here writes the graph.
 
-use av2_model::{GraphRead, Move, PosId};
+use av2_model::{Edge, GraphRead, Move, PosId};
 use av2_store::shown::Entry;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
@@ -348,6 +348,14 @@ pub fn own_of(c: &av2_model::Core) -> i16 {
     av2_rules::conv::status_eval(c.status()).map(|e| e as i16).or(c.eval()).unwrap_or(NONE)
 }
 
+/// The number of the move `e` to a position that is not a node: as the pages
+/// read it (`GraphRead::edge_core`), a position nobody searched is worth what
+/// the parent's own search said of the move, not another parent's.
+fn number_of(g: &impl GraphRead, e: &Edge, own: i16, claim: i16) -> i16 {
+    let borrowed = || g.core(e.child).is_open() && g.ext(e.child).is_none_or(|x| x.nodes_invested == 0);
+    if own == NONE || claim != NONE && claim != own && borrowed() { claim } else { own }
+}
+
 /// The tree, and every position's own number (one i16 a position).
 pub fn load(v: &impl GraphRead, n: u64) -> (Tree, Vec<i16>) {
     let mut own = Vec::with_capacity(n as usize);
@@ -385,7 +393,7 @@ pub fn load(v: &impl GraphRead, n: u64) -> (Tree, Vec<i16>) {
             if is_node[c / 64] >> (c % 64) & 1 == 1 {
                 t.edges.push((t.node(e.child.0).unwrap_or(0) as u32, claim));
             } else {
-                let number = if own[c] != NONE { own[c] } else { claim };
+                let number = number_of(v, e, own[c], claim);
                 let x = &mut t.nodes[i];
                 x.leaf = better(x.black, x.leaf, number);
                 x.leaves += u16::from(number != NONE);
@@ -509,8 +517,7 @@ fn read(t: &Tree, g: &impl GraphRead, id: u64) -> (Node, Vec<(u32, i16)>) {
         if let Some(j) = t.node(e.child.0) {
             edges.push((j as u32, claim));
         } else {
-            let own = own_of(&g.core(e.child));
-            let number = if own != NONE { own } else { claim };
+            let number = number_of(g, e, own_of(&g.core(e.child)), claim);
             n.leaf = better(n.black, n.leaf, number);
             n.leaves += u16::from(number != NONE);
         }
@@ -867,10 +874,7 @@ impl Live {
             let (number, below) = match self.t.node(e.child.0) {
                 Some(j) if self.inf[j] => (self.val[j], self.plies[j]),
                 Some(_) => (claim(), 0),
-                None => match own_of(&g.core(e.child)) {
-                    NONE => (claim(), 0),
-                    x => (x, 0),
-                },
+                None => (number_of(g, e, own_of(&g.core(e.child)), claim()), 0),
             };
             let plies = below.saturating_add(1).min(ENDLESS);
             if number == eval && best.is_none_or(|b| plies < b.plies) {
@@ -1180,8 +1184,7 @@ mod tests {
                     let claim = g.claim(PosId(id), e.mv).unwrap_or(NONE);
                     let worth = match own_of(&g.core(to.child)) {
                         _ if file.contains_key(&to.child.0) && g.core(to.child).is_open() => file[&to.child.0].eval,
-                        NONE => claim,
-                        x => x,
+                        own => number_of(&g, to, own, claim),
                     };
                     assert_eq!(worth, e.eval, "seed {seed} step {step} position {id}");
                     followed += 1;

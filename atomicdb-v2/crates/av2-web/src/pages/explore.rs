@@ -185,9 +185,9 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
 fn leftover_title(h: crate::read::Held) -> String {
     let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
     let best = match h.best {
-        // `best` is for Black, who is to move there; the row is White's.
+        // `best` is for the side to move there; the row is the other side's.
         Some(b) => format!("The best reply known gives {}", cp_signed(-b)),
-        None => "All replies known lose for Black".to_string(),
+        None => "All replies known lose".to_string(),
     };
     format!("{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to lift it")
 }
@@ -602,9 +602,10 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
 /// request row, whose "Request N unanalysed" is what lifts it.
 fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
     let h = p.held?;
+    let stm = if p.white_to_move() { "w" } else { "b" };
     let ev = |s: i32| {
         let text = cp_signed(s);
-        view! { <strong class="ev" data-cp=s.to_string() data-stm="b" data-orig=text.clone()>{text.clone()}</strong> }
+        view! { <strong class="ev" data-cp=s.to_string() data-stm=stm data-orig=text.clone()>{text.clone()}</strong> }
     };
     let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
     let best = match h.best {

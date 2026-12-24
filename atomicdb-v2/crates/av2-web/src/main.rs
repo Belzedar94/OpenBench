@@ -3,6 +3,7 @@
 //! ```text
 //! av2-web serve    [--addr 127.0.0.1:3000] [--site-root target/site] [--origin URL]
 //!                  [--django-db PATH --secret-file PATH]
+//!                  [--db DIR [--shown FILE]]   (feature `store`: a live store, read beside its writer)
 //! av2-web assemble --v1-static ../atomicdb/static/atomicdb [--assets crates/av2-web/assets]
 //!                  [--logo ../OpenBench/static/logo.svg] [--site-root target/site]
 //! av2-web bench    [--site-root target/site] [--n 20000]
@@ -41,6 +42,18 @@ fn sessions(opts: &HashMap<String, String>) -> Arc<dyn Sessions> {
     }
 }
 
+/// `--db DIR [--shown FILE]`: the pages of a live store, to look at them.
+#[cfg(feature = "store")]
+fn beside(opts: &HashMap<String, String>) -> Option<Arc<dyn av2_web::read::SiteRead>> {
+    let reader = av2_store::Reader::beside(opts.get("db")?.as_ref()).expect("open the store read-only");
+    let shown = opts.get("shown").map(|f| Arc::new(av2_store::shown::Shown::open(f.as_ref()).expect("open the shown evals")));
+    Some(Arc::new(av2_web::store_site::StoreSite::new(reader.showing(shown), None, None)))
+}
+#[cfg(not(feature = "store"))]
+fn beside(_: &HashMap<String, String>) -> Option<Arc<dyn av2_web::read::SiteRead>> {
+    None
+}
+
 fn main() {
     let (cmd, opts) = args();
     let site_root = PathBuf::from(opts.get("site-root").cloned().unwrap_or_else(|| "target/site".into()));
@@ -56,7 +69,7 @@ fn main() {
         _ => {
             let addr = opts.get("addr").cloned().unwrap_or_else(|| "127.0.0.1:3000".into());
             let origin = opts.get("origin").cloned().unwrap_or_else(|| format!("http://{addr}"));
-            let site = Arc::new(FixtureSite::load().expect("fixture"));
+            let site = beside(&opts).unwrap_or_else(|| Arc::new(FixtureSite::load().expect("fixture")));
             let state = server::state(site, sessions(&opts), &site_root, &origin);
             println!("av2-web on http://{addr}/atomicdb/ ({} static files)", state.statics.len());
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");

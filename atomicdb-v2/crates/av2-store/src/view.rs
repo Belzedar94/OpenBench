@@ -284,6 +284,9 @@ impl GraphRead for View<'_> {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blob_at(r)
     }
+    fn plain_evals(&self) -> bool {
+        self.shown.is_some()
+    }
     fn claims_on_edges(&self) -> bool {
         self.counter(C_CLAIM_MODE) == 1
     }

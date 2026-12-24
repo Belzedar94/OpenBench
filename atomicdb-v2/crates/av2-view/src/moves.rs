@@ -266,7 +266,9 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             walked = false;
             line_value = Some(0);
         }
-        let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
+        // The plain minimax refuses no number.
+        let floor =
+            !g.plain_evals() && line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
         let foreign = walked
             && backed_plies == 0
             && !floor

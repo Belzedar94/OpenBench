@@ -1440,6 +1440,17 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
 }
 
 impl Reader {
+    /// A reader of the store in `dir` beside the process that writes it: the
+    /// files as they are now, read-only.  It cannot tell when a batch is half
+    /// applied, and sees no growth past this moment: to look at, not to serve.
+    pub fn beside(dir: &Path) -> Result<Reader> {
+        let maps = Maps::open_read_only(&graph_dir(dir))?;
+        Ok(Reader {
+            sh: Arc::new(Shared::new(dir, Config::default(), maps, 0, Vec::new(), Ckpt::default(), Manifest::default())),
+            shown: None,
+        })
+    }
+
     /// This reader with the evals of `shown` in place of the stored ones: for
     /// pages and answers, never for the rules or a job that writes.
     pub fn showing(mut self, shown: Option<Arc<crate::shown::Shown>>) -> Reader {
