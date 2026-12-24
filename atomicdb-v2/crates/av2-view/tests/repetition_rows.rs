@@ -1,5 +1,6 @@
 //! Port of `atomicdb/test_explorer_repetition_rows.py` (VIEW-2.1, VIEW-2.2,
-//! VIEW-3.1): the move table follows the line the visitor came by.
+//! VIEW-3.1): the move table and a loop through the position.  Until
+//! 24-Dec-2026 the table also followed the line the visitor came by.
 //!
 //! The Sicilian loop, four plies, with the real FENs:
 //! `X --g5h6--> Y --f8e7--> P --h6g5--> C --e7f8--> X`.  P stands on e4f5
@@ -64,9 +65,9 @@ fn sicilian() -> Loop {
 }
 
 impl Loop {
-    fn rows(&self, pos: PosId, route: Option<&[PosId]>) -> (Vec<MoveRow>, BTreeMap<String, MoveRow>) {
+    fn rows(&self, pos: PosId) -> (Vec<MoveRow>, BTreeMap<String, MoveRow>) {
         let p = Pos::load(&self.f.g, pos);
-        let rows = child_moves(&Bare(&self.f.g), &p, route.unwrap_or(&[]), &mut LineBudget::per_table());
+        let rows = child_moves(&Bare(&self.f.g), &p, &mut LineBudget::per_table());
         let by = rows.iter().map(|r| (r.uci.clone(), r.clone())).collect();
         (rows, by)
     }
@@ -112,7 +113,7 @@ fn the_stored_values_are_round_the_loop() {
 fn the_gate_on_a_published_0_is_gone() {
     let l = sicilian();
     assert_ne!(l.f.core(l.p).backed(), Some(0));
-    let (rows, by) = l.rows(l.p, None);
+    let (rows, by) = l.rows(l.p);
     assert_eq!(rows.iter().filter(|r| r.line_value.is_some()).count(), 1);
     assert_eq!((by["h6g5"].line_value, by["h6g5"].repetition), (Some(29), false));
 }
@@ -120,7 +121,7 @@ fn the_gate_on_a_published_0_is_gone() {
 #[test]
 fn without_a_route_the_rows_follow_the_backup() {
     let l = sicilian();
-    let (rows, by) = l.rows(l.p, None);
+    let (rows, by) = l.rows(l.p);
     let h = &by["h6g5"];
     assert_eq!(h.score, Some(29));
     assert!(h.returns && !h.repetition);
@@ -132,32 +133,12 @@ fn without_a_route_the_rows_follow_the_backup() {
 }
 
 #[test]
-fn on_a_route_through_p_the_row_shows_its_way_out() {
-    let mut l = sicilian();
-    let other = l.f.pos("8/8/8/8/8/8/8/K6k b - - 0 1");
-    l.f.edge(other, "a1a2", l.p);
-    let (rows, by) = l.rows(l.p, Some(&[other, l.p]));
-    assert_eq!(by["h6g5"].score, Some(29));
-    assert!(by["h6g5"].returns);
-    assert_eq!(l.arrow(l.p, &rows).as_deref(), Some("e4f5"));
-}
-
-#[test]
-fn on_the_route_through_x_the_returning_move_is_a_draw() {
-    let l = sicilian();
-    let (rows, by) = l.rows(l.p, Some(&[l.x, l.y, l.p]));
-    assert_eq!(by["h6g5"].score, Some(0));
-    assert!(by["h6g5"].repetition);
-    assert_eq!(l.arrow(l.p, &rows).as_deref(), Some("e4f5"));
-}
-
-#[test]
 fn stored_values_are_never_touched() {
     let l = sicilian();
     let snap = |l: &Loop| (0..av2_model::GraphRead::len(&l.f.g)).map(|i| (l.f.core(PosId(i)), l.f.ext(PosId(i)))).collect::<Vec<_>>();
     let before = snap(&l);
-    l.rows(l.p, None);
-    l.rows(l.c, Some(&[l.x, l.y, l.p, l.c]));
+    l.rows(l.p);
+    l.rows(l.c);
     l.table(l.p, None);
     av2_view::query::query(&Bare(&l.f.g), l.p, false);
     let after = snap(&l);
@@ -166,51 +147,27 @@ fn stored_values_are_never_touched() {
 
 // ---- DefenderTests: C on the route X, Y, P.
 
+/// jean, 24-Dec-2026: on any line each table is the one of the position by
+/// itself, and the move back onto the line is only blocked.
 #[test]
-fn the_repeating_row_is_worth_a_draw_and_is_the_arrow() {
+fn every_table_of_the_loop_is_the_same_on_a_line() {
     let l = sicilian();
-    let (rows, by) = l.rows(l.c, Some(&[l.x, l.y, l.p, l.c]));
-    assert_eq!(by["e7f8"].score, Some(0));
-    assert!(by["e7f8"].repetition);
-    assert_eq!(by["e8g8"].score, Some(-1160));
-    assert_eq!(rows[0].uci, "e7f8");
-    assert_eq!(l.arrow(l.c, &rows).as_deref(), Some("e7f8"));
-}
-
-#[test]
-fn castling_is_never_the_arrow_while_the_draw_is_better() {
-    let l = sicilian();
-    let (rows, _) = l.rows(l.c, Some(&[l.x, l.y, l.p, l.c]));
-    let blocked: Vec<&str> = rows.iter().filter(|r| r.id == l.x).map(|r| r.uci.as_str()).collect();
-    assert_ne!(arrow_move_with(&rows, &Pos::load(&l.f.g, l.c), &blocked).as_deref(), Some("e8g8"));
-    // The page itself: the blocked row is the arrow, and the note says why.
-    let t = l.table(l.c, Some(&[l.x, l.y, l.p, l.c]));
-    let row = t.rows.iter().find(|r| r.row.uci == "e7f8").unwrap();
-    assert!(row.blocked);
-    assert_eq!(t.arrow.as_deref(), Some("e7f8"));
-    assert!(t.line_note, "the header quotes -1141, the best row 0");
+    for (route, back) in [([l.x, l.y, l.p, l.c], "e7f8"), ([l.y, l.p, l.c, l.x], "g5h6")] {
+        let (on, alone) = (l.table(route[3], Some(&route)), l.table(route[3], None));
+        let shown = |t: &ExplorerTable| t.rows.iter().map(|r| (r.row.uci.clone(), r.row.score, r.row.returns)).collect::<Vec<_>>();
+        assert_eq!(shown(&on), shown(&alone));
+        assert_eq!(on.arrow, alone.arrow);
+        assert_eq!(on.rows.iter().filter(|r| r.blocked).map(|r| r.row.uci.as_str()).collect::<Vec<_>>(), [back]);
+    }
 }
 
 #[test]
 fn without_a_route_c_reads_its_stored_line() {
     let l = sicilian();
-    let (rows, by) = l.rows(l.c, None);
+    let (rows, by) = l.rows(l.c);
     assert_eq!(by["e7f8"].score, Some(-1141));
     assert!(!by["e7f8"].repetition);
     assert_eq!(l.arrow(l.c, &rows).as_deref(), Some("e7f8"));
-}
-
-// ---- AttackerTests: X on the route Y, P, C.
-
-#[test]
-fn the_re_entering_move_is_0_and_the_arrow_leaves_the_loop() {
-    let l = sicilian();
-    let (rows, by) = l.rows(l.x, Some(&[l.y, l.p, l.c, l.x]));
-    assert_eq!(by["g5h6"].score, Some(0));
-    assert!(by["g5h6"].repetition);
-    assert_eq!(by["e1g1"].score, Some(29));
-    assert_eq!(l.f.core(l.x).backed_move, mv("g5h6"));
-    assert_eq!(l.arrow(l.x, &rows).as_deref(), Some("e1g1"));
 }
 
 // ---- BudgetTests.  v1 mocks `BACKED_CYCLE_MAX_NODES = 0`; that cap is a
@@ -227,7 +184,7 @@ fn out_of_budget_the_row_shows_its_stored_value() {
     let (on_line, detail) = line_moves(&l.f.g, l.p, &[], &mut no_budget());
     assert!(on_line.is_empty() && detail.is_empty());
     let p = Pos::load(&l.f.g, l.p);
-    let rows = child_moves(&Bare(&l.f.g), &p, &[], &mut no_budget());
+    let rows = child_moves(&Bare(&l.f.g), &p, &mut no_budget());
     let h = rows.iter().find(|r| r.uci == "h6g5").unwrap();
     assert_eq!(h.score, Some(1141));
     assert!(!h.returns);
@@ -242,7 +199,7 @@ fn a_spent_request_budget_shows_stored_values() {
     let l = sicilian();
     let p = Pos::load(&l.f.g, l.p);
     let mut spent = LineBudget { remaining: 0, costs: LoopCosts::default() };
-    let rows = child_moves(&Bare(&l.f.g), &p, &[], &mut spent);
+    let rows = child_moves(&Bare(&l.f.g), &p, &mut spent);
     assert!(rows.iter().all(|r| r.line_value.is_none()));
 }
 
@@ -280,8 +237,6 @@ fn the_row_carries_the_san_line_and_the_exit() {
     let exit = w.exit.as_ref().unwrap();
     assert_eq!((exit.san.as_str(), exit.side, exit.pawns.as_str()), ("O-O", "White", "+0.29"));
     assert!(t.rows.iter().find(|r| r.row.uci == "e4f5").unwrap().returning.is_none());
-    // No route, no note: the rows are the backup's own reading.
-    assert!(!t.line_note);
     assert_eq!(t.arrow.as_deref(), Some("e4f5"));
 }
 

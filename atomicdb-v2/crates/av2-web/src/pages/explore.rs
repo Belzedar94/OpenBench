@@ -192,15 +192,14 @@ fn leftover_title(h: crate::read::Held) -> String {
     format!("{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to lift it")
 }
 
-/// v1's chip of a row valued on the route (explore.html): `repeat = draw` on
-/// a blocked repetition that is the arrow, `repetition`, or `returns` with
+/// `on your line` on a move back to a position the visitor came by (a mark,
+/// its value is the stored one: jean and math_god, 24-Dec-2026), and v1's
+/// chips of a loop through this position: `repetition`, or `returns` with
 /// where the line comes back and who leaves it.
 fn line_chip(r: &ChildRow) -> Option<AnyView> {
     let lv = r.line_value.map(|v| v.to_string()).unwrap_or_else(|| "None".into());
     if r.blocked {
-        return (r.repetition && r.arrow).then(|| {
-            view! { " "<span class="backed-mark repeat-draw" title="this move repeats a position already on this line, and a repetition counts as a draw (0). Nothing known here is better for the side to move">"repeat = draw"</span> }.into_any()
-        });
+        return Some(view! { " "<span class="backed-mark on-your-line" title="this move goes back to a position you already played on this line">"on your line"</span> }.into_any());
     }
     if r.repetition {
         return Some(view! { " "<span class="backed-mark" title="the value of this move comes back to this very position, so the line repeats. A repetition is worth a draw: here the move is worth no more than 0, whatever its own page claims">"repetition"</span> }.into_any());
@@ -682,6 +681,8 @@ struct PlayRow<'a> {
 
 #[derive(serde::Serialize)]
 struct PlayLine<'a> {
+    /// The arrow's move goes back to a position of the line: the walk stops.
+    repeats: bool,
     key: &'a str,
     open: bool,
     best: Option<&'a str>,
@@ -813,12 +814,14 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     description.push_str(", in AtomicDB's opening tree, with engine analysis and every move from here.");
 
     let playline = PlayLine {
+        repeats: e.rows.iter().any(|r| r.blocked && Some(r.uci.as_str()) == p.best_move.as_deref()),
         key: &p.key,
         open,
         best: p.best_move.as_deref(),
         rows: e
             .rows
             .iter()
+            .filter(|r| !r.blocked)
             .map(|r| {
                 let mut rr = route.to_vec();
                 rr.push(r.uci.clone());
@@ -1041,10 +1044,10 @@ mod row_chip_tests {
         assert!(html.contains("in 3"), "{html}");
         assert!(html.contains("claim-mark") && html.contains("unconfirmed mate"), "{html}");
         assert!(html.contains("href=\"/atomicdb/explore/k/"), "{html}");
-        // A blocked repetition that is the arrow: no link, `repeat = draw`.
-        let blocked = ChildRow { returns: false, repetition: true, blocked: true, arrow: true, score: Some(0), ..r };
+        // A move back onto the visitor's line: its stored value, a mark, no link.
+        let blocked = ChildRow { returns: false, blocked: true, score: Some(1023), ..r };
         let html = tree_row(blocked, Status::WhiteWin, "w", &[], Ticks::None, None).to_html();
-        assert!(html.contains("repeat = draw"), "{html}");
+        assert!(html.contains("on your line") && html.contains("data-cp=\"1023\""), "{html}");
         assert!(!html.contains("href=\"/atomicdb/explore/k/"), "{html}");
     }
 
@@ -1123,6 +1126,12 @@ mod est_proof_tests {
         // bmanbj: by entropy, the attacker sorts ascending, the defender
         // descending (the client-side sort reads the table's attribute).
         assert!(page.contains("data-entropy-sort=\"asc\""), "{page}");
+        // The best move goes back to the line: nothing to follow, and why.
+        assert!(page.contains("\"repeats\":false"), "{page}");
+        let back = vec![ChildRow { blocked: true, ..rows[0].clone() }];
+        let looped = PositionView { best_move: Some("a1a8".into()), ..pos.clone() };
+        let looped = render_for(ExplorerView { pos: looped, rows: back, ..Default::default() }, &[], None).body;
+        assert!(looped.contains("\"repeats\":true") && looped.contains("\"rows\":[]"), "{looped}");
         let defender = render_for(ExplorerView { pos, rows, entropy_attacker: Some(false), ..Default::default() }, &[], None).body;
         assert!(defender.contains("data-entropy-sort=\"desc\""), "{defender}");
         assert!(
