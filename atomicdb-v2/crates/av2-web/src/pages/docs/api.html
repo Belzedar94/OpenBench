@@ -411,8 +411,10 @@ itself never changes.</p>
 <li>Draws, positions where the game has ended and wins that come from the
   tablebases still answer <code>already-solved</code>. On an open position it
   is an ordinary request.</li>
-<li>It cannot be sent with <code>only_if_missing=1</code> or
-  <code>budget=10000000000</code>.</li>
+<li>With <code>only_if_missing=1</code> it searches only the won positions
+  that have no search yet: the others answer <code>already-analyzed</code>.
+  Good for a script that goes over the same positions again.</li>
+<li>It cannot be sent with <code>budget=10000000000</code>.</li>
 </ul>
 <div class="raw"><div class="rawline">curl --data-urlencode "fen=FEN OF A WON POSITION" -d improve=1 -d username=me -d password=secret https://belzedar.duckdns.org/atomicdb/api/request</div></div>
 

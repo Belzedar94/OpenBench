@@ -636,6 +636,10 @@ impl QueueState {
         if let Some(b) = r.budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);
         }
+        if r.only_if_missing {
+            // As for an open position: the target, not the next rung.
+            floor = floor.min(r.budget_floor.unwrap_or(REQUEST_BUDGET_LADDER[0]));
+        }
         let generation = p.visits;
         let user = r.account.clone();
         let Some(existing) = self.slot(pos, generation).map(|t| t.id) else {
@@ -812,8 +816,10 @@ impl QueueState {
         let now = r.now;
         let mut detail = Map::new();
         let p = env.pos(r.pos);
-        // Q-6.24
-        if r.only_if_missing && p.status == Status::Unknown {
+        // Q-6.24, and on a win that `improve` may search (cz_eclipsia,
+        // 24-Dec-2026): both together search a won position only once.
+        let improve = r.improve && !r.account.is_empty() && p.improvable();
+        if r.only_if_missing && (p.status == Status::Unknown || improve) {
             let want = r.budget_floor.unwrap_or(REQUEST_BUDGET_LADDER[0]);
             if let Some(s) = self.searched_budget(r.pos, env).filter(|&s| s >= want) {
                 detail.insert("completed_budget".into(), json!(s));
@@ -868,7 +874,7 @@ impl QueueState {
         // it a distance; one search at the next rung, even past the ladder's
         // top, where a plain request only walks below.  The writer sets
         // `improve` only when its switch is on.
-        if r.improve && !r.account.is_empty() && p.improvable() {
+        if improve {
             let o = self.request_improve(r, now, env);
             return Ok(self.with_then_verify(r, o.status(), detail));
         }
