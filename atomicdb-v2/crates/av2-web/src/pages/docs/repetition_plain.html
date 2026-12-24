@@ -1,8 +1,8 @@
 <!-- title: Repetition · AtomicDB docs -->
 <h2 id="repetition">Repetition</h2>
 <p class="docs-lead">A line that comes back to a position it has already been
-through counts as a draw (value 0). But that only applies along the line you
-are playing, never to the position itself.</p>
+through counts as a draw (value 0) when AtomicDB works out an eval. The line
+you came by on the site does not count.</p>
 
 <h3 id="graph">Why repetition belongs to a line</h3>
 <ul>
@@ -15,8 +15,6 @@ are playing, never to the position itself.</p>
 <li>A repetition therefore belongs to a <strong>path</strong>, not to a
   position. The same position reached by another move order is not a
   repetition, and nothing stored on the position says otherwise.</li>
-<li>The repetition chip appears when the line you are currently playing
-  revisits a position it has already been through.</li>
 </ul>
 
 <h3 id="value">What endless play is worth</h3>
@@ -32,12 +30,11 @@ are playing, never to the position itself.</p>
 </ul>
 <h3 id="navigation">In the explorer</h3>
 <ul>
-<li>Repetitions are switched off in navigation, not merely labelled. A move
-  that would re-enter the line you are playing shows as a disabled row with
-  the chip, valued at 0. It is still a move: when the draw is the best the
-  side to move has, the board arrow points at it.</li>
-<li>A move whose own line comes back to the line you are playing shows its
-  value on that line, with the <strong>returns</strong> chip.</li>
+<li>The line you came by changes nothing in the table: every move shows its
+  eval in the database, and the order and the board arrow are the same as when
+  you open the position by itself.</li>
+<li>A move back to a position you already played on this line is marked
+  <strong>on your line</strong> and has no link.</li>
 <li>A stored line is shown only up to its first self crossing. Reach that
   position through the line above it instead.</li>
 </ul>
