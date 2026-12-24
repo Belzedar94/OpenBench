@@ -66,6 +66,7 @@ fn a_returning_move_is_worth_its_way_out() {
     let row = rows.iter().find(|row| row.uci == "a1a2").unwrap();
     assert!(row.returns && !row.repetition);
     assert_eq!((row.score, row.line_value, row.backed_plies), (Some(-50), Some(-50), 0));
+    assert_eq!(row.off_line, None, "this loop is there on every line");
     let ret = row.returning.as_ref().unwrap();
     assert_eq!(ret.ucis, vec!["a2a1".to_string()]);
     assert_eq!(ret.exit, Some((0, "h7h6".to_string(), Some(-50))));
@@ -89,9 +90,40 @@ fn a_move_onto_the_route_is_a_repetition_and_can_be_the_arrow() {
     let rows = child_moves(&src, &p, &[r, a], &mut LineBudget::per_table());
     let rep = rows.iter().find(|row| row.uci == "a2a1").unwrap();
     assert!(rep.repetition && !rep.returns);
-    assert_eq!((rep.score, rep.line_value), (Some(0), Some(0)));
+    assert_eq!((rep.score, rep.line_value, rep.off_line), (Some(0), Some(0), Some(-10)));
     assert_eq!(rows[0].uci, "a2a1", "0 beats -400 for Black");
     assert_eq!(arrow_move(&rows, &p).as_deref(), Some("a2a1"));
+}
+
+/// jean, 2-Dec-2026: a good move after which the opponent can step back onto
+/// the route is worth 0 there, also when the stored best reply is another
+/// one.  The row keeps its eval by another line (math_god, 24-Dec-2026).
+#[test]
+fn a_reply_that_can_repeat_caps_the_move_and_the_row_says_what_it_is_worth_otherwise() {
+    let mut f = Fixture::new();
+    let top = f.pos("T b - - 0 1");
+    let r = f.pos("R w - - 0 1");
+    let a = f.pos("A b - - 0 1");
+    let x = f.pos("X w - - 0 1");
+    f.edge(top, "a8a7", r);
+    f.edge(r, "a1a2", a);
+    f.edge(a, "h7h6", x);
+    f.edge(a, "g7g6", top);
+    for (id, cp) in [(top, 5), (r, 10), (a, 400), (x, 400)] {
+        f.set(id, |c| {
+            c.set_flag(F_EXPANDED, true);
+            c.eval_cp = cp;
+        });
+        f.set_ext(id, |e| e.nodes_invested = 1_000_000);
+    }
+    let src = Bare(&f.g);
+    let p = Pos::load(&f.g, r);
+    let row = |route: &[av2_model::PosId]| child_moves(&src, &p, route, &mut LineBudget::per_table()).remove(0);
+    let on = row(&[top, r]);
+    assert!(!on.repetition && !on.returns);
+    assert_eq!((on.score, on.line_value, on.off_line), (Some(0), Some(0), Some(400)));
+    let without = row(&[]);
+    assert_eq!((without.score, without.line_value, without.off_line), (Some(400), None, None));
 }
 
 #[test]

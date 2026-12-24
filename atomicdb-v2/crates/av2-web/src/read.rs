@@ -240,6 +240,9 @@ pub struct ChildRow {
     /// returning row, from the parent's side to move.
     #[serde(default)]
     pub line_value: Option<i32>,
+    /// A move worth 0 because the route repeats: its eval by another line.
+    #[serde(default)]
+    pub off_line: Option<i32>,
     /// v1 `returning`: where a returning row's line comes back.
     #[serde(default)]
     pub returning: Option<ReturningChip>,
@@ -327,6 +330,9 @@ pub struct ExplorerView {
     /// the "sort by entropy" order (ascending for the attacker, descending
     /// for the defender).  `None` without a campaign (ascending).
     pub entropy_attacker: Option<bool>,
+    /// The best row is worth something else than the position, because the
+    /// rows follow the line (v1 `views._line_note`).
+    pub line_note: bool,
 }
 
 // ---------------------------------------------------------------- roots
