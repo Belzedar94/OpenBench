@@ -135,6 +135,7 @@ window.atomicdbMultiSelect = function () {
     }
     if (!sending) { button.textContent = 'Request ' + n + ' selected'; }
     button.disabled = sending || refused || !n;
+    if (down) { down.disabled = button.disabled; }
     note.textContent = text;
     note.hidden = !text;
     // Stuck to the bottom of the screen while it has something to send
@@ -216,8 +217,9 @@ window.atomicdbMultiSelect = function () {
     }
     refresh();
   }
-  function post(body, attempt) {
-    fetch('/atomicdb/request-moves/' + key + '/', {
+  // One request-moves call; `label` is the button that shows the retries.
+  function send(at, body, attempt, label, end) {
+    fetch('/atomicdb/request-moves/' + at + '/', {
       method: 'POST',
       headers: {'Content-Type': 'application/x-www-form-urlencoded',
                 'X-CSRFToken': csrf()},
@@ -231,15 +233,15 @@ window.atomicdbMultiSelect = function () {
         // only finds the moves that went through already queued.
         if (reply.code === 503 && d && d.status === 'busy'
             && attempt < 9) {
-          button.textContent = 'Server busy, retrying...';
-          setTimeout(() => post(body, attempt + 1),
+          label.textContent = 'Server busy, retrying...';
+          setTimeout(() => send(at, body, attempt + 1, label, end),
                      Math.max(reply.wait * 1000,
                               Math.min(1000 + attempt * 1000, 5000)));
           return;
         }
-        finish(d, false);
+        end(d, false);
       })
-      .catch(() => finish(null, true));
+      .catch(() => end(null, true));
   }
   button.addEventListener('click', function () {
     const moves = ticked().map(box => box.dataset.ms);
@@ -254,11 +256,106 @@ window.atomicdbMultiSelect = function () {
     button.textContent = 'Requesting...';
     say('');
     refresh();
-    post(new URLSearchParams(body).toString(), 0);
+    send(key, new URLSearchParams(body).toString(), 0, button, finish);
   });
+  // "Replies down the line" (seaside_cliff, 24-Dec-2026): from each ticked
+  // move down the line its eval comes from, the Black replies no engine has
+  // searched.  The first click counts them, the second one requests them.
+  const down = document.getElementById('msline');
+  const DOWN = down ? down.textContent : '';
+  let found = null;   // what the first click counted
+  function forget() {
+    if (found && down && !sending) { found = null; down.textContent = DOWN; }
+  }
+  function many(n, one, some) { return n + ' ' + (n === 1 ? one : some); }
+  function askDown(list, at, counts) {
+    const stop = function (text) {
+      sending = false;
+      found = null;
+      down.textContent = DOWN;
+      say(text);
+      refresh();
+    };
+    if (at === list.length) { stop(receipt(counts)); return; }
+    down.textContent = 'Requesting ' + (at + 1) + ' of ' + list.length + '...';
+    const body = {moves: list[at].moves.join(','), route: list[at].route};
+    const rung = pickedRung();
+    if (rung) { body.budget = rung.nodes; }
+    send(list[at].key, new URLSearchParams(body).toString(), 0, down,
+         function (d, offline) {
+      if (d && (d.status === 'done' || d.status === 'partial')) {
+        Object.keys(d.counts || {}).forEach(name => {
+          counts[name] = (counts[name] || 0) + (Number(d.counts[name]) || 0);
+        });
+        if (d.status === 'partial') { stop(receipt(counts)); return; }
+      } else if (!d || !['already-solved', 'unknown-position', 'no-moves']
+                          .includes(d.status)) {
+        // What went through before stays queued, so it is said too.
+        const why = d ? REFUSED[d.status] || 'Something went wrong'
+          : offline ? 'Network error, try again' : 'Server error, try again';
+        stop(at ? receipt(counts) + ' · then stopped: ' + why : why);
+        return;
+      }
+      askDown(list, at + 1, counts);
+    });
+  }
+  if (down) {
+    down.addEventListener('click', function () {
+      const moves = ticked().map(box => box.dataset.ms);
+      if (!moves.length || moves.length > CAP || sending) { return; }
+      sending = true;
+      say('');
+      if (found) {
+        refresh();
+        askDown(found, 0, {});
+        return;
+      }
+      down.textContent = 'Looking...';
+      refresh();
+      const ask = new URLSearchParams({moves: moves.join(',')});
+      const play = new URLSearchParams(location.search).get('play');
+      if (play !== null) { ask.set('play', play); }
+      const end = function (text) {
+        sending = false;
+        if (!found) { down.textContent = DOWN; }
+        say(text);
+        refresh();
+      };
+      fetch('/atomicdb/line-replies/' + key + '/?' + ask)
+        .then(r => r.json().catch(() => null))
+        .then(d => {
+          if (!d || d.status !== 'ok') {
+            end(d ? REFUSED[d.status] || 'Something went wrong'
+                  : 'Server error, try again');
+            return;
+          }
+          // The ticks changed while the server looked: this is not their count.
+          if (ticked().map(box => box.dataset.ms).join() !== moves.join()) {
+            end('');
+            return;
+          }
+          const queued = d.waiting ? ' · ' + d.waiting
+            + ' already in the queue' : '';
+          if (!d.replies) {
+            end('No unanalysed Black replies on the way down' + queued);
+            return;
+          }
+          const places = new Set(d.positions.map(p => p.key)).size;
+          found = d.positions;
+          down.textContent = 'Request ' + many(d.replies, 'reply', 'replies');
+          end(many(d.replies, 'unanalysed Black reply',
+                   'unanalysed Black replies') + ' in '
+              + many(places, 'position', 'positions')
+              + (d.more ? ', the most for one click' : '') + queued
+              + ' · click again to request');
+        })
+        .catch(() => end('Network error, try again'));
+    });
+  }
   all.addEventListener('click', function () {
     boxes().forEach(box => { if (shown(box)) { box.checked = true; } });
     leftOut = 0;
+    forget();
     refresh();
   });
   // The unanalysed moves, folded or not, in table order and up to the
@@ -273,6 +370,7 @@ window.atomicdbMultiSelect = function () {
     const room = Math.max(0, CAP - ticked().length);
     waiting.slice(0, room).forEach(box => { box.checked = true; });
     leftOut = Math.max(0, waiting.length - room);
+    forget();
     refresh();
   });
   // The moves with an unconfirmed mate or win (cz_eclipsia, 16-Nov-2026):
@@ -291,6 +389,7 @@ window.atomicdbMultiSelect = function () {
       const room = Math.max(0, CAP - ticked().length);
       waiting.slice(0, room).forEach(box => { box.checked = true; });
       leftOut = Math.max(0, waiting.length - room);
+      forget();
       refresh();
     });
   }
@@ -328,13 +427,18 @@ window.atomicdbMultiSelect = function () {
   clear.addEventListener('click', function () {
     boxes().forEach(box => { box.checked = false; });
     leftOut = 0;
+    forget();
     say('');
     refresh();
   });
   // A box ticked or unticked by hand makes the count of what the button
   // left out stale.
   table.addEventListener('change', function (event) {
-    if (event.target.matches('input[data-ms]')) { leftOut = 0; refresh(); }
+    if (event.target.matches('input[data-ms]')) {
+      leftOut = 0;
+      forget();
+      refresh();
+    }
   });
   table.addEventListener('click', function (event) {
     // The whole chip cell toggles its box, so a thumb does not have to
@@ -344,7 +448,7 @@ window.atomicdbMultiSelect = function () {
     if (cell && cell.cellIndex === 0
         && !event.target.closest('label, a, button, input')) {
       const box = cell.querySelector('input[data-ms]');
-      if (box) { box.checked = !box.checked; leftOut = 0; }
+      if (box) { box.checked = !box.checked; leftOut = 0; forget(); }
     }
     refresh();
   });
@@ -401,3 +505,22 @@ window.atomicdbMultiSelect = function () {
   bar.style.display = '';
 };
 window.atomicdbMultiSelect();
+// Ctrl+A or Cmd+A ticks every move the table shows (seaside_cliff,
+// 24-Dec-2026).  With all of them ticked already, or no boxes on the page,
+// the keys select the text of the page as usual.
+document.addEventListener('keydown', function (event) {
+  if (event.defaultPrevented || event.altKey || event.shiftKey
+      || !(event.ctrlKey || event.metaKey)
+      || (event.key !== 'a' && event.key !== 'A')) { return; }
+  const target = event.target;
+  const typing = target && (target.isContentEditable
+    || /^(TEXTAREA|SELECT)$/.test(target.tagName)
+    || (target.tagName === 'INPUT' && target.type !== 'checkbox'));
+  const bar = document.getElementById('msbar');
+  if (typing || !bar || bar.style.display === 'none') { return; }
+  const left = Array.from(bar.parentNode.querySelectorAll('input[data-ms]'))
+    .some(box => !box.checked && box.closest('tr').style.display !== 'none');
+  if (!left) { return; }
+  event.preventDefault();
+  document.getElementById('msall').click();
+});

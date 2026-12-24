@@ -386,6 +386,44 @@ pub fn walk_backed_spine(g: &dyn GraphRead, id: PosId) -> (PosId, Vec<String>, &
     (node, walked, "incomplete")
 }
 
+/// One position with Black to move on the way down a backed line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlackStop {
+    pub id: PosId,
+    /// The moves that lead here from where the walk began.
+    pub path: Vec<String>,
+    /// Its replies in the tree: the move, the child, and whether no engine
+    /// has searched it yet (an open position without a search below it).
+    pub replies: Vec<(String, PosId, bool)>,
+}
+
+/// The positions with Black to move from `id` down its backed line (seaside_cliff,
+/// 24-Dec-2026).  The end of the line, whose value is its own search, is
+/// not one of them.
+pub fn black_stops(g: &dyn GraphRead, id: PosId) -> Vec<BlackStop> {
+    let (_, walked, _) = walk_backed_spine(g, id);
+    let mut out = Vec::new();
+    let mut node = id;
+    let mut buf = Vec::new();
+    for (i, uci) in walked.iter().enumerate() {
+        buf.clear();
+        g.children(node, &mut buf);
+        if g.core(node).black_to_move() {
+            let replies = buf
+                .iter()
+                .map(|e| {
+                    let p = Pos::load(g, e.child);
+                    (e.mv.to_uci(), e.child, p.core.status() == Status::Unknown && crate::moves::walked_value(&p))
+                })
+                .collect();
+            out.push(BlackStop { id: node, path: walked[..i].to_vec(), replies });
+        }
+        let Some(next) = buf.iter().find(|e| e.mv.to_uci() == *uci) else { break };
+        node = next.child;
+    }
+    out
+}
+
 /// `api_backed_source`'s body.
 pub fn backed_source(src: &dyn ViewSource, id: PosId) -> Json {
     let g = src.graph();

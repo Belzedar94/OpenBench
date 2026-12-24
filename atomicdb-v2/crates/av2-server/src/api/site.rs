@@ -47,8 +47,18 @@ pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at 
 
 /// The paths of the site doors (under `/atomicdb/`), for the listener that
 /// routes them here.
-pub const DOOR_PREFIXES: [&str; 9] =
-    ["request", "request-unexplored", "request-moves", "pv-verify", "goto", "fen", "backed-source", "proven-line-end", "borrowed-source"];
+pub const DOOR_PREFIXES: [&str; 10] = [
+    "request",
+    "request-unexplored",
+    "request-moves",
+    "pv-verify",
+    "goto",
+    "fen",
+    "backed-source",
+    "proven-line-end",
+    "borrowed-source",
+    "line-replies",
+];
 
 /// Is this one of the site doors' paths?
 pub fn is_site_door(path: &str) -> bool {
@@ -101,6 +111,10 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "proven-line-end" => {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| proven_line_end(st, req, &key))
+        }
+        "line-replies" => {
+            let key = one()?;
+            csrf_check(st, req).unwrap_or_else(|| line_replies(st, req, &key))
         }
         "borrowed-source" => {
             let (key, uci) = two()?;
@@ -653,6 +667,89 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
             ("left_out", Json::Int(left_out)),
         ],
     )
+}
+
+// ------------------------------------------------------------ line-replies/<key>/
+
+/// The most replies one answer of `line-replies/` lists.
+pub const LINE_REPLIES_MAX: usize = 512;
+
+/// `GET /atomicdb/line-replies/<key>/?moves=e2e4,d2d4&play=...` (seaside_cliff,
+/// 24-Dec-2026): from each of those moves down its backed line, the Black
+/// replies that no engine has searched and that nobody has asked for yet.
+/// Reads only.  The page asks for them through `request-moves/`, one call
+/// per entry of `positions`.
+fn line_replies(st: &ApiState, req: &Req, key: &str) -> Resp {
+    if session_user(st, req).is_none() {
+        return status_only(403, "login-required");
+    }
+    let Some((pos, _, _)) = position(st, key) else { return status_only(404, "unknown-position") };
+    let picked: Vec<&str> =
+        req.query_get("moves").unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).take(MULTI_REQUEST_CAP).collect();
+    if picked.is_empty() {
+        return status_only(400, "no-moves");
+    }
+    // (key, FEN, moves from the page's position, replies in the tree).
+    type Stop = (String, String, Vec<String>, Vec<(String, PosId, bool)>);
+    let stops: Vec<Stop> = st.reader.read(|g| {
+        let mut edges = Vec::new();
+        g.children(pos, &mut edges);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for uci in &picked {
+            let Some(e) = edges.iter().find(|e| e.mv.to_uci() == *uci) else { continue };
+            for s in av2_view::query::black_stops(g, e.child) {
+                if !seen.insert(s.id) {
+                    continue;
+                }
+                let fen = g.fen(s.id).unwrap_or_default();
+                let mut path = vec![uci.to_string()];
+                path.extend(s.path);
+                out.push((Key::of_canonical_fen(&fen).to_hex(), fen, path, s.replies));
+            }
+        }
+        out
+    });
+    let mut total = 0usize;
+    let mut waiting = 0i64;
+    let mut more = false;
+    let mut positions = Vec::new();
+    for (stop_key, fen, path, replies) in stops {
+        let mut wanted = Vec::new();
+        for uci in av2_chess::legal_moves(&fen).unwrap_or_default() {
+            match replies.iter().find(|(m, _, _)| *m == uci) {
+                Some((_, _, false)) => {}
+                Some((_, child, true)) if !st.queue.read().unwrap().state.live_tasks_of(child.0).is_empty() => waiting += 1,
+                _ => wanted.push(uci),
+            }
+        }
+        if wanted.len() > LINE_REPLIES_MAX - total {
+            wanted.truncate(LINE_REPLIES_MAX - total);
+            more = true;
+        }
+        total += wanted.len();
+        let route = jump_route(st, req, key, &path).map(|r| r.join(",")).unwrap_or_default();
+        for part in wanted.chunks(MULTI_REQUEST_CAP) {
+            positions.push(obj(vec![
+                ("key", Json::str(stop_key.clone())),
+                ("route", Json::str(route.clone())),
+                ("moves", Json::Arr(part.iter().map(|m| Json::str(m.clone())).collect())),
+            ]));
+        }
+        if more {
+            break;
+        }
+    }
+    no_store(json(
+        200,
+        vec![
+            ("status", Json::str("ok")),
+            ("replies", Json::Int(total as i64)),
+            ("waiting", Json::Int(waiting)),
+            ("more", Json::Bool(more)),
+            ("positions", Json::Arr(positions)),
+        ],
+    ))
 }
 
 // ------------------------------------------------------------ pv-verify/<key>/

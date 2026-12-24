@@ -140,6 +140,25 @@ the settings (the cog at the top of the page) and set <strong>Tick
 moves</strong> to <strong>Always</strong>. Then you can request every move that
 is not solved itself, for both sides. The setting is kept in your browser.</p>
 
+<p>To tick every move that the table shows, press <kbd>Ctrl</kbd>+<kbd>A</kbd>
+(<kbd>Cmd</kbd>+<kbd>A</kbd> on a Mac).</p>
+
+<h3 id="line-replies">Requesting Black's replies down a line</h3>
+<p>The eval of a move often comes from a position many moves deeper. If Black
+has replies on the way that no engine has searched, one of them can change that
+eval. To request them all:</p>
+<ol>
+<li>Tick one or more moves and press <strong>Replies down the line</strong>. The
+  site goes from each ticked move to the position that its eval comes from. At
+  each position with Black to move, it finds the replies that no engine has
+  searched. The button then shows how many there are.</li>
+<li>Press the button again to put them in your queue. Each reply is one request,
+  at the depth you picked in the bar.</li>
+</ol>
+<p>Replies that are already in the queue or solved are left out. The last
+position is left out too, because its eval is its own search. One click finds up
+to __LINE_REPLIES_MAX__ replies.</p>
+
 <h3 id="add-replies">Adding every reply without a search</h3>
 <p>To prove a win, every reply of the other side must have an answer. On a
 position with Black to move, <strong>Add all replies</strong> puts every legal

@@ -148,12 +148,14 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize, solved:
             <button type="button" class="reqbtn" id="msreq" disabled>"Request 0 selected"</button>" "
             {rungs}" "
             <span class="ms-picks">
-                <button type="button" class="reqbtn" id="msall" title="Ticks every move shown in the table">"Select all"</button>" "
+                <button type="button" class="reqbtn" id="msall" title="Ticks every move shown in the table (Ctrl+A or Cmd+A)">"Select all"</button>" "
                 <button type="button" class="reqbtn" id="msnew" style="display:none"
                     title=format!("Ticks every move no engine has searched yet and every reply not in the tree, folded rows included, up to {MULTI_REQUEST_CAP} per click")>"Select unanalysed"</button>" "
                 <button type="button" class="reqbtn" id="msunconf" style="display:none" title="Ticks every move marked unconfirmed mate or unconfirmed win, so one request searches them all again">"Select unconfirmed"</button>" "
                 <button type="button" class="reqbtn" id="msclear" disabled>"Clear"</button>
             </span>" "
+            <button type="button" class="reqbtn" id="msline" disabled
+                title="From each ticked move, goes down the line that its eval comes from and finds the Black replies that no engine has searched. The first click counts them, the second click requests them">"Replies down the line"</button>" "
             {add_all}
             <span class="dim" id="msnote" style="font-size:.8rem"></span>" "
             <span class="reqnote" id="msdone" hidden></span>
@@ -196,6 +198,7 @@ mod tests {
         let bar = |n| multi_bar("k", "f", false, n, false).to_html();
         assert!(bar(3).contains("Add all replies (3 missing)"), "{}", bar(3));
         assert!(!bar(0).contains("msadd"));
+        assert!(bar(0).contains("Replies down the line"));
     }
 
     #[test]

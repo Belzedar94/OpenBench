@@ -944,7 +944,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <span class="reqnote" id="playnote" hidden=true></span>" "
                     <span class="dim keys-hint" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
                         "keys: "<kbd>"\u{2190}"</kbd>" "<kbd>"\u{2192}"</kbd>" back / forward \u{b7} "<kbd>"B"</kbd>" best move \u{b7} "<kbd>"F"</kbd>" flip board"
-                        {open.then(|| view! { " \u{b7} "<kbd>"Q"</kbd>" request analysis" })}
+                        {open.then(|| view! { " \u{b7} "<kbd>"Q"</kbd>" request analysis \u{b7} "<kbd>"U"</kbd>" request unanalysed" })}
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line"
                     </span>
                 </p>
