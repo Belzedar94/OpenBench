@@ -562,6 +562,8 @@ fn shown_evals_change_the_answers_and_not_the_store() {
         let f = Shown::create(&path, 4096).unwrap();
         assert!(Shown::open(&path).is_err(), "not complete yet");
         f.complete();
+        // The landings as in production, from the stored evals.
+        st.landings = Arc::new(api::landing::LanderLandings::start(st.svc.clone(), av2_server::landing::Lander::new(st.reader.clone()), 1));
         st.reader = st.reader.clone().showing(Some(Arc::new(Shown::open(&path).unwrap())));
         file = Some(f);
     });
