@@ -152,8 +152,6 @@ pub struct ExplorerTable {
     /// `_arrow_move`; `None` for a terminal position.
     pub arrow: Option<String>,
     pub best_move_san: Option<String>,
-    /// `_line_note`: the rows follow the route and the header does not.
-    pub line_note: bool,
     /// `_moves_summary` (with its `Moves here: ` prefix, `""` without rows).
     pub moves_summary: String,
     /// `_node_story`.
@@ -264,15 +262,6 @@ pub fn returning_words(g: &dyn GraphRead, ret: &crate::moves::ReturningRow) -> O
     })
 }
 
-/// `_line_note(moves, arrow, eval_stm, route_keys)`.
-pub fn line_note(rows: &[ExplorerRow], arrow: Option<&str>, eval_stm: Option<i32>, has_route: bool) -> bool {
-    let (Some(arrow), Some(eval_stm)) = (arrow, eval_stm) else { return false };
-    if !has_route || !rows.iter().any(|r| r.row.line_value.is_some()) {
-        return false;
-    }
-    rows.iter().find(|r| r.row.uci == arrow).is_some_and(|b| b.row.score.is_some() && b.row.mate.is_none() && b.row.score != Some(eval_stm))
-}
-
 /// `_moves_summary(moves)` (rows already carry `in_flight`).
 pub fn moves_summary(rows: &[ExplorerRow]) -> String {
     if rows.is_empty() {
@@ -308,7 +297,8 @@ pub fn route_from(g: &dyn GraphRead, root: PosId, ucis: &[String]) -> Result<Vec
     Ok(keys)
 }
 
-/// The explorer's table of `id`.  `route` is the active route's positions
+/// The explorer's table of `id`.  `route` only blocks the moves back onto it:
+/// it is the active route's positions
 /// from its top, `id` included (`_route_prefix_keys`), or `None` without an
 /// active route; `legal` the position's legal moves when the caller already
 /// has them (else they are generated, none for a terminal position).
@@ -326,7 +316,7 @@ pub fn explorer_table(
     let terminal = p.core.closure() == Closure::Terminal;
     let legal: Vec<String> =
         if terminal { Vec::new() } else { legal.unwrap_or_else(|| av2_chess::legal_moves(&p.fen).unwrap_or_default()) };
-    let base = child_moves(src, &p, route.unwrap_or(&[]), budget);
+    let base = child_moves(src, &p, budget);
     let analysis = last_analysis(g, &p);
     let numbers = line_numbers(analysis.as_ref());
     let blocked_ids: Option<HashSet<PosId>> = route.map(|r| r.iter().copied().collect());
@@ -433,7 +423,6 @@ pub fn explorer_table(
         eval_backed_light: eval_backed && eval_walked,
         header_move: header_move(&p).map(|m| m.to_uci()),
     };
-    let line_note = line_note(&rows, arrow.as_deref(), eval_stm, route.is_some());
     let moves_summary = moves_summary(&rows);
     let node_story = text::node_story(p.ext.nodes_invested, p.ext.visits as u64);
     ExplorerTable {
@@ -444,7 +433,6 @@ pub fn explorer_table(
         legal,
         playable,
         arrow,
-        line_note,
         moves_summary,
         node_story,
         pos: p,

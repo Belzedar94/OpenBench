@@ -26,6 +26,9 @@ column shows how much search each move has had.</figcaption>
 <tr><td><strong>walked</strong></td><td>The same kind of value, carried up a
   line a visitor walked. No engine search supports it yet, and verification is
   queued automatically.</td></tr>
+<tr><td><strong>on your line</strong></td><td>The move goes back to a position
+  you already played on this line. It is only a mark: the eval is the one in
+  the database, and the row has no link.</td></tr>
 <tr><td><strong>repetition</strong></td><td>The line repeats a position
   (see <a href="/atomicdb/docs/repetition/">Repetition</a>); details
   below.</td></tr>
@@ -43,24 +46,14 @@ column shows how much search each move has had.</figcaption>
   whatever its own page claims.</li>
 <li>In the header: the chain that leads here returns to a position it has
   already been through.</li>
-<li>On a disabled row: the move would re-enter the line you are
-  playing. It counts as a draw (0), and when that draw is the best the side to
-  move has, the board arrow points at it, marked <strong>repeat =
-  draw</strong>.</li>
-<li><strong>returns</strong> on a move row: on this line, the move's own
-  line comes back to a position already played, so the move is worth the best
+<li><strong>returns</strong> on a move row: the move's own line comes back
+  to the position you are looking at, so the move is worth the best
   way out of that loop, not the number its own page shows. The move itself does
   not repeat: the chip names the moves after it that bring the line back
   (<em>returns after &hellip;Bf8 Bh6 Be7</em>, or just how many plies on a phone),
   and its tooltip names the way out the value comes from.</li>
-<li><strong>can repeat</strong> on a move row: after this move, the reply can
-  go back to a position already played on this line. The move is then worth no
-  more than 0 here, whatever its own page shows.</li>
-<li><strong>otherwise</strong> and a number: the eval of the move when the line
-  you came by does not count.</li>
-<li>The values of the rows follow the line you came by. Where that makes the
-  best row differ from the position's value above, the page says so under
-  the table's heading.</li>
+<li>The line you came by changes no value, no order and no arrow: the table is
+  the same as when you open the position by itself.</li>
 </ul>
 </details>
 <details>
@@ -198,8 +191,8 @@ side: <span class="chip hot"></span> 500 or more, <span class="chip warm"></span
 for the side to move here: green, blue and red, left to right. Hover it for
 the numbers.</p>
 <ul>
-<li>A proven result (mate, tablebase, minimax, a finished game) and a move
-  that repeats the line you came by (a draw) fill the bar with that one
+<li>A proven result (mate, tablebase, minimax, a finished game) and a
+  <strong>repetition</strong> (a draw) fill the bar with that one
   outcome.</li>
 <li>Any other value gets an <strong>estimate from the score</strong>, drawn
   fainter: nothing in the tree stores a win/draw/loss, so the page turns the

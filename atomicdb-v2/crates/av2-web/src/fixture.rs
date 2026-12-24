@@ -357,7 +357,6 @@ impl SiteRead for FixtureSite {
             })
             .collect();
         Some(ExplorerView {
-            line_note: false,
             opening: p.opening.as_ref().map(|name| Opening { name: name.clone(), position_key: Some(p.key.clone()), ..Default::default() }),
             parents: self.parents.get(key).cloned().unwrap_or_default(),
             legal: if p.closure.as_deref() == Some("TERMINAL") {

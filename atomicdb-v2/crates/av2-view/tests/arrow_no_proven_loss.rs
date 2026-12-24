@@ -24,7 +24,7 @@ fn position(edit: impl FnOnce(&mut av2_model::Core)) -> (Fixture, PosId) {
 
 fn arrow(f: &Fixture, parent: PosId) -> Option<String> {
     let p = Pos::load(&f.g, parent);
-    let rows = child_moves(&Bare(&f.g), &p, &[], &mut LineBudget::per_table());
+    let rows = child_moves(&Bare(&f.g), &p, &mut LineBudget::per_table());
     assert!(rows.iter().all(|r| r.tier == 0), "every linked reply is a proven loss");
     arrow_move(&rows, &p)
 }
