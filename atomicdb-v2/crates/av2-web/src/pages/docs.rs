@@ -29,8 +29,10 @@ pub const QUEUE_CAP: &str = "10000";
 /// `av2_queue::consts::TRUSTED_REQUEST_QUEUE_MAX`: the cap of a trusted account.
 pub const TRUSTED_QUEUE_CAP: &str = "50000";
 
-fn body(slug: &str) -> Option<&'static str> {
+fn body(slug: &str, plain: bool) -> Option<&'static str> {
     Some(match slug {
+        "backing" if plain => include_str!("docs/backing_plain.html"),
+        "repetition" if plain => include_str!("docs/repetition_plain.html"),
         "" => include_str!("docs/overview.html"),
         "method" => include_str!("docs/method.html"),
         "rows" => include_str!("docs/rows.html"),
@@ -44,9 +46,10 @@ fn body(slug: &str) -> Option<&'static str> {
     })
 }
 
-/// The docs page `slug` (`""` for the overview), or `None`.
-pub fn render(slug: &str, static_v: &str) -> Option<Page> {
-    let raw = body(slug)?;
+/// The docs page `slug` (`""` for the overview), or `None`.  `plain`: the
+/// site shows the evals of the plain minimax, so the guide explains those.
+pub fn render(slug: &str, static_v: &str, plain: bool) -> Option<Page> {
+    let raw = body(slug, plain)?;
     let (first, rest) = raw.split_once('\n').unwrap_or(("", raw));
     let title = first.trim().trim_start_matches("<!-- title:").trim_end_matches("-->").trim().to_string();
     let doc = rest
@@ -100,11 +103,17 @@ mod tests {
     #[test]
     fn every_page_renders_without_placeholders() {
         for slug in std::iter::once("").chain(PAGES.iter().map(|(s, _)| *s)) {
-            let p = render(slug, "?v=x").unwrap();
-            assert!(!p.body.contains("__"), "{slug}: placeholder left");
-            assert!(!p.meta.title.is_empty());
+            for plain in [false, true] {
+                let p = render(slug, "?v=x", plain).unwrap();
+                assert!(!p.body.contains("__"), "{slug}: placeholder left");
+                assert!(!p.meta.title.is_empty());
+            }
         }
-        assert!(render("nope", "").is_none());
-        assert!(render("queue", "?v=x").unwrap().body.contains("queue-page.webp?v=x"));
+        assert!(render("nope", "", false).is_none());
+        // The explorer's "Why?" goes to this section in both.
+        for plain in [false, true] {
+            assert!(render("backing", "", plain).unwrap().body.contains("id=\"held\""));
+        }
+        assert!(render("queue", "?v=x", false).unwrap().body.contains("queue-page.webp?v=x"));
     }
 }

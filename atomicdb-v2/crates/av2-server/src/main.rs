@@ -63,6 +63,7 @@
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
 //!   AV2_PACK_BLOBS=1                       (write analyses packed; older builds then refuse the store)
+//!   AV2_SHOWN_EVALS=FILE                  (pages and answers show the evals av2-shown keeps in FILE; the rules, the queue and the store keep theirs; off by default)
 //!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
@@ -420,12 +421,16 @@ fn main() {
         if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
         }
+        #[cfg(any(feature = "web", feature = "api"))]
+        if let Some(s) = shown_evals() {
+            svc.add_metrics(Box::new(move || shown_metrics(&s)));
+        }
         #[cfg(feature = "web")]
         let writer = web::writer(&svc, &web, Some(people));
         #[cfg(all(feature = "web", feature = "api"))]
-        web::start(svc.reader(), web, _shared, _projection.as_ref().map(|p| p.reader()), writer);
+        web::start(svc.reader().showing(shown_evals()), web, _shared, _projection.as_ref().map(|p| p.reader()), writer);
         #[cfg(all(feature = "web", not(feature = "api")))]
-        web::start(svc.reader(), web, None, _projection.as_ref().map(|p| p.reader()), writer);
+        web::start(svc.reader().showing(shown_evals()), web, None, _projection.as_ref().map(|p| p.reader()), writer);
         // Logical time: a millisecond per input, from a fixed origin.
         run(svc, |seed| PipelineInput::Synthetic { seed, now: 1_800_000_000_000 + (seed & 0xFF_FFFF_FFFF) as i64 }, "pipeline");
     } else {
@@ -435,6 +440,53 @@ fn main() {
         web::start(svc.reader(), (None, None), None, None, None);
         run(svc, |seed| StubInput::Landing { seed }, "stub");
     }
+}
+
+/// `AV2_SHOWN_EVALS=FILE`: the evals pages and answers show in place of the
+/// stored ones (`av2_store::shown`).  Without the file, or before it is
+/// complete, the stored ones.
+#[cfg(any(feature = "web", feature = "api"))]
+fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
+    static ONE: std::sync::OnceLock<Option<Arc<av2_store::shown::Shown>>> = std::sync::OnceLock::new();
+    ONE.get_or_init(|| {
+        let file = std::env::var("AV2_SHOWN_EVALS").ok().filter(|f| !f.is_empty())?;
+        match av2_store::shown::Shown::open(file.as_ref()) {
+            Ok(s) => {
+                eprintln!(
+                    "av2-server: pages and answers show the evals of {file} (last frame {}, unix time {})",
+                    s.stamped().0,
+                    s.stamped().1
+                );
+                Some(Arc::new(s))
+            }
+            Err(e) => {
+                eprintln!("av2-server: AV2_SHOWN_EVALS {file}: {e}; pages and answers show the stored evals");
+                None
+            }
+        }
+    })
+    .clone()
+}
+
+/// How old the shown evals are: `av2-shown` stamps the file with every frame it
+/// has placed, so this grows only while that program is stopped or behind.
+#[cfg(any(feature = "web", feature = "api"))]
+fn shown_metrics(s: &av2_store::shown::Shown) -> String {
+    use av2_server::metrics::{Family, render};
+    let (frame, unix) = s.stamped();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    render(&[
+        Family::Gauge {
+            name: "av2_shown_evals_frame",
+            help: "Last log frame in the evals shown on the site",
+            samples: vec![(String::new(), frame as f64)],
+        },
+        Family::Gauge {
+            name: "av2_shown_evals_age_seconds",
+            help: "Seconds since that frame was placed",
+            samples: vec![(String::new(), now.saturating_sub(unix) as f64)],
+        },
+    ])
 }
 
 /// `--meta FILE`: the relational projection (`meta.sqlite`), started on the
@@ -1413,6 +1465,7 @@ mod api_main {
             return None;
         };
         let mut st = ApiState::new(svc.clone(), queue);
+        st.reader = svc.reader().showing(super::shown_evals());
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
         st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
         eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);

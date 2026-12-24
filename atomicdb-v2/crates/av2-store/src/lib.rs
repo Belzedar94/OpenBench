@@ -25,6 +25,7 @@ pub mod loader;
 pub mod log;
 pub mod mapped;
 pub mod mem;
+pub mod shown;
 pub mod store;
 pub mod testkit;
 mod upgrade;

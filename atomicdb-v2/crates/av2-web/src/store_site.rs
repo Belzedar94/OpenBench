@@ -220,10 +220,23 @@ fn limit_of(core: &av2_model::Core, analysis: Option<&[u8]>) -> Option<crate::re
     })
 }
 
+/// [`held_by`] with the plain minimax, either side to move: the replies with
+/// no number count as just behind the last line of the position's own search,
+/// and that is better for the mover than every number known.
+fn held_plain(core: &av2_model::Core, replies: &[Option<i32>]) -> Option<crate::read::Held> {
+    let mover = |v: i32| if core.black_to_move() { -v } else { v };
+    let value = mover(i32::from(core.backed()?));
+    let missing = replies.iter().filter(|r| r.is_none()).count() as u32;
+    let best = replies.iter().copied().flatten().map(mover).max()?;
+    (core.is_open() && missing > 0 && best < value)
+        .then_some(crate::read::Held { replies: missing, best: (best > -av2_rules::conv::MATE_BAND).then_some(best) })
+}
+
 /// [`held_by`] of a stored position.
 fn held_at(v: &dyn GraphRead, id: PosId) -> Option<crate::read::Held> {
     let core = v.core(id);
-    if !core.is_open() || !core.black_to_move() || core.backed().is_none() {
+    let plain = v.plain_evals();
+    if !core.is_open() || !(core.black_to_move() || plain) || core.backed().is_none() {
         return None;
     }
     let ext = av2_rules::read::ext_of(v, id);
@@ -233,6 +246,9 @@ fn held_at(v: &dyn GraphRead, id: PosId) -> Option<crate::read::Held> {
     let mut edges = Vec::new();
     v.children(id, &mut edges);
     let replies: Vec<Option<i32>> = edges.iter().map(|e| av2_rules::conv::best_known_eval(&v.edge_core(id, e))).collect();
+    if plain {
+        return held_plain(&core, &replies);
+    }
     held_by(&core, av2_rules::config::three_rules(), || v.blob(ext.analysis), &replies)
 }
 
@@ -1097,6 +1113,10 @@ fn analysis_lines(blob: &[u8]) -> Vec<RawLine> {
 }
 
 impl SiteRead for StoreSite {
+    fn plain_evals(&self) -> bool {
+        self.reader.read(|v| v.plain_evals())
+    }
+
     fn epoch(&self) -> u64 {
         self.reader.applied_seq()
     }
@@ -1124,7 +1144,16 @@ impl SiteRead for StoreSite {
                     let id = Self::lookup(v, k)?;
                     let mut edges = Vec::new();
                     v.children(id, &mut edges);
-                    Some(edges.iter().map(|e| v.core(e.child).version).fold(v.core(id).version, u64::max))
+                    let newest = edges.iter().map(|e| v.core(e.child).version).fold(v.core(id).version, u64::max);
+                    // An eval shown from its own file changes without the record.
+                    let mut shown = 0u64;
+                    if v.plain_evals() {
+                        for c in edges.iter().map(|e| e.child).chain([id]).map(|x| v.core(x)) {
+                            shown = (shown.rotate_left(5) ^ u64::from(c.backed_eval as u16) ^ u64::from(c.backed_move.0) << 16)
+                                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        }
+                    }
+                    Some(newest ^ shown >> 24)
                 });
                 // Shift the record versions up so the queue generation still counts.
                 v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names
@@ -2017,6 +2046,23 @@ mod tests {
 
     /// BKD-4.4 on the page (math_god, 23-Dec-2026): his position after
     /// 10.Ne5, +12.61 with a best reply at +12.83 and 27 replies unsearched.
+    #[test]
+    fn with_the_plain_minimax_a_reply_without_a_number_can_hold_either_side() {
+        use crate::read::Held;
+        let white = Core { backed_eval: 299, ..Default::default() };
+        let mut black = white;
+        black.set_flag(av2_model::record::F_BLACK_TO_MOVE, true);
+        // White: every move known gives less than the ones with no number.
+        assert_eq!(held_plain(&white, &[Some(120), None, Some(-50)]), Some(Held { replies: 1, best: Some(120) }));
+        assert_eq!(held_plain(&white, &[Some(299), None]), None, "the best move known gives the eval");
+        assert_eq!(held_plain(&white, &[Some(120)]), None, "every move has a number");
+        // Black: they give White more.
+        assert_eq!(held_plain(&black, &[Some(700), None, None]), Some(Held { replies: 2, best: Some(-700) }));
+        assert_eq!(held_plain(&black, &[Some(10_000), None]), Some(Held { replies: 1, best: None }));
+        assert_eq!(held_plain(&black, &[Some(100), None]), None);
+        assert_eq!(held_plain(&Core::default(), &[Some(1), None]), None, "its own search");
+    }
+
     #[test]
     fn a_held_value_says_what_holds_it() {
         let mut core = Core { backed_eval: 1261, ..Default::default() };

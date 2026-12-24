@@ -191,7 +191,8 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Ve
     let (win, loss) = if white { (Status::WhiteWin, Status::BlackWin) } else { (Status::BlackWin, Status::WhiteWin) };
     let open = p.core.status() == Status::Unknown;
     // `_repetition_moves`: a proven position never reads its children.
-    let (on_line, detail) = if open { line_moves(g, p.id, &[], budget) } else { Default::default() };
+    // The plain minimax has settled every loop in the numbers themselves.
+    let (on_line, detail) = if open && !g.plain_evals() { line_moves(g, p.id, &[], budget) } else { Default::default() };
     let mut edges: Vec<Edge> = Vec::new();
     g.children(p.id, &mut edges);
     let analysis = last_analysis(g, p);
@@ -241,7 +242,9 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, budget: &mut LineBudget) -> Ve
             walked = false;
             line_value = Some(v);
         }
-        let floor = line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
+        // The plain minimax refuses no number.
+        let floor =
+            !g.plain_evals() && line_value.is_none() && refuses_floor(&p.core, &show, &c.core, &c.ext, e.mv) && !replies_searched(g, c.id);
         let foreign = walked
             && backed_plies == 0
             && !floor

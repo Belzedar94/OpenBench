@@ -1,0 +1,40 @@
+<!-- title: Repetition · AtomicDB docs -->
+<h2 id="repetition">Repetition</h2>
+<p class="docs-lead">A line that comes back to a position it has already been
+through counts as a draw (value 0) when AtomicDB works out an eval. The line
+you came by on the site does not count.</p>
+
+<h3 id="graph">Why repetition belongs to a line</h3>
+<ul>
+<li>The same position can be reached by different move orders (a
+  <em>transposition</em>). AtomicDB stores it once: positions are
+  deduplicated by FEN with the move counters erased.</li>
+<li>So the explorer is a transposition <strong>graph</strong>, not a tree,
+  and the graph itself cannot say that a position occurred twice. Only a walk
+  through it can.</li>
+<li>A repetition therefore belongs to a <strong>path</strong>, not to a
+  position. The same position reached by another move order is not a
+  repetition, and nothing stored on the position says otherwise.</li>
+</ul>
+
+<h3 id="value">What endless play is worth</h3>
+<ul>
+<li>If both sides can go round the same positions for ever, that play is worth
+  exactly <strong>0</strong>.</li>
+<li>A side leaves the loop when it has something better than 0 outside it. So
+  a position in a loop is worth more than 0 only if White can really reach that
+  eval by leaving the loop, and less than 0 only if Black can.</li>
+<li>A loop never makes an eval better by itself, however long it is. All the
+  positions of a loop are worked out together, so the order in which searches
+  arrive changes nothing.</li>
+</ul>
+<h3 id="navigation">In the explorer</h3>
+<ul>
+<li>The line you came by changes nothing in the table: every move shows its
+  eval in the database, and the order and the board arrow are the same as when
+  you open the position by itself.</li>
+<li>A move back to a position you already played on this line is marked
+  <strong>on your line</strong> and has no link.</li>
+<li>A stored line is shown only up to its first self crossing. Reach that
+  position through the line above it instead.</li>
+</ul>

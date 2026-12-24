@@ -114,6 +114,12 @@ pub trait GraphRead {
         self.claims(parent, &mut v);
         v.iter().find(|c| c.mv == mv).map(|c| c.eval_cp)
     }
+    /// Whether `core` shows the evals by the plain minimax (`av2_store::shown`)
+    /// and not the stored ones: what the pages say of a value differs.
+    fn plain_evals(&self) -> bool {
+        false
+    }
+
     /// The child of `e` as a reader that came from `parent` must see it: its
     /// own record, with `eval_cp` replaced by the claim on `(parent, e.mv)`
     /// when claims live on edges, the edge holds one and the child has no

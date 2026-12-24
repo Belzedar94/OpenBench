@@ -88,11 +88,19 @@ pub fn shard_of(fp: &Fingerprint, shard_bits: u32) -> u64 {
 pub struct View<'a> {
     pub maps: &'a Maps,
     pub shard_bits: u32,
+    /// The evals to show in place of the stored ones (`shown`).
+    pub shown: Option<&'a crate::shown::Shown>,
 }
 
 impl<'a> View<'a> {
     pub fn new(maps: &'a Maps) -> View<'a> {
-        View { maps, shard_bits: maps.ctl(C_SHARD_BITS) as u32 }
+        View { maps, shard_bits: maps.ctl(C_SHARD_BITS) as u32, shown: None }
+    }
+
+    /// The record as it is stored.
+    #[inline]
+    pub fn stored(&self, id: PosId) -> Core {
+        self.core_bytes(id.0).map(Core::decode).unwrap_or_default()
     }
 
     #[inline]
@@ -242,10 +250,11 @@ impl GraphRead for View<'_> {
         self.counter(C_POSITIONS)
     }
     fn core(&self, id: PosId) -> Core {
-        self.core_bytes(id.0).map(Core::decode).unwrap_or_default()
+        let c = self.stored(id);
+        self.shown.map_or(c, |s| s.on(id.0, c))
     }
     fn ext(&self, id: PosId) -> Option<Ext> {
-        self.core(id).ext_index().and_then(|i| self.ext_at(i))
+        self.stored(id).ext_index().and_then(|i| self.ext_at(i))
     }
     fn children(&self, id: PosId, out: &mut Vec<Edge>) {
         let o = self.out_of(id.0);
@@ -275,11 +284,14 @@ impl GraphRead for View<'_> {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blob_at(r)
     }
+    fn plain_evals(&self) -> bool {
+        self.shown.is_some()
+    }
     fn claims_on_edges(&self) -> bool {
         self.counter(C_CLAIM_MODE) == 1
     }
     fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
-        let p = self.core(parent).claims;
+        let p = self.stored(parent).claims;
         if p != 0
             && let Some((_, v)) = self.claim_block_at(p - 1)
         {

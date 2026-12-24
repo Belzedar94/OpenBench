@@ -1260,6 +1260,11 @@ pub trait SiteRead: Send + Sync {
     fn page_version(&self, kind: PageKind, _key: Option<&str>) -> u64 {
         if kind == PageKind::Static { 0 } else { self.epoch() }
     }
+    /// The evals shown are the plain minimax of the tree
+    /// (`GraphRead::plain_evals`): the guide explains that rule.
+    fn plain_evals(&self) -> bool {
+        false
+    }
     /// The start position's key.
     fn root_key(&self) -> String;
     /// The explorer page of `key` reached by `route` (UCI moves from the
