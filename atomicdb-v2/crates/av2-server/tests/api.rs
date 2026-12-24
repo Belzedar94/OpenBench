@@ -599,11 +599,10 @@ fn a_request_for_a_shorter_mate() {
     assert!(v["task"].is_null(), "{v}");
     let (status, v) = call("request", false, &[("improve", "1")]);
     assert_eq!((status, v["reason"].as_str()), (403, Some("improve=1 needs your username and password")), "{v}");
-    for extra in [("only_if_missing", "1"), ("budget", "10000000000")] {
-        let (status, v) = call("request", true, &[("improve", "1"), extra]);
-        assert_eq!((status, v["status"].as_str()), (400, Some("refused")), "{v}");
-    }
-    let (status, v) = call("request", true, &[("improve", "1")]);
+    let (status, v) = call("request", true, &[("improve", "1"), ("budget", "10000000000")]);
+    assert_eq!((status, v["status"].as_str()), (400, Some("refused")), "{v}");
+    // No search of it yet, so `only_if_missing` lets it through.
+    let (status, v) = call("request", true, &[("improve", "1"), ("only_if_missing", "1")]);
     assert_eq!((status, v["status"].as_str()), (200, Some("queued")), "{v}");
     assert_eq!((v["task_state"].as_str(), v["priority"].as_str()), (Some("waiting"), Some("low")), "{v}");
     assert!(v["budget_nodes"].as_u64().is_some_and(|n| n > 0), "{v}");

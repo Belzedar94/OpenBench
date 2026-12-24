@@ -14,9 +14,10 @@ fn land(h: &mut H, pos: u64) -> u64 {
     let mut r = h.lease_req("w", "lander");
     r.max_budget = None;
     // Lease exactly this one: it is the only PENDING row in these tests.
+    let improve = h.t(id).improve;
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("nothing to land") };
     assert_eq!(grant.id, id);
-    assert!(!grant.improve, "a plain search stops at the first mate");
+    assert_eq!(grant.improve, improve, "a plain search stops at the first mate");
     h.complete(id);
     let v = h.env.info(pos).visits;
     h.env.info(pos).visits = v + 1;
@@ -133,6 +134,43 @@ fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
     assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
     h.env.close(p, Status::Draw);
     assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+}
+
+/// cz_eclipsia, 24-Dec-2026: `improve` with `only_if_missing` searches a won
+/// position once, at the target; a plain `improve` still goes deeper.
+#[test]
+fn an_improve_request_only_where_no_search_ran() {
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.close(p, Status::WhiteWin);
+    h.env.info(p).mate_in = Some(9);
+    let both = |r: &mut av2_queue::RequestReq| {
+        r.improve = true;
+        r.only_if_missing = true;
+    };
+    assert_eq!(h.request("alice", p, both).status, "queued");
+    let t = live(&h, p);
+    assert_eq!((t.budget, t.improve), (REQUEST_BUDGET_LADDER[0], true));
+    land(&mut h, p);
+    h.advance(2 * HOUR);
+    let out = h.request("alice", p, both);
+    assert_eq!(out.status, "already-analyzed");
+    assert_eq!(out.detail["completed_budget"], REQUEST_BUDGET_LADDER[0]);
+    assert!(h.q.live_tasks_of(p).is_empty());
+    // A deeper target is not covered yet, and `improve` alone asks anyway.
+    assert_eq!(
+        h.request("alice", p, |r| {
+            both(r);
+            r.budget_floor = Some(REQUEST_BUDGET_LADDER[1]);
+        })
+        .status,
+        "queued"
+    );
+    assert_eq!(live(&h, p).budget, REQUEST_BUDGET_LADDER[1]);
+    // Without a mate to improve, nothing changes.
+    let d = h.pos();
+    h.env.close(d, Status::Draw);
+    assert_eq!(h.request("alice", d, both).status, "already-solved");
 }
 
 /// test_public_api.py::RequestApiTests::test_a_decided_position_buys_nothing
