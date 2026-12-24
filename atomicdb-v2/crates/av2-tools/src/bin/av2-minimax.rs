@@ -23,6 +23,13 @@
 //! **Both sides** (jean's proposal, 23-Dec-2026): the same as three rules, with
 //! White to move as well: minimax only where every move has a number.
 //!
+//! **Defaults** (`--defaults`; jean's proposal, 24-Dec-2026): minimax
+//! everywhere, and the moves without a number count as the last line of the
+//! position's own search, one centipawn worse for the side to move.  A
+//! position without a search has no default: it has a value only when every
+//! move has a number.  A position none of whose moves has a number is worth
+//! its own search.
+//!
 //! Cycles are solved exactly: the least and the greatest solution of the
 //! minimax equations (an endless game counts as lost, then as won, for
 //! White); the value is the middle one of the two and 0.
@@ -50,6 +57,9 @@ enum Way {
     Leftover,
     Three,
     Both,
+    Defaults,
+    /// As `Defaults`, but White's moves without a number do not count.
+    BlackDefaults,
 }
 
 /// An open position with moves in the tree.
@@ -82,6 +92,15 @@ fn better(black: bool, a: i16, b: i16) -> i16 {
         (NONE, x) | (x, NONE) => x,
         _ if black => a.min(b),
         _ => a.max(b),
+    }
+}
+
+/// What a move without a number counts as with `Way::Defaults`.
+fn default_of(n: &Node) -> i16 {
+    match n.bound {
+        NONE => NONE,
+        b if n.black => b + 1,
+        b => b - 1,
     }
 }
 
@@ -127,13 +146,32 @@ impl Tree {
                 Way::Plain | Way::Leftover => true,
                 Way::Three => all || !self.nodes[i].black,
                 Way::Both => all,
+                Way::Defaults => all || self.nodes[i].bound != NONE,
+                Way::BlackDefaults => all || !self.nodes[i].black || self.nodes[i].bound != NONE,
             }
+    }
+
+    /// Whether the default of a node is read at all.
+    fn defaults(&self, i: usize, inf: &[bool], way: Way) -> bool {
+        let sides = way == Way::Defaults || way == Way::BlackDefaults && self.nodes[i].black;
+        sides && self.numbered(i, inf) < usize::from(self.nodes[i].moves)
+    }
+
+    /// The best of a node's numbered moves and, if `lacks`, of its default.
+    fn best(&self, i: usize, inf: &[bool], lacks: bool, val: &dyn Fn(usize) -> i16) -> i16 {
+        let n = &self.nodes[i];
+        let mut v = if lacks { better(n.black, n.leaf, default_of(n)) } else { n.leaf };
+        for e in self.edges_of(i) {
+            v = better(n.black, v, if inf[e.0 as usize] { val(e.0 as usize) } else { e.1 });
+        }
+        v
     }
 
     /// One solution: what an endless game counts as is `start`.
     fn solution(&self, inf: &[bool], start: i16, way: Way) -> (Vec<i16>, usize) {
         let inner: Vec<bool> = (0..self.nodes.len()).map(|i| self.stands(i, inf, way)).collect();
         let mut val: Vec<i16> = self.nodes.iter().zip(&inner).map(|(n, &x)| if x { start } else { n.own }).collect();
+        let lacks: Vec<bool> = (0..self.nodes.len()).map(|i| self.defaults(i, inf, way)).collect();
         let mut rounds = 0;
         loop {
             rounds += 1;
@@ -141,10 +179,7 @@ impl Tree {
             // Children are mostly newer than their parents: the last id first.
             for i in (0..val.len()).rev().filter(|&i| inner[i]) {
                 let n = &self.nodes[i];
-                let mut v = n.leaf;
-                for e in self.edges_of(i) {
-                    v = better(n.black, v, if inf[e.0 as usize] { val[e.0 as usize] } else { e.1 });
-                }
+                let mut v = self.best(i, inf, lacks[i], &|c| val[c]);
                 if way == Way::Leftover && n.black && n.bound != NONE {
                     v = v.min(n.bound);
                 }
@@ -349,6 +384,211 @@ fn bounds(v: &View, t: &mut Tree, inf: &[bool]) -> usize {
     read
 }
 
+/// The last line of a position's own search, from the word the store keeps or
+/// else from the text; and which of these it was: 0 the word, 1 the text of a
+/// list, 2 one line only, 3 the last line is a mate (the moves behind it are
+/// lost), 4 no text.
+fn last_line(v: &View, id: PosId, black: bool, own: i16) -> (i16, usize) {
+    let clamp = |x: i64| x.clamp(-10_000, 10_000) as i16;
+    let Some(ext) = v.ext(id) else { return (own, 4) };
+    if let Some(Some(b)) = av2_model::record::derived::bound_of(ext.showcase_word) {
+        return (clamp(b.into()), 0);
+    }
+    let Some(text) = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten() else { return (own, 4) };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&text) else { return (own, 4) };
+    let current: Vec<_> = items.iter().filter(|l| !l["prior_pass"].as_bool().unwrap_or(false)).collect();
+    match current.last() {
+        None => (own, 4),
+        Some(l) => match l["eval_cp"].as_i64() {
+            Some(x) if current.len() > 1 => (clamp(x), 1),
+            _ if current.len() == 1 => (own, 2),
+            Some(_) | None => (if black { 10_000 } else { -10_000 }, 3),
+        },
+    }
+}
+
+/// `--defaults` (module doc): the start position, its line, what the values
+/// rest on, and what the calculation costs.
+fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
+    let t0 = Instant::now();
+    let ms = || t0.elapsed().as_millis() as u64;
+    let (mut t, own) = load(v, n);
+    emit(out, &json!({"stage": "load", "positions": n, "with_moves": t.nodes.len(), "edges": t.edges.len(), "ms": ms()}).to_string());
+    // A default needs a search, so the same positions have a value as when
+    // every move must have a number.
+    let first = t.informed(Way::Both);
+    let mut kinds = [[0u64; 5]; 2];
+    let mut none = [0u64; 2];
+    for i in 0..t.nodes.len() {
+        let x = &t.nodes[i];
+        if t.numbered(i, &first) == usize::from(x.moves) {
+            continue;
+        }
+        if x.own == NONE {
+            none[usize::from(x.black)] += 1;
+            continue;
+        }
+        let (b, kind) = last_line(v, PosId(u64::from(x.id)), x.black, x.own);
+        kinds[usize::from(x.black)][kind] += 1;
+        t.nodes[i].bound = b;
+    }
+    emit(
+        out,
+        &json!({"stage": "defaults", "white_word_text_oneline_mate_notext": kinds[0], "black": kinds[1],
+        "moves_missing_and_no_search_white_black": none, "ms": ms()})
+        .to_string(),
+    );
+    let start = ms();
+    let inf = t.informed(Way::Defaults);
+    let (val, r) = t.solve(&inf, Way::Defaults);
+    let solve_ms = ms() - start;
+    let inner: Vec<bool> = (0..t.nodes.len()).map(|i| t.stands(i, &inf, Way::Defaults)).collect();
+    emit(
+        out,
+        &json!({"stage": "solved", "solve_ms": solve_ms, "rounds_low_high": r[..2], "worth_their_best_move": inner.iter().filter(|&&x| x).count(),
+            "no_value": inf.iter().filter(|&&x| !x).count(),
+            "value_depends_on_endless_play": r[2], "of_them_worth_0": r[3], "worth_more_than_0": r[4],
+            "only_a_cycle_would_make_them_more_than_0": r[5], "a_cycle_could_raise_them_by_1_100_500": r[6..],
+            "cycles_groups_positions_largest": t.cycles(&inf, &|i| inner[i]), "ms": ms()})
+        .to_string(),
+    );
+    let (both, _) = t.solve(&first, Way::Both);
+    let inf_b = t.informed(Way::BlackDefaults);
+    let (black_only, _) = t.solve(&inf_b, Way::BlackDefaults);
+
+    let stored = |id: u64| {
+        let c = v.core(PosId(id));
+        av2_rules::conv::status_eval(c.status()).map(|e| e as i16).or(c.backed()).or(c.eval()).unwrap_or(NONE)
+    };
+    let shown = |x: i16| (x != NONE).then_some(x);
+    // Whether the default is strictly the best a node has.
+    let rests = |i: usize| t.defaults(i, &inf, Way::Defaults) && t.best(i, &inf, false, &|c| val[c]) != val[i];
+    let mut held = [[0u64; 2]; 2];
+    for i in 0..t.nodes.len() {
+        let k = &mut held[usize::from(t.nodes[i].black)];
+        k[0] += u64::from(t.defaults(i, &inf, Way::Defaults));
+        k[1] += u64::from(rests(i));
+    }
+    let Some(root) = v.lookup(&Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint()).filter(|r| r.0 < n) else {
+        die("no start position")
+    };
+    let by = |of: &[i16], id: u64| t.node(id).map_or_else(|| own[id as usize], |i| of[i]);
+    let row = |id: u64| {
+        json!({"key": v.fen(PosId(id)).map(|f| Key::of_canonical_fen(&f).to_hex()), "stored": shown(stored(id)), "both": shown(by(&both, id)),
+            "defaults": shown(by(&val, id)), "black_defaults": shown(by(&black_only, id)),
+            "own": t.node(id).and_then(|i| shown(t.nodes[i].own)), "last_line": t.node(id).and_then(|i| shown(t.nodes[i].bound)),
+            "moves": t.node(id).map(|i| t.nodes[i].moves), "with_number": t.node(id).map(|i| t.numbered(i, &inf)),
+            "rests_on_default": t.node(id).map(rests)})
+    };
+    emit(
+        out,
+        &json!({"stage": "values", "root": row(root.0), "white_with_a_default_rest_on_it": held[0], "black_with_a_default_rest_on_it": held[1]})
+            .to_string(),
+    );
+    for (name, of) in [("defaults", &val), ("black_defaults", &black_only)] {
+        let (mut id, mut line, mut seen) = (root.0, Vec::new(), HashSet::from([root.0]));
+        for _ in 0..a.n("plies", 40) {
+            if of == &val && t.node(id).is_some_and(rests) {
+                break; // the best move is one without a number
+            }
+            let black = v.core(PosId(id)).black_to_move();
+            let mut es = Vec::new();
+            v.children(PosId(id), &mut es);
+            let numbered = es.iter().filter(|e| e.child.0 < n).map(|e| (by(of, e.child.0), e)).filter(|x| x.0 != NONE);
+            let Some((_, e)) = (if black { numbered.min_by_key(|x| x.0) } else { numbered.max_by_key(|x| x.0) }) else { break };
+            id = e.child.0;
+            let mut r = row(id);
+            r["move"] = json!(e.mv.to_uci());
+            line.push(r);
+            if !seen.insert(id) {
+                break;
+            }
+        }
+        emit(out, &json!({"stage": "line", "by": name, "line": line}).to_string());
+    }
+
+    // White plays its best move, Black anything open: how many values there
+    // rest on a default, and how far they are from the ones stored now.
+    let start = t.node(root.0).unwrap_or_else(|| die("the start position has no moves"));
+    let (mut seen, mut level) = (vec![false; t.nodes.len()], vec![start]);
+    let (mut count, mut on, mut apart) = ([0u64; 2], [0u64; 2], [0u64; 4]);
+    seen[start] = true;
+    while let Some(i) = level.pop() {
+        let x = &t.nodes[i];
+        let b = usize::from(x.black);
+        count[b] += 1;
+        on[b] += u64::from(rests(i));
+        let s = stored(u64::from(x.id));
+        if s != NONE && val[i] != NONE {
+            let d = (i32::from(val[i]) - i32::from(s)).abs();
+            apart[usize::from(d >= 10) + usize::from(d >= 50) + usize::from(d >= 300)] += 1;
+        }
+        for e in t.edges_of(i) {
+            let c = e.0 as usize;
+            if (x.black || inf[c] && val[c] == val[i]) && !std::mem::replace(&mut seen[c], true) {
+                level.push(c);
+            }
+        }
+    }
+    emit(
+        out,
+        &json!({"stage": "whites_best_moves", "positions_white_black": count, "rest_on_a_default_white_black": on,
+        "from_stored_under_10_50_300_more": apart, "ms": ms()})
+        .to_string(),
+    );
+
+    // What one new eval costs: a recent position changes by a pawn, and the
+    // positions above it are worked out again until nothing changes.
+    let mut up: Vec<(u32, u32)> = Vec::with_capacity(t.edges.len());
+    for i in 0..t.nodes.len() {
+        up.extend(t.edges_of(i).iter().map(|e| (e.0, i as u32)));
+    }
+    up.sort_unstable();
+    let parents = |c: usize| {
+        let from = up.partition_point(|x| (x.0 as usize) < c);
+        up[from..].iter().take_while(move |x| x.0 as usize == c).map(|x| x.1 as usize)
+    };
+    let (want, len) = (a.n("ripple", 20_000).min(t.nodes.len() as u64) as usize, t.nodes.len());
+    let (mut looked, mut changed, mut micros) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..want {
+        // Spread over the newest fifth of the positions.
+        let i = len - 1 - k * (len / 5).max(1) / want % len;
+        if val[i] == NONE {
+            continue;
+        }
+        let t1 = Instant::now();
+        let step = if k % 2 == 0 { 100 } else { -100 };
+        let mut new = std::collections::HashMap::from([(i, val[i] + step)]);
+        let (mut queue, mut looks) = (std::collections::VecDeque::from([i]), 0u64);
+        while let Some(c) = queue.pop_front() {
+            for p in parents(c).filter(|&p| p != i && inner[p]) {
+                looks += 1;
+                let x = t.best(p, &inf, t.defaults(p, &inf, Way::Defaults), &|c| *new.get(&c).unwrap_or(&val[c]));
+                if x != *new.get(&p).unwrap_or(&val[p]) {
+                    new.insert(p, x);
+                    queue.push_back(p);
+                }
+            }
+            if looks > 1_000_000 {
+                break;
+            }
+        }
+        looked.push(looks);
+        changed.push(new.len() as u64 - 1);
+        micros.push(t1.elapsed().as_micros() as u64);
+    }
+    let spread = |x: &mut Vec<u64>| {
+        x.sort_unstable();
+        [500, 900, 990, 999, 1000].map(|q| x.get((x.len() * q / 1000).min(x.len().saturating_sub(1))).copied().unwrap_or(0))
+    };
+    emit(
+        out,
+        &json!({"stage": "one_new_eval", "samples": looked.len(), "columns": "50 90 99 99.9 100 percent", "positions_worked_out": spread(&mut looked),
+            "positions_changed": spread(&mut changed), "microseconds": spread(&mut micros), "ms": ms()})
+        .to_string(),
+    );
+}
+
 fn main() {
     let a = Args::parse();
     let db = a.path("db");
@@ -362,6 +602,9 @@ fn main() {
     let mut n = v.len().min(covered).min(u64::from(u32::MAX));
     if a.n("limit", 0) > 0 {
         n = n.min(a.n("limit", 0));
+    }
+    if a.flag("defaults") {
+        return defaults_run(&a, &v, n, &out);
     }
     let t0 = Instant::now();
     let secs = || t0.elapsed().as_secs();
@@ -585,6 +828,28 @@ mod tests {
         // No move has a number: its own search.
         let t = tree(&[(true, 50, NONE, &[NONE], &[])]);
         assert_eq!(at_root(&t, Way::Plain), 50);
+    }
+
+    #[test]
+    fn a_move_without_a_number_counts_as_just_behind_the_last_line() {
+        // White: the numbered moves fell below the last line of the search.
+        let t = tree(&[(false, 90, 50, &[20, NONE], &[])]);
+        assert_eq!(at_root(&t, Way::Defaults), 49);
+        assert_eq!(at_root(&t, Way::BlackDefaults), 20);
+        // Black: the numbered replies are worse for Black than the last line.
+        let t = tree(&[(true, 90, 130, &[180, NONE], &[])]);
+        assert_eq!(at_root(&t, Way::Defaults), 131);
+        assert_eq!(at_root(&t, Way::BlackDefaults), 131);
+        // Every move has a number: no default.
+        assert_eq!(at_root(&tree(&[(true, 90, 130, &[180, 170], &[])]), Way::Defaults), 170);
+        // No move has a number at all: its own search.
+        assert_eq!(at_root(&tree(&[(true, 90, 130, &[NONE], &[])]), Way::Defaults), 90);
+        // Without a search there is no default: the parent reads its own.
+        let t = tree(&[(false, 90, 50, &[20], &[(1, NONE)]), (true, NONE, NONE, &[1800, NONE], &[])]);
+        assert_eq!(at_root(&t, Way::Defaults), 49);
+        // The default can end a repetition.
+        let t = tree(&[(false, 7, 40, &[-300, NONE], &[(1, NONE)]), (true, 7, NONE, &[400], &[(0, NONE)])]);
+        assert_eq!(at_root(&t, Way::Defaults), 39);
     }
 
     #[test]
