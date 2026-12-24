@@ -1,0 +1,58 @@
+<!-- title: How an eval is built · AtomicDB docs -->
+<h2 id="backing">How an eval is built</h2>
+<p class="docs-lead">One rule gives every eval: a position is worth its best
+move. White takes the move with the highest eval, Black the move with the
+lowest one. The rule is the same for both sides, and it has no limit of
+depth.</p>
+
+<h3 id="rules">The rule, step by step</h3>
+<ol>
+<li><strong>A proven position has its result.</strong> A win, a draw or a loss
+  with a proof always counts as that result.</li>
+<li><strong>A position without all its moves in the tree has the eval of its
+  own engine search.</strong></li>
+<li><strong>Any other position has the eval of its best move</strong>, for the
+  side to move. The eval of a move is the eval of the position after it, and
+  so on down the tree.</li>
+<li><strong>A move with no eval counts as 0.01 worse than the last line</strong>
+  of the position's own search. An engine search shows its best lines, for
+  example five. The other moves are not better than the last one, so this is
+  the most that such a move can be worth.</li>
+<li><strong>Play that can go on for ever counts as 0.</strong> See
+  <a href="/atomicdb/docs/repetition/">Repetition</a>.</li>
+</ol>
+<p>A position stays without an eval when one of its moves has no eval and the
+position has no engine search of its own.</p>
+
+<h3 id="example">An example</h3>
+<p>Black is to move. The search of the position shows five lines, and the last
+one gives White +12.61. All numbers here are for White.</p>
+<ul>
+<li>The best searched reply gives +12.83.</li>
+<li>Three replies have no eval. Each of them counts as +12.62: 0.01 worse for
+  Black than the last line.</li>
+<li>Black takes the lowest number, so the position shows +12.62.</li>
+</ul>
+
+<h3 id="held">Why an eval can differ from the best move in the table</h3>
+<p>In the example the table shows +12.83 for the best reply, and the position
+shows +12.62. This is correct: a reply that nobody searched can still be that
+good for Black.</p>
+<ul>
+<li>The table shows the moves without an eval pale, with a sign: &gt; or
+  &lt;.</li>
+<li>To settle it, search the missing moves. The button "Request N unanalysed"
+  on that page asks for them. When every move has an eval, the best one
+  counts.</li>
+<li>The eval can then rise or fall. If one of the missing moves is strong, the
+  new eval is better for the side to move.</li>
+</ul>
+<p>Every position above it uses the same eval, so one missing move can hold a
+long line. The page of the position tells you when this happens and how many
+moves are missing. In the table of the position above, the move has the mark
+<em>leftover</em>.</p>
+
+<h3 id="depth">What the "backed" number means</h3>
+<p>The number in the <em>backed</em> chip is how many moves down the tree the
+eval comes from. The eval of a small search counts as much as the eval of a big
+one: only a new search of a position changes its own eval.</p>

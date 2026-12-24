@@ -1044,7 +1044,7 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 /// `docs/` and `docs/<slug>/`: static per deploy (version 0).
 async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match pages::docs::render(r.param(0), &s.assets.v()) {
+        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals()) {
             Some(p) => (p, StatusCode::OK),
             None => (pages::missing(None), StatusCode::NOT_FOUND),
         }

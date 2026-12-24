@@ -1113,6 +1113,10 @@ fn analysis_lines(blob: &[u8]) -> Vec<RawLine> {
 }
 
 impl SiteRead for StoreSite {
+    fn plain_evals(&self) -> bool {
+        self.reader.read(|v| v.plain_evals())
+    }
+
     fn epoch(&self) -> u64 {
         self.reader.applied_seq()
     }
