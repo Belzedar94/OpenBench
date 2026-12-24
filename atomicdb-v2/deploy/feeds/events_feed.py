@@ -19,6 +19,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +37,26 @@ STALE_HOURS = 2                # an older unread backlog is skipped
 EVENTS_PER_RUN = 20000
 NODE_GOAL_STEP = 100 * 10 ** 12
 CLUB_FLOOR = 10 ** 12
+
+# Openings whose records are announced (seaside_cliff, 24-Dec-2026): the
+# position after White's move, always Black to move.  A record counts from
+# the first run on: the evals before the rules of 23-Dec-2026 do not compare.
+API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
+OPENING_STEP = 25              # centipawns above the last announced record
+OPENINGS = (
+    ('1.Nf3 f6 2.e4',
+     'rnbqkbnr/ppppp1pp/5p2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 f6 2.e3',
+     'rnbqkbnr/ppppp1pp/5p2/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 f6 2.d4',
+     'rnbqkbnr/ppppp1pp/5p2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nh3 h6 2.d4',
+     'rnbqkbnr/ppppppp1/7p/8/3P4/7N/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.e3 e6 2.Nf3',
+     'rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.d4', 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.e4', 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
+)
 
 COLOR = {'solve': 0xE8A33D, 'campaign': 0x7FA650, 'record': 0xB07FE8,
          'fleet': 0x4D91D9, 'milestone': 0x8F8A83, 'digest': 0x67615A,
@@ -121,6 +142,43 @@ def club_message(new):
             '\nThank you all!', m.SITE + '/atomicdb/clubs/')
 
 
+def opening_values():
+    """``{name: (value for White, key)}`` of the open positions in OPENINGS."""
+    out = {}
+    for name, fen in OPENINGS:
+        with urllib.request.urlopen(
+                API + '?fen=' + urllib.parse.quote(fen), timeout=20) as resp:
+            row = json.loads(resp.read())
+        # A solved one is announced by its name, as every named closure.
+        if row.get('status') == 'UNKNOWN' and row.get('score') is not None:
+            out[name] = (-row['score'], row['key'])     # Black is to move
+    return out
+
+
+def opening_records(values, sealed):
+    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'last'}}``, ``rose``
+    is ``[(name, value, old best, key)]``.
+
+    An opening is sealed at its value the first time it is seen.  After that a
+    value counts once two runs in a row (15 minutes apart) are at least
+    OPENING_STEP above the best: the lower one of the two is the new best, so
+    an eval that jumps up and falls back is not a record.
+    """
+    new, rose = dict(sealed), []
+    for name, (value, key) in values.items():
+        was = sealed.get(name)
+        if was is None:
+            new[name] = {'best': value, 'last': value}
+            continue
+        held = min(value, was['last'])
+        best = was['best']
+        if held >= best + OPENING_STEP:
+            rose.append((name, held, best, key))
+            best = held
+        new[name] = {'best': best, 'last': value}
+    return new, rose
+
+
 def main():
     conn = m.connect()
     names = m.Names(conn)
@@ -135,7 +193,10 @@ def main():
     if first_run:
         state['last_dbevent'] = newest or 0
     else:
-        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND kind IN "
+        # +kind keeps SQLite on the ids after the cursor.  With plain kind it
+        # took event_kind_ts and read every closure ever made, 5 minutes of
+        # disk in each run (24-Dec-2026).
+        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND +kind IN "
                              "('NODE_CLOSED', 'CLOSURE_REVOKED') "
                              "ORDER BY id LIMIT 1", last_ev)
         if oldest is not None and now - oldest > STALE_HOURS * 3600_000:
@@ -144,7 +205,7 @@ def main():
             last_ev = newest or last_ev
             state['last_dbevent'] = last_ev
         evs = conn.execute(
-            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND kind "
+            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND +kind "
             "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
             (last_ev, EVENTS_PER_RUN)).fetchall()
         record_mate = state.get('record_mate_plies', 0)
@@ -224,6 +285,26 @@ def main():
             state['start_best'] = best_value
             state['start_best_status'] = best_status
             state['start_best_at'] = utc(best_at).strftime('%Y-%m-%d %H:%M')
+
+    # ---------- 1c) records of the followed openings (seaside_cliff,
+    # 24-Dec-2026), one message for all that rose.  Errors here never stop
+    # the rest of the feed.
+    try:
+        sealed, rose = opening_records(opening_values(),
+                                       state.get('openings', {}))
+        if not rose or budget > 0:
+            if rose:
+                lines = ['[%s](%s): **%s**, up from %s'
+                         % (name, explore(key), m.value_text(value),
+                            m.value_text(old))
+                         for name, value, old, key in rose]
+                send('record', 'New opening record%s'
+                     % ('s' if len(rose) > 1 else ''),
+                     '\n'.join(lines) + '\nRecords count since 24 December.')
+                budget -= 1
+            state['openings'] = sealed
+    except Exception as exc:
+        print('aperturas: error %r' % (exc,))
 
     # ---------- 2) campaign transitions
     snap = state.get('campaigns', {})
