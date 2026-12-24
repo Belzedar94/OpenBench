@@ -60,9 +60,11 @@ impl Node {
     }
 }
 
-/// Whether a position is a node: open, with moves in the tree.
+/// Whether a position is worth its moves: open and expanded, so that every
+/// legal move is in the tree.  Any other has its own search, also when some
+/// of its moves are there.
 pub fn is_node(c: &av2_model::Core) -> bool {
-    c.is_open() && (c.expanded() || c.backed().is_some())
+    c.is_open() && c.expanded()
 }
 
 /// The better of two numbers for the side to move; `NONE` is no number.
