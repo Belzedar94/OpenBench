@@ -10,7 +10,8 @@ depth.</p>
 <li><strong>A proven position has its result.</strong> A win, a draw or a loss
   with a proof always counts as that result.</li>
 <li><strong>A position without all its moves in the tree has the eval of its
-  own engine search.</strong></li>
+  own engine search.</strong> If no engine searched it, it has the eval that the
+  position before it gives the move in its search lines.</li>
 <li><strong>Any other position has the eval of its best move</strong>, for the
   side to move. The eval of a move is the eval of the position after it, and
   so on down the tree.</li>

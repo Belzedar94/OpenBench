@@ -46,13 +46,30 @@ fn body(slug: &str, plain: bool) -> Option<&'static str> {
     })
 }
 
+/// The page without the parts about the rule that is not in use: lines between
+/// `<!--stored-->` and `<!--/stored-->` go with the evals of the database,
+/// lines between `<!--plain-->` and `<!--/plain-->` with the plain minimax.
+fn keep_rule(doc: &str, plain: bool) -> String {
+    let (mut out, mut show) = (String::with_capacity(doc.len()), true);
+    for line in doc.split_inclusive('\n') {
+        match line.trim() {
+            "<!--stored-->" => show = !plain,
+            "<!--plain-->" => show = plain,
+            "<!--/stored-->" | "<!--/plain-->" => show = true,
+            _ if show => out.push_str(line),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The docs page `slug` (`""` for the overview), or `None`.  `plain`: the
 /// site shows the evals of the plain minimax, so the guide explains those.
 pub fn render(slug: &str, static_v: &str, plain: bool) -> Option<Page> {
     let raw = body(slug, plain)?;
     let (first, rest) = raw.split_once('\n').unwrap_or(("", raw));
     let title = first.trim().trim_start_matches("<!-- title:").trim_end_matches("-->").trim().to_string();
-    let doc = rest
+    let doc = keep_rule(rest, plain)
         .replace("__SUBTREE_CAP__", &SUBTREE_CAP.to_string())
         .replace("__MULTI_REQUEST_CAP__", &MULTI_REQUEST_CAP.to_string())
         .replace("__LINE_REPLIES_MAX__", &LINE_REPLIES_MAX.to_string())
@@ -107,9 +124,23 @@ mod tests {
                 let p = render(slug, "?v=x", plain).unwrap();
                 assert!(!p.body.contains("__"), "{slug}: placeholder left");
                 assert!(!p.meta.title.is_empty());
+                assert!(!p.body.contains("<!--"), "{slug}: a mark left");
+                for tag in ["ul", "table", "details", "p"] {
+                    let (open, close) = (p.body.matches(&format!("<{tag}")).count(), p.body.matches(&format!("</{tag}>")).count());
+                    assert!(open >= close && (tag == "p" || open == close), "{slug} {plain}: {tag} {open} {close}");
+                }
             }
         }
         assert!(render("nope", "", false).is_none());
+        // Each rule explains its own marks only.
+        let has = |slug: &str, plain: bool, text: &str| render(slug, "", plain).unwrap().body.contains(text);
+        for (slug, stored, plain) in [
+            ("reading", "Muted, italic numbers (floors)", "It counts like any other eval"),
+            ("api", "should skip those rows", "always <code>false</code>"),
+        ] {
+            assert!(has(slug, false, stored) && !has(slug, true, stored), "{slug}");
+            assert!(has(slug, true, plain) && !has(slug, false, plain), "{slug}");
+        }
         // The explorer's "Why?" goes to this section in both.
         for plain in [false, true] {
             assert!(render("backing", "", plain).unwrap().body.contains("id=\"held\""));

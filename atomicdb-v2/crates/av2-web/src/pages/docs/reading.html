@@ -29,15 +29,18 @@ column shows how much search each move has had.</figcaption>
 <tr><td><strong>on your line</strong></td><td>The move goes back to a position
   you already played on this line. It is only a mark: the eval is the one in
   the database, and the row has no link.</td></tr>
+<!--stored-->
 <tr><td><strong>repetition</strong></td><td>The line repeats a position
   (see <a href="/atomicdb/docs/repetition/">Repetition</a>); details
   below.</td></tr>
 <tr><td>a muted, italic number with a backed chip</td><td>A number the
   position does not use yet (a <em>floor</em>): nobody has searched that move.
   Details below.</td></tr>
+<!--/stored-->
 <tr><td><strong>borrowed</strong></td><td>A number on a move row that another
   position's search wrote; details below.</td></tr>
 </table></div>
+<!--stored-->
 <details>
 <summary>The repetition chip, exactly</summary>
 <ul>
@@ -64,6 +67,7 @@ replies to it are known, and its number would beat the lines the search of the
 position you are looking at published. It keeps its place in the table, the
 board arrow passes over it, and searching the move settles it.</p>
 </details>
+<!--/stored-->
 <details>
 <summary>The borrowed chip, exactly</summary>
 <ul>
@@ -73,9 +77,14 @@ board arrow passes over it, and searching the move settles it.</p>
 <li>If no other position's lines give it (an older pass of this one may
   have), the link lands on the move's position, marked <em>chain breaks
   here</em>.</li>
+<!--stored-->
 <li>The header and the board arrow count only searched moves and the
   position's own analysis, so they can disagree with it until the move is
   searched.</li>
+<!--/stored-->
+<!--plain-->
+<li>It counts like any other eval until the move is searched.</li>
+<!--/plain-->
 <li>A position with no search of its own shows no such chip: every number in
   its table comes from elsewhere, as its header already says.</li>
 </ul>

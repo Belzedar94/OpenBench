@@ -163,11 +163,14 @@ plies).</p>
   move's position has had (the depth column of the explorer), or
   <code>null</code> where no search has reached it.</li>
 <li><code>visits</code>: the number of passes it has received.</li>
+<!--stored-->
 <li><code>floor</code>: <code>true</code> for a number the position does not
   use (see below).</li>
+<!--/stored-->
 <li><code>borrowed</code>: <code>true</code> for a number nothing has searched
   and none of this position's own lines gives: it was written by another
   position's search (the explorer's <em>borrowed</em> chip).</li>
+<!--stored-->
 <li><code>repetition</code>: <code>true</code> when the move's value comes
   back to this position and is worth the draw of the repetition (0);
   <code>returns</code>: <code>true</code> when it comes back and is worth the
@@ -181,15 +184,30 @@ plies).</p>
   move it plays instead and <code>score</code> that move's value from this
   position's side to move. Both are <code>null</code> on any other move, and
   wherever the walk could not say.</li>
+<!--/stored-->
+<!--plain-->
+<li><code>floor</code>, <code>repetition</code> and <code>returns</code> are
+  always <code>false</code>, and <code>returns_line</code> and
+  <code>returns_exit</code> always <code>null</code>: every eval in the list
+  counts, and endless play is already in the evals. The fields stay so that
+  older programs keep working.</li>
+<!--/plain-->
 </ul>
 <details>
+<!--stored-->
 <summary>Details: <code>floor</code> and <code>searched_nodes</code></summary>
+<!--/stored-->
+<!--plain-->
+<summary>Details: <code>searched_nodes</code></summary>
+<!--/plain-->
+<!--stored-->
 <p><code>floor</code> is <code>true</code> for a move nobody has searched,
 outside the position's current lines, whose number would beat the last of
 those lines. The position does not use that number, and
 <code>best_move</code> never points at such a move. A client that picks from
 <code>moves</code> itself should skip those rows the same way (the rule is on
 <a href="/atomicdb/docs/backing/">Backed values</a>).</p>
+<!--/stored-->
 <p><code>searched_nodes</code> counts the same searches
 <code>only_if_missing</code> does, so a request for a rung at or below
 <code>searched_nodes</code> with that flag comes back
