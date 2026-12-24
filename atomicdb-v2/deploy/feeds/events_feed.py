@@ -38,8 +38,8 @@ EVENTS_PER_RUN = 20000
 NODE_GOAL_STEP = 100 * 10 ** 12
 CLUB_FLOOR = 10 ** 12
 
-# Openings whose records are announced (seaside_cliff, 24-Dec-2026): the
-# position after White's move, always Black to move.  A record counts from
+# Openings whose records are announced (seaside_cliff, 24-Dec-2026).  A
+# record is the best eval for White and counts from
 # the first run on: the evals before the rules of 23-Dec-2026 do not compare.
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
@@ -52,6 +52,22 @@ OPENINGS = (
      'rnbqkbnr/ppppp1pp/5p2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
     ('1.Nh3 h6 2.d4',
      'rnbqkbnr/ppppppp1/7p/8/3P4/7N/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nh3 h6 2.e4',
+     'rnbqkbnr/ppppppp1/7p/8/4P3/7N/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 e5 2.d4',
+     'rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 e5 2.e4',
+     'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 e5 2.Ng5',
+     'rnbqkbnr/pppp1ppp/8/4p1N1/8/8/PPPPPPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.Nf3 d6',
+     'rnbqkbnr/ppp1pppp/3p4/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
+    ('2N exf5',
+     'rnbqkb1r/pp1p2pp/2p1p2n/8/3P2P1/2N2N2/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
+    ('Lesha spam',
+     'r1bqkbnr/pp1p2pp/2n1pp2/1B6/3PP3/5N2/PPP2PPP/R1BQK2R b KQkq - 0 1'),
+    ('Castles spam',
+     'r1bqkbnr/pp1p2pp/2n1pp2/1B6/4P3/5N2/PPPP1PPP/R1BQ1RK1 b kq - 0 1'),
     ('1.e3 e6 2.Nf3',
      'rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
     ('1.d4', 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
@@ -143,16 +159,20 @@ def club_message(new):
 
 
 def opening_values():
-    """``{name: (value for White, key)}`` of the open positions in OPENINGS."""
-    out = {}
+    """``(open, solved)``: ``{name: (value for White, key)}`` of the open
+    positions in OPENINGS and ``{name: (status, key)}`` of the solved ones."""
+    out, solved = {}, {}
     for name, fen in OPENINGS:
         with urllib.request.urlopen(
                 API + '?fen=' + urllib.parse.quote(fen), timeout=20) as resp:
             row = json.loads(resp.read())
-        # A solved one is announced by its name, as every named closure.
-        if row.get('status') == 'UNKNOWN' and row.get('score') is not None:
-            out[name] = (-row['score'], row['key'])     # Black is to move
-    return out
+        if row.get('status') != 'UNKNOWN':
+            solved[name] = (row['status'], row['key'])
+        elif row.get('score') is not None:
+            # The API answers for the side to move.
+            sign = 1 if fen.split()[1] == 'w' else -1
+            out[name] = (sign * row['score'], row['key'])
+    return out, solved
 
 
 def opening_records(values, sealed):
@@ -290,19 +310,33 @@ def main():
     # 24-Dec-2026), one message for all that rose.  Errors here never stop
     # the rest of the feed.
     try:
-        sealed, rose = opening_records(opening_values(),
-                                       state.get('openings', {}))
-        if not rose or budget > 0:
-            if rose:
-                lines = ['[%s](%s): **%s**, up from %s'
-                         % (name, explore(key), m.value_text(value),
-                            m.value_text(old))
-                         for name, value, old, key in rose]
-                send('record', 'New opening record%s'
-                     % ('s' if len(rose) > 1 else ''),
-                     '\n'.join(lines) + '\nRecords count since 24 December.')
+        values, solved = opening_values()
+        sealed, rose = opening_records(values, state.get('openings', {}))
+        # A solved one leaves the list; section 1 announces it by its name
+        # when the position has one.
+        for name, (status, key) in solved.items():
+            if name not in sealed:
+                continue
+            if not names.named(key):
+                if budget <= 0:
+                    continue           # the next run announces it
+                send('solve', '%s is SOLVED: %s' % (name, status), '',
+                     explore(key))
                 budget -= 1
-            state['openings'] = sealed
+            del sealed[name]
+        if rose and budget > 0:
+            lines = ['[%s](%s): **%s**, up from %s'
+                     % (name, explore(key), m.value_text(value),
+                        m.value_text(old))
+                     for name, value, old, key in rose]
+            send('record', 'New opening record%s'
+                 % ('s' if len(rose) > 1 else ''),
+                 '\n'.join(lines) + '\nRecords count since 24 December.')
+            budget -= 1
+        else:
+            for name, _, old, _ in rose:       # the next run announces them
+                sealed[name]['best'] = old
+        state['openings'] = sealed
     except Exception as exc:
         print('aperturas: error %r' % (exc,))
 
