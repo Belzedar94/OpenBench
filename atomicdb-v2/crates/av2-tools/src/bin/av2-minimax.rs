@@ -294,6 +294,43 @@ fn defaults_run(a: &Args, v: &View, n: u64, out: &Option<std::path::PathBuf>) {
     );
 }
 
+/// `--shape`: the open positions by expanded, a stored eval and moves in the
+/// tree; and of those with moves, whether every legal move is there.
+fn shape(v: &View, n: u64, out: &Option<std::path::PathBuf>) {
+    let mut count: BTreeMap<String, u64> = BTreeMap::new();
+    let mut es = Vec::new();
+    let mut legal = [0u64; 3];
+    let mut some = Vec::new();
+    for i in 0..n {
+        let c = v.core(PosId(i));
+        if !c.is_open() {
+            continue;
+        }
+        es.clear();
+        v.children(PosId(i), &mut es);
+        let key = format!("expanded {} stored {} moves {} own {}", c.expanded(), c.backed().is_some(), !es.is_empty(), c.eval().is_some());
+        *count.entry(key).or_default() += 1;
+        if c.expanded()
+            && i % 97 == 0
+            && let Some(fen) = v.fen(PosId(i))
+            && let Ok(moves) = av2_chess::legal_moves(&fen)
+        {
+            legal[0] += 1;
+            let all = moves.len();
+            legal[1] += u64::from(es.len() < all);
+            legal[2] += u64::from(es.len() > all);
+        }
+        if !c.expanded() && !es.is_empty() && some.len() < 12 {
+            some.push(json!({"fen": v.fen(PosId(i)), "moves": es.len(), "eval": c.eval(), "stored": c.backed()}));
+        }
+    }
+    emit(
+        out,
+        &json!({"stage": "shape", "open": count, "expanded_checked_fewer_more_moves_than_legal": legal, "not_expanded_with_moves": some})
+            .to_string(),
+    );
+}
+
 fn main() {
     let a = Args::parse();
     let db = a.path("db");
@@ -307,6 +344,9 @@ fn main() {
     let mut n = v.len().min(covered).min(u64::from(u32::MAX));
     if a.n("limit", 0) > 0 {
         n = n.min(a.n("limit", 0));
+    }
+    if a.flag("shape") {
+        return shape(&v, n, &out);
     }
     if a.flag("defaults") {
         return defaults_run(&a, &v, n, &out);

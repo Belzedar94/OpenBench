@@ -478,6 +478,7 @@ dependencies = [
 name = "av2-tools"
 version = "0.1.0"
 dependencies = [
+ "av2-chess",
  "av2-facts",
  "av2-model",
  "av2-projection",
