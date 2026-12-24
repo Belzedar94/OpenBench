@@ -193,7 +193,10 @@ def main():
     if first_run:
         state['last_dbevent'] = newest or 0
     else:
-        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND kind IN "
+        # +kind keeps SQLite on the ids after the cursor.  With plain kind it
+        # took event_kind_ts and read every closure ever made, 5 minutes of
+        # disk in each run (24-Dec-2026).
+        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND +kind IN "
                              "('NODE_CLOSED', 'CLOSURE_REVOKED') "
                              "ORDER BY id LIMIT 1", last_ev)
         if oldest is not None and now - oldest > STALE_HOURS * 3600_000:
@@ -202,7 +205,7 @@ def main():
             last_ev = newest or last_ev
             state['last_dbevent'] = last_ev
         evs = conn.execute(
-            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND kind "
+            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND +kind "
             "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
             (last_ev, EVENTS_PER_RUN)).fetchall()
         record_mate = state.get('record_mate_plies', 0)
