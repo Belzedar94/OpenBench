@@ -51,6 +51,10 @@ pub struct MoveRow {
     pub returns: bool,
     /// The value on the line, from the side to move (0 on a repetition).
     pub line_value: Option<i32>,
+    /// A move worth 0 because the visitor's route repeats: what it is worth
+    /// by another line, when that is another number (math_god, 24-Dec-2026).
+    /// Not on a `returns` row: that loop is there on every line.
+    pub off_line: Option<i32>,
     pub returning: Option<ReturningRow>,
     /// The child's own search nodes (`nodes_invested`).
     pub nodes_invested: u64,
@@ -240,7 +244,9 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
         let repetition = on_route.contains(&c.id) || seen.is_some_and(|s| s.repeats);
         let returns = !repetition && seen.is_some();
         let mut line_value = None;
+        let mut off_line = None;
         if repetition {
+            off_line = score.filter(|_| on_route.contains(&c.id));
             (score, rank, tier) = (Some(0), 0.0, 2);
             backed_plies = 0;
             walked = false;
@@ -261,6 +267,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             // a reply that steps back onto the route was missed when it is
             // not the child's stored best.  The opponent can take that
             // repetition, so the move is worth at most 0 to the mover.
+            off_line = score;
             (score, rank, tier) = (Some(0), 0.0, 2);
             backed_plies = 0;
             walked = false;
@@ -335,6 +342,7 @@ pub fn child_moves(src: &dyn ViewSource, p: &Pos, route: &[PosId], budget: &mut 
             repetition,
             returns,
             line_value,
+            off_line: off_line.filter(|&s| s != 0 && status == Status::Unknown),
             returning,
             nodes_invested: c.ext.nodes_invested,
             searched: !walked_value(&c),

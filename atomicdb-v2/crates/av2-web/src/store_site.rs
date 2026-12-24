@@ -1195,6 +1195,7 @@ impl SiteRead for StoreSite {
                     pending: r.pending.map(|(label, tip)| Pending { label: label.into(), tip: tip.into() }),
                     enters_opening: if r.blocked { None } else { self.opening_name(&m.key) },
                     line_value: m.line_value,
+                    off_line: m.off_line,
                     returning: r.returning.as_ref().map(|w| ReturningChip {
                         lead: w.lead.to_string(),
                         short_san: w.short_san.clone(),
@@ -1263,6 +1264,7 @@ impl SiteRead for StoreSite {
             .and_then(|p| av2_proof::campaign::headline_campaign(&p.campaigns).map(|c| c.goal.is_or_node(core.black_to_move())));
         Some(ExplorerView {
             entropy_attacker,
+            line_note: raw.table.line_note,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),

@@ -53,6 +53,11 @@ column shows how much search each move has had.</figcaption>
   not repeat: the chip names the moves after it that bring the line back
   (<em>returns after &hellip;Bf8 Bh6 Be7</em>, or just how many plies on a phone),
   and its tooltip names the way out the value comes from.</li>
+<li><strong>can repeat</strong> on a move row: after this move, the reply can
+  go back to a position already played on this line. The move is then worth no
+  more than 0 here, whatever its own page shows.</li>
+<li><strong>otherwise</strong> and a number: the eval of the move when the line
+  you came by does not count.</li>
 <li>The values of the rows follow the line you came by. Where that makes the
   best row differ from the position's value above, the page says so under
   the table's heading.</li>
