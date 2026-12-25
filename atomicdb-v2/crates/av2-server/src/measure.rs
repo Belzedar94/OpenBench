@@ -428,10 +428,12 @@ pub fn extreme_row(e: &Extreme) -> Row {
     row.insert("changed_at".into(), e.changed_at.into());
     row.insert("changes".into(), e.changes.into());
     row.insert("since".into(), e.since.into());
-    for (name, mate) in [("best_mate", e.best_mate), ("worst_mate", e.worst_mate), ("last_mate", e.last_mate)] {
-        if let Some(mate) = mate {
-            row.insert(name.into(), mate.into());
-        }
+    if let (Some(short), Some(long)) = (e.short_mate, e.long_mate) {
+        row.insert("short_mate".into(), short.into());
+        row.insert("short_at".into(), e.short_at.into());
+        row.insert("long_mate".into(), long.into());
+        row.insert("long_at".into(), e.long_at.into());
+        row.insert("last_mate".into(), e.last_mate.map(Value::from).unwrap_or(Value::Null));
     }
     row
 }
@@ -451,16 +453,30 @@ pub fn start_row(key: &str, value: i64, status: &str, mate: Option<i64>, at: Ms)
         changed_at: at,
         changes: 0,
         since: at,
-        best_mate: mate,
-        worst_mate: mate,
+        short_mate: mate,
+        short_at: if mate.is_some() { at } else { 0 },
+        long_mate: mate,
+        long_at: if mate.is_some() { at } else { 0 },
         last_mate: mate,
     }
 }
 
-/// Is a win in `a` plies better for White than one in `b`?  A quick White
-/// win is, and so is a slow Black win.
-fn mate_beats(status: &str, a: i64, b: i64) -> bool {
-    if status == "BLACK_WIN" { a > b } else { a < b }
+/// Fold the mate length of a win in: the shortest and the longest since the
+/// position was solved, each with the moment it was first reached.  A
+/// position solved before lengths were recorded takes the moment it was
+/// solved (`changed_at`) for its first length.
+fn observe_mate(row: &mut Extreme, mate: i64, newly_solved: bool, at: Ms) {
+    if newly_solved || row.short_mate.is_none() || row.long_mate.is_none() {
+        let at = if newly_solved { at } else { row.changed_at };
+        (row.short_mate, row.short_at, row.long_mate, row.long_at) = (Some(mate), at, Some(mate), at);
+    }
+    if row.short_mate.is_some_and(|m| mate < m) {
+        (row.short_mate, row.short_at) = (Some(mate), at);
+    }
+    if row.long_mate.is_some_and(|m| mate > m) {
+        (row.long_mate, row.long_at) = (Some(mate), at);
+    }
+    row.last_mate = Some(mate);
 }
 
 /// `roots.observe`: fold one value in; `true` if it was a change.  A
@@ -468,40 +484,32 @@ fn mate_beats(status: &str, a: i64, b: i64) -> bool {
 /// and worst move only on a strict improvement, so they keep the moment the
 /// value was first reached.
 ///
-/// Two wins of the same side compare by their mate length (`mate`, plies):
-/// a shorter White win or a longer Black win is better for White.  A win
-/// recorded without a length takes the first one seen and keeps its moment.
-/// A new length alone is written (`true`), but it is not one of `changes`:
-/// those count the value.
+/// `mate` is the length of a win in plies ([`observe_mate`]).  A new length
+/// alone is written (`true`), but it is not one of `changes`: those count
+/// the value.
 pub fn observe(row: &mut Extreme, value: i64, status: &str, mate: Option<i64>, at: Ms) -> bool {
     let same = row.last_value == value && row.last_status == status;
     // A length no longer known says nothing against the recorded one.
     if same && (mate.is_none() || row.last_mate == mate) {
         return false;
     }
+    if let Some(m) = mate {
+        observe_mate(row, m, row.last_status != status, at);
+    } else if row.last_status != status {
+        // The lengths of a proof that is gone say nothing of the next one.
+        (row.short_mate, row.short_at, row.long_mate, row.long_at, row.last_mate) = (None, 0, None, 0, None);
+    }
+    if same {
+        return true;
+    }
     if value > row.best_value {
-        (row.best_value, row.best_status, row.best_at, row.best_mate) = (value, status.into(), at, mate);
-    } else if let (true, Some(m)) = (value == row.best_value && status == row.best_status, mate) {
-        match row.best_mate {
-            None => row.best_mate = mate,
-            Some(old) if mate_beats(status, m, old) => (row.best_mate, row.best_at) = (mate, at),
-            Some(_) => {}
-        }
+        (row.best_value, row.best_status, row.best_at) = (value, status.into(), at);
     }
     if value < row.worst_value {
-        (row.worst_value, row.worst_status, row.worst_at, row.worst_mate) = (value, status.into(), at, mate);
-    } else if let (true, Some(m)) = (value == row.worst_value && status == row.worst_status, mate) {
-        match row.worst_mate {
-            None => row.worst_mate = mate,
-            Some(old) if mate_beats(status, old, m) => (row.worst_mate, row.worst_at) = (mate, at),
-            Some(_) => {}
-        }
+        (row.worst_value, row.worst_status, row.worst_at) = (value, status.into(), at);
     }
-    row.last_mate = mate;
-    if !same {
-        (row.last_value, row.last_status, row.changed_at) = (value, status.into(), at);
-        row.changes += 1;
-    }
+    (row.last_value, row.last_status, row.changed_at) = (value, status.into(), at);
+    row.changes += 1;
     true
 }
 
@@ -895,32 +903,38 @@ mod tests {
         assert_eq!((r.best_status.as_str(), r.last_status.as_str(), r.changes), ("UNKNOWN", "WHITE_WIN", 4));
     }
 
-    /// Two wins of one side compare by mate length: shorter is better for
-    /// White when White wins, longer when Black does.  A length alone is
-    /// written but is not a change of the value.
+    /// The shortest and the longest mate of a solved position, with their
+    /// moments.  A length alone is written but is not a change of the value,
+    /// and the values recorded before the proof stay.
     #[test]
-    fn mate_lengths_order_the_wins() {
+    fn a_solved_position_records_its_mates() {
+        let mates = |r: &Extreme| (r.short_mate, r.short_at, r.long_mate, r.long_at, r.last_mate);
         let mut r = start_row("k", 500, "UNKNOWN", None, 1);
+        assert_eq!(mates(&r), (None, 0, None, 0, None));
         assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(59), 2));
-        assert_eq!((r.best_mate, r.best_at, r.worst_value, r.worst_mate, r.changes), (Some(59), 2, 500, None, 1));
+        assert_eq!(mates(&r), (Some(59), 2, Some(59), 2, Some(59)));
         assert!(!observe(&mut r, 10_000, "WHITE_WIN", Some(59), 3));
         assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(53), 4));
-        assert_eq!((r.best_mate, r.best_at, r.last_mate, r.changes, r.changed_at), (Some(53), 4, Some(53), 1, 2));
+        assert_eq!(mates(&r), (Some(53), 4, Some(59), 2, Some(53)));
         assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(61), 5));
-        assert_eq!((r.best_mate, r.best_at, r.last_mate, r.worst_value), (Some(53), 4, Some(61), 500));
+        assert_eq!(mates(&r), (Some(53), 4, Some(61), 5, Some(61)));
         // A length no longer known changes nothing.
         assert!(!observe(&mut r, 10_000, "WHITE_WIN", None, 6));
-        assert_eq!(r.last_mate, Some(61));
+        assert_eq!(mates(&r), (Some(53), 4, Some(61), 5, Some(61)));
+        assert_eq!((r.worst_value, r.worst_at, r.best_value, r.best_at, r.changes, r.changed_at), (500, 1, 10_000, 2, 1, 2));
+        // The proof falls and another closes it: its mates start again.
+        assert!(observe(&mut r, 700, "UNKNOWN", None, 7));
+        assert_eq!(mates(&r), (None, 0, None, 0, None));
+        assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(57), 8));
+        assert_eq!(mates(&r), (Some(57), 8, Some(57), 8, Some(57)));
 
-        // Solved before lengths were recorded: the first one fills both and
-        // keeps their moments; then they move apart.
+        // Solved before lengths were recorded: the first one has the moment
+        // the position was solved.
         let mut b = start_row("k", -10_000, "BLACK_WIN", None, 1);
         assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(40), 2));
-        assert_eq!((b.best_mate, b.best_at, b.worst_mate, b.worst_at), (Some(40), 1, Some(40), 1));
-        assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(30), 3));
-        assert_eq!((b.best_mate, b.best_at, b.worst_mate, b.worst_at), (Some(40), 1, Some(30), 3));
-        assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(44), 4));
-        assert_eq!((b.best_mate, b.best_at, b.worst_mate, b.worst_at, b.changes), (Some(44), 4, Some(30), 3, 0));
+        assert_eq!((mates(&b), b.changes), ((Some(40), 1, Some(40), 1, Some(40)), 0));
+        assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(44), 3));
+        assert_eq!(mates(&b), (Some(40), 1, Some(44), 3, Some(44)));
     }
 
     // ------------------------------------------------- proof headline lock

@@ -307,12 +307,12 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         view! {
             <h2 style="margin-top:0">"Start position and first moves"</h2>
             <p class="dim campaign-lede">
-                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw, and a win shows the length of its mate: M30 is mate in 30. Between two wins, the shorter White win or the longer Black win is the better one. "
+                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw, and a win shows the length of its mate: M30 is mate in 30. "
                 {match since {
                     Some(d) => format!("Best and worst are the highest and lowest value each position has had since {d}, with the time it first got there (UTC)."),
                     None => "Best and worst start with the first values recorded.".to_string(),
                 }}
-                " The same for every "<a href="#openings">"named opening"</a>" further down."
+                " Once a position is solved, they show its shortest and longest mate instead: the shortest is the best of a White win, the longest the best of a Black win. The same for every "<a href="#openings">"named opening"</a>" further down."
             </p>
             <div class="contrib-scroll">
                 <table class="lb-table"><tbody>

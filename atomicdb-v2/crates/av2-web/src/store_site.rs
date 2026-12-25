@@ -2510,7 +2510,7 @@ mod tests {
             [&nf3],
         )
         .unwrap();
-        c.execute("INSERT INTO root_mate VALUES (?1, 53, NULL, 59)", [&nf3]).unwrap();
+        c.execute("INSERT INTO root_mate VALUES (?1, 53, 1795852360000, 61, 1795852000000, 59)", [&nf3]).unwrap();
         c.execute(
             "INSERT INTO main_line_snapshot (bucket_start, captured_at, value, status, plies, moves, san, end_key, end_reason)
              VALUES (?1, ?1, 545, 'UNKNOWN', 1, 'g1f3', 'Nf3', ?2, 'NO_MOVE'), (?3, ?3, 500, 'UNKNOWN', 0, '', '', '', 'NO_MOVE')",
@@ -2549,7 +2549,11 @@ mod tests {
         assert_eq!((first.kind.as_str(), first.value, first.best_value, first.changes), ("start", Some(545), Some(40), Some(7)));
         assert_eq!(first.best_at.as_deref(), Some("2026-11-28T07:52:40+00:00"));
         assert_eq!(r.positions[1].label, "1. Nf3", "best first move first");
-        assert_eq!((r.positions[1].best_mate, r.positions[1].worst_mate, first.best_mate), (Some(53), None, None));
+        // A solved position shows its mates, not the values before the proof.
+        let solved = &r.positions[1];
+        assert_eq!((solved.best_mate, solved.worst_mate, first.best_mate), (Some(53), Some(61), None));
+        assert_eq!((solved.worst_value, solved.worst_status), (Some(10_000), Some(crate::read::Status::WhiteWin)));
+        assert_eq!((first.worst_value, first.worst_status), (Some(-12), Some(crate::read::Status::Unknown)));
         let replies: Vec<&str> = r.positions[2..5].iter().map(|p| p.label.as_str()).collect();
         assert_eq!(replies, ["1... f6", "1... e5", "1... d6"]);
         assert!(r.since.as_deref().unwrap().starts_with("2026-11-27T"));
