@@ -849,6 +849,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             depth: viewer.and_then(|v| super::viewer::depth_props(&v.v, open, e.request.subtree_cap)),
             unexplored_only: offer == RequestOffer::UnexploredOnly,
             unanalysed_limit: viewer.and_then(|v| v.v.unanalysed),
+            // "Add all replies" (jean_heibig, 22-Dec-2026): a proof needs
+            // every Black reply, so it is offered with Black to move.
+            add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
         };
         view! { <RequestRow props=props/> }
     });
@@ -883,11 +886,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         (true, false) if !terminal => Ticks::Setting,
         _ => Ticks::None,
     };
-    // "Add all replies" (jean_heibig, 22-Dec-2026): a proof needs every Black
-    // reply, so it is offered with Black to move.
-    let missing = if white || !open { 0 } else { offtree.len() };
     let multi_bar =
-        (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), missing, !open));
+        (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -1232,6 +1232,31 @@ mod lost_to_move_tests {
         e.pos.limit = None;
         let html = render(e, &[]).body;
         assert!(!html.contains("data-limit") && html.matches("not analysed").count() == 2, "{html}");
+    }
+
+    /// Poll of 25-Dec-2026: with Black to move, "Add all replies" and
+    /// "Search" stand side by side.
+    #[test]
+    fn two_buttons_with_black_to_move() {
+        let view = |side: &str, rows: Vec<ChildRow>| ExplorerView {
+            pos: PositionView { key: "a".repeat(64), fen: format!("4k3/8/8/8/8/8/8/R3K3 {side} - - 0 1"), ..Default::default() },
+            rows,
+            legal: ["e8d8", "e8f8", "e8d7"].map(|m| LegalMove { uci: m.into(), san: m.into() }).into(),
+            request: RequestState { due_label: "128M".into(), ..Default::default() },
+            ..Default::default()
+        };
+        let row = |m: &str| ChildRow { uci: m.into(), key: m.into(), ..Default::default() };
+        let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
+        let (add, search) = (html.find("Add all replies (2 missing)").unwrap(), html.find("Search 128M").unwrap());
+        assert!(add < search && !html[add..search].contains("</p>"), "one row: {html}");
+        assert_eq!(html.matches("id=\"msadd\"").count(), 1);
+        let full = ["e8d8", "e8f8", "e8d7"].map(row).into();
+        let html = render_for(view("b", full), &[], Some(&signed_in())).body;
+        assert!(!html.contains("msadd") && html.contains("Search 128M"), "nothing missing: {html}");
+        let html = render(view("b", vec![]), &[]).body;
+        assert!(!html.contains("msadd") && html.contains("Search 128M"), "signed out: {html}");
+        let html = render_for(view("w", vec![]), &[], Some(&signed_in())).body;
+        assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
     }
 
     fn lost(unexplored: u32) -> ExplorerView {

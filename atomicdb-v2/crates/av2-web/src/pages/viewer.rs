@@ -121,16 +121,8 @@ pub fn receipt(text: &str, undo: Option<&str>, back: &str) -> AnyView {
 }
 
 /// The multi-select bar under the move table (v1 `{% if multi_request %}`):
-/// hidden until `multiselect.js` finds a box to tick.  `missing`: the
-/// replies "Add all replies" would put in the tree, 0 for no button.
-/// `solved`: shown only in a browser with "Tick moves: Always".
-pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize, solved: bool) -> AnyView {
-    let add_all = (missing > 0).then(|| {
-        view! {
-            <button type="button" class="reqbtn" id="msadd"
-                title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({missing} missing)")}</button>" "
-        }
-    });
+/// hidden until `multiselect.js` finds a box to tick.  `solved`: shown only in a browser with "Tick moves: Always".
+pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyView {
     let rungs = may_choose.then(|| {
         let options = LADDER.iter().map(|&n| view! { <option value=n.to_string()>{short_nodes(n)}</option> }).collect_view();
         view! {
@@ -156,7 +148,6 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, missing: usize, solved:
             </span>" "
             <button type="button" class="reqbtn" id="msline" disabled
                 title="From each ticked move, goes down the line that its eval comes from and finds the Black replies that no engine has searched. The first click counts them, the second click requests them">"Replies down the line"</button>" "
-            {add_all}
             <span class="dim" id="msnote" style="font-size:.8rem"></span>" "
             <span class="reqnote" id="msdone" hidden></span>
         </div>
@@ -192,14 +183,6 @@ pub fn proof_box(fen: &str) -> AnyView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn add_all_replies_only_when_some_are_missing() {
-        let bar = |n| multi_bar("k", "f", false, n, false).to_html();
-        assert!(bar(3).contains("Add all replies (3 missing)"), "{}", bar(3));
-        assert!(!bar(0).contains("msadd"));
-        assert!(bar(0).contains("Replies down the line"));
-    }
 
     #[test]
     fn depth_stops_like_v1() {

@@ -85,6 +85,10 @@ pub struct RequestProps {
     /// so; `None` asks for all of them, as before.
     #[serde(default)]
     pub unanalysed_limit: Option<u32>,
+    /// Replies "Add all replies" would put in the tree, 0 for no button
+    /// (Black to move, signed in).
+    #[serde(default)]
+    pub add_missing: usize,
 }
 
 /// The N of "Request N unanalysed": every unanalysed reply, or the
@@ -96,8 +100,16 @@ pub fn unanalysed_shown(p: &RequestProps) -> u32 {
 /// The words beside "Request N unanalysed" on a lost position.
 pub const UNEXPLORED_ONLY_NOTE: &str = "searches each unanalysed defence so its mate distance can be measured";
 
+/// The first word of the button that asks for an engine search.  With Black
+/// to move it stands beside "Add all replies", which asks for none, so it
+/// says "Search" (poll of 25-Dec-2026).
+pub fn verb(fen: &str) -> &'static str {
+    if fen.split(' ').nth(1) == Some("b") { "Search" } else { "Request" }
+}
+
 pub fn idle_label(p: &RequestProps) -> String {
-    if p.exhausted { format!("Request {}\u{d7}128M", p.subtree_cap) } else { format!("Request {}", p.due_label) }
+    let verb = verb(&p.fen);
+    if p.exhausted { format!("{verb} {}\u{d7}128M", p.subtree_cap) } else { format!("{verb} {}", p.due_label) }
 }
 
 /// v1 button texts for each answer of `request/<key>/`.
@@ -250,13 +262,14 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     // v1's slider handler: the tooltip and the button name the chosen stop.
     let on_depth = {
         let rungs = props.depth.as_ref().map(|d| d.rungs.clone()).unwrap_or_default();
+        let verb = verb(&props.fen);
         move |ev: leptos::ev::Event| {
             let i: usize = event_target_value(&ev).parse().unwrap_or(0);
             depth_index.set(i);
             if let Some(r) = rungs.get(i)
                 && !req_disabled.get_untracked()
             {
-                req_text.set(format!("Request {}", r.label));
+                req_text.set(format!("{verb} {}", r.label));
             }
         }
     };
@@ -278,6 +291,12 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     };
     view! {
         <p class="reqrow">
+            // `multiselect.js` sends it, as it does the ticked moves.
+            {(props.add_missing > 0).then(|| view! {
+                <button type="button" class="reqbtn" id="msadd"
+                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({} missing)", props.add_missing)}</button>
+                <span class="reqnote" id="msaddnote" hidden></span>
+            })}
             {(!only).then(|| view! {
                 <button class="reqbtn" id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
                     {move || req_text.get()}
@@ -883,5 +902,9 @@ mod tests {
         assert_eq!(idle_label(&p), "Request 128M");
         p.exhausted = true;
         assert_eq!(idle_label(&p), "Request 78\u{d7}128M");
+        p.fen = "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into();
+        assert_eq!(idle_label(&p), "Search 78\u{d7}128M", "Black to move: beside \"Add all replies\"");
+        p.exhausted = false;
+        assert_eq!(idle_label(&p), "Search 128M");
     }
 }
