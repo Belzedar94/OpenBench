@@ -398,17 +398,18 @@ window.atomicdbMultiSelect = function () {
   const add = document.getElementById('msadd');
   if (add) {
     const label = add.textContent;
+    const beside = document.getElementById('msaddnote');
     add.addEventListener('click', function () {
       if (sending || add.disabled) { return; }
       add.disabled = true;
       add.textContent = 'Adding...';
+      if (beside) { beside.hidden = true; }
       const body = new URLSearchParams({search: '0', route:
         new URLSearchParams(location.search).get('play') || ''}).toString();
       const failed = function (text) {
         add.disabled = false;
         add.textContent = label;
-        say(text);
-        refresh();
+        if (beside) { beside.textContent = text; beside.hidden = false; }
       };
       fetch('/atomicdb/request-moves/' + key + '/', {
         method: 'POST',
