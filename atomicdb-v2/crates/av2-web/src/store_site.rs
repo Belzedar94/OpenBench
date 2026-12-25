@@ -2300,7 +2300,8 @@ mod tests {
         let (db, c) = meta_db(&dir);
         for key in [&shut, &open] {
             let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 2_367_000, "positions": 2_365_055});
-            c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (key, payload.to_string())).unwrap();
+            c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (key, payload.to_string()))
+                .unwrap();
         }
         drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));

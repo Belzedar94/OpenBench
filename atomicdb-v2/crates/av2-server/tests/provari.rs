@@ -190,7 +190,8 @@ fn an_accepted_proof_can_be_downloaded() {
         ("PROVARI_ACCEPTED", lost.as_str(), serde_json::json!({"outcome": "closed"})),
     ];
     for (i, (kind, key, payload)) in rows.iter().enumerate() {
-        c.execute("INSERT INTO db_event (ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (i as i64, kind, key, payload.to_string())).unwrap();
+        c.execute("INSERT INTO db_event (ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (i as i64, kind, key, payload.to_string()))
+            .unwrap();
     }
     drop(c);
     w.st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
