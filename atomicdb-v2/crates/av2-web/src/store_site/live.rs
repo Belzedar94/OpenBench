@@ -977,6 +977,7 @@ struct Record {
     present: bool,
     value: Option<i32>,
     status: Status,
+    mate: Option<u32>,
     extreme: Option<av2_projection::query::Extreme>,
 }
 
@@ -990,18 +991,19 @@ impl RootsInputs {
             watched
                 .iter()
                 .map(|(key, source, _)| {
-                    let (present, value, status) = match StoreSite::lookup(v, key) {
+                    let (present, value, status, mate) = match StoreSite::lookup(v, key) {
                         Some(id) => {
                             let c = v.core(id);
                             (
                                 true,
                                 av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)),
                                 c.status().into(),
+                                av2_view::roots::mate_of(c.status(), c.mate()).map(u32::from),
                             )
                         }
-                        None => (false, None, Status::Unknown),
+                        None => (false, None, Status::Unknown, None),
                     };
-                    (key.clone(), Record { source: source.clone(), present, value, status, extreme: None })
+                    (key.clone(), Record { source: source.clone(), present, value, status, mate, extreme: None })
                 })
                 .collect()
         });
@@ -1025,6 +1027,9 @@ impl RootsInputs {
                 worst_value: x.map(|x| x.worst_value as i32),
                 worst_status: x.map(|x| status_of(&x.worst_status)),
                 worst_at: x.filter(|x| x.worst_at != 0).map(|x| iso_ms(x.worst_at)),
+                mate: r.and_then(|r| r.mate),
+                best_mate: x.and_then(|x| u32::try_from(x.best_mate?).ok()),
+                worst_mate: x.and_then(|x| u32::try_from(x.worst_mate?).ok()),
                 changes: x.map(|x| x.changes.max(0) as u64),
                 route: line.to_vec(),
                 ..Default::default()

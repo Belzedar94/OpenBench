@@ -431,6 +431,29 @@ fn people_ops() {
     assert!(!rows.is_empty());
 }
 
+/// The mate lengths of a `root_extreme` op go to `root_mate`; a row without
+/// them (an older release's) leaves them unknown.
+#[test]
+fn the_records_carry_mate_lengths() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let row = |v: serde_json::Value| MetaOp::RootExtreme { row: v.as_object().unwrap().clone().into_iter().collect() };
+    let read = |p: &Projector| -> (i64, Option<i64>, Option<i64>, Option<i64>) {
+        p.conn()
+            .query_row(
+                "SELECT best_value, best_mate, worst_mate, last_mate FROM root_extreme e LEFT JOIN root_mate m ON m.key = e.key",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    let old = serde_json::json!({"key": "k", "best_value": 10_000, "best_status": "WHITE_WIN"});
+    apply_all(&mut p, &[vec![meta(T0, row(old))]]);
+    assert_eq!(read(&p), (10_000, None, None, None));
+    let new = serde_json::json!({"key": "k", "best_value": 10_000, "best_status": "WHITE_WIN", "best_mate": 53, "last_mate": 59});
+    apply_all(&mut p, &[vec![meta(T0 + 1, row(new))]]);
+    assert_eq!(read(&p), (10_000, Some(53), None, Some(59)));
+}
+
 #[test]
 fn idempotent_and_batch_size_independent() {
     let mut frames: Vec<Vec<Fact>> = Vec::new();

@@ -28,6 +28,11 @@ pub fn value_of(status: Status, backed: Option<i32>, eval: Option<i32>) -> Optio
     }
 }
 
+/// The mate length (plies) that goes with [`value_of`]: only a win has one.
+pub fn mate_of(status: Status, mate: Option<u16>) -> Option<u16> {
+    mate.filter(|_| matches!(status, Status::WhiteWin | Status::BlackWin))
+}
+
 /// `roots.value_text(value, status)`: `+12.43` in pawns from White's side,
 /// a proven status by its name, `—` without a value.
 pub fn value_text(value: Option<i32>, status: Status) -> String {

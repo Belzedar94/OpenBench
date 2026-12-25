@@ -1155,6 +1155,8 @@ impl Projector {
                     row_i64(&row, "changes").unwrap_or(0),
                     row_i64(&row, "since").unwrap_or(at),
                 ])?;
+                c.prepare_cached("INSERT OR REPLACE INTO root_mate(key, best_mate, worst_mate, last_mate) VALUES (?1, ?2, ?3, ?4)")?
+                    .execute(params![key, row_i64(&row, "best_mate"), row_i64(&row, "worst_mate"), row_i64(&row, "last_mate")])?;
             }
             MetaOp::RootRecord { key, value, status, at_ms } => {
                 let status = if status.is_empty() { "UNKNOWN".to_string() } else { status };

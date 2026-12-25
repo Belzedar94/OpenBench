@@ -21,6 +21,23 @@ pub fn value_h(value: Option<i32>, status: Option<Status>) -> String {
     }
 }
 
+/// [`value_h`] with the mate length of a win (`mate`, plies): `White win · M30`.
+fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
+    let v = value_h(value, status);
+    match (status, mate) {
+        (Some(Status::WhiteWin | Status::BlackWin), Some(m)) => format!("{v} \u{b7} {}", crate::format::verdict_mate(m)),
+        _ => v,
+    }
+}
+
+/// Orders the wins of one side by mate length, best for White highest; a
+/// win of unknown length goes below the known White wins and above the known
+/// Black ones.
+fn mate_rank(value: i32, mate: Option<u32>) -> f64 {
+    let m = f64::from(mate.unwrap_or(u32::from(u16::MAX)));
+    if value < 0 { m } else { -m }
+}
+
 /// `Y-m-d H:i` of an ISO time (UTC).
 fn minute(iso: &str) -> String {
     iso.get(..16).map(|s| s.replace('T', " ")).unwrap_or_default()
@@ -115,9 +132,9 @@ fn sort_openings(mut rows: Vec<RootRow>, sort: &str) -> (Vec<RootRow>, &'static 
     }
     let key = |r: &RootRow| -> Option<(f64, f64)> {
         match column {
-            "now" => r.value.map(|v| (f64::from(v), 0.0)),
-            "best" => r.best_value.map(|v| (f64::from(v), 0.0)),
-            "worst" => r.worst_value.map(|v| (f64::from(v), 0.0)),
+            "now" => r.value.map(|v| (f64::from(v), mate_rank(v, r.mate))),
+            "best" => r.best_value.map(|v| (f64::from(v), mate_rank(v, r.best_mate))),
+            "worst" => r.worst_value.map(|v| (f64::from(v), mate_rank(v, r.worst_mate))),
             "changes" => r.changes.map(|v| (v as f64, 0.0)),
             _ => dispute(r).map(|(d, s)| (f64::from(d), s)),
         }
@@ -183,9 +200,9 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                 view! {
                     <tr>
                         <td style=indent><a href=url(r)>{label}</a></td>
-                        <td class="n">{value_h(r.value, r.status)}</td>
-                        {at_cell(value_h(r.best_value, r.best_status), &r.best_at)}
-                        {at_cell(value_h(r.worst_value, r.worst_status), &r.worst_at)}
+                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
+                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
+                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
                         <td class="n dim">{changes(r.changes)}</td>
                     </tr>
                 }
@@ -275,9 +292,9 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                     <tr id=format!("op-{}", r.key)>
                         <td style="overflow-wrap:anywhere"><a href=url(r)>{r.label.clone()}</a><div class="dim contrib-spec">{spec}</div>{marks}</td>
                         <td class="namevote-cell">{vote}</td>
-                        <td class="n">{value_h(r.value, r.status)}</td>
-                        {at_cell(value_h(r.best_value, r.best_status), &r.best_at)}
-                        {at_cell(value_h(r.worst_value, r.worst_status), &r.worst_at)}
+                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
+                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
+                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
                         <td class="n dim">{changes(r.changes)}</td>
                     </tr>
                 }
@@ -290,7 +307,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         view! {
             <h2 style="margin-top:0">"Start position and first moves"</h2>
             <p class="dim campaign-lede">
-                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw. "
+                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw, and a win shows the length of its mate: M30 is mate in 30. Between two wins, the shorter White win or the longer Black win is the better one. "
                 {match since {
                     Some(d) => format!("Best and worst are the highest and lowest value each position has had since {d}, with the time it first got there (UTC)."),
                     None => "Best and worst start with the first values recorded.".to_string(),
@@ -358,5 +375,30 @@ mod tests {
         assert_eq!(value_h(None, Some(Status::Draw)), "Draw");
         assert_eq!(value_h(None, None), "\u{2014}");
         assert_eq!(minute("2026-11-18T14:39:15.027802+00:00"), "2026-11-18 14:39");
+        assert_eq!(solved_h(Some(10_000), Some(Status::WhiteWin), Some(59)), "White win \u{b7} M30");
+        assert_eq!(solved_h(Some(-10_000), Some(Status::BlackWin), None), "Black win");
+        assert_eq!(solved_h(Some(1184), Some(Status::Unknown), Some(59)), "+11.84");
+    }
+
+    #[test]
+    fn the_wins_sort_by_mate_length() {
+        let row = |label: &str, value: i32, status: Status, mate: Option<u32>| RootRow {
+            label: label.into(),
+            value: Some(value),
+            status: Some(status),
+            mate,
+            ..Default::default()
+        };
+        let rows = vec![
+            row("a slow white", 10_000, Status::WhiteWin, Some(80)),
+            row("b eval", 400, Status::Unknown, None),
+            row("c quick black", -10_000, Status::BlackWin, Some(20)),
+            row("d white, no length", 10_000, Status::WhiteWin, None),
+            row("e quick white", 10_000, Status::WhiteWin, Some(30)),
+            row("f slow black", -10_000, Status::BlackWin, Some(70)),
+        ];
+        let (sorted, column, descending) = sort_openings(rows, "now");
+        let order: String = sorted.iter().map(|r| &r.label[..1]).collect();
+        assert_eq!((order.as_str(), column, descending), ("eadbfc", "now", true));
     }
 }

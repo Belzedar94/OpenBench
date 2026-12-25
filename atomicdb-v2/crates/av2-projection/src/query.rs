@@ -717,6 +717,11 @@ pub struct Extreme {
     pub changed_at: i64,
     pub changes: i64,
     pub since: i64,
+    /// Plies to mate of the best, worst and last value when that value is a
+    /// win (`root_mate`); `None` when not known.
+    pub best_mate: Option<i64>,
+    pub worst_mate: Option<i64>,
+    pub last_mate: Option<i64>,
 }
 
 // -------------------------------------------------------------- reader
@@ -1848,8 +1853,9 @@ impl MetaReader {
     pub fn root_extremes(&self) -> Result<HashMap<String, Extreme>> {
         self.with(|c| {
             c.prepare_cached(
-                "SELECT key, best_value, best_status, best_at, worst_value, worst_status, worst_at, last_value, last_status, changed_at,
-                     changes, since FROM root_extreme",
+                "SELECT e.key, best_value, best_status, best_at, worst_value, worst_status, worst_at, last_value, last_status, changed_at,
+                     changes, since, best_mate, worst_mate, last_mate
+                 FROM root_extreme e LEFT JOIN root_mate m ON m.key = e.key",
             )?
             .query_map([], |r| {
                 Ok(Extreme {
@@ -1865,6 +1871,9 @@ impl MetaReader {
                     changed_at: r.get(9)?,
                     changes: r.get(10)?,
                     since: r.get(11)?,
+                    best_mate: r.get(12)?,
+                    worst_mate: r.get(13)?,
+                    last_mate: r.get(14)?,
                 })
             })?
             .map(|e| e.map(|e| (e.key.clone(), e)))

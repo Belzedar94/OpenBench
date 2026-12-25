@@ -2506,6 +2506,12 @@ mod tests {
         )
         .unwrap();
         c.execute(
+            "INSERT INTO root_extreme VALUES (?1, 10000, 'WHITE_WIN', 1795852360000, 300, 'UNKNOWN', 1795852000000, 10000, 'WHITE_WIN', 0, 1, 1795800000000)",
+            [&nf3],
+        )
+        .unwrap();
+        c.execute("INSERT INTO root_mate VALUES (?1, 53, NULL, 59)", [&nf3]).unwrap();
+        c.execute(
             "INSERT INTO main_line_snapshot (bucket_start, captured_at, value, status, plies, moves, san, end_key, end_reason)
              VALUES (?1, ?1, 545, 'UNKNOWN', 1, 'g1f3', 'Nf3', ?2, 'NO_MOVE'), (?3, ?3, 500, 'UNKNOWN', 0, '', '', '', 'NO_MOVE')",
             rusqlite::params![hour, nf3, hour - 40 * 86_400_000],
@@ -2543,6 +2549,7 @@ mod tests {
         assert_eq!((first.kind.as_str(), first.value, first.best_value, first.changes), ("start", Some(545), Some(40), Some(7)));
         assert_eq!(first.best_at.as_deref(), Some("2026-11-28T07:52:40+00:00"));
         assert_eq!(r.positions[1].label, "1. Nf3", "best first move first");
+        assert_eq!((r.positions[1].best_mate, r.positions[1].worst_mate, first.best_mate), (Some(53), None, None));
         let replies: Vec<&str> = r.positions[2..5].iter().map(|p| p.label.as_str()).collect();
         assert_eq!(replies, ["1... f6", "1... e5", "1... d6"]);
         assert!(r.since.as_deref().unwrap().starts_with("2026-11-27T"));
