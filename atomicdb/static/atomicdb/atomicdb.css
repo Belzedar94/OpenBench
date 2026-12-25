@@ -131,6 +131,23 @@ html[data-theme="light"] {
   }
 }
 
+/* Settings > "Won / lost colours" > "Blue / orange" (rhaxier, 25-Dec-2026):
+   won, lost and draw without red against green. */
+:root[data-palette="cb"] {
+  --won: #4aa3f0;
+  --lost: #e8702a;
+  --draw: #a29d95;
+  --won-surface: linear-gradient(160deg, #123a5c, #0b263d);
+  --lost-surface: linear-gradient(160deg, #5a3208, #3b2005);
+}
+:root[data-palette="cb"][data-theme="light"] {
+  --won: #1c6fb8;
+  --lost: #b85a00;
+  --draw: #7d776e;
+  --won-surface: linear-gradient(160deg, #d9e8f6, #eff6fc);
+  --lost-surface: linear-gradient(160deg, #fbe5cd, #fff6ec);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -1009,6 +1026,15 @@ main {
 .wdl-d { background: var(--draw); }
 .wdl-l { background: var(--lost); }
 .wdl.wdl-est { opacity: .6; }
+/* The blue and orange palette also makes the bar taller and stripes its lost
+   end, so the two ends differ without their colours. */
+:root[data-palette="cb"] .wdl { height: 8px; }
+:root[data-palette="cb"] .wdl.wdl-est { opacity: .85; }
+:root[data-palette="cb"] .wdl-l,
+:root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-w {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(0, 0, 0, .45) 3px 5px);
+}
+:root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
 /* Switched off from Settings > Explorer columns > "W/D/L bars". */
 :root[data-hidecols~="wdl"] .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
