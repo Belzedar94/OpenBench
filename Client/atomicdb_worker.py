@@ -76,7 +76,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026120501
+ATOMICDB_WORKER_BUILD = 2026122501
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1136,6 +1136,8 @@ class GracefulStop:
     3. A result already on its way to the server gets a moment to arrive
        (``STOP_JOIN_SECONDS``), and every lease still held goes back in one
        ``api/release`` call (``_release_leases``).  Nothing held, no call.
+    4. The status line is printed once more: what this worker did since it
+       started (requested by rhaxier, 25-Dec-2026).
 
     The caller exits afterwards.  ``run`` may be called from more than one
     thread -- the main thread on a signal, the console handler on Windows
@@ -1183,7 +1185,10 @@ class GracefulStop:
         except Exception as exc:  # a stop must always end in an exit
             _say(f'stop: {exc}')
         finally:
-            self.done.set()
+            try:
+                _say(SESSION.status_line())
+            finally:
+                self.done.set()
 
 
 def parse_duration(text):

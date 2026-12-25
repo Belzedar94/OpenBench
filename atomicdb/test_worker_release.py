@@ -269,7 +269,7 @@ class GracefulStopTests(SimpleTestCase):
 
         self.assertEqual(self.log, [])
         self.assertTrue(self.stop.is_set())
-        self.assertEqual(out, '')
+        self.assertRegex(out, r'\Astatus: up [^\n]*\n\Z')
 
     def test_the_engines_are_ended_before_the_leases_go_back(self):
         quits, ignores = _Process(self.log), _Process(self.log, obeys=False)
@@ -962,6 +962,9 @@ class WorkerProcessStopTests(SimpleTestCase):
         # The engine printed bestmove on its way out: still not a result.
         self.assertEqual(server.sent('/atomicdb/api/submit'), [], out)
         self.assertTrue(_wait_until(lambda: _gone(self.engine_pid()), 10))
+        # What it did since it started is the last thing it says.
+        self.assertRegex(out.rstrip().splitlines()[-1],
+                         r'status: up .* \| 0 tasks done$')
 
     def test_ctrl_c_hands_the_task_back_and_exits(self):
         # With draining off the first Ctrl+C stops at once, as it did before
