@@ -81,6 +81,11 @@ const CACHE_MAX: usize = 20_000;
 /// rebuilds it (v1 `page_cache.stale_while_revalidate`: 600 s).
 const STALE_MAX: Duration = Duration::from_secs(600);
 
+/// The same for the roots page, whose table is about the values of now.  It
+/// is built in some 50 ms (measured on the live site, 25-Dec-2026), so the
+/// first visitor after a quiet hour can wait for it.
+pub(crate) const ROOTS_STALE_MAX: Duration = Duration::from_secs(60);
+
 impl PageCache {
     fn get(&self, key: &str) -> Option<Arc<Cached>> {
         self.map.read().ok()?.get(key).map(|(c, _)| c.clone())
@@ -378,7 +383,8 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
         if c.version == version {
             return timed(respond(state, h, uri, c, started), &format!("version;dur={version_ms:.3}, cache;desc=hit"));
         }
-        if route.policy == Policy::StaleWhileRevalidate && c.built.elapsed() < STALE_MAX {
+        let oldest = if route.kind == PageKind::Roots { ROOTS_STALE_MAX } else { STALE_MAX };
+        if route.policy == Policy::StaleWhileRevalidate && c.built.elapsed() < oldest {
             rebuild_in_background(state, ckey, route, req, version);
             return timed(respond(state, h, uri, c, started), &format!("version;dur={version_ms:.3}, cache;desc=stale"));
         }
