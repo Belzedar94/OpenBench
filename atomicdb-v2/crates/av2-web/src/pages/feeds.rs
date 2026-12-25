@@ -126,13 +126,16 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
                         }
                         None => view! { <span class="dim">"not in the tree"</span> }.into_any(),
                     };
+                    let file = p.key.as_ref().filter(|_| p.accepted).map(|k| {
+                        view! { " "<a href=format!("/atomicdb/api/proof?key={k}") download="" title="The proof file of this position (.pvr)">"Download"</a> }
+                    });
                     let (css, word) = if p.accepted { ("won", "accepted") } else { ("lost", "rejected") };
                     view! {
                         <tr>
                             <td>{md_hm(p.ts)}</td>
                             {who}
                             <td>{position}</td>
-                            <td><span class=format!("chip {css}")></span>{word}<div class="dim contrib-spec">{p.text.clone()}</div></td>
+                            <td><span class=format!("chip {css}")></span>{word}<div class="dim contrib-spec">{p.text.clone()}{file}</div></td>
                         </tr>
                     }
                 })
