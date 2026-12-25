@@ -1290,8 +1290,14 @@ impl SiteRead for StoreSite {
             .as_ref()
             .and_then(|p| p.read().ok())
             .and_then(|p| av2_proof::campaign::headline_campaign(&p.campaigns).map(|c| c.goal.is_or_node(core.black_to_move())));
+        // An accepted proof always leaves its position closed.
+        let proof_file = self.meta.as_ref().filter(|_| closed).and_then(|m| m.accepted_proof(key).ok().flatten()).map(|e| {
+            let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            ProofFile { bytes: number("bytes"), positions: number("positions") }
+        });
         Some(ExplorerView {
             entropy_attacker,
+            proof_file,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),
@@ -2279,6 +2285,32 @@ mod tests {
         let page = crate::pages::feeds::proofs(all, None).body;
         assert!(page.contains("a private account") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
         assert!(page.contains(&format!("href=\"/atomicdb/explore/{nf3}/\"")) && page.contains("not in the tree"), "{page}");
+        done((site, reader), s, dir);
+    }
+
+    /// math_god, 25-Dec-2026: the page of a position that an uploaded proof
+    /// decides offers the file, the list too; an open position does not.
+    #[test]
+    fn the_page_offers_the_uploaded_proof() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let shut = k.iter().find(|(_, id)| reader.read(|v| !v.core(*id).is_open())).map(|(_, id)| key_hex(&reader, *id)).unwrap();
+        let open = key_hex(&reader, kid(&k, "g1f3"));
+        let (db, c) = meta_db(&dir);
+        for key in [&shut, &open] {
+            let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 2_367_000, "positions": 2_365_055});
+            c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (key, payload.to_string()))
+                .unwrap();
+        }
+        drop(c);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let file = |key: &str| site.explorer(key, &[]).unwrap().proof_file;
+        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
+        assert_eq!(file(&open), None);
+        assert_eq!(file(&site.root_key()), None);
+        let page = crate::pages::feeds::proofs(site.proofs(None), None).body;
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
         done((site, reader), s, dir);
     }
 

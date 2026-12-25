@@ -1129,6 +1129,20 @@ impl MetaReader {
         })
     }
 
+    /// The accepted proof upload of a position: the last one that closed it
+    /// or shortened its mate, else the last one.  `+kind`: SQLite looks the
+    /// position up (`event_key`), it does not walk every proof.
+    pub fn accepted_proof(&self, key: &str) -> Result<Option<Event>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED'
+                 ORDER BY json_extract(payload, '$.outcome') = 'unchanged', id DESC LIMIT 1",
+            )?
+            .query_row([key], event_row)
+            .optional()
+        })
+    }
+
     /// How many proofs an account uploaded: `(accepted, all)`.
     pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
         self.with(|c| {

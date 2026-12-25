@@ -327,6 +327,16 @@ pub struct ExplorerView {
     /// the "sort by entropy" order (ascending for the attacker, descending
     /// for the defender).  `None` without a campaign (ascending).
     pub entropy_attacker: Option<bool>,
+    /// The uploaded proof of the position (`api/proof?key=` serves it).
+    pub proof_file: Option<ProofFile>,
+}
+
+/// An uploaded proof that the page offers for download.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct ProofFile {
+    pub bytes: u64,
+    /// The positions it covers.
+    pub positions: u64,
 }
 
 // ---------------------------------------------------------------- roots

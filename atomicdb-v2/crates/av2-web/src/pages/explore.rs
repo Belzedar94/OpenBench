@@ -671,6 +671,25 @@ fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
     None
 }
 
+/// "Download the proof" (math_god, 25-Dec-2026).
+fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
+    let f = e.proof_file?;
+    let size = match f.bytes {
+        0 => String::new(),
+        b if b < 100_000 => format!("{:.1} kB", b as f64 / 1e3),
+        b => format!("{:.1} MB", b as f64 / 1e6),
+    };
+    let covers = (f.positions > 0).then(|| format!("{} positions", crate::format::thousands(f.positions)));
+    let about = [covers, (!size.is_empty()).then_some(size)].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    Some(view! {
+        <p class="reqrow" id="proofget">
+            <a class="reqbtn" href=format!("/atomicdb/api/proof?key={}", e.pos.key) download=""
+                title="The provari proof of this position, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
+            <span class="dim" style="font-size:.8rem">{about}</span>
+        </p>
+    })
+}
+
 #[derive(serde::Serialize)]
 struct PlayRow<'a> {
     uci: &'a str,
@@ -942,6 +961,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {open.then(|| view! { <p class="dim" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
                 {verdict(&e)}
                 {won_line(&e, &play)}
+                {proof_link(&e)}
                 <p class="reqrow playrow" id="playrow" hidden=true>
                     <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
@@ -1342,6 +1362,19 @@ mod lost_to_move_tests {
         e.pos.closure = Some(closure.into());
         e.pos.mate_in = mate_in;
         e
+    }
+
+    /// math_god, 25-Dec-2026.
+    #[test]
+    fn a_position_with_an_uploaded_proof_has_the_download() {
+        let mut e = won("SOLVE", Some(87));
+        assert!(!render(e.clone(), &[]).body.contains("proofget"));
+        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={}\"", e.pos.key)), "{html}");
+        assert!(html.contains("Download the proof") && html.contains("2,365,055 positions, 2.4 MB"), "{html}");
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        assert!(render(e, &[]).body.contains(">1.2 kB<"));
     }
 
     const IMPROVE_BUTTON: &str = "Improve mate distance";

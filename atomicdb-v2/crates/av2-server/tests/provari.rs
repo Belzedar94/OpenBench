@@ -53,12 +53,18 @@ struct World {
 }
 
 fn world() -> World {
+    world_from(|_| ())
+}
+
+/// `fill`: what the store holds before the service starts.
+fn world_from(fill: impl FnOnce(&mut av2_store::Store)) -> World {
     let dir = tempfile::tempdir().unwrap();
-    let store = av2_store::Store::create(
+    let mut store = av2_store::Store::create(
         &dir.path().join("db"),
         av2_store::Config { seg_bytes: 1 << 20, prealloc: false, initial_positions: 4096, shard_bits: 4, ..av2_store::Config::default() },
     )
     .unwrap();
+    fill(&mut store);
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
     let (queue, _stale) = api::install_publisher(&mut rules);
     let svc: Arc<api::Svc> =
@@ -149,6 +155,65 @@ fn an_accepted_proof_seeds_and_closes_its_position() {
     assert_eq!(v["mate_in"], 31);
     let core = w.st.reader.read(|g| g.lookup(&key.fingerprint()).map(|id| g.core(id))).unwrap();
     assert_eq!((core.status(), core.closure(), core.proof(), core.mate()), (Status::WhiteWin, Closure::Solve, Proof::Provari, Some(31)));
+    w.finish();
+}
+
+/// math_god, 25-Dec-2026: `GET api/proof` gives the stored file back, by key
+/// or by FEN, without an account; the proof that decided the position goes
+/// before a later one that changed nothing.
+#[test]
+fn an_accepted_proof_can_be_downloaded() {
+    use av2_model::GraphWrite;
+    let (mut good, mut later) = (0, 0);
+    let mut w = world_from(|store| {
+        let mut b = store.batch();
+        good = b.put_blob(&proof()).unwrap().0;
+        later = b.put_blob(b"a later, longer proof").unwrap().0;
+        store.commit(b, &[]).unwrap();
+    });
+    let get = |st: &ApiState, query: &[(&str, &str)]| {
+        let query = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        api::handle(st, &Req { method: "GET".into(), path: "/atomicdb/api/proof".into(), query, ..Req::default() }).unwrap()
+    };
+    let key = Key::of_canonical_fen(&av2_chess::canonical_fen(FEN)).to_hex();
+    assert_eq!(get(&w.st, &[("key", &key)]).status, 503, "no projection");
+
+    let path = w.dir.path().join("meta.sqlite");
+    let c = av2_projection::rusqlite::Connection::open(&path).unwrap();
+    av2_projection::schema::prepare_writer(&c).unwrap();
+    av2_projection::schema::migrate(&c).unwrap();
+    let lost = "cd".repeat(32);
+    let rows = [
+        ("PROVARI_ACCEPTED", key.as_str(), serde_json::json!({"outcome": "closed", "proof_blob": good})),
+        ("PROVARI_ACCEPTED", key.as_str(), serde_json::json!({"outcome": "unchanged", "proof_blob": later})),
+        ("PROVARI_REJECTED", key.as_str(), serde_json::json!({"reason": "no"})),
+        ("PROVARI_ACCEPTED", lost.as_str(), serde_json::json!({"outcome": "closed"})),
+    ];
+    for (i, (kind, key, payload)) in rows.iter().enumerate() {
+        c.execute("INSERT INTO db_event (ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (i as i64, kind, key, payload.to_string()))
+            .unwrap();
+    }
+    drop(c);
+    w.st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
+
+    for query in [[("key", key.as_str())], [("fen", FEN)]] {
+        let r = get(&w.st, &query);
+        assert_eq!((r.status, r.content_type.as_str()), (200, "application/octet-stream"), "{query:?}");
+        assert!(r.body == proof(), "the bytes that were uploaded");
+        let name = r.headers.iter().find(|(k, _)| k == "Content-Disposition").map(|(_, v)| v.clone());
+        assert_eq!(name, Some(format!("attachment; filename=\"atomicdb-{}.pvr\"", &key[..12])));
+    }
+    let other = "ab".repeat(32);
+    for (query, status) in [
+        (vec![("key", other.as_str())], 404),
+        (vec![("key", lost.as_str())], 404),
+        (vec![("key", "\u{e9}")], 404),
+        (vec![("fen", "not a fen")], 400),
+        (vec![("key", "")], 400),
+        (vec![], 400),
+    ] {
+        assert_eq!(get(&w.st, &query).status, status, "{query:?}");
+    }
     w.finish();
 }
 
