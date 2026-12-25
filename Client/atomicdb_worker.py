@@ -76,7 +76,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122501
+ATOMICDB_WORKER_BUILD = 2026122502
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1704,6 +1704,9 @@ class Engine:
         self._send(f'setoption name Hash value {hash_mb}')
         if syzygy:
             self._send(f'setoption name SyzygyPath value {syzygy}')
+        # One scale for every search in the tree, whatever net the engine has
+        # (Atomic-Stockfish; an engine without the option ignores the line).
+        self._send('setoption name AtomicDB Eval Scale value true')
         self._send('isready')
         # False when the engine closed its output before answering: it died.
         self.ready = self._wait('readyok')

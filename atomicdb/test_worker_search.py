@@ -500,6 +500,14 @@ class EngineProcessTests(SimpleTestCase):
             self.assertEqual(heard[start + 1:start + 3],
                              ['setoption name MultiPV value 1', 'isready'])
 
+    def test_every_engine_is_asked_for_the_trees_eval_scale(self):
+        engine = worker.Engine('engine', hash_mb=16)
+        self.addCleanup(engine.close)
+
+        heard = self.heard()
+
+        self.assertIn('setoption name AtomicDB Eval Scale value true', heard)
+
     def test_a_mate_stops_the_search_and_reports_the_nodes_it_took(self):
         engine = worker.Engine('engine', hash_mb=16)
         self.addCleanup(engine.close)
