@@ -345,6 +345,7 @@ fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {
                 adopted_at: (state == ItemState::Adopted).then_some(T0),
                 task: None,
                 added: T0,
+                rank: 0,
             }),
         })
         .collect();
