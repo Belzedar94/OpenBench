@@ -72,6 +72,10 @@ const REACH_COUNT_BATCH: usize = 5000;
 const REACH_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// v1 `roots.PAGE_CACHE_SECONDS`.
 const ROOTS_FRESH: Duration = Duration::from_secs(30);
+/// The oldest copy of the roots page a visitor may get.  Few people open the
+/// page, so without a limit the first one after a quiet hour saw the values
+/// of the visit before (Eclipsia, 25-Dec: a best of 14.10 beside 16.16).
+const ROOTS_OLDEST: Duration = crate::server::ROOTS_STALE_MAX;
 /// v1 `roots.MAIN_LINE_MAX_PLIES`, `PLAY_LINK_MAX_PLIES`, `HISTORY_DAYS`.
 const MAIN_LINE_MAX_PLIES: u32 = 120;
 const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
@@ -105,7 +109,20 @@ impl<T: Send + Sync + 'static> Snap<T> {
     /// inline and otherwise the caller gets `None` until the thread is done.
     /// `background = false` (tests) measures every miss inline.
     fn get(&self, fresh: Duration, required: bool, background: bool, build: impl FnOnce() -> T + Send + 'static) -> Option<Arc<T>> {
-        let current = self.slot.lock().ok().and_then(|s| s.clone());
+        self.get_within(fresh, Duration::MAX, required, background, build)
+    }
+
+    /// [`Snap::get`], but a value older than `oldest` is not served: it counts
+    /// as missing.
+    fn get_within(
+        &self,
+        fresh: Duration,
+        oldest: Duration,
+        required: bool,
+        background: bool,
+        build: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Arc<T>> {
+        let current = self.slot.lock().ok().and_then(|s| s.clone()).filter(|(at, _)| at.elapsed() < oldest);
         match current {
             Some((at, v)) if at.elapsed() < fresh => Some(v),
             Some((_, v)) if background => {
@@ -929,7 +946,11 @@ impl StoreSite {
             catalogue: self.catalogue.clone(),
             min_votes: self.min_votes,
         };
-        self.live.roots.get(ROOTS_FRESH, true, self.background, move || site.build()).map(|r| (*r).clone()).unwrap_or_default()
+        self.live
+            .roots
+            .get_within(ROOTS_FRESH, ROOTS_OLDEST, true, self.background, move || site.build())
+            .map(|r| (*r).clone())
+            .unwrap_or_default()
     }
 }
 
@@ -1182,6 +1203,21 @@ fn main_line(s: &av2_projection::query::MainLineRow) -> MainLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_older_than_the_limit_is_measured_again() {
+        let s: Snap<u32> = Snap::default();
+        let ms = Duration::from_millis;
+        assert_eq!(s.get_within(ms(0), ms(40), true, true, || 1).as_deref(), Some(&1));
+        // Outdated but young: served, and measured again behind the scenes.
+        assert_eq!(s.get_within(ms(0), Duration::from_secs(60), true, true, || 2).as_deref(), Some(&1));
+        while s.running.load(Ordering::Acquire) {
+            std::thread::sleep(ms(1));
+        }
+        std::thread::sleep(ms(50));
+        // Too old: this visitor gets the new value.
+        assert_eq!(s.get_within(ms(0), ms(40), true, true, || 3).as_deref(), Some(&3));
+    }
 
     #[test]
     fn human_seconds_like_v1() {
