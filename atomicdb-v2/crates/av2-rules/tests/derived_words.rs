@@ -275,6 +275,31 @@ proptest! {
     }
 }
 
+/// The random case that failed on 25-Dec-2026: a loop between a row with a
+/// bound (1) and a Black row whose replies are searched (0).  With the word
+/// not derived, BKD-3.5 settled floors the bound does not hold back, and the
+/// loop rested on another value.
+#[test]
+fn a_loop_through_settled_floors_reads_the_same_bound() {
+    let node = |black, expanded, eval, nodes, backed, edges, lines| NodeSpec { black, expanded, state: 0, eval, nodes, backed, edges, lines };
+    let line = |eval, cp| Line { head: 0, elsewhere: false, eval, cp, prior: false, by_pv: false };
+    let spec = vec![
+        node(true, true, None, 0, None, vec![1, 2], vec![]),
+        node(false, false, Some(-2), 2, Some(-64), vec![3, 4, 0], vec![line(0, 0), line(3, -2)]),
+        node(false, false, Some(-1), 1, None, vec![5], vec![]),
+        node(false, true, None, 0, None, vec![5], vec![]),
+        node(false, false, None, 1, Some(0), vec![], vec![]),
+        node(false, false, None, 0, None, vec![], vec![]),
+    ];
+    let mut words = build(&spec, false);
+    let mut text = words.clone();
+    text.forget_derived_words();
+    let all: Vec<PosId> = (0..words.g.len()).map(PosId).collect();
+    words.ascent_loops(&all);
+    text.ascent_loops(&all);
+    assert_eq!(backed_cols(&words), backed_cols(&text));
+}
+
 /// When the store derives the words: again when the blob reference changes
 /// or the word is not derived, 0 without a blob or when it cannot be read.
 #[test]
