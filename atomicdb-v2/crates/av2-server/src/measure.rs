@@ -428,11 +428,18 @@ pub fn extreme_row(e: &Extreme) -> Row {
     row.insert("changed_at".into(), e.changed_at.into());
     row.insert("changes".into(), e.changes.into());
     row.insert("since".into(), e.since.into());
+    if let (Some(short), Some(long)) = (e.short_mate, e.long_mate) {
+        row.insert("short_mate".into(), short.into());
+        row.insert("short_at".into(), e.short_at.into());
+        row.insert("long_mate".into(), long.into());
+        row.insert("long_at".into(), e.long_at.into());
+        row.insert("last_mate".into(), e.last_mate.map(Value::from).unwrap_or(Value::Null));
+    }
     row
 }
 
 /// `roots.start_row`: a row's first value starts it and is not a change.
-pub fn start_row(key: &str, value: i64, status: &str, at: Ms) -> Extreme {
+pub fn start_row(key: &str, value: i64, status: &str, mate: Option<i64>, at: Ms) -> Extreme {
     Extreme {
         key: key.into(),
         best_value: value,
@@ -446,16 +453,54 @@ pub fn start_row(key: &str, value: i64, status: &str, at: Ms) -> Extreme {
         changed_at: at,
         changes: 0,
         since: at,
+        short_mate: mate,
+        short_at: if mate.is_some() { at } else { 0 },
+        long_mate: mate,
+        long_at: if mate.is_some() { at } else { 0 },
+        last_mate: mate,
     }
+}
+
+/// Fold the mate length of a win in: the shortest and the longest since the
+/// position was solved, each with the moment it was first reached.  A
+/// position solved before lengths were recorded takes the moment it was
+/// solved (`changed_at`) for its first length.
+fn observe_mate(row: &mut Extreme, mate: i64, newly_solved: bool, at: Ms) {
+    if newly_solved || row.short_mate.is_none() || row.long_mate.is_none() {
+        let at = if newly_solved { at } else { row.changed_at };
+        (row.short_mate, row.short_at, row.long_mate, row.long_at) = (Some(mate), at, Some(mate), at);
+    }
+    if row.short_mate.is_some_and(|m| mate < m) {
+        (row.short_mate, row.short_at) = (Some(mate), at);
+    }
+    if row.long_mate.is_some_and(|m| mate > m) {
+        (row.long_mate, row.long_at) = (Some(mate), at);
+    }
+    row.last_mate = Some(mate);
 }
 
 /// `roots.observe`: fold one value in; `true` if it was a change.  A
 /// rewrite of the value and status already recorded changes nothing; best
 /// and worst move only on a strict improvement, so they keep the moment the
 /// value was first reached.
-pub fn observe(row: &mut Extreme, value: i64, status: &str, at: Ms) -> bool {
-    if row.last_value == value && row.last_status == status {
+///
+/// `mate` is the length of a win in plies ([`observe_mate`]).  A new length
+/// alone is written (`true`), but it is not one of `changes`: those count
+/// the value.
+pub fn observe(row: &mut Extreme, value: i64, status: &str, mate: Option<i64>, at: Ms) -> bool {
+    let same = row.last_value == value && row.last_status == status;
+    // A length no longer known says nothing against the recorded one.
+    if same && (mate.is_none() || row.last_mate == mate) {
         return false;
+    }
+    if let Some(m) = mate {
+        observe_mate(row, m, row.last_status != status, at);
+    } else if row.last_status != status {
+        // The lengths of a proof that is gone say nothing of the next one.
+        (row.short_mate, row.short_at, row.long_mate, row.long_at, row.last_mate) = (None, 0, None, 0, None);
+    }
+    if same {
+        return true;
     }
     if value > row.best_value {
         (row.best_value, row.best_status, row.best_at) = (value, status.into(), at);
@@ -468,13 +513,15 @@ pub fn observe(row: &mut Extreme, value: i64, status: &str, at: Ms) -> bool {
     true
 }
 
-/// The headline value of `key` (`roots.value_of`), with its status; `None`
-/// when the position is not in the graph or has no value.
-pub fn value_of_key<G: GraphRead + ?Sized>(g: &G, key: &str) -> Option<(i64, Status)> {
+/// The headline value of `key` (`roots.value_of`), with its status and, of a
+/// win, its mate length in plies; `None` when the position is not in the
+/// graph or has no value.
+pub fn value_of_key<G: GraphRead + ?Sized>(g: &G, key: &str) -> Option<(i64, Status, Option<i64>)> {
     let fp = Key::from_hex(key).ok()?.fingerprint();
     let id = g.lookup(&fp)?;
     let c = g.core(id);
-    av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)).map(|v| (i64::from(v), c.status()))
+    let mate = av2_view::roots::mate_of(c.status(), c.mate()).map(i64::from);
+    av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)).map(|v| (i64::from(v), c.status(), mate))
 }
 
 // -------------------------------------------------------------- measurer
@@ -642,15 +689,15 @@ impl Measurer {
         for (key, source) in &new {
             self.send(now, MetaOp::WatchKey { key: key.clone(), source: (*source).into(), added: Some(now) })?;
         }
-        let values: Vec<(String, Option<(i64, Status)>)> =
+        let values: Vec<(String, Option<(i64, Status, Option<i64>)>)> =
             self.reader.read(|v| new.keys().map(|k| (k.clone(), value_of_key(v, k))).collect());
         let mut st = self.extremes()?;
         for (key, value) in values {
-            let Some((value, status)) = value else { continue };
+            let Some((value, status, mate)) = value else { continue };
             if st.extremes.as_ref().is_some_and(|m| m.contains_key(&key)) {
                 continue;
             }
-            self.write_extreme(now, start_row(&key, value, status.v1(), now), &mut st)?;
+            self.write_extreme(now, start_row(&key, value, status.v1(), mate, now), &mut st)?;
         }
         Ok(new.len())
     }
@@ -659,20 +706,20 @@ impl Measurer {
     /// positions in; `(new, changed)`.
     pub fn fold_extremes(&self, now: Ms) -> Result<(usize, usize), String> {
         let keys: Vec<String> = self.people.read().unwrap_or_else(|e| e.into_inner()).watched.keys().cloned().collect();
-        let values: Vec<(String, Option<(i64, Status)>)> =
+        let values: Vec<(String, Option<(i64, Status, Option<i64>)>)> =
             self.reader.read(|v| keys.iter().map(|k| (k.clone(), value_of_key(v, k))).collect());
         let mut st = self.extremes()?;
         let (mut created, mut changed) = (0, 0);
         for (key, value) in values {
-            let Some((value, status)) = value else { continue };
+            let Some((value, status, mate)) = value else { continue };
             let current = st.extremes.as_ref().and_then(|m| m.get(&key)).cloned();
             match current {
                 None => {
-                    self.write_extreme(now, start_row(&key, value, status.v1(), now), &mut st)?;
+                    self.write_extreme(now, start_row(&key, value, status.v1(), mate, now), &mut st)?;
                     created += 1;
                 }
                 Some(mut row) => {
-                    if observe(&mut row, value, status.v1(), now) {
+                    if observe(&mut row, value, status.v1(), mate, now) {
                         self.write_extreme(now, row, &mut st)?;
                         changed += 1;
                     }
@@ -843,17 +890,51 @@ mod tests {
     /// nothing; best and worst move only on strict improvements.
     #[test]
     fn extremes_fold_like_the_trigger() {
-        let mut r = start_row("k", 50, "UNKNOWN", 1);
-        assert!(!observe(&mut r, 50, "UNKNOWN", 2));
+        let mut r = start_row("k", 50, "UNKNOWN", None, 1);
+        assert!(!observe(&mut r, 50, "UNKNOWN", None, 2));
         assert_eq!((r.changes, r.changed_at), (0, 1));
-        assert!(observe(&mut r, 80, "UNKNOWN", 3));
-        assert!(observe(&mut r, 20, "UNKNOWN", 4));
-        assert!(observe(&mut r, 80, "UNKNOWN", 5));
+        assert!(observe(&mut r, 80, "UNKNOWN", None, 3));
+        assert!(observe(&mut r, 20, "UNKNOWN", None, 4));
+        assert!(observe(&mut r, 80, "UNKNOWN", None, 5));
         assert_eq!((r.best_value, r.best_at, r.worst_value, r.worst_at), (80, 3, 20, 4));
         assert_eq!((r.last_value, r.changed_at, r.changes, r.since), (80, 5, 3, 1));
         // Same value, new status: a change, not a new best.
-        assert!(observe(&mut r, 80, "WHITE_WIN", 6));
+        assert!(observe(&mut r, 80, "WHITE_WIN", None, 6));
         assert_eq!((r.best_status.as_str(), r.last_status.as_str(), r.changes), ("UNKNOWN", "WHITE_WIN", 4));
+    }
+
+    /// The shortest and the longest mate of a solved position, with their
+    /// moments.  A length alone is written but is not a change of the value,
+    /// and the values recorded before the proof stay.
+    #[test]
+    fn a_solved_position_records_its_mates() {
+        let mates = |r: &Extreme| (r.short_mate, r.short_at, r.long_mate, r.long_at, r.last_mate);
+        let mut r = start_row("k", 500, "UNKNOWN", None, 1);
+        assert_eq!(mates(&r), (None, 0, None, 0, None));
+        assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(59), 2));
+        assert_eq!(mates(&r), (Some(59), 2, Some(59), 2, Some(59)));
+        assert!(!observe(&mut r, 10_000, "WHITE_WIN", Some(59), 3));
+        assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(53), 4));
+        assert_eq!(mates(&r), (Some(53), 4, Some(59), 2, Some(53)));
+        assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(61), 5));
+        assert_eq!(mates(&r), (Some(53), 4, Some(61), 5, Some(61)));
+        // A length no longer known changes nothing.
+        assert!(!observe(&mut r, 10_000, "WHITE_WIN", None, 6));
+        assert_eq!(mates(&r), (Some(53), 4, Some(61), 5, Some(61)));
+        assert_eq!((r.worst_value, r.worst_at, r.best_value, r.best_at, r.changes, r.changed_at), (500, 1, 10_000, 2, 1, 2));
+        // The proof falls and another closes it: its mates start again.
+        assert!(observe(&mut r, 700, "UNKNOWN", None, 7));
+        assert_eq!(mates(&r), (None, 0, None, 0, None));
+        assert!(observe(&mut r, 10_000, "WHITE_WIN", Some(57), 8));
+        assert_eq!(mates(&r), (Some(57), 8, Some(57), 8, Some(57)));
+
+        // Solved before lengths were recorded: the first one has the moment
+        // the position was solved.
+        let mut b = start_row("k", -10_000, "BLACK_WIN", None, 1);
+        assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(40), 2));
+        assert_eq!((mates(&b), b.changes), ((Some(40), 1, Some(40), 1, Some(40)), 0));
+        assert!(observe(&mut b, -10_000, "BLACK_WIN", Some(44), 3));
+        assert_eq!(mates(&b), (Some(40), 1, Some(44), 3, Some(44)));
     }
 
     // ------------------------------------------------- proof headline lock

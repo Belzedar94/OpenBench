@@ -717,6 +717,14 @@ pub struct Extreme {
     pub changed_at: i64,
     pub changes: i64,
     pub since: i64,
+    /// Of a solved position (`root_mate`): the shortest and the longest mate
+    /// recorded, in plies, when each was first reached, and the last one
+    /// seen.  `None` when no length is known.
+    pub short_mate: Option<i64>,
+    pub short_at: i64,
+    pub long_mate: Option<i64>,
+    pub long_at: i64,
+    pub last_mate: Option<i64>,
 }
 
 // -------------------------------------------------------------- reader
@@ -1848,8 +1856,9 @@ impl MetaReader {
     pub fn root_extremes(&self) -> Result<HashMap<String, Extreme>> {
         self.with(|c| {
             c.prepare_cached(
-                "SELECT key, best_value, best_status, best_at, worst_value, worst_status, worst_at, last_value, last_status, changed_at,
-                     changes, since FROM root_extreme",
+                "SELECT e.key, best_value, best_status, best_at, worst_value, worst_status, worst_at, last_value, last_status, changed_at,
+                     changes, since, short_mate, COALESCE(short_at, 0), long_mate, COALESCE(long_at, 0), last_mate
+                 FROM root_extreme e LEFT JOIN root_mate m ON m.key = e.key",
             )?
             .query_map([], |r| {
                 Ok(Extreme {
@@ -1865,6 +1874,11 @@ impl MetaReader {
                     changed_at: r.get(9)?,
                     changes: r.get(10)?,
                     since: r.get(11)?,
+                    short_mate: r.get(12)?,
+                    short_at: r.get(13)?,
+                    long_mate: r.get(14)?,
+                    long_at: r.get(15)?,
+                    last_mate: r.get(16)?,
                 })
             })?
             .map(|e| e.map(|e| (e.key.clone(), e)))

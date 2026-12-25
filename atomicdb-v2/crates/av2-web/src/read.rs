@@ -355,6 +355,14 @@ pub struct RootRow {
     pub worst_value: Option<i32>,
     pub worst_status: Option<Status>,
     pub worst_at: Option<String>,
+    /// Plies to mate of the value now, the best and the worst, when that
+    /// value is a win and its length is known.
+    #[serde(default)]
+    pub mate: Option<u32>,
+    #[serde(default)]
+    pub best_mate: Option<u32>,
+    #[serde(default)]
+    pub worst_mate: Option<u32>,
     pub changes: Option<u64>,
     #[serde(default)]
     pub route: Vec<String>,
