@@ -172,6 +172,11 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    if (window.localStorage.getItem("atomicdb-palette") === "cb") {
+      root.dataset.palette = "cb";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
@@ -260,6 +265,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <div class="settings-choice">
             <label><input type="radio" name="settings-theme" value="dark"><span>Dark</span></label>
             <label><input type="radio" name="settings-theme" value="light"><span>Light</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
+          <legend>Won / lost colours</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-palette" value="std" checked><span>Green / red</span></label>
+            <label><input type="radio" name="settings-palette" value="cb"><span>Blue / orange</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row">
@@ -593,6 +605,19 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   if (window.MutationObserver && document.body) {
     new MutationObserver(sortMoves).observe(document.body, { childList: true, subtree: true });
   }
+  var palette = document.querySelectorAll('input[name="settings-palette"]');
+  Array.prototype.forEach.call(palette, function (input) {
+    input.checked = input.value === (root.dataset.palette === "cb" ? "cb" : "std");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "cb") window.localStorage.setItem("atomicdb-palette", "cb");
+        else window.localStorage.removeItem("atomicdb-palette");
+      } catch (_error) {}
+      if (input.value === "cb") root.dataset.palette = "cb";
+      else delete root.dataset.palette;
+    });
+  });
   var movesort = document.querySelectorAll('input[name="settings-movesort"]');
   Array.prototype.forEach.call(movesort, function (input) {
     input.checked = input.value === (root.dataset.movesort === "est" ? "est" : "eval");
@@ -879,6 +904,17 @@ mod tests {
 #[cfg(test)]
 mod est_proof_settings_tests {
     use super::*;
+
+    /// The blue and orange palette: offered, remembered, restored before the
+    /// first paint, and known to the style sheet.
+    #[test]
+    fn the_settings_offer_colours_without_red_and_green() {
+        assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"std\" checked"));
+        assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"cb\""));
+        assert!(COLUMNS_SCRIPT.contains("atomicdb-palette") && COLUMNS_SCRIPT.contains("dataset.palette"));
+        let css = include_str!("../../../../../atomicdb/static/atomicdb/atomicdb.css");
+        assert!(css.contains(":root[data-palette=\"cb\"][data-theme=\"light\"]"));
+    }
 
     /// The proof column switch and the "sort by est. proof" toggle, both
     /// remembered in localStorage and restored before the first paint.
