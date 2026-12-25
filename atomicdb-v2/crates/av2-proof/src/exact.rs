@@ -147,7 +147,9 @@ impl<G: ProofGraph + ?Sized> Side<'_, G> {
                 if s == NO_ROW as usize || dead[s] || kind[s] == Kind::Fixed {
                     continue;
                 }
-                alive[s] -= 1;
+                // An edge written since the count (a live tree) is left out:
+                // the server replays the batches committed meanwhile.
+                alive[s] = alive[s].saturating_sub(1);
                 if kind[s] == Kind::Sum || alive[s] == 0 {
                     dead[s] = true;
                     dying.push(s as u32);
@@ -174,6 +176,7 @@ impl<G: ProofGraph + ?Sized> Side<'_, G> {
                     match kind[k] {
                         Kind::Fixed => {}
                         Kind::Min => heap.push(Reverse((v, s))),
+                        Kind::Sum if left[k] == 0 => {}
                         Kind::Sum => {
                             let times = if twice.is_empty() { 1 } else { twice.get(&(s, i as u32)).copied().unwrap_or(1) };
                             acc[k] = numbers::saturating_sum([acc[k], v.saturating_mul(times)]);

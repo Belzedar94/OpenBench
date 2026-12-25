@@ -341,9 +341,17 @@ impl PipelineRules {
     /// The default campaign on `root` (the start position), gate-off stored
     /// numbers, an empty queue.
     pub fn with_defaults(root: PosId) -> PipelineRules {
-        let proofs = Arc::new(RwLock::new(Proofs::new(vec![Campaign::default_for(1, root)], RefreshConfig::default())));
+        let proofs = Arc::new(RwLock::new(Proofs::new(vec![Campaign::default_for(1, root)], proof_config())));
         PipelineRules::new(RulesConfig::default(), QueueState::new(av2_queue::QueueConfig::default()), proofs)
     }
+}
+
+/// The proof numbers' configuration: `AV2_PN_LOOPS=exact` prices the moves
+/// that come back to a position as `av2_proof::exact` does.
+fn proof_config() -> RefreshConfig {
+    let exact = std::env::var("AV2_PN_LOOPS").is_ok_and(|v| v.trim() == "exact");
+    eprintln!("av2-server: proof numbers with the exact loop rule: {exact}");
+    RefreshConfig { loops: if exact { av2_proof::refresh::LoopRule::Exact } else { Default::default() }, ..RefreshConfig::default() }
 }
 
 fn key_hex(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
