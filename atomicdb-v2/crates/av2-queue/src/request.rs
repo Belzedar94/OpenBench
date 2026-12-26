@@ -770,23 +770,24 @@ impl QueueState {
     /// the cap the account hit (its own, `QueueEnv::request_queue_cap`).
     pub(crate) fn lane_cap_receipt(&mut self, account: &str, cap: usize, now: Ms) {
         let key = format!("lane_cap:{account}");
-        if self.receipts.get(&key).map(|&at| at >= now - LANE_CAP_RECEIPT_WINDOW).unwrap_or(false) {
+        if self.receipts.get(&key).map(|at| at >= now - LANE_CAP_RECEIPT_WINDOW).unwrap_or(false) {
             return;
         }
-        self.receipts.insert(key.clone(), now);
+        self.receipts.put(key.clone(), now);
         self.tx.receipts.insert(key);
         let shown = if account.is_empty() { "(anonymous)" } else { account };
         self.event("LANE_CAP_HIT", json!({"account": shown, "waiting": cap}));
     }
 
-    /// One hour of `RequestLog(ip, position)` (Q-6.25), kept in receipts.
+    /// One hour of `RequestLog(ip, position)` (Q-6.25), kept in receipts
+    /// (which drop it once it is too old to count).
     fn recent_request(&self, ip: &str, pos: u64, now: Ms) -> bool {
-        self.receipts.get(&format!("req:{ip}:{pos}")).map(|&at| at >= now - HOUR).unwrap_or(false)
+        self.receipts.get(&format!("req:{ip}:{pos}")).map(|at| at >= now - HOUR).unwrap_or(false)
     }
 
     pub(crate) fn log_request(&mut self, ip: &str, pos: u64, now: Ms) {
         let key = format!("req:{ip}:{pos}");
-        self.receipts.insert(key.clone(), now);
+        self.receipts.put(key.clone(), now);
         self.tx.receipts.insert(key);
     }
 

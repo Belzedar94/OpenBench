@@ -1269,6 +1269,13 @@ details summary {
   cursor: default;
 }
 
+/* A request that was sent: the button says how it goes, so it is read, not
+   greyed out (seaside_cliff, 26-Dec-2026). */
+.reqbtn.sent:disabled {
+  color: var(--ink);
+  border-color: var(--won);
+}
+
 .reqrow {
   display: flex;
   flex-wrap: wrap;
@@ -1289,6 +1296,17 @@ details summary {
 
 .reqnote.spent {
   color: var(--hot);
+}
+
+.reqnote.went {
+  color: var(--won);
+  font-size: .85rem;
+  font-weight: 600;
+}
+
+/* "queued" and "searching" beside a move. */
+.backed-mark.pending-mark {
+  color: var(--ink);
 }
 
 /* Que linea compra "Verify PV". Va pegado al boton porque es su argumento y

@@ -257,6 +257,13 @@ impl BucketKey for (u64, i32) {
     }
 }
 
+/// `(backlog, position)` (the lists' unique key): by position.
+impl BucketKey for (String, u64) {
+    fn bucket(&self, bits: u32) -> u32 {
+        mix(self.1, bits)
+    }
+}
+
 /// The hasher inside a bucket: the keys are the server's own integers
 /// (positions, generations), so a multiply-fold mix is enough and much
 /// cheaper than SipHash (the bucket's extra indirection is paid back).

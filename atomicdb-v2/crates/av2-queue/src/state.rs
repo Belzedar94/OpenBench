@@ -238,7 +238,7 @@ pub struct QueueState {
     /// Tombstones revived since import: v1 wrote `priority = 0.0` (PRI-1.7).
     pub(crate) revived: BTreeSet<u64>,
     pub(crate) arm_log: BTreeMap<String, VecDeque<Ms>>,
-    pub(crate) receipts: BTreeMap<String, Ms>,
+    pub(crate) receipts: crate::receipts::Receipts,
     pub(crate) next_task: u64,
     pub(crate) next_solve: u64,
     pub(crate) sweep_leases: u64,
@@ -306,6 +306,10 @@ impl QueueState {
     }
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {
         self.tasks.values()
+    }
+    /// Rows of the queue's memory of receipts (metrics, tests).
+    pub fn receipt_count(&self) -> usize {
+        self.receipts.len()
     }
     pub fn solves(&self) -> impl Iterator<Item = &SolveTask> {
         self.solves.values()
@@ -704,7 +708,7 @@ impl QueueState {
         }
         for key in tx.receipts {
             if let Some(at) = self.receipts.get(&key) {
-                out.push(Delta::Receipt { key, at: *at });
+                out.push(Delta::Receipt { key, at });
             }
         }
         if tx.sweep {
@@ -784,7 +788,7 @@ impl QueueState {
                     self.arm_log.insert(arm.clone(), created.iter().copied().collect());
                 }
                 Delta::Receipt { key, at } => {
-                    self.receipts.insert(key.clone(), *at);
+                    self.receipts.put(key.clone(), *at);
                 }
                 Delta::Counters { next_task, next_solve, sweep_leases } => {
                     self.next_task = *next_task;
@@ -960,7 +964,7 @@ impl QueueState {
         for (arm, created) in &self.arm_log {
             out.push(Delta::ArmLog { arm: arm.clone(), created: created.iter().copied().collect() });
         }
-        for (key, at) in &self.receipts {
+        for (key, at) in self.receipts.iter() {
             out.push(Delta::Receipt { key: key.clone(), at: *at });
         }
         if self.sweep_waiting.is_some() {
