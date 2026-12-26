@@ -27,7 +27,7 @@ window.atomicdbMultiSelect = function () {
       box.className = chip.className.replace('chip', 'ms-box');
       box.autocomplete = 'off';
       box.dataset.ms = chip.dataset.tick;
-      box.setAttribute('aria-label', 'Select ' + chip.dataset.san);
+      box.setAttribute('aria-label', 'Select ' + chip.dataset.move);
       if (chip.hasAttribute('data-new')) {
         box.setAttribute('data-unanalysed', '');
       }

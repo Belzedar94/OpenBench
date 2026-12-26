@@ -294,7 +294,7 @@ supplies:
 | `attribution(now)` | `metrics.attribution_windows` (24 h and 7 d by source) |
 | `served_by_requester(now)`, `fleet_nodes_last_hour(now)` | `lanes._served_by_requester`, `lanes.fleet_nodes_last_hour`. The charged half of the queue table is the live queue. |
 | `notices(user, limit)`, `notify_ready(account)` | `notifications._rows` + `unseen_count` (`DROPDOWN_ROWS`, `PAGE_ROWS`); `Notices::badge` |
-| `milestones(limit)`, `events(kinds, limit)`, `events_of(key, limit)` | the milestones feed (`FEED_HIDDEN_KINDS`), any feed, a position's events |
+| `milestones(limit)`, `events(kinds, limit)`, `events_of(key, limit)` | the milestones feed (`MILESTONE_KINDS`), any feed, a position's events |
 | `task_history(key, limit)`, `task(id)` | the queue history of a position |
 | `provenance(key)`, `claims(key)`, `trusted()` | `ClosureProvenance`, `PendingClaim`, `TrustedAccount` |
 | `campaigns(state)`, `campaign(id)`, `open_campaign_at(key)`, `votes_of(token)`, `proposals_by(token, ip)` | campaigns pages and the proposal checks |

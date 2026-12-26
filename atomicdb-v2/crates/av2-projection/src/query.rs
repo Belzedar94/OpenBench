@@ -66,49 +66,9 @@ pub const UNSEEN_CAP: u64 = 1_000;
 pub const PAGE_ROWS: usize = 50;
 pub const BADGE_CAP: u32 = 99;
 // v1 `views.py`.
-pub const MILESTONES_SHOWN: usize = 12;
-/// `views.FEED_HIDDEN_KINDS`: internal events the milestones feed skips.
-pub const FEED_HIDDEN_KINDS: &[&str] = &[
-    "ARM_RATE_BUDGET",
-    "AUTOSOLVE95_ENQUEUED",
-    "BACKED_GUARD",
-    "BACKED_SWEEP",
-    "BREADTH_SWAP",
-    "BULK_REQUEST",
-    "CASCADE_CYCLE",
-    "CASCADE_GUARD",
-    "COVERAGE_ENQUEUED",
-    "DEBT_ENQUEUED",
-    "DN_REPAIR",
-    "FRAGILE_ENQUEUED",
-    "IDLE_REPAIR",
-    "LANDING_RECHECK",
-    "LANE_CAP_HIT",
-    "PROOF_GUARD",
-    "PROOF_POSITIONS",
-    "PROOF_POSITIONS_STARTED",
-    "PROVARI_ACCEPTED",
-    "PROVARI_REJECTED",
-    "QUALITY_CONVERGENCE",
-    "REVOKE_GUARD",
-    "SHARED_ALT",
-    "SOLVE_DISPUTE_SIGNAL",
-    "SOLVE_GATE_DISAGREE",
-    "SOLVE_LEASE_RECYCLED",
-    "SOLVE_REJECTED",
-    "SOLVE_VERIFIED",
-    "SUBTREE_REQUEST",
-    "SEEDED",
-    "SURVIVE_VERIFIED",
-    "TB_LINE_REJECTED",
-    "TB_REJECTED",
-    "UNCERTAINTY_EXPAND",
-    "VALUE_CASCADE",
-    "CYCLE_DISAMBIGUATION",
-    "CLOCK_SLACK_BACKFILL",
-    "MATE_DISTANCE_BACKFILL",
-    "WON_LINES_MATERIALISED",
-];
+pub const MILESTONES_SHOWN: usize = 50;
+/// The kinds of record the milestones feed shows.
+pub const MILESTONE_KINDS: &[&str] = &["NODE_CLOSED", "CAMPAIGN_CLOSED"];
 /// `ingest.CLOSURE_SOURCES`.
 pub const CLOSURE_SOURCES: [&str; 5] = ["USER", "FILL", "AUTO", "SOLVE", "NONE"];
 
@@ -1093,17 +1053,18 @@ impl MetaReader {
         })
     }
 
-    /// The milestones feed (`views.milestones_page`): the latest events
-    /// except the internal kinds, newest first.
+    /// The milestones feed: the latest solved positions and campaigns,
+    /// newest first.  Named kinds only (celierra, 26-Dec-2026: with "all but
+    /// the internal kinds", every new kind of record flooded the page), and
+    /// one query per kind, which the index on (kind, ts) answers at once.
     pub fn milestones(&self, limit: usize) -> Result<Vec<Event>> {
-        self.with(|c| {
-            let hidden = FEED_HIDDEN_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
-            c.prepare_cached(&format!(
-                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind NOT IN ({hidden}) ORDER BY ts DESC, id DESC LIMIT ?1"
-            ))?
-            .query_map([limit as i64], event_row)?
-            .collect()
-        })
+        let mut all = Vec::new();
+        for kind in MILESTONE_KINDS {
+            all.extend(self.events(&[kind], limit)?);
+        }
+        all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
+        all.truncate(limit);
+        Ok(all)
     }
 
     /// The latest events of some kinds, newest first.

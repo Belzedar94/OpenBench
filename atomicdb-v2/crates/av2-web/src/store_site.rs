@@ -786,7 +786,7 @@ impl StoreSite {
 }
 
 /// v1 `views.MILESTONES_SHOWN`.
-const MILESTONES_SHOWN: usize = 12;
+const MILESTONES_SHOWN: usize = 50;
 /// Rows of `proofs/` and `proofs/<user>/`.
 const PROOFS_SHOWN: usize = 50;
 /// v1 `views.HOME_PROPOSED_CAMPAIGNS`.

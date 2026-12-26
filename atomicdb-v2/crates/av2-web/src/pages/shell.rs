@@ -180,6 +180,9 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
+    if (window.localStorage.getItem("atomicdb-under") === "buttons") {
+      root.dataset.under = "buttons";
+    }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
     }
@@ -332,6 +335,17 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
           </div>
+        </fieldset>
+        <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
+          <legend>Under the board</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-under" value="all" checked><span>Everything</span></label>
+            <label><input type="radio" name="settings-under" value="buttons"><span>Buttons only</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row settings-keys">
+          <legend>Keyboard</legend>
+          <button type="button" class="settings-reset" data-keysedit>Change keys</button>
         </fieldset>
         <fieldset class="settings-row settings-board">
           <legend>Board</legend>
@@ -528,6 +542,21 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       } else {
         window.location.reload();
       }
+    });
+  });
+  // Under the board: everything, or the buttons without the texts
+  // (seaside_cliff, 26-Dec-2026).
+  var under = document.querySelectorAll('input[name="settings-under"]');
+  Array.prototype.forEach.call(under, function (input) {
+    input.checked = input.value === (root.dataset.under === "buttons" ? "buttons" : "all");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "buttons") window.localStorage.setItem("atomicdb-under", "buttons");
+        else window.localStorage.removeItem("atomicdb-under");
+      } catch (_error) {}
+      if (input.value === "buttons") root.dataset.under = "buttons";
+      else delete root.dataset.under;
     });
   });
   // How many lines one "Verify PV" click checks.

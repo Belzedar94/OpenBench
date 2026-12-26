@@ -257,13 +257,34 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
             Err(e) => return Resp::error(400, &e.detail),
         }
     };
-    let (Ok(new), Ok(moves)) = (av2_expand::NewPosition::from_fen(&fen), av2_landing::link::prepare_moves(&fen)) else {
-        return Resp::error(400, "that FEN could not be read");
-    };
     let trusted =
         user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
-    let now = st.now();
-    let slot = match door.admit(&user.username, trusted, now) {
+    let from = Sender { account: &user.username, trusted, ip: req.client_ip(), now: st.now() };
+    check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from, &fen, blob)
+}
+
+/// Who sends a proof, and when.
+struct Sender<'a> {
+    account: &'a str,
+    trusted: bool,
+    ip: String,
+    now: i64,
+}
+
+/// Checks a proof of `fen` and hands the verdict to the writer: the same for
+/// an upload and for the operator's files ([`admin_files`]).
+fn check_and_apply(
+    door: &ProvariDoor,
+    write: &dyn Fn(PipelineInput) -> Result<PipelineOutput, Resp>,
+    from: Sender,
+    fen: &str,
+    blob: &[u8],
+) -> Resp {
+    let (Ok(new), Ok(moves)) = (av2_expand::NewPosition::from_fen(fen), av2_landing::link::prepare_moves(fen)) else {
+        return Resp::error(400, "that FEN could not be read");
+    };
+    let now = from.now;
+    let slot = match door.admit(from.account, from.trusted, now) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -273,19 +294,19 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
     let accepted = matches!(verdict, Verdict::Accepted(_));
     let input = DoorProof {
         now,
-        account: user.username.clone(),
-        ip: req.client_ip(),
+        account: from.account.to_string(),
+        ip: from.ip,
         new: new.clone(),
         moves,
         verdict: verdict.clone(),
         sha256: door.checker.sha256.clone(),
         blob: if accepted { blob.to_vec() } else { Vec::new() },
     };
-    let ack = match st.write(PipelineInput::Api(Box::new(DoorInput::Proof(Box::new(input))))) {
-        Ok(a) => a,
+    let output = match write(PipelineInput::Api(Box::new(DoorInput::Proof(Box::new(input))))) {
+        Ok(o) => o,
         Err(r) => return r,
     };
-    let PipelineOutput::Api(d) = ack.output else { return Resp::error(500, "unexpected writer output") };
+    let PipelineOutput::Api(d) = output else { return Resp::error(500, "unexpected writer output") };
     let DoorOutput::Proof(out) = *d else { return Resp::error(500, "unexpected writer output") };
     let report = match (&verdict, &out.summary.rejected) {
         (_, Some(reason)) => return rejected(&key, reason),
@@ -316,6 +337,40 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
             ("provari", Json::str(format!("{} {}", report.version, report.commit))),
         ]),
     )
+}
+
+/// The name on the proofs page for the operator's files.
+pub const OPERATOR: &str = "AtomicDB";
+
+/// `POST /admin/proof-file?file=NAME` (belzedar_, 26-Dec-2026; loopback peers
+/// only): the operator's proof files, for wins the tree holds with a bad
+/// reason.  Reads `NAME.pvr` and its position `NAME.fen` in `dir`; from there
+/// it is an upload like any other: the same check, the same rules.
+pub fn admin_files(
+    door: &ProvariDoor,
+    svc: &super::Svc,
+    dir: &std::path::Path,
+    query: &str,
+    now: i64,
+) -> Result<serde_json::Value, (u16, String)> {
+    let name = query.strip_prefix("file=").unwrap_or("");
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err((400, "file=NAME, in letters, digits, - and _".into()));
+    }
+    let read = |ext: &str| {
+        let path = dir.join(format!("{name}.{ext}"));
+        std::fs::read(&path).map_err(|e| (404, format!("{}: {e}", path.display())))
+    };
+    let (blob, fen) = (read("pvr")?, read("fen")?);
+    if blob.is_empty() || blob.len() > MAX_PROOF_BYTES {
+        return Err((400, format!("the proof is empty or larger than {MAX_PROOF_BYTES} bytes")));
+    }
+    let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
+    let write = |i| svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")));
+    let from = Sender { account: OPERATOR, trusted: true, ip: String::new(), now };
+    let r = check_and_apply(door, &write, from, &fen, &blob);
+    let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
+    if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
 }
 
 #[cfg(test)]

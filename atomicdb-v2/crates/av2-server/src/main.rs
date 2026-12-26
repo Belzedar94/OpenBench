@@ -1548,6 +1548,17 @@ mod api_main {
             arg("--tb-paths").as_deref(),
             arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6),
         );
+        // The operator's own proof files: `proof-files/`, next to the store.
+        if let (Some(door), Some(db)) = (st.provari.clone(), arg("--db").map(std::path::PathBuf::from)) {
+            let (weak, dir) = (Arc::downgrade(&svc), db.with_file_name("proof-files"));
+            svc.add_admin(
+                "/admin/proof-file",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    api::proof::admin_files(&door, &s, &dir, q, api::time::now_ms())
+                }),
+            );
+        }
         if !super::flag("--no-land") {
             let threads = arg("--land-threads").and_then(|v| v.parse().ok()).unwrap_or(2);
             // REV-2.1 / TB-2.2 trust from the writer's people tables, read at
