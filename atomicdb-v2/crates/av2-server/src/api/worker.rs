@@ -269,6 +269,16 @@ fn check_lines(raw: &str) -> Result<(), String> {
     }
 }
 
+/// May `username` submit from an engine the reference-engine gate does not
+/// know?  Staff, or listed in the writer's trusted accounts.  Without the
+/// people tables (tests, tools) only staff.
+fn custom_engine_trusted(st: &ApiState, username: &str, is_staff: bool) -> bool {
+    is_staff
+        || st.people.as_ref().is_some_and(|p| {
+            p.read().unwrap_or_else(|e| e.into_inner()).trust_set().custom_engine_trusted(username)
+        })
+}
+
 /// `POST /atomicdb/api/submit` (contract 2.4).
 pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let started = Instant::now();
@@ -299,7 +309,10 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         token: f.str("lease_token").to_string(),
         nodes,
         elapsed,
-        gate_rejects: st.gate.rejects(&engine_sha, tb_wdl.is_some()),
+        // A custom engine is accepted from a staff or listed trusted account;
+        // anyone else is held to the reference-engine gate.
+        gate_rejects: !custom_engine_trusted(st, &user.username, user.is_staff)
+            && st.gate.rejects(&engine_sha, tb_wdl.is_some()),
         engine_sha,
         net_sha: sha_field(f.str("net_sha")),
         tb_wdl,
