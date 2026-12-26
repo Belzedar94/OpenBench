@@ -748,7 +748,7 @@ html.theme-js .settings-wrap {
   top: calc(100% + .55rem);
   right: -.4rem;
   z-index: 900;
-  width: 15.5rem;
+  width: 20rem;
   max-width: calc(100vw - 1.6rem);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
