@@ -1051,6 +1051,38 @@ main {
 @media (hover: none) {
   .playrow .keys-hint { display: none; }
 }
+/* "change keys" (seaside_cliff, 26-Dec-2026) */
+#keysedit {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.keys-box {
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  margin: auto;
+  overflow: auto;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--ink);
+}
+.keys-box::backdrop { background: rgba(10, 9, 7, .6); }
+.keys-box h2 { margin: 0 0 .4rem; }
+.keys-rows {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .4rem 1rem;
+  align-items: center;
+}
+.keys-rows button { min-width: 7rem; }
+.keys-rows button[aria-pressed="true"] { border-color: var(--focus-ring); }
+.keys-note { min-height: 1.4em; }
 
 table {
   width: 100%;

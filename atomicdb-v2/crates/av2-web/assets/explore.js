@@ -284,6 +284,7 @@ window.atomicdbExploreInit = function () {
       });
       show(open);
     })();
+    if (window.atomicdbKeysHint) { window.atomicdbKeysHint(); }
 };
 
 
@@ -313,8 +314,9 @@ window.atomicdbExploreInit = function () {
       }
       const keys = [];
       let moving = false;
-      window.atomicdbStep = async function (key) {
-        keys.push(key);
+      // `key`: 'j' (back) or 'l' (the top move), `times` in a row.
+      window.atomicdbStep = async function (key, times) {
+        for (let i = 0; i < (times || 1); i += 1) { keys.push(key); }
         if (moving) { return; }
         moving = true;
         try {
@@ -336,66 +338,193 @@ window.atomicdbExploreInit = function () {
       };
     }());
 
-// ---- explore.html 1001-1040: keyboard shortcuts
+// ---- explore.html 1001-1040: keyboard shortcuts, off while typing.  Every
+// reader can give them other keys ("change keys" under the board;
+// seaside_cliff, 26-Dec-2026): kept in this browser, no account needed.
     (function () {
-      // Keyboard shortcuts, never while typing: arrows walk the browser
-      // history, J goes one move back, L and B play the arrow's move
-      // (cz_eclipsia, 9-Dec-2026), F flips the board (board.js), Q clicks the Request button when the page
-      // has one, Esc stops a line in play.
+      const STORE = 'atomicdb.keys';
+      const stopLine = function () {
+        return window.atomicdbStopLine ? window.atomicdbStopLine() : false;
+      };
+      // In place, like a click on the row (.max44444, 23-Dec-2026).
+      function step(key, times) {
+        return function () { stopLine(); window.atomicdbStep(key, times); return true; };
+      }
+      function press(id) {
+        return function () {
+          const button = document.getElementById(id);
+          if (!button || button.disabled) { return false; }
+          button.click();
+          return true;
+        };
+      }
+      // `run` answers whether it did something with the key.
+      const ACTIONS = [
+        {id: 'back', name: 'One move back', key: 'j', run: step('j', 1)},
+        {id: 'back2', name: 'Two moves back', key: 'shift+j', run: step('j', 2)},
+        {id: 'best', name: 'Play the best move', key: 'l', run: step('l', 1)},
+        {id: 'best2', name: 'Play two best moves', key: 'shift+l', run: step('l', 2)},
+        {id: 'before', name: 'Page you visited before', key: 'arrowleft',
+         run: function () { stopLine(); history.back(); return true; }},
+        {id: 'after', name: 'Page you visited after', key: 'arrowright',
+         run: function () { stopLine(); history.forward(); return true; }},
+        {id: 'flip', name: 'Flip the board', key: 'f',
+         run: function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); return true; }},
+        {id: 'request', name: 'Request analysis', key: 'q', run: press('reqbtn')},
+        {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
+      ];
+      const byId = id => ACTIONS.find(a => a.id === id);
+      let mine = {};      // the keys the reader chose: {action: key, '' = none}
+      function load() {
+        mine = {};
+        try {
+          const kept = JSON.parse(localStorage.getItem(STORE)) || {};
+          ACTIONS.forEach(function (a) {
+            if (typeof kept[a.id] === 'string') { mine[a.id] = kept[a.id]; }
+          });
+        } catch (e) { mine = {}; }
+      }
+      const keyOf = a => (a.id in mine ? mine[a.id] : a.key);
+      const owner = key => ACTIONS.find(a => key && keyOf(a) === key);
+      // 'j', 'shift+j', 'arrowleft', '?': a letter reads the same with Caps
+      // Lock; Shift only counts where it does not make another character.
+      function nameOf(event) {
+        const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
+        const letter = key.length > 1 || key !== key.toUpperCase();
+        return event.shiftKey && letter ? 'shift+' + key : key;
+      }
+      function shown(key) {
+        if (!key) { return 'none'; }
+        const shift = key.startsWith('shift+');
+        const bare = shift ? key.slice(6) : key;
+        const NAMES = {arrowleft: '\u2190', arrowright: '\u2192', arrowup: '\u2191', arrowdown: '\u2193', space: 'Space'};
+        const text = NAMES[bare] || (bare.length === 1 ? bare.toUpperCase() : bare[0].toUpperCase() + bare.slice(1));
+        return (shift ? 'Shift ' : '') + text;
+      }
+
       document.addEventListener('keydown', function (event) {
         if (event.defaultPrevented || event.ctrlKey || event.metaKey
             || event.altKey) { return; }
         const target = event.target;
         if (target && (target.isContentEditable
             || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
-        const stopLine = window.atomicdbStopLine || function () { return false; };
-        switch (event.key) {
-          case 'ArrowLeft':
-            stopLine();
-            history.back();
-            break;
-          case 'ArrowRight':
-            stopLine();
-            history.forward();
-            break;
-          case 'j':
-          case 'J':
-          case 'l':
-          case 'L':
-            stopLine();
-            window.atomicdbStep(event.key.toLowerCase());
-            break;
-          case 'f':
-          case 'F':
-            window.dispatchEvent(new CustomEvent('atomicdb-flip'));
-            break;
-          case 'b':
-          case 'B': {
-            const href = window.atomicdbTopMove();
-            if (!href) { return; }
-            stopLine();
-            // In place, like a click on the row (.max44444, 23-Dec-2026).
-            if (window.atomicdbNavigate) { window.atomicdbNavigate(href); } else { window.location.href = href; }
-            break;
-          }
-          case 'u':
-          case 'U':   // "Request N unanalysed" (seaside_cliff, 24-Dec-2026)
-          case 'q':
-          case 'Q': {
-            const request = document.getElementById(
-              /u/i.test(event.key) ? 'allbtn' : 'reqbtn');
-            if (!request || request.disabled) { return; }
-            request.click();
-            break;
-          }
-          case 'Escape':
-            if (!stopLine()) { return; }
-            break;
-          default:
-            return;
+        if (document.querySelector('dialog[open]')) { return; }
+        if (event.key === 'Escape') {
+          if (stopLine()) { event.preventDefault(); }
+          return;
         }
-        event.preventDefault();
+        const key = nameOf(event);
+        // Shift with a key that has no Shift shortcut reads as the key
+        // alone, and B plays the best move while nothing else has it
+        // (cz_eclipsia, 9-Dec-2026).
+        const bare = key.replace(/^shift\+/, '');
+        const action = owner(key) || owner(bare) || (bare === 'b' ? byId('best') : null);
+        if (action && action.run()) { event.preventDefault(); }
       });
+
+      // The hint under the board shows the reader's keys.
+      window.atomicdbKeysHint = function () {
+        document.querySelectorAll('kbd[data-key-of]').forEach(function (k) {
+          k.textContent = shown(keyOf(byId(k.dataset.keyOf)));
+        });
+      };
+
+      // "change keys": one row per action; press its button, then the key.
+      let box = null;
+      let asking = null;
+      function save() {
+        try {
+          if (Object.keys(mine).length) { localStorage.setItem(STORE, JSON.stringify(mine)); }
+          else { localStorage.removeItem(STORE); }
+        } catch (e) {}
+        window.atomicdbKeysHint();
+      }
+      function say(text) { box.querySelector('.keys-note').textContent = text; }
+      function paint() {
+        box.querySelectorAll('[data-set]').forEach(function (button) {
+          const a = byId(button.dataset.set);
+          button.textContent = asking === a ? 'Press a key' : shown(keyOf(a));
+          button.setAttribute('aria-pressed', asking === a ? 'true' : 'false');
+        });
+      }
+      function give(a, key) {
+        const other = owner(key);
+        mine[a.id] = key;
+        if (other && other !== a) { mine[other.id] = ''; }
+        ACTIONS.forEach(function (x) { if (mine[x.id] === x.key) { delete mine[x.id]; } });
+        save();
+        say(other && other !== a ? '"' + other.name + '" has no key now.' : '');
+      }
+      function build() {
+        box = document.createElement('dialog');
+        box.className = 'keys-box';
+        box.setAttribute('aria-label', 'Keyboard shortcuts');
+        const title = document.createElement('h2');
+        title.textContent = 'Keyboard shortcuts';
+        const help = document.createElement('p');
+        help.className = 'dim';
+        help.textContent = 'Press a button, then the new key. Backspace leaves it without a key. The keys are kept in this browser.';
+        const rows = document.createElement('div');
+        rows.className = 'keys-rows';
+        ACTIONS.forEach(function (a) {
+          const name = document.createElement('span');
+          name.textContent = a.name;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'reqbtn';
+          button.dataset.set = a.id;
+          button.setAttribute('aria-label', 'Change the key: ' + a.name);
+          rows.append(name, button);
+        });
+        const note = document.createElement('p');
+        note.className = 'keys-note';
+        note.setAttribute('role', 'status');
+        const foot = document.createElement('p');
+        const reset = document.createElement('button');
+        const close = document.createElement('button');
+        [[reset, 'Use the normal keys'], [close, 'Close']].forEach(function (b) {
+          b[0].type = 'button';
+          b[0].className = 'reqbtn';
+          b[0].textContent = b[1];
+          foot.append(b[0], ' ');
+        });
+        box.append(title, help, rows, note, foot);
+        box.addEventListener('click', function (event) {
+          const button = event.target.closest('button');
+          if (event.target === box || button === close) { box.close(); return; }
+          if (button === reset) { mine = {}; asking = null; save(); say('Done.'); paint(); return; }
+          if (!button) { return; }
+          const a = byId(button.dataset.set);
+          asking = asking === a ? null : a;
+          say('');
+          paint();
+        });
+        box.addEventListener('keydown', function (event) {
+          if (!asking || /^(Shift|Control|Alt|Meta|CapsLock|Tab)$/.test(event.key)) { return; }
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key !== 'Escape') {
+            if (event.ctrlKey || event.metaKey || event.altKey) { say('Keys with Ctrl, Alt or Cmd belong to the browser.'); return; }
+            if (event.key === 'Enter') { say('Enter is not free: it presses buttons.'); return; }
+            give(asking, event.key === 'Backspace' ? '' : nameOf(event));
+          }
+          asking = null;
+          paint();
+        });
+        box.addEventListener('close', function () { asking = null; });
+        document.body.append(box);
+      }
+      document.addEventListener('click', function (event) {
+        if (!event.target.closest || !event.target.closest('#keysedit')) { return; }
+        if (!box) { build(); }
+        say('');
+        paint();
+        box.showModal();
+      });
+      window.addEventListener('storage', function (event) {
+        if (event.key === STORE || event.key === null) { load(); window.atomicdbKeysHint(); }
+      });
+      load();
     }());
 
 
