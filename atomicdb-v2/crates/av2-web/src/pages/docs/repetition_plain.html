@@ -28,6 +28,18 @@ you came by on the site does not count.</p>
   positions of a loop are worked out together, so the order in which searches
   arrive changes nothing.</li>
 </ul>
+<h3 id="pndn">Loops in pn / dn</h3>
+<ul>
+<li>pn is the size of the smallest proof that the campaign's side wins, and a
+  proof has to end. A move that only comes back to the same position proves
+  nothing, so it is never the best move for pn. dn works the same way for the
+  other side.</li>
+<li>When another move is open, the position takes the number of that move.
+  The loop costs nothing extra.</li>
+<li><strong>1,048,576</strong> means that every way to a proof found so far
+  goes back into a loop. It is not a real count of work. A search of a new
+  move can remove it.</li>
+</ul>
 <h3 id="navigation">In the explorer</h3>
 <ul>
 <li>The line you came by changes nothing in the table: every move shows its
