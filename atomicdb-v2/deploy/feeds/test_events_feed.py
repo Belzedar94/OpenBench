@@ -1,8 +1,25 @@
 """Tests of the feed's rules that need no database: python -m unittest."""
 import unittest
 
-from events_feed import opening_records, short_day
+from av2meta import values_of
+from events_feed import opening_records, record_mate_in, short_day
 
+
+class Explain(unittest.TestCase):
+    def test_the_values_are_beside_the_rest(self):
+        pos = values_of({'fen': 'x', 'core': {'status': 'WHITE_WIN', 'mate_in': 25}})
+        self.assertEqual((pos['fen'], pos['status'], pos['mate_in']), ('x', 'WHITE_WIN', 25))
+        self.assertIsNone(values_of(None))
+
+
+class MateRecords(unittest.TestCase):
+    def test_only_a_mate_of_the_engine_counts(self):
+        rec = record_mate_in
+        self.assertEqual(rec({'closure': 'MATE_PV', 'mate_in': 62}), 62)
+        for body in ({'closure': 'SOLVE', 'mate_in': 753},
+                     {'closure': 'MINIMAX', 'mate_in': 754},
+                     {'closure': 'MATE_PV'}, {'closure': 'MATE_PV', 'mate_in': True}, {}):
+            self.assertEqual(rec(body), 0, body)
 
 class OpeningRecords(unittest.TestCase):
     def runs(self, *values):
