@@ -733,7 +733,7 @@ position page does. Send a form with <code>username</code>,
 <code>password</code>, the file as <code>proof</code>, and the position as
 <code>fen</code> (or as <code>key</code>, if it is in the tree). A position
 that is not in the tree yet is added. The answer comes when the check is over,
-which can take up to 2 minutes.</p>
+which can take up to 5 minutes.</p>
 <div class="raw"><div class="rawline">curl -F username=me -F password=secret -F "fen=rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1" -F proof=@proof.pvr https://belzedar.duckdns.org/atomicdb/api/proof</div></div>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>

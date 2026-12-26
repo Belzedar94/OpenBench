@@ -8,7 +8,7 @@
 //! - only the binary whose sha256 is the pinned one (`Checker::sha256`, from
 //!   the deploy config) runs; the file is hashed before every run, and a
 //!   mismatch refuses the check;
-//! - with a wall clock ([`Limits::wall`], 120 s), the server's own: past it
+//! - with a wall clock ([`Limits::wall`], 270 s), the server's own: past it
 //!   the process is killed and the proof rejected;
 //! - with a memory cap: provari's own walk memory (`--memory`,
 //!   [`Limits::memory_mb`]) and, around the whole process, a cap the
@@ -37,10 +37,11 @@ pub const PROVARI_VERSION: &str = "0.8.0";
 pub const PROVARI_COMMIT: &str = "8f8c47be0bf3d3e0fd4065a2c16d86dbe2b19d96";
 /// The proof format the server reads (FORMAT.md, version 2).
 pub const FORMAT_VERSION: u64 = 2;
-/// Spec, "Limits": compressed size, positions, check time.
+/// Spec, "Limits": compressed size, positions, check time (under the 300 s
+/// that nginx waits for an answer).
 pub const MAX_PROOF_BYTES: usize = 4 << 20;
 pub const MAX_POSITIONS: u64 = 20_000_000;
-pub const WALL_SECONDS: u64 = 120;
+pub const WALL_SECONDS: u64 = 270;
 /// provari's checker walks 2,000 positions a MB (USAGE.md): the memory of a
 /// walk of `MAX_POSITIONS`.
 pub const MEMORY_MB: u64 = MAX_POSITIONS / 2_000;

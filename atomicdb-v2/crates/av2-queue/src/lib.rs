@@ -39,6 +39,7 @@ pub mod model;
 pub mod protocol;
 pub mod quality;
 pub mod reanalysis;
+pub mod receipts;
 pub mod request;
 pub mod selector;
 pub mod solve;
