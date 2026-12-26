@@ -209,8 +209,9 @@ mod tests {
         let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
         let create = crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() };
         svc.submit_wait(PipelineInput::Door(Box::new(create))).unwrap();
+        // Two addresses: from one, the second request within the hour joins nothing.
         for (now, account) in [(1_000, "alice"), (2_000, "bob")] {
-            let req = Input::Request(RequestReq { now, account: account.into(), pos: 0, ..Default::default() });
+            let req = Input::Request(RequestReq { now, account: account.into(), ip: account.into(), pos: 0, ..Default::default() });
             svc.submit_wait(PipelineInput::Queue(Box::new(req))).unwrap();
         }
         let look: QueueLook = Arc::new(move |f| {
