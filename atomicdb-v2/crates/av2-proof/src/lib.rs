@@ -17,6 +17,7 @@
 //! | [`clamp`] | PN-7.1 |
 //! | [`descent`] | PN-6 df-pn descent, PN-9 value walker |
 //! | [`rebuild`] | startup rebuild and the lazy (per-epoch) alternative |
+//! | [`saved`] | the tables in a file, from one run to the next |
 //! | [`exact`] | the exact numbers of a graph with loops, from scratch |
 //! | [`priority`] | PRI-1.2 to PRI-1.6, PRI-2.1, PRI-2.3 |
 //! | [`entropy`] | display-only proof entropy (solver PLAN section 3), next to pn/dn |
@@ -37,6 +38,7 @@ pub mod numbers;
 pub mod priority;
 pub mod rebuild;
 pub mod refresh;
+pub mod saved;
 pub mod table;
 
 pub use campaign::Campaign;

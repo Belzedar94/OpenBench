@@ -370,7 +370,28 @@ fn main() {
                 Box::new(move |q: &str| av2_server::proof_rebuild::admin_entropy_recompute(&reader, &p, q)),
             );
         }
-        let _rebuild = rebuild_slot.map(|s| av2_server::proof_rebuild::spawn(svc.reader(), proofs.clone(), s));
+        let keep = std::env::var("AV2_KEEP_PROOF_TABLE").map(|v| v.trim() != "0").unwrap_or(true);
+        eprintln!("av2-server: the proof tables are kept over a restart: {keep}");
+        let saved = keep.then(|| db.join(av2_server::proof_rebuild::SAVED_FILE));
+        let _rebuild =
+            rebuild_slot.as_ref().map(|s| av2_server::proof_rebuild::spawn(svc.reader(), proofs.clone(), s.clone(), saved.clone()));
+        // What a stop in order does last, with the writer ended.
+        #[cfg(feature = "api")]
+        let at_stop: Option<Box<dyn FnOnce() + Send>> = saved.zip(rebuild_slot).map(|(path, slot)| {
+            let (weak, proofs) = (Arc::downgrade(&svc), proofs.clone());
+            Box::new(move || {
+                let Some(svc) = weak.upgrade() else { return };
+                let t = Instant::now();
+                if !svc.stop_writer(Duration::from_secs(10)) || svc.failure().is_some() {
+                    eprintln!("av2-server: the writer did not end in order: the next start calculates the proof tables");
+                    return;
+                }
+                match av2_server::proof_rebuild::save(&path, &svc.reader(), &proofs, &slot) {
+                    Ok(bytes) => eprintln!("av2-server: proof tables saved ({bytes} bytes) in {:.1} s", t.elapsed().as_secs_f64()),
+                    Err(e) => eprintln!("av2-server: proof tables not saved: {e}"),
+                }
+            }) as Box<dyn FnOnce() + Send>
+        });
         let _selector = selector_on.then(|| {
             let d = av2_server::selector::SelectorConfig::default();
             let secs = |name: &str, dflt: Duration| arg(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(dflt);
@@ -417,7 +438,8 @@ fn main() {
         // Restart safety: the accepted submits that had not landed are
         // re-landed by the API's lander before it serves (`api_main::start`).
         #[cfg(feature = "api")]
-        let _shared = api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending, lander_people, proofs.clone());
+        let _shared =
+            api_main::start(svc.clone(), api, _projection.as_ref().map(|p| p.reader()), &pending, lander_people, proofs.clone(), at_stop);
         #[cfg(not(feature = "api"))]
         if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; built without the API, they stay pending", pending.pending.len());
@@ -1396,7 +1418,11 @@ mod api_main {
     /// signal's default action killed the process with accepted results
     /// still in the landers' channel (4-Dec-2026).  Whatever is left at the
     /// deadline is re-landed by the next start (`recovery`).
-    fn spawn_shutdown(drain: Arc<api::landing::Drain>, landings: Arc<dyn api::landing::Landings>) {
+    fn spawn_shutdown(
+        drain: Arc<api::landing::Drain>,
+        landings: Arc<dyn api::landing::Landings>,
+        at_stop: Option<Box<dyn FnOnce() + Send>>,
+    ) {
         let secs = arg("--drain-secs").and_then(|v| v.parse::<u64>().ok()).unwrap_or(api::landing::DRAIN_SECS);
         let spawned = std::thread::Builder::new().name("av2-shutdown".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -1424,6 +1450,9 @@ mod api_main {
                     r.submits,
                     r.outstanding
                 );
+            }
+            if let Some(f) = at_stop {
+                f();
             }
             std::process::exit(0);
         });
@@ -1458,6 +1487,7 @@ mod api_main {
         pending: &av2_server::recovery::PendingLandings,
         people: av2_server::people::SharedPeople,
         proofs: av2_proof::SharedProofs,
+        at_stop: Option<Box<dyn FnOnce() + Send>>,
     ) -> Option<axum::Router> {
         let (Some(addr), Some((queue, stale))) = (arg("--api"), prepared) else {
             if !pending.pending.is_empty() {
@@ -1644,7 +1674,7 @@ mod api_main {
         } else if !pending.pending.is_empty() {
             eprintln!("av2-server: {} accepted claims pending; --no-land, they stay pending", pending.pending.len());
         }
-        spawn_shutdown(st.drain.clone(), st.landings.clone());
+        spawn_shutdown(st.drain.clone(), st.landings.clone(), at_stop);
         api::start_flusher(svc, stale);
         if arg("--web").as_deref() == Some(addr.as_str()) {
             eprintln!("av2-server: API on the website's listener, /atomicdb/api/");

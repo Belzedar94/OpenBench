@@ -199,6 +199,26 @@ impl ProofTable {
         self.rows.iter().map(|(&k, r)| (PosId(k), r))
     }
 
+    /// The two bits per position, for [`crate::saved`].
+    pub(crate) fn kinds(&self) -> &[u8] {
+        &self.kind
+    }
+
+    /// A table with these bits and room for `rows` explicit rows, which
+    /// [`ProofTable::restore`] then fills (`crate::saved`).
+    pub(crate) fn with_kinds(kind: Vec<u8>, rows: usize) -> ProofTable {
+        let count = kind.iter().map(|&b| u64::from(((b | b >> 1) & 0x55).count_ones())).sum();
+        ProofTable { kind, rows: IdMap::with_capacity_and_hasher(rows, Default::default()), count }
+    }
+    pub(crate) fn restore(&mut self, id: u64, row: Row) {
+        self.rows.insert(id, row);
+    }
+    /// Every explicit row has its bits and the other way round.
+    pub(crate) fn is_whole(&self) -> bool {
+        let explicit: u64 = self.kind.iter().map(|&b| u64::from((b & !(b >> 1) & 0x55).count_ones())).sum();
+        explicit == self.rows.len() as u64 && self.rows.keys().all(|&id| self.kind_of(id) == K_EXPLICIT)
+    }
+
     /// Approximate heap bytes.
     pub fn heap_bytes(&self) -> usize {
         self.kind.capacity() + self.rows.capacity() * (std::mem::size_of::<(u64, Row)>() + 1)

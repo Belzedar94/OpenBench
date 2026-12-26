@@ -329,6 +329,22 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
         text
     }
 
+    /// Stop the writer and wait until it has ended, at most `most`: from then
+    /// on nothing changes the store or the rules' state.  Every later input is
+    /// answered "writer stopped".  For a process about to exit.
+    pub fn stop_writer(&self, most: std::time::Duration) -> bool {
+        let (Some(tx), Some(h)) = (&self.tx, &self.handle) else { return true };
+        let _ = tx.send(Msg::Stop);
+        let end = Instant::now() + most;
+        while !h.is_finished() {
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+
     /// Stop taking inputs, drain the queue, return the store.
     pub fn shutdown(self: Arc<Self>) -> Option<Store> {
         let mut s = Arc::try_unwrap(self).ok()?;

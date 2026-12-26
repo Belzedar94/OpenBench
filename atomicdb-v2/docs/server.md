@@ -86,6 +86,16 @@ Until the install the selector descends the incremental tables (empty after
 a start, then what landings refreshed): it mints less well for a few
 minutes but does not stop or wait.
 
+**Kept over a restart (26-Dec).**  The rebuild grew with the tree (17 minutes
+on 10-Dec, 44 to 70 on 26-Dec) and the site was slow all that time.  A stop in
+order (SIGTERM) now drains the landings, ends the writer and saves the tables
+to `<store>/proof-table.bin` with the last frame they hold (~0.6 GB, a few
+seconds, inside the unit's 60 s).  The next start reads the file in the
+rebuild's thread and installs it like a rebuild.  The file is a cache: another
+frame, another formula (`av2_proof::saved::FORMULA`: raise it when a row's
+content changes), a bad checksum, or a calculation from scratch more than 7
+days old, and the rebuild runs.  `AV2_KEEP_PROOF_TABLE=0` turns it off; to
+force one rebuild, delete the file while the server is stopped.
 **Entropy in the rebuild and after it (5-Dec).**  The display-only entropy
 (`Row.h`) is not computed during the numbers' fixpoint; once every row
 exists, one pass computes it children first and carries changes up
