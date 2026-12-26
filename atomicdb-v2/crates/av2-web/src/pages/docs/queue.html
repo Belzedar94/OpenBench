@@ -218,6 +218,9 @@ place.</p>
   button, ticking it among several moves, or the API moves your request to
   the front of your queue instead of ignoring it as a duplicate, and says
   so. A request already first in your queue stays where it is.</li>
+<li>This works for a shared request too. When several people asked for the same
+  position, there is one request, and it waits in the queue of one of them.
+  When you move it, it goes to the front of your queue and runs on your turn.</li>
 <li><strong>Withdraw</strong> takes back a request you have not been served
   yet. It sits beside Move to front on the position, and on every waiting row
   of your contributor page.</li>

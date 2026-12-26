@@ -469,7 +469,7 @@ fn site_bump_lifts_a_script_request() {
     h.request("a", p, |r| r.background = true);
     let script = live(&h, p).id;
     assert!(h.t(script).background);
-    assert!(h.q.site_can_move(script), "the button shows: a click would lift it");
+    assert!(h.q.site_can_move(script, "a"), "the button shows: a click would lift it");
     assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: script, lift: false }), "already-first");
     assert!(h.t(script).background, "an API bump never crosses levels");
     assert_eq!(h.status(Input::Bump { now: h.now, account: "a".into(), task: script, lift: true }), "moved");
@@ -696,6 +696,34 @@ fn move_to_front() {
         t.queue_seq = -1;
     });
     assert_eq!(h.q.front_of_own_queue(ahead_in_author), Some(-6));
+}
+
+/// A request that two people asked for goes to the front of the queue of the
+/// one who moves it (math_god, 26-Dec-2026), and stays one request.
+#[test]
+fn a_shared_request_moves_to_the_front_of_who_asks() {
+    let mut h = H::new();
+    let b: Vec<u64> = (0..3).map(|_| h.user("b", B128)).collect();
+    let p = h.pos();
+    h.request("a", p, |r| r.ip = "1".into());
+    let shared = live(&h, p).id;
+    // b joins while a has less waiting: it rides in the queue of a.
+    h.request("b", p, |r| r.ip = "2".into());
+    assert_eq!((h.t(shared).also.clone(), h.t(shared).effective_account()), (vec!["b".to_string()], "a"));
+    assert!(h.q.site_can_move(shared, "b"));
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "c".into(), task: shared, lift: false }), "not-yours");
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "b".into(), task: shared, lift: false }), "moved");
+    assert_eq!((h.t(shared).requested_by.as_str(), h.t(shared).effective_account()), ("a", "b"));
+    assert!(h.t(shared).queue_seq < h.t(b[0]).queue_seq);
+    assert!(!h.q.site_can_move(shared, "b"));
+    assert_eq!(h.status(Input::Bump { now: h.now, account: "b".into(), task: shared, lift: false }), "already-first");
+    // The first person can take it back, by asking again too.
+    h.request("a", p, |r| r.ip = "1".into());
+    assert_eq!((h.t(shared).lane_account.as_str(), h.t(shared).effective_account()), ("", "a"));
+    h.request("b", p, |r| r.ip = "2".into());
+    assert_eq!(h.t(shared).effective_account(), "b");
+    assert_eq!(h.status(Input::Withdraw { now: h.now, account: "b".into(), task: shared }), "not-yours");
+    h.q.check_invariants().unwrap();
 }
 
 /// Asking again for your own waiting request moves it to the front of your
