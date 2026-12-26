@@ -58,7 +58,8 @@ fn unexplored(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, pos: 
 }
 
 fn unexplored_up_to(rules: &mut PipelineRules, g: &mut av2_store::mem::MemGraph, pos: PosId, limit: Option<usize>) -> UnexploredOut {
-    let site = SiteUnexplored { now: 3_000_000, account: "sea".into(), ip: "127.0.0.1".into(), pos, route: String::new(), limit };
+    let site =
+        SiteUnexplored { now: 3_000_000, account: "sea".into(), ip: "127.0.0.1".into(), pos, route: String::new(), limit, missing: None };
     let mut facts = Vec::new();
     let out = rules.apply(g, &[PipelineInput::Api(Box::new(DoorInput::SiteUnexplored(Box::new(site))))], &mut facts).unwrap();
     match &out[0] {
@@ -115,6 +116,7 @@ fn a_lost_position_queues_its_unanalysed_replies_only() {
     // A second click queues nothing new, and still not the parent.
     let again = unexplored(&mut rules, &mut g, root);
     assert_eq!(again.queued, 0, "{again:?}");
+    assert_eq!((again.moved, again.waiting), (out.queued, 0), "the account's own waiting ones go to the front: {again:?}");
     assert!(rules.queue.live_tasks_of(root.0).is_empty());
 }
 
