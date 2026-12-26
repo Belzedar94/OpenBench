@@ -12,7 +12,7 @@
 //! end the numbers are computed again from nothing and compared with the
 //! kept ones.  Never writes the database.
 
-use av2_model::{Core, Fingerprint, GraphRead, Key, PosId, Status};
+use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Key, PosId, Status};
 use av2_projection::LogTail;
 use av2_projection::tail::TailError;
 use av2_proof::campaign::Campaign;
@@ -66,6 +66,48 @@ fn follow(db: PathBuf) -> Receiver<Frame> {
     rx
 }
 
+/// The positions that existed at the start, whatever the writer adds.
+struct Upto<'a>(View<'a>, u64);
+
+impl GraphRead for Upto<'_> {
+    fn len(&self) -> u64 {
+        self.1
+    }
+    fn core(&self, id: PosId) -> Core {
+        self.0.core(id)
+    }
+    fn ext(&self, id: PosId) -> Option<Ext> {
+        self.0.ext(id)
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        let at = out.len();
+        self.0.children(id, out);
+        let mut i = at;
+        while i < out.len() {
+            if out[i].child.0 < self.1 { i += 1 } else { out.remove(i); }
+        }
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        self.0.parents(id, out);
+        out.retain(|p| p.0 < self.1);
+    }
+    fn lookup(&self, fp: &Fingerprint) -> Option<PosId> {
+        self.0.lookup(fp).filter(|p| p.0 < self.1)
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        self.0.fen(id)
+    }
+    fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
+        self.0.blob(r)
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.0.claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        self.0.claims(parent, out)
+    }
+}
+
 fn open(graph: &Path) -> Maps {
     Maps::open_read_only(graph).unwrap_or_else(|e| die(&e.to_string()))
 }
@@ -115,6 +157,8 @@ fn main() {
     let start = Key::of_canonical_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").fingerprint();
     let maps = open(&graph);
     let v = View::new(&maps);
+    let n = v.len();
+    let v = Upto(v, n);
     let root = v
         .lookup(&start)
         .or_else(|| v.lookup(&Fingerprint::from_hex("b1791d7fc9ae3d38966568c2").unwrap()))
@@ -179,6 +223,8 @@ fn main() {
     // this reads it: a few rows differ for that.)
     let maps = open(&graph);
     let v = View::new(&maps);
+    let n = v.len();
+    let v = Upto(v, n);
     let t = Instant::now();
     let x = exact_numbers(&v, &campaign, gate, Scope::Below(root));
     for (rule, p, _) in &kept {
