@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "av2-tools"
 description = "AtomicDB v2 tools: loader from a Postgres export, checker, replay, crash test, performance"
 version.workspace = true
@@ -17,6 +17,8 @@ av2-queue = { path = "../av2-queue" }
 # av2-impact's tb-dtz probe (the tables' own DTZ).
 av2-tb = { path = "../av2-tb" }
 av2-chess.workspace = true
+# av2-pn-cost times the proof numbers.
+av2-proof = { path = "../av2-proof" }
 # av2-shadow follows the log.
 av2-projection = { path = "../av2-projection" }
 csv.workspace = true

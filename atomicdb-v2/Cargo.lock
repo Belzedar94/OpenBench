@@ -482,6 +482,7 @@ dependencies = [
  "av2-facts",
  "av2-model",
  "av2-projection",
+ "av2-proof",
  "av2-queue",
  "av2-rules",
  "av2-store",
