@@ -521,11 +521,14 @@ fn request(st: &ApiState, req: &Req, key: &str) -> Resp {
 // ------------------------------------------------------------ request-unexplored/<key>/
 
 /// `POST /atomicdb/request-unexplored/<key>/` (`views.api_request_unexplored`).
+/// `missing=1`, sent by the button, asks also for the legal moves that are
+/// not in the tree yet; only a signed-in account's click adds them
+/// (seaside_cliff, 26-Dec-2026).
 fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
     }
-    let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
+    let Some((pos, fen, status)) = position(st, key) else { return status_only(404, "unknown-position") };
     // A proven loss for the side to move still lets its unsearched replies
     // be queued (seaside_cliff, 2-Dec-2026); the writer queues children only.
     if solved_for_requests(st, pos, status) && !st.reader.read(|g| g.core(pos).lost_to_move()) {
@@ -537,7 +540,8 @@ fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
     // seaside_cliff, 9-Dec-2026: the account's default, sent by the button;
     // blank or 0 is every reply.
     let limit = f.get("limit").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&l| l > 0);
-    let site = SiteUnexplored { now: st.now(), account, ip: req.client_ip(), pos, route, limit };
+    let missing = if f.get("missing") == Some("1") && !account.is_empty() { missing_moves(st, pos, &fen) } else { None };
+    let site = SiteUnexplored { now: st.now(), account, ip: req.client_ip(), pos, route, limit, missing };
     let out = match door(st, DoorInput::SiteUnexplored(Box::new(site))) {
         Ok(DoorOutput::SiteUnexplored(o)) => o,
         Ok(_) => return Resp::error(500, "unexpected writer output"),
@@ -552,10 +556,30 @@ fn request_unexplored(st: &ApiState, req: &Req, key: &str) -> Resp {
                 ("status", Json::str("queued")),
                 ("queued", Json::Int(out.queued as i64)),
                 ("candidates", Json::Int(out.candidates as i64)),
+                ("moved_to_front", Json::Int(out.moved as i64)),
+                ("waiting", Json::Int(out.waiting as i64)),
             ],
         ),
         other => status_only(200, other),
     }
+}
+
+/// The legal moves of `pos` without an edge, prepared for the writer, with
+/// the whole legal list; `None` when the tree has them all.
+fn missing_moves(st: &ApiState, pos: PosId, fen: &str) -> Option<(Vec<PreparedMove>, av2_landing::link::Moves)> {
+    let there: std::collections::HashSet<String> = st.reader.read(|g| {
+        if g.core(pos).closure() == av2_model::Closure::Terminal {
+            return None;
+        }
+        let mut es = Vec::new();
+        g.children(pos, &mut es);
+        Some(es.iter().map(|e| e.mv.to_uci()).collect())
+    })?;
+    let out: Vec<String> = av2_chess::legal_moves(fen).ok()?.into_iter().filter(|m| !there.contains(m)).collect();
+    if out.is_empty() {
+        return None;
+    }
+    Some((prepare_moves(fen, &out), av2_landing::link::prepare_moves(fen).ok()?))
 }
 
 // ------------------------------------------------------------ request-moves/<key>/

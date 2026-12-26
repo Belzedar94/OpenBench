@@ -55,6 +55,11 @@ pub struct SiteUnexplored {
     /// many unanalysed replies not already waiting, in edge order; `None`:
     /// all of them, up to the click's cap.
     pub limit: Option<usize>,
+    /// The legal moves that are not in the tree yet, with the position's
+    /// whole legal list (for `_complete_parent`): the click puts them in the
+    /// tree and requests them too (seaside_cliff, 26-Dec-2026).  `None` asks
+    /// only for replies in the tree.
+    pub missing: Option<(Vec<PreparedMove>, av2_landing::link::Moves)>,
 }
 
 /// What the unexplored-moves button did.
@@ -64,6 +69,11 @@ pub struct UnexploredOut {
     pub status: String,
     pub queued: usize,
     pub candidates: usize,
+    /// The account's own waiting requests that the click moved to the front
+    /// of its queue.
+    pub moved: usize,
+    /// The other candidates that were already in the queue.
+    pub waiting: usize,
 }
 
 /// `request-moves/<key>/` (`views._request_moves` from the queue cap on).
@@ -333,8 +343,14 @@ impl PipelineRules {
     }
 
     /// `request-unexplored/<key>/`.
-    pub(crate) fn site_unexplored(&mut self, g: &mut dyn GraphWrite, s: &SiteUnexplored, facts: &mut Vec<Fact>) -> UnexploredOut {
-        let answer = |status: &str| UnexploredOut { status: status.into(), queued: 0, candidates: 0 };
+    pub(crate) fn site_unexplored(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        s: &SiteUnexplored,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<UnexploredOut, RulesError> {
+        let answer = |status: &str| Ok(UnexploredOut { status: status.into(), queued: 0, candidates: 0, moved: 0, waiting: 0 });
         // A position proven lost for its side to move may still have its
         // unsearched replies queued (seaside_cliff, 2-Dec-2026): each
         // defence then gets its mate distance.  Only the children are ever
@@ -347,20 +363,44 @@ impl PipelineRules {
         if self.cap_reached(g, s.now, &s.account, facts) {
             return answer("queue-full-account");
         }
+        let not_made = match &s.missing {
+            Some((missing, moves)) => self.make_missing(g, s, missing, moves, facts, calls)?,
+            None => 0,
+        };
         let unexplored = av2_queue::request::unexplored_children(&GraphEnv::new(&*g), s.pos.0);
-        let candidates = unexplored.len();
+        let candidates = unexplored.len() + not_made;
         if candidates == 0 {
             return answer("nothing-to-do");
         }
+        let in_queue = unexplored.iter().filter(|(_, c)| !self.queue.live_tasks_of(*c).is_empty()).count();
+        // The account's own waiting requests among them, as `(child, task,
+        // place)`: the click asks for them again, which moves them to the
+        // front of its queue.
+        let mut own: Vec<(u64, u64, i64)> = unexplored
+            .iter()
+            .filter_map(|(_, c)| {
+                let t = *self.queue.live_tasks_of(*c).first()?;
+                let own = t.state == av2_queue::TState::Pending
+                    && t.source == av2_queue::Source::User
+                    && !s.account.is_empty()
+                    && t.requested_by == s.account;
+                own.then_some((*c, t.id, t.queue_seq))
+            })
+            .collect();
         // A limit names the children itself (the input's own field), so the
         // queue and its log need nothing new.  A reply already waiting stays
         // unanalysed until its search lands: it is skipped, so the next
-        // click takes the next replies.
-        let children = s
-            .limit
-            .map(|l| unexplored.iter().map(|(_, c)| *c).filter(|&c| self.queue.live_tasks_of(c).is_empty()).take(l).collect::<Vec<u64>>());
-        if children.as_ref().is_some_and(|c| c.is_empty()) {
-            return UnexploredOut { status: "queued".into(), queued: 0, candidates };
+        // click takes the next replies.  With none left to queue, the click
+        // is for the account's own waiting ones.
+        let children = s.limit.map(|l| {
+            let new: Vec<u64> = unexplored.iter().map(|(_, c)| *c).filter(|&c| self.queue.live_tasks_of(c).is_empty()).take(l).collect();
+            if new.is_empty() { own.iter().map(|o| o.0).take(l).collect() } else { new }
+        });
+        if let Some(children) = &children {
+            if children.is_empty() {
+                return Ok(UnexploredOut { status: "queued".into(), queued: 0, candidates, moved: 0, waiting: in_queue });
+            }
+            own.retain(|o| children.contains(&o.0));
         }
         let bulk = Input::BulkChildren {
             now: s.now,
@@ -377,7 +417,53 @@ impl PipelineRules {
         self.queue_apply(g, &Input::RequestReceipt { now: s.now, ip: s.ip.clone(), pos: s.pos.0 }, facts);
         let key = key_of(&*g, s.pos);
         facts.push(opaque("BULK_REQUEST", serde_json::json!({"ip": s.ip, "key": key, "queued": queued, "candidates": candidates})));
-        UnexploredOut { status: "queued".into(), queued, candidates }
+        // One request that was first already has not moved.
+        let any = own.iter().any(|(c, id, seq)| self.queue.live_tasks_of(*c).iter().any(|t| t.id == *id && t.queue_seq != *seq));
+        let moved = if any { own.len() } else { 0 };
+        Ok(UnexploredOut { status: "queued".into(), queued, candidates, moved, waiting: in_queue - moved })
+    }
+
+    /// Put the `missing` replies in the tree, as following each one would,
+    /// until the click has as many to request as it may; returns how many
+    /// stay out.
+    fn make_missing(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        s: &SiteUnexplored,
+        missing: &[PreparedMove],
+        moves: &av2_landing::link::Moves,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<usize, RulesError> {
+        let mut edges = Vec::new();
+        g.children(s.pos, &mut edges);
+        let there: std::collections::HashSet<String> = edges.iter().map(|e| e.mv.to_uci()).collect();
+        let missing: Vec<&PreparedMove> = missing.iter().filter(|m| !there.contains(&m.uci)).collect();
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let new = av2_queue::request::unexplored_children(&GraphEnv::new(&*g), s.pos.0)
+            .iter()
+            .filter(|(_, c)| self.queue.live_tasks_of(*c).is_empty())
+            .count();
+        let cap = av2_queue::consts::UNEXPLORED_CLICK_CAP;
+        let mut room = s.limit.map_or(cap, |l| l.min(cap)).saturating_sub(new);
+        let mut made = 0;
+        for m in &missing {
+            if room == 0 {
+                break;
+            }
+            let child = self.click_child(g, s.now, s.pos, m, facts, calls)?;
+            made += 1;
+            // A move into a position the tree knew already, searched or
+            // waiting, adds nothing to request.
+            let info = av2_queue::QueueEnv::pos(&GraphEnv::new(&*g), child.0);
+            if av2_queue::request::is_unexplored(&info) && self.queue.live_tasks_of(child.0).is_empty() {
+                room -= 1;
+            }
+        }
+        self.door(g, &crate::landing::Door::Complete { now: s.now, pos: s.pos, moves: moves.clone() }, facts, calls)?;
+        Ok(missing.len() - made)
     }
 
     /// `request-moves/<key>/` from the account's cap on: each move is made

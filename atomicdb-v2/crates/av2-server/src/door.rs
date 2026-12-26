@@ -221,7 +221,7 @@ impl PipelineRules {
             DoorInput::Submit(s) => Ok(DoorOutput::Submit(self.api_submit(g, s, facts))),
             DoorInput::Children(c) => self.api_children(g, c, facts, calls).map(DoorOutput::Children),
             DoorInput::SiteRequest(s) => self.site_request(g, s, facts).map(DoorOutput::SiteRequest),
-            DoorInput::SiteUnexplored(s) => Ok(DoorOutput::SiteUnexplored(self.site_unexplored(g, s, facts))),
+            DoorInput::SiteUnexplored(s) => self.site_unexplored(g, s, facts, calls).map(DoorOutput::SiteUnexplored),
             DoorInput::SiteMoves(s) => self.site_moves(g, s, facts, calls).map(DoorOutput::SiteMoves),
             DoorInput::SiteVerify(s) => self.site_verify(g, s, facts, calls).map(DoorOutput::SiteVerify),
             DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),

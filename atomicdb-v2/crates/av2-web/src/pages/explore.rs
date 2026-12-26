@@ -392,6 +392,16 @@ fn col_head_class(label: &'static str, col: &'static str, title: Option<&'static
     }
 }
 
+/// The start position's key.
+const START_KEY: &str = "b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879";
+
+/// Where the line above the board starts, for the J key (explore.js);
+/// `None` when the move order is not known.
+fn line_start(e: &ExplorerView) -> Option<String> {
+    let key = if e.line_from_root { Some(START_KEY) } else { e.line_top_key.as_deref() };
+    key.map(|k| format!("/atomicdb/explore/{k}/"))
+}
+
 fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
     let n = e.line.len();
     let more = (!e.line_from_root).then(|| {
@@ -594,7 +604,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
             </form>
         </details>
     };
-    view! { <div class="pos-tools">{eval}{state}{crumb}{transpositions}{suggest}{campaign}</div> }
+    view! { <div class="pos-tools" data-line-start=line_start(e)>{eval}{state}{crumb}{transpositions}{suggest}{campaign}</div> }
 }
 
 /// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
@@ -850,7 +860,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     };
     let playline_json = serde_json::to_string(&playline).unwrap_or_default();
 
-    let offer = request_offer(&p, e.request.unexplored_count, viewer.is_some());
+    // Signed in, the moves that are not in the tree yet count too: the click
+    // adds them (seaside_cliff, 26-Dec-2026).
+    let unexplored = e.request.unexplored_count + if viewer.is_some() { offtree.len() as u32 } else { 0 };
+    let offer = request_offer(&p, unexplored, viewer.is_some());
     let request = (offer != RequestOffer::Nothing).then(|| {
         let props = RequestProps {
             key: p.key.clone(),
@@ -861,7 +874,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             due_label: e.request.due_label.clone(),
             due_nodes: 0,
             subtree_cap: e.request.subtree_cap,
-            unexplored: e.request.unexplored_count,
+            unexplored,
             pv_verify: !e.request.pv_verify_lines.is_empty(),
             pv_lines: e.request.pv_verify_lines.clone(),
             pv_losses: e.request.pv_verify_losses.clone(),
@@ -906,8 +919,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         (true, false) if !terminal => Ticks::Setting,
         _ => Ticks::None,
     };
-    let multi_bar =
-        (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
+    let multi_bar = (ticks != Ticks::None).then(|| super::viewer::multi_bar(&p.key, &p.fen, viewer.is_some_and(|v| v.v.may_choose), !open));
 
     let stats_title = "searched = an engine looked at that move itself \u{b7} from lines only = the value was seeded from an engine line through here, and every pass seeds the top moves it reports, so they pile up over passes \u{b7} queued = analysis already requested and waiting";
     let summary = (!p.moves_summary.is_empty()).then(|| {
@@ -968,7 +980,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
                     <span class="dim keys-hint" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
-                        "keys: "<kbd>"\u{2190}"</kbd>" "<kbd>"\u{2192}"</kbd>" back / forward \u{b7} "<kbd>"B"</kbd>" best move \u{b7} "<kbd>"F"</kbd>" flip board"
+                        "keys: "<kbd>"\u{2190}"</kbd>" "<kbd>"\u{2192}"</kbd>" back / forward \u{b7} "<kbd>"J"</kbd>" one move back \u{b7} "<kbd>"L"</kbd>" best move \u{b7} "<kbd>"F"</kbd>" flip board"
                         {open.then(|| view! { " \u{b7} "<kbd>"Q"</kbd>" request analysis \u{b7} "<kbd>"U"</kbd>" request unanalysed" })}
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line"
                     </span>
