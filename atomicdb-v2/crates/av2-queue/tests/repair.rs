@@ -335,7 +335,10 @@ fn an_unsearched_link_is_bought() {
     assert_eq!(n, 1);
     let t = repairs(&c.h).pop().unwrap();
     assert_eq!((t.pos, t.source, t.state, t.generation), (c.link, Source::Auto, TState::Pending, 0));
-    assert_eq!((t.budget, t.multipv), (FLOOR, budget::multipv_for(0, Some(FLOOR), false, None)));
+    // A connector is an ordinary first look: single PV with White to move
+    // (poll 0 / 4 / 4); the shallow repair keeps DEPTH_MULTIPV (above).
+    assert_eq!((t.budget, t.multipv), (FLOOR, budget::analysis_multipv(true, 0, Some(FLOOR), None)));
+    assert_eq!(t.multipv, 1);
     let e = ev.iter().find(|e| e.kind == REPAIR_EVENT).unwrap();
     assert_eq!((e.payload["shallow"].clone(), e.payload["connector"].clone()), (json!(0), json!(1)));
     land(&mut c.h, c.below, 25);
@@ -393,7 +396,8 @@ fn another_arms_search_of_the_link_is_enough() {
             kind: PurchaseKind::QualityConvergence,
             child: av2_model::PosId(link),
             generation: 0,
-            budget: B128
+            budget: B128,
+            white_to_move: true,
         }));
         buyer.finish().0
     };
