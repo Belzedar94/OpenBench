@@ -185,6 +185,17 @@ def short_day(iso):
     return '%d %s' % (d.day, d.strftime('%b'))
 
 
+def record_mate_in(body):
+    """The mate length of a closure that may be a record, or 0: only a mate
+    that the engine found in that position.  A provari proof often starts
+    with a very long line that gets short later (753 plies, then 25, on
+    26-Dec-2026), and a backed-up closure can carry that length."""
+    mate_in = body.get('mate_in')
+    if (body.get('closure') != 'MATE_PV' or isinstance(mate_in, bool)
+            or not isinstance(mate_in, int)):
+        return 0
+    return mate_in
+
 def opening_records(values, sealed, today):
     """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'last'}}``,
     ``at`` the day of the best; ``rose`` is ``[(name, value, old best, its day,
@@ -276,9 +287,8 @@ def main():
                 # which the writer adds to every NODE_CLOSED since 1-Dec-2026
                 # (older events have none and count for nothing).  The first
                 # value seen only seals the record.
-                mate_in = body.get('mate_in')
-                if (isinstance(mate_in, int) and not isinstance(mate_in, bool)
-                        and mate_in > record_mate):
+                mate_in = record_mate_in(body)
+                if mate_in > record_mate:
                     state['record_mate_plies'] = mate_in
                     if record_mate and budget > 0:
                         send('record',

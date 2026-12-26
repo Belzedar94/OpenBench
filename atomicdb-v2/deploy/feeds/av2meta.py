@@ -56,13 +56,18 @@ def one(conn, sql, *args):
 
 # ------------------------------------------------------------- positions
 
+def values_of(position):
+    """``/explain`` keeps the values in ``core``: put them beside the rest."""
+    return position and {**position, **(position.get('core') or {})}
+
+
 def explain(key, timeout=20):
     """The position's own values from the writer (``/explain``): v1's column
     names (``status``, ``closure``, ``mate_in``...), or ``None``."""
     url = f'{ADMIN}/explain?key={key}&edges=0&limit=0'
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return json.loads(resp.read()).get('position')
+            return values_of(json.loads(resp.read()).get('position'))
     except Exception:
         return None
 
