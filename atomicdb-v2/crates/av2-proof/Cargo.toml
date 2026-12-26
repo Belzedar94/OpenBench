@@ -25,6 +25,11 @@ name = "av2-proof-golden"
 path = "src/bin/av2-proof-golden.rs"
 required-features = ["bench"]
 
+[[bin]]
+name = "av2-pn-check"
+path = "src/bin/av2-pn-check.rs"
+required-features = ["bench"]
+
 [features]
 # The benchmark binary reads a v2 store built by `av2-load` from the
 # production slice; it needs the store crate.

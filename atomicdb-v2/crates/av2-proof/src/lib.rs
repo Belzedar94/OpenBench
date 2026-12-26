@@ -17,6 +17,7 @@
 //! | [`clamp`] | PN-7.1 |
 //! | [`descent`] | PN-6 df-pn descent, PN-9 value walker |
 //! | [`rebuild`] | startup rebuild and the lazy (per-epoch) alternative |
+//! | [`exact`] | the exact numbers of a graph with loops, from scratch |
 //! | [`priority`] | PRI-1.2 to PRI-1.6, PRI-2.1, PRI-2.3 |
 //! | [`entropy`] | display-only proof entropy (solver PLAN section 3), next to pn/dn |
 //!
@@ -27,6 +28,7 @@ pub mod campaign;
 pub mod clamp;
 pub mod descent;
 pub mod entropy;
+pub mod exact;
 pub mod frontier;
 pub mod gate;
 pub mod graph;

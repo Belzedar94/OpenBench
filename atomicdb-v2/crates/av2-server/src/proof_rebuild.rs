@@ -159,6 +159,7 @@ pub fn on_commit(
 pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuild) -> std::thread::JoinHandle<()> {
     slot.lock().unwrap().collecting = Some(Vec::new());
     let campaigns: Vec<av2_proof::Campaign> = proofs.read().unwrap().campaigns.iter().filter(|c| c.active).cloned().collect();
+    let exact = proofs.read().unwrap().cfg.loops == av2_proof::refresh::LoopRule::Exact;
     std::thread::Builder::new()
         .name("av2-proof-rebuild".into())
         .spawn(move || {
@@ -167,8 +168,12 @@ pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuil
             let mut out = Vec::new();
             for c in &campaigns {
                 let t = Instant::now();
-                let (table, report) =
-                    av2_proof::rebuild::rebuild(&g, c, av2_proof::gate::GateConfig { enabled: false }, Scope::Below(c.root), seq);
+                let gate = av2_proof::gate::GateConfig { enabled: false };
+                let (table, report) = if exact {
+                    av2_proof::exact::rebuild_exact(&g, c, gate, Scope::Below(c.root), seq)
+                } else {
+                    av2_proof::rebuild::rebuild(&g, c, gate, Scope::Below(c.root), seq)
+                };
                 let secs = t.elapsed().as_secs_f64();
                 eprintln!("av2-server: proof table of campaign {} rebuilt: {report:?} in {secs:.1} s", c.id);
                 out.push(Built { campaign: c.id, table, report, secs });

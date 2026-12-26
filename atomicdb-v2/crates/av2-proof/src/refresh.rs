@@ -37,8 +37,27 @@ pub const PROOF_MAX_REVISITS: u8 = 2;
 pub const PROOF_MAX_NODES: u64 = 50_000;
 pub const PROOF_CYCLE_MAX_PLIES: u32 = 32;
 
+/// How a move that comes back to its own position is priced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopRule {
+    /// PN-3.1 to PN-3.4 as v1: the move is priced as a leaf with
+    /// `pn = 2^20`, in minimums and sums alike.
+    #[default]
+    V1,
+    /// Only where a minimum is taken (pn with the attacker to move, dn with
+    /// the defender), and never the minimum while another move has a finite
+    /// number ([`returning_moves`]).  Rests on the numbers of
+    /// [`crate::exact`].
+    Exact,
+}
+
+/// Positions one move's walk may look at under [`LoopRule::Exact`]; a walk
+/// that needs more claims no loop.
+pub const PROOF_LOOP_MAX_NODES: usize = 4_096;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RefreshConfig {
+    pub loops: LoopRule,
     pub max_plies: u32,
     pub max_revisits: u8,
     pub max_nodes: u64,
@@ -49,6 +68,7 @@ pub struct RefreshConfig {
 impl Default for RefreshConfig {
     fn default() -> Self {
         RefreshConfig {
+            loops: LoopRule::V1,
             max_plies: PROOF_MAX_PLIES,
             max_revisits: PROOF_MAX_REVISITS,
             max_nodes: PROOF_MAX_NODES,
@@ -496,7 +516,7 @@ pub fn compute_numbers<G: ProofGraph + ?Sized>(
     previous: Move,
     cycling: &Cycling,
 ) -> (Computed, Option<Disagreement>) {
-    compute_numbers_with(g, goal, gate, id, node, children, child_row, previous, cycling, true)
+    compute_numbers_with(g, goal, gate, id, node, children, child_row, previous, cycling, LoopRule::V1, true)
 }
 
 /// [`compute_numbers`]; with `entropy == false` an open row's display-only
@@ -517,6 +537,7 @@ pub fn compute_numbers_with<G: ProofGraph + ?Sized>(
     child_row: impl Fn(PosId) -> Option<Row>,
     previous: Move,
     cycling: &Cycling,
+    loops: LoopRule,
     entropy: bool,
 ) -> (Computed, Option<Disagreement>) {
     let stored_entropy = |g: &G, goal: Goal, id: PosId, node: Node, expanded: bool, edges: &[Edge], rows: &dyn Fn(PosId) -> Option<Row>| {
@@ -537,21 +558,32 @@ pub fn compute_numbers_with<G: ProofGraph + ?Sized>(
         return (Computed { pn, dn, expanded: false, selected: Move::NONE, h }, why);
     }
     let mut nums: Vec<(u64, u64)> = Vec::with_capacity(children.len());
+    let mut marked: Vec<bool> = Vec::with_capacity(children.len());
     let or_node = goal.is_or_node(node.black_to_move);
     for e in children {
         let cycles = !cycling.is_empty() && cycling.contains(&(id.0, e.mv.0));
-        let row = if cycles { None } else { child_row(e.child) };
+        let exact = loops == LoopRule::Exact;
+        marked.push(cycles && exact);
+        let row = if cycles && !exact { None } else { child_row(e.child) };
         nums.push(match row {
             Some(r) => (r.pn, r.dn),
             None => {
                 let annoyance = gate.shallow(|| g.fen_of(e.child), e.node.eval_cp);
                 let ((mut pn, dn), _) = numbers::leaf_numbers(leaf_of(e.node), goal, None, annoyance, false);
-                if cycles {
+                if cycles && !exact {
                     pn = PROOF_MAX_LEAF;
                 }
                 (pn, dn)
             }
         });
+    }
+    if marked.contains(&true) {
+        let min_side = |n: &(u64, u64)| if or_node { n.0 } else { n.1 };
+        let other = nums.iter().zip(&marked).any(|(n, m)| !m && min_side(n) < numbers::PROOF_INFINITY);
+        let price = if other { numbers::PROOF_INFINITY } else { PROOF_MAX_LEAF };
+        for (n, _) in nums.iter_mut().zip(&marked).filter(|(_, m)| **m) {
+            if or_node { n.0 = price } else { n.1 = price }
+        }
     }
     let (pn, dn) = numbers::internal_numbers(or_node, &nums).expect("children is not empty");
     let index = if or_node {
@@ -675,6 +707,94 @@ pub fn cycling_edges<G: ProofGraph + ?Sized>(
     cycling
 }
 
+/// The moves of `parents` whose number stands on the parent's own number
+/// ([`LoopRule::Exact`]): from the child, a minimum is followed to its
+/// cheapest move (a move with no row of its own ends the walk there), a sum
+/// to all its moves.  A number standing on the parent's is at least as large
+/// as the parent's stored one, so smaller numbers are not followed.
+pub fn returning_moves<G: ProofGraph + ?Sized>(
+    g: &G,
+    goal: Goal,
+    gate: GateConfig,
+    parents: &[PosId],
+    children: &[&[ChildEdge]],
+    table: &ProofTable,
+) -> Cycling {
+    let mut out = Cycling::new();
+    let mut buf: Vec<Edge> = Vec::new();
+    let mut seen = IdSet::default();
+    let mut stack: Vec<PosId> = Vec::new();
+    for (pi, &parent) in parents.iter().enumerate() {
+        let node = g.node(parent);
+        let Some(own) = table.get(parent) else { continue };
+        if node.status != Status::Unknown || !own.expanded {
+            continue;
+        }
+        let want_dn = !goal.is_or_node(node.black_to_move);
+        let of = |r: &Row| if want_dn { r.dn } else { r.pn };
+        let least = of(&own);
+        for e in children[pi] {
+            let follow = |c: PosId, r: &Row| g.node(c).status == Status::Unknown && r.expanded && of(r) >= least;
+            if !table.get(e.child).is_some_and(|r| follow(e.child, &r)) {
+                continue;
+            }
+            seen.clear();
+            seen.insert(e.child.0);
+            stack.clear();
+            stack.push(e.child);
+            'walk: while let Some(at) = stack.pop() {
+                buf.clear();
+                g.out_edges(at, &mut buf);
+                let min = goal.is_or_node(g.node(at).black_to_move) != want_dn;
+                let mut step = |c: PosId| {
+                    if c == parent {
+                        return true;
+                    }
+                    if table.get(c).is_some_and(|r| follow(c, &r)) && seen.insert(c.0) {
+                        stack.push(c);
+                    }
+                    false
+                };
+                if min {
+                    let mut best: Option<(u64, Option<PosId>)> = None;
+                    for x in &buf {
+                        let (v, to) = match table.get(x.child) {
+                            Some(r) => (of(&r), Some(x.child)),
+                            None => {
+                                let n = g.edge_node(at, x);
+                                let annoyance = gate.shallow(|| g.fen_of(x.child), n.eval_cp);
+                                let v = numbers::leaf_numbers(leaf_of(n), goal, None, annoyance, false).0;
+                                (if want_dn { v.1 } else { v.0 }, None)
+                            }
+                        };
+                        // At the same number a move that ends the walk stands.
+                        if best.is_none_or(|(b, t)| v < b || (v == b && t.is_some() && to.is_none())) {
+                            best = Some((v, to));
+                        }
+                    }
+                    if let Some((_, Some(c))) = best
+                        && step(c)
+                    {
+                        out.insert((parent.0, e.mv.0));
+                        break 'walk;
+                    }
+                } else {
+                    for x in &buf {
+                        if step(x.child) {
+                            out.insert((parent.0, e.mv.0));
+                            break 'walk;
+                        }
+                    }
+                }
+                if seen.len() > PROOF_LOOP_MAX_NODES {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Read the out-edges of `ids` with their children's facts.
 pub fn load_children<G: ProofGraph + ?Sized>(g: &G, ids: &[PosId], edges: &mut Vec<ChildEdge>, offsets: &mut Vec<usize>) {
     edges.clear();
@@ -739,7 +859,10 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
         }
         load_children(g, &level, &mut edges, &mut offsets);
         let per_node: Vec<&[ChildEdge]> = (0..level.len()).map(|i| &edges[offsets[i]..offsets[i + 1]]).collect();
-        let cycling = cycling_edges(g, goal, &level, &per_node, table, cfg.cycle_max_plies);
+        let cycling = match cfg.loops {
+            LoopRule::V1 => cycling_edges(g, goal, &level, &per_node, table, cfg.cycle_max_plies),
+            LoopRule::Exact => returning_moves(g, goal, cfg.gate, &level, &per_node, table),
+        };
         created_level.clear();
         propagate.clear();
         for (i, &id) in level.iter().enumerate() {
@@ -749,7 +872,7 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
             let (c, why) = {
                 let t: &ProofTable = table;
                 let hidden = &created_level;
-                compute_numbers(
+                compute_numbers_with(
                     g,
                     goal,
                     cfg.gate,
@@ -759,6 +882,8 @@ pub fn refresh_campaign<G: ProofGraph + ?Sized>(
                     |cid| if hidden.contains(&cid.0) { None } else { t.get(cid) },
                     previous,
                     &cycling,
+                    cfg.loops,
+                    true,
                 )
             };
             disagreement_event(ctx, id, why, &mut rep.events);

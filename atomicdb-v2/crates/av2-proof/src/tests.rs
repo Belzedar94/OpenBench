@@ -15,7 +15,7 @@ use crate::gate::GateConfig;
 use crate::maintain::{Proofs, RecascadeEnd};
 use crate::numbers::{Goal, PROOF_INFINITY, PROOF_MAX_LEAF};
 use crate::rebuild::{Scope, rebuild};
-use crate::refresh::{ChildEdge, Cycling, GuardReason, ProofEvent, RefreshConfig, compute_numbers, cycling_edges, load_children};
+use crate::refresh::{ChildEdge, Cycling, GuardReason, LoopRule, ProofEvent, RefreshConfig, compute_numbers, cycling_edges, load_children};
 use crate::table::{ProofTable, Row};
 use av2_model::record::{F_BLACK_TO_MOVE, NO_CP};
 use av2_model::{Core, Edge, Ext, Fingerprint, GraphRead, GraphWrite, Move, PosId, Rng, Status};
@@ -1154,6 +1154,94 @@ fn property_key_order_and_id_order_agree_at_rest_on_dags() {
             "seed {seed}"
         );
     }
+}
+
+// ---------------------------------------------------------------- loops: `exact` and `LoopRule::Exact`
+
+/// The recurrences without any loop rule, from infinity down until nothing
+/// changes: the reference for [`crate::exact`].
+fn plain_recurrences(g: &MemGraph) -> std::collections::BTreeMap<u64, (u64, u64)> {
+    let gate = GateConfig::default();
+    let mut t = ProofTable::new();
+    let rows: Vec<PosId> = (0..g.len()).map(PosId).filter(|&id| !t_kids(g, id).is_empty() || g.core(id).status() != Status::Unknown || id.0 == 0).collect();
+    for &id in &rows {
+        t.put(id, Row { pn: INF, dn: INF, expanded: true, selected: Move::NONE, born: 0, h: 0 });
+    }
+    let (mut edges, mut offsets) = (Vec::new(), Vec::new());
+    load_children(g, &rows, &mut edges, &mut offsets);
+    loop {
+        let mut changed = false;
+        for (i, &id) in rows.iter().enumerate() {
+            let kids = &edges[offsets[i]..offsets[i + 1]];
+            let node = crate::graph::ProofGraph::node(g, id);
+            let (c, _) = compute_numbers(g, Goal::WhiteWin, gate, id, node, kids, |c| t.get(c), Move::NONE, &Cycling::new());
+            let old = t.get(id).unwrap();
+            if (c.pn, c.dn) != old.numbers() {
+                t.put(id, Row { pn: c.pn, dn: c.dn, ..old });
+                changed = true;
+            }
+        }
+        if !changed {
+            return rows.iter().map(|&id| (id.0, t.get(id).unwrap().numbers())).collect();
+        }
+    }
+}
+
+#[test]
+fn exact_numbers_are_the_least_finite_proofs() {
+    let mut looped = 0;
+    for seed in 300..=420u64 {
+        let mut gr = Grow::new(seed, seed % 4 != 0);
+        for _ in 0..80 {
+            gr.land();
+        }
+        let x = crate::exact::exact_numbers(&gr.t.g, &campaign(), GateConfig::default(), Scope::All);
+        looped += x.loops_only[0] + x.loops_only[1];
+        let want = plain_recurrences(&gr.t.g);
+        assert_eq!(x.rows.len(), want.len());
+        for (i, id) in x.rows.iter().enumerate() {
+            let w = want[&id.0];
+            for (have, w, loops) in [(x.pn[i], w.0, x.loops_only[0]), (x.dn[i], w.1, x.loops_only[1])] {
+                // Without a finite proof only because of loops: 2^20 and up.
+                assert!(have == w || (w == INF && loops > 0 && have >= PROOF_MAX_LEAF), "seed {seed} {id:?}: {have} for {w}");
+            }
+        }
+        if seed % 4 == 0 {
+            let (fresh, _) = rebuild(&gr.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+            let (exact, _) = crate::exact::rebuild_exact(&gr.t.g, &campaign(), GateConfig::default(), Scope::All, 0);
+            assert!(fresh.same_as(&exact), "seed {seed}: without loops both rebuilds agree");
+        }
+    }
+    assert!(looped > 0, "no graph with a position whose every route loops");
+}
+
+/// Refreshed landing by landing, the corrected rule rests on the exact
+/// numbers; v1's rule does not.
+#[test]
+fn the_exact_loop_rule_rests_on_the_exact_numbers() {
+    let wrong = |loops: LoopRule| {
+        let (mut wrong, mut rows, mut moving) = (0u64, 0u64, 0u64);
+        for seed in 300..=420u64 {
+            let mut gr = Grow::new(seed, true);
+            let mut p = proofs(RefreshConfig { loops, max_revisits: 60, ..RefreshConfig::default() });
+            for step in 0..80u64 {
+                let s = gr.land();
+                moving += u64::from(!p.refresh(&gr.t.g, &s, step, 0.0).at_rest());
+            }
+            let x = crate::exact::exact_numbers(&gr.t.g, &campaign(), GateConfig::default(), Scope::All);
+            for (i, &id) in x.rows.iter().enumerate() {
+                let Some(r) = p.table(1).unwrap().get(id) else { continue };
+                let same = |a: u64, b: u64| a == b || (a >= PROOF_MAX_LEAF && b >= PROOF_MAX_LEAF);
+                rows += 1;
+                wrong += u64::from(!same(r.pn, x.pn[i]) || !same(r.dn, x.dn[i]));
+            }
+        }
+        (wrong, rows, moving)
+    };
+    let (v1, exact) = (wrong(LoopRule::V1), wrong(LoopRule::Exact));
+    println!("wrong rows, rows, refreshes not at rest: v1 {v1:?}, exact {exact:?}");
+    assert!(v1.0 > 0);
+    assert_eq!((exact.0, exact.2), (0, 0));
 }
 
 #[test]

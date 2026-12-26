@@ -26,7 +26,7 @@
 use crate::campaign::Campaign;
 use crate::gate::GateConfig;
 use crate::graph::ProofGraph;
-use crate::refresh::{ChildEdge, Cycling, PROOF_CYCLE_MAX_PLIES, compute_numbers_with, cycling_edges, recompute_entropy};
+use crate::refresh::{ChildEdge, Cycling, LoopRule, PROOF_CYCLE_MAX_PLIES, compute_numbers_with, cycling_edges, recompute_entropy};
 use crate::table::{ProofTable, Row};
 use av2_model::{Edge, Move, PosId, Status};
 use std::collections::VecDeque;
@@ -61,7 +61,7 @@ pub const REBUILD_MAX_RECOMPUTE: u16 = 256;
 /// overwritten (that made the rebuild ~1.5x slower on post-order ids).
 pub const REBUILD_MAX_ENTROPY_VISITS: u8 = 8;
 
-struct Bits(Vec<u64>);
+pub(crate) struct Bits(Vec<u64>);
 impl Bits {
     fn new(n: u64) -> Bits {
         Bits(vec![0; n.div_ceil(64) as usize])
@@ -85,7 +85,7 @@ fn children_of<G: ProofGraph + ?Sized>(g: &G, id: PosId, buf: &mut Vec<Edge>, ou
 }
 
 /// The row set of a scope, in ascending id order.
-fn rows_of<G: ProofGraph + ?Sized>(g: &G, scope: Scope, campaign: &Campaign) -> (Vec<PosId>, Bits) {
+pub(crate) fn rows_of<G: ProofGraph + ?Sized>(g: &G, scope: Scope, campaign: &Campaign) -> (Vec<PosId>, Bits) {
     let n = g.positions();
     let mut in_r = Bits::new(n);
     let mut out = Vec::new();
@@ -218,7 +218,7 @@ fn cyclic_nodes<G: ProofGraph + ?Sized>(g: &G, rows: &[PosId], in_r: &Bits) -> B
 /// The rows in an order where every row comes after the rows of its
 /// children (iterative post-order DFS; a cycle is cut where the walk meets
 /// a row already on its path).
-fn children_first<G: ProofGraph + ?Sized>(g: &G, rows: &[PosId], in_r: &Bits) -> Vec<PosId> {
+pub(crate) fn children_first<G: ProofGraph + ?Sized>(g: &G, rows: &[PosId], in_r: &Bits) -> Vec<PosId> {
     let mut seen = Bits::new(g.positions());
     let mut out = Vec::with_capacity(rows.len());
     let mut stack: Vec<(PosId, Vec<Edge>, usize)> = Vec::new();
@@ -302,6 +302,7 @@ pub fn rebuild<G: ProofGraph + ?Sized>(
             |cid| table.get(cid),
             previous,
             if cycling.is_empty() { &empty } else { &cycling },
+            LoopRule::V1,
             false,
         );
         let row = Row { pn: cmp.pn, dn: cmp.dn, expanded: cmp.expanded, selected: cmp.selected, born: seq, h: cmp.h };
