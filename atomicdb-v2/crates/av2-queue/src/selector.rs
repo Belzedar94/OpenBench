@@ -72,10 +72,10 @@ impl QueueState {
     /// Q-8.4: one `ARM_RATE_BUDGET` receipt per arm and ten minutes.
     pub(crate) fn arm_rate_receipt(&mut self, arm: &str, rate: u32, made: usize, now: Ms) {
         let key = format!("arm_rate:{arm}");
-        if self.receipts.get(&key).map(|&at| at >= now - ARM_RATE_RECEIPT_WINDOW).unwrap_or(false) {
+        if self.receipts.get(&key).map(|at| at >= now - ARM_RATE_RECEIPT_WINDOW).unwrap_or(false) {
             return;
         }
-        self.receipts.insert(key.clone(), now);
+        self.receipts.put(key.clone(), now);
         self.tx.receipts.insert(key);
         self.event("ARM_RATE_BUDGET", serde_json::json!({"arm": arm, "rate": rate, "made": made, "window_minutes": 60}));
     }

@@ -253,6 +253,11 @@ impl<I: Send + 'static, O: Send + Clone + 'static> Service<I, O> {
                 samples: vec![(String::new(), &m.submit_to_visible)],
             },
             Family::Histogram {
+                name: "av2_post_commit_seconds",
+                help: "Work on the writer thread after a batch was answered (queue copies, proof numbers): the next inputs wait for it.",
+                samples: vec![(String::new(), &m.post_commit)],
+            },
+            Family::Histogram {
                 name: "av2_batch_inputs",
                 help: "Inputs per committed batch.",
                 samples: vec![(String::new(), &m.batch_inputs)],
