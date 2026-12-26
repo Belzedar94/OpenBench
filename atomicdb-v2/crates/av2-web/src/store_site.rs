@@ -2112,6 +2112,9 @@ mod tests {
         let mate = br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","eval_cp":9990}]"#;
         assert_eq!(limit_of(&black, Some(mate)), want(-9990));
         assert_eq!(limit_of(&Core::default(), Some(mate)), None);
+        use crate::pages::explore as page;
+        use av2_rules::bands;
+        assert_eq!((page::MATE_BASE, page::TB_LOW, page::TB_TOP), (bands::MATE_BASE, bands::TB_LOW, bands::TB_TOP));
         assert_eq!(limit_of(&black, None), None);
         let mut solved = black;
         solved.set_status(av2_model::Status::WhiteWin, av2_model::Closure::Tb, av2_model::Proof::None);

@@ -130,11 +130,16 @@ fn no_eval(uci: &str, limit: Option<&crate::read::Limit>, stm: &'static str, non
     .into_any()
 }
 
+/// The score bands of `av2_rules::bands` (the page builds without that
+/// crate; a test of `store_site.rs` compares them).
+pub(crate) const MATE_BASE: i32 = 10_000;
+pub(crate) const TB_LOW: i32 = 9_250;
+pub(crate) const TB_TOP: i32 = 9_500;
+
 /// The label of a limit that is a mate or a tablebase loss, for the side to
 /// move and from White's side: "-M10?" when the last line is mate in 10
 /// (math_god, 26-Dec-2026).  The "?" says that nothing is proven.
 fn lost_limit(cp: i32, stm: &str) -> Option<(String, String)> {
-    use av2_rules::bands::{MATE_BASE, TB_LOW, TB_TOP};
     let label = match -cp {
         m if m > TB_TOP => format!("M{}?", MATE_BASE - m),
         m if m >= TB_LOW => "TB win?".to_string(),
