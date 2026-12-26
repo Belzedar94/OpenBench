@@ -217,4 +217,28 @@ mod tests {
         q.campaigns[0].root = PosId(5);
         assert_ne!(rule_of(&p), rule_of(&q));
     }
+
+    /// Production's size (`-- --ignored --nocapture`): 14.3M open rows among
+    /// 714M positions.
+    #[test]
+    #[ignore]
+    fn the_time_for_a_big_table() {
+        let mut p = Proofs::new(vec![Campaign::default_for(1, PosId(0))], RefreshConfig::default());
+        let t = p.table_mut(1).unwrap();
+        for i in 0..14_300_000u64 {
+            t.put(PosId(i * 49), Row { pn: i + 1, dn: 7, expanded: true, selected: Move(5), born: i, h: 9 });
+        }
+        let s = Stamp { seq: 1, positions: 714_000_000, rebuilt: 0, rule: rule_of(&p) };
+        let path = std::env::temp_dir().join("av2-big-proof-table.bin");
+        let t0 = std::time::Instant::now();
+        let f = std::fs::File::create(&path).unwrap();
+        write(&p, &s, &f).unwrap();
+        f.sync_all().unwrap();
+        eprintln!("written: {} bytes in {:.1} s", f.metadata().unwrap().len(), t0.elapsed().as_secs_f64());
+        let t0 = std::time::Instant::now();
+        let (_, got) = read(std::fs::File::open(&path).unwrap()).unwrap();
+        eprintln!("read: {} rows in {:.1} s", got[0].1.len(), t0.elapsed().as_secs_f64());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got[0].1.explicit_rows(), 14_300_000);
+    }
 }
