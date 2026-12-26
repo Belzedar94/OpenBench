@@ -445,7 +445,8 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
         shown = (v > 0 ? "+" : v < 0 ? "−" : "") + (Math.abs(v) / 100).toFixed(2);
         // A move with no eval: only its limit is known (explore.rs no_eval).
         if (node.hasAttribute("data-limit")) {
-          shown = (node.getAttribute("data-stm") === "b" ? ">" : "<") + shown;
+          // A limit that is a mate carries its label from White's side.
+          shown = node.getAttribute("data-white") || (node.getAttribute("data-stm") === "b" ? ">" : "<") + shown;
         }
       }
       if (node.textContent !== shown) node.textContent = shown;

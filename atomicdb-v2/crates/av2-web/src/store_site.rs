@@ -213,11 +213,14 @@ fn limit_of(core: &av2_model::Core, analysis: Option<&[u8]>) -> Option<crate::re
     }
     let shown: serde_json::Value = serde_json::from_slice(analysis?).ok()?;
     let show = av2_rules::backed::showcase_of(Some(&shown));
-    let bound = show.bound.filter(|b| b.abs() < av2_rules::conv::MATE_BAND)?;
-    Some(crate::read::Limit {
-        cp: if core.black_to_move() { -bound } else { bound },
-        lines: show.lines.iter().map(|m| m.to_uci()).collect(),
-    })
+    let bound = show.bound?;
+    let cp = if core.black_to_move() { -bound } else { bound };
+    // "No better than a win" says nothing; "no better than a loss" does
+    // (math_god, 26-Dec-2026).
+    if cp >= av2_rules::conv::MATE_BAND {
+        return None;
+    }
+    Some(crate::read::Limit { cp, lines: show.lines.iter().map(|m| m.to_uci()).collect() })
 }
 
 /// [`held_by`] with the plain minimax, either side to move: the replies with
@@ -2105,6 +2108,13 @@ mod tests {
         assert_eq!(limit_of(&Core::default(), Some(two)), want(1261));
         assert_eq!(limit_of(&black, Some(br#"[{"move":"g5g4","eval_cp":1056}]"#)), None);
         assert_eq!(limit_of(&black, Some(br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","mate":5}]"#)), None);
+        // A last line that loses is a limit, one that wins is not.
+        let mate = br#"[{"move":"g5g4","eval_cp":1056},{"move":"c8e6","eval_cp":9990}]"#;
+        assert_eq!(limit_of(&black, Some(mate)), want(-9990));
+        assert_eq!(limit_of(&Core::default(), Some(mate)), None);
+        use crate::pages::explore as page;
+        use av2_rules::bands;
+        assert_eq!((page::MATE_BASE, page::TB_LOW, page::TB_TOP), (bands::MATE_BASE, bands::TB_LOW, bands::TB_TOP));
         assert_eq!(limit_of(&black, None), None);
         let mut solved = black;
         solved.set_status(av2_model::Status::WhiteWin, av2_model::Closure::Tb, av2_model::Proof::None);

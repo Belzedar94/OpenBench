@@ -119,14 +119,39 @@ fn no_eval(uci: &str, limit: Option<&crate::read::Limit>, stm: &'static str, non
     let Some(l) = limit.filter(|l| !l.lines.iter().any(|m| m == uci)) else {
         return view! { <span class="dim" data-fold="">{none}</span> }.into_any();
     };
-    let text = format!("<{}", l.cp);
+    let lost = lost_limit(l.cp, stm);
+    let title = if lost.is_some() { LOST_LIMIT_TITLE } else { LIMIT_TITLE };
+    let (text, white) = lost.map_or_else(|| (format!("<{}", l.cp), None), |(own, white)| (own, Some(white)));
     view! {
-        <span class="dim eval-limit" style="opacity:.75" data-fold="" title=LIMIT_TITLE>
-            <span class="ev" data-cp=l.cp.to_string() data-stm=stm data-orig=text.clone() data-limit="">{text.clone()}</span>
+        <span class="dim eval-limit" style="opacity:.75" data-fold="" title=title>
+            <span class="ev" data-cp=l.cp.to_string() data-stm=stm data-orig=text.clone() data-limit="" data-white=white>{text.clone()}</span>
         </span>
     }
     .into_any()
 }
+
+/// The score bands of `av2_rules::bands` (the page builds without that
+/// crate; a test of `store_site.rs` compares them).
+pub(crate) const MATE_BASE: i32 = 10_000;
+pub(crate) const TB_LOW: i32 = 9_250;
+pub(crate) const TB_TOP: i32 = 9_500;
+
+/// The label of a limit that is a mate or a tablebase loss, for the side to
+/// move and from White's side: "-M10?" when the last line is mate in 10
+/// (math_god, 26-Dec-2026).  The "?" says that nothing is proven.
+fn lost_limit(cp: i32, stm: &str) -> Option<(String, String)> {
+    let label = match -cp {
+        m if m > TB_TOP => format!("M{}?", MATE_BASE - m),
+        m if m >= TB_LOW => "TB win?".to_string(),
+        _ => return None,
+    };
+    let own = format!("-{label}");
+    let white = if stm == "b" { label } else { own.clone() };
+    Some((own, white))
+}
+
+/// The tooltip of a [`lost_limit`].
+const LOST_LIMIT_TITLE: &str = "no eval yet. In the last search of this position the last of the best lines already loses for the side to move, and every other move is not better than that line. This comes from the engine and is not proven";
 
 /// The tooltip of [`no_eval`]'s limit.
 const LIMIT_TITLE: &str = "no eval yet. The last search of this position shows only its best lines, and it says that every other move is not better than the last of them for the side to move. This is that limit, not an eval of the move";
@@ -1263,6 +1288,13 @@ mod lost_to_move_tests {
         let html = render(e.clone(), &[]).body;
         assert_eq!(html.matches("data-limit").count(), 2, "e8d7 and e8e7: {html}");
         assert_eq!(html.matches("not analysed").count(), 1, "e8f8 heads a line: {html}");
+        // The last line is mate in 10 against the side to move.
+        e.pos.limit = Some(crate::read::Limit { cp: -9990, lines: vec!["e8d8".into()] });
+        let html = render(e.clone(), &[]).body;
+        assert_eq!(html.matches("data-orig=\"-M10?\" data-limit=\"\" data-white=\"M10?\"").count(), 3, "{html}");
+        assert_eq!(lost_limit(-9999, "w"), Some(("-M1?".into(), "-M1?".into())));
+        assert_eq!(lost_limit(-9490, "b"), Some(("-TB win?".into(), "TB win?".into())));
+        assert_eq!(lost_limit(-9100, "w"), None);
         e.pos.limit = None;
         let html = render(e, &[]).body;
         assert!(!html.contains("data-limit") && html.matches("not analysed").count() == 2, "{html}");
