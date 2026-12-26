@@ -1241,6 +1241,9 @@ pub struct OwnRequest {
     pub place: Option<u32>,
     /// Other people waiting for the same request.
     pub backers: u32,
+    /// Somebody else asked first: the visitor can move it, not withdraw it.
+    #[serde(default)]
+    pub joined: bool,
     /// Estimated wait before a worker takes it (`av2_queue::eta`); `None`
     /// without a measured pace or a place in the band.
     #[serde(default)]

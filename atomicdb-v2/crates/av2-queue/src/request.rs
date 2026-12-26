@@ -182,10 +182,36 @@ impl QueueState {
     }
 
     /// Whether "Move to front" on the website would move this request: it
-    /// is behind another of the account's, or it is at script level (the
-    /// click lifts it above every script request).
-    pub fn site_can_move(&self, id: u64) -> bool {
-        self.tasks.get(&id).is_some_and(|t| t.background) || self.front_of_own_queue(id).is_some()
+    /// is behind another of the account's, it rides in the queue of another
+    /// person who asked for it, or it is at script level (the click lifts it
+    /// above every script request).
+    pub fn site_can_move(&self, id: u64, account: &str) -> bool {
+        self.tasks.get(&id).is_some_and(|t| t.background || t.effective_account() != account) || self.front_of_own_queue(id).is_some()
+    }
+
+    /// Whether `account` asked for this waiting request, first or later.
+    fn waits_for(&self, id: u64, account: &str) -> bool {
+        !account.is_empty()
+            && self.tasks.get(&id).is_some_and(|t| t.source == Source::User && t.state == TState::Pending && t.asked_by(account))
+    }
+
+    /// Put a waiting request at the front of the queue of `account`, one of
+    /// the people who asked for it.  A shared request that rides in another
+    /// person's queue changes to this one (math_god, 26-Dec-2026): it takes
+    /// a turn of `account`, so nobody else loses a place.  `false` when it
+    /// is already first there.
+    fn front_for(&mut self, id: u64, account: &str) -> bool {
+        let t = &self.tasks[&id];
+        let changes = t.effective_account() != account;
+        if changes {
+            let lane = if t.requested_by == account { String::new() } else { account.to_string() };
+            self.update_task(id, |t| t.lane_account = lane);
+        }
+        let seq = self.front_of_own_queue(id);
+        if let Some(seq) = seq {
+            self.update_task(id, |t| t.queue_seq = seq);
+        }
+        changes || seq.is_some()
     }
 
     /// Q-6.15 `_record_requester`.
@@ -234,23 +260,12 @@ impl QueueState {
     }
 
     /// A signed-in account asking again for a USER request it already has
-    /// waiting moves it to the front of its own queue, whatever its
-    /// `lifo_queue` preference (promise to bmanbj, 1-Dec-2026).  The same
-    /// write as the bump door (Q-6.37), so replay is unchanged.  `true` when
-    /// it moved; a request already first stays where it is.
+    /// waiting, alone or with others, moves it to the front of its own queue,
+    /// whatever its `lifo_queue` preference (promise to bmanbj, 1-Dec-2026).
+    /// The same write as the bump door (Q-6.37).  `true` when it moved; a
+    /// request already first stays where it is.
     fn rerequest_to_front(&mut self, id: u64, user: &str) -> bool {
-        let own =
-            self.tasks.get(&id).map(|t| t.source == Source::User && t.requested_by == user && t.state == TState::Pending).unwrap_or(false);
-        if user.is_empty() || !own {
-            return false;
-        }
-        match self.front_of_own_queue(id) {
-            Some(seq) => {
-                self.update_task(id, |t| t.queue_seq = seq);
-                true
-            }
-            None => false,
-        }
+        self.waits_for(id, user) && self.front_for(id, user)
     }
 
     /// Q-6.8 `_revive_withdrawn`.
@@ -391,28 +406,14 @@ impl QueueState {
     /// takes the front of that level.  From the API a bump never crosses
     /// levels.
     pub(crate) fn bump(&mut self, account: &str, id: u64, lift: bool) -> &'static str {
-        let ok = self
-            .tasks
-            .get(&id)
-            .map(|t| t.source == Source::User && t.requested_by == account && t.state == TState::Pending)
-            .unwrap_or(false);
-        if !ok || account.is_empty() {
+        if !self.waits_for(id, account) {
             return "not-yours";
         }
-        if lift && self.tasks[&id].background {
+        let lifted = lift && self.tasks[&id].background;
+        if lifted {
             self.update_task(id, |t| t.background = false);
-            if let Some(seq) = self.front_of_own_queue(id) {
-                self.update_task(id, |t| t.queue_seq = seq);
-            }
-            return "moved";
         }
-        match self.front_of_own_queue(id) {
-            None => "already-first",
-            Some(seq) => {
-                self.update_task(id, |t| t.queue_seq = seq);
-                "moved"
-            }
-        }
+        if self.front_for(id, account) || lifted { "moved" } else { "already-first" }
     }
 
     // ------------------------------------------------------------ purchase (Q-6.4..Q-6.12)
@@ -528,7 +529,7 @@ impl QueueState {
                 // Theirs before this call, or theirs now by adoption; never
                 // when server work was just promoted, nor when the caller
                 // only joins someone else's request.
-                let own = to_front && !user.is_empty() && !promoted && (t.requested_by == user || adopted);
+                let own = to_front && !user.is_empty() && !promoted && (t.asked_by(user) || adopted);
                 self.update_task(existing, |t| {
                     t.budget = t.budget.max(floor);
                     t.background = merged_background(t.background, background, promoted);
@@ -674,7 +675,7 @@ impl QueueState {
         }
         let mut moved = false;
         if t.state == TState::Pending {
-            let own = t.source == Source::User && t.requested_by == user;
+            let own = t.source == Source::User && t.asked_by(&user);
             self.update_task(existing, |t| {
                 t.budget = t.budget.max(floor);
                 t.source = Source::User;
@@ -850,7 +851,7 @@ impl QueueState {
                 } else {
                     self.live_tasks_of(r.pos)
                         .iter()
-                        .find(|t| t.state == TState::Pending && t.source == Source::User && t.requested_by == r.account)
+                        .find(|t| t.state == TState::Pending && t.source == Source::User && t.asked_by(&r.account))
                         .map(|t| t.id)
                 };
                 if let Some(id) = own
@@ -1059,7 +1060,7 @@ impl QueueState {
                 // button (`rerequest_to_front`).
                 let own = source == Source::User && {
                     let v = &self.tasks[&vivo];
-                    v.state == TState::Pending && v.source == Source::User && !user.is_empty() && v.requested_by == user
+                    v.state == TState::Pending && v.source == Source::User && !user.is_empty() && v.asked_by(user)
                 };
                 let backed = self.add_requester(vivo, user, now, env);
                 let v = &self.tasks[&vivo];

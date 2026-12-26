@@ -1912,19 +1912,18 @@ impl SiteRead for StoreSite {
                 // merge of the service order per 20 s at most).
                 let live = q.live_tasks_of(id.0);
                 let first = live.first().map(|t| (t.id, t.state));
-                let own = live
-                    .iter()
-                    .find(|t| t.state == TState::Pending && t.source == av2_queue::Source::User && t.requested_by == user)
-                    .map(|t| {
+                let own =
+                    live.iter().find(|t| t.state == TState::Pending && t.source == av2_queue::Source::User && t.asked_by(user)).map(|t| {
                         let said = first == Some((t.id, TState::Pending));
                         let env = av2_queue::GraphEnv::new(v);
                         let ahead = self.places.get(now, || q.queue_places(now, &env)).and_then(|p| p.ahead(t.id, p.served_since(q, now)));
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,
-                            can_move: q.site_can_move(t.id),
+                            can_move: q.site_can_move(t.id, user),
                             place,
                             backers: t.also.len() as u32,
+                            joined: t.requested_by != user,
                             wait_secs: ahead.and_then(|a| q.wait_estimate(a, now)),
                         }
                     });

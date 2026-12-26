@@ -68,7 +68,7 @@ fn csrf() -> impl IntoView {
 }
 
 /// The move-to-front / withdraw row of the visitor's own PENDING request
-/// (withdraw always; move to front only when it can move; the place when
+/// (withdraw only for who asked first; move to front only when it can move; the place when
 /// the live line does not already say it).
 pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
     let place = own.place.map(|p| {
@@ -86,11 +86,11 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
         view! {
             <form class="queue-bump" method="post" action=format!("/atomicdb/queue/bump/{}/", own.task_id)>{csrf()}
                 {hidden_back(back)}
-                <button type="submit" title="Serve this one first out of everything you have waiting. It takes the place your own first request already held, so nobody else's request moves.">"Move to front"</button>
+                <button type="submit" title="Serve this one first out of everything you have waiting. It takes the place your own first request already held, so nobody else loses a place.">"Move to front"</button>
             </form>
         }
     });
-    let withdraw = {
+    let withdraw = (!own.joined).then(|| {
         let tip = if own.backers > 0 {
             "Take your name off this request. Other people asked for the same position, so it stays in the queue under them."
         } else {
@@ -102,7 +102,7 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
                 <button type="submit" title=tip>"Withdraw"</button>
             </form>
         }
-    };
+    });
     view! { <div class="livereq">{place}{wait}{bump}{withdraw}</div> }.into_any()
 }
 

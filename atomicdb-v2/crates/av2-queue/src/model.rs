@@ -197,6 +197,11 @@ impl Task {
         if self.lane_account.is_empty() { &self.requested_by } else { &self.lane_account }
     }
 
+    /// Whether the account asked for it, first or later.
+    pub fn asked_by(&self, account: &str) -> bool {
+        self.requested_by == account || self.also.iter().any(|a| a == account)
+    }
+
     /// Q-1.11 `is_absorbed`.
     pub fn is_absorbed(&self) -> bool {
         self.state == TState::Completed && self.nodes_searched == 0 && self.machine.is_empty()
