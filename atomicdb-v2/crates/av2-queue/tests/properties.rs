@@ -153,6 +153,7 @@ fn workload(seed: u64, steps: usize) {
             let pref = Pref {
                 lifo_queue: rng.chance(0.5),
                 serve_order: [ServeOrder::Own, ServeOrder::Queue, ServeOrder::Others][rng.below(3) as usize],
+                mine_before_shared: h.now % 2 == 0,
                 serve_for: if rng.chance(0.5) { vec!["Alice".into(), "anonymous".into()] } else { vec![] },
                 serve_campaign: None,
             };
@@ -301,6 +302,7 @@ fn lazy_order_equals_full_order() {
         for (i, worker) in ["alice", "bob", "carol", "zed", "codex_local_worker"].iter().enumerate() {
             let pref = Pref {
                 serve_order: [ServeOrder::Own, ServeOrder::Queue, ServeOrder::Others][(seed as usize + i) % 3],
+                mine_before_shared: seed % 2 == 0,
                 serve_for: if i % 2 == 0 { vec!["CAROL".into(), "anonymous".into()] } else { vec![] },
                 ..Default::default()
             };

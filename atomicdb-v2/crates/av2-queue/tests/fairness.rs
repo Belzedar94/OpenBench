@@ -288,6 +288,37 @@ fn serve_for_lists() {
     assert_eq!(parse_serve_for("a, b  A,c"), vec!["a", "b", "c"]);
 }
 
+/// Mine, then the share list, then the rest (jean_heibig, 26-Dec-2026): a
+/// request of the account goes before an older one of a listed account, also
+/// when the account only joined it.
+#[test]
+fn mine_before_the_people_i_share_with() {
+    let pref = |on: bool| Pref { serve_for: parse_serve_for("ally"), mine_before_shared: on, ..Default::default() };
+    let order = |on: bool| {
+        let mut h = H::new();
+        let (stranger, ally, mine) = (h.user("stranger", B128), h.user("ally", B128), h.user("me", B128));
+        let joined = h.row(B128, |t| {
+            t.source = Source::User;
+            t.requested_by = "ally".into();
+            t.also = vec!["me".into()];
+        });
+        h.apply(Input::SetPref { now: h.now, account: "me".into(), pref: pref(on) });
+        let got: Vec<_> = ["a", "b", "c", "d"].iter().map(|m| h.lease("me", m).unwrap()).collect();
+        (got, stranger, ally, mine, joined)
+    };
+    let (got, stranger, ally, mine, joined) = order(true);
+    assert_eq!(got[2..], [ally, stranger]);
+    assert!(got[..2].contains(&mine) && got[..2].contains(&joined));
+    // Without it the listed account's older request takes its turn first.
+    let (got, _, ally, _, _) = order(false);
+    assert_eq!(got[0], ally);
+    // The setting is not written when it is off, and an older release reads
+    // the row with it as "Mine first".
+    assert!(!serde_json::to_string(&pref(false)).unwrap().contains("mine_before_shared"));
+    let on = serde_json::to_value(pref(true)).unwrap();
+    assert_eq!((on["serve_order"].as_str(), on["mine_before_shared"].as_bool()), (Some("own"), Some(true)));
+}
+
 /// A machine's own share list (jean, 7-dic): the lent machine serves the
 /// listed account first, the account's other machines keep the account's
 /// list, and an empty own list shares with nobody.

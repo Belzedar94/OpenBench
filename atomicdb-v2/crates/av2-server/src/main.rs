@@ -1141,6 +1141,7 @@ mod web {
                             "others" => ServeOrder::Others,
                             _ => ServeOrder::Own,
                         };
+                        pref.mine_before_shared = order == "mine";
                     }
                     if let Some(names) = change.serve_for {
                         pref.serve_for = names;

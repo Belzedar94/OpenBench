@@ -397,6 +397,11 @@ pub struct Pref {
     pub lifo_queue: bool,
     #[serde(default)]
     pub serve_order: ServeOrder,
+    /// With `ServeOrder::Own`: the account's own requests before those of its
+    /// share list (jean_heibig, 26-Dec-2026).  Not a fourth `ServeOrder`, so
+    /// that a release without it still reads the queue's snapshot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mine_before_shared: bool,
     /// Already parsed by `parse_serve_for`.
     #[serde(default)]
     pub serve_for: Vec<String>,

@@ -259,7 +259,10 @@ line per choice; here is what each does.</p>
   to House first. This sets the order among the requests:
   <ul>
   <li><strong>Mine first</strong>: your requests and the accounts you share
-    with, then everyone else's.</li>
+    with, in turns, then everyone else's.</li>
+  <li><strong>Mine, then shared</strong>: your requests first. The accounts
+    you share with get a machine only when none of your requests waits, and
+    everyone else comes after them.</li>
   <li><strong>Queue order</strong>: the shared queue as everyone sees it.
     Yours wait their turn and the share list is not used.</li>
   <li><strong>Others first</strong>: the accounts you share with, then
@@ -268,8 +271,8 @@ line per choice; here is what each does.</p>
   "Your requests" also covers positions you asked for that someone else had
   requested first, and the same goes for the accounts you share with.</li>
 <li><strong>Share my workers with</strong>: account names, comma separated.
-  Their requests count like yours with Mine first and go before everyone with
-  Others first. Write <code>anonymous</code> for requests made without an
+  Their requests count like yours with Mine first, come right after yours with
+  Mine, then shared, and go before everyone with Others first. Write <code>anonymous</code> for requests made without an
   account.</li>
 <li><strong>With no request to take, explore</strong>: when none of the
   requests above is waiting, your workers take this campaign's positions

@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 pub(crate) struct ServeCtx {
     pub user: String,
     pub serve_order: ServeOrder,
+    /// `Pref::mine_before_shared`, only while the order is `Own`.
+    pub mine_before_shared: bool,
     pub serve_first: Vec<String>,
     pub personal: bool,
     pub personal_for: Vec<String>,
@@ -65,6 +67,7 @@ impl ServeCtx {
         ServeCtx {
             user: user.to_string(),
             serve_order,
+            mine_before_shared: pref.mine_before_shared && serve_order == ServeOrder::Own,
             serve_first,
             personal: mode == WorkerMode::Personal,
             personal_for,
@@ -116,6 +119,9 @@ impl ServeCtx {
         if t.source != Source::User {
             return 0;
         }
+        if self.mine_before_shared && self.own(t) {
+            return 2;
+        }
         if !self.serve_first.is_empty()
             && let Some(b) = self.listed_band()
             && Self::requester(t, &self.serve_first)
@@ -134,6 +140,9 @@ impl ServeCtx {
 
     /// `own_first` of a plain USER row authored by `author` (no backers).
     pub(crate) fn own_first_of_author(&self, author: &str) -> i8 {
+        if self.mine_before_shared && author == self.user {
+            return 2;
+        }
         if !self.serve_first.is_empty()
             && let Some(b) = self.listed_band()
         {

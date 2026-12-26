@@ -980,6 +980,7 @@ impl QueueState {
         let ctx = crate::lease::ServeCtx {
             user: String::new(),
             serve_order: ServeOrder::Queue,
+            mine_before_shared: false,
             serve_first: Vec::new(),
             personal: false,
             personal_for: Vec::new(),
