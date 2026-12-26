@@ -205,13 +205,14 @@ pub fn settle_floors(g: &dyn GraphRead, parent: PosId, kids: &mut [ChildValue]) 
         return;
     }
     let Some(ext) = g.ext(parent).filter(|x| !x.analysis.is_none()) else { return };
+    // Not derived: the bound the text gives, so that both read the same.
     let bound = match av2_model::record::derived::bound_of(ext.showcase_word) {
-        Some(None) => return,
         Some(bound) => bound,
-        None => None, // not derived: look into every floor
+        None => showcase_from_graph(g, parent).bound,
     };
+    let Some(bound) = bound else { return };
     for c in kids.iter_mut().filter(|c| c.floor) {
-        if bound.is_none_or(|b| c.value.is_some_and(|v| better_for_mover(v, b, true))) && replies_searched(g, c.id) {
+        if c.value.is_some_and(|v| better_for_mover(v, bound, true)) && replies_searched(g, c.id) {
             c.floor = false;
         }
     }

@@ -172,6 +172,11 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    if (window.localStorage.getItem("atomicdb-palette") === "cb") {
+      root.dataset.palette = "cb";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
@@ -262,6 +267,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-theme" value="light"><span>Light</span></label>
           </div>
         </fieldset>
+        <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
+          <legend>Won / lost colours</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-palette" value="std" checked><span>Green / red</span></label>
+            <label><input type="radio" name="settings-palette" value="cb"><span>Blue / orange</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row">
           <legend>Move notation</legend>
           <div class="settings-choice">
@@ -303,6 +315,14 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
             <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
           </div>
+        </fieldset>
+        <fieldset class="settings-row" title="What one click on Verify PV checks: one line, or every engine line that is at most this many centipawns behind the best one (50 centipawns = 0.50 pawns)">
+          <legend>Verify PV</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-pvwithin" value="one" checked><span>One line</span></label>
+            <label><input type="radio" name="settings-pvwithin" value="close"><span>Within</span></label>
+          </div>
+          <label class="settings-cp"><input type="number" id="settings-pvwithin-cp" min="0" max="1000" step="5" value="50" aria-label="Centipawns behind the best line"> cp</label>
         </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
@@ -510,6 +530,32 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       }
     });
   });
+  // How many lines one "Verify PV" click checks.
+  (function () {
+    var cp = document.getElementById("settings-pvwithin-cp");
+    var pick = document.querySelectorAll('input[name="settings-pvwithin"]');
+    if (!cp || !pick.length) return;
+    var kept = null;
+    try { kept = window.localStorage.getItem("atomicdb-pvwithin"); } catch (_error) {}
+    if (kept !== null && /^\d{1,4}$/.test(kept)) cp.value = kept;
+    else kept = null;
+    Array.prototype.forEach.call(pick, function (input) {
+      input.checked = input.value === (kept === null ? "one" : "close");
+      input.addEventListener("change", save);
+    });
+    cp.addEventListener("change", save);
+    function save() {
+      var close = Array.prototype.some.call(pick, function (i) { return i.checked && i.value === "close"; });
+      var n = Math.min(1000, Math.max(0, Math.round(Number(cp.value)) || 0));
+      cp.value = n;
+      try {
+        if (close) window.localStorage.setItem("atomicdb-pvwithin", String(n));
+        else window.localStorage.removeItem("atomicdb-pvwithin");
+      } catch (_error) {}
+      // The button names its number of lines when the page loads.
+      if (document.getElementById("pvbtn")) window.location.reload();
+    }
+  })();
   // The explorer's proof column: pn / dn (default) or the display-only
   // estimate of the proof work left ("entropy").
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
@@ -593,6 +639,19 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   if (window.MutationObserver && document.body) {
     new MutationObserver(sortMoves).observe(document.body, { childList: true, subtree: true });
   }
+  var palette = document.querySelectorAll('input[name="settings-palette"]');
+  Array.prototype.forEach.call(palette, function (input) {
+    input.checked = input.value === (root.dataset.palette === "cb" ? "cb" : "std");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      try {
+        if (input.value === "cb") window.localStorage.setItem("atomicdb-palette", "cb");
+        else window.localStorage.removeItem("atomicdb-palette");
+      } catch (_error) {}
+      if (input.value === "cb") root.dataset.palette = "cb";
+      else delete root.dataset.palette;
+    });
+  });
   var movesort = document.querySelectorAll('input[name="settings-movesort"]');
   Array.prototype.forEach.call(movesort, function (input) {
     input.checked = input.value === (root.dataset.movesort === "est" ? "est" : "eval");
@@ -866,6 +925,10 @@ mod tests {
         // unless the browser says so.
         assert!(page.contains(r#"name="settings-ticks" value="open" checked"#));
         assert!(page.contains(r#"localStorage.getItem("atomicdb-ticks") === "always""#));
+        // seaside_cliff, 11-Dec-2026: one click on "Verify PV" for every
+        // line close to the best, off unless the browser says so.
+        assert!(page.contains(r#"name="settings-pvwithin" value="one" checked"#));
+        assert!(page.contains(r#"window.localStorage.setItem("atomicdb-pvwithin", String(n))"#));
     }
 
     /// The start position's key, as the store computes it.
@@ -879,6 +942,17 @@ mod tests {
 #[cfg(test)]
 mod est_proof_settings_tests {
     use super::*;
+
+    /// The blue and orange palette: offered, remembered, restored before the
+    /// first paint, and known to the style sheet.
+    #[test]
+    fn the_settings_offer_colours_without_red_and_green() {
+        assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"std\" checked"));
+        assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"cb\""));
+        assert!(COLUMNS_SCRIPT.contains("atomicdb-palette") && COLUMNS_SCRIPT.contains("dataset.palette"));
+        let css = include_str!("../../../../../atomicdb/static/atomicdb/atomicdb.css");
+        assert!(css.contains(":root[data-palette=\"cb\"][data-theme=\"light\"]"));
+    }
 
     /// The proof column switch and the "sort by est. proof" toggle, both
     /// remembered in localStorage and restored before the first paint.

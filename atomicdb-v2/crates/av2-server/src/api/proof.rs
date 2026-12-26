@@ -191,6 +191,35 @@ fn rejected(key: &str, reason: &str) -> Resp {
     Resp::json(200, &obj(vec![("status", Json::str("rejected")), ("key", Json::str(key)), ("reason", Json::str(reason))]))
 }
 
+/// `GET /atomicdb/api/proof?key=` or `?fen=` (math_god, 25-Dec-2026): the
+/// `.pvr` file of a position that an uploaded proof decides, byte for byte
+/// as it was sent.
+pub fn download(st: &ApiState, req: &Req) -> Resp {
+    let key = match (req.query_get("key"), req.query_get("fen")) {
+        (Some(k), _) if !k.trim().is_empty() => k.trim().to_string(),
+        (_, Some(fen)) => match av2_chess::checked_fen(fen) {
+            Ok(fen) => av2_model::Key::of_canonical_fen(&av2_chess::canonical_fen(&fen)).to_hex(),
+            Err(e) => return Resp::error(400, &e.detail),
+        },
+        _ => return Resp::error(400, "send the position's key or fen"),
+    };
+    let Some(meta) = &st.meta else { return Resp::error(503, "the uploaded proofs are not available now") };
+    let event = match meta.accepted_proof(&key) {
+        Ok(Some(e)) => e,
+        Ok(None) => return Resp::error(404, "no uploaded proof for this position"),
+        Err(e) => {
+            eprintln!("av2-server: proof download: {e}");
+            return Resp::error(503, "the uploaded proofs are not available now");
+        }
+    };
+    let blob = event.payload.get("proof_blob").and_then(|b| b.as_u64()).map(av2_model::BlobRef);
+    let Some(body) = blob.and_then(|b| st.reader.read(|g| g.blob(b))) else {
+        return Resp::error(404, "the file of this proof is not stored");
+    };
+    Resp { status: 200, content_type: "application/octet-stream".into(), headers: Vec::new(), body }
+        .with_header("Content-Disposition", format!("attachment; filename=\"atomicdb-{}.pvr\"", &key[..12]))
+}
+
 /// `POST /atomicdb/api/proof`.
 pub fn upload(st: &ApiState, req: &Req) -> Resp {
     let Some(door) = st.provari.clone() else { return Resp::error(404, "proof uploads are not open") };

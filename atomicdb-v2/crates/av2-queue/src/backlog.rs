@@ -31,6 +31,7 @@
 
 use crate::budget::{multipv_for, rung_matching};
 use crate::consts::*;
+use crate::cow::{BucketMap, ShardedMap};
 use crate::env::{PosInfo, QueueEnv};
 use crate::frontier::analysis_lines;
 use crate::input::Output;
@@ -289,6 +290,11 @@ pub enum ItemState {
     Held,
 }
 
+/// Rows per shard (2^n ids) and bucket bits of the lists: tens of thousands
+/// of rows, cloned with every copy of the queue (`crate::cow`).
+const ITEM_SHIFT: u32 = 6;
+const KEY_BITS: u32 = 12;
+
 /// `BacklogItem`: one position of a backlog.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BacklogItem {
@@ -365,12 +371,12 @@ pub struct TopUpSummary {
 /// The backlog rows and their indexes (rebuilt on restore and replay).
 #[derive(Clone, Debug, Default)]
 pub struct Backlogs {
-    pub(crate) items: BTreeMap<u64, BacklogItem>,
+    pub(crate) items: ShardedMap<u64, BacklogItem, ITEM_SHIFT>,
     pub(crate) subs: BTreeMap<u64, BacklogSub>,
     /// OPEN rows per backlog, by `(rank, id)`.
     open: BTreeMap<String, BTreeSet<(crate::held::Rank, u64)>>,
     /// `(backlog, position)` -> row (`uniq_backlog_item`).
-    by_key: HashMap<(String, u64), u64>,
+    by_key: BucketMap<(String, u64), u64, KEY_BITS>,
     /// `(username, backlog)` -> subscription (`uniq_backlog_subscription`).
     sub_of: BTreeMap<(String, String), u64>,
     next_item: u64,

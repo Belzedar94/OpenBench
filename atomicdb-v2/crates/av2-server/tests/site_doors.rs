@@ -462,10 +462,29 @@ fn the_unexplored_button() {
     let r = t.send(&post("/atomicdb/request-unexplored/ffff/", &[], None));
     assert_eq!((r.status, text(&r)), (404, r#"{"status": "unknown-position"}"#.to_string()));
     let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[("route", "")], Some("ana-session")));
-    assert_eq!(text(&r), r#"{"status": "queued", "queued": 2, "candidates": 2}"#);
+    assert_eq!(text(&r), r#"{"status": "queued", "queued": 2, "candidates": 2, "moved_to_front": 0, "waiting": 0}"#);
     // Both children now wait under ana's name.
     let e4 = t.edge(&start, "e2e4").unwrap();
     assert_eq!(t.live_tasks(&e4)[0].requested_by, "ana");
+    // `missing=1`: the replies that are not in the tree too, the limit
+    // counting them (seaside_cliff, 26-Dec-2026); never for a visitor.
+    let path = format!("/atomicdb/request-unexplored/{start}/");
+    let counts = |r: &Resp| {
+        let b = body(r);
+        ["queued", "candidates", "moved_to_front", "waiting"].map(|k| b[k].as_i64().unwrap())
+    };
+    let r = t.send(&post(&path, &[("missing", "1")], None));
+    assert_eq!(counts(&r), [0, 2, 0, 2], "{}", text(&r));
+    assert!(t.edge(&start, "g1f3").is_none(), "a visitor adds nothing");
+    let r = t.send(&post(&path, &[("missing", "1"), ("limit", "3")], Some("ana-session")));
+    assert_eq!(counts(&r), [3, 20, 0, 2], "{}", text(&r));
+    let r = t.send(&post(&path, &[("missing", "1")], Some("ana-session")));
+    assert_eq!(counts(&r), [15, 20, 5, 0], "{}", text(&r));
+    assert!(t.edge(&start, "g1f3").is_some());
+    // Nothing left to queue: the click brings its own to the front, up to
+    // the limit.
+    let r = t.send(&post(&path, &[("missing", "1"), ("limit", "3")], Some("ana-session")));
+    assert_eq!(counts(&r), [0, 20, 3, 17], "{}", text(&r));
     // The click left the address's receipt: its next click here is a repeat
     // only while a request of the position itself is live (none is).
     let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[], None));

@@ -405,6 +405,17 @@ CREATE TABLE IF NOT EXISTS root_extreme (
     changes      INTEGER NOT NULL DEFAULT 0,
     since        INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- The mate lengths (plies) of `root_extreme`'s solved positions: the
+-- shortest and longest recorded and the last seen.  A table of its own, so
+-- that a release without it can still read and write this file.
+CREATE TABLE IF NOT EXISTS root_mate (
+    key          TEXT PRIMARY KEY,
+    short_mate   INTEGER,
+    short_at     INTEGER NOT NULL DEFAULT 0,
+    long_mate    INTEGER,
+    long_at      INTEGER NOT NULL DEFAULT 0,
+    last_mate    INTEGER
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS root_record (
     id          INTEGER PRIMARY KEY,
     key         TEXT NOT NULL,

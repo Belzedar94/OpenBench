@@ -287,11 +287,60 @@ window.atomicdbExploreInit = function () {
 };
 
 
+// ---- J and L: one move back, and the top move (seaside_cliff,
+// 26-Dec-2026).  J counts moves, not the pages visited: however the reader
+// got here, it is one ply less of the line above the board.  Quick presses
+// add up: JJ goes straight two moves back, LL plays two top moves.
+    (function () {
+      // The arrow's move, as board.rs draws it: the table's choice when
+      // shell.rs set one, else the server's best move.
+      window.atomicdbTopMove = function () {
+        const board = document.querySelector('[data-best-move]');
+        const choices = [window.__av2ArrowMove, board ? board.getAttribute('data-best-move') : ''];
+        for (const best of choices) {
+          const cell = best && document.querySelector('a > strong[data-uci="' + best + '"]');
+          if (cell) { return cell.parentNode.href; }
+        }
+        return '';
+      };
+      // The position `n` moves back on the line above the board.
+      function back(n) {
+        const start = document.querySelector('[data-line-start]');
+        const steps = document.querySelectorAll('.linebox a > [data-uci]');
+        const to = Math.max(0, steps.length - n);
+        if (!steps.length) { return ''; }
+        return to ? steps[to - 1].parentNode.href : (start ? start.dataset.lineStart : '');
+      }
+      const keys = [];
+      let moving = false;
+      window.atomicdbStep = async function (key) {
+        keys.push(key);
+        if (moving) { return; }
+        moving = true;
+        try {
+          while (keys.length) {
+            let n = 0;
+            while (keys[0] === 'j') { keys.shift(); n += 1; }
+            if (!n) { keys.shift(); }
+            const href = n ? back(n) : window.atomicdbTopMove();
+            if (!href) { break; }
+            if (!window.atomicdbNavigate) { window.location.href = href; break; }
+            const gen = window.__av2Gen;
+            await window.atomicdbNavigate(href);
+            if (window.__av2Gen === gen) { break; }   // the page did not change
+          }
+        } finally {
+          keys.length = 0;
+          moving = false;
+        }
+      };
+    }());
+
 // ---- explore.html 1001-1040: keyboard shortcuts
     (function () {
       // Keyboard shortcuts, never while typing: arrows walk the browser
-      // history, F flips the board (board.js), B plays the arrow's move
-      // (cz_eclipsia, 9-Dec-2026), Q clicks the Request button when the page
+      // history, J goes one move back, L and B play the arrow's move
+      // (cz_eclipsia, 9-Dec-2026), F flips the board (board.js), Q clicks the Request button when the page
       // has one, Esc stops a line in play.
       document.addEventListener('keydown', function (event) {
         if (event.defaultPrevented || event.ctrlKey || event.metaKey
@@ -309,23 +358,24 @@ window.atomicdbExploreInit = function () {
             stopLine();
             history.forward();
             break;
+          case 'j':
+          case 'J':
+          case 'l':
+          case 'L':
+            stopLine();
+            window.atomicdbStep(event.key.toLowerCase());
+            break;
           case 'f':
           case 'F':
             window.dispatchEvent(new CustomEvent('atomicdb-flip'));
             break;
           case 'b':
           case 'B': {
-            // The arrow's move, as board.rs draws it: the table's choice
-            // when shell.rs set one, else the server's best move.
-            const board = document.querySelector('[data-best-move]');
-            const best = window.__av2ArrowMove
-              || (board ? board.getAttribute('data-best-move') : '');
-            if (!best) { return; }
-            const cell = document.querySelector('a > strong[data-uci="' + best + '"]');
-            if (!cell) { return; }
+            const href = window.atomicdbTopMove();
+            if (!href) { return; }
             stopLine();
             // In place, like a click on the row (.max44444, 23-Dec-2026).
-            if (window.atomicdbNavigate) { window.atomicdbNavigate(cell.parentNode.href); } else { window.location.href = cell.parentNode.href; }
+            if (window.atomicdbNavigate) { window.atomicdbNavigate(href); } else { window.location.href = href; }
             break;
           }
           case 'u':

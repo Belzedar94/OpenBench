@@ -24,6 +24,9 @@ reading and requesting work without an account.</p>
 <tr><td><code>POST /atomicdb/api/proof</code></td><td>Upload a
   <a href="#proof">provari proof</a> that closes a position (credentials
   needed).</td></tr>
+<tr><td><code>GET /atomicdb/api/proof</code></td><td><a
+  href="#proof-download">Download the proof</a> of a position that somebody
+  uploaded a proof for.</td></tr>
 <tr><td><code>POST /atomicdb/api/my-queue/</code></td><td>List your own
   waiting and running requests (credentials needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-workers/</code></td><td>List your own
@@ -730,7 +733,7 @@ position page does. Send a form with <code>username</code>,
 <code>password</code>, the file as <code>proof</code>, and the position as
 <code>fen</code> (or as <code>key</code>, if it is in the tree). A position
 that is not in the tree yet is added. The answer comes when the check is over,
-which can take up to 2 minutes.</p>
+which can take up to 5 minutes.</p>
 <div class="raw"><div class="rawline">curl -F username=me -F password=secret -F "fen=rnb1kbnr/pppp1ppp/5q2/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1" -F proof=@proof.pvr https://belzedar.duckdns.org/atomicdb/api/proof</div></div>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
@@ -755,6 +758,15 @@ which can take up to 2 minutes.</p>
 <p>Past the upload limit, or with another check of yours running, the reply is
 <code>429</code>. When the server is busy with the proof of somebody else, it
 is <code>503</code>. Both have a <code>Retry-After</code> header.</p>
+
+<h3 id="proof-download">Download a proof</h3>
+<p><code>GET /atomicdb/api/proof?key=...</code> (or <code>?fen=...</code>)
+answers with the <code>.pvr</code> file, exactly as it was uploaded. It is the
+file that the "Download the proof" button on a position page gives. No account
+is needed. When there is more than one proof of the position, you get the last
+one that closed it or made its mate shorter. When there is none, the reply is
+<code>404</code>: most solved positions were solved in another way.</p>
+<div class="raw"><div class="rawline">curl -o proof.pvr "https://belzedar.duckdns.org/atomicdb/api/proof?key=63416a80e70a06e1f0cca9a6f5ce4e6487263222013e9717b269a01367a93710"</div></div>
 
 <h3 id="my-queue">Your queue</h3>
 <ul>

@@ -977,7 +977,38 @@ struct Record {
     present: bool,
     value: Option<i32>,
     status: Status,
+    mate: Option<u32>,
     extreme: Option<av2_projection::query::Extreme>,
+}
+
+/// One of the Best and Worst cells.
+#[derive(Debug, Default, PartialEq)]
+struct Cell {
+    value: Option<i32>,
+    status: Option<Status>,
+    at: Option<String>,
+    mate: Option<u32>,
+}
+
+/// What the Best and Worst columns show.  An open position: the highest and
+/// lowest value it has had.  A solved one: only its mates, best for White
+/// first, so the shortest is the best of a White win and the longest the
+/// best of a Black win; without a known length, the verdict and when it
+/// came.  The values from before the proof stay in the record.
+fn best_and_worst(x: &av2_projection::query::Extreme) -> (Cell, Cell) {
+    let cell = |value: i64, status: &str, at: i64, mate: Option<i64>| Cell {
+        value: Some(value as i32),
+        status: Some(status_of(status)),
+        at: (at != 0).then(|| iso_ms(at)),
+        mate: mate.and_then(|m| u32::try_from(m).ok()),
+    };
+    let last = |at: i64, mate: Option<i64>| cell(x.last_value, &x.last_status, at, mate);
+    match status_of(&x.last_status) {
+        Status::Unknown => (cell(x.best_value, &x.best_status, x.best_at, None), cell(x.worst_value, &x.worst_status, x.worst_at, None)),
+        _ if x.short_mate.is_none() || x.long_mate.is_none() => (last(x.changed_at, None), last(x.changed_at, None)),
+        Status::BlackWin => (last(x.long_at, x.long_mate), last(x.short_at, x.short_mate)),
+        _ => (last(x.short_at, x.short_mate), last(x.long_at, x.long_mate)),
+    }
 }
 
 impl RootsInputs {
@@ -990,18 +1021,19 @@ impl RootsInputs {
             watched
                 .iter()
                 .map(|(key, source, _)| {
-                    let (present, value, status) = match StoreSite::lookup(v, key) {
+                    let (present, value, status, mate) = match StoreSite::lookup(v, key) {
                         Some(id) => {
                             let c = v.core(id);
                             (
                                 true,
                                 av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)),
                                 c.status().into(),
+                                av2_view::roots::mate_of(c.status(), c.mate()).map(u32::from),
                             )
                         }
-                        None => (false, None, Status::Unknown),
+                        None => (false, None, Status::Unknown, None),
                     };
-                    (key.clone(), Record { source: source.clone(), present, value, status, extreme: None })
+                    (key.clone(), Record { source: source.clone(), present, value, status, mate, extreme: None })
                 })
                 .collect()
         });
@@ -1011,6 +1043,7 @@ impl RootsInputs {
         let row = |key: &str, label: String, kind: &str, line: &[String], line_san: &str| -> RootRow {
             let r = records.get(key);
             let x = r.and_then(|r| r.extreme.as_ref());
+            let (best, worst) = x.map(best_and_worst).unwrap_or_default();
             RootRow {
                 key: key.to_string(),
                 label,
@@ -1019,12 +1052,15 @@ impl RootsInputs {
                 present: r.is_some_and(|r| r.present),
                 value: r.and_then(|r| r.value),
                 status: Some(r.map(|r| r.status).unwrap_or_default()),
-                best_value: x.map(|x| x.best_value as i32),
-                best_status: x.map(|x| status_of(&x.best_status)),
-                best_at: x.filter(|x| x.best_at != 0).map(|x| iso_ms(x.best_at)),
-                worst_value: x.map(|x| x.worst_value as i32),
-                worst_status: x.map(|x| status_of(&x.worst_status)),
-                worst_at: x.filter(|x| x.worst_at != 0).map(|x| iso_ms(x.worst_at)),
+                best_value: best.value,
+                best_status: best.status,
+                best_at: best.at,
+                worst_value: worst.value,
+                worst_status: worst.status,
+                worst_at: worst.at,
+                mate: r.and_then(|r| r.mate),
+                best_mate: best.mate,
+                worst_mate: worst.mate,
                 changes: x.map(|x| x.changes.max(0) as u64),
                 route: line.to_vec(),
                 ..Default::default()

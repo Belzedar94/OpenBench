@@ -1251,6 +1251,7 @@ impl SiteRead for StoreSite {
                 Some((i as u32 + 1, san(&raw.fen, first)))
             })
             .collect();
+        let pv_verify_losses = crate::read::line_losses(analysis.iter().filter(|l| !l.prior).map(|l| l.raw.as_str()));
         let discreet = self.discreet_set();
         let live = self
             .queue_read(|q| {
@@ -1290,8 +1291,14 @@ impl SiteRead for StoreSite {
             .as_ref()
             .and_then(|p| p.read().ok())
             .and_then(|p| av2_proof::campaign::headline_campaign(&p.campaigns).map(|c| c.goal.is_or_node(core.black_to_move())));
+        // An accepted proof always leaves its position closed.
+        let proof_file = self.meta.as_ref().filter(|_| closed).and_then(|m| m.accepted_proof(key).ok().flatten()).map(|e| {
+            let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            ProofFile { bytes: number("bytes"), positions: number("positions") }
+        });
         Some(ExplorerView {
             entropy_attacker,
+            proof_file,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),
@@ -1331,6 +1338,7 @@ impl SiteRead for StoreSite {
                 subtree_cap: SUBTREE_CAP,
                 unexplored_count,
                 pv_verify_lines,
+                pv_verify_losses,
             },
             live,
             rows,
@@ -2282,6 +2290,32 @@ mod tests {
         done((site, reader), s, dir);
     }
 
+    /// math_god, 25-Dec-2026: the page of a position that an uploaded proof
+    /// decides offers the file, the list too; an open position does not.
+    #[test]
+    fn the_page_offers_the_uploaded_proof() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let shut = k.iter().find(|(_, id)| reader.read(|v| !v.core(*id).is_open())).map(|(_, id)| key_hex(&reader, *id)).unwrap();
+        let open = key_hex(&reader, kid(&k, "g1f3"));
+        let (db, c) = meta_db(&dir);
+        for key in [&shut, &open] {
+            let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 2_367_000, "positions": 2_365_055});
+            c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (key, payload.to_string()))
+                .unwrap();
+        }
+        drop(c);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let file = |key: &str| site.explorer(key, &[]).unwrap().proof_file;
+        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
+        assert_eq!(file(&open), None);
+        assert_eq!(file(&site.root_key()), None);
+        let page = crate::pages::feeds::proofs(site.proofs(None), None).body;
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
+        done((site, reader), s, dir);
+    }
+
     /// The end of a store test: everything that maps the store (`held`: the
     /// site, readers) first, then the store, then its directory, which must
     /// be gone (Windows cannot delete a mapped file, so a leftover reader
@@ -2506,6 +2540,12 @@ mod tests {
         )
         .unwrap();
         c.execute(
+            "INSERT INTO root_extreme VALUES (?1, 10000, 'WHITE_WIN', 1795852360000, 300, 'UNKNOWN', 1795852000000, 10000, 'WHITE_WIN', 0, 1, 1795800000000)",
+            [&nf3],
+        )
+        .unwrap();
+        c.execute("INSERT INTO root_mate VALUES (?1, 53, 1795852360000, 61, 1795852000000, 59)", [&nf3]).unwrap();
+        c.execute(
             "INSERT INTO main_line_snapshot (bucket_start, captured_at, value, status, plies, moves, san, end_key, end_reason)
              VALUES (?1, ?1, 545, 'UNKNOWN', 1, 'g1f3', 'Nf3', ?2, 'NO_MOVE'), (?3, ?3, 500, 'UNKNOWN', 0, '', '', '', 'NO_MOVE')",
             rusqlite::params![hour, nf3, hour - 40 * 86_400_000],
@@ -2543,6 +2583,11 @@ mod tests {
         assert_eq!((first.kind.as_str(), first.value, first.best_value, first.changes), ("start", Some(545), Some(40), Some(7)));
         assert_eq!(first.best_at.as_deref(), Some("2026-11-28T07:52:40+00:00"));
         assert_eq!(r.positions[1].label, "1. Nf3", "best first move first");
+        // A solved position shows its mates, not the values before the proof.
+        let solved = &r.positions[1];
+        assert_eq!((solved.best_mate, solved.worst_mate, first.best_mate), (Some(53), Some(61), None));
+        assert_eq!((solved.worst_value, solved.worst_status), (Some(10_000), Some(crate::read::Status::WhiteWin)));
+        assert_eq!((first.worst_value, first.worst_status), (Some(-12), Some(crate::read::Status::Unknown)));
         let replies: Vec<&str> = r.positions[2..5].iter().map(|p| p.label.as_str()).collect();
         assert_eq!(replies, ["1... f6", "1... e5", "1... d6"]);
         assert!(r.since.as_deref().unwrap().starts_with("2026-11-27T"));

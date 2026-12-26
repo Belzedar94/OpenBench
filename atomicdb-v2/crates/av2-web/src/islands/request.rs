@@ -69,6 +69,9 @@ pub struct RequestProps {
     pub pv_verify: bool,
     /// v1 `pv_verify_lines`, shown as a choice only with more than one.
     pub pv_lines: Vec<(u32, String)>,
+    /// `(number, centipawns behind the first line)` of those lines.
+    #[serde(default)]
+    pub pv_losses: Vec<(u32, i64)>,
     /// The live line as the server rendered it: `(text, chip)`.
     pub live: Option<(String, String)>,
     /// The depth slider, for an account that may choose a rung.
@@ -95,6 +98,16 @@ pub struct RequestProps {
 /// account's default when that is fewer (seaside_cliff, 9-Dec-2026).
 pub fn unanalysed_shown(p: &RequestProps) -> u32 {
     p.unanalysed_limit.map_or(p.unexplored, |l| l.min(p.unexplored))
+}
+
+/// The lines one "Verify PV" click walks with the setting "Within N cp"
+/// (seaside_cliff, 11-Dec-2026): those at most `within` centipawns behind
+/// the first one.  Without the setting, and when only the first line is that
+/// close, it is empty: the click stays the one it was.
+pub fn close_lines(losses: &[(u32, i64)], within: Option<i64>) -> Vec<u32> {
+    let Some(cp) = within else { return vec![] };
+    let close: Vec<u32> = losses.iter().filter(|(_, loss)| *loss <= cp).map(|(n, _)| *n).collect();
+    if close.len() > 1 { close } else { vec![] }
 }
 
 /// The words beside "Request N unanalysed" on a lost position.
@@ -203,6 +216,39 @@ fn analyses(n: u64) -> String {
     format!("Queued {n} analys{}", if n == 1 { "is" } else { "es" })
 }
 
+/// What one answer of `request-unexplored/<key>/` says beside the button
+/// (seaside_cliff, 26-Dec-2026): what was queued, what went to the front of
+/// the account's queue, what waited already and what is left to ask for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+pub struct AllAnswer {
+    pub queued: u64,
+    pub candidates: u64,
+    pub moved: u64,
+    pub waiting: u64,
+    /// Queued from this page so far, this answer included.
+    pub total: u64,
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+pub fn all_note(a: AllAnswer) -> String {
+    let mut parts = Vec::new();
+    if a.queued > 0 {
+        parts.push(if a.total > a.queued { format!("Queued {} more, {} in all", a.queued, a.total) } else { analyses(a.queued) });
+    }
+    if a.moved > 0 {
+        parts.push(format!("{} moved to the front of your queue", a.moved));
+    }
+    if a.waiting > 0 {
+        parts.push(format!("{} already in the queue", a.waiting));
+    }
+    let left = a.candidates.saturating_sub(a.queued + a.moved + a.waiting);
+    if left > 0 {
+        parts.push(format!("{left} left to request"));
+    }
+    format!("\u{2713} {}", parts.join(" \u{b7} "))
+}
+
 #[island]
 pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let idle = idle_label(&props);
@@ -214,6 +260,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let pv_disabled = RwSignal::new(false);
     let note = RwSignal::new(String::new());
     let note_spent = RwSignal::new(false);
+    let note_went = RwSignal::new(false);
     let (live_text0, live_chip0) = props.live.clone().unwrap_or_default();
     let live_shown = RwSignal::new(props.live.is_some());
     let live_text = RwSignal::new(live_text0);
@@ -234,6 +281,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         pv_disabled,
         note,
         note_spent,
+        note_went,
         live_shown,
         live_text,
         live_chip,
@@ -252,13 +300,19 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         let (a, b, c, d) = (ctl.clone(), ctl.clone(), ctl.clone(), ctl.clone());
         (
             move |_| a.click_request(),
-            move |_| b.click_all(),
+            // The second click of a double click is not one more request;
+            // the U key, pressed twice, is (its clicks have no count).
+            move |ev: leptos::ev::MouseEvent| {
+                if ev.detail() < 2 {
+                    b.click_all()
+                }
+            },
             move |_| c.click_pv(),
             move |ev: leptos::ev::Event| d.toggle_verify(event_target_checked(&ev)),
         )
     };
     #[cfg(not(feature = "hydrate"))]
-    let (on_req, on_all, on_pv, on_verify) = (|_| {}, |_| {}, |_| {}, |_: leptos::ev::Event| {});
+    let (on_req, on_all, on_pv, on_verify) = (|_| {}, |_: leptos::ev::MouseEvent| {}, |_| {}, |_: leptos::ev::Event| {});
     // v1's slider handler: the tooltip and the button name the chosen stop.
     let on_depth = {
         let rungs = props.depth.as_ref().map(|d| d.rungs.clone()).unwrap_or_default();
@@ -287,7 +341,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let all_title = if only {
         "Queues one engine search for each defence in the table that no engine has searched yet, so each gets its own mate distance. The position itself is already solved and is not searched again"
     } else {
-        "Queues one engine search for each move in the table that no engine has searched yet"
+        "Queues one engine search for each move that no engine has searched yet, the moves not in the tree included. Press U, or U twice for two clicks"
     };
     view! {
         <p class="reqrow">
@@ -298,7 +352,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <span class="reqnote" id="msaddnote" hidden></span>
             })}
             {(!only).then(|| view! {
-                <button class="reqbtn" id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
+                <button class="reqbtn" class:sent=move || req_disabled.get() id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
                     {move || req_text.get()}
                 </button>
             })}
@@ -309,12 +363,12 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 </label>
             })}
             {show_all.then(|| view! {
-                <button class="reqbtn" id="allbtn" title=all_title
+                <button class="reqbtn" class:sent=move || all_disabled.get() id="allbtn" title=all_title
                     disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
             {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
             {show_pv.then(|| view! {
-                <button class="reqbtn" id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
+                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
                     disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
             })}
             {show_lines.then(|| view! {
@@ -328,7 +382,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 </span>
             })}
             " "
-            <span class="reqnote" id="reqnote" class:spent=move || note_spent.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
+            <span class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
         </p>
         {depth.map(|d| {
             let max = d.rungs.len().saturating_sub(1).to_string();
@@ -383,6 +437,13 @@ mod client {
         /// position's request in flight at least once.
         live_seen: Cell<bool>,
         kids0: Cell<Option<i64>>,
+        /// "Request N unanalysed": a click is on its way, the clicks that
+        /// wait for it, and what this page queued so far.
+        all_sending: Cell<bool>,
+        all_again: Cell<u32>,
+        all_total: Cell<u64>,
+        /// The poll of its clicks runs.
+        all_polling: Cell<bool>,
         /// `window.__av2Gen` when this row was hydrated: an in-place
         /// navigation bumps it, and this row's timers stop (explore-nav.js).
         generation: Cell<f64>,
@@ -400,6 +461,8 @@ mod client {
         pub pv_disabled: RwSignal<bool>,
         pub note: RwSignal<String>,
         pub note_spent: RwSignal<bool>,
+        /// The note says that a request went through.
+        pub note_went: RwSignal<bool>,
         pub live_shown: RwSignal<bool>,
         pub live_text: RwSignal<String>,
         pub live_chip: RwSignal<String>,
@@ -520,7 +583,22 @@ mod client {
                     c.state.kids0.set(Some(kidsum(&d)));
                 }
             });
+            let close = self.close_lines().len();
+            if close > 1 {
+                self.pv_text.set(format!("Verify {close} lines"));
+            }
             self.show_cascade();
+        }
+
+        /// The lines that the setting "Verify PV" adds to one click.
+        fn close_lines(&self) -> Vec<u32> {
+            let within = window()
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|s| s.get_item("atomicdb-pvwithin").ok().flatten())
+                .and_then(|v| v.parse::<i64>().ok());
+            close_lines(&self.p.pv_losses, within)
         }
 
         fn query_url(&self) -> String {
@@ -530,6 +608,7 @@ mod client {
         fn show_note(&self, text: &str, spent: bool) {
             self.note.set(text.to_string());
             self.note_spent.set(spent);
+            self.note_went.set(false);
         }
 
         pub fn toggle_verify(&self, on: bool) {
@@ -622,6 +701,7 @@ mod client {
             }
             if tries == 0 {
                 self.req_text.set("Still queued, check back in a while".into());
+                self.state.all_polling.set(false);
                 return;
             }
             self.show_cascade();
@@ -761,40 +841,76 @@ mod client {
             }
         }
 
+        /// "Request N unanalysed".  The button stays ready: with a default
+        /// count the next click takes the next moves, and once all of them
+        /// wait it brings the account's own to the front.  A click made
+        /// while another is on its way (U pressed twice) waits for it.
         pub fn click_all(&self) {
-            self.all_disabled.set(true);
+            if self.state.all_sending.replace(true) {
+                self.state.all_again.set((self.state.all_again.get() + 1).min(9));
+                return;
+            }
+            self.show_note("", false);
+            self.send_all(0);
+        }
+
+        fn all_done(&self, text: Option<&str>, closed: bool) {
+            self.state.all_sending.set(false);
+            self.state.all_again.set(0);
+            self.all_text.set(text.map_or_else(|| format!("Request {} unanalysed", unanalysed_shown(&self.p)), str::to_string));
+            self.all_disabled.set(closed);
+        }
+
+        fn send_all(&self, attempt: u32) {
+            if !self.alive() {
+                return;
+            }
             self.all_text.set("Queueing...".into());
             let limit = self.p.unanalysed_limit.map(|l| l.to_string()).unwrap_or_default();
-            let body = form_body(&[("route", play_route()), ("limit", limit)]);
+            let body = form_body(&[("route", play_route()), ("limit", limit), ("missing", "1".into())]);
             let c = self.clone();
             spawn_local(async move {
-                match fetch(&format!("/atomicdb/request-unexplored/{}/", c.p.key), Some(body)).await {
-                    Ok(Answer { data: Some(d), .. }) => {
-                        let status = get_str(&d, "status");
-                        if status == "queued" {
-                            let n = get_num(&d, "queued") as u64;
-                            let candidates = get_num(&d, "candidates") as u64;
-                            c.all_text.set(if n == 0 && candidates > 0 {
-                                format!("All {candidates} already queued; results pending")
-                            } else {
-                                analyses(n)
-                            });
-                            c.poll(36);
-                        } else {
-                            c.all_text.set(
-                                match status.as_str() {
-                                    "rate-limited" => "Daily limit reached, try tomorrow",
-                                    "nothing-to-do" => "Nothing left unexplored here",
-                                    "already-solved" => "Already solved",
-                                    _ => "Something went wrong",
-                                }
-                                .into(),
-                            );
-                        }
+                let a = fetch(&format!("/atomicdb/request-unexplored/{}/", c.p.key), Some(body)).await;
+                let (code, wait, data) = match a {
+                    Ok(a) => (a.status, a.retry_after.unwrap_or(2.0), a.data),
+                    Err(_) => return c.all_done(Some("Network error, try again"), false),
+                };
+                let Some(d) = data else { return c.all_done(Some("Server error, try again"), false) };
+                let status = get_str(&d, "status");
+                match status.as_str() {
+                    "queued" => {}
+                    "busy" if code == 503 && attempt < 9 => {
+                        c.all_text.set("Server busy, retrying...".into());
+                        let delay = (wait * 1000.0).max(f64::from((1000 + attempt * 1000).min(5000)));
+                        let again = c.clone();
+                        return sleep_then(Duration::from_millis(delay as u64), move || again.send_all(attempt + 1));
                     }
-                    _ => {
-                        c.all_text.set("Network error, try again".into());
-                        c.all_disabled.set(false);
+                    "busy" => return c.all_done(Some("Server busy, try again"), false),
+                    "queue-full-account" => return c.all_done(Some("You have too many requests waiting"), false),
+                    "nothing-to-do" => return c.all_done(Some("Nothing left unexplored here"), true),
+                    "already-solved" => return c.all_done(Some("Already solved"), true),
+                    "rate-limited" => return c.all_done(Some("Daily limit reached, try tomorrow"), true),
+                    _ => return c.all_done(Some("Something went wrong"), true),
+                }
+                let queued = get_num(&d, "queued") as u64;
+                c.state.all_total.set(c.state.all_total.get() + queued);
+                let note = all_note(AllAnswer {
+                    queued,
+                    candidates: get_num(&d, "candidates") as u64,
+                    moved: get_num(&d, "moved_to_front") as u64,
+                    waiting: get_num(&d, "waiting") as u64,
+                    total: c.state.all_total.get(),
+                });
+                c.show_note(&note, false);
+                c.note_went.set(true);
+                if !c.state.all_polling.replace(true) {
+                    c.poll(36);
+                }
+                match c.state.all_again.get() {
+                    0 => c.all_done(None, false),
+                    n => {
+                        c.state.all_again.set(n - 1);
+                        c.send_all(0);
                     }
                 }
             });
@@ -806,6 +922,10 @@ mod client {
             self.show_note("", false);
             let has_choice = self.p.pv_lines.len() > 1;
             let line = if has_choice { self.pv_line.get_untracked() } else { "0".into() };
+            let close = if line == "0" { self.close_lines() } else { vec![] };
+            if !close.is_empty() {
+                return self.verify_close(close, has_choice);
+            }
             let body = form_body(&[("route", play_route()), ("line", line)]);
             let c = self.clone();
             spawn_local(async move {
@@ -846,12 +966,75 @@ mod client {
                 }
             });
         }
+
+        /// One click, several lines: each is walked as if it had been picked
+        /// alone, one after the other, until the queue is full.
+        fn verify_close(&self, lines: Vec<u32>, has_choice: bool) {
+            let c = self.clone();
+            spawn_local(async move {
+                let mut queued = 0;
+                let mut said: Vec<String> = vec![];
+                let mut stop = None;
+                for n in lines {
+                    let body = form_body(&[("route", play_route()), ("line", n.to_string())]);
+                    let Ok(Answer { data: Some(d), .. }) = fetch(&format!("/atomicdb/pv-verify/{}/", c.p.key), Some(body)).await else {
+                        stop = Some("Network error, try again");
+                        break;
+                    };
+                    let message = get_str(&d, "message");
+                    if !message.is_empty() {
+                        said.push(message);
+                    }
+                    c.show_note(&said.join(" "), false);
+                    match get_str(&d, "status").as_str() {
+                        "queued" => queued += get_num(&d, "queued") as u64,
+                        "nothing-to-do" => {}
+                        "queue-full" => stop = Some("Queue is full, try later"),
+                        "queue-full-account" => stop = Some("You have too many requests waiting"),
+                        "already-solved" => stop = Some("Already solved"),
+                        "unknown-line" => stop = Some("That line is gone, reload"),
+                        _ => stop = Some("Something went wrong"),
+                    }
+                    if stop.is_some() {
+                        break;
+                    }
+                }
+                if queued > 0 {
+                    // Why it stopped early stays beside the button.
+                    if let Some(why) = stop {
+                        said.push(format!("{why}."));
+                        c.show_note(&said.join(" "), false);
+                    }
+                    c.pv_text.set(analyses(queued));
+                    c.poll(36);
+                } else {
+                    c.pv_text.set(stop.unwrap_or("Nothing left to verify here").into());
+                }
+                if has_choice || stop.is_some() {
+                    c.pv_disabled.set(false);
+                }
+            });
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// seaside_cliff, 26-Dec-2026: what one click on "Request N unanalysed" did.
+    #[test]
+    fn the_unanalysed_button_says_what_went_through() {
+        let a = |queued, candidates, moved, waiting, total| all_note(AllAnswer { queued, candidates, moved, waiting, total });
+        assert_eq!(a(18, 18, 0, 0, 18), "\u{2713} Queued 18 analyses");
+        assert_eq!(a(1, 1, 0, 0, 1), "\u{2713} Queued 1 analysis");
+        // A default count of 5, clicked twice.
+        assert_eq!(a(5, 18, 0, 0, 5), "\u{2713} Queued 5 analyses \u{b7} 13 left to request");
+        assert_eq!(a(5, 18, 0, 5, 10), "\u{2713} Queued 5 more, 10 in all \u{b7} 5 already in the queue \u{b7} 8 left to request");
+        // Everything waits already.
+        assert_eq!(a(0, 3, 3, 0, 0), "\u{2713} 3 moved to the front of your queue");
+        assert_eq!(a(0, 4, 3, 1, 0), "\u{2713} 3 moved to the front of your queue \u{b7} 1 already in the queue");
+    }
 
     #[test]
     fn texts_match_v1() {
@@ -894,6 +1077,17 @@ mod tests {
         assert_eq!(unanalysed_shown(&p), 5);
         p.unanalysed_limit = Some(40);
         assert_eq!(unanalysed_shown(&p), 12, "never more than there are");
+    }
+
+    /// seaside_cliff, 11-Dec-2026.
+    #[test]
+    fn one_click_verifies_the_lines_close_to_the_best() {
+        let losses = [(1, 0), (2, 12), (3, 50), (4, 678)];
+        assert!(close_lines(&losses, None).is_empty(), "no setting: the click it was");
+        assert_eq!(close_lines(&losses, Some(50)), [1, 2, 3]);
+        assert_eq!(close_lines(&losses, Some(12)), [1, 2]);
+        assert!(close_lines(&losses, Some(11)).is_empty(), "only the first line is that close");
+        assert!(close_lines(&[], Some(50)).is_empty());
     }
 
     #[test]

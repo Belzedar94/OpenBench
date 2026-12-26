@@ -357,6 +357,7 @@ impl SiteRead for FixtureSite {
             })
             .collect();
         Some(ExplorerView {
+            proof_file: None,
             opening: p.opening.as_ref().map(|name| Opening { name: name.clone(), position_key: Some(p.key.clone()), ..Default::default() }),
             parents: self.parents.get(key).cloned().unwrap_or_default(),
             legal: if p.closure.as_deref() == Some("TERMINAL") {
@@ -374,6 +375,7 @@ impl SiteRead for FixtureSite {
                 subtree_cap: 78,
                 unexplored_count: unexplored,
                 pv_verify_lines,
+                pv_verify_losses: crate::read::line_losses(p.analysis.iter().filter(|l| !l.prior).map(|l| l.raw.as_str())),
             },
             live: None,
             rows,

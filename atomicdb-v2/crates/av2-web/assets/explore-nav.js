@@ -121,7 +121,7 @@
   // Board moves and play-a-line go through here (islands/board.rs, explore.js).
   window.atomicdbNavigate = function (href) {
     href = tableLink(href);
-    go(href, true).then(done => { if (!done) { location.assign(href); } });
+    return go(href, true).then(done => { if (!done) { location.assign(href); } });
   };
 
   document.addEventListener('click', function (e) {
