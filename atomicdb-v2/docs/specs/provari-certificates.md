@@ -88,7 +88,7 @@ whose header asks for more pieces than we hold is refused with a clear
 reason.
 
 **Limits.** Compressed size up to 4 MiB, `positions` up to 20M, check time
-up to 120 s. The check runs on the preparers, like SOLVE certificates, never
+up to 270 s. The check runs on the preparers, like SOLVE certificates, never
 on a land thread.
 
 ## What the tree gets

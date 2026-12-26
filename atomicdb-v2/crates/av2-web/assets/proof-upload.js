@@ -30,7 +30,7 @@ window.atomicdbProofUpload = function () {
     if (sending || send.disabled) { return; }
     sending = true;
     refresh();
-    say('Checking the proof. This can take up to 2 minutes...');
+    say('Checking the proof. This can take up to 5 minutes...');
     const field = document.querySelector('[name=csrfmiddlewaretoken]');
     const body = new FormData();
     body.append('fen', box.dataset.fen);
