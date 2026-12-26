@@ -937,7 +937,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         })
         .collect_view();
     let raw = (!p.analysis.is_empty()).then(|| {
-        view! { <details><summary>"raw engine output (last analysis)"</summary><div class="raw">{raw_lines}</div></details> }
+        view! { <details class="under-text"><summary>"raw engine output (last analysis)"</summary><div class="raw">{raw_lines}</div></details> }
     });
 
     // bmanbj: "sort by entropy" from the side to move: the attacker wants
@@ -971,7 +971,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {request}
                 {own_row}
                 {receipt}
-                {open.then(|| view! { <p class="dim" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
+                {open.then(|| view! { <p class="dim under-text" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
                 {verdict(&e)}
                 {won_line(&e, &play)}
                 {proof_link(&e)}
@@ -979,11 +979,11 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
-                    <span class="dim keys-hint" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
+                    <span class="dim keys-hint under-text" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
                         "keys: "<kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back / forward \u{b7} "<kbd data-key-of="back">"J"</kbd>" one move back \u{b7} "<kbd data-key-of="best">"L"</kbd>" play the arrow's move \u{b7} "<kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down / up the table \u{b7} "<kbd data-key-of="flip">"F"</kbd>" flip board"
                         {open.then(|| view! { " \u{b7} "<kbd data-key-of="request">"Q"</kbd>" request analysis \u{b7} "<kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed" })}
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line \u{b7} "
-                        <button type="button" id="keysedit">"change keys"</button>
+                        <button type="button" id="keysedit" data-keysedit>"change keys"</button>
                     </span>
                 </p>
                 // Below the verdict with the other "play best" buttons
@@ -992,8 +992,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <script type="application/json" id="atomicdb-playline" inner_html=json_script(&playline_json)></script>
                 {fen_box(&p.fen)}
                 {(viewer.is_some() && !terminal).then(|| super::viewer::proof_box(&p.fen))}
-                <p class="dim" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
-                <p class="dim" style="font-size:.8rem">
+                <p class="dim under-text" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
+                <p class="dim under-text" style="font-size:.8rem">
                     {format!("visits {} \u{b7} nodes {} \u{b7} {}", p.visits, human(p.nodes_invested), seconds(p.time_invested))}{summary}
                 </p>
                 {raw}

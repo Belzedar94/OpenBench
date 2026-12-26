@@ -538,7 +538,7 @@ window.atomicdbExploreInit = function () {
         document.body.append(box);
       }
       document.addEventListener('click', function (event) {
-        if (!event.target.closest || !event.target.closest('#keysedit')) { return; }
+        if (!event.target.closest || !event.target.closest('[data-keysedit]')) { return; }
         if (!box) { build(); }
         say('');
         paint();
