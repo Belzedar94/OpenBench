@@ -433,6 +433,18 @@ fn main() {
         let maint_queue = api.as_ref().map(|(q, _)| av2_server::api::queue_look(q));
         #[cfg(not(feature = "api"))]
         let maint_queue = None;
+        // The operator stops the waiting requests of an account (`queue_clear.rs`).
+        #[cfg(feature = "api")]
+        if let Some(look) = maint_queue.clone() {
+            let weak = Arc::downgrade(&svc);
+            svc.add_admin(
+                "/admin/clear-queue",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    av2_server::queue_clear::admin(&s, &look, q)
+                }),
+            );
+        }
         let _maintenance =
             (!flag("--no-maint") && arg("--bench-secs").is_none()).then(|| start_maintenance(&svc, _projection.as_ref(), maint_queue));
         // Restart safety: the accepted submits that had not landed are

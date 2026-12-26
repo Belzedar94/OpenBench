@@ -9,7 +9,45 @@
 //! went through, the answer says how many went and how many are left,
 //! never that the queue is clear.
 
-use av2_queue::{Input, Ms, Output};
+use crate::Service;
+use crate::pipeline::{PipelineInput, PipelineOutput};
+use crate::selector::QueueLook;
+use av2_queue::{Input, Ms, Output, Source, TState};
+use serde_json::{Value, json};
+
+/// `POST /admin/clear-queue?username=NAME[&apply=1]`: withdraws the waiting
+/// requests of one account, as its own "Clear my queue" does (a request that
+/// others asked for too goes to them, running searches go on).  Without
+/// `apply=1` it only counts them.  For an account that the owner blocks: the
+/// block (`auth_user.is_active`, Django's database) stops new requests, not
+/// the ones that already wait.
+pub fn admin(svc: &Service<PipelineInput, PipelineOutput>, queue: &QueueLook, query: &str) -> Result<Value, (u16, String)> {
+    let param = |name: &str| crate::trust_admin::param(query, name);
+    let username = param("username").map(|u| u.trim().to_string()).unwrap_or_default();
+    if username.is_empty() {
+        return Err((400, "username=NAME is required".into()));
+    }
+    let mut waiting = 0;
+    let mut look = |q: &av2_queue::QueueState| {
+        waiting = q.tasks().filter(|t| t.requested_by == username && t.source == Source::User && t.state == TState::Pending).count();
+    };
+    if !queue(&mut look) {
+        return Err((503, "no queue copy".into()));
+    }
+    if param("apply").as_deref() != Some("1") {
+        return Ok(json!({"username": username, "waiting": waiting, "applied": false}));
+    }
+    let r = clear_in_chunks(&username, av2_queue::CLEAR_CHUNK, crate::trust_admin::now_ms, |input| {
+        match svc.submit_wait(PipelineInput::Queue(Box::new(input))).map_err(|e| e.to_string())?.output {
+            PipelineOutput::Queue(o) => Ok(o),
+            other => Err(format!("unexpected writer output {other:?}")),
+        }
+    })
+    .map_err(|e| (503, e))?;
+    Ok(
+        json!({"username": username, "waiting": waiting, "applied": true, "withdrawn": r.withdrawn, "handed": r.handed, "left": r.left, "error": r.error}),
+    )
+}
 
 /// More inputs than a full queue can need (the trusted cap is 50,000, so
 /// 25 chunks of 2,000): a stop for a queue that somehow keeps refilling.
@@ -145,5 +183,49 @@ mod tests {
         .unwrap();
         assert_eq!(seen, vec![(1, Some(3)), (2, Some(3)), (3, Some(3))]);
         assert_eq!((r.withdrawn, r.left), (7, 0));
+    }
+
+    /// The operator's command: a count changes nothing; `apply=1` withdraws
+    /// the account's request, or hands it to the other account that asked.
+    #[test]
+    fn the_operator_clears_one_account() {
+        use av2_queue::{QueueState, RequestReq};
+        use std::sync::{Arc, Mutex};
+        let d = tempfile::tempdir().unwrap();
+        let cfg = av2_store::Config {
+            durable: false,
+            background_checkpoint: false,
+            prealloc: false,
+            shard_bits: 2,
+            initial_positions: 1024,
+            ..Default::default()
+        };
+        let store = av2_store::Store::create(d.path(), cfg).unwrap();
+        let mut rules = crate::pipeline::PipelineRules::with_defaults(av2_model::PosId(0));
+        let copy = Arc::new(Mutex::new(QueueState::default()));
+        let to = copy.clone();
+        rules.publish = Some(Box::new(move |q, _| *to.lock().unwrap() = q.clone()));
+        let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, crate::ServiceConfig::default()).unwrap();
+        let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
+        let create = crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() };
+        svc.submit_wait(PipelineInput::Door(Box::new(create))).unwrap();
+        for (now, account) in [(1_000, "alice"), (2_000, "bob")] {
+            let req = Input::Request(RequestReq { now, account: account.into(), pos: 0, ..Default::default() });
+            svc.submit_wait(PipelineInput::Queue(Box::new(req))).unwrap();
+        }
+        let look: QueueLook = Arc::new(move |f| {
+            f(&copy.lock().unwrap());
+            true
+        });
+        let call = |q: &str| admin(&svc, &look, q).unwrap();
+        assert_eq!(admin(&svc, &look, "apply=1").unwrap_err().0, 400);
+        for _ in 0..2 {
+            assert_eq!(call("username=alice"), json!({"username": "alice", "waiting": 1, "applied": false}));
+        }
+        let v = call("username=alice&apply=1");
+        assert_eq!((v["withdrawn"].as_u64(), v["handed"].as_u64(), v["left"].as_u64()), (Some(0), Some(1), Some(0)), "{v}");
+        assert_eq!((call("username=alice")["waiting"].as_u64(), call("username=bob")["waiting"].as_u64()), (Some(0), Some(1)));
+        assert_eq!(call("username=bob&apply=1")["withdrawn"], 1);
+        assert_eq!(call("username=bob")["waiting"], 0);
     }
 }
