@@ -23,10 +23,19 @@
 //! Until the install the tables are the incremental ones (empty after a start,
 //! then whatever the landings refreshed): the selector descends those, so it
 //! mints less well for a few minutes but does not stop.
-
+//!
+//! **Kept over a restart** (26-Dec-2026: the rebuild had grown to 44-70
+//! minutes, with a slow site).  A stop in order ends the writer and then
+//! [`save`]s the tables with the last frame they hold; the next start reads
+//! them in the thread above instead of rebuilding, if nothing was written in
+//! between and the numbers are calculated the same way (`av2_proof::saved`).
+//! After [`KEEP_DAYS`] the start rebuilds anyway: the incremental numbers have
+//! caps, and small differences would add up.  `AV2_KEEP_PROOF_TABLE=0` turns
+//! both halves off.
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, PosId};
 use av2_proof::rebuild::{RebuildReport, Scope};
 use av2_proof::{ProofTable, SharedProofs};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -112,6 +121,8 @@ pub struct RebuildSlot {
     pub ready: Option<Vec<Built>>,
     /// Set once installed: (rows per campaign, calls replayed).
     pub installed: Option<(Vec<(u32, u64)>, usize)>,
+    /// When the tables were last calculated from scratch (unix seconds).
+    pub rebuilt: u64,
 }
 
 pub type SharedRebuild = Arc<Mutex<RebuildSlot>>;
@@ -155,14 +166,102 @@ pub fn on_commit(
     s.installed = Some((rows, collected.len()));
 }
 
-/// Start collecting and spawn the build of every active campaign's table.
-pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuild) -> std::thread::JoinHandle<()> {
+/// Days a saved table counts, from its last calculation from scratch.
+pub const KEEP_DAYS: u64 = 7;
+
+/// The saved tables, `<store>/proof-table.bin`.
+pub const SAVED_FILE: &str = "proof-table.bin";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Write the tables for the next start.  Only after the writer has stopped
+/// (`Service::stop_writer`): then they hold every frame of the store.  Says
+/// why when there is nothing worth keeping.
+pub fn save(path: &Path, reader: &av2_store::Reader, proofs: &SharedProofs, slot: &SharedRebuild) -> Result<u64, String> {
+    let rebuilt = {
+        let s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.installed.is_none() {
+            return Err("they are still being calculated".into());
+        }
+        s.rebuilt
+    };
+    let p = proofs.read().unwrap_or_else(|e| e.into_inner());
+    let stamp = av2_proof::saved::Stamp {
+        seq: reader.applied_seq(),
+        positions: reader.read(|v| v.len()),
+        rebuilt,
+        rule: av2_proof::saved::rule_of(&p),
+    };
+    let tmp = path.with_extension("tmp");
+    let write = || -> std::io::Result<u64> {
+        let f = std::fs::File::create(&tmp)?;
+        av2_proof::saved::write(&p, &stamp, &f)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(f.metadata()?.len())
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// The saved tables, if they are the tables of the graph at `seq`.
+fn load(path: &Path, seq: u64, positions: u64, rule: &str) -> Result<(u64, Vec<(u32, ProofTable)>), String> {
+    let open = || std::fs::File::open(path).map_err(|e| e.to_string());
+    let s = av2_proof::saved::stamp(std::io::BufReader::new(open()?)).map_err(|e| e.to_string())?;
+    if (s.seq, s.positions) != (seq, positions) {
+        return Err(format!("they are of frame {} and {} positions, the graph is at {seq} and {positions}", s.seq, s.positions));
+    }
+    if s.rule != rule {
+        return Err("they were calculated another way".into());
+    }
+    if unix_now().saturating_sub(s.rebuilt) > KEEP_DAYS * 86_400 {
+        return Err(format!("the last full calculation is more than {KEEP_DAYS} days old"));
+    }
+    let (_, tables) = av2_proof::saved::read(open()?).map_err(|e| e.to_string())?;
+    Ok((s.rebuilt, tables))
+}
+
+/// Start collecting and spawn the build of every active campaign's table, or
+/// the reading of the tables in `saved` when they are of this very graph.
+pub fn spawn(
+    reader: av2_store::Reader,
+    proofs: SharedProofs,
+    slot: SharedRebuild,
+    saved: Option<std::path::PathBuf>,
+) -> std::thread::JoinHandle<()> {
     slot.lock().unwrap().collecting = Some(Vec::new());
+    // Read after the line above: a batch committed in between is collected,
+    // and makes the saved tables not count; none can be missed.
+    let (seq0, positions0) = (reader.applied_seq(), reader.read(|v| v.len()));
+    let rule = av2_proof::saved::rule_of(&proofs.read().unwrap());
     let campaigns: Vec<av2_proof::Campaign> = proofs.read().unwrap().campaigns.iter().filter(|c| c.active).cloned().collect();
     let exact = proofs.read().unwrap().cfg.loops == av2_proof::refresh::LoopRule::Exact;
     std::thread::Builder::new()
         .name("av2-proof-rebuild".into())
         .spawn(move || {
+            if let Some(path) = saved {
+                let t = Instant::now();
+                match load(&path, seq0, positions0, &rule) {
+                    Ok((rebuilt, tables)) => {
+                        let secs = t.elapsed().as_secs_f64();
+                        eprintln!("av2-server: proof tables of frame {seq0} read from {} in {secs:.1} s", path.display());
+                        let built = tables.into_iter().map(|(campaign, table)| {
+                            let report = RebuildReport { rows: table.len(), ..Default::default() };
+                            Built { campaign, table, report, secs }
+                        });
+                        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        s.rebuilt = rebuilt;
+                        s.ready = Some(built.collect());
+                        return;
+                    }
+                    Err(e) => eprintln!("av2-server: the saved proof tables do not count ({e}): calculating them"),
+                }
+            }
+            let started = unix_now();
             let g = LiveGraph::new(reader);
             let seq = g.0.applied_seq();
             let mut out = Vec::new();
@@ -178,7 +277,9 @@ pub fn spawn(reader: av2_store::Reader, proofs: SharedProofs, slot: SharedRebuil
                 eprintln!("av2-server: proof table of campaign {} rebuilt: {report:?} in {secs:.1} s", c.id);
                 out.push(Built { campaign: c.id, table, report, secs });
             }
-            slot.lock().unwrap_or_else(|e| e.into_inner()).ready = Some(out);
+            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+            s.rebuilt = started;
+            s.ready = Some(out);
         })
         .expect("proof rebuild thread")
 }

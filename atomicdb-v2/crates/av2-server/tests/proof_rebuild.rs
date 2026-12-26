@@ -6,7 +6,7 @@
 use av2_model::{GraphRead, PosId};
 use av2_proof::rebuild::{Scope, rebuild};
 use av2_server::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
-use av2_server::proof_rebuild::{LiveGraph, SharedRebuild, spawn};
+use av2_server::proof_rebuild::{LiveGraph, SharedRebuild, save, spawn};
 use av2_server::{Service, ServiceConfig};
 use av2_store::{Config, Store};
 use std::sync::Arc;
@@ -70,7 +70,7 @@ fn the_rebuild_runs_beside_the_writer_and_installs_with_the_batches_it_missed() 
     let proofs = rules.proofs.clone();
     let svc: Svc = Service::start(store, rules, ServiceConfig::default()).unwrap();
     assert!(proofs.read().unwrap().table(1).unwrap().is_empty(), "empty after a start");
-    let h = spawn(svc.reader(), proofs.clone(), slot.clone());
+    let h = spawn(svc.reader(), proofs.clone(), slot.clone(), None);
     // The writer keeps serving while the build runs.
     land(&svc, 200, 260);
     h.join().unwrap();
@@ -83,6 +83,57 @@ fn the_rebuild_runs_beside_the_writer_and_installs_with_the_batches_it_missed() 
     assert_eq!(live.0, fresh.0, "root numbers equal a rebuild of the final graph");
     assert_eq!(live.1, fresh.1, "row count equals a rebuild of the final graph");
     drop(svc.shutdown());
+}
+
+/// A server on the store in `d`, its tables read from `saved` if they count.
+fn start_on(d: &std::path::Path, saved: &std::path::Path) -> (Svc, av2_proof::SharedProofs, SharedRebuild) {
+    let slot: SharedRebuild = Default::default();
+    let mut rules = PipelineRules::with_defaults(PosId(0));
+    rules.rebuild = Some(slot.clone());
+    let proofs = rules.proofs.clone();
+    let svc: Svc = Service::start(Store::open(d, cfg(1 << 16)).unwrap(), rules, ServiceConfig::default()).unwrap();
+    spawn(svc.reader(), proofs.clone(), slot.clone(), Some(saved.into())).join().unwrap();
+    (svc, proofs, slot)
+}
+
+#[test]
+fn a_stop_in_order_keeps_the_tables_for_the_next_start() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("proof-table.bin");
+    drop(Store::create(d.path(), cfg(1 << 16)).unwrap());
+    let (svc, proofs, slot) = start_on(d.path(), &file);
+    assert!(save(&file, &svc.reader(), &proofs, &slot).is_err(), "not installed yet: nothing to keep");
+    land(&svc, 1, 200);
+    // Told apart below: a table that was read keeps the time of its calculation.
+    let long_ago = slot.lock().unwrap().rebuilt - 3600;
+    slot.lock().unwrap().rebuilt = long_ago;
+    assert!(svc.stop_writer(Duration::from_secs(20)));
+    assert!(svc.submit_wait(PipelineInput::Synthetic { seed: 1, now: T0 }).is_err(), "the writer has ended");
+    save(&file, &svc.reader(), &proofs, &slot).unwrap();
+    let kept = proofs.read().unwrap().table(1).unwrap().clone();
+    assert!(kept.len() > 100);
+    drop(svc);
+
+    let (svc, proofs, slot) = start_on(d.path(), &file);
+    assert_eq!(slot.lock().unwrap().rebuilt, long_ago, "read, not calculated");
+    {
+        let s = slot.lock().unwrap();
+        let read = &s.ready.as_ref().unwrap()[0].table;
+        assert_eq!(read.len(), kept.len());
+        assert!(kept.ids().all(|i| kept.get(i) == read.get(i)));
+    }
+    land(&svc, 200, 260);
+    let (live, fresh) = compare(&svc, &proofs);
+    assert_eq!(live, fresh, "it goes on from there");
+    assert!(svc.stop_writer(Duration::from_secs(20)));
+    drop(svc);
+
+    // The file is of an older frame now: calculated from scratch.
+    let (svc, proofs, slot) = start_on(d.path(), &file);
+    assert!(slot.lock().unwrap().rebuilt > long_ago);
+    land(&svc, 260, 262);
+    let (live, fresh) = compare(&svc, &proofs);
+    assert_eq!(live, fresh);
 }
 
 /// Rates for the production estimate (`-- --ignored --nocapture`): a store of
@@ -200,7 +251,7 @@ fn the_campaign_root_is_the_start_position_by_key_and_the_rebuild_covers_its_tre
     rules.rebuild = Some(slot.clone());
     let proofs = rules.proofs.clone();
     let svc: Svc = Service::start(store, rules, ServiceConfig::default()).unwrap();
-    spawn(svc.reader(), proofs.clone(), slot.clone()).join().unwrap();
+    spawn(svc.reader(), proofs.clone(), slot.clone(), None).join().unwrap();
     wait_installed(&slot, &svc, 1_000_000);
     // The start (1) + its 20 expanded children + the closed grandchildren.
     let expected = 1 + 20 + closed;

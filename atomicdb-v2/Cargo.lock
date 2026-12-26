@@ -325,6 +325,7 @@ version = "0.1.0"
 dependencies = [
  "av2-model",
  "av2-store",
+ "crc32fast",
  "csv",
  "serde_json",
  "sha2 0.10.9",
