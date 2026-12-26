@@ -186,6 +186,10 @@ turn with it, so M3 is then a win for White and -M3 a win for Black.</p>
   shows its best lines, for example five, and says that every other move is not
   better than the last of them for the side to move. The number is the eval of
   that last line, so the rows without an eval all show the same one.</li>
+<li><strong>-M10?</strong>, pale and with a question mark: the same limit when
+  the last of the best lines is a mate against the side to move. The engine
+  says that every other move loses too, in 10 moves or less. Nothing is proven.
+  <strong>-TB win?</strong> is the same with a tablebase loss.</li>
 <li><strong>not analysed</strong>: no value yet, and no limit either. These rows sort just above
   proven losses, so a run of them can sit between the open moves and the proven
   losses at the bottom.</li>
