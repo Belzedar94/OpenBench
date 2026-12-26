@@ -348,7 +348,7 @@ window.atomicdbExploreInit = function () {
       };
       // In place, like a click on the row (.max44444, 23-Dec-2026).
       function step(key, times) {
-        return function () { stopLine(); window.atomicdbStep(key, times); return true; };
+        return function (n) { stopLine(); window.atomicdbStep(key, times * n); return true; };
       }
       function press(id) {
         return function () {
@@ -362,12 +362,12 @@ window.atomicdbExploreInit = function () {
       // arrow's one in the table, among the rows on show.  The arrow goes
       // with it, so L plays it; the next position starts at its top move.
       function select(by) {
-        return function () {
+        return function (n) {
           const cells = [...document.querySelectorAll('.movecols a > strong[data-uci]')]
             .filter(cell => cell.offsetParent !== null);
           const href = window.atomicdbTopMove();
           const from = cells.findIndex(cell => cell.parentNode.href === href);
-          const cell = cells[Math.min(cells.length - 1, Math.max(0, from + by))];
+          const cell = cells[Math.min(cells.length - 1, Math.max(0, from + by * n))];
           if (!cell) { return false; }
           stopLine();
           document.querySelectorAll('tr.keypick').forEach(row => row.classList.remove('keypick'));
@@ -397,9 +397,16 @@ window.atomicdbExploreInit = function () {
         {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
       ];
       const byId = id => ACTIONS.find(a => a.id === id);
+      // A number before a key repeats it, as in vim: 6L, 2K (seaside_cliff,
+      // 26-Dec-2026).  "Change keys" turns it off.
+      const COUNTS = 'atomicdb.keycounts';
+      let counts = true;
+      let typed = '';
+      let typedAt = 0;
       let mine = {};      // the keys the reader chose: {action: key, '' = none}
       function load() {
         mine = {};
+        try { counts = localStorage.getItem(COUNTS) !== 'off'; } catch (e) { counts = true; }
         try {
           const kept = JSON.parse(localStorage.getItem(STORE)) || {};
           ACTIONS.forEach(function (a) {
@@ -437,12 +444,21 @@ window.atomicdbExploreInit = function () {
           return;
         }
         const key = nameOf(event);
+        if (/^[0-9]$/.test(key) && counts && !owner(key)) {
+          const old = event.timeStamp - typedAt > 2000 ? '' : typed;
+          typed = (old + key).slice(-2);
+          typedAt = event.timeStamp;
+          return;
+        }
+        if (/^(shift\+)?shift$/.test(key)) { return; }
+        const times = event.timeStamp - typedAt > 2000 ? 1 : Math.max(1, Number(typed) || 1);
+        typed = '';
         // Shift with a key that has no Shift shortcut reads as the key
         // alone, and B plays the best move while nothing else has it
         // (cz_eclipsia, 9-Dec-2026).
         const bare = key.replace(/^shift\+/, '');
         const action = owner(key) || owner(bare) || (bare === 'b' ? byId('best') : null);
-        if (action && action.run()) { event.preventDefault(); }
+        if (action && action.run(times)) { event.preventDefault(); }
       });
 
       // The hint under the board shows the reader's keys.
@@ -499,6 +515,17 @@ window.atomicdbExploreInit = function () {
           button.setAttribute('aria-label', 'Change the key: ' + a.name);
           rows.append(name, button);
         });
+        const many = document.createElement('label');
+        const tick = document.createElement('input');
+        tick.type = 'checkbox';
+        tick.checked = counts;
+        tick.addEventListener('change', function () {
+          counts = tick.checked;
+          try {
+            if (counts) { localStorage.removeItem(COUNTS); } else { localStorage.setItem(COUNTS, 'off'); }
+          } catch (e) {}
+        });
+        many.append(tick, ' A number before a key repeats it: 6 and then L plays six moves');
         const note = document.createElement('p');
         note.className = 'keys-note';
         note.setAttribute('role', 'status');
@@ -511,7 +538,7 @@ window.atomicdbExploreInit = function () {
           b[0].textContent = b[1];
           foot.append(b[0], ' ');
         });
-        box.append(title, help, rows, note, foot);
+        box.append(title, help, rows, many, note, foot);
         box.addEventListener('click', function (event) {
           const button = event.target.closest('button');
           if (event.target === box || button === close) { box.close(); return; }
