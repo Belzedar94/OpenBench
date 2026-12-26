@@ -100,7 +100,7 @@ pub fn unanalysed_shown(p: &RequestProps) -> u32 {
     p.unanalysed_limit.map_or(p.unexplored, |l| l.min(p.unexplored))
 }
 
-/// The lines one "Verify PV" click walks with the setting "All within N cp"
+/// The lines one "Verify PV" click walks with the setting "Within N cp"
 /// (seaside_cliff, 11-Dec-2026): those at most `within` centipawns behind
 /// the first one.  Without the setting, and when only the first line is that
 /// close, it is empty: the click stays the one it was.

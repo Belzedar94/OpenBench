@@ -320,7 +320,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <legend>Verify PV</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-pvwithin" value="one" checked><span>One line</span></label>
-            <label><input type="radio" name="settings-pvwithin" value="close"><span>All within</span></label>
+            <label><input type="radio" name="settings-pvwithin" value="close"><span>Within</span></label>
           </div>
           <label class="settings-cp"><input type="number" id="settings-pvwithin-cp" min="0" max="1000" step="5" value="50" aria-label="Centipawns behind the best line"> cp</label>
         </fieldset>
