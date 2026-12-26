@@ -358,12 +358,35 @@ window.atomicdbExploreInit = function () {
           return true;
         };
       }
+      // K and I (seaside_cliff, 26-Dec-2026): the move under or over the
+      // arrow's one in the table, among the rows on show.  The arrow goes
+      // with it, so L plays it; the next position starts at its top move.
+      function select(by) {
+        return function () {
+          const cells = [...document.querySelectorAll('.movecols a > strong[data-uci]')]
+            .filter(cell => cell.offsetParent !== null);
+          const href = window.atomicdbTopMove();
+          const from = cells.findIndex(cell => cell.parentNode.href === href);
+          const cell = cells[Math.min(cells.length - 1, Math.max(0, from + by))];
+          if (!cell) { return false; }
+          stopLine();
+          document.querySelectorAll('tr.keypick').forEach(row => row.classList.remove('keypick'));
+          const row = cell.closest('tr');
+          row.classList.add('keypick');
+          row.scrollIntoView({block: 'nearest'});
+          window.__av2ArrowMove = cell.dataset.uci;
+          window.dispatchEvent(new CustomEvent('atomicdb-arrow-move'));
+          return true;
+        };
+      }
       // `run` answers whether it did something with the key.
       const ACTIONS = [
         {id: 'back', name: 'One move back', key: 'j', run: step('j', 1)},
         {id: 'back2', name: 'Two moves back', key: 'shift+j', run: step('j', 2)},
-        {id: 'best', name: 'Play the best move', key: 'l', run: step('l', 1)},
+        {id: 'best', name: 'Play the selected move (at first, the best)', key: 'l', run: step('l', 1)},
         {id: 'best2', name: 'Play two best moves', key: 'shift+l', run: step('l', 2)},
+        {id: 'down', name: 'Select the next move of the table', key: 'k', run: select(1)},
+        {id: 'up', name: 'Select the move above it', key: 'i', run: select(-1)},
         {id: 'before', name: 'Page you visited before', key: 'arrowleft',
          run: function () { stopLine(); history.back(); return true; }},
         {id: 'after', name: 'Page you visited after', key: 'arrowright',

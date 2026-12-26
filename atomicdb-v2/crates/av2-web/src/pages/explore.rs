@@ -980,7 +980,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
                     <span class="dim keys-hint" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
-                        "keys: "<kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back / forward \u{b7} "<kbd data-key-of="back">"J"</kbd>" one move back \u{b7} "<kbd data-key-of="best">"L"</kbd>" best move \u{b7} "<kbd data-key-of="flip">"F"</kbd>" flip board"
+                        "keys: "<kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back / forward \u{b7} "<kbd data-key-of="back">"J"</kbd>" one move back \u{b7} "<kbd data-key-of="best">"L"</kbd>" play the arrow's move \u{b7} "<kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down / up the table \u{b7} "<kbd data-key-of="flip">"F"</kbd>" flip board"
                         {open.then(|| view! { " \u{b7} "<kbd data-key-of="request">"Q"</kbd>" request analysis \u{b7} "<kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed" })}
                         " \u{b7} "<kbd>"Esc"</kbd>" stop line \u{b7} "
                         <button type="button" id="keysedit">"change keys"</button>

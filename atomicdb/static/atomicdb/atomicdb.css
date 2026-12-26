@@ -1083,6 +1083,7 @@ main {
 .keys-rows button { min-width: 7rem; }
 .keys-rows button[aria-pressed="true"] { border-color: var(--focus-ring); }
 .keys-note { min-height: 1.4em; }
+tr.keypick { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 
 table {
   width: 100%;
