@@ -252,7 +252,7 @@ enum Ticks {
 fn chip_cell(css: &'static str, ticks: Ticks, pick: Option<(&str, &str, bool)>) -> AnyView {
     match pick.filter(|_| ticks != Ticks::None) {
         Some((uci, san, unexplored)) if ticks == Ticks::Setting => view! {
-            <td><span class=format!("chip {css}") data-tick=uci.to_string() data-san=san.to_string() data-new=unexplored.then_some("")></span></td>
+            <td><span class=format!("chip {css}") data-tick=uci.to_string() data-move=san.to_string() data-new=unexplored.then_some("")></span></td>
         }
         .into_any(),
         Some((uci, san, unexplored)) => view! {
