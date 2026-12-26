@@ -69,6 +69,9 @@ pub struct RequestProps {
     pub pv_verify: bool,
     /// v1 `pv_verify_lines`, shown as a choice only with more than one.
     pub pv_lines: Vec<(u32, String)>,
+    /// `(number, centipawns behind the first line)` of those lines.
+    #[serde(default)]
+    pub pv_losses: Vec<(u32, i64)>,
     /// The live line as the server rendered it: `(text, chip)`.
     pub live: Option<(String, String)>,
     /// The depth slider, for an account that may choose a rung.
@@ -95,6 +98,16 @@ pub struct RequestProps {
 /// account's default when that is fewer (seaside_cliff, 9-Dec-2026).
 pub fn unanalysed_shown(p: &RequestProps) -> u32 {
     p.unanalysed_limit.map_or(p.unexplored, |l| l.min(p.unexplored))
+}
+
+/// The lines one "Verify PV" click walks with the setting "Within N cp"
+/// (seaside_cliff, 11-Dec-2026): those at most `within` centipawns behind
+/// the first one.  Without the setting, and when only the first line is that
+/// close, it is empty: the click stays the one it was.
+pub fn close_lines(losses: &[(u32, i64)], within: Option<i64>) -> Vec<u32> {
+    let Some(cp) = within else { return vec![] };
+    let close: Vec<u32> = losses.iter().filter(|(_, loss)| *loss <= cp).map(|(n, _)| *n).collect();
+    if close.len() > 1 { close } else { vec![] }
 }
 
 /// The words beside "Request N unanalysed" on a lost position.
@@ -520,7 +533,22 @@ mod client {
                     c.state.kids0.set(Some(kidsum(&d)));
                 }
             });
+            let close = self.close_lines().len();
+            if close > 1 {
+                self.pv_text.set(format!("Verify {close} lines"));
+            }
             self.show_cascade();
+        }
+
+        /// The lines that the setting "Verify PV" adds to one click.
+        fn close_lines(&self) -> Vec<u32> {
+            let within = window()
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|s| s.get_item("atomicdb-pvwithin").ok().flatten())
+                .and_then(|v| v.parse::<i64>().ok());
+            close_lines(&self.p.pv_losses, within)
         }
 
         fn query_url(&self) -> String {
@@ -806,6 +834,10 @@ mod client {
             self.show_note("", false);
             let has_choice = self.p.pv_lines.len() > 1;
             let line = if has_choice { self.pv_line.get_untracked() } else { "0".into() };
+            let close = if line == "0" { self.close_lines() } else { vec![] };
+            if !close.is_empty() {
+                return self.verify_close(close, has_choice);
+            }
             let body = form_body(&[("route", play_route()), ("line", line)]);
             let c = self.clone();
             spawn_local(async move {
@@ -843,6 +875,55 @@ mod client {
                         c.pv_text.set("Network error, try again".into());
                         c.pv_disabled.set(false);
                     }
+                }
+            });
+        }
+
+        /// One click, several lines: each is walked as if it had been picked
+        /// alone, one after the other, until the queue is full.
+        fn verify_close(&self, lines: Vec<u32>, has_choice: bool) {
+            let c = self.clone();
+            spawn_local(async move {
+                let mut queued = 0;
+                let mut said: Vec<String> = vec![];
+                let mut stop = None;
+                for n in lines {
+                    let body = form_body(&[("route", play_route()), ("line", n.to_string())]);
+                    let Ok(Answer { data: Some(d), .. }) = fetch(&format!("/atomicdb/pv-verify/{}/", c.p.key), Some(body)).await else {
+                        stop = Some("Network error, try again");
+                        break;
+                    };
+                    let message = get_str(&d, "message");
+                    if !message.is_empty() {
+                        said.push(message);
+                    }
+                    c.show_note(&said.join(" "), false);
+                    match get_str(&d, "status").as_str() {
+                        "queued" => queued += get_num(&d, "queued") as u64,
+                        "nothing-to-do" => {}
+                        "queue-full" => stop = Some("Queue is full, try later"),
+                        "queue-full-account" => stop = Some("You have too many requests waiting"),
+                        "already-solved" => stop = Some("Already solved"),
+                        "unknown-line" => stop = Some("That line is gone, reload"),
+                        _ => stop = Some("Something went wrong"),
+                    }
+                    if stop.is_some() {
+                        break;
+                    }
+                }
+                if queued > 0 {
+                    // Why it stopped early stays beside the button.
+                    if let Some(why) = stop {
+                        said.push(format!("{why}."));
+                        c.show_note(&said.join(" "), false);
+                    }
+                    c.pv_text.set(analyses(queued));
+                    c.poll(36);
+                } else {
+                    c.pv_text.set(stop.unwrap_or("Nothing left to verify here").into());
+                }
+                if has_choice || stop.is_some() {
+                    c.pv_disabled.set(false);
                 }
             });
         }
@@ -894,6 +975,17 @@ mod tests {
         assert_eq!(unanalysed_shown(&p), 5);
         p.unanalysed_limit = Some(40);
         assert_eq!(unanalysed_shown(&p), 12, "never more than there are");
+    }
+
+    /// seaside_cliff, 11-Dec-2026.
+    #[test]
+    fn one_click_verifies_the_lines_close_to_the_best() {
+        let losses = [(1, 0), (2, 12), (3, 50), (4, 678)];
+        assert!(close_lines(&losses, None).is_empty(), "no setting: the click it was");
+        assert_eq!(close_lines(&losses, Some(50)), [1, 2, 3]);
+        assert_eq!(close_lines(&losses, Some(12)), [1, 2]);
+        assert!(close_lines(&losses, Some(11)).is_empty(), "only the first line is that close");
+        assert!(close_lines(&[], Some(50)).is_empty());
     }
 
     #[test]

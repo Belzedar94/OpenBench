@@ -375,6 +375,7 @@ impl SiteRead for FixtureSite {
                 subtree_cap: 78,
                 unexplored_count: unexplored,
                 pv_verify_lines,
+                pv_verify_losses: crate::read::line_losses(p.analysis.iter().filter(|l| !l.prior).map(|l| l.raw.as_str())),
             },
             live: None,
             rows,

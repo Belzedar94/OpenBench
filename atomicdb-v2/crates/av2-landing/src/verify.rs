@@ -131,6 +131,26 @@ pub fn verify_candidates(g: &dyn GraphRead, pos: PosId) -> Vec<Candidate> {
     out
 }
 
+/// The candidates of a click that names `line`: the page offers every engine
+/// line, also those past [`PV_VERIFY_MAX_LINES`], which only bounds how many
+/// a click without a line falls through.  `line = 0` is that click.
+fn chosen_candidates(g: &dyn GraphRead, pos: PosId, line: usize) -> Vec<Candidate> {
+    if line > PV_VERIFY_MAX_LINES {
+        let lines = verify_lines(g, pos);
+        return lines
+            .get(line - 1)
+            .and_then(|l| Some((l, l.get("pv").and_then(Value::as_array).filter(|p| !p.is_empty())?)))
+            .map(|(l, pv)| Candidate { number: line, pv: pv.clone(), from_tree: false, max_plies: line_plies(line_depth(l)) })
+            .into_iter()
+            .collect();
+    }
+    let mut out = verify_candidates(g, pos);
+    if line != 0 {
+        out.retain(|c| c.number == line);
+    }
+    out
+}
+
 /// MPV-6.2 `_verify_step(node, spine, trust_own)`: the move from `node` and
 /// the line left below it.  `own` is the node's current line (read only
 /// when `trust_own`).
@@ -199,7 +219,7 @@ impl PreparedWalk {
 pub fn prepare_walk(g: &dyn GraphRead, pos: PosId, line: usize) -> Result<PreparedWalk, RulesError> {
     let mut w = PreparedWalk::default();
     let Some(root_fen) = g.fen(pos) else { return Ok(w) };
-    for c in verify_candidates(g, pos).into_iter().filter(|c| line == 0 || c.number == line) {
+    for c in chosen_candidates(g, pos, line) {
         let mut fen = root_fen.clone();
         let mut spine = c.pv.clone();
         for _ in 0..PV_VERIFY_MAX_PLIES {
@@ -351,12 +371,9 @@ pub fn enqueue_pv_verification(
     route: &str,
     line: usize,
 ) -> Result<VerifyOutcome, RulesError> {
-    let mut candidates = verify_candidates(&*g, pos);
-    if line != 0 {
-        candidates.retain(|c| c.number == line);
-        if candidates.is_empty() {
-            return Ok(VerifyOutcome { line, unknown_line: true, ..VerifyOutcome::default() });
-        }
+    let candidates = chosen_candidates(&*g, pos, line);
+    if line != 0 && candidates.is_empty() {
+        return Ok(VerifyOutcome { line, unknown_line: true, ..VerifyOutcome::default() });
     }
     let (mut covered, mut walked, mut tried) = (0, 0, 0);
     for c in &candidates {

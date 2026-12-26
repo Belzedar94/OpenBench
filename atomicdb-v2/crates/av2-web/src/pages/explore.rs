@@ -864,6 +864,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             unexplored: e.request.unexplored_count,
             pv_verify: !e.request.pv_verify_lines.is_empty(),
             pv_lines: e.request.pv_verify_lines.clone(),
+            pv_losses: e.request.pv_verify_losses.clone(),
             live: e.live.as_ref().map(|l| (l.text.clone(), l.chip.clone())),
             depth: viewer.and_then(|v| super::viewer::depth_props(&v.v, open, e.request.subtree_cap)),
             unexplored_only: offer == RequestOffer::UnexploredOnly,

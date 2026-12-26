@@ -3869,6 +3869,8 @@ html[data-board="custom"] cg-board {
 :root[data-hidecols~="state"] .movecols table tr > :nth-child(3),
 :root[data-hidecols~="pn"] .movecols table tr > :nth-child(5),
 :root[data-hidecols~="depth"] .movecols table tr > :nth-child(6) { display: none; }
+.settings-cp { display: inline-flex; align-items: center; gap: .3rem; }
+.settings-cp input { width: 3.6rem; }
 .settings-cols { display: flex; flex-wrap: wrap; gap: .2rem .9rem; }
 .settings-cols label { display: inline-flex; align-items: center; gap: .3rem; cursor: pointer; }
 

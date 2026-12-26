@@ -568,12 +568,23 @@ fn a_chosen_line_does_not_fall_through_to_the_next_one() {
     assert!(bought(&g, &env).is_empty());
 }
 
-/// test_pv_verify.py::ChosenLineTests::test_a_line_the_walk_does_not_offer_buys_nothing
+/// The page lists every engine line, so a line past the three that a click
+/// without a number falls through can be picked too (v1 answered that the
+/// line was gone).
 #[test]
-fn a_line_the_walk_does_not_offer_buys_nothing() {
+fn a_line_past_the_third_can_be_picked() {
     assert_eq!(SHOWCASE.len(), av2_landing::verify::PV_VERIFY_MAX_LINES + 1);
     let (mut g, root, mut env) = showcase();
     let out = verify(&mut g, &mut env, root, "", 4);
+    assert_eq!((out.queued, out.line, out.from_tree), (4, 4, false));
+    assert_eq!(bought(&g, &env), vec![4]);
+}
+
+/// test_pv_verify.py::ChosenLineTests::test_a_line_the_walk_does_not_offer_buys_nothing
+#[test]
+fn a_line_the_walk_does_not_offer_buys_nothing() {
+    let (mut g, root, mut env) = showcase();
+    let out = verify(&mut g, &mut env, root, "", SHOWCASE.len() + 1);
     assert_eq!(out.queued, 0);
     assert!(out.unknown_line);
     assert_eq!(all_live(&env, &g), 0);

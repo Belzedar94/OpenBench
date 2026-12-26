@@ -316,6 +316,14 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
           </div>
         </fieldset>
+        <fieldset class="settings-row" title="What one click on Verify PV checks: one line, or every engine line that is at most this many centipawns behind the best one (50 centipawns = 0.50 pawns)">
+          <legend>Verify PV</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-pvwithin" value="one" checked><span>One line</span></label>
+            <label><input type="radio" name="settings-pvwithin" value="close"><span>Within</span></label>
+          </div>
+          <label class="settings-cp"><input type="number" id="settings-pvwithin-cp" min="0" max="1000" step="5" value="50" aria-label="Centipawns behind the best line"> cp</label>
+        </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
@@ -522,6 +530,32 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       }
     });
   });
+  // How many lines one "Verify PV" click checks.
+  (function () {
+    var cp = document.getElementById("settings-pvwithin-cp");
+    var pick = document.querySelectorAll('input[name="settings-pvwithin"]');
+    if (!cp || !pick.length) return;
+    var kept = null;
+    try { kept = window.localStorage.getItem("atomicdb-pvwithin"); } catch (_error) {}
+    if (kept !== null && /^\d{1,4}$/.test(kept)) cp.value = kept;
+    else kept = null;
+    Array.prototype.forEach.call(pick, function (input) {
+      input.checked = input.value === (kept === null ? "one" : "close");
+      input.addEventListener("change", save);
+    });
+    cp.addEventListener("change", save);
+    function save() {
+      var close = Array.prototype.some.call(pick, function (i) { return i.checked && i.value === "close"; });
+      var n = Math.min(1000, Math.max(0, Math.round(Number(cp.value)) || 0));
+      cp.value = n;
+      try {
+        if (close) window.localStorage.setItem("atomicdb-pvwithin", String(n));
+        else window.localStorage.removeItem("atomicdb-pvwithin");
+      } catch (_error) {}
+      // The button names its number of lines when the page loads.
+      if (document.getElementById("pvbtn")) window.location.reload();
+    }
+  })();
   // The explorer's proof column: pn / dn (default) or the display-only
   // estimate of the proof work left ("entropy").
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
@@ -891,6 +925,10 @@ mod tests {
         // unless the browser says so.
         assert!(page.contains(r#"name="settings-ticks" value="open" checked"#));
         assert!(page.contains(r#"localStorage.getItem("atomicdb-ticks") === "always""#));
+        // seaside_cliff, 11-Dec-2026: one click on "Verify PV" for every
+        // line close to the best, off unless the browser says so.
+        assert!(page.contains(r#"name="settings-pvwithin" value="one" checked"#));
+        assert!(page.contains(r#"window.localStorage.setItem("atomicdb-pvwithin", String(n))"#));
     }
 
     /// The start position's key, as the store computes it.
