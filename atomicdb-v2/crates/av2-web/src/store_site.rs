@@ -1251,6 +1251,7 @@ impl SiteRead for StoreSite {
                 Some((i as u32 + 1, san(&raw.fen, first)))
             })
             .collect();
+        let pv_verify_losses = crate::read::line_losses(analysis.iter().filter(|l| !l.prior).map(|l| l.raw.as_str()));
         let discreet = self.discreet_set();
         let live = self
             .queue_read(|q| {
@@ -1337,6 +1338,7 @@ impl SiteRead for StoreSite {
                 subtree_cap: SUBTREE_CAP,
                 unexplored_count,
                 pv_verify_lines,
+                pv_verify_losses,
             },
             live,
             rows,

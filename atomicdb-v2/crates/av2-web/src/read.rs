@@ -150,6 +150,27 @@ impl PositionView {
     }
 }
 
+/// The score of one engine line (a `multipv` info string) for the side to
+/// move, in centipawns; a mate counts beyond every eval, the shorter the more.
+fn line_score(raw: &str) -> Option<i64> {
+    let mut words = raw.split(" score ").nth(1)?.split(' ');
+    let kind = words.next()?;
+    let n: i64 = words.next()?.parse().ok()?;
+    match kind {
+        "cp" => Some(n),
+        "mate" => Some(if n > 0 { 1_000_000 - n } else { -1_000_000 - n }),
+        _ => None,
+    }
+}
+
+/// `(number, centipawns behind the first line)` of a position's current
+/// engine lines, numbered as [`RequestState::pv_verify_lines`].
+pub fn line_losses<'a>(raws: impl Iterator<Item = &'a str>) -> Vec<(u32, i64)> {
+    let scores: Vec<Option<i64>> = raws.map(line_score).collect();
+    let Some(Some(best)) = scores.first().copied() else { return vec![] };
+    scores.iter().enumerate().filter_map(|(i, s)| Some((i as u32 + 1, (best - (*s)?).max(0)))).collect()
+}
+
 /// What a request on a position would buy (v1 `ingest.request_ladder_state`
 /// and the explorer's request row).
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -165,6 +186,10 @@ pub struct RequestState {
     pub unexplored_count: u32,
     /// v1 `_pv_verify_lines`: `(index, label)` candidates of "Verify PV".
     pub pv_verify_lines: Vec<(u32, String)>,
+    /// What each of those lines gives away against the first one, in
+    /// centipawns for the side to move ([`line_losses`]).
+    #[serde(default)]
+    pub pv_verify_losses: Vec<(u32, i64)>,
 }
 
 /// The live request of a position (v1 `live_request.context` /
@@ -1366,5 +1391,24 @@ pub trait SiteRead: Send + Sync {
     /// for an empty route (v1 reads `''` as no route).  Default: `None`.
     fn validated_play(&self, _key: &str, _raw: &str) -> Option<Vec<String>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_losses;
+
+    #[test]
+    fn a_line_is_measured_against_the_first_one() {
+        let info = |n: u32, score: &str| format!("info depth 30 multipv {n} score {score} nodes 9 pv e2e4");
+        let losses = |s: &[&str]| {
+            let raws: Vec<String> = s.iter().enumerate().map(|(i, s)| info(i as u32 + 1, s)).collect();
+            line_losses(raws.iter().map(String::as_str))
+        };
+        assert_eq!(losses(&["cp -731", "cp -743", "cp -1409"]), [(1, 0), (2, 12), (3, 678)]);
+        assert_eq!(losses(&["mate 5", "mate 9", "cp 1200"])[..2], [(1, 0), (2, 4)], "a longer mate is close");
+        assert!(losses(&["mate 5", "cp 1200"])[1].1 > 1000, "an eval is never close to a mate");
+        assert!(losses(&["cp -731", "mate -2"])[1].1 > 1000, "nor is a lost line to an eval");
+        assert_eq!(line_losses(["no score here"].into_iter()), []);
     }
 }
