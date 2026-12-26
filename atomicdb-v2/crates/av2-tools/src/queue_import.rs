@@ -354,6 +354,7 @@ pub fn build(
             let pref = Pref {
                 lifo_queue: r.b("lifo_queue"),
                 serve_order,
+                mine_before_shared: false,
                 serve_for: av2_queue::parse_serve_for(r.s("serve_for")),
                 serve_campaign: r.opt_i("serve_campaign")?,
             };

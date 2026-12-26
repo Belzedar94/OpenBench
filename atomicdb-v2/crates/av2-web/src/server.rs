@@ -903,7 +903,7 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
     let multi = form_multi(&body);
     let last = |k: &str| multi.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let mut prefs = crate::write::PrefsChange::default();
-    let order = last("serve_order").filter(|o| ["own", "queue", "others"].contains(&o.as_str()));
+    let order = last("serve_order").filter(|o| ["own", "mine", "queue", "others"].contains(&o.as_str()));
     prefs.serve_order = match (order, last("serve")) {
         (Some(o), _) => Some(o),
         (None, Some(v)) => Some(if v == "1" { "others".into() } else { "own".into() }),
@@ -2258,6 +2258,9 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
         let log = w.log.lock().unwrap().join("\n");
         assert!(log.contains("Discreet { account: \"belzedar\", discreet: true }"), "{log}");
+        // The order jean_heibig asked for, 26-Dec-2026.
+        post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}&serve_order=mine"), &ok).await;
+        assert!(w.log.lock().unwrap().join("\n").contains("serve_order: Some(\"mine\")"));
         post_form(&app, "/atomicdb/notifications/settings/", &format!("csrfmiddlewaretoken={tok}&discreet=0"), &ok).await;
         let log = w.log.lock().unwrap().join("\n");
         assert!(log.contains("Discreet { account: \"belzedar\", discreet: false }"), "{log}");

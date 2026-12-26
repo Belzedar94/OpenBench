@@ -21,6 +21,7 @@ pub fn serve_order_name(order: &str) -> &'static str {
     match order {
         "queue" => "Queue order",
         "others" => "Others first",
+        "mine" => "Mine, then shared",
         _ => "Mine first",
     }
 }
@@ -240,13 +241,14 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <p class="acct-hint acct-intro">"The order among people's requests. "<a href=DOCS>"How each choice works"</a></p>
                     <div class="serve-order-choices">
                         <label title="Your requests and the accounts you share with, then everyone else's"><input type="radio" name="serve_order" value="own" checked={order == "own"}/><span>"Mine first"</span></label>" "
+                        <label title="Your requests, then the accounts you share with, then everyone else's"><input type="radio" name="serve_order" value="mine" checked={order == "mine"}/><span>"Mine, then shared"</span></label>" "
                         <label title="The shared queue as everyone sees it. Yours wait their turn and the share list is not used"><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
                         <label title="The accounts you share with, then everyone else's, yours last"><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
                     </div>
                     <p class="serve-for"><label for="serve-for">"Share my workers with"</label>" "
                         <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
                             autocomplete="off" spellcheck="false" list="acct-names" data-names="" aria-describedby="serve-for-hint"/></p>
-                    <p class="acct-hint" id="serve-for-hint">"Their requests count like yours. "<code>"anonymous"</code>": requests made without an account."</p>
+                    <p class="acct-hint" id="serve-for-hint">"With Mine first their requests count like yours. With Mine, then shared they get a machine only when none of yours waits. "<code>"anonymous"</code>": requests made without an account."</p>
                     <p class="serve-campaign" title="When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work"><label for="serve-campaign">"With no request to take, explore"</label>" "
                         <select id="serve-campaign" name="serve_campaign">
                             <option value="0">"No campaign"</option>

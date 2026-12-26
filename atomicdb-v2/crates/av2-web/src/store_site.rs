@@ -1879,6 +1879,7 @@ impl SiteRead for StoreSite {
             serve_order: match pref.serve_order {
                 av2_queue::ServeOrder::Queue => "queue".into(),
                 av2_queue::ServeOrder::Others => "others".into(),
+                av2_queue::ServeOrder::Own if pref.mine_before_shared => "mine".into(),
                 av2_queue::ServeOrder::Own => "own".into(),
             },
             serve_for: pref.serve_for.join(", "),
