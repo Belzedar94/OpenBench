@@ -165,13 +165,93 @@ impl Host for Rehearsal {
     }
 }
 
+/// `--events FILE`: every accepted proof in turn, read from the store, on one
+/// overlay, as the job would write them.  Then every old position it wrote is
+/// compared with the store.
+fn all(db: &str, events: &str, job: &pp::ProofPositions) {
+    let maps = Maps::open_read_only(&std::path::Path::new(db).join("graph")).expect("the store");
+    let base = View::new(&maps).len();
+    let list = std::fs::read_to_string(events).expect("the events");
+    let accepted = list.lines().map(|l| {
+        let v: Value = serde_json::from_str(l).expect("an event");
+        LoggedEvent { id: v["id"].as_i64().expect("an id"), ts: 0, payload: v["payload"].clone() }
+    });
+    let g = Overlay {
+        maps,
+        base,
+        cores: HashMap::new(),
+        exts: HashMap::new(),
+        kids: HashMap::new(),
+        parents: HashMap::new(),
+        fens: Vec::new(),
+        by_key: HashMap::new(),
+        proof: Vec::new(),
+    };
+    let h = Rehearsal {
+        state: Mutex::new((g, PipelineRules::with_defaults(PosId(0)))),
+        accepted: accepted.collect(),
+        took: Mutex::default(),
+        receipts: Mutex::default(),
+        closed: Mutex::default(),
+    };
+    let t = Instant::now();
+    let r = job.run(&Ctx { host: &h, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() });
+    let total = t.elapsed().as_secs_f64();
+    let mut ms = h.took.into_inner().unwrap();
+    ms.sort_by(f64::total_cmp);
+    let at = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0).round();
+    let receipts = h.receipts.into_inner().unwrap();
+    let done: Vec<&Value> = receipts.iter().filter(|v| v.get("accepted").is_some()).collect();
+    let sum = |k: &str| done.iter().filter_map(|v| v[k].as_u64()).sum::<u64>();
+    let bad: Vec<&&Value> = done.iter().filter(|v| v.get("error").is_some() || v["conflicts"].as_u64() > Some(0)).take(20).collect();
+    let g = h.state.into_inner().unwrap().0;
+    // What may never happen to a position that was in the tree.
+    let (mut same, mut solved, mut flipped, mut reopened, mut longer, mut shorter) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut odd = Vec::new();
+    for (id, new) in g.cores.iter().filter(|(k, _)| **k < base) {
+        let old = View::new(&g.maps).core(PosId(*id));
+        let was = odd.len();
+        if old.is_open() {
+            if new.is_open() { same += 1 } else { solved += 1 }
+        } else if new.is_open() {
+            reopened += 1;
+            odd.push(*id);
+        } else if new.status() != old.status() {
+            flipped += 1;
+            odd.push(*id);
+        } else {
+            match (old.mate(), new.mate()) {
+                (Some(a), Some(b)) if b > a => {
+                    longer += 1;
+                    odd.push(*id);
+                }
+                (Some(a), Some(b)) if b < a => shorter += 1,
+                (None, Some(_)) => shorter += 1,
+                _ => same += 1,
+            }
+        }
+        if odd.len() > was && was < 12 {
+            println!("ODD {:?} {:?} {:?} -> {:?} {:?}", View::new(&g.maps).fen(PosId(*id)), old.status(), old.mate(), new.status(), new.mate());
+        }
+    }
+    println!(
+        "{}",
+        json!({"result": r.as_ref().err(), "events": h.accepted.len(), "receipts": done.len(), "bad": bad, "positions": sum("positions"),
+            "created": sum("created"), "closed": sum("closed"), "improved": sum("improved"), "conflicts": sum("conflicts"),
+            "total_s": total, "inputs": ms.len(), "writer_s": ms.iter().sum::<f64>() / 1e3, "ms_p50": at(0.5), "ms_p99": at(0.99), "ms_max": at(1.0),
+            "old_rows": {"solved": solved, "shorter": shorter, "same": same, "longer": longer, "flipped": flipped, "reopened": reopened},
+            "new_rows": g.fens.len(), "fen_bytes": g.fens.iter().flatten().map(String::len).sum::<usize>(), "edges": g.kids.values().map(Vec::len).sum::<usize>()})
+    );
+}
+
 fn main() {
-    let (mut db, mut cfg, mut tb, mut files) = (String::new(), pp::Config::default(), None, Vec::new());
+    let (mut db, mut cfg, mut tb, mut files, mut events) = (String::new(), pp::Config::default(), None, Vec::new(), String::new());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value");
         match a.as_str() {
             "--db" => db = v(),
+            "--events" => events = v(),
             "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
             "--most" => cfg.most = v().parse().expect("--most N"),
             "--part" => cfg.part = v().parse().expect("--part N"),
@@ -180,6 +260,9 @@ fn main() {
         }
     }
     let job = pp::ProofPositions::new(cfg, tb);
+    if !events.is_empty() {
+        return all(&db, &events, &job);
+    }
     for f in files {
         let maps = Maps::open_read_only(&std::path::Path::new(&db).join("graph")).expect("the store");
         let base = View::new(&maps).len();
