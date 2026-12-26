@@ -158,6 +158,40 @@ fn an_accepted_proof_seeds_and_closes_its_position() {
     w.finish();
 }
 
+/// belzedar_, 26-Dec-2026: the operator's files go through the same check.
+#[test]
+fn the_operator_s_files_are_checked_like_an_upload() {
+    let Some(bin) = std::env::var("AV2_PROVARI_BIN").ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: AV2_PROVARI_BIN is not set");
+        return;
+    };
+    let w = world();
+    let mut checker = Checker::new(PathBuf::from(&bin), &file_sha256(bin.as_ref()).unwrap(), Sandbox::None).unwrap();
+    checker.work_dir = w.dir.path().to_path_buf();
+    let door = ProvariDoor::new(checker);
+    let dir = w.dir.path().join("proof-files");
+    std::fs::create_dir(&dir).unwrap();
+    let mut bad = proof();
+    let at = bad.len() / 2;
+    bad[at] ^= 0x5a;
+    for (name, bytes) in [("good", proof()), ("bad", bad)] {
+        std::fs::write(dir.join(format!("{name}.pvr")), bytes).unwrap();
+        std::fs::write(dir.join(format!("{name}.fen")), format!("{FEN}\n")).unwrap();
+    }
+    let run = |q: &str| api::proof::admin_files(&door, &w.svc, &dir, q, 1_000);
+    for (q, code) in [("", 400), ("file=", 400), ("file=sub/good", 400), ("file=good.pvr", 400), ("file=none", 404)] {
+        assert_eq!(run(q).unwrap_err().0, code, "{q}");
+    }
+    let id = || w.st.reader.read(|g| g.lookup(&Key::of_canonical_fen(&av2_chess::canonical_fen(FEN)).fingerprint()));
+    assert_eq!(run("file=bad").unwrap()["status"], "rejected");
+    assert!(id().is_none(), "a rejected file changes nothing");
+    let v = run("file=good").unwrap();
+    assert_eq!((v["status"].as_str(), v["outcome"].as_str(), v["mate_in"].as_i64()), (Some("accepted"), Some("closed"), Some(31)), "{v}");
+    assert_eq!(w.st.reader.read(|g| g.core(id().unwrap()).proof()), Proof::Provari);
+    assert_eq!(run("file=good").unwrap()["outcome"], "unchanged");
+    w.finish();
+}
+
 /// math_god, 25-Dec-2026: `GET api/proof` gives the stored file back, by key
 /// or by FEN, without an account; the proof that decided the position goes
 /// before a later one that changed nothing.

@@ -107,6 +107,7 @@ connection, at most 16 at once):
 | `POST /admin/trust-add?username=NAME[&note=TEXT]` | adds NAME to the trusted accounts (REV-2.1, the closure trust gate); loopback peers only; see below |
 | `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
 | `POST /admin/reland-lost?since_ms=A&until_ms=B[&limit=N][&apply=1]` | lists (dry run) or re-lands COMPLETED results that never landed; loopback peers only; needs `--meta`; section 3.3 |
+| `POST /admin/proof-file?file=NAME` | checks `NAME.pvr` for the position in `NAME.fen` (both in `proof-files/`, next to the store) and applies it as an upload by `AtomicDB`; loopback peers only; needs `AV2_PROVARI=1` |
 
 ### 3.1 The trusted accounts
 
