@@ -39,7 +39,7 @@ fn a_fresh_request_buys_the_first_rung() {
     let p = h.pos();
     assert_eq!(h.request("alice", p, |_| {}).status, "queued");
     let t = live(&h, p);
-    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B128, 5, 0, "alice"));
+    assert_eq!((t.source, t.budget, t.multipv, t.generation, t.requested_by.as_str()), (Source::User, B64, 5, 0, "alice"));
     assert_eq!(t.requested_at, Some(h.now));
 }
 
@@ -76,11 +76,11 @@ fn folded_rows_keep_the_ladder_in_the_ext_record() {
     h.advance(2 * HOUR);
     let a = h.apply(Input::Tick { now: h.now });
     assert_eq!(a.output, Output::Tick { recycled_solves: 0, pruned: 1 });
-    assert_eq!(a.ladder, vec![(p, av2_queue::Ladder { bought: Some(B128), searched: Some(B128) })]);
+    assert_eq!(a.ladder, vec![(p, av2_queue::Ladder { bought: Some(B64), searched: Some(B64) })]);
     assert!(h.q.task(id).is_none());
-    assert_eq!(h.q.completed_max_budget(p, &h.env), Some(B128));
+    assert_eq!(h.q.completed_max_budget(p, &h.env), Some(B64));
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
-    assert_eq!(live(&h, p).budget, B512);
+    assert_eq!(live(&h, p).budget, B128);
     // The ext encoding floors to 1,000 nodes and gives the rungs back exactly.
     let mut e = av2_model::Ext::default();
     av2_queue::Ladder { bought: Some(128_000_999), searched: None }.store_in(&mut e);
@@ -266,14 +266,14 @@ fn short_mate_clamp_on_requests() {
     h.advance(2 * HOUR);
     h.request("a", p, |_| {});
     let t = live(&h, p);
-    assert_eq!((t.budget, t.multipv), (B128, 5), "the ladder recovers control once the check ran");
+    assert_eq!((t.budget, t.multipv), (B64, 5), "the ladder recovers control once the check ran");
 
     let mut h = H::new();
     let p = h.pos();
     h.env.info(p).eval_cp = Some(9500);
     h.request("a", p, |_| {});
     let t = live(&h, p);
-    assert_eq!((t.budget, t.multipv), (B128, 5));
+    assert_eq!((t.budget, t.multipv), (B64, 5));
 }
 
 /// test_queue_control.py::AbsorptionStillWorksTests::test_a_delivered_search_still_to_be_applied_is_not_a_dead_row
@@ -315,10 +315,10 @@ fn only_if_missing() {
     h.advance(2 * HOUR);
     let o = h.request("a", p, |r| r.only_if_missing = true);
     assert_eq!(o.status, "already-analyzed");
-    assert_eq!(o.detail["completed_budget"], serde_json::json!(B128));
+    assert_eq!(o.detail["completed_budget"], serde_json::json!(B64));
     // The plain call climbs.
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
-    assert_eq!(live(&h, p).budget, B512);
+    assert_eq!(live(&h, p).budget, B128);
 
     // A rung bought but never searched: the floor, not above it.
     let mut h = H::new();
@@ -328,7 +328,7 @@ fn only_if_missing() {
     });
     let p = h.t(id).pos;
     assert_eq!(h.request("a", p, |r| r.only_if_missing = true).status, "queued");
-    assert_eq!(h.t(id).budget, B128);
+    assert_eq!(h.t(id).budget, B64);
     // ...and a target above what ran brings it back at the target.
     let mut h = H::new();
     let id = h.row(B128, |t| {
@@ -365,7 +365,7 @@ fn requests_on_a_leased_row() {
     h.lease("w", "m");
     assert_eq!(h.request("a", p, |_| {}).status, "queued");
     let f = h.q.live_tasks_of(p).into_iter().find(|t| t.state == TState::Pending).unwrap().clone();
-    assert_eq!((f.generation, f.budget, f.source), (1, B128, Source::User));
+    assert_eq!((f.generation, f.budget, f.source), (1, B64, Source::User));
     assert_eq!(h.t(id).state, TState::Leased);
     // A second, deeper click raises the follow-up.
     h.request("a", p, |r| {
@@ -438,14 +438,14 @@ fn withdraw_and_undo() {
     assert_eq!(h.t(id).state, TState::Cancelled);
     assert_eq!(h.lease("w", "m"), None, "a cancelled row is never served");
     assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: id }), "restored");
-    assert_eq!((h.t(id).state, h.t(id).budget, h.t(id).completed), (TState::Pending, B128, None));
+    assert_eq!((h.t(id).state, h.t(id).budget, h.t(id).completed), (TState::Pending, B64, None));
     assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: id }), "nothing-to-undo");
     // Withdraw then ask again: the same row comes back (the ladder does not advance).
     h.status(Input::Withdraw { now: h.now, account: "a".into(), task: id });
     h.advance(2 * HOUR);
     assert_eq!(h.request("c", p, |_| {}).status, "queued");
     let t = h.t(id);
-    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "c", B128));
+    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "c", B64));
     // Undo is refused once the position has a verdict.
     h.status(Input::Withdraw { now: h.now, account: "c".into(), task: id });
     h.env.close(p, Status::WhiteWin);
@@ -491,7 +491,7 @@ fn a_revived_row_is_the_request_made_now() {
     h.advance(2 * HOUR);
     h.request("a", p, |_| {});
     let t = h.t(id);
-    assert_eq!((t.budget, t.background), (B128, false));
+    assert_eq!((t.budget, t.background), (B64, false));
     h.status(Input::Withdraw { now: h.now, account: "a".into(), task: id });
     h.advance(2 * HOUR);
     h.request("a", p, |r| r.budget_floor = Some(B512));
@@ -1019,7 +1019,7 @@ fn unexplored_children_button() {
     };
     assert_eq!(bulk(&mut h), 2);
     let a = live(&h, 50);
-    assert_eq!((a.budget, a.multipv, a.route.as_str(), a.source), (B128, 5, "a2a3,e2e4", Source::User));
+    assert_eq!((a.budget, a.multipv, a.route.as_str(), a.source), (B64, 5, "a2a3,e2e4", Source::User));
     let b = live(&h, 51);
     assert_eq!((b.budget, b.multipv), (3 * MATE_CLAMP_NODES_PER_PLY, 1));
     assert!(h.q.live_tasks_of(52).is_empty());
@@ -1045,7 +1045,7 @@ fn bulk_children_withdrawn_and_demotion() {
         children: None,
     });
     let t = h.t(id);
-    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "wolfram", B128));
+    assert_eq!((t.state, t.requested_by.as_str(), t.budget), (TState::Pending, "wolfram", B64));
     h.apply(Input::BulkChildren {
         now: h.now,
         account: String::new(),

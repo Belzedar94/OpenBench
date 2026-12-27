@@ -157,8 +157,8 @@ v2 keeps nginx in front with this configuration; only the upstream of
 - Keys are `sha256(canonical FEN)` in lower-case hex (64 characters). The
   canonical FEN has the counters set to `0 1` and keeps an en-passant square
   only when the capture is executable.
-- Request budgets: the ladder `128000000`, `512000000`, `2000000000`; the
-  subtree stop `10000000000` (up to `78` searches of `128000000` below the
+- Request budgets: the ladder `64000000`, `128000000`, `512000000`, `2000000000`; the
+  subtree stop `10000000000` (up to `78` searches of `64000000` below the
   position).
 
 ### 1.6 Public FEN parsing (every endpoint that takes `fen`)
@@ -374,7 +374,7 @@ not by Django: v2 does not serve them and they do not move.
 
 | Path | What the worker does with it |
 |---|---|
-| `GET /atomicdb/engines/manifest.json` | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
+| `GET /atomicdb/engines/manifest-2.json` (workers from build 2026122701) and `manifest.json` (older ones) | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
 | `GET /atomicdb/engines/<file>` | downloaded and sha256-verified before use |
 | `GET /atomicdb/engines/atomicdb_worker.py?current_build=<build>&_=<epoch>` | the auto-update: HTTPS only, no redirects (3xx is an error), `Content-Encoding` must be identity, `Content-Length` checked, the source is parsed with `ast` and must declare `ATOMICDB_WORKER_UPDATE_PROTOCOL` and a larger `ATOMICDB_WORKER_BUILD`. The query string defeats caches and is ignored by nginx. |
 | `GET /atomicdb/engines/syzygy-345/manifest.json` and the files it lists | `{"set": "atomic-syzygy-345", "files": [{"name", "bytes", "sha256"}]}` |
@@ -581,7 +581,7 @@ default, or `normal`), `moves` (UCI line from the start, a label).
 
 Refusals, `{"status": "refused", "reason": str}`: 405 `POST only`; 403
 `bad credentials`; 400 the FEN sentence of 1.6; 400
-`budget must be one of the ladder rungs (128000000, 512000000, 2000000000) or 10000000000, which queues up to 78 searches of 128000000 below the position`;
+`budget must be one of the ladder rungs (64000000, 128000000, 512000000, 2000000000) or 10000000000, which queues up to 78 searches of 64000000 below the position`;
 400 `priority must be low (the default) or normal`; 400
 `budget 10000000000 queues searches below the position, and only_if_missing asks about the position itself: send one or the other`;
 503 `server busy, retry` with `Retry-After: 2` (a SQLite lock; not

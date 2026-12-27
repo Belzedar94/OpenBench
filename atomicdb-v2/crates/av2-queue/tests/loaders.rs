@@ -947,7 +947,7 @@ fn held_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState
 }
 
 /// The list: where Black lost least first, then the positions nobody
-/// searched; a batch takes it in that order, as plain first searches at 128M.
+/// searched; a batch takes it in that order, as plain first searches at 64M.
 #[test]
 fn the_held_list_offers_the_replies_that_free_an_eval() {
     let t = held_tree();
@@ -967,7 +967,7 @@ fn the_held_list_offers_the_replies_that_free_an_eval() {
     let tasks: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
     let order = [&t.near[..], &t.far[..], &[t.new]].concat();
     assert_eq!(tasks.iter().map(|t| t.pos).collect::<Vec<_>>(), order);
-    assert!(tasks.iter().all(|t| t.budget == B128 && t.arm == HELD_REPLIES_ARM && t.source == Source::User));
+    assert!(tasks.iter().all(|t| t.budget == B64 && t.arm == HELD_REPLIES_ARM && t.source == Source::User));
     h.q.check_invariants().unwrap();
     // The next walk waits for its hour.
     assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_walked, 0);

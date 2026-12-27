@@ -39,7 +39,7 @@ pub use live::{CatalogueEntry, Census, PriorityTop, ReachRow, catalogue_entries,
 pub type Priority = Arc<dyn av2_queue::StoredPriority + Send + Sync>;
 
 /// v1 `ingest.REQUEST_LADDER`.
-const LADDER: [u64; 4] = [128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
+const LADDER: [u64; 5] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
 /// v1 `ingest.SUBTREE_TASK_CAP`.
 const SUBTREE_CAP: u32 = 78;
 /// v1 reads at most eight parents for the transpositions toggle.
@@ -1363,7 +1363,7 @@ impl SiteRead for StoreSite {
                 .map(|(_, uci, _, fen)| ParentLink { key: Key::of_canonical_fen(fen).to_hex(), san: san(fen, uci), uci: uci.clone() })
                 .collect(),
             request: RequestState {
-                due_label: next.map(budget_label).unwrap_or_else(|| "128M".into()),
+                due_label: next.map(budget_label).unwrap_or_else(|| budget_label(LADDER[0])),
                 frontier_exhausted: next.is_none(),
                 subtree_cap: SUBTREE_CAP,
                 unexplored_count,
@@ -1944,7 +1944,7 @@ impl SiteRead for StoreSite {
                 let completed_max = q.completed_max_budget(id.0, &ExtLadder(&ext));
                 // v1 `request_ladder_state`: the first rung above what this
                 // position completed.
-                let due = LADDER[..3].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[2]);
+                let due = LADDER[..4].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[3]);
                 // The cheap lookup first (the position's live rows, an index
                 // read): the place is only looked up when the visitor has a
                 // waiting request here, and then from the shared cache (one

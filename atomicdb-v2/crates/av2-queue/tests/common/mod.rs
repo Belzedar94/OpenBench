@@ -10,6 +10,8 @@ use av2_queue::consts::*;
 use av2_queue::*;
 
 pub const T0: Ms = 1_800_000_000_000;
+/// The first search of a position (`FIRST_SEARCH_NODES`).
+pub const B64: u64 = 64_000_000;
 pub const B128: u64 = 128_000_000;
 pub const B512: u64 = 512_000_000;
 pub const B2: u64 = 2_000_000_000;

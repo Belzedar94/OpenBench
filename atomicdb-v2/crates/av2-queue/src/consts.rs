@@ -97,19 +97,30 @@ pub const QUEUE_FULL_RETRY_AFTER_SECONDS: u32 = 300;
 
 // ------------------------------------------------------------ budgets (PRI-5)
 
-/// `ingest.BUDGET_LADDER` (PRI-5.1).
-pub const BUDGET_LADDER: [u64; 5] = [8_000_000, 32_000_000, 128_000_000, 512_000_000, 2_000_000_000];
+/// The first search of a position.  128M in v1 and until 27-Dec-2026: the
+/// net the community chose then takes nearly twice as long per node, and
+/// 64M picks the same moves (poll in #polls).  What searches a position
+/// AGAIN keeps its size.
+pub const FIRST_SEARCH_NODES: u64 = 64_000_000;
+/// `ingest.BUDGET_LADDER` (PRI-5.1), with the first search above.
+pub const BUDGET_LADDER: [u64; 6] = [8_000_000, 32_000_000, FIRST_SEARCH_NODES, 128_000_000, 512_000_000, 2_000_000_000];
+/// The automatic budget by visits (PRI-5.3).  [`crate::budget::past_searched`]
+/// takes a second search past a first one of the same size.
+pub const VISIT_LADDER: [u64; 5] = [8_000_000, 32_000_000, FIRST_SEARCH_NODES, 512_000_000, 2_000_000_000];
 /// `ingest.REQUEST_BUDGET_LADDER` (PRI-5.2).
-pub const REQUEST_BUDGET_LADDER: [u64; 3] = [128_000_000, 512_000_000, 2_000_000_000];
+pub const REQUEST_BUDGET_LADDER: [u64; 4] = [FIRST_SEARCH_NODES, 128_000_000, 512_000_000, 2_000_000_000];
+/// The rung after which a request goes to the lines below.
+pub const TOP_REQUEST_BUDGET: u64 = REQUEST_BUDGET_LADDER[REQUEST_BUDGET_LADDER.len() - 1];
 /// `ingest.SUBTREE_REQUEST_NODES`: a wire value, never a task budget.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
-pub const SUBTREE_SEARCH_NODES: u64 = 128_000_000;
-pub const SUBTREE_TASK_CAP: u64 = SUBTREE_REQUEST_NODES / SUBTREE_SEARCH_NODES;
+pub const SUBTREE_SEARCH_NODES: u64 = FIRST_SEARCH_NODES;
+/// v1: 10B / 128M.  The same number of searches, which take as long as then.
+pub const SUBTREE_TASK_CAP: u64 = 78;
 pub const NOTIFY_MIN_BUDGET: u64 = REQUEST_BUDGET_LADDER[0];
 /// `ingest.SERVER_PICKED_MIN_NODES` (PRI-5.6).
 pub const SERVER_PICKED_MIN_NODES: u64 = REQUEST_BUDGET_LADDER[0];
 /// `ingest.AUTO_INTERIOR_MAX_NODES` (PRI-5.7).
-pub const AUTO_INTERIOR_MAX_NODES: u64 = 128_000_000;
+pub const AUTO_INTERIOR_MAX_NODES: u64 = FIRST_SEARCH_NODES;
 /// `ingest.DEPTH_BUDGET_THRESHOLD` (PRI-5.5).
 pub const DEPTH_BUDGET_THRESHOLD: u64 = 512_000_000;
 /// `ingest.DEPTH_MULTIPV` (PRI-5.5).

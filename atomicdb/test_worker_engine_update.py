@@ -123,7 +123,7 @@ class _EnginesFolder:
     def get(self, url, **kwargs):
         path = urlparse(url).path
         self.gets.append(path)
-        if path == '/atomicdb/engines/manifest.json':
+        if path == '/atomicdb/engines/manifest-2.json':
             if self.manifest is None or self.manifest_status != 200:
                 return _Response(b'{}', self.manifest_status
                                  if self.manifest_status != 200 else 404)
@@ -364,7 +364,7 @@ class EngineUpdaterTests(_EngineCase):
 
         self.assertEqual(updater.current(), (0, path, provenance))
         self.assertEqual(self.served.gets[before:],
-                         ['/atomicdb/engines/manifest.json'])
+                         ['/atomicdb/engines/manifest-2.json'])
 
     def test_a_new_binary_is_installed_beside_the_running_one_and_offered(self):
         path, provenance = self.provision()

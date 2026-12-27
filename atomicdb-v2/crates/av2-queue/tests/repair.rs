@@ -19,7 +19,7 @@ use av2_queue::*;
 use common::*;
 use serde_json::{Value, json};
 
-const FLOOR: u64 = 128_000_000;
+const FLOOR: u64 = 64_000_000;
 const SEARCHED: u64 = 128_001_500;
 const WIDE: u64 = 128_010_000;
 const REPAIR_128M: u64 = 128_640_000;
@@ -152,7 +152,7 @@ fn shallow_rule_and_repair_budget() {
     assert_eq!(repair_budget(512_002_000, false, false), Some(514_560_000));
     // ::test_the_overbid_keeps_it_on_the_same_rung
     assert!((REPAIR_OVERBID_PER_MILLE as f64 / 1000.0) < RUNG_OVERSHOOT_TOLERANCE);
-    assert_eq!(budget::rung_matching(REPAIR_128M), FLOOR);
+    assert_eq!(budget::rung_matching(REPAIR_128M), 128_000_000);
     // ::test_a_2b_search_is_not_bought_again
     assert_eq!(repair_budget(2_000_010_000, false, false), None);
     // ::test_a_search_reported_past_the_overbid_is_left_alone
