@@ -892,6 +892,10 @@ pub struct Notices {
 pub struct Milestone {
     pub ts: i64,
     pub text: String,
+    /// How the position was solved, in words, and the closure's own name
+    /// for the tooltip (Max, 27-Dec-2026).
+    #[serde(default)]
+    pub how: Option<(String, String)>,
     pub san: Option<String>,
     pub full: Option<String>,
     pub key: Option<String>,

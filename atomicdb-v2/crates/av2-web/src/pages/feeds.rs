@@ -68,22 +68,23 @@ pub fn milestones(events: Vec<Milestone>) -> Page {
             events
                 .iter()
                 .map(|e| {
-                    let line = e.san.clone().map(|san| {
-                        let full = e.full.clone().unwrap_or_default();
-                        view! {
-                            <details class="milestone-line dim">
-                                <summary class="qline" title=full.clone()>{format!("\u{a0}{san}")}</summary>
-                                <span class="milestone-full">{full}</span>
-                            </details>
-                        }
+                    // The line is the link; a position without one says so.
+                    let line = e.key.clone().map(|k| {
+                        let san = e.san.clone().filter(|s| s != "\u{2026}").unwrap_or_else(|| "open the position".into());
+                        view! { <a class="feed-line" href=format!("/atomicdb/explore/{k}/") title=e.full.clone()>{san}</a> }
                     });
-                    let link = e.key.clone().map(|k| view! { " "<a href=format!("/atomicdb/explore/{k}/")>"view"</a> });
-                    view! { <li><span class="t">{md_hm(e.ts)}</span>" "{e.text.clone()}{line}{link}</li> }
+                    let how = e
+                        .how
+                        .clone()
+                        .map(|(words, code)| view! { <span class="feed-how dim" title=format!("closed via {code}")>{words}</span> });
+                    view! {
+                        <li class:feed-plain=e.how.is_none()><span class="t">{md_hm(e.ts)}</span><strong>{e.text.clone()}</strong>{how}{line}</li>
+                    }
                 })
                 .collect_view()
                 .into_any()
         };
-        view! { <h2 style="margin-top:0">"Milestones"</h2><ul class="feed">{items}</ul> }
+        view! { <h2 style="margin-top:0">"Milestones"</h2><ul class="feed feed-results">{items}</ul> }
     });
     Page {
         meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },

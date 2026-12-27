@@ -2499,7 +2499,7 @@ mod tests {
     async fn more_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/milestones/", "Solved: WHITE_WIN via MINIMAX"),
+            ("/atomicdb/milestones/", "<strong>White wins</strong>"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
             ("/atomicdb/proofs/", "No proofs yet."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),

@@ -348,6 +348,13 @@ header nav .navsep {
   header nav .navgroup-ext { flex-basis: 100%; }
 }
 
+/* One row where it all fits (Max, 27-Dec-2026), the links out at the right;
+   where it doesn't, they take a row of their own as before. */
+@media (min-width: 561px) {
+  header nav { justify-content: space-between; }
+  header nav .navgroup-ext { flex-basis: auto; }
+}
+
 header nav a.nav-guide { color: var(--nav-guide); }
 header nav a.nav-openbench { color: var(--nav-openbench); }
 header nav a.nav-discord { color: var(--nav-discord); }
@@ -1153,8 +1160,50 @@ tr:hover td {
   border-radius: 6px;
 }
 
-.atomic-board coords.files {
+/* The board's letters and numbers (Max, 27-Dec-2026): lowercase, in the
+   corners of their squares, inside the board, and dark or light against the
+   square they stand on.  a1 is dark; from Black's side the edge squares
+   change, so the pair swaps. */
+.atomic-board.cg-wrap coords {
+  opacity: 1;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.atomic-board.cg-wrap coords.files {
+  bottom: 1px;
   left: 0;
+  height: auto;
+  text-align: right;
+  text-transform: none;
+}
+
+.atomic-board.cg-wrap coords.files coord {
+  flex: 1 1 0;
+  padding-right: 2px;
+}
+
+.atomic-board.cg-wrap coords.ranks {
+  top: 0;
+  left: 2px;
+}
+
+.atomic-board.cg-wrap coords.ranks coord {
+  flex: 1 1 0;
+  padding-top: 2px;
+  transform: none;
+}
+
+.atomic-board.cg-wrap coords coord:nth-child(odd),
+.atomic-board.cg-wrap coords.black coord:nth-child(even) {
+  color: color-mix(in srgb, var(--sq-l), white 45%);
+}
+
+.atomic-board.cg-wrap coords coord:nth-child(even),
+.atomic-board.cg-wrap coords.black coord:nth-child(odd) {
+  color: color-mix(in srgb, var(--sq-d), black 50%);
 }
 
 .board {
@@ -1649,6 +1698,33 @@ table[aria-labelledby="moves-heading"] td strong {
   margin-right: .6rem;
   color: var(--ink-muted);
   font-size: .8rem;
+}
+
+/* Milestones: the date, the result, how it was found and the line, each at
+   its own edge; the line is the link. */
+.feed-results li {
+  display: grid;
+  grid-template-columns: 6.2rem 5.6rem 7rem minmax(0, 1fr);
+  gap: 0 .6rem;
+  align-items: baseline;
+}
+
+.feed-results .t { margin-right: 0; }
+
+.feed-plain strong { grid-column: 2 / -1; }
+
+.feed-line {
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-results li:hover { background: var(--surface-2); }
+
+@media (max-width: 560px) {
+  .feed-results li { grid-template-columns: 6.2rem auto minmax(0, 1fr); }
+  .feed-line { grid-column: 1 / -1; padding: .25rem 0; }
 }
 
 h2 {

@@ -825,9 +825,9 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
     }
 }
 
-/// v1 `_friendly_events` for one event: `Solved: <status> via <closure>`,
-/// `Campaign <n> SOLVED: <status>` (no line), else the kind; the line of
-/// the payload's `key` labelled (`_line_labels`).
+/// v1 `_friendly_events` for one event, in words: the result and how it was
+/// found, `Campaign <n> solved: <result>` (no line), else the kind; the line
+/// of the payload's `key` labelled (`_line_labels`).
 fn milestone(v: &dyn GraphRead, e: &av2_projection::query::Event) -> Milestone {
     let field = |k: &str| match e.payload.get(k) {
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -842,16 +842,21 @@ fn milestone(v: &dyn GraphRead, e: &av2_projection::query::Event) -> Milestone {
         StoreSite::lookup(v, &key).map(|id| av2_view::lineage::line_labels(v, id, av2_view::lineage::PREVIEW_PLIES)).unwrap_or_default()
     };
     let text = match e.kind.as_str() {
-        "NODE_CLOSED" => format!("Solved: {} via {}", field("status"), field("closure")),
+        "NODE_CLOSED" => crate::format::result_words(&field("status")).to_string(),
         "CAMPAIGN_CLOSED" => {
             key.clear();
-            format!("Campaign {} SOLVED: {}", field("campaign"), field("status"))
+            format!("Campaign {} solved: {}", field("campaign"), crate::format::result_words(&field("status")))
         }
         k => k.to_string(),
     };
+    let how = (e.kind == "NODE_CLOSED").then(|| {
+        let closure = field("closure");
+        (crate::format::closure_words(&closure).to_string(), closure)
+    });
     Milestone {
         ts: e.ts / 1000,
         text,
+        how,
         san: (!san.is_empty()).then_some(san),
         full: (!full.is_empty()).then_some(full),
         key: (!key.is_empty()).then_some(key),
