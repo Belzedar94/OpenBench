@@ -162,6 +162,27 @@ impl T {
         });
         self.st.write(av2_server::pipeline::PipelineInput::Search(Box::new(input))).map_err(|_| "busy").unwrap();
     }
+    /// A worker takes the next search of the queue and brings it back, as
+    /// `api/lease` and `api/submit` do.  Returns its position and budget.
+    fn work(&self, mv: &str) -> (u64, u64) {
+        use av2_queue::{Input, LeaseOut, LeaseReq, Output, SubmitOut, SubmitReq};
+        use av2_server::pipeline::{PipelineInput, PipelineOutput};
+        let queue = |i: Input| match self.st.write(PipelineInput::Queue(Box::new(i))).map_err(|_| "busy").unwrap().output {
+            PipelineOutput::Queue(o) => o,
+            other => panic!("{other:?}"),
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let (account, machine, token) = ("worker".to_string(), "box".to_string(), "tok".to_string());
+        let build = av2_queue::consts::LEASE_TOKEN_BUILD;
+        let lease = LeaseReq { now, account: account.clone(), machine: machine.clone(), build, token: token.clone(), ..Default::default() };
+        let Output::Lease(LeaseOut::Task { grant }) = queue(Input::Lease(lease)) else { panic!("no lease") };
+        let lines = serde_json::json!([{"move": mv, "eval_cp": 20, "mate": null, "pv": [mv]}]).to_string();
+        let submit =
+            SubmitReq { now, account, machine, task: grant.id, token, nodes: grant.budget, elapsed: 7.5, lines, ..Default::default() };
+        let Output::Submit(SubmitOut::Accepted { claim }) = queue(Input::Submit(submit)) else { panic!("refused") };
+        av2_server::landing::Lander::new(self.st.svc.reader()).land_or_fail(&self.st.svc, &claim, now).expect("lands");
+        (grant.pos, grant.budget)
+    }
     /// Seed the start position through the position box.
     fn start(&self) -> String {
         let r = self.send(&post("/atomicdb/fen/", &[("fen", START)], None));
@@ -533,22 +554,25 @@ fn a_move_searched_since_the_page_was_loaded() {
     let start = t.start();
     let path = format!("/atomicdb/request-moves/{start}/");
     let ask = |form: &[(&str, &str)]| body(&t.send(&post(&path, form, Some("ana-session"))));
-    let e4 = t.walk(&["e2e4"]);
-    let d4 = t.walk(&["d2d4"]);
-    t.land(&e4, "e7e5", 20);
+    // The first search of e4 is asked for, runs and lands.
+    assert_eq!(ask(&[("moves", "e2e4"), ("new", "e2e4")])["counts"], serde_json::json!({"queued": 1}));
+    let e4 = t.edge(&start, "e2e4").unwrap();
+    let first = av2_queue::consts::REQUEST_BUDGET_LADDER[0];
+    assert_eq!(t.work("e7e5").1, first);
+    // A page from before that asks for its three unanalysed moves.
     let v = ask(&[("moves", "e2e4,d2d4,g1f3"), ("new", "e2e4,d2d4,g1f3")]);
     assert_eq!(v["counts"], serde_json::json!({"already-analyzed": 1, "queued": 2}), "{v}");
-    assert!(t.live_tasks(&e4).is_empty());
-    let first = t.live_tasks(&d4)[0].budget;
-    assert_eq!(first, av2_queue::consts::REQUEST_BUDGET_LADDER[0]);
-    // The same click again: what waits keeps its place and its size.
+    let d4 = t.edge(&start, "d2d4").unwrap();
+    assert_eq!(t.live_tasks(&d4)[0].budget, first);
+    assert_eq!(t.queued_now(&e4), 0);
+    // The same click again: what waits keeps its size.
     let v = ask(&[("moves", "e2e4,d2d4"), ("new", "e2e4,d2d4")]);
     assert_eq!(v["moves"][0]["status"], "already-analyzed", "{v}");
     assert_eq!((t.live_tasks(&d4).len(), t.live_tasks(&d4)[0].budget), (1, first));
     // Ticked as a searched move, it gets its next rung as before.
     let v = ask(&[("moves", "e2e4")]);
     assert_eq!(v["counts"], serde_json::json!({"queued": 1}), "{v}");
-    assert!(t.live_tasks(&e4)[0].budget > 128_000_000);
+    assert_eq!(t.live_tasks(&e4)[0].budget, av2_queue::consts::REQUEST_BUDGET_LADDER[1]);
 }
 /// "Tick moves: Always" (seaside_cliff, 23-Dec-2026): the page of a solved
 /// position asks for its unsolved moves with `solved=1`.
