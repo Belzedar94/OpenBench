@@ -14,7 +14,7 @@ pub const RECENT_DAYS: u32 = 30;
 /// "Discreet requests" (jean_heibig, 21-Dec-2026).
 pub const DISCREET_TITLE: &str =
     "Your requests are not listed on your profile, and the public pages do not tie them to your name or to the machine searching them";
-pub const DISCREET_HINT: &str = "Results still go into the tree for everyone. Your profile shows your counts but not your queue, and the workers and home pages show your searches as a private request. It applies to your past requests too.";
+pub const DISCREET_HINT: &str = "Your profile shows your counts but not your queue. The workers and home pages show your searches as a private request, past ones too. Results still go into the tree for everyone.";
 
 /// v1 `preferences.SERVE_ORDER_NAMES`.
 pub fn serve_order_name(order: &str) -> &'static str {
@@ -227,14 +227,16 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <label class="acct-check" title="Each new request goes ahead of your older ones. Other people's requests keep their turn"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
                         " Newest first in my queue"</label>
                     <input type="hidden" name="discreet" value="0"/>
+                    <div class="with-help">
                     <label class="acct-check" title=DISCREET_TITLE><input type="checkbox" name="discreet" value="1" id="discreet" checked=s.discreet/>
                         " Discreet requests"</label>
-                    <p class="acct-hint">{DISCREET_HINT}</p>
-                    <p class="acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
+                        {super::help("About discreet requests", DISCREET_HINT)}
+                    </div>
+                    <div class="with-help acct-unanalysed"><label for="unanalysed">"\"Request N unanalysed\" asks for"</label>" "
                         <input type="number" id="unanalysed" name="unanalysed" min="1" max=UNANALYSED_MAX.to_string() step="1" inputmode="numeric"
                             value=s.unanalysed.map(|n| n.to_string()).unwrap_or_default() placeholder="all" style="width:5em"/>
-                        " replies"</p>
-                    <p class="acct-hint">{format!("Blank: all of them, up to {UNANALYSED_MAX} a click. Replies already waiting are skipped, so the next click takes the next ones.")}</p>
+                        " replies"
+                        {super::help("About this number", format!("Blank asks for all of them, up to {UNANALYSED_MAX} a click. Replies already waiting are skipped."))}</div>
                 </fieldset>
                 <fieldset class="acct-group serve-order">
                     <legend>"What my workers take first"</legend>
@@ -245,10 +247,15 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                         <label title="The shared queue as everyone sees it. Yours wait their turn and the share list is not used"><input type="radio" name="serve_order" value="queue" checked={order == "queue"}/><span>"Queue order"</span></label>" "
                         <label title="The accounts you share with, then everyone else's, yours last"><input type="radio" name="serve_order" value="others" checked={order == "others"}/><span>"Others first"</span></label>
                     </div>
-                    <p class="serve-for"><label for="serve-for">"Share my workers with"</label>" "
+                    <div class="serve-for">
+                        <div class="with-help"><label for="serve-for">"Share my workers with"</label>{super::help("About sharing", view! {
+                            <p><strong>"Mine first"</strong>": their requests count like yours."</p>
+                            <p><strong>"Mine, then shared"</strong>": they get a machine only when none of yours waits."</p>
+                            <p>"Write "<code>"anonymous"</code>" for requests made without an account."</p>
+                        })}</div>
                         <input id="serve-for" name="serve_for" value=s.serve_for.clone() maxlength="500" placeholder="Account names, comma separated"
-                            autocomplete="off" spellcheck="false" list="acct-names" data-names="" aria-describedby="serve-for-hint"/></p>
-                    <p class="acct-hint" id="serve-for-hint">"With Mine first their requests count like yours. With Mine, then shared they get a machine only when none of yours waits. "<code>"anonymous"</code>": requests made without an account."</p>
+                            autocomplete="off" spellcheck="false" list="acct-names" data-names=""/>
+                    </div>
                     <p class="serve-campaign" title="When none of the requests above is waiting, your workers take this campaign's positions before the server's other exploration work"><label for="serve-campaign">"With no request to take, explore"</label>" "
                         <select id="serve-campaign" name="serve_campaign">
                             <option value="0">"No campaign"</option>

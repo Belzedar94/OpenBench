@@ -3437,6 +3437,8 @@ tr.fleet-quiet-row td {
   margin: .7rem 0 0;
 }
 
+.acct-settings .serve-for .with-help { margin-bottom: .3rem; }
+
 .acct-settings .serve-for input {
   width: 100%;
   box-sizing: border-box;

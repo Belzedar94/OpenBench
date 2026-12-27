@@ -620,7 +620,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
             {suggest_message.map(|m| view! { <p class=if suggest_ok { "suggest-status ok" } else { "suggest-status" }>{m}</p> })}
             {is_pending.then(|| view! { <p class="suggest-current dim">"Your suggestion is still waiting for review. Sending again replaces it."</p> })}
             {current.clone().map(|c| view! {
-                <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". An approver sees your correction next to it before deciding. To propose that this position have no name, empty the name and say why."</p>
+                <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". To ask for no name, leave it empty and say why."</p>
             })}
             <form method="post" action=format!("/atomicdb/suggest/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
@@ -634,7 +634,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                 <label>"Move order "<span class="dim">"(optional: the moves from the start position, SAN or UCI)"</span>
                     <input name="line" maxlength="2000" placeholder="e.g. 1. Nf3 f6 2. Nc3" value=p_line spellcheck="false" autocomplete="off"/></label>
                 <button class="reqbtn">{if is_pending { "Update suggestion" } else { "Send for review" }}</button>
-                <span class="dim">"Public, no account. An approver reviews it before it shows up."</span>
+                <span class="dim">"No account needed. An approver reviews it first."</span>
             </form>
         </details>
     };
@@ -650,7 +650,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                 <label>"Your name "<span class="dim">"(optional)"</span>
                     <input name="name" maxlength=CAMPAIGN_NAME_MAX.to_string() placeholder="who is putting it up" autocomplete="off"/></label>
                 <button class="reqbtn">"Propose this line"</button>
-                <span class="dim">"Public, no account. A campaign collects votes on the overview page; the most voted open line is the one the automatic queue works on."</span>
+                <span class="dim">"No account needed. The automatic queue works on the most voted line."</span>
             </form>
         </details>
     };
@@ -1031,17 +1031,25 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {verdict(&e)}
                 {won_line(&e, &play)}
                 {proof_link(&e)}
-                <p class="reqrow playrow" id="playrow" hidden=true>
+                <div class="reqrow playrow" id="playrow" hidden=true>
                     <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
-                    <span class="dim keys-hint under-text" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
-                        "keys: "<kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back / forward \u{b7} "<kbd data-key-of="back">"J"</kbd>" one move back \u{b7} "<kbd data-key-of="best">"L"</kbd>" play the arrow's move \u{b7} "<kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down / up the table \u{b7} "<kbd data-key-of="flip">"F"</kbd>" flip board"
-                        {open.then(|| view! { " \u{b7} "<kbd data-key-of="request">"Q"</kbd>" request analysis \u{b7} "<kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed" })}
-                        " \u{b7} "<kbd>"Esc"</kbd>" stop line \u{b7} "
-                        <button type="button" id="keysedit" data-keysedit>"change keys"</button>
-                    </span>
-                </p>
+                    <span class="keys-hint">{super::help("Keyboard shortcuts", view! {
+                        <p><kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back and forward"</p>
+                        <p><kbd data-key-of="back">"J"</kbd>" one move back"</p>
+                        <p><kbd data-key-of="best">"L"</kbd>" play the arrow's move"</p>
+                        <p><kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down and up the table"</p>
+                        <p><kbd data-key-of="source">"G"</kbd>" go to where the eval comes from"</p>
+                        <p><kbd data-key-of="flip">"F"</kbd>" flip the board"</p>
+                        {open.then(|| view! {
+                            <p><kbd data-key-of="request">"Q"</kbd>" request analysis"</p>
+                            <p><kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed"</p>
+                        })}
+                        <p><kbd>"Esc"</kbd>" stop the line"</p>
+                        <p><button type="button" id="keysedit" data-keysedit>"change keys"</button></p>
+                    })}</span>
+                </div>
                 // Below the verdict with the other "play best" buttons
                 // (bmanbj, 1-Dec-2026).
                 {improve}
