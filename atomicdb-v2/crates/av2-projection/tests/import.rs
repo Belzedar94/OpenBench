@@ -94,7 +94,6 @@ fn import_then_continue() {
     let q = r.account_queue("alice", now).unwrap();
     assert_eq!((q.queue.pending.len(), q.queue.done.len()), (1, 1));
     assert!(q.queue.pending[0].background);
-    assert_eq!(r.notices("alice", 10).unwrap().unseen, 1);
     let a = r.attribution(now).unwrap();
     assert_eq!((a.day.total, a.day.stamped), (1, 1));
     assert_eq!(r.milestones(12).unwrap().len(), 1); // DEBT_ENQUEUED is hidden

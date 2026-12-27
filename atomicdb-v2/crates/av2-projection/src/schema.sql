@@ -286,6 +286,51 @@ CREATE UNIQUE INDEX IF NOT EXISTS notification_per_task ON notification(task_id,
 CREATE INDEX IF NOT EXISTS notification_unseen ON notification(username, seen, created DESC, id DESC);
 CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
 
+-- What the bell shows since 27-Dec-2026 (`notification` above is v1's, one
+-- row per analysis, kept as history): `mate` (the position was solved),
+-- `eval` (it moved), `batch` (`count` analyses are done, no key) and
+-- `single` (one analysis, for the accounts that want them).
+CREATE TABLE IF NOT EXISTS news (
+    id       INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    kind     TEXT NOT NULL,
+    key      TEXT NOT NULL DEFAULT '',
+    first    TEXT NOT NULL DEFAULT '',   -- a batch: the position of its first request
+    route    TEXT NOT NULL DEFAULT '',   -- a batch: the moves all its requests start with
+    status   TEXT NOT NULL DEFAULT '',
+    before   INTEGER,
+    after    INTEGER,
+    count    INTEGER NOT NULL DEFAULT 1,
+    created  INTEGER NOT NULL,
+    seen     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS news_unseen ON news(username, seen, created DESC, id DESC);
+CREATE INDEX IF NOT EXISTS news_batch ON news(username) WHERE kind = 'batch' AND seen = 0;
+CREATE TABLE IF NOT EXISTS notice_pref (
+    account TEXT PRIMARY KEY,
+    mate    INTEGER NOT NULL,
+    eval    INTEGER NOT NULL,
+    eval_cp INTEGER NOT NULL,
+    batch   INTEGER NOT NULL,
+    single  INTEGER NOT NULL
+) WITHOUT ROWID;
+-- The requests an account made on the site one after another, while any of
+-- them waits or runs, and which batch each of those requests is in.
+CREATE TABLE IF NOT EXISTS batch (
+    id      INTEGER PRIMARY KEY,
+    account TEXT NOT NULL,
+    last    INTEGER NOT NULL,
+    open    INTEGER NOT NULL DEFAULT 0,
+    done    INTEGER NOT NULL DEFAULT 0,
+    first   TEXT NOT NULL DEFAULT '',   -- the position of its first request
+    route   TEXT NOT NULL DEFAULT ''    -- the moves all its requests start with
+);
+CREATE INDEX IF NOT EXISTS batch_account ON batch(account, last);
+CREATE TABLE IF NOT EXISTS batch_task (
+    task  INTEGER PRIMARY KEY,
+    batch INTEGER NOT NULL
+);
+
 -- OpeningNameSuggestion, OpeningRoute, OpeningNameVote, OpeningNameFlag.
 CREATE TABLE IF NOT EXISTS name_suggestion (
     id            INTEGER PRIMARY KEY,

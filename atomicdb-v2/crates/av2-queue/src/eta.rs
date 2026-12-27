@@ -189,11 +189,28 @@ impl QueueState {
             .count()
     }
 
+    /// The requests of each account the workers started in the last hour
+    /// (the `served` index, as `user_starts_since`).
+    pub fn starts_by_account(&self, now: Ms) -> HashMap<&str, usize> {
+        let mut out: HashMap<&str, usize> = HashMap::new();
+        for (_, id) in self.idx.served.range((now - HOUR + 1, 0)..).take_while(|(at, _)| *at <= now) {
+            if let Some(t) = self.tasks.get(id).filter(|t| t.source == Source::User) {
+                *out.entry(t.effective_account()).or_default() += 1;
+            }
+        }
+        out
+    }
+
     /// PENDING USER rows (one counter per account, no scan).  Rows on
     /// positions closed since they queued are counted too: the queue page's
     /// "behind all of them" estimate errs long, never short.
     pub fn user_pending_count(&self) -> usize {
         self.idx.user_pending_by_eff.values().sum()
+    }
+
+    /// PENDING USER rows of one account.
+    pub fn user_pending_of(&self, account: &str) -> usize {
+        self.idx.user_pending_by_eff.get(account).copied().unwrap_or(0)
     }
 
     /// [`wait_secs`] at the current pace.

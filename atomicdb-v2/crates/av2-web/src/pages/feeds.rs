@@ -20,16 +20,17 @@ pub(super) fn md_hm(ts: i64) -> String {
 pub fn notifications(n: Notices) -> Page {
     let body = html(move || {
         let list = if n.rows.is_empty() {
-            view! { <p class="dim">"Nothing yet. Open a position in the explorer and ask for an analysis: when a worker serves it, it shows up here."</p> }.into_any()
+            view! { <p class="dim">"Nothing yet. Request an analysis: the results worth a look show up here."</p> }.into_any()
         } else {
             let rows = n
                 .rows
                 .iter()
                 .map(|r| {
-                    let play = if r.play.is_empty() { String::new() } else { format!("?play={}", crate::format::query_value(&r.play)) };
+                    let place = r.place();
+                    let line = (!place.is_empty()).then(|| view! { " \u{b7} "{place} });
                     view! {
                         <li class=if r.seen { "notif-row" } else { "notif-row unseen" }>
-                            <a class="notif-link" href=format!("/atomicdb/explore/{}/{play}", r.key) title=r.full.clone()>"Your analysis of "<b>{r.san.clone()}</b>" is ready"</a>" "
+                            <a class="notif-link" href=r.href() title=r.full.clone()><b>{r.what.clone()}</b>{line}</a>" "
                             <span class="notif-when dim">{r.ago.clone()}</span>
                         </li>
                     }
@@ -46,20 +47,13 @@ pub fn notifications(n: Notices) -> Page {
             .into_any()
         };
         view! {
-            <h2 style="margin-top:0">"Analyses you asked for"</h2>
-            <p class="dim notif-lede">"Every analysis you request lands here once a worker has served it. Visiting a position marks its notice as read. If you run workers of your own, they take your requests first. "
-                <a href="/atomicdb/notifications/settings/">"Notification settings"</a></p>
+            <h2 style="margin-top:0">"Notifications"</h2>
+            <p class="dim notif-lede"><a href="/atomicdb/notifications/settings/">"Choose what you get"</a></p>
             {list}
         }
     });
-    Page {
-        meta: Meta { title: "Analyses you asked for \u{b7} AtomicDB".into(), ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
+    Page { meta: Meta { title: "Notifications \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
-
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
 /// 23-Dec-2026), newest first.

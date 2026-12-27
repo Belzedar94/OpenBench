@@ -106,6 +106,29 @@ fn merge_timing_on_a_large_queue() {
     );
 }
 
+/// Each account's starts of the last hour, whatever the others get, and what
+/// it has waiting.
+#[test]
+fn starts_and_waiting_by_account() {
+    let mut h = H::new();
+    for _ in 0..30 {
+        h.user("busy", B128);
+    }
+    h.drain("w", 30);
+    for _ in 0..4 {
+        h.user("quiet", B128);
+    }
+    h.drain("w", 4);
+    let starts = h.q.starts_by_account(h.now);
+    assert_eq!((starts.get("busy"), starts.get("quiet"), starts.get("none")), (Some(&30), Some(&4), None));
+    for _ in 0..8 {
+        h.user("quiet", B128);
+    }
+    assert_eq!((h.q.user_pending_of("quiet"), h.q.user_pending_of("busy"), h.q.user_pending_of("none")), (8, 0, 0));
+    h.advance(3_600_001);
+    assert!(h.q.starts_by_account(h.now).is_empty(), "an hour later nothing counts");
+}
+
 /// The pace counts USER leases in the window only: AUTO rows, and leases
 /// older than the window, do not count.
 #[test]

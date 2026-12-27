@@ -148,6 +148,27 @@ fn a_node_capped_walk_labels_as_deep_not_orphan() {
     assert!(text.starts_with("deep line"), "{text}");
 }
 
+/// More parents than the walk may visit, and the one on the line among those
+/// left out: the line that first led to the position, not a fragment.
+#[test]
+fn a_position_with_too_many_parents_shows_the_line_that_led_to_it() {
+    let mut f = Fixture::new();
+    let root = f.pos(&av2_chess::start_fen());
+    let before = chain(&mut f, root, &["g1f3", "f7f6", "b1c3"]);
+    let pos = f.child(before, "c7c6");
+    let mut fakes = 0;
+    for m in av2_chess::legal_moves(&av2_chess::start_fen()).unwrap().iter().filter(|m| *m != "g1f3") {
+        let fake = f.pos(&play(&av2_chess::start_fen(), m));
+        f.edge(fake, "a1a2", pos);
+        fakes += 1;
+    }
+    assert!(fakes > Limits::default().max_parents_per_child);
+    // Solved parents go last, so the real one is past the ceiling.
+    f.close(before, Status::WhiteWin, Closure::Minimax, Proof::None);
+    assert!(!line_to_root_with(&f.g, pos, 96, &Limits::default()).unwrap().from_root(), "the walk alone does not get there");
+    assert_eq!(line_labels(&f.g, pos, 10).1, "1. Nf3 f6 2. Nc3 c6");
+}
+
 // ---- tests.py: labels on real lines
 
 fn chain(f: &mut Fixture, from: PosId, moves: &[&str]) -> PosId {

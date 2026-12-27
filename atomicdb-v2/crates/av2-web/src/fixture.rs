@@ -420,7 +420,7 @@ impl SiteRead for FixtureSite {
 
     fn leaderboard(&self) -> Leaderboard {
         let pick = |w: &str| self.site.boards.iter().find(|b| b.window.starts_with(w)).map(|b| b.rows.clone()).unwrap_or_default();
-        Leaderboard { today: pick("Today"), last_24h: pick("Last 24"), all_time: pick("All time") }
+        Leaderboard { last_24h: pick("Last 24"), week: pick("Last 24"), all_time: pick("All time") }
     }
 
     fn workers(&self) -> WorkersView {
@@ -458,15 +458,36 @@ impl SiteRead for FixtureSite {
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {
-            unseen: 1,
-            rows: vec![Notice {
-                key: nf3,
-                play: "g1f3".into(),
-                san: "1. Nf3".into(),
-                full: "1. Nf3".into(),
-                ago: "3\u{a0}minutes ago".into(),
-                seen: false,
-            }],
+            unseen: 3,
+            rows: vec![
+                Notice {
+                    key: nf3.clone(),
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6".into(),
+                    full: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "White wins".into(),
+                    ago: "3\u{a0}minutes ago".into(),
+                    seen: false,
+                },
+                Notice {
+                    key: nf3,
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. Nd4".into(),
+                    full: "1. Nf3 f6 2. Nd4".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "+1.20 \u{2192} +3.45".into(),
+                    ago: "20\u{a0}minutes ago".into(),
+                    seen: false,
+                },
+                Notice {
+                    what: "38 analyses are ready".into(),
+                    full: "1. Nf3 f6 2. e3".into(),
+                    opening: "Zukertort Opening".into(),
+                    ago: "1\u{a0}hour ago".into(),
+                    ..Default::default()
+                },
+            ],
         }
     }
 
@@ -528,7 +549,7 @@ impl SiteRead for FixtureSite {
                 place: Some(3),
                 backers: 1,
                 joined: false,
-                wait_secs: Some(90),
+                pace: Some((12, 38)),
             }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
             unanalysed: None,

@@ -1,5 +1,5 @@
-//! v1 `contributors/` (contributors.html + _contrib_rows.html): three
-//! leaderboards (today UTC, last 24 hours, all time).
+//! `contributors/`: one leaderboard, for the last 24 hours, the last seven
+//! days or all time (Max, 27-Dec-2026; v1 had the boards side by side).
 
 use super::{Page, html};
 use crate::format::{human, thousands};
@@ -50,35 +50,39 @@ pub fn rows_table(rows: &[ContributorRow], offset: usize, fleet: u64) -> impl In
     }
 }
 
-pub fn render(lb: Leaderboard) -> Page {
-    let boards = [("Today (UTC)", lb.today), ("Last 24 hours", lb.last_24h), ("All time", lb.all_time)];
-    let any = boards.iter().any(|(_, r)| !r.is_empty());
+pub fn render(lb: Leaderboard, since: &str) -> Page {
+    let any = !lb.all_time.is_empty();
+    let (chosen, rows) = match since {
+        "week" => ("week", lb.week),
+        "all" => ("all", lb.all_time),
+        _ => ("", lb.last_24h),
+    };
     let body = html(move || {
-        let sections = boards
-            .into_iter()
-            .map(|(window, rows)| {
-                let fleet: u64 = rows.iter().map(|r| r.nodes).sum();
-                let n = rows.len();
-                let content = if rows.is_empty() {
-                    view! { <p class="dim">"Nothing in this window yet."</p> }.into_any()
-                } else {
-                    let first = rows_table(&rows[..n.min(SHOWN)], 0, fleet);
-                    let more = (n > SHOWN).then(|| {
-                        let rest = rows_table(&rows[SHOWN..], SHOWN, fleet);
-                        view! { <details class="lb-more"><summary>{format!("Show {} more", n - SHOWN)}</summary>{rest}</details> }
-                    });
-                    let foot = format!("{n} account{} \u{b7} {} nodes.", if n == 1 { "" } else { "s" }, human(fleet));
-                    view! { {first}{more}<p class="dim lb-foot">{foot}</p> }.into_any()
-                };
-                view! { <section><h3 class="contrib-sub">{window}</h3>{content}</section> }
+        let tabs = [("", "24 hours"), ("week", "7 days"), ("all", "All time")]
+            .map(|(k, label)| {
+                let href = if k.is_empty() { "/atomicdb/contributors/".to_string() } else { format!("/atomicdb/contributors/?since={k}") };
+                view! { <a href=href aria-current=(k == chosen).then_some("true")>{label}</a> }
             })
             .collect_view();
+        let fleet: u64 = rows.iter().map(|r| r.nodes).sum();
+        let n = rows.len();
+        let table = if rows.is_empty() {
+            view! { <p class="dim">"No worker has searched anything in this time."</p> }.into_any()
+        } else {
+            let first = rows_table(&rows[..n.min(SHOWN)], 0, fleet);
+            let more = (n > SHOWN).then(|| {
+                let rest = rows_table(&rows[SHOWN..], SHOWN, fleet);
+                view! { <details class="lb-more"><summary>{format!("Show {} more", n - SHOWN)}</summary>{rest}</details> }
+            });
+            let foot = format!("{n} account{} \u{b7} {} nodes.", if n == 1 { "" } else { "s" }, human(fleet));
+            view! { {first}{more}<p class="dim lb-foot">{foot}</p> }.into_any()
+        };
         view! {
             <h2 id="contributors" style="margin-top:0">"Contributors "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"active workers"</a>
             </h2>
             {if any {
-                view! { <div class="lb-grid">{sections}</div> }.into_any()
+                view! { <nav class="page-tabs" aria-label="Time">{tabs}</nav><section style="max-width:46rem">{table}</section> }.into_any()
             } else {
                 view! { <p class="dim">"No worker has searched anything yet. Run the AtomicDB client and the machines under your account show up here, with what they searched."</p> }.into_any()
             }}

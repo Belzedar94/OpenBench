@@ -110,9 +110,12 @@ pub struct Fleet {
     pub users_all: HashMap<String, Totals>,
     pub users_24h: HashMap<String, Totals>,
     pub users_today: HashMap<String, Totals>,
+    /// The last seven days: today (UTC) and the six before.
+    pub users_week: HashMap<String, Totals>,
     pub nodes_all: u64,
     pub nodes_24h: u64,
     pub nodes_today: u64,
+    pub nodes_week: u64,
     pub measured_at: i64,
 }
 
@@ -130,7 +133,7 @@ pub struct Standing {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Board {
-    /// `Today (UTC)`, `Last 24 hours`, `All time`.
+    /// `Today (UTC)`, `Last 24 hours`, `Last 7 days`, `All time`.
     pub window: &'static str,
     pub empty: &'static str,
     pub rows: Vec<Standing>,
@@ -384,12 +387,61 @@ pub struct AccountQueue {
     pub served_hour: u64,
 }
 
-/// A notice of the bell (`RequestNotification`).
+/// What the bell tells an account (Max and math_god, 27-Dec-2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticePrefs {
+    pub mate: bool,
+    pub eval: bool,
+    pub eval_cp: u32,
+    pub batch: bool,
+    pub single: bool,
+}
+
+impl Default for NoticePrefs {
+    fn default() -> NoticePrefs {
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+    }
+}
+
+/// The account's choice; without one, the defaults, or nothing at all for
+/// an account that had turned the old "ready" notices off.
+pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePrefs> {
+    let own = c
+        .prepare_cached("SELECT mate, eval, eval_cp, batch, single FROM notice_pref WHERE account = ?1")?
+        .query_row([account], |r| {
+            Ok(NoticePrefs { mate: r.get(0)?, eval: r.get(1)?, eval_cp: r.get(2)?, batch: r.get(3)?, single: r.get(4)? })
+        })
+        .optional()?;
+    if let Some(p) = own {
+        return Ok(p);
+    }
+    let off: Option<bool> = c
+        .prepare_cached("SELECT notify_ready = 0 FROM contributor_pref WHERE account = ?1")?
+        .query_row([account], |r| r.get(0))
+        .optional()?;
+    Ok(match off {
+        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, ..Default::default() },
+        _ => NoticePrefs::default(),
+    })
+}
+
+/// A notice of the bell (a row of `news`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notice {
     pub id: u64,
+    /// `mate`, `eval`, `batch` or `single`.
+    pub kind: String,
+    /// Empty for a batch.
     pub key: String,
+    /// A batch: the position of its first request, and in `route` the moves
+    /// all its requests start with (empty: none known).
+    pub first: String,
     pub route: String,
+    pub status: String,
+    pub before: Option<i32>,
+    pub after: Option<i32>,
+    /// Analyses of a batch.
+    pub count: u64,
     pub created: i64,
     pub seen: bool,
 }
@@ -1189,11 +1241,12 @@ impl MetaReader {
         }
         self.with(|c| {
             let unseen: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM notification WHERE username = ?1 AND seen = 0 LIMIT ?2)")?
+                .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM news WHERE username = ?1 AND seen = 0 LIMIT ?2)")?
                 .query_row(params![username, UNSEEN_CAP as i64], |r| r.get(0))?;
             let rows = c
                 .prepare_cached(
-                    "SELECT id, key, route, created, seen FROM notification WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
+                    "SELECT id, key, route, created, seen, kind, status, before, after, count, first FROM news
+                     WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
                 )?
                 .query_map(params![username, limit as i64], |r| {
                     Ok(Notice {
@@ -1202,6 +1255,12 @@ impl MetaReader {
                         route: r.get(2)?,
                         created: r.get(3)?,
                         seen: r.get::<_, i64>(4)? != 0,
+                        kind: r.get(5)?,
+                        status: r.get(6)?,
+                        before: r.get(7)?,
+                        after: r.get(8)?,
+                        count: r.get::<_, i64>(9)? as u64,
+                        first: r.get(10)?,
                     })
                 })?
                 .collect::<Result<_>>()?;
@@ -1213,7 +1272,7 @@ impl MetaReader {
     pub fn unseen_at(&self, username: &str, key: &str, latest: usize) -> Result<bool> {
         self.with(|c| {
             c.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM (SELECT key FROM notification WHERE username = ?1 AND seen = 0
+                "SELECT EXISTS(SELECT 1 FROM (SELECT key FROM news WHERE username = ?1 AND seen = 0
                      ORDER BY created DESC, id DESC LIMIT ?3) WHERE key = ?2)",
             )?
             .query_row(params![username, key, latest as i64], |r| r.get(0))
@@ -1230,6 +1289,11 @@ impl MetaReader {
                 .map(|v| v != 0)
                 .unwrap_or(true))
         })
+    }
+
+    /// What the bell tells the account.
+    pub fn notice_prefs(&self, account: &str) -> Result<NoticePrefs> {
+        self.with(|c| notice_prefs_of(c, account))
     }
 
     /// The account's default for "Request N unanalysed" (seaside_cliff,
@@ -2019,6 +2083,22 @@ fn fleet(c: &Connection, now_ms: i64) -> Result<Fleet> {
             }
         }
     }
+    // The week, from the totals kept per day.
+    let mut st = c.prepare_cached(
+        "SELECT machine, delivered_by, SUM(nodes), SUM(tasks) FROM contrib_day WHERE day >= ?1 GROUP BY machine, delivered_by",
+    )?;
+    let rows = st.query_map([midnight / DAY_MS - 6], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    })?;
+    for row in rows {
+        let (machine, delivered, nodes, tasks) = row?;
+        let (nodes, tasks) = (nodes.max(0) as u64, tasks.max(0) as u64);
+        f.nodes_week += nodes;
+        let user = if delivered.is_empty() { owner.get(&machine).cloned() } else { Some(delivered) };
+        if let Some(u) = &user {
+            fold(&mut f.users_week, u, nodes, tasks);
+        }
+    }
     f.nodes_all = f.machines_all.values().map(|m| m.nodes).sum();
     f.nodes_24h = f.machines_24h.values().map(|m| m.nodes).sum();
     Ok(f)
@@ -2070,6 +2150,9 @@ pub fn leaderboard_of(f: &Fleet, now_ms: i64, limit: usize, all_time_limit: Opti
         out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", users, nodes, limit));
     }
     out.push(board("Last 24 hours", "No worker has searched anything in the last 24 hours.", &f.users_24h, f.nodes_24h, limit));
+    if with_today {
+        out.push(board("Last 7 days", "No worker has searched anything this week.", &f.users_week, f.nodes_week, limit));
+    }
     out.push(board("All time", "No worker has searched anything yet.", &f.users_all, f.nodes_all, all_time_limit.unwrap_or(limit)));
     out
 }

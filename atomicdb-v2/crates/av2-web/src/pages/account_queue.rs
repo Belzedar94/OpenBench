@@ -37,8 +37,10 @@ fn item(q: &QueueItem, lead: &str) -> impl IntoView + use<> {
         }
         (chip, _) => view! { <span class=format!("chip {chip}")></span> }.into_any(),
     };
+    let opening =
+        (!q.opening.is_empty()).then(|| view! { <strong title="Last named opening on this line">{q.opening.clone()}</strong>" " });
     view! {
-        <li>{lead}" "<a class="qline" href=format!("/atomicdb/explore/{}/{}", q.key, play_query(&q.play)) title=q.full.clone()>{q.san.clone()}</a>" "{detail(&q.detail)}</li>
+        <li>{lead}" "{opening}<a class="qline" href=format!("/atomicdb/explore/{}/{}", q.key, play_query(&q.play)) title=q.full.clone()>{q.san.clone()}</a>" "{detail(&q.detail)}</li>
     }
 }
 

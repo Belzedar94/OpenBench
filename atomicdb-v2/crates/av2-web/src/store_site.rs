@@ -768,14 +768,12 @@ impl StoreSite {
                     ..Default::default()
                 }
             };
-            // The estimate (`av2_queue::eta`): the places from the shared cache
-            // (one merge per 20 s at most, never for a list with nothing
-            // waiting), the pace read once.
+            // The places from the shared cache (one merge per 20 s at most,
+            // never for a list with nothing waiting).
             let places = q.as_ref().filter(|_| !lists.pending.is_empty()).and_then(|q| {
                 self.places.get(now_ms, || q.state.queue_places(now_ms, &env)).map(|p| (p.served_since(&q.state, now_ms), p))
             });
             let ahead = |id: u64| places.as_ref().and_then(|(since, p)| p.ahead(id, *since));
-            let starts = q.as_ref().map(|q| q.state.user_starts_since(now_ms, av2_queue::eta::WAIT_RATE_WINDOW)).unwrap_or(0);
             let leased = lists
                 .leased
                 .iter()
@@ -796,7 +794,6 @@ impl StoreSite {
                 .iter()
                 .map(|t| ProfileTask {
                     place: ahead(t.id).map(|a| a as u32 + 1),
-                    eta_secs: ahead(t.id).and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)),
                     when: ago(Some(t.request_time())),
                     backers: t.backers,
                     background: t.background,
@@ -806,6 +803,32 @@ impl StoreSite {
             let done = lists.done.iter().map(|t| ProfileTask { nodes: t.nodes_searched, when: ago(t.completed), ..base(t) }).collect();
             (leased, pending, done)
         })
+    }
+}
+
+fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
+    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+}
+
+/// The position a route (comma-separated UCI from the start) ends on.
+fn route_end(route: &str) -> Option<String> {
+    let mut fen = av2_chess::start_fen();
+    for uci in route.split(',').filter(|_| !route.is_empty()) {
+        fen = av2_chess::apply_move(&fen, uci).ok()?;
+    }
+    (!route.is_empty()).then(|| av2_chess::key_of(&fen).to_hex())
+}
+
+/// A notice in words, without its line.
+fn notice_text(n: &av2_projection::query::Notice) -> String {
+    let cp = |v: Option<i32>| av2_view::roots::value_text(v, av2_model::Status::Unknown);
+    match (n.kind.as_str(), n.status.as_str()) {
+        ("mate", "WHITE_WIN") => "White wins".into(),
+        ("mate", "BLACK_WIN") => "Black wins".into(),
+        ("mate", _) => "Draw".into(),
+        ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
+        ("batch", _) => format!("{} analyses are ready", crate::format::thousands(n.count)),
+        _ => "Ready".into(),
     }
 }
 
@@ -917,6 +940,9 @@ impl StoreSite {
                     e.running += 1;
                 }
             }
+            for (who, n) in q.state.starts_by_account(now) {
+                rows.entry(who.to_string()).or_insert_with(|| QueueRow { user: who.to_string(), ..Default::default() }).started = n as u64;
+            }
         });
         for (who, nodes) in &served {
             rows.entry(who.clone()).or_insert_with(|| QueueRow { user: who.clone(), ..Default::default() }).served += nodes;
@@ -967,15 +993,14 @@ fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Optio
     }
 }
 
-/// How long a line label is reused.  Labels without opening names only:
-/// a position's canonical line changes rarely, and a stale label is a label,
-/// never a value.
+/// How long a line label is reused: a position's canonical line and the name
+/// of its opening change rarely, and a stale label is a label, never a value.
 const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// Labels kept at most (the live workers, their tasks and the queue pages).
 const LABEL_CAP: usize = 8192;
 
 impl StoreSite {
-    /// [`label`] without opening names, remembered for [`LABEL_TTL`].  The
+    /// [`label`], remembered for [`LABEL_TTL`].  The
     /// canonical line of a position is a lineage walk (`av2_view::lineage`,
     /// up to 1024 positions and 96 plies) that costs about 0.2 s on the
     /// production tree; `workers/` labels every live worker's task and took
@@ -988,7 +1013,8 @@ impl StoreSite {
         {
             return l.clone();
         }
-        let l = label(v, key, route, fallback, None);
+        let cat = self.names.as_ref().map(|n| n());
+        let l = label(v, key, route, fallback, cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames));
         if let Ok(mut m) = self.labels.lock() {
             if m.len() >= LABEL_CAP {
                 m.retain(|_, (at, _)| at.elapsed() < LABEL_TTL);
@@ -1412,15 +1438,11 @@ impl SiteRead for StoreSite {
         if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {
             v.fleet_nodes_last_hour = n;
         }
-        // The estimate (`av2_queue::eta`): two counter reads, no scan.
+        // Two counter reads, no scan.
         let now = now_ms();
         v.pace = self.queue_read(|q| {
             let (starts, waiting) = (q.user_starts_since(now, av2_queue::eta::WAIT_RATE_WINDOW), q.user_pending_count());
-            QueuePace {
-                starts: starts as u64,
-                waiting: waiting as u64,
-                tail_secs: av2_queue::eta::wait_secs(waiting, starts, av2_queue::eta::WAIT_RATE_WINDOW),
-            }
+            QueuePace { starts: starts as u64, waiting: waiting as u64 }
         });
         if let (Some(m), Some(queue)) = (&self.meta, &self.queue) {
             v.rows = self.queue_rows(m, queue);
@@ -1453,15 +1475,15 @@ impl SiteRead for StoreSite {
     }
 
     /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`,
-    /// today included); the fixture without one.  Every board gets up to
-    /// 500 rows (v1 cut today and the last 24 hours at ten): the page shows
+    /// the week included); the fixture without one.  Every board gets up to
+    /// 500 rows (v1 cut the last 24 hours at ten): the page shows
     /// ten and folds the rest behind "Show N more".
     fn leaderboard(&self) -> Leaderboard {
         use av2_projection::query::FULL_LEADERBOARD_ROWS;
         match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), FULL_LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
             Some(Ok(b)) => Leaderboard {
-                today: board_rows(&b, "Today (UTC)"),
                 last_24h: board_rows(&b, "Last 24 hours"),
+                week: board_rows(&b, "Last 7 days"),
                 all_time: board_rows(&b, "All time"),
             },
             _ => self.rest(|f| f.leaderboard()),
@@ -1629,15 +1651,21 @@ impl SiteRead for StoreSite {
             n.rows
                 .iter()
                 .map(|r| {
-                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
-                    Notice {
-                        key: r.key.clone(),
-                        play: l.play,
-                        san: l.san,
-                        full: l.full,
-                        ago: crate::time::ago(r.created / 1000, now),
-                        seen: r.seen,
+                    let ago = crate::time::ago(r.created / 1000, now);
+                    let what = notice_text(r);
+                    // A batch: the line its requests share, else its first one.
+                    let shared = if r.key.is_empty() { route_end(&r.route) } else { None };
+                    let (at, route) = match &shared {
+                        Some(end) => (end.as_str(), r.route.as_str()),
+                        None if r.key.is_empty() => (r.first.as_str(), ""),
+                        None => (r.key.as_str(), r.route.as_str()),
+                    };
+                    if at.is_empty() {
+                        return Notice { what, ago, seen: r.seen, ..Default::default() };
                     }
+                    let l = self.label_cached(v, at, route, "the start position");
+                    let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
+                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
                 })
                 .collect()
         });
@@ -1646,7 +1674,7 @@ impl SiteRead for StoreSite {
 
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         match &self.meta {
-            Some(m) => m.unseen_at(username, key, 50).unwrap_or(false),
+            Some(m) => m.unseen_at(username, key, 200).unwrap_or(false),
             None => self.rest(|f| f.unseen_at(user_id, username, key)),
         }
     }
@@ -1684,10 +1712,6 @@ impl SiteRead for StoreSite {
                 }
                 1 => {
                     let mut s = format!("{} nodes", crate::format::human(t.budget));
-                    s.push_str(&format!(" \u{b7} est. wait {}", crate::format::eta(t.eta_secs)));
-                    if !t.opening.is_empty() {
-                        s.push_str(&format!(" \u{b7} {}", t.opening));
-                    }
                     if !t.when.is_empty() {
                         s.push_str(&format!(" \u{b7} asked {}", t.when));
                     }
@@ -1714,6 +1738,7 @@ impl SiteRead for StoreSite {
             play: t.play.clone(),
             san: t.san.clone(),
             full: t.full.clone(),
+            opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
         };
@@ -1912,7 +1937,7 @@ impl SiteRead for StoreSite {
         campaigns.truncate(50);
         AccountSettings {
             user: user.to_string(),
-            notify_ready: m.notify_ready(user).unwrap_or(true),
+            notices: notice_prefs(m.notice_prefs(user).unwrap_or_default()),
             lifo: pref.lifo_queue,
             serve_order: match pref.serve_order {
                 av2_queue::ServeOrder::Queue => "queue".into(),
@@ -1955,7 +1980,8 @@ impl SiteRead for StoreSite {
                     live.iter().find(|t| t.state == TState::Pending && t.source == av2_queue::Source::User && t.asked_by(user)).map(|t| {
                         let said = first == Some((t.id, TState::Pending));
                         let env = av2_queue::GraphEnv::new(v);
-                        let ahead = self.places.get(now, || q.queue_places(now, &env)).and_then(|p| p.ahead(t.id, p.served_since(q, now)));
+                        let places = self.places.get(now, || q.queue_places(now, &env));
+                        let ahead = places.as_ref().and_then(|p| p.ahead(t.id, p.served_since(q, now)));
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,
@@ -1963,7 +1989,10 @@ impl SiteRead for StoreSite {
                             place,
                             backers: t.also.len() as u32,
                             joined: t.requested_by != user,
-                            wait_secs: ahead.and_then(|a| q.wait_estimate(a, now)),
+                            pace: (t.effective_account() == user).then(|| {
+                                let started = q.starts_by_account(now).get(user).copied().unwrap_or(0);
+                                (started as u64, q.user_pending_of(user) as u64)
+                            }),
                         }
                     });
                 Some(ViewerExplorer {
@@ -2045,12 +2074,12 @@ mod tests {
         assert_eq!(route_line(&key(&there_and_back), &there_and_back), None, "repeats a position");
     }
 
-    /// The pages word an estimate without the queue crate: the same words.
     #[test]
-    fn the_estimate_words_match_the_queue_crate() {
-        for s in [None, Some(0), Some(59), Some(60), Some(89), Some(90), Some(7_169), Some(7_170), Some(10_799), Some(21_600)] {
-            assert_eq!(crate::format::eta(s), av2_queue::eta::eta_text(s), "{s:?}");
-        }
+    fn a_route_ends_on_its_position() {
+        assert_eq!(route_end(""), None);
+        assert_eq!(route_end("e2e5"), None);
+        let nf3 = av2_chess::apply_move(&av2_chess::start_fen(), "g1f3").unwrap();
+        assert_eq!(route_end("g1f3"), Some(av2_chess::key_of(&nf3).to_hex()));
     }
 
     /// A store with the start position and its children, two of them valued.
@@ -2295,7 +2324,7 @@ mod tests {
         let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()).with_meta(meta).inline_snapshots();
         // The fixture has boards and club members; the empty projection none.
         let lb = site.leaderboard();
-        assert!(lb.today.is_empty() && lb.last_24h.is_empty() && lb.all_time.is_empty());
+        assert!(lb.last_24h.is_empty() && lb.week.is_empty() && lb.all_time.is_empty());
         let clubs = site.clubs();
         assert_eq!(clubs.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(), ["100t", "10t", "1t", "100b", "10b", "1b"]);
         assert!(clubs.iter().all(|c| c.members.is_empty()));

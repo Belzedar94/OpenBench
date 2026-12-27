@@ -208,7 +208,6 @@ fn bulk_then_delta() {
     // The pages read it, and the projector continues after 99.
     let r = MetaReader::open(&fx.db).unwrap();
     assert_eq!(r.applied_seq().unwrap(), 99);
-    assert_eq!(r.notices("alice", 10).unwrap().unseen, 1);
     drop(r);
     let p = av2_projection::Projector::open(&fx.db, Box::new(av2_projection::NoResolver)).unwrap();
     assert_eq!(p.applied_seq(), 99);

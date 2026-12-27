@@ -9,7 +9,7 @@
 //! rendered for the account (one cache entry per account and URL), and the
 //! anonymous copy stays shared.
 
-use crate::format::human;
+use crate::format::{human, thousands};
 use crate::islands::request::{DepthProps, Rung};
 use crate::read::{OwnRequest, ViewerExplorer};
 use leptos::prelude::*;
@@ -79,9 +79,9 @@ pub fn own_request_row(own: &OwnRequest, back: &str) -> AnyView {
         }
     });
     let sep = if own.place.is_some() { " \u{b7} " } else { "" };
-    let wait = view! {
-        <span class="dim" title=crate::format::ETA_WAIT_TITLE>{format!("{sep}est. wait {}", crate::format::eta(own.wait_secs))}</span>" "
-    };
+    let wait = own.pace.map(|(started, waiting)| {
+        view! { <span class="dim">{format!("{sep}{} of your requests started in the last hour, {} wait", thousands(started), thousands(waiting))}</span>" " }
+    });
     let bump = own.can_move.then(|| {
         view! {
             <form class="queue-bump" method="post" action=format!("/atomicdb/queue/bump/{}/", own.task_id)>{csrf()}

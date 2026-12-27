@@ -129,6 +129,8 @@ pub struct Projector {
     pub stats: Stats,
 }
 
+/// Requests made within this time of the last one are one batch.
+const BATCH_GAP: i64 = 10 * 60 * 1_000;
 /// Unseen notices a visit to a position looks back through, newest first.
 const SEEN_LOOK_BACK: i64 = 1_000;
 /// Entries of the id -> key cache before it is cleared.
@@ -284,9 +286,8 @@ impl Projector {
                 }
             }
             Fact::EdgesAdded(_) => {}
-            Fact::SearchLanded(s) => {
-                self.notify(s.task)?;
-            }
+            // The bell reads `MetaOp::AnalysisNews`, logged with the landing.
+            Fact::SearchLanded(_) => {}
             // Inputs whose effects arrive as other facts: the closure as a
             // `Closure`, the revocation as a `CLOSURE_REVOKED` event, the
             // queue changes as kind 11.
@@ -302,9 +303,6 @@ impl Projector {
                 } else if o.kind == opaque::SEARCH_LANDED {
                     // The pipeline's landing record (av2-server `search`): a
                     // landing, not a v1 event.
-                    if let Some(t) = json().get("task").and_then(|v| v.as_u64()) {
-                        self.notify(t)?;
-                    }
                 } else if o.kind == opaque::PENDING_CLAIM || o.kind == opaque::PENDING_CLAIM_REFUTED {
                     // The landing's claim intents (CLM-4.1, CLM-4.3), as the
                     // pipeline logs them: the same rows as the meta ops.
@@ -471,6 +469,7 @@ impl Projector {
                 // Any other dropped task is only forgotten by the queue (a
                 // COMPLETED row out of its served window): its history stays.
                 Delta::DropTask { id } => {
+                    self.leave_batch(*id, false)?;
                     self.conn.prepare_cached("DELETE FROM task WHERE id = ?1 AND state = 'PENDING'")?.execute([*id as i64])?;
                 }
                 // The cut-over import (av2-queue-import): the queue starts
@@ -479,6 +478,7 @@ impl Projector {
                 // not v1's queue: they go; history (finished rows) stays.
                 Delta::Reset => {
                     self.conn.prepare_cached("DELETE FROM task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
+                    self.conn.execute_batch("DELETE FROM batch; DELETE FROM batch_task")?;
                     self.conn.prepare_cached("DELETE FROM solve_task WHERE state IN ('PENDING', 'LEASED')")?.execute([])?;
                 }
                 // `RequestLog(ip, position)` (Q-6.25, receipt `req:<ip>:<pos>`):
@@ -524,13 +524,6 @@ impl Projector {
             }
             self.event(seq, &e.kind, payload)?;
         }
-        // A landing: notify whoever asked for the task (v1 notifies when the
-        // ingest job is applied, `ingest_queue._notify_requester`).
-        if rec.input.get("op").and_then(|v| v.as_str()) == Some("landed")
-            && let Some(t) = rec.input.get("task").and_then(|v| v.as_u64())
-        {
-            self.notify(t)?;
-        }
         Ok(())
     }
 
@@ -541,17 +534,23 @@ impl Projector {
     /// Upsert one task row and keep the per-account totals equal to the
     /// GROUP BY of the completed rows (old contribution out, new one in).
     pub(crate) fn upsert_task(&mut self, seq: u64, t: &Task) -> Result<()> {
-        type Old = (String, String, String, i64, f64, Option<i64>, Option<String>);
+        type Old = (String, String, String, i64, f64, Option<i64>, Option<String>, bool);
         let old: Option<Old> = self
             .conn
-            .prepare_cached("SELECT state, machine, delivered_by, nodes_searched, elapsed_seconds, completed, key FROM task WHERE id = ?1")?
-            .query_row([t.id as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .prepare_cached(
+                "SELECT state, machine, delivered_by, nodes_searched, elapsed_seconds, completed, key,
+                     state IN ('PENDING', 'LEASED') AND source = 'USER' AND requested_by != '' AND background = 0
+                 FROM task WHERE id = ?1",
+            )?
+            .query_row([t.id as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get::<_, i64>(7)? != 0))
+            })
             .optional()?;
         let key = match self.key_of(t.pos)? {
             Some(k) => Some(k),
             None => old.as_ref().and_then(|o| o.6.clone()),
         };
-        if let Some((state, machine, delivered, nodes, secs, completed, _)) = &old
+        if let Some((state, machine, delivered, nodes, secs, completed, ..)) = &old
             && state == "COMPLETED"
         {
             self.contribute(machine, delivered, -nodes, -1, -secs, *completed)?;
@@ -604,6 +603,14 @@ impl Projector {
             ])?;
         if t.state == TState::Completed {
             self.contribute(&t.machine, &t.delivered_by, t.nodes_searched as i64, 1, t.elapsed, t.completed)?;
+        }
+        let was_open = old.is_some_and(|o| o.7);
+        let is_open =
+            matches!(t.state, TState::Pending | TState::Leased) && t.source == Source::User && !t.requested_by.is_empty() && !t.background;
+        if is_open && !was_open {
+            self.join_batch(t.id, &t.requested_by, t.requested_at.unwrap_or(t.created), key.as_deref().unwrap_or(""), &t.route)?;
+        } else if was_open && !is_open {
+            self.leave_batch(t.id, t.state == TState::Completed)?;
         }
         self.stats.task_rows += 1;
         Ok(())
@@ -742,52 +749,106 @@ impl Projector {
         Ok(())
     }
 
-    /// `ingest_queue._notify_requester`: one notice per account that asked
-    /// for task `t` (author first, then the backers, de-duplicated), when
-    /// the notice is deserved (`notification_deserved`) and the account did
-    /// not mute it (`ContributorPref.notify_ready`).  The unique (task,
-    /// username) pair makes it idempotent.
-    fn notify(&mut self, t: u64) -> Result<()> {
-        type Row = (String, String, String, i64, String, Option<String>);
-        let row: Option<Row> = self
-            .conn
-            .prepare_cached("SELECT requested_by, also_requested_by, source, budget_nodes, route, key FROM task WHERE id = ?1")?
-            .query_row([t as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+    /// A request made on the site joins the account's batch: the requests
+    /// made at most [`BATCH_GAP`] after one another.
+    fn join_batch(&mut self, task: u64, account: &str, at: i64, key: &str, route: &str) -> Result<()> {
+        let c = &self.conn;
+        let batch: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM batch WHERE account = ?1 AND last >= ?2 ORDER BY last DESC LIMIT 1")?
+            .query_row(params![account, at - BATCH_GAP], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some((author, also, source, budget, route, key)) = row else { return Ok(()) };
+        let batch =
+            match batch {
+                Some((b, shared)) => {
+                    c.prepare_cached("UPDATE batch SET open = open + 1, last = MAX(last, ?2), route = ?3 WHERE id = ?1")?
+                        .execute(params![b, at, shared_moves(&shared, route)])?;
+                    b
+                }
+                None => {
+                    c.prepare_cached("INSERT INTO batch(account, last, open, first, route) VALUES (?1, ?2, 1, ?3, ?4)")?
+                        .execute(params![account, at, key, route])?;
+                    c.last_insert_rowid()
+                }
+            };
+        c.prepare_cached("INSERT OR REPLACE INTO batch_task(task, batch) VALUES (?1, ?2)")?.execute(params![task as i64, batch])?;
+        Ok(())
+    }
+
+    /// The request stopped waiting and running (`done`: with a result).  The
+    /// last one out ends the batch.  A finished batch adds to the account's
+    /// unread batch notice, if it has one: the bell never holds two.
+    fn leave_batch(&mut self, task: u64, done: bool) -> Result<()> {
+        let c = &self.conn;
+        let batch: Option<i64> = c
+            .prepare_cached("DELETE FROM batch_task WHERE task = ?1 RETURNING batch")?
+            .query_row([task as i64], |r| r.get(0))
+            .optional()?;
+        let Some(batch) = batch else { return Ok(()) };
+        type Left = (String, i64, i64, String, String);
+        let left: Option<Left> = c
+            .prepare_cached("UPDATE batch SET open = open - 1, done = done + ?2 WHERE id = ?1 RETURNING account, open, done, first, route")?
+            .query_row(params![batch, b(done)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .optional()?;
+        let Some((account, open, count, first, route)) = left else { return Ok(()) };
+        if open > 0 {
+            return Ok(());
+        }
+        c.prepare_cached("DELETE FROM batch WHERE id = ?1")?.execute([batch])?;
+        if count < 2 || !crate::query::notice_prefs_of(c, &account)?.batch {
+            return Ok(());
+        }
+        let unread: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM news WHERE username = ?1 AND kind = 'batch' AND seen = 0")?
+            .query_row([&account], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match unread {
+            Some((id, shared)) => c
+                .prepare_cached("UPDATE news SET count = count + ?2, created = ?3, route = ?4 WHERE id = ?1")?
+                .execute(params![id, count, self.clock, shared_moves(&shared, &route)])?,
+            None => c
+                .prepare_cached("INSERT INTO news(username, kind, count, created, first, route) VALUES (?1, 'batch', ?2, ?3, ?4, ?5)")?
+                .execute(params![account, count, self.clock, first, route])?,
+        };
+        self.stats.notifications += 1;
+        Ok(())
+    }
+
+    /// `MetaOp::AnalysisNews`: one notice per account that asked for the
+    /// search (author and backers), of the first kind it wants: solved, the
+    /// eval moved, or the plain "ready" one.  A low-priority request of the
+    /// API tells its author nothing: a program can make thousands.
+    fn analysis_news(&mut self, task: u64, before: Option<i32>, after: Option<i32>, status: &str) -> Result<()> {
+        type Row = (String, String, String, Option<String>, bool);
+        let c = &self.conn;
+        let row: Option<Row> = c
+            .prepare_cached("SELECT requested_by, also_requested_by, route, key, background FROM task WHERE id = ?1")?
+            .query_row([task as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)))
+            .optional()?;
+        let Some((author, also, route, Some(key), background)) = row else { return Ok(()) };
         let mut wanted: Vec<String> = Vec::new();
         let backers: Vec<String> = serde_json::from_str(&also).unwrap_or_default();
-        for name in std::iter::once(author).chain(backers) {
+        for name in Some(author).filter(|_| !background).into_iter().chain(backers) {
             if !name.is_empty() && !wanted.contains(&name) {
                 wanted.push(name);
             }
         }
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        let source = Source::from_v1(&source).unwrap_or(Source::Auto);
-        if !av2_queue::request::notification_deserved(source, budget.max(0) as u64) {
-            return Ok(());
-        }
-        let Some(key) = key else {
-            return self.skip(self.applied, "notification-without-key");
-        };
+        let moved = before.zip(after).map(|(x, y)| x.abs_diff(y));
         for name in wanted {
-            let muted: Option<i64> = self
-                .conn
-                .prepare_cached("SELECT notify_ready FROM contributor_pref WHERE account = ?1")?
-                .query_row([&name], |r| r.get(0))
-                .optional()?;
-            if muted == Some(0) {
+            let p = crate::query::notice_prefs_of(c, &name)?;
+            let kind = if p.mate && status != "UNKNOWN" {
+                "mate"
+            } else if p.eval && status == "UNKNOWN" && moved.is_some_and(|m| m >= p.eval_cp) {
+                "eval"
+            } else if p.single {
+                "single"
+            } else {
                 continue;
-            }
-            let n = self
-                .conn
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO notification(username, key, task_id, route, created, seen) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-                )?
-                .execute(params![name, key, t as i64, route, self.clock])?;
-            self.stats.notifications += n as u64;
+            };
+            c.prepare_cached(
+                "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?
+            .execute(params![name, kind, key, route, status, before, after, self.clock])?;
+            self.stats.notifications += 1;
         }
         Ok(())
     }
@@ -1025,15 +1086,15 @@ impl Projector {
             // unseen notices held the projection back (millions of rows).
             MetaOp::NoticesSeen { username, key: Some(key), up_to } => {
                 c.prepare_cached(
-                    "UPDATE notification SET seen = 1 WHERE id IN (
-                         SELECT id FROM (SELECT id, key FROM notification WHERE username = ?1 AND seen = 0
+                    "UPDATE news SET seen = 1 WHERE id IN (
+                         SELECT id FROM (SELECT id, key FROM news WHERE username = ?1 AND seen = 0
                              AND (?3 IS NULL OR id <= ?3) ORDER BY created DESC, id DESC LIMIT ?4)
                          WHERE key = ?2)",
                 )?
                 .execute(params![username, key, up_to.map(|x| x as i64), SEEN_LOOK_BACK])?;
             }
             MetaOp::NoticesSeen { username, key: None, up_to } => {
-                c.prepare_cached("UPDATE notification SET seen = 1 WHERE username = ?1 AND seen = 0 AND (?2 IS NULL OR id <= ?2)")?
+                c.prepare_cached("UPDATE news SET seen = 1 WHERE username = ?1 AND seen = 0 AND (?2 IS NULL OR id <= ?2)")?
                     .execute(params![username, up_to.map(|x| x as i64)])?;
             }
             MetaOp::NotifyPref { account, notify_ready } => {
@@ -1043,6 +1104,13 @@ impl Projector {
                 )?
                 .execute(params![account, b(notify_ready)])?;
             }
+            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single } => {
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?
+                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single)])?;
+            }
+            MetaOp::AnalysisNews { task, before, after, status } => self.analysis_news(task, before, after, &status)?,
             MetaOp::RequestDefault { account, unanalysed } => {
                 c.prepare_cached(
                     "INSERT INTO request_pref(account, unanalysed) VALUES (?1, ?2)
@@ -1312,4 +1380,10 @@ mod tests {
         assert_eq!(day_of(DAY_MS), 1);
         assert_eq!(day_of(-1), -1);
     }
+}
+
+/// The moves two routes (comma-separated UCI) both start with; empty when
+/// one of them has none.
+fn shared_moves(a: &str, b: &str) -> String {
+    a.split(',').zip(b.split(',')).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<Vec<_>>().join(",")
 }
