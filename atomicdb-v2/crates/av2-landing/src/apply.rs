@@ -105,9 +105,13 @@ pub fn line_depth(line: &Value) -> Option<u64> {
 
 /// The write depth threshold: a line searched to less than `min_depth` plies
 /// (a MultiPV side line of a search the mate stop cut short) writes no value
-/// of its own.  Its mate proof, if any, still goes to the closure doors.
+/// of its own.  A line that ends in mate always counts, however shallow: it
+/// is what stopped the search, and without it a position whose mate the
+/// closure doors could not verify stayed "not analysed" (8-Dec-2026; jean,
+/// 27-Dec-2026).
 pub fn is_shallow(line: &Value, min_depth: u32) -> bool {
-    min_depth > 0 && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
+    let mate = line.get("mate").is_some_and(|m| !m.is_null());
+    min_depth > 0 && !mate && line_depth(line).is_some_and(|d| d < u64::from(min_depth))
 }
 
 /// What the landing needs besides the graph.

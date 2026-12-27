@@ -3,7 +3,8 @@
 //! line searched to fewer plies than `LandEnv::min_line_depth` (the MultiPV
 //! side lines of a search the mate stop cut short) writes no value: no
 //! claim, no eval, no showcase, and a pass with nothing else adds no nodes,
-//! so it cannot make a claim count as searched.  Mate proofs still close.
+//! so it cannot make a claim count as searched.  A line that ends in mate
+//! counts at any depth (8-Dec-2026), and mate proofs still close.
 
 use av2_chess as chess;
 use av2_expand::{self as ex, NewPosition};
@@ -106,6 +107,9 @@ fn the_depth_of_a_line_is_its_raw_info_depth() {
     assert!(!is_shallow(&line("e2e4", 30, MIN, true), MIN), "at the threshold is deep enough");
     assert!(!is_shallow(&json!({"move": "e2e4", "eval_cp": 30}), MIN), "no raw line: never judged shallow");
     assert!(!is_shallow(&line("e2e4", 30, 1, true), 0), "0 turns it off");
+    let mut mate = line("e2e4", 9_998, 1, true);
+    mate["mate"] = json!(2);
+    assert!(!is_shallow(&mate, MIN), "a mate counts at any depth");
     assert_eq!(min_line_depth_setting(None, None), DEFAULT_MIN_LINE_DEPTH);
     assert_eq!(min_line_depth_setting(None, Some("9")), 9);
     assert_eq!(min_line_depth_setting(Some("0"), Some("9")), 0, "the command line wins");
@@ -152,10 +156,8 @@ fn a_shallow_line_does_not_overwrite_a_deeper_value() {
         ingest_task(&mut g, r, stop, 288, MIN, Some(BUDGET));
         assert_eq!(read(&g, r, "d2d4"), Some(20), "{mode:?}");
         assert_eq!(read(&g, r, "c2c4"), Some(10), "{mode:?}");
-        assert_eq!(read(&g, r, "g1f3"), None, "{mode:?}: an unproved shallow mate line writes nothing either");
-        assert_eq!(g.core(r).eval(), Some(30), "{mode:?}");
-        assert_eq!(showcase_moves(&g, r), vec!["e2e4", "d2d4", "c2c4"], "{mode:?}: the 128M showcase stays");
-        assert_eq!(g.ext(r).unwrap().nodes_invested, 128_000_000, "{mode:?}: the stop added no nodes");
+        assert_eq!(read(&g, r, "g1f3"), Some(-9996), "{mode:?}: the mate the search stopped at counts");
+        assert!(!showcase_moves(&g, r).is_empty(), "{mode:?}");
         // A later full search still decides.
         ingest(&mut g, r, vec![line("e2e4", 95, 30, true), line("d2d4", 20, 30, true), line("c2c4", 10, 30, true)], 128_000_000, MIN);
         assert_eq!(g.core(r).eval(), Some(95), "{mode:?}");
@@ -186,6 +188,30 @@ fn an_only_shallow_pass_does_not_mark_the_position_searched() {
     // An arbitrating parent pass still refreshes the claim (CLM-2).
     ingest(&mut g, r, vec![line("e2e4", 60, 25, true), line("d2d4", 20, 25, true)], 512_000_000, MIN);
     assert_eq!(g.core(c).eval(), Some(60));
+}
+
+/// A mate the closure doors cannot verify, found at depth 1, still gives the
+/// position its value and counts as its search (8-Dec-2026: 98% of an
+/// automatic queue's requests near a mate stayed "not analysed"); the other
+/// moves of that search write nothing.
+#[test]
+fn an_unverified_mate_is_still_an_analysis() {
+    for mode in [ClaimMode::Child, ClaimMode::Edge] {
+        let mut g = graph(mode);
+        let r = expanded(&mut g, &chess::start_fen());
+        let stop = vec![
+            json!({"move": "g1f3", "eval_cp": 9_996, "mate": 4, "pv": ["g1f3"],
+                   "raw": "info depth 4 seldepth 5 multipv 1 score mate 4 nodes 1853 nps 1000 hashfull 0 tbhits 0 time 1 pv g1f3"}),
+            line("d2d4", 872, 4, true),
+            line("c2c4", 661, 4, true),
+        ];
+        ingest_task(&mut g, r, stop, 1_853, MIN, Some(BUDGET));
+        assert_eq!(g.core(r).status(), Status::Unknown, "{mode:?}: not proved");
+        assert_eq!((g.core(r).eval(), g.core(r).best_move.to_uci()), (Some(9_996), "g1f3".to_string()), "{mode:?}");
+        assert_eq!((read(&g, r, "d2d4"), read(&g, r, "c2c4")), (None, None), "{mode:?}: no value from depth 4");
+        assert_eq!(showcase_moves(&g, r), vec!["g1f3"], "{mode:?}");
+        assert_eq!(g.ext(r).unwrap().nodes_invested, 1_853, "{mode:?}: it counts as a search");
+    }
 }
 
 /// The forced mate in 2 the prover proves (`test_proofs.FORCED_MATE_FEN`).
