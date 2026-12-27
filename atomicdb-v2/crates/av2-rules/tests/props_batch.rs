@@ -17,6 +17,7 @@
 
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
 use av2_model::{Closure, Core, Edge, Ext, GraphRead, GraphWrite, Key, Move, PosId, Proof, Status};
+use av2_rules::ascent::{self, AscentEnv, AscentOpts, AscentPause, Climb, backup_backed_evals};
 use av2_rules::climb::{ClimbEnv, ClimbReport, climb, merge_seeds};
 use av2_rules::config::RulesConfig;
 use av2_rules::effects::{Attribution, Event, Recorder};
@@ -220,6 +221,43 @@ proptest! {
         backed.extend(parents(&g, p));
         let (r2, _) = run(&mut g, &cfg, &[p], &backed, &mut V1Loops::default());
         prop_assert!(r2.ascent.levels <= cfg.backed_max_plies);
+    }
+
+    /// An ascent written in slices, nothing else written in between, is the
+    /// ascent in one go: the same rows, report, events and purchases, cycles
+    /// and cuts by either bound included.
+    #[test]
+    fn an_ascent_in_slices_is_the_ascent_in_one_go(
+        spec in graph_spec(40), slice in 1u64..25, nodes in 5u64..400, plies in 2u64..64, open_only in any::<bool>()
+    ) {
+        let cfg = RulesConfig { backed_max_nodes: nodes, ..RulesConfig::default() };
+        let opts = AscentOpts { max_plies: Some(plies), open_only, generation: 1 };
+        let mut whole = build(&spec, false);
+        let mut parts = whole.clone();
+        let all: Vec<PosId> = (0..whole.len()).map(PosId).collect();
+
+        let (mut rec1, mut tasks1, mut loops1) = (Recorder::default(), MemTasks::default(), V1Loops::default());
+        let mut env = AscentEnv { cfg: &cfg, effects: &mut rec1, tasks: &mut tasks1, loops: &mut loops1 };
+        let one = backup_backed_evals(&mut whole, &all, opts, &mut env).unwrap();
+
+        let (mut rec2, mut tasks2) = (Recorder::default(), MemTasks::default());
+        let mut at = AscentPause::start(&all);
+        let many = loop {
+            // Another ascent used the writer's loop rules in between.
+            let mut loops2 = V1Loops::default();
+            let mut env = AscentEnv { cfg: &cfg, effects: &mut rec2, tasks: &mut tasks2, loops: &mut loops2 };
+            match ascent::climb(&mut parts, at, opts, &mut env, slice).unwrap() {
+                Climb::Done(r) => break r,
+                Climb::Paused(p) => {
+                    prop_assert!(!p.frontier().is_empty());
+                    at = *p;
+                }
+            }
+        };
+        prop_assert_eq!(one, many);
+        prop_assert_eq!(state(&whole), state(&parts));
+        prop_assert_eq!(format!("{rec1:?}"), format!("{rec2:?}"));
+        prop_assert_eq!(format!("{tasks1:?}"), format!("{tasks2:?}"));
     }
 }
 

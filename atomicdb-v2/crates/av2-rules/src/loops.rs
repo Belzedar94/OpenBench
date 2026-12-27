@@ -26,9 +26,28 @@ pub struct LoopVerdict {
     pub ruled: Vec<PosId>,
 }
 
+/// What the loop rules remember of a paused ascent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoopsPause {
+    cache: crate::repetition::SpineCache,
+    loop_budget: i64,
+}
+
 pub trait LoopRules {
     /// A new ascent starts (`_SpineCache()` and `loop_budget` are per call).
     fn begin_ascent(&mut self) {}
+
+    /// The ascent pauses (`ascent::AscentPause`): what the rules remember of
+    /// it, for [`resume_ascent`](Self::resume_ascent).
+    fn pause_ascent(&mut self) -> LoopsPause {
+        LoopsPause::default()
+    }
+
+    /// A paused ascent goes on.  Other batches may have been written
+    /// meanwhile: what was read from the graph is read again.
+    fn resume_ascent(&mut self, _g: &dyn GraphRead, _from: LoopsPause) {
+        self.begin_ascent()
+    }
 
     /// `spines.wrote(key, backed_move)`: the pointer a row stores or is about
     /// to store (BKD-7.1, BKD-7.2 step 6).
@@ -96,6 +115,16 @@ impl LoopRules for V1Loops {
     fn begin_ascent(&mut self) {
         self.cache = Default::default();
         self.loop_budget = self.costs.loop_budget as i64;
+    }
+
+    fn pause_ascent(&mut self) -> LoopsPause {
+        LoopsPause { cache: std::mem::take(&mut self.cache), loop_budget: self.loop_budget }
+    }
+
+    fn resume_ascent(&mut self, g: &dyn GraphRead, from: LoopsPause) {
+        self.cache = from.cache;
+        self.cache.refresh(g);
+        self.loop_budget = from.loop_budget;
     }
 
     fn wrote(&mut self, id: PosId, backed_move: Move) {
