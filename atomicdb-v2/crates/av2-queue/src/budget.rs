@@ -51,12 +51,12 @@ pub fn short_mate_clamp(p: &PosInfo) -> Option<Clamp> {
 
 /// `budget_for(pos)` (PRI-5.3).
 pub fn budget_for(p: &PosInfo) -> u64 {
-    let mut budget = BUDGET_LADDER[(p.visits.max(0) as usize).min(4)];
+    let mut budget = VISIT_LADDER[(p.visits.max(0) as usize).min(4)];
     if let Some((c, _)) = short_mate_clamp(p) {
         return budget.max(c);
     }
     if p.eval_cp.unwrap_or(0).abs() >= MATE_BAND {
-        budget = budget.max(128_000_000);
+        budget = budget.max(FIRST_SEARCH_NODES);
     }
     budget
 }
@@ -106,18 +106,18 @@ pub fn server_picked_budget(budget: u64, clamp: Option<Clamp>, p: Option<&PosInf
 pub fn next_rung(completed_max: Option<u64>) -> u64 {
     match completed_max {
         None => REQUEST_BUDGET_LADDER[0],
-        Some(c) => REQUEST_BUDGET_LADDER.iter().copied().find(|&r| r > c).unwrap_or(REQUEST_BUDGET_LADDER[2]),
+        Some(c) => REQUEST_BUDGET_LADDER.iter().copied().find(|&r| r > c).unwrap_or(TOP_REQUEST_BUDGET),
     }
 }
 
 /// `_rung_at_least(nodes)` (PRI-5.8).
 pub fn rung_at_least(nodes: u64) -> u64 {
-    BUDGET_LADDER.iter().copied().find(|&r| r >= nodes).unwrap_or(BUDGET_LADDER[4])
+    BUDGET_LADDER.iter().copied().find(|&r| r >= nodes).unwrap_or(TOP_REQUEST_BUDGET)
 }
 
 /// `_rung_matching(nodes)` (PRI-5.8): first rung with `nodes <= rung * 1.01`.
 pub fn rung_matching(nodes: u64) -> u64 {
-    BUDGET_LADDER.iter().copied().find(|&r| (nodes as f64) <= (r as f64) * (1.0 + RUNG_OVERSHOOT_TOLERANCE)).unwrap_or(BUDGET_LADDER[4])
+    BUDGET_LADDER.iter().copied().find(|&r| (nodes as f64) <= (r as f64) * (1.0 + RUNG_OVERSHOOT_TOLERANCE)).unwrap_or(TOP_REQUEST_BUDGET)
 }
 
 /// What the value walker quotes (PRI-4.8 `value_budget`).
@@ -145,7 +145,7 @@ pub fn value_budget(arm: &ValueArm, floor_nodes: Option<u64>) -> u64 {
 
 /// `ladder_exhausted` (Q-6.3) given the bought rung.
 pub fn ladder_exhausted(open: bool, completed_max: Option<u64>) -> bool {
-    open && completed_max.map(|c| c >= REQUEST_BUDGET_LADDER[2]).unwrap_or(false)
+    open && completed_max.map(|c| c >= TOP_REQUEST_BUDGET).unwrap_or(false)
 }
 
 static REBUY_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -169,7 +169,7 @@ pub fn set_rebuy_guard(on: bool) {
 /// when it is above the position's deepest search `searched`; otherwise the
 /// first rung of [`BUDGET_LADDER`] above that search, through the same
 /// server pick; `None` when even that pick cannot go above it (an interior
-/// position held at 128M, or the top rung), and the selector looks
+/// position held at the first search, or the top rung), and the selector looks
 /// elsewhere.  A mate clamp's budget is the proof's own and is left as is.
 pub fn past_searched(
     budget: u64,
@@ -195,6 +195,28 @@ mod tests {
         PosInfo { exists: true, white_to_move: true, ..Default::default() }
     }
 
+    /// The first search is 64M (poll of 25-Dec-2026): what the smaller size
+    /// must not set off, and the positions searched at 128M before it.
+    #[test]
+    fn a_first_search_of_64m() {
+        use crate::{backlog, repair, sweep};
+        assert_eq!(next_rung(None), 64_000_000);
+        assert_eq!(next_rung(Some(64_000_000)), 128_000_000);
+        assert_eq!(next_rung(Some(128_000_000)), 512_000_000, "searched before the change");
+        // Inside a line one search is enough, of either size.
+        let interior = PosInfo { backed_move: true, ..pos() };
+        for searched in [64_000_000, 128_000_000] {
+            assert_eq!(past_searched(64_000_000, Some(searched), None, Some(&interior), false), None);
+        }
+        // Low depth at 64M is no reason to repeat it; at 128M it still is.
+        let shown = |b: u64| serde_json::json!([{"_budget": b, "eval_cp": 30, "mate": null, "raw": "info depth 15 multipv 1 score cp 30 pv e2e4", "pv": ["e2e4"]}]);
+        assert_eq!(repair::shallow_showcase(Some(&shown(64_000_000))), None);
+        assert_eq!(repair::shallow_showcase(Some(&shown(128_000_000))), Some(128_000_000));
+        // The sweep takes both; a backlog place is still 128M.
+        assert!(sweep::searched_once(1, 64_000_700) && sweep::searched_once(1, 128_001_500));
+        assert_eq!((backlog::places_of(64_000_000), backlog::places_of(backlog::ADOPT_BUDGET)), (0.5, 1.0));
+    }
+
     #[test]
     fn an_automatic_search_steps_past_what_is_searched() {
         let p = pos();
@@ -218,7 +240,7 @@ mod tests {
 
     #[test]
     fn ladders_and_rungs() {
-        assert_eq!(next_rung(None), 128_000_000);
+        assert_eq!(next_rung(None), 64_000_000);
         assert_eq!(next_rung(Some(128_000_000)), 512_000_000);
         assert_eq!(next_rung(Some(200_000_000)), 512_000_000);
         assert_eq!(next_rung(Some(2_000_000_000)), 2_000_000_000);
@@ -280,7 +302,7 @@ mod tests {
         p.eval_cp = Some(9_998);
         assert_eq!(budget_for(&p), 12_000_000); // short claim replaces the band jump
         p.eval_cp = Some(9_200);
-        assert_eq!(budget_for(&p), 128_000_000); // band without distance keeps the jump
+        assert_eq!(budget_for(&p), 64_000_000); // band without distance keeps the jump
         p.eval_cp = Some(50);
         assert_eq!(budget_for(&p), 8_000_000);
         p.visits = 4;
@@ -292,11 +314,11 @@ mod tests {
     fn server_floor_and_interior() {
         // test_idle_pool_budget.py::RuleTests, test_sweep.py::InteriorRungRuleTests
         let mut p = pos();
-        assert_eq!(server_picked_budget(8_000_000, None, Some(&p), false), 128_000_000);
+        assert_eq!(server_picked_budget(8_000_000, None, Some(&p), false), 64_000_000);
         assert_eq!(server_picked_budget(4_000_000, Some((4_000_000, 1)), Some(&p), false), 4_000_000);
-        assert_eq!(server_picked_budget(32_000_000, Some((4_000_000, 1)), Some(&p), false), 128_000_000);
+        assert_eq!(server_picked_budget(32_000_000, Some((4_000_000, 1)), Some(&p), false), 64_000_000);
         p.backed_move = true;
-        assert_eq!(server_picked_budget(2_000_000_000, None, Some(&p), false), 128_000_000);
+        assert_eq!(server_picked_budget(2_000_000_000, None, Some(&p), false), 64_000_000);
         assert_eq!(server_picked_budget(2_000_000_000, None, None, false), 2_000_000_000);
         assert_eq!(server_picked_budget(2_000_000_000, None, Some(&p), true), 2_000_000_000);
         p.backed_move = false;
@@ -305,11 +327,11 @@ mod tests {
 
     #[test]
     fn value_budgets() {
-        assert_eq!(value_budget(&ValueArm::Rung, None), 128_000_000);
+        assert_eq!(value_budget(&ValueArm::Rung, None), 64_000_000);
         assert_eq!(value_budget(&ValueArm::Rung, Some(128_000_000)), 512_000_000);
         assert_eq!(value_budget(&ValueArm::Cycle, Some(100_000_000)), 128_000_000);
         assert_eq!(value_budget(&ValueArm::Backup, None), 32_000_000);
         assert_eq!(value_budget(&ValueArm::Explore, None), 8_000_000);
-        assert_eq!(value_budget(&ValueArm::Spine, None), 128_000_000);
+        assert_eq!(value_budget(&ValueArm::Spine, None), 64_000_000);
     }
 }

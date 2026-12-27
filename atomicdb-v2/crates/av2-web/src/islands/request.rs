@@ -122,7 +122,7 @@ pub fn verb(fen: &str) -> &'static str {
 
 pub fn idle_label(p: &RequestProps) -> String {
     let verb = verb(&p.fen);
-    if p.exhausted { format!("{verb} {}\u{d7}128M", p.subtree_cap) } else { format!("{verb} {}", p.due_label) }
+    if p.exhausted { format!("{verb} {}\u{d7}64M", p.subtree_cap) } else { format!("{verb} {}", p.due_label) }
 }
 
 /// v1 button texts for each answer of `request/<key>/`.
@@ -330,7 +330,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
 
     let exhausted = props.exhausted;
     let req_title = exhausted.then(|| {
-        format!("Searched to the top of the ladder already: this queues up to {} searches of 128M on the lines below it", props.subtree_cap)
+        format!("Searched to the top of the ladder already: this queues up to {} searches of 64M on the lines below it", props.subtree_cap)
     });
     let only = props.unexplored_only;
     let show_all = props.unexplored > 0;
@@ -1046,7 +1046,7 @@ mod tests {
             "Moved to the front of your queue, waiting for a worker... (~0 ahead)"
         );
         assert_eq!(request_text("already-analyzed", false, None, 512_000_000, "x"), "Already searched to 512.0M");
-        assert_eq!(request_text("saturated", false, None, 0, "Request 78\u{d7}128M"), "Request 78\u{d7}128M");
+        assert_eq!(request_text("saturated", false, None, 0, "Request 78\u{d7}64M"), "Request 78\u{d7}64M");
         assert_eq!(request_text("nonsense", false, None, 0, "x"), "Something went wrong");
         assert_eq!(human_nodes(2_000_000_000), "2.00B");
     }
@@ -1095,9 +1095,9 @@ mod tests {
         let mut p = RequestProps { due_label: "128M".into(), subtree_cap: 78, ..Default::default() };
         assert_eq!(idle_label(&p), "Request 128M");
         p.exhausted = true;
-        assert_eq!(idle_label(&p), "Request 78\u{d7}128M");
+        assert_eq!(idle_label(&p), "Request 78\u{d7}64M");
         p.fen = "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into();
-        assert_eq!(idle_label(&p), "Search 78\u{d7}128M", "Black to move: beside \"Add all replies\"");
+        assert_eq!(idle_label(&p), "Search 78\u{d7}64M", "Black to move: beside \"Add all replies\"");
         p.exhausted = false;
         assert_eq!(idle_label(&p), "Search 128M");
     }

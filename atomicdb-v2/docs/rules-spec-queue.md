@@ -2785,6 +2785,8 @@ Production configuration observed in the repo (needed to know which branches are
 ---
 
 ### PRI-5.1 Exploration ladder (`BUDGET_LADDER`)
+> **v2, first search of 64M** (poll of 25-Dec-2026, with the net `a3e16ec61fc6`). `FIRST_SEARCH_NODES = 64M` is the first rung of the request ladder (64M, 128M, 512M, 2B), the floor of an automatic search, the cap of an automatic search on an interior position, the size of a subtree search (still 78 per request) and of a "held replies" search. The automatic ladder by visits is 8M, 32M, 64M, 512M, 2B, and a repeated size steps to the next rung, 128M included. What searches a position AGAIN keeps 128M: the shallow repair and its threshold, the +16 sweep (which now also takes positions searched once at 64M), White's best line, lost lines; a place of the backlog is still 128M. Where the entries of this document say "128M" for a first search, read 64M.
+
 - **Statement.** `BUDGET_LADDER = [8_000_000, 32_000_000, 128_000_000, 512_000_000, 2_000_000_000]` nodes, indexed by visit count (`min(visits, 4)`). Derived constants used elsewhere: `VALUE_EXPLORE_NODES = 8M`, `VALUE_BACKUP_NODES = 32M`, `VALUE_CASCADE_NODES = 8M`, idle repair `REPAIR_MIN_NODES = BUDGET_LADDER[2]`, `REPAIR_MAX_RUNG = BUDGET_LADDER[3]`.
 - **Inputs / outputs.** Constant.
 - **Code.** `atomicdb/ingest.py:BUDGET_LADDER:35`.

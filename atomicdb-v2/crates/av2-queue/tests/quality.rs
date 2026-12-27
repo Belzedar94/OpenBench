@@ -17,6 +17,7 @@ use av2_rules::purchase::{queue_cycle_disambiguation, queue_quality_convergence}
 use av2_rules::testkit::{Fixture, mv};
 
 const T0: Ms = 1_800_000_000_000;
+const B64: u64 = 64_000_000;
 const B128: u64 = 128_000_000;
 const B512: u64 = 512_000_000;
 const B2: u64 = 2_000_000_000;
@@ -140,13 +141,13 @@ fn the_purchases_are_floored() {
     let r = q.run(true, &[(parent, "a1a2", BUDGET_LADDER[0])]);
     assert_eq!(r.made, 1);
     let t = q.tasks_of(child).pop().unwrap();
-    assert_eq!((t.source, t.arm.as_str(), t.budget), (Source::Fill, ARM_QUALITY, B128));
+    assert_eq!((t.source, t.arm.as_str(), t.budget), (Source::Fill, ARM_QUALITY, B64));
     assert!(r.rules.contains(&RulesEvent::CycleDisambiguation { queued: 1, chosen_cycles: 1 }));
 
     let mut q = Q::new();
     let (parent, child) = q.pair("a1a2");
     assert_eq!(q.converge(&[(parent, "a1a2", BUDGET_LADDER[0])]), 1);
-    assert_eq!(q.tasks_of(child)[0].budget, B128);
+    assert_eq!(q.tasks_of(child)[0].budget, B64);
 
     // ::test_the_floor_never_adds_a_purchase_the_arm_skipped
     let mut q = Q::new();
@@ -242,7 +243,7 @@ fn interior_children_are_held_at_the_first_rung() {
     let (root, child) = q.pair("e2e3");
     q.f.set(child, |c| c.backed_move = mv("e7e6"));
     q.converge(&[(root, "e2e3", B2)]);
-    assert_eq!(q.tasks_of(child)[0].budget, B128);
+    assert_eq!(q.tasks_of(child)[0].budget, B64);
 
     let mut q = Q::new();
     let (root, child) = q.pair("e2e3");

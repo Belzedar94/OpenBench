@@ -69,7 +69,7 @@ pub use crate::repair::{REPAIR_MIN_NODES, REPAIR_OVERBID_PER_MILLE};
 /// `backlog.ADOPT_BUDGET` = 128,640,000.
 pub const ADOPT_BUDGET: u64 = REPAIR_MIN_NODES * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
 /// `backlog.DEEP_BUDGET` = 514,560,000.
-pub const DEEP_BUDGET: u64 = BUDGET_LADDER[3] * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
+pub const DEEP_BUDGET: u64 = crate::repair::REPAIR_MAX_RUNG * (1000 + REPAIR_OVERBID_PER_MILLE) / 1000;
 pub const DEEP_MULTIPV: u32 = 1;
 pub const DEEP_LOW_CP: i32 = 2500;
 pub const DEEP_VISITS: i32 = 2;
@@ -150,7 +150,11 @@ pub fn default_size_of(backlog: &str) -> i64 {
 
 /// `weight_of(backlog)`.
 pub fn weight_of(backlog: &str) -> f64 {
-    if backlog == DEEP_WINS { 4.0 } else { 1.0 }
+    match backlog {
+        DEEP_WINS => 4.0,
+        HELD_REPLIES => places_of(FIRST_SEARCH_NODES),
+        _ => 1.0,
+    }
 }
 
 /// `places_of(budget)`: the rung over 128M.
@@ -255,7 +259,7 @@ fn base_budget(backlog: &str) -> u64 {
     match backlog {
         DEEP_WINS => DEEP_BUDGET,
         // A first search: no shown one to bid over.
-        HELD_REPLIES => REPAIR_MIN_NODES,
+        HELD_REPLIES => FIRST_SEARCH_NODES,
         _ => ADOPT_BUDGET,
     }
 }

@@ -352,7 +352,7 @@ does not have is seeded (added) rather than refused.</p>
 <tr><td><code>budget</code></td><td>Optional. Picks a rung of the ladder.
   Honoured for the accounts the explorer offers the depth slider to.
   <code>budget=10000000000</code> is the slider's last stop: up to
-  __SUBTREE_CAP__ searches of 128M below the position.</td></tr>
+  __SUBTREE_CAP__ searches of 64M below the position.</td></tr>
 <tr><td><code>only_if_missing=1</code></td><td>Optional. Only make sure a
   search exists; see below.</td></tr>
 <tr><td><code>improve=1</code></td><td>Optional, with an account. Look for a
@@ -528,7 +528,7 @@ Send <code>moves</code> to have it listed under yours:</p>
   fen: string;
   username?: string;
   password?: string;
-  budget?: 128000000 | 512000000 | 2000000000 | 10000000000;
+  budget?: 64000000 | 128000000 | 512000000 | 2000000000 | 10000000000;
   only_if_missing?: 1;
   improve?: 1;
   moves?: string;              // "g1f3,f7f6"

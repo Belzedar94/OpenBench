@@ -128,8 +128,8 @@ computer to do the analysis.</p>
   analysis</strong> button. Requests jump to the front of the worker queue, so
   pointing the search at a line you care about is one click.</li>
 <li>Limits apply per visitor to keep the queue healthy.</li>
-<li>Asking again buys a genuinely deeper search: 128M, 512M and then 2B nodes.</li>
-<li>After that, a request queues up to __SUBTREE_CAP__ searches of 128M on the lines below the position, the best lines first.</li>
+<li>Asking again buys a genuinely deeper search: 64M, 128M, 512M and then 2B nodes.</li>
+<li>After that, a request queues up to __SUBTREE_CAP__ searches of 64M on the lines below the position, the best lines first.</li>
 <li>Asking for a position somebody else already asked for joins their request
   instead of queueing a duplicate.</li>
 </ul>
@@ -195,7 +195,7 @@ so <code>-S</code> can be left out.</p>
   <code>N</code> nodes, for example <code>128M</code>, <code>512M</code>,
   <code>2B</code> or a plain number. Larger tasks are left for other workers.
   For a slow machine that would spend a long time on a big search; run your
-  other machines without it so they take anything. Most tasks are 128M or
+  other machines without it so they take anything. Most tasks are 64M or
   more, so a lower cap can leave the worker waiting. With
   <code>--solve</code> it limits proofs as well. Needs worker build
   <code>2026111704</code> or newer.</td></tr>

@@ -30,7 +30,7 @@ pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
     ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
     ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
     ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
-    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines. 128M each.", 1),
+    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines. 64M each.", 1),
 ];
 
 /// What the short line of a backlog leaves out, behind its "more".
@@ -40,13 +40,13 @@ pub fn more_of(name: &str) -> Option<&'static str> {
             "Open positions whose shown search ran 128M nodes but stopped before depth 18. Each one is searched again at 128M nodes; an engine of 8 threads or fewer goes deepest on them."
         }
         "clear-wins" => {
-            "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting."
+            "Open positions searched only once, at 64M or 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting."
         }
         "best-line" => {
             "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
         }
         "held-replies" => {
-            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 128M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day."
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 64M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day."
         }
         _ => return None,
     })
@@ -262,7 +262,7 @@ pub fn view(
                 <h3 class="contrib-sub">"Community backlog"</h3>
                 {super::help("About the backlog", view! {
                     <p>"The server runs these searches only when nobody requests anything. An adopted search is your own request: your workers do it first, and it shows in your queue."</p>
-                    <p>"A place is one search of 128M. One at 32M takes a quarter, one at 8M a sixteenth, one at 512M takes 4."</p>
+                    <p>"A place is one search of 128M. One at 64M takes a half, one at 32M a quarter, one at 8M a sixteenth, one at 512M takes 4."</p>
                     <p>"Everybody has 500 places. If your workers search more than that in 6 hours, you have as many as they search, up to 10,000. Only your own workers run what is past 500, and it goes back to the list if they stop for an hour."</p>
                     <p>"Subscribe adopts up to two batches for you whenever fewer than one is waiting, until the list is empty."</p>
                 })}

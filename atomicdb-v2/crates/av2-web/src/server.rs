@@ -2064,7 +2064,7 @@ mod tests {
             "action=\"/atomicdb/queue/cancel/4242/\"",
             "Other people asked for the same position",
             "class=\"depthrow\"",
-            ">78\u{d7}128M<",
+            ">78\u{d7}64M<",
             "already searched to 128.0M",
             "id=\"msbar\"",
             "class=\"ms-box",

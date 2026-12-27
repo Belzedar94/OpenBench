@@ -16,7 +16,7 @@ use av2_queue::*;
 use common::*;
 use serde_json::{Value, json};
 
-const FLOOR: u64 = 128_000_000;
+const FLOOR: u64 = 64_000_000;
 
 /// `_mate(move, moves)`: positive when White mates.
 fn mate(mv: &str, moves: i64) -> Value {

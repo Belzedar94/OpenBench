@@ -15,7 +15,7 @@ use crate::read::{OwnRequest, ViewerExplorer};
 use leptos::prelude::*;
 
 /// v1 `ingest.REQUEST_BUDGET_LADDER`.
-pub const LADDER: [u64; 3] = [128_000_000, 512_000_000, 2_000_000_000];
+pub const LADDER: [u64; 4] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000];
 /// v1 `ingest.SUBTREE_REQUEST_NODES`: the slider's last stop travels as the
 /// old 10B rung.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;
@@ -48,7 +48,7 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
         .filter(|&&r| r >= v.due)
         .map(|&r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
         .collect();
-    let search = short_nodes(128_000_000);
+    let search = short_nodes(LADDER[0]);
     rungs.push(Rung {
         nodes: SUBTREE_REQUEST_NODES,
         label: format!("{subtree_cap}\u{d7}{search}"),
@@ -189,9 +189,9 @@ mod tests {
         let mut v = ViewerExplorer { may_choose: true, due: 512_000_000, completed_max: Some(128_000_000), ..Default::default() };
         let d = depth_props(&v, true, 78).unwrap();
         let labels: Vec<_> = d.rungs.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, ["512.0M", "2.00B", "78\u{d7}128M"]);
+        assert_eq!(labels, ["512.0M", "2.00B", "78\u{d7}64M"]);
         assert!(d.rungs[2].subtree && d.rungs[2].nodes == SUBTREE_REQUEST_NODES);
-        assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 128M below this position. Sure?");
+        assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 64M below this position. Sure?");
         assert_eq!((d.default_label.as_str(), d.spent_label.as_str()), ("512.0M", "128.0M"));
         assert!(depth_props(&v, false, 78).is_none(), "closed position");
         v.completed_max = Some(2_000_000_000);

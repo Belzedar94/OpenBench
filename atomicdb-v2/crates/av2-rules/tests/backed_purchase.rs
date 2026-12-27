@@ -185,7 +185,7 @@ fn bought_depth_closes_the_loop_instead_of_going_silent() {
 fn the_rung_matches_the_support_it_has_to_equal() {
     assert_eq!(rung_at_least(1), BUDGET_LADDER[0]);
     assert_eq!(rung_at_least(200_000_000), 512_000_000);
-    assert_eq!(rung_at_least(1_000_000_000_000), BUDGET_LADDER[4]);
+    assert_eq!(rung_at_least(1_000_000_000_000), 2_000_000_000);
 }
 
 /// test_quality_tolerance.py::QualityConvergenceTests::test_the_engines_overshoot_still_matches_its_own_rung

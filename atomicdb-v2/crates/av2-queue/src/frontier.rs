@@ -316,7 +316,7 @@ impl QueueState {
     /// Q-7.3 `_ladder_spent_keys`: the max COMPLETED budget (absorbed rows
     /// included) reached the top request rung.
     fn ladder_spent(&self, pos: u64, env: &dyn QueueEnv) -> bool {
-        self.completed_max_budget(pos, env).map(|b| b >= REQUEST_BUDGET_LADDER[2]).unwrap_or(false)
+        self.completed_max_budget(pos, env).map(|b| b >= TOP_REQUEST_BUDGET).unwrap_or(false)
     }
 
     /// Q-7.6 `_breadth_swap_eligible(pos)`.
@@ -328,7 +328,7 @@ impl QueueState {
         if p.status != Status::Unknown || p.eval_cp.unwrap_or(0).abs() >= MATE_BAND {
             return false;
         }
-        self.completed_max_budget(pos, env).map(|b| b >= REQUEST_BUDGET_LADDER[1]).unwrap_or(false)
+        self.completed_max_budget(pos, env).map(|b| b >= DEPTH_BUDGET_THRESHOLD).unwrap_or(false)
     }
 
     // ------------------------------------------------------------ descent (Q-7.3..Q-7.5)
