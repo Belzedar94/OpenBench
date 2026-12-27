@@ -295,7 +295,8 @@ CREATE TABLE IF NOT EXISTS news (
     username TEXT NOT NULL,
     kind     TEXT NOT NULL,
     key      TEXT NOT NULL DEFAULT '',
-    route    TEXT NOT NULL DEFAULT '',
+    first    TEXT NOT NULL DEFAULT '',   -- a batch: the position of its first request
+    route    TEXT NOT NULL DEFAULT '',   -- a batch: the moves all its requests start with
     status   TEXT NOT NULL DEFAULT '',
     before   INTEGER,
     after    INTEGER,
@@ -320,7 +321,9 @@ CREATE TABLE IF NOT EXISTS batch (
     account TEXT NOT NULL,
     last    INTEGER NOT NULL,
     open    INTEGER NOT NULL DEFAULT 0,
-    done    INTEGER NOT NULL DEFAULT 0
+    done    INTEGER NOT NULL DEFAULT 0,
+    first   TEXT NOT NULL DEFAULT '',   -- the position of its first request
+    route   TEXT NOT NULL DEFAULT ''    -- the moves all its requests start with
 );
 CREATE INDEX IF NOT EXISTS batch_account ON batch(account, last);
 CREATE TABLE IF NOT EXISTS batch_task (

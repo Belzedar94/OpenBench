@@ -230,6 +230,7 @@ fn a_batch_is_one_notice() {
         let mut t = Task::new(id, 10 + id, 0, 1_000, at);
         t.source = Source::User;
         t.requested_by = "alice".into();
+        t.route = ["", "g1f3,f7f6,e2e3", "g1f3,f7f6,e2e4", "g1f3,f7f6,e2e3,d7d5"].get(id as usize).unwrap_or(&"g1f3,f7f6").to_string();
         t
     };
     let made = |t: &Task| vec![queue(t.created, "request", vec![task_delta(t)])];
@@ -251,6 +252,11 @@ fn a_batch_is_one_notice() {
     apply_all(&mut p, &[ends(&b, TState::Completed, T0 + 22 * min)]);
     let batch = |n: i64| ("alice".to_string(), "batch".to_string(), String::new(), n);
     assert_eq!(news(&p), vec![batch(2)]);
+    // The moves its requests share, and the position of the first one.
+    let line = |p: &Projector| -> (String, bool) {
+        p.conn().query_row("SELECT route, first != '' FROM news ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    };
+    assert_eq!(line(&p), ("g1f3,f7f6".to_string(), true));
     // One request alone is no batch.
     let d = ask(4, T0 + 60 * min);
     apply_all(&mut p, &[made(&d), ends(&d, TState::Completed, T0 + 61 * min)]);

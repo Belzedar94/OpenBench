@@ -608,7 +608,7 @@ impl Projector {
         let is_open =
             matches!(t.state, TState::Pending | TState::Leased) && t.source == Source::User && !t.requested_by.is_empty() && !t.background;
         if is_open && !was_open {
-            self.join_batch(t.id, &t.requested_by, t.requested_at.unwrap_or(t.created))?;
+            self.join_batch(t.id, &t.requested_by, t.requested_at.unwrap_or(t.created), key.as_deref().unwrap_or(""), &t.route)?;
         } else if was_open && !is_open {
             self.leave_batch(t.id, t.state == TState::Completed)?;
         }
@@ -751,22 +751,25 @@ impl Projector {
 
     /// A request made on the site joins the account's batch: the requests
     /// made at most [`BATCH_GAP`] after one another.
-    fn join_batch(&mut self, task: u64, account: &str, at: i64) -> Result<()> {
+    fn join_batch(&mut self, task: u64, account: &str, at: i64, key: &str, route: &str) -> Result<()> {
         let c = &self.conn;
-        let batch: Option<i64> = c
-            .prepare_cached("SELECT id FROM batch WHERE account = ?1 AND last >= ?2 ORDER BY last DESC LIMIT 1")?
-            .query_row(params![account, at - BATCH_GAP], |r| r.get(0))
+        let batch: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM batch WHERE account = ?1 AND last >= ?2 ORDER BY last DESC LIMIT 1")?
+            .query_row(params![account, at - BATCH_GAP], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let batch = match batch {
-            Some(b) => {
-                c.prepare_cached("UPDATE batch SET open = open + 1, last = MAX(last, ?2) WHERE id = ?1")?.execute(params![b, at])?;
-                b
-            }
-            None => {
-                c.prepare_cached("INSERT INTO batch(account, last, open) VALUES (?1, ?2, 1)")?.execute(params![account, at])?;
-                c.last_insert_rowid()
-            }
-        };
+        let batch =
+            match batch {
+                Some((b, shared)) => {
+                    c.prepare_cached("UPDATE batch SET open = open + 1, last = MAX(last, ?2), route = ?3 WHERE id = ?1")?
+                        .execute(params![b, at, shared_moves(&shared, route)])?;
+                    b
+                }
+                None => {
+                    c.prepare_cached("INSERT INTO batch(account, last, open, first, route) VALUES (?1, ?2, 1, ?3, ?4)")?
+                        .execute(params![account, at, key, route])?;
+                    c.last_insert_rowid()
+                }
+            };
         c.prepare_cached("INSERT OR REPLACE INTO batch_task(task, batch) VALUES (?1, ?2)")?.execute(params![task as i64, batch])?;
         Ok(())
     }
@@ -781,11 +784,12 @@ impl Projector {
             .query_row([task as i64], |r| r.get(0))
             .optional()?;
         let Some(batch) = batch else { return Ok(()) };
-        let left: Option<(String, i64, i64)> = c
-            .prepare_cached("UPDATE batch SET open = open - 1, done = done + ?2 WHERE id = ?1 RETURNING account, open, done")?
-            .query_row(params![batch, b(done)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        type Left = (String, i64, i64, String, String);
+        let left: Option<Left> = c
+            .prepare_cached("UPDATE batch SET open = open - 1, done = done + ?2 WHERE id = ?1 RETURNING account, open, done, first, route")?
+            .query_row(params![batch, b(done)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .optional()?;
-        let Some((account, open, count)) = left else { return Ok(()) };
+        let Some((account, open, count, first, route)) = left else { return Ok(()) };
         if open > 0 {
             return Ok(());
         }
@@ -793,13 +797,18 @@ impl Projector {
         if count < 2 || !crate::query::notice_prefs_of(c, &account)?.batch {
             return Ok(());
         }
-        let merged = c
-            .prepare_cached("UPDATE news SET count = count + ?2, created = ?3 WHERE username = ?1 AND kind = 'batch' AND seen = 0")?
-            .execute(params![account, count, self.clock])?;
-        if merged == 0 {
-            c.prepare_cached("INSERT INTO news(username, kind, count, created) VALUES (?1, 'batch', ?2, ?3)")?
-                .execute(params![account, count, self.clock])?;
-        }
+        let unread: Option<(i64, String)> = c
+            .prepare_cached("SELECT id, route FROM news WHERE username = ?1 AND kind = 'batch' AND seen = 0")?
+            .query_row([&account], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match unread {
+            Some((id, shared)) => c
+                .prepare_cached("UPDATE news SET count = count + ?2, created = ?3, route = ?4 WHERE id = ?1")?
+                .execute(params![id, count, self.clock, shared_moves(&shared, &route)])?,
+            None => c
+                .prepare_cached("INSERT INTO news(username, kind, count, created, first, route) VALUES (?1, 'batch', ?2, ?3, ?4, ?5)")?
+                .execute(params![account, count, self.clock, first, route])?,
+        };
         self.stats.notifications += 1;
         Ok(())
     }
@@ -1371,4 +1380,10 @@ mod tests {
         assert_eq!(day_of(DAY_MS), 1);
         assert_eq!(day_of(-1), -1);
     }
+}
+
+/// The moves two routes (comma-separated UCI) both start with; empty when
+/// one of them has none.
+fn shared_moves(a: &str, b: &str) -> String {
+    a.split(',').zip(b.split(',')).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<Vec<_>>().join(",")
 }

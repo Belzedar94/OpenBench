@@ -16,26 +16,43 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// The words of a time estimate: `~12 min`, `~3 h`, `~4 days`, `under a minute`,
-/// `unknown`.  The same words as `av2_queue::eta::eta_text` (the pages build
-/// without the queue crate; `store_site` tests that the two agree).
+/// The words of a running search's time left: `~12 min`, `~1h 42m`, `under a
+/// minute`, `unknown` (Max, 27-Dec-2026: hours and minutes).  The public API
+/// keeps its own words (`av2_queue::eta::eta_text`).
 pub fn eta(secs: Option<u64>) -> String {
     match secs {
         None => "unknown".into(),
         Some(s) if s < 60 => "under a minute".into(),
         Some(s) => {
             let minutes = (s + 30) / 60;
-            match s {
-                _ if minutes < 120 => format!("~{minutes} min"),
-                _ if s < 48 * 3600 => format!("~{} h", (s + 1800) / 3600),
-                _ => format!("~{} days", (s + 43_200) / 86_400),
+            match (minutes / 60, minutes % 60) {
+                (0, m) => format!("~{m} min"),
+                (h, 0) => format!("~{h}h"),
+                (h, m) => format!("~{h}h {m}m"),
             }
         }
     }
 }
 
-/// The tooltip of a waiting request's estimate.
-pub const ETA_WAIT_TITLE: &str = "An estimate, not a promise: the account's requests before this one, at the pace the workers started its requests in the last hour. Unknown when they started fewer than three.";
+/// The last `n` moves of a numbered line: `1. Nf3 f6 2. e3 d5 3. Bb5+` with
+/// 2 gives `\u{2026} 2... d5 3. Bb5+`.  A line of `n` moves or fewer stays as
+/// it is.
+pub fn last_moves(line: &str, n: usize) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let number = |w: &str| w.ends_with('.') && w.starts_with(|c: char| c.is_ascii_digit());
+    let moves: Vec<usize> = (0..words.len()).filter(|&i| !number(words[i]) && words[i] != "\u{2026}").collect();
+    if moves.len() <= n {
+        return line.to_string();
+    }
+    let first = moves[moves.len() - n];
+    let tail = words[first..].join(" ");
+    match words[..first].iter().rposition(|w| number(w)) {
+        Some(i) if i + 1 == first => format!("\u{2026} {} {tail}", words[i]),
+        Some(i) => format!("\u{2026} {}... {tail}", words[i].trim_end_matches('.')),
+        None => format!("\u{2026} {tail}"),
+    }
+}
+
 /// The tooltip of a running search's estimate.
 pub const ETA_LEFT_TITLE: &str = "An estimate: the nodes still to search at the speed the worker last reported.";
 
@@ -305,6 +322,32 @@ impl Wdl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_estimate_in_hours_and_minutes() {
+        let words = [
+            (None, "unknown"),
+            (Some(59), "under a minute"),
+            (Some(60), "~1 min"),
+            (Some(59 * 60), "~59 min"),
+            (Some(3_600), "~1h"),
+            (Some(102 * 60), "~1h 42m"),
+            (Some(119 * 60 + 40), "~2h"),
+        ];
+        for (s, w) in words {
+            assert_eq!(eta(s), w, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_moves_of_a_line() {
+        let line = "1. Nf3 f6 2. e3 d5 3. Bb5+";
+        assert_eq!(last_moves(line, 5), line);
+        assert_eq!(last_moves(line, 3), "\u{2026} 2. e3 d5 3. Bb5+");
+        assert_eq!(last_moves(line, 2), "\u{2026} 2... d5 3. Bb5+");
+        assert_eq!(last_moves("the start position", 4), "the start position");
+        assert_eq!(last_moves("", 4), "");
+    }
 
     #[test]
     fn human_matches_v1() {

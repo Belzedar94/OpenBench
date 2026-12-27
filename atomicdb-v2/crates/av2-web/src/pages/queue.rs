@@ -57,11 +57,11 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                     <tr>
                         <td>{name}</td>
                         <td>{r.waiting}</td>
+                        <td>{r.started}</td>
                         <td class="dim">{r.running}</td>
                         <td class="dim">{human(r.nodes)}</td>
                         <td>{served}</td>
                         <td class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
-                        <td title=crate::format::ETA_WAIT_TITLE>{(r.waiting > 0).then(|| crate::format::eta(r.wait_secs))}</td>
                     </tr>
                 }
             })
@@ -73,9 +73,9 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                 <div class="contrib-scroll">
                     <table><tbody>
                         <tr>
-                            <th>"Account"</th><th>"Waiting"</th><th>"Running"</th><th>"Queued nodes"</th>
+                            <th>"Account"</th><th>"Waiting"</th>
+                            <th title="Its requests that workers started in the last hour">"Started (60 min)"</th><th>"Running"</th><th>"Queued nodes"</th>
                             <th title=served_title>{format!("Served ({SERVED_MINUTES} min)")}</th><th>"Oldest wait"</th>
-                            <th title="Until the account's last waiting request starts, at the pace the workers started its requests in the last hour">"Last starts in"</th>
                         </tr>
                         {rows}
                     </tbody></table>
@@ -107,7 +107,8 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
 }
 
 /// The words of the pace line: how many visitor requests started in the
-/// window.  The estimates are per account, in the table (Max, 27-Dec-2026).
+/// window.  No estimate: it was wrong too often (math_god and Max,
+/// 27-Dec-2026).
 pub fn pace_text(p: &QueuePace) -> String {
     let started = format!("{} started in the last 10 minutes", p.starts);
     if p.waiting == 0 {

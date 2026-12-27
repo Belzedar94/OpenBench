@@ -768,19 +768,12 @@ impl StoreSite {
                     ..Default::default()
                 }
             };
-            // The estimate (`av2_queue::eta`): the places from the shared cache
-            // (one merge per 20 s at most, never for a list with nothing
-            // waiting), the pace read once.
+            // The places from the shared cache (one merge per 20 s at most,
+            // never for a list with nothing waiting).
             let places = q.as_ref().filter(|_| !lists.pending.is_empty()).and_then(|q| {
                 self.places.get(now_ms, || q.state.queue_places(now_ms, &env)).map(|p| (p.served_since(&q.state, now_ms), p))
             });
             let ahead = |id: u64| places.as_ref().and_then(|(since, p)| p.ahead(id, *since));
-            let starts = q.as_ref().filter(|_| !lists.pending.is_empty()).map(|q| q.state.starts_by_account(now_ms));
-            let own_wait = |id: u64| {
-                let account = q.as_ref()?.state.task(id)?.effective_account();
-                let started = starts.as_ref()?.get(account).copied().unwrap_or(0);
-                av2_queue::eta::own_wait_secs(places.as_ref()?.1.own_ahead(id)?, started)
-            };
             let leased = lists
                 .leased
                 .iter()
@@ -801,7 +794,6 @@ impl StoreSite {
                 .iter()
                 .map(|t| ProfileTask {
                     place: ahead(t.id).map(|a| a as u32 + 1),
-                    eta_secs: own_wait(t.id),
                     when: ago(Some(t.request_time())),
                     backers: t.backers,
                     background: t.background,
@@ -816,6 +808,15 @@ impl StoreSite {
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
     NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+}
+
+/// The position a route (comma-separated UCI from the start) ends on.
+fn route_end(route: &str) -> Option<String> {
+    let mut fen = av2_chess::start_fen();
+    for uci in route.split(',').filter(|_| !route.is_empty()) {
+        fen = av2_chess::apply_move(&fen, uci).ok()?;
+    }
+    (!route.is_empty()).then(|| av2_chess::key_of(&fen).to_hex())
 }
 
 /// A notice in words, without its line.
@@ -939,10 +940,8 @@ impl StoreSite {
                     e.running += 1;
                 }
             }
-            let starts = q.state.starts_by_account(now);
-            for r in rows.values_mut().filter(|r| r.waiting > 0) {
-                let started = starts.get(r.user.as_str()).copied().unwrap_or(0);
-                r.wait_secs = av2_queue::eta::own_wait_secs(r.waiting as usize, started);
+            for (who, n) in q.state.starts_by_account(now) {
+                rows.entry(who.to_string()).or_insert_with(|| QueueRow { user: who.to_string(), ..Default::default() }).started = n as u64;
             }
         });
         for (who, nodes) in &served {
@@ -994,15 +993,14 @@ fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Optio
     }
 }
 
-/// How long a line label is reused.  Labels without opening names only:
-/// a position's canonical line changes rarely, and a stale label is a label,
-/// never a value.
+/// How long a line label is reused: a position's canonical line and the name
+/// of its opening change rarely, and a stale label is a label, never a value.
 const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// Labels kept at most (the live workers, their tasks and the queue pages).
 const LABEL_CAP: usize = 8192;
 
 impl StoreSite {
-    /// [`label`] without opening names, remembered for [`LABEL_TTL`].  The
+    /// [`label`], remembered for [`LABEL_TTL`].  The
     /// canonical line of a position is a lineage walk (`av2_view::lineage`,
     /// up to 1024 positions and 96 plies) that costs about 0.2 s on the
     /// production tree; `workers/` labels every live worker's task and took
@@ -1015,7 +1013,8 @@ impl StoreSite {
         {
             return l.clone();
         }
-        let l = label(v, key, route, fallback, None);
+        let cat = self.names.as_ref().map(|n| n());
+        let l = label(v, key, route, fallback, cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames));
         if let Ok(mut m) = self.labels.lock() {
             if m.len() >= LABEL_CAP {
                 m.retain(|_, (at, _)| at.elapsed() < LABEL_TTL);
@@ -1654,11 +1653,19 @@ impl SiteRead for StoreSite {
                 .map(|r| {
                     let ago = crate::time::ago(r.created / 1000, now);
                     let what = notice_text(r);
-                    if r.key.is_empty() {
+                    // A batch: the line its requests share, else its first one.
+                    let shared = if r.key.is_empty() { route_end(&r.route) } else { None };
+                    let (at, route) = match &shared {
+                        Some(end) => (end.as_str(), r.route.as_str()),
+                        None if r.key.is_empty() => (r.first.as_str(), ""),
+                        None => (r.key.as_str(), r.route.as_str()),
+                    };
+                    if at.is_empty() {
                         return Notice { what, ago, seen: r.seen, ..Default::default() };
                     }
-                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
-                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, ago, seen: r.seen }
+                    let l = self.label_cached(v, at, route, "the start position");
+                    let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
+                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
                 })
                 .collect()
         });
@@ -1705,7 +1712,6 @@ impl SiteRead for StoreSite {
                 }
                 1 => {
                     let mut s = format!("{} nodes", crate::format::human(t.budget));
-                    s.push_str(&format!(" \u{b7} est. wait {}", crate::format::eta(t.eta_secs)));
                     if !t.when.is_empty() {
                         s.push_str(&format!(" \u{b7} asked {}", t.when));
                     }
@@ -1976,7 +1982,6 @@ impl SiteRead for StoreSite {
                         let env = av2_queue::GraphEnv::new(v);
                         let places = self.places.get(now, || q.queue_places(now, &env));
                         let ahead = places.as_ref().and_then(|p| p.ahead(t.id, p.served_since(q, now)));
-                        let started = q.starts_by_account(now).get(t.effective_account()).copied().unwrap_or(0);
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,
@@ -1984,7 +1989,10 @@ impl SiteRead for StoreSite {
                             place,
                             backers: t.also.len() as u32,
                             joined: t.requested_by != user,
-                            wait_secs: places.and_then(|p| p.own_ahead(t.id)).and_then(|n| av2_queue::eta::own_wait_secs(n, started)),
+                            pace: (t.effective_account() == user).then(|| {
+                                let started = q.starts_by_account(now).get(user).copied().unwrap_or(0);
+                                (started as u64, q.user_pending_of(user) as u64)
+                            }),
                         }
                     });
                 Some(ViewerExplorer {
@@ -2066,12 +2074,12 @@ mod tests {
         assert_eq!(route_line(&key(&there_and_back), &there_and_back), None, "repeats a position");
     }
 
-    /// The pages word an estimate without the queue crate: the same words.
     #[test]
-    fn the_estimate_words_match_the_queue_crate() {
-        for s in [None, Some(0), Some(59), Some(60), Some(89), Some(90), Some(7_169), Some(7_170), Some(10_799), Some(21_600)] {
-            assert_eq!(crate::format::eta(s), av2_queue::eta::eta_text(s), "{s:?}");
-        }
+    fn a_route_ends_on_its_position() {
+        assert_eq!(route_end(""), None);
+        assert_eq!(route_end("e2e5"), None);
+        let nf3 = av2_chess::apply_move(&av2_chess::start_fen(), "g1f3").unwrap();
+        assert_eq!(route_end("g1f3"), Some(av2_chess::key_of(&nf3).to_hex()));
     }
 
     /// A store with the start position and its children, two of them valued.

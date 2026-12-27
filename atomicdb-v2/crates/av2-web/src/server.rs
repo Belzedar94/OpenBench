@@ -2097,7 +2097,7 @@ mod tests {
         for needle in [
             "Your request here is ",
             "#3",
-            "est. wait ~2 min",
+            "12 of your requests started in the last hour, 38 wait",
             "action=\"/atomicdb/queue/bump/4242/\"",
             "action=\"/atomicdb/queue/cancel/4242/\"",
             "Other people asked for the same position",
@@ -2615,7 +2615,10 @@ mod tests {
         let cookie = [("cookie", "sessionid=s1")];
         let home = text(get(&app, "/atomicdb/", &cookie).await).await;
         assert!(home.contains("identity-user") && home.contains("belzedar"));
-        assert!(home.contains("class=\"bell-badge\"") && home.contains("<b>White wins</b> \u{b7} 1. Nf3"));
+        assert!(
+            home.contains("class=\"bell-badge\"")
+                && home.contains("<b>White wins</b> \u{b7} Zukertort Opening, \u{2026} 2. e3 d5 3. Bb5+ c6")
+        );
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");
         let queue = text(get(&app, "/atomicdb/queue/", &cookie).await).await;

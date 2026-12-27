@@ -53,7 +53,7 @@ may derive it.
 | `PlannerShadowCycle`, `PlannerShadowPick` | **dropped** | | v1's planner shadow tooling. Nothing reads them, and v2 has no shadow planner. |
 | `RequestLog` | projection, **reduced** to `request_first(key, first)` | queue `Delta::Receipt` `req:<ip>:<pos>` | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The only reader of the table, `metrics.human_close_latency`, asks for the first request of a position: the projection keeps that (`MIN`), imported as `MIN(created)` per position. The log keeps every request input with its address. |
 | `ApiRequestLog` | **dropped** | | Write-only since the cap was removed (17-Aug). The log keeps every request input. A cap that comes back will be writer state. |
-| `RequestNotification` | projection | derived on landing; meta `notices_seen` | Section 4. |
+| `RequestNotification` | projection | meta `analysis_news`, `notice_pref`, `notices_seen`; the queue's requests (batches) | Section 4. |
 | `OpeningNameSuggestion` | writer state (moderation) + mirror | meta `name_suggest`, `name_suggest_edit`, `name_resolve` | The moderation decides from the rows (`moderation.rs`). |
 | `OpeningRoute` | writer state (moderation) + mirror | meta `route_set`, `route_clear` | |
 | `OpeningNameVote` | writer state (moderation) + mirror | meta `name_vote`, `name_unvote` | Tallies, caps and the review flag are decided from the rows. |
@@ -90,7 +90,7 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
-- notifications: `notices_seen`, `notify_pref`, `request_default`, `discreet`
+- notifications: `analysis_news`, `notice_pref`, `notices_seen`, `notify_pref`, `request_default`, `discreet`
 - trust and claims: `trust_add`, `trust_remove`, `trust_gate`, `tb_trusted`, `staff_flag`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
 - other: `proof_campaign`, `alice_game`
@@ -167,7 +167,7 @@ Writer-owned ops are validated against `PeopleState` (`SharedPeople`, also
 | `trust_gate`, `tb_trusted`, `staff_flag` | always | |
 | `Alice` (the Alice Atomic game API, `alice.rs`) | the request changed a game: the whole row as `alice_game` | `unchanged`; the answer is in `data` |
 
-Every other op is logged as given: `notices_seen`, `notify_pref`, `request_default`, `discreet`, the
+Every other op is logged as given: `notices_seen`, `notice_pref`, `notify_pref`, `request_default`, `discreet`, the
 `name_*` and `route_*` ops, flags and hides (`name_flag`,
 `name_flag_update`, and `name_suggest` with kind `HIDE` or `DEL`),
 `progress`, `main_line`, `root_extreme`, `root_record` and the claims. The
@@ -239,31 +239,37 @@ feed reads `key`; the attribution counts read `source`. v1 extracts both with
 
 ## 4. Notifications
 
-v1 creates them when the ingest job is applied (`_notify_requester`). The
-projection creates them when it reads the landing: the queue's `landed`
-input or a `SearchLanded` fact. Each account that asked for the task gets
-one notice:
+The bell tells an account what is worth a look (Max and math_god,
+27-Dec-2026), one table (`news`), four kinds:
 
-- the order is the author, then `also_requested_by`, de-duplicated, empty
-  names skipped;
-- only when `notification_deserved(source, budget)` holds;
-- not when the account set `notify_ready` off;
-- the route is the task's route;
-- `UNIQUE (task, username)` makes a second landing fact harmless.
+| Kind | When | On without a choice |
+|---|---|---|
+| `mate` | a search the account asked for solved the position | yes |
+| `eval` | that search moved the eval by `eval_cp` or more | yes, 100 |
+| `batch` | the last request of a batch is done (two results or more) | yes |
+| `single` | any other finished search it asked for | no |
+
+- The writer logs `MetaOp::AnalysisNews {task, before, after, status}` for
+  each landed USER search on a position that was open. The projection makes
+  at most one notice per account that asked (the author, then
+  `also_requested_by`), of the first kind it wants: `mate`, `eval`, `single`.
+- A low-priority request of the API (`background`) tells its author nothing.
+- A batch is the account's requests on the site made at most ten minutes
+  after one another (`BATCH_GAP`). Tables `batch` and `batch_task` hold the
+  unfinished ones, with the position of the first request and the moves that
+  all of them start with, to name the line. A batch that ends adds to the
+  account's unread `batch` notice: the bell never holds two.
+- The choices are `MetaOp::NoticePref`, table `notice_pref`. An account that
+  had turned notices off (`notify_ready`) keeps them all off until it
+  chooses.
+- Older builds skip both ops, so going back to one is safe.
 
 Visiting a position marks its notices seen, and so does the button: both are
 `notices_seen` ops. These are page views that write, so they become log
 inputs, as decided.
 
-Two deviations from v1, both invisible on a page. The owner accepted both on
-28-Nov-2026:
-
-- v1 checks that the account exists in `auth_user`. The projection cannot
-  read Django's database. Every name came from a signed-in session, so the
-  only difference is a deleted account, whose notices nobody can see.
-- v1 reads the task as it was at submit. The projection reads it as it is at
-  landing. An account that joins between the submit and the landing is also
-  notified.
+The table `notification` holds v1's notices and v2's until this change. It
+is history: nothing writes or reads it.
 
 ## 5. The read API (`MetaReader`) for `web` and `api`
 

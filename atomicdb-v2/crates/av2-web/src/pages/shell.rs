@@ -828,7 +828,8 @@ pub fn identity_zone(id: &Identity) -> String {
                 s.push_str("          <li class=\"bell-empty\">Nothing yet. Request an analysis: the results\n            worth a look show up here.</li>\n");
             }
             for n in &notices.rows {
-                let line = if n.key.is_empty() { String::new() } else { format!(" \u{b7} {}", esc(&n.san)) };
+                let place = n.place();
+                let line = if place.is_empty() { String::new() } else { format!(" \u{b7} {}", esc(&place)) };
                 s.push_str(&format!(
                     "          <li class=\"bell-item{}\">\n            <a href=\"{}\" title=\"{}\">\n              <span class=\"bell-line\"><b>{}</b>{line}</span>\n              <span class=\"bell-when\">{}</span>\n            </a>\n          </li>\n",
                     if n.seen { "" } else { " unseen" },

@@ -26,7 +26,8 @@ pub fn notifications(n: Notices) -> Page {
                 .rows
                 .iter()
                 .map(|r| {
-                    let line = (!r.key.is_empty()).then(|| view! { " \u{b7} "{r.san.clone()} });
+                    let place = r.place();
+                    let line = (!place.is_empty()).then(|| view! { " \u{b7} "{place} });
                     view! {
                         <li class=if r.seen { "notif-row" } else { "notif-row unseen" }>
                             <a class="notif-link" href=r.href() title=r.full.clone()><b>{r.what.clone()}</b>{line}</a>" "

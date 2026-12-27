@@ -433,6 +433,9 @@ pub struct Notice {
     pub kind: String,
     /// Empty for a batch.
     pub key: String,
+    /// A batch: the position of its first request, and in `route` the moves
+    /// all its requests start with (empty: none known).
+    pub first: String,
     pub route: String,
     pub status: String,
     pub before: Option<i32>,
@@ -1242,7 +1245,7 @@ impl MetaReader {
                 .query_row(params![username, UNSEEN_CAP as i64], |r| r.get(0))?;
             let rows = c
                 .prepare_cached(
-                    "SELECT id, key, route, created, seen, kind, status, before, after, count FROM news
+                    "SELECT id, key, route, created, seen, kind, status, before, after, count, first FROM news
                      WHERE username = ?1 ORDER BY seen, created DESC, id DESC LIMIT ?2",
                 )?
                 .query_map(params![username, limit as i64], |r| {
@@ -1257,6 +1260,7 @@ impl MetaReader {
                         before: r.get(7)?,
                         after: r.get(8)?,
                         count: r.get::<_, i64>(9)? as u64,
+                        first: r.get(10)?,
                     })
                 })?
                 .collect::<Result<_>>()?;

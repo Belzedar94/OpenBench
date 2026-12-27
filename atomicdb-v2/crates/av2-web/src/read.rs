@@ -480,6 +480,9 @@ pub struct QueueRow {
     /// Empty for anonymous visitors.
     pub user: String,
     pub waiting: u64,
+    /// Its requests that workers started in the last hour.
+    #[serde(default)]
+    pub started: u64,
     pub running: u64,
     /// Nodes asked for (sum of budgets).
     pub nodes: u64,
@@ -489,10 +492,6 @@ pub struct QueueRow {
     pub oldest_seconds: Option<u64>,
     /// Share of the fleet in the last hour, percent.
     pub share: f64,
-    /// Estimated time until its last waiting request starts, at the pace of
-    /// its own last hour (`av2_queue::eta::own_wait_secs`).
-    #[serde(default)]
-    pub wait_secs: Option<u64>,
 }
 
 /// One community backlog (v1 `backlog.BACKLOGS` with its counts).
@@ -718,9 +717,8 @@ pub struct ProfileTask {
     pub backers: u32,
     #[serde(default)]
     pub background: bool,
-    /// The estimate (`av2_queue::eta`): a waiting row's wait before a worker
-    /// takes it, a running row's time left; `None` without a measured pace
-    /// or a fresh speed.
+    /// A running row's time left (`av2_queue::eta`); `None` without a fresh
+    /// speed.
     #[serde(default)]
     pub eta_secs: Option<u64>,
     // served rows
@@ -884,6 +882,9 @@ pub struct Notice {
     pub play: String,
     pub san: String,
     pub full: String,
+    /// The opening the line belongs to; empty when it has no name.
+    #[serde(default)]
+    pub opening: String,
     /// The news itself, worded: `White wins`, `+1.20 \u{2192} +3.45`,
     /// `38 analyses are ready`.
     #[serde(default)]
@@ -894,6 +895,17 @@ pub struct Notice {
 }
 
 impl Notice {
+    /// Which position, in few words: the opening and the last moves (Max,
+    /// 27-Dec-2026).  Empty when the notice is about none.
+    pub fn place(&self) -> String {
+        let line = crate::format::last_moves(&self.full, 4);
+        match (self.opening.is_empty(), line.is_empty()) {
+            (true, _) => line,
+            (false, true) => self.opening.clone(),
+            (false, false) => format!("{}, {line}", self.opening),
+        }
+    }
+
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
         if self.key.is_empty() {
@@ -1308,10 +1320,11 @@ pub struct OwnRequest {
     /// Somebody else asked first: the visitor can move it, not withdraw it.
     #[serde(default)]
     pub joined: bool,
-    /// Estimated wait before a worker takes it (`av2_queue::eta`); `None`
-    /// without a measured pace or a place in the band.
+    /// The visitor's requests that workers started in the last hour, and the
+    /// ones still waiting (Max, 27-Dec-2026: counts, not an estimate).
+    /// `None` when the request counts for another account.
     #[serde(default)]
-    pub wait_secs: Option<u64>,
+    pub pace: Option<(u64, u64)>,
 }
 
 /// What the explorer shows a signed-in visitor on top of the shared page.
