@@ -1419,7 +1419,7 @@ fn qb(bits: f64) -> f64 {
 
 /// The stored leaf of an open position at `cp` for the target side.
 fn lb(cp: i32) -> f64 {
-    qb(crate::entropy::leaf_bits(Some(cp)))
+    qb(crate::entropy::leaf_bits(Some(cp), None))
 }
 
 /// The stored defender sum of `hs` (stored values themselves).
@@ -1440,7 +1440,7 @@ fn assert_entropy_invariants(p: &Proofs, g: &MemGraph, ids: &[PosId]) {
     let goal = campaign().goal;
     let leaf = |id: PosId| {
         let known = crate::graph::ProofGraph::known_cp(g, id);
-        crate::entropy::decode(crate::entropy::encode(crate::entropy::leaf_bits(goal.attacker_score(known))))
+        crate::entropy::decode(crate::entropy::encode(crate::entropy::leaf_bits(goal.attacker_score(known), None)))
     };
     let table = |x: PosId| p.table(1).and_then(|t| t.get(x));
     // A child's value of its own (not the one its parents' rows give it).

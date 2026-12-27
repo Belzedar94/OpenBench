@@ -229,6 +229,8 @@ A line whose raw `info depth` is below `LandEnv::min_line_depth`
 writes no value: no claim (CLM-1.1), no part in the pass's eval (EXP-2.1),
 no place in the showcase (EXP-2.3 arbitrates the other lines). Its mate
 proof still goes to the closure doors, so a proved line closes as before. A
+line that ends in mate counts at any depth: it is what stopped the search
+(without this, production ran with the threshold off from 8 to 27-Dec-2026). A
 pass with nothing but such lines adds no `nodes_invested` (it is not a search
 of the position, so a claim the position holds cannot start to count as
 searched); `visits` and `time_invested` still move and the pass history keeps

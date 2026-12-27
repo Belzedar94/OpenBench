@@ -62,6 +62,11 @@ const HOME_ACTIVE_CAMPAIGNS: usize = 2;
 const SEED_MAX_AGE_MS: i64 = 135 * 60_000;
 /// v1 `metrics.PUBLIC_FRESH_SECONDS`.
 const PUBLIC_FRESH: Duration = Duration::from_secs(90);
+/// The census reads every position of the graph, tens of GB from the disk.
+/// With [`PUBLIC_FRESH`] each visit of the home page started another pass,
+/// and the pages and requests of everybody waited for the disk
+/// (seaside_cliff, 27-Dec-2026).
+const CENSUS_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// v1 `ingest.DN_REPAIR_FLOOR`.
 const DN_REPAIR_FLOOR: u64 = av2_queue::consts::DN_REPAIR_FLOOR;
 /// v1 `proposed_campaigns.MAX_NODES`, `EDGE_BATCH`, `COUNT_BATCH`.
@@ -470,10 +475,10 @@ impl StoreSite {
         self
     }
 
-    /// The census, measured inline the first time (v1 `required=True`).
-    fn census(&self) -> Option<Arc<Census>> {
+    /// The census; `required` measures it inline the first time.
+    fn census(&self, required: bool) -> Option<Arc<Census>> {
         let r = self.reader.clone();
-        self.live.census.get(PUBLIC_FRESH, true, self.background, move || measure_census(&r))
+        self.live.census.get(CENSUS_FRESH, required, self.background, move || measure_census(&r))
     }
 
     /// v1 `metrics.activity_totals` minus `requested` (the queue copy's):
@@ -499,7 +504,7 @@ impl StoreSite {
                 return Some((n("positions_total"), n("positions_closed"), n("engine_nodes_total"), bucket));
             }
         }
-        self.census().map(|c| (c.total, c.closed, c.nodes, c.at_ms))
+        self.census(true).map(|c| (c.total, c.closed, c.nodes, c.at_ms))
     }
 
     /// v1 `views._proof_health` (frontier and visitor-close numbers of the
@@ -554,7 +559,8 @@ impl StoreSite {
     }
 
     /// v1 `_campaign_context` cards: the ACTIVE campaigns, most voted first
-    /// (two shown), with the census's counts of their tagged positions.
+    /// (two shown), with the census's counts of their tagged positions: zeros,
+    /// which the card leaves out, until the first census is done.
     pub(super) fn campaign_cards(&self) -> Vec<CampaignCard> {
         let Some(m) = &self.meta else { return vec![] };
         let mut active = m.campaigns("ACTIVE").unwrap_or_default();
@@ -563,7 +569,7 @@ impl StoreSite {
         if active.is_empty() {
             return vec![];
         }
-        let census = self.census();
+        let census = self.census(false);
         active
             .into_iter()
             .map(|c| {
@@ -1150,6 +1156,17 @@ impl RootsInputs {
             r.under_review = Some(flags.iter().any(|f| f.key == r.key && f.name == r.label));
         }
         openings.sort_by_cached_key(|r| (r.label.to_lowercase(), r.line_san.clone()));
+        // The milestones page shows the solved ones with a board and the day they were first solved.
+        let solved = |r: &RootRow| r.status.is_some_and(Status::is_closed);
+        self.reader.read(|v| {
+            for r in openings.iter_mut().filter(|r| solved(r)) {
+                r.fen = StoreSite::lookup(v, &r.key).and_then(|id| v.fen(id));
+            }
+        });
+        for r in openings.iter_mut().filter(|r| solved(r)) {
+            let events = m.events_of(&r.key, 50).unwrap_or_default();
+            r.solved_at = events.iter().rfind(|e| e.kind == "NODE_CLOSED").map(|e| e.ts.div_euclid(1000));
+        }
         RootsView {
             since: since.map(iso_ms),
             chart: self.chart(m, now),

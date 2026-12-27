@@ -825,9 +825,9 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
     }
 }
 
-/// v1 `_friendly_events` for one event: `Solved: <status> via <closure>`,
-/// `Campaign <n> SOLVED: <status>` (no line), else the kind; the line of
-/// the payload's `key` labelled (`_line_labels`).
+/// v1 `_friendly_events` for one event, in words: the result and how it was
+/// found, `Campaign <n> solved: <result>` (no line), else the kind; the line
+/// of the payload's `key` labelled (`_line_labels`).
 fn milestone(v: &dyn GraphRead, e: &av2_projection::query::Event) -> Milestone {
     let field = |k: &str| match e.payload.get(k) {
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -842,16 +842,21 @@ fn milestone(v: &dyn GraphRead, e: &av2_projection::query::Event) -> Milestone {
         StoreSite::lookup(v, &key).map(|id| av2_view::lineage::line_labels(v, id, av2_view::lineage::PREVIEW_PLIES)).unwrap_or_default()
     };
     let text = match e.kind.as_str() {
-        "NODE_CLOSED" => format!("Solved: {} via {}", field("status"), field("closure")),
+        "NODE_CLOSED" => crate::format::result_words(&field("status")).to_string(),
         "CAMPAIGN_CLOSED" => {
             key.clear();
-            format!("Campaign {} SOLVED: {}", field("campaign"), field("status"))
+            format!("Campaign {} solved: {}", field("campaign"), crate::format::result_words(&field("status")))
         }
         k => k.to_string(),
     };
+    let how = (e.kind == "NODE_CLOSED").then(|| {
+        let closure = field("closure");
+        (crate::format::closure_words(&closure).to_string(), closure)
+    });
     Milestone {
         ts: e.ts / 1000,
         text,
+        how,
         san: (!san.is_empty()).then_some(san),
         full: (!full.is_empty()).then_some(full),
         key: (!key.is_empty()).then_some(key),
@@ -1215,6 +1220,7 @@ impl SiteRead for StoreSite {
                     held: raw.held_moves.get(&m.uci).copied(),
                     borrowed: m.borrowed,
                     claim: r.claim.clone(),
+                    shallow: false,
                     repetition: m.repetition,
                     blocked: r.blocked,
                     returns: m.returns,
@@ -1511,6 +1517,16 @@ impl SiteRead for StoreSite {
             }
             let waiting = self.campaigns();
             h.campaigns_proposed_total = waiting.len();
+            // One vote is its author's own; the list is most voted first, so
+            // a tie goes to the more voted one.
+            let week = m.campaign_votes_since(now_ms() - 7 * 86_400_000).unwrap_or_default();
+            h.campaign_trending = waiting
+                .iter()
+                .filter_map(|c| Some((c, *week.get(&c.id)?)))
+                .filter(|&(_, n)| n >= 2)
+                .rev()
+                .max_by_key(|&(_, n)| n)
+                .map(|(c, n)| (c.clone(), n));
             h.campaigns_proposed = waiting.into_iter().take(HOME_PROPOSED_CAMPAIGNS).collect();
         }
         // "in queue" (`activity_totals['requested']`): PENDING USER rows on
@@ -2222,7 +2238,7 @@ mod tests {
         let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());
         assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer::default());
-        assert!(crate::pages::feeds::milestones(site.milestones()).body.contains("No events yet."));
+        assert!(crate::pages::milestones::render(site.roots(), site.milestones(), "").body.contains("Nothing solved yet."));
         done(site, s, dir);
     }
 

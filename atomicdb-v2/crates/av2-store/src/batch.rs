@@ -782,6 +782,15 @@ impl GraphRead for Batch {
             None => self.view().fen(id),
         }
     }
+    fn packed(&self, id: PosId) -> PackedFen {
+        if id.0 >= self.n0 {
+            return self.new_fens.get((id.0 - self.n0) as usize).copied().unwrap_or_default();
+        }
+        match &self.prev {
+            Some(p) => p.packed(id),
+            None => self.view().packed(id),
+        }
+    }
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         if r.0 >= self.blob0 {
             let (packed, b) = self.blobs.get(&r.0)?;

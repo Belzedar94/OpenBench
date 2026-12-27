@@ -60,6 +60,7 @@
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
+//!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
@@ -593,6 +594,24 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
     spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
 }
 
+/// The mate length tables of `AV2_DTM_DIR`, opened once; the rules then take
+/// a length they gave as final.
+fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_tb::dtm::Dtm>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let dir = std::env::var("AV2_DTM_DIR").ok().filter(|d| !d.trim().is_empty())?;
+            let t = av2_tb::dtm::Dtm::open(std::path::Path::new(dir.trim())).map_err(|e| eprintln!("av2-server: {dir}: {e}")).ok()?;
+            eprintln!("av2-server: mate length tables: {}", t.len());
+            if t.is_empty() {
+                return None;
+            }
+            av2_rules::config::set_table_lengths(true);
+            Some(Arc::new(t))
+        })
+        .clone()
+}
+
 /// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
 /// on its own thread, on v1's schedule.  On by default: the stale-backed
 /// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
@@ -609,6 +628,10 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
 /// `load-deep-wins --below-mate`; `--maint-backlog-held-every-secs` (86400,
 /// 0 = off) is how often the list of unsearched replies is made again.  With it on, `POST /admin/backlog-refill`
 /// starts a run now and `?dry_run=1` says what one would write.
+///
+/// The mate lengths of the positions the tables closed before
+/// (`maintenance::table_lengths`), by hand only: `POST /admin/table-lengths`,
+/// `?dry_run=1` counts, `?status=1` returns the last run's summary.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -743,6 +766,12 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/own-mate-pass", Box::new(move |q: &str| m::own_mate::admin(&pass, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("own_mate_pass", metrics.clone())])));
+    }
+    if let Some(tables) = table_lengths() {
+        let (job, metrics) = (Arc::new(m::table_lengths::TableLengths::new(tables)), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
@@ -1631,7 +1660,7 @@ mod api_main {
                 if tb.is_open() {
                     let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
                     let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
-                    lander.tables = Some(Arc::new(tables));
+                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths())));
                 }
             }
             // A search writes the positions of its best line (MoKy's idea,

@@ -152,7 +152,7 @@ impl PositionView {
 
 /// The score of one engine line (a `multipv` info string) for the side to
 /// move, in centipawns; a mate counts beyond every eval, the shorter the more.
-fn line_score(raw: &str) -> Option<i64> {
+pub fn line_score(raw: &str) -> Option<i64> {
     let mut words = raw.split(" score ").nth(1)?.split(' ');
     let kind = words.next()?;
     let n: i64 = words.next()?.parse().ok()?;
@@ -236,6 +236,9 @@ pub struct ChildRow {
     pub borrowed: bool,
     /// v1 `claim`: an unconfirmed claim shown in italics.
     pub claim: Option<String>,
+    /// The number comes from a very short last search here; the page sets it.
+    #[serde(default)]
+    pub shallow: bool,
     pub repetition: bool,
     /// v1 `blocked`: the move repeats a position of the route.
     pub blocked: bool,
@@ -409,6 +412,12 @@ pub struct RootRow {
     pub votes_down: Option<u32>,
     #[serde(default)]
     pub under_review: Option<bool>,
+    /// Of a solved opening: the position, for the small board, and when it
+    /// was solved (unix seconds).
+    #[serde(default)]
+    pub fen: Option<String>,
+    #[serde(default)]
+    pub solved_at: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -889,6 +898,10 @@ pub struct Notices {
 pub struct Milestone {
     pub ts: i64,
     pub text: String,
+    /// How the position was solved, in words, and the closure's own name
+    /// for the tooltip (Max, 27-Dec-2026).
+    #[serde(default)]
+    pub how: Option<(String, String)>,
     pub san: Option<String>,
     pub full: Option<String>,
     pub key: Option<String>,
@@ -1026,6 +1039,11 @@ pub struct Attribution {
     pub rows_7d: Vec<Share>,
 }
 
+/// The hard ones first: the quick mates and the unknown lengths go last.
+pub fn longest_mate_first(rows: &mut [RootRow]) {
+    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
+}
+
 /// The home page's own sections (v1 `views.home`); the board and the first
 /// moves come from `explorer(root)`, the boards from `leaderboard()`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -1057,6 +1075,9 @@ pub struct HomeView {
     pub campaigns_proposed: Vec<CampaignRow>,
     #[serde(default)]
     pub campaigns_proposed_total: usize,
+    /// The proposal with the most votes of the last seven days, and how many.
+    #[serde(default)]
+    pub campaign_trending: Option<(CampaignRow, u64)>,
 }
 
 // ---------------------------------------------------------------- settings

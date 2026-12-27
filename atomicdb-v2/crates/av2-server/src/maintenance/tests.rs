@@ -1381,3 +1381,43 @@ fn a_walk_that_never_ends_is_given_up() {
     let r = write_proofs(&host, 1_000_000);
     assert_eq!(r["complete"], json!(true), "{r}");
 }
+
+// ------------------------------------------------------ mate length tables
+
+/// A queen ending the tables closed without a length, and the position before
+/// it: the pass gives both theirs.
+#[test]
+fn the_length_pass_measures_what_the_tables_closed() {
+    let mut t = av2_tb::dtm::Dtm::default();
+    av2_tb::dtm::classes(3).iter().for_each(|c| t.make(c, 2));
+    let mut f = Fixture::new();
+    let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    let mut longest = 0;
+    for k in &kids {
+        let fen = f.g.fen(k.child).unwrap();
+        longest = longest.max(t.mate(&fen).unwrap());
+        f.closed(k.child, Status::WhiteWin, Closure::Tb, Proof::None, None, None, "");
+    }
+    f.closed(top, Status::WhiteWin, Closure::Minimax, Proof::AndOr, None, None, "");
+    assert_eq!(Some(longest + 1), t.mate(&fen), "one ply more than its longest answer");
+    let (n, tables) = (kids.len() as u64, std::sync::Arc::new(t));
+    let host = TestHost::new(f.g, true);
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        table_lengths::TableLengths::new(tables.clone()).run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["to_write"], &r["written"], &r["another_winner"]), (&json!(n), &json!(0), &json!(0)), "{r}");
+    assert_eq!(run(false)["written"], json!(n));
+    let g = host.g();
+    for k in &kids {
+        assert_eq!(g.core(k.child).mate(), tables.mate(&g.fen(k.child).unwrap()).map(u16::from));
+    }
+    assert_eq!(g.core(top).mate(), Some(u16::from(longest) + 1), "the length climbs");
+    drop(g);
+    assert_eq!(run(false)["to_write"], json!(0), "nothing left");
+}

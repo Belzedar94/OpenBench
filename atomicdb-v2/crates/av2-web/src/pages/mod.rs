@@ -13,6 +13,7 @@ pub mod contributors;
 pub mod docs;
 pub mod explore;
 pub mod feeds;
+pub mod milestones;
 pub mod fun;
 pub mod home;
 pub mod lite;
@@ -51,6 +52,19 @@ pub fn finish(mut page: Page, assets: &Assets) -> Rendered {
         page.meta.extra_scripts.push_str(&format!("<script src=\"{path}{v}\" defer></script>\n"));
     }
     shell::document(&page.meta, assets, page.main_class, &page.body)
+}
+
+/// The "?" beside a heading: what the page used to say in a paragraph
+/// (seaside_cliff, 27-Dec-2026).  A `<details>`, so it works by touch, by
+/// keyboard and without JavaScript; shell.rs closes it on Escape or a click
+/// elsewhere.
+pub fn help(label: &'static str, text: impl IntoView + 'static) -> impl IntoView {
+    view! {
+        <details class="help" name="help">
+            <summary aria-label=label title=label><span class="help-mark">"?"</span></summary>
+            <div>{text}</div>
+        </details>
+    }
 }
 
 /// Render a view to HTML inside a reactive owner (what Leptos's SSR expects).

@@ -61,16 +61,30 @@ fn by_provari(core: &Core) -> bool {
     core.closure() == Closure::Solve && core.proof() == Proof::Provari
 }
 
-/// The distance itself is proved, not only the result: the end of the game, or
-/// the bound of a provari proof.  (An `ANDOR` win may owe its distance to an
-/// engine's line.)
-fn distance_proved(core: &Core) -> bool {
-    core.mate().is_some() && (core.closure() == Closure::Terminal || by_provari(core))
+/// The distance is the one of the mate length tables (`config::table_lengths`).
+fn from_table(g: &dyn GraphRead, id: PosId, core: &Core) -> bool {
+    crate::config::table_lengths()
+        && core.closure() == Closure::Tb
+        && core.mate().is_some()
+        && g.fen(id).is_some_and(|f| {
+            let men = f.bytes().take_while(|c| *c != b' ').filter(u8::is_ascii_alphabetic).count();
+            men <= crate::config::TABLE_LENGTH_MEN
+        })
+}
+
+/// The distance itself is proved, not only the result: the end of the game,
+/// the bound of a provari proof, or a table's length.  (An `ANDOR` win may owe
+/// its distance to an engine's line.)
+fn distance_proved(g: &dyn GraphRead, id: PosId, core: &Core) -> bool {
+    core.mate().is_some() && (core.closure() == Closure::Terminal || by_provari(core) || from_table(g, id, core))
 }
 
 /// DTM-1.1 / DTM-2.1 `mate_distance_refresh`: `(mate_in, best_move)` of a
 /// closed decisive node from its children (`kids` in edge order by move).
 pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], opts: DtmOpts) -> (Option<i64>, Move) {
+    if from_table(g, id, core) {
+        return (mate_of(core), core.best_move);
+    }
     let stm = stm_white(core);
     if core.status() != mover_win(stm) {
         return loser_distance(g, id, core, kids, opts);
@@ -82,7 +96,7 @@ pub fn mate_distance_refresh(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[
     // shortens it (an engine's shorter line may be refuted, and the bound
     // would stay).
     let proved = by_provari(core);
-    let gives = |k: &&Kid| k.core.status() == core.status() && k.core.mate().is_some() && (!proved || distance_proved(&k.core));
+    let gives = |k: &&Kid| k.core.status() == core.status() && k.core.mate().is_some() && (!proved || distance_proved(g, k.id, &k.core));
     for k in kids.iter().filter(gives) {
         if best.is_none_or(|b| rank(k) < rank(b)) {
             best = Some(k);
@@ -134,7 +148,9 @@ pub fn loser_distance(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], o
     if by_provari(core) {
         // The same for the loser: the bound stands, unless every move has a
         // proved distance and all are shorter.
-        let all = core.expanded() && !kids.is_empty() && kids.iter().all(|k| k.core.status() == core.status() && distance_proved(&k.core));
+        let all = core.expanded()
+            && !kids.is_empty()
+            && kids.iter().all(|k| k.core.status() == core.status() && distance_proved(g, k.id, &k.core));
         let kids = all.then(|| kids.iter().filter_map(|k| mate_of(&k.core)).max()).flatten().map(|m| m + 1);
         return (mate_of(core).into_iter().chain(kids).min(), core.best_move);
     }
@@ -224,6 +240,10 @@ pub fn support_next(
 ) -> Option<PosId> {
     let status = core.status();
     if !is_decisive(status) {
+        return None;
+    }
+    // A table's length stands on the table.
+    if from_table(g, id, core) {
         return None;
     }
     let mw = mover_win(stm_white(core));

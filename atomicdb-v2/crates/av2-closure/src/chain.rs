@@ -163,6 +163,11 @@ fn close_tb_line_end(
     let mut c = g.core(end);
     c.set_status(status, Closure::Tb, c.proof());
     c.clock_slack = 0;
+    let white = fen.split_whitespace().nth(1) == Some("w");
+    let wdl = if (status == Status::WhiteWin) == white { 2 } else { -2 };
+    if let Some(m) = tables.filter(|_| status != Status::Draw).and_then(|t| t.mate(&fen, wdl)) {
+        c.mate_in = m;
+    }
     g.put_core(end, c)?;
     emit_closure(
         g,

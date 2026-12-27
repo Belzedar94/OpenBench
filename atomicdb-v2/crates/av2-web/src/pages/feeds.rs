@@ -12,7 +12,7 @@ use leptos::prelude::*;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// Django `date:"M d H:i"`.
-fn md_hm(ts: i64) -> String {
+pub(super) fn md_hm(ts: i64) -> String {
     let (_, m, d, hh, mm, _) = civil(ts);
     format!("{} {d:02} {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
 }
@@ -60,38 +60,6 @@ pub fn notifications(n: Notices) -> Page {
     }
 }
 
-pub fn milestones(events: Vec<Milestone>) -> Page {
-    let body = html(move || {
-        let items = if events.is_empty() {
-            view! { <li class="dim">"No events yet."</li> }.into_any()
-        } else {
-            events
-                .iter()
-                .map(|e| {
-                    let line = e.san.clone().map(|san| {
-                        let full = e.full.clone().unwrap_or_default();
-                        view! {
-                            <details class="milestone-line dim">
-                                <summary class="qline" title=full.clone()>{format!("\u{a0}{san}")}</summary>
-                                <span class="milestone-full">{full}</span>
-                            </details>
-                        }
-                    });
-                    let link = e.key.clone().map(|k| view! { " "<a href=format!("/atomicdb/explore/{k}/")>"view"</a> });
-                    view! { <li><span class="t">{md_hm(e.ts)}</span>" "{e.text.clone()}{line}{link}</li> }
-                })
-                .collect_view()
-                .into_any()
-        };
-        view! { <h2 style="margin-top:0">"Milestones"</h2><ul class="feed">{items}</ul> }
-    });
-    Page {
-        meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
-}
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
 /// 23-Dec-2026), newest first.
@@ -276,8 +244,7 @@ pub fn campaigns_as(rows: Vec<CampaignRow>, status: Option<&str>, owner: bool) -
         };
         view! {
             <h2 id="campaigns">"Proposed campaigns"</h2>
-            <p class="dim campaign-lede">"Every line anyone has put up, most voted first. The "<a href="/atomicdb/#campaigns">"overview"</a>
-                {format!(" shows only the {HOME_LIMIT} most voted; the most voted open line is the one the automatic queue works on.")}</p>
+            <p class="dim campaign-lede">"The automatic queue works on the most voted open line."</p>
             {message.map(|m| view! { <p class="campaign-status">{m}</p> })}
             {list}
         }

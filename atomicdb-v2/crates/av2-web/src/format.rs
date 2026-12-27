@@ -83,8 +83,8 @@ pub fn proof_number(n: Option<u64>) -> String {
 }
 
 /// The entropy cell (display only, solver PLAN section 3): log10 of the
-/// estimated solver nodes to prove, from the entropy `bits` (log2 of the
-/// estimated leaves): `H * log10(2)`,
+/// estimated number of positions in the finished proof, from the entropy
+/// `bits` (log2 of that number): `H * log10(2)`,
 /// two decimals, computed at render time (40 bits -> `12.04`); `∞` where no
 /// proof is expected.  `H` is clamped to 1000 bits first.
 pub fn est_proof_log10(bits: f64) -> String {
@@ -168,6 +168,28 @@ pub fn closure_text(closure: Option<&str>, trust: Option<&str>) -> String {
     match shown_trust(closure, trust) {
         Some("ANDOR") => "ANDOR".to_string(),
         _ => closure.unwrap_or_default().to_string(),
+    }
+}
+
+/// A result as the pages say it: `WHITE_WIN` is "White wins".
+pub fn result_words(status: &str) -> &str {
+    match status {
+        "WHITE_WIN" => "White wins",
+        "BLACK_WIN" => "Black wins",
+        "DRAW" => "Draw",
+        other => other,
+    }
+}
+
+/// How a position was solved, in a few words (docs/method.html `#gates`).
+pub fn closure_words(closure: &str) -> &str {
+    match closure {
+        "MATE_PV" => "mate found",
+        "MINIMAX" => "from its moves",
+        "TB" => "tablebase",
+        "TERMINAL" => "game over",
+        "SOLVE" => "proof",
+        other => other,
     }
 }
 
@@ -329,6 +351,8 @@ mod tests {
         assert_eq!(undistanced_str(true, false).0, "-TB win");
         assert_eq!(undistanced_str(false, false).0, "-win");
         assert_eq!(verdict_mate(5), "M3");
+        assert_eq!((result_words("BLACK_WIN"), closure_words("MATE_PV")), ("Black wins", "mate found"));
+        assert_eq!((result_words("?"), closure_words("ANDOR")), ("?", "ANDOR"));
         assert_eq!(cp_signed(1184), "+1184cp");
         assert_eq!(cp_signed(0), "+0cp");
         assert_eq!(cp_signed(-40), "-40cp");
@@ -356,7 +380,7 @@ mod est_proof_tests {
     fn est_proof_log10_of_the_node_count() {
         assert_eq!(est_proof_log10(f64::INFINITY), "\u{221e}");
         assert_eq!(est_proof_log10(40.0), "12.04");
-        assert_eq!(est_proof_log10(19.93), "6.00", "one million nodes");
+        assert_eq!(est_proof_log10(19.93), "6.00", "one million positions");
         assert_eq!(est_proof_log10(30.0), "9.03");
         assert_eq!(est_proof_log10(80.0), "24.08");
         assert_eq!(est_proof_log10(0.0), "0.00");

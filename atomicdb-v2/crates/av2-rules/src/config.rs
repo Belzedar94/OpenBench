@@ -152,6 +152,24 @@ pub fn set_supporting_winners(on: bool) {
     SUPPORTING_WINNERS.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
+static TABLE_LENGTHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mate length of a `TB` closure of at most [`TABLE_LENGTH_MEN`] men is
+/// the tables' own (`av2_tb::dtm`; jean, 27-Dec-2026): its children do not
+/// change it.  Off by default; the server turns it on with the tables
+/// (`AV2_DTM_DIR`).
+pub fn table_lengths() -> bool {
+    TABLE_LENGTHS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set [`table_lengths`] (server startup only).
+pub fn set_table_lengths(on: bool) {
+    TABLE_LENGTHS.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The largest endings with mate length tables.
+pub const TABLE_LENGTH_MEN: usize = 4;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesConfig {
     /// `ATOMICDB_FRESH_CONTEXT` (CAS-1.2), default on.

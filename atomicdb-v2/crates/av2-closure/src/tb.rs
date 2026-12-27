@@ -15,8 +15,9 @@ use serde_json::Value;
 /// TB-2.4 `_apply_prepared_tb(key, prepared)`: close `pos` from a validated
 /// table result, then climb from it (cascade, backed values).  False, with
 /// nothing written, when the prepared result is not this position's, or the
-/// position closed, changed or stopped being TB-shaped meanwhile.  Proof,
-/// `mate_in`, `won_line` and `best_move` are not touched.
+/// position closed, changed or stopped being TB-shaped meanwhile.  `mate_in`
+/// is written when the mate length tables hold the position; proof, `won_line`
+/// and `best_move` are not touched.
 pub fn apply_prepared_tb(
     g: &mut dyn GraphWrite,
     env: &mut ClimbEnv,
@@ -37,6 +38,9 @@ pub fn apply_prepared_tb(
     let status = av2_chess::wdl_to_status(prepared.wdl, stm_white);
     c.set_status(status, Closure::Tb, c.proof());
     c.clock_slack = if status == Status::Draw { NO_SLACK } else { slack_from_dtz(prepared.dtz) };
+    if let Some(m) = prepared.mate {
+        c.mate_in = m;
+    }
     g.put_core(pos, c)?;
     let slack = if c.clock_slack == NO_SLACK { Value::Null } else { Value::from(c.clock_slack) };
     emit_closure(
@@ -50,6 +54,24 @@ pub fn apply_prepared_tb(
         ],
     );
     Ok(Some(climb(g, &[pos], &[pos], env)?))
+}
+
+/// Write the tables' mate lengths to positions already closed by the tables,
+/// then climb from the ones that changed.  Returns how many did.
+pub fn write_lengths(g: &mut dyn GraphWrite, env: &mut ClimbEnv, rows: &[(PosId, u16)]) -> Result<u64> {
+    let mut changed = Vec::new();
+    for &(pos, mate) in rows {
+        let mut c = g.core(pos);
+        if c.closure() == Closure::Tb && matches!(c.status(), Status::WhiteWin | Status::BlackWin) && c.mate_in != mate {
+            c.mate_in = mate;
+            g.put_core(pos, c)?;
+            changed.push(pos);
+        }
+    }
+    if !changed.is_empty() {
+        climb(g, &changed, &changed, env)?;
+    }
+    Ok(changed.len() as u64)
 }
 
 /// One PENDING task, as the queue lists them for the sweep (task id order).
