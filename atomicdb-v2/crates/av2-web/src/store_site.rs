@@ -461,7 +461,22 @@ impl StoreSite {
         let secs = |ms: i64| ms / 1000;
         Some(self.reader.read(|v| {
             let item = |(r, ip): &(av2_projection::query::SuggestionRow, String), live: bool| {
-                let (preview, full) = labels(v, &r.key);
+                // The moves the suggestion came with; else those of the links to
+                // the name; else the order the tree reached the position in.
+                let line_san = if r.line.is_empty() { String::new() } else { san_text(&r.line) };
+                let line = if line_san.is_empty() {
+                    av2_view::routes::route_for(&r.key, cat.lines.get(&r.key).map_or(&[][..], Vec::as_slice), &declared).unwrap_or_default()
+                } else {
+                    r.line.split(',').map(str::to_string).collect()
+                };
+                let (preview, full) = match san_text(&line.join(",")) {
+                    s if line.is_empty() || s.is_empty() => labels(v, &r.key),
+                    s => (s.clone(), s),
+                };
+                let url = match av2_view::routes::openable(v, &[(r.key.clone(), line)]).get(&r.key) {
+                    Some(l) => av2_view::routes::explore_url(&r.key, Some(l)),
+                    None => String::new(),
+                };
                 let mut drifted = String::new();
                 // The "current" of the row is the name when it was proposed:
                 // a pending EDIT or HIDE whose name moved says so.
@@ -487,7 +502,8 @@ impl StoreSite {
                     san: if preview.is_empty() { "start position".into() } else { preview },
                     full: if full.is_empty() { "start position".into() } else { full },
                     drifted,
-                    line_san: if r.line.is_empty() { String::new() } else { san_text(&r.line) },
+                    line_san,
+                    url,
                 }
             };
             // `flags_context`: the shown name's tallies, most decided first.
@@ -2892,7 +2908,11 @@ mod tests {
         let z = &v.pending[0];
         assert_eq!((z.ip.as_str(), z.created, z.line_san.as_str()), ("10.0.0.7", (t0 + 3000) / 1000, "1. Nf3"));
         assert_eq!(z.drifted, "(no name)", "proposed against Reti, the position shows no name now");
-        assert!(z.san.contains("Nf3"), "{}", z.san);
+        assert_eq!((z.san.as_str(), z.url.as_str()), ("1. Nf3", format!("/atomicdb/explore/{nf3}/?play=g1f3").as_str()));
+        // Without moves of its own: those of the links to the name, else the tree's.
+        assert_eq!((v.pending[1].san.as_str(), v.pending[1].line_san.as_str()), ("1. e3", ""));
+        assert_eq!(v.pending[1].url, format!("/atomicdb/explore/{e3}/?play=e2e3"));
+        assert!(v.history[0].url.is_empty() && v.history[0].san.contains("h3"), "{}", v.history[0].san);
         assert_eq!(v.history.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1], "most recently resolved first");
         assert_eq!(v.flags.len(), 1);
         let f = &v.flags[0];
@@ -2907,6 +2927,8 @@ mod tests {
         // The page renders them.
         let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new());
         assert!(page.body.contains("Zukertort") && page.body.contains("Test Opening") && page.body.contains("Old Name"));
+        let at = |s: &str| page.body.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("Pending ") < at("Names under review ") && at("Zukertort") < at("Names under review "), "what waits comes first");
         assert_eq!(site.suggestions_pending(), 2);
         // `names/votes/`: the tally of the name shown, the voter's own vote, the review.
         let nv = site.name_votes(Some("t:x"));

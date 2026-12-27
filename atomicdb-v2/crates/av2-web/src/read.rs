@@ -1169,6 +1169,9 @@ pub struct SuggestionItem {
     /// The move order the suggestion carries, in SAN.
     #[serde(default)]
     pub line_san: String,
+    /// The position's page by the moves shown; empty opens it by its key.
+    #[serde(default)]
+    pub url: String,
 }
 
 /// A name under review (`OpeningNameFlag` with its tallies).

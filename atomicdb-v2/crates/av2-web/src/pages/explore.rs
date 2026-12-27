@@ -631,7 +631,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                 <label>"Reference or comment "<span class="dim">{if has_name { "(required for an empty name)" } else { "(optional)" }}</span>
                     <input name="comment" maxlength=SUGGEST_COMMENT_MAX.to_string() value=p_comment
                         placeholder=if has_name { "where the name comes from, or why it should go" } else { "where the name comes from" } autocomplete="off"/></label>
-                <label>"Move order "<span class="dim">"(optional: the moves from the start position, SAN or UCI)"</span>
+                <label>"Move order "<span class="dim">{if has_name { "(optional: the moves from the start position, SAN or UCI)" } else { "(optional: empty takes the moves you came by)" }}</span>
                     <input name="line" maxlength="2000" placeholder="e.g. 1. Nf3 f6 2. Nc3" value=p_line spellcheck="false" autocomplete="off"/></label>
                 <button class="reqbtn">{if is_pending { "Update suggestion" } else { "Send for review" }}</button>
                 <span class="dim">"No account needed. An approver reviews it first."</span>

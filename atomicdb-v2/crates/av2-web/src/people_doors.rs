@@ -161,11 +161,24 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     if !is_key(&key) {
         return missing(&s, &h, &uri);
     }
+    let name = field(&f, "name");
+    let mut line = field(&f, "line");
+    let route = s.site.validated_play(&key, f.get("play").map(String::as_str).unwrap_or(""));
+    // A first name keeps the moves its author came by, or the reviewer (and,
+    // once approved, every link to it) gets the order the tree met them in.
+    // A correction leaves the line the name already has.
+    if line.trim().is_empty()
+        && !name.trim().is_empty()
+        && let Some(r) = route.as_deref().and_then(|r| route_line(&key, r))
+        && s.site.explorer(&key, &[]).is_some_and(|e| e.opening.is_none_or(|o| o.url.is_some()))
+    {
+        line = r;
+    }
     let input = PeopleWrite::Suggest {
         key: key.clone(),
-        name: field(&f, "name"),
+        name,
         comment: field(&f, "comment"),
-        line: field(&f, "line"),
+        line,
         account: session_user(&s, &h).map(|u| u.username).unwrap_or_default(),
         ip: client_ip(&h),
     };
@@ -178,10 +191,15 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     }
     // The signed opening anchor (`opening=`) is a v1 Django signature; the v2
     // explorer never sends one, so only the `play` route comes back.
-    let route = s.site.validated_play(&key, f.get("play").map(String::as_str).unwrap_or(""));
     let url = explore_url(&key, route.as_deref());
     let joiner = if url.contains('?') { '&' } else { '?' };
     redirect(StatusCode::FOUND, &format!("{url}{joiner}suggested={}", a.status))
+}
+
+/// The moves of a page as a name's line; `None` when they cannot be one
+/// (they repeat a position, or are too many).
+fn route_line(key: &str, route: &[String]) -> Option<String> {
+    av2_view::routes::validate(route, Some(key)).ok().map(|_| route.join(","))
 }
 
 // ---------------------------------------------------------------- moderation
@@ -587,6 +605,23 @@ mod tests {
         let page = text(send(&app, "GET", &format!("/atomicdb/explore/{ROOT}/?suggested=ok"), "", &[]).await).await;
         assert!(page.contains("<p class=\"suggest-status ok\">Thanks: your name is queued for review.</p>"));
         assert!(!page.contains("<details open"));
+    }
+
+    /// The page's moves are a line only when a declared one could be them.
+    #[test]
+    fn the_moves_of_a_page_as_a_line() {
+        let moves = |s: &str| s.split(',').map(str::to_string).collect::<Vec<_>>();
+        let key = |m: &[String]| {
+            let fen = m.iter().fold(av2_chess::start_fen(), |f, u| av2_chess::apply_move(&f, u).unwrap());
+            av2_chess::key_of(&fen).to_hex()
+        };
+        let (a, b) = (moves("b1c3,f7f6,g1f3"), moves("g1f3,f7f6,b1c3"));
+        assert_eq!(key(&a), key(&b), "one position");
+        assert_eq!(route_line(&key(&a), &a).as_deref(), Some("b1c3,f7f6,g1f3"), "in the order played");
+        assert_eq!(route_line(&key(&a), &b).as_deref(), Some("g1f3,f7f6,b1c3"));
+        assert_eq!(route_line(ROOT, &a), None, "another position");
+        let there_and_back = moves("g1f3,g8f6,f3g1,f6g8,e2e3");
+        assert_eq!(route_line(&key(&there_and_back), &there_and_back), None, "repeats a position");
     }
 
     /// v1: a position the tree does not have is a 404, a GET goes to the
