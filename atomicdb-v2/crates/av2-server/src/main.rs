@@ -1170,6 +1170,28 @@ mod web {
         }
     }
 
+    impl ServiceWrite {
+        /// A whole batch, one input per request, [`av2_server::queue_clear::batch`].
+        fn batch(&self, account: &str, tasks: &[u64], front: bool) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
+            use av2_server::pipeline::{PipelineInput, PipelineOutput};
+            let r = av2_server::queue_clear::batch(account, tasks, front, now_ms, |inputs| {
+                let sent: Vec<_> = inputs.into_iter().map(|i| self.svc.submit(PipelineInput::Queue(Box::new(i)))).collect();
+                sent.into_iter()
+                    .map(|rx| match rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?.output {
+                        PipelineOutput::Queue(o) => Ok(o),
+                        other => Err(format!("unexpected writer output {other:?}")),
+                    })
+                    .collect()
+            })
+            .map_err(av2_web::write::WriteError::Busy)?;
+            Ok(if front {
+                av2_web::write::QueueAnswer::Front(r.front)
+            } else {
+                av2_web::write::QueueAnswer::Cleared { withdrawn: r.withdrawn, handed: r.handed, left: r.left, error: r.error }
+            })
+        }
+    }
+
     impl av2_web::write::SiteWrite for ServiceWrite {
         fn queue(&self, account: &str, w: av2_web::write::QueueWrite) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
             use av2_queue::{Input, Output, ServeOrder, Serving, WorkerMode};
@@ -1181,6 +1203,7 @@ mod web {
                 QueueWrite::Undo(task) => Input::Undo { now, account, task },
                 // In chunks: one input for a whole queue can outgrow a log frame.
                 QueueWrite::Clear => return self.clear_queue(&account),
+                QueueWrite::Batch { tasks, front } => return self.batch(&account, &tasks, front),
                 QueueWrite::Lifo(on) => {
                     let mut pref = self.pref(&account);
                     pref.lifo_queue = on;

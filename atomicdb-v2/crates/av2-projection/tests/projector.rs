@@ -154,6 +154,38 @@ fn totals_follow_the_completed_rows_including_revival() {
     assert_eq!(k, key(11));
 }
 
+/// Max, 27-Dec-2026: the account's queue by batch.
+#[test]
+fn a_batch_counts_what_waits_runs_and_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let t = |id: u64, state: TState, at: i64| {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, if id == 5 { at } else { T0 });
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        t.route = format!("g1f3,{}", ["f7f6", "e7e5"][id as usize % 2]);
+        t.state = state;
+        t.completed = (state == TState::Completed).then_some(at);
+        t.leased_at = (state == TState::Leased).then_some(at);
+        vec![queue(at, "request", vec![task_delta(&t)])]
+    };
+    let mut frames: Vec<Vec<Fact>> = (1..=4).map(|id| t(id, TState::Pending, T0)).collect();
+    // Alone, hours later: no batch to show.
+    frames.push(t(5, TState::Pending, T0 + 6 * 3_600_000));
+    frames.extend([t(1, TState::Leased, T0 + 1), t(1, TState::Completed, T0 + 2), t(2, TState::Leased, T0 + 3)]);
+    apply_all(&mut p, &frames);
+    let m = MetaReader::open(&db).unwrap();
+    let all = m.batches("alice", 20).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let b = &all[0];
+    assert_eq!((b.done, b.running, b.waiting, b.route.as_str()), (1, 1, 2, "g1f3"));
+    assert_eq!(m.batch_waiting("alice", b.id).unwrap(), [3, 4]);
+    assert_eq!(m.batch_waiting("bob", b.id).unwrap(), [0u64; 0]);
+    let of = m.batch_of(&[1, 3, 4, 5]).unwrap();
+    assert_eq!((of.get(&1), of.get(&3), of.get(&5) == Some(&b.id)), (None, Some(&b.id), false));
+}
+
 /// Max, 27-Dec-2026: a followed line has one unread notice, which follows
 /// the value; a read one is left alone; own news are not told twice.
 #[test]

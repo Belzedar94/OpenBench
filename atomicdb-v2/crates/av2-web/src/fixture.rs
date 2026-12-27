@@ -492,7 +492,40 @@ impl SiteRead for FixtureSite {
     }
 
     fn account_queue(&self, user: &str) -> Option<AccountQueue> {
-        self.queues.queues.iter().find(|q| q.user.eq_ignore_ascii_case(user)).cloned()
+        let mut q = self
+            .queues
+            .queues
+            .iter()
+            .find(|q| q.user.eq_ignore_ascii_case(user))
+            // The accounts of the tests and of the local preview.
+            .or_else(|| self.queues.queues.iter().find(|q| !q.user.is_empty() && matches!(user, "belzedar" | "someone")))?
+            .clone();
+        if !q.user.is_empty() {
+            q.user = user.into();
+            for (i, r) in q.pending.iter_mut().enumerate().take(5) {
+                r.batch = [7, 7, 7, 8, 8][i];
+            }
+            let one = |id, opening: &str, full: &str, (done, running, waiting), when: &str| QueueBatch {
+                id,
+                key: self.root.clone(),
+                opening: opening.into(),
+                full: full.into(),
+                done,
+                running,
+                waiting,
+                when: when.into(),
+                ..Default::default()
+            };
+            q.batches = vec![
+                one(7, "Zukertort Opening", "1. Nf3 f6 2. e3 d5", (15, 3, 20), "12\u{a0}minutes ago"),
+                one(8, "King's Knight Opening", "1. Nf3 e5", (2, 1, 9), "1\u{a0}hour ago"),
+            ];
+        }
+        Some(q)
+    }
+
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        vec![70, 71, 72]
     }
 
     fn live_request(&self, _key: &str) -> Option<LiveRequest> {
@@ -575,6 +608,11 @@ impl SiteRead for FixtureSite {
             })
         };
         let mut rows: Vec<Followed> = one(0, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6", "Zukertort Opening").into_iter().collect();
+        let fens = [
+            "rnbqkbnr/pp2p1pp/2p2p2/1B1p4/8/4PN2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+            "rnbqkbnr/ppppp1pp/5p2/8/3N4/8/PPPPPPPP/RNBQKB1R b KQkq - 1 2",
+            "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2",
+        ];
         if let Some(r) = rows.first().cloned() {
             rows.push(Followed {
                 status: Status::WhiteWin,
@@ -584,6 +622,9 @@ impl SiteRead for FixtureSite {
                 ..r.clone()
             });
             rows.push(Followed { value: Some(-35), was: (Some(20), Status::Unknown), full: "1. Nf3 e5".into(), ..r });
+        }
+        for (r, f) in rows.iter_mut().zip(fens) {
+            r.fen = f.into();
         }
         rows
     }

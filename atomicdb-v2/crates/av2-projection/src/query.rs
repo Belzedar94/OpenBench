@@ -440,6 +440,20 @@ pub fn worth_telling(told: (Option<i32>, &str), now: (Option<i32>, &str), least:
     }
 }
 
+/// A batch of an account's requests, not finished yet (a row of `batch`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    pub id: u64,
+    /// Its last request.
+    pub last: i64,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// The position of its first request, and the moves they all start with.
+    pub first: String,
+    pub route: String,
+}
+
 /// A position an account follows (a row of `follow`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Follow {
@@ -1301,6 +1315,49 @@ impl MetaReader {
                 })?
                 .collect::<Result<_>>()?;
             Ok(Notices { unseen: unseen as u64, rows })
+        })
+    }
+
+    /// The account's unfinished batches of two requests or more, the latest
+    /// first (Max, 27-Dec-2026).
+    pub fn batches(&self, account: &str, limit: usize) -> Result<Vec<Batch>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT b.id, b.last, b.done, SUM(t.state = 'LEASED'), SUM(t.state = 'PENDING'), b.first, b.route
+                 FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.account = ?1 AND b.open + b.done > 1 GROUP BY b.id ORDER BY b.last DESC LIMIT ?2",
+            )?
+            .query_map(params![account, limit as i64], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|x| x.max(0) as u64);
+                Ok(Batch { id: n(0)?, last: r.get(1)?, done: n(2)?, running: n(3)?, waiting: n(4)?, first: r.get(5)?, route: r.get(6)? })
+            })?
+            .collect()
+        })
+    }
+
+    /// The waiting requests of one of the account's batches, as asked.
+    pub fn batch_waiting(&self, account: &str, batch: u64) -> Result<Vec<u64>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT t.id FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.id = ?1 AND b.account = ?2 AND t.state = 'PENDING' ORDER BY t.id",
+            )?
+            .query_map(params![batch as i64, account], |r| r.get::<_, i64>(0).map(|x| x as u64))?
+            .collect()
+        })
+    }
+
+    /// The batch of each of these requests that is in one.
+    pub fn batch_of(&self, tasks: &[u64]) -> Result<HashMap<u64, u64>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached("SELECT batch FROM batch_task WHERE task = ?1")?;
+            let mut out = HashMap::new();
+            for &t in tasks {
+                if let Some(b) = st.query_row([t as i64], |r| r.get::<_, i64>(0)).optional()? {
+                    out.insert(t, b as u64);
+                }
+            }
+            Ok(out)
         })
     }
 

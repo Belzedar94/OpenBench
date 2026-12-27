@@ -1687,6 +1687,10 @@ impl SiteRead for StoreSite {
         Notices { unseen: n.unseen.min(u64::from(crate::read::UNSEEN_CAP)) as u32, rows }
     }
 
+    fn batch_waiting(&self, user: &str, batch: u64) -> Vec<u64> {
+        self.meta.as_ref().and_then(|m| m.batch_waiting(user, batch).ok()).unwrap_or_default()
+    }
+
     /// Projection (`MetaReader::follows`), each with what it shows now.
     fn follows(&self, user: &str) -> Vec<Followed> {
         let Some(m) = &self.meta else { return self.rest(|f| f.follows(user)) };
@@ -1784,6 +1788,30 @@ impl SiteRead for StoreSite {
                 }
             }
         };
+        let own: Vec<u64> = pending.iter().map(|t| t.task_id).collect();
+        let batch_of = if user.is_empty() { Default::default() } else { m.batch_of(&own).unwrap_or_default() };
+        let batches = if user.is_empty() { Vec::new() } else { m.batches(user, 20).unwrap_or_default() };
+        let batches = self.reader.read(|v| {
+            batches
+                .iter()
+                .map(|b| {
+                    // The moves they all start with, or the first one's position.
+                    let key = route_end(&b.route).unwrap_or_else(|| b.first.clone());
+                    let l = self.label_cached(v, &key, &b.route, "the start position");
+                    QueueBatch {
+                        id: b.id,
+                        key,
+                        play: l.play,
+                        full: l.full,
+                        opening: l.opening,
+                        done: b.done,
+                        running: b.running,
+                        waiting: b.waiting,
+                        when: crate::time::ago(b.last / 1000, now_ms / 1000),
+                    }
+                })
+                .collect()
+        });
         let item = |t: &ProfileTask, kind: u8| QueueItem {
             key: t.key.clone(),
             play: t.play.clone(),
@@ -1792,6 +1820,7 @@ impl SiteRead for StoreSite {
             opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
+            batch: batch_of.get(&t.task_id).copied().filter(|_| kind == 1).unwrap_or(0),
         };
         let h = crate::format::human;
         Some(AccountQueue {
@@ -1803,6 +1832,7 @@ impl SiteRead for StoreSite {
             leased: leased.iter().map(|t| item(t, 0)).collect(),
             pending: pending.iter().map(|t| item(t, 1)).collect(),
             done: done.iter().map(|t| item(t, 2)).collect(),
+            batches,
             discreet: self.is_discreet(user),
         })
     }

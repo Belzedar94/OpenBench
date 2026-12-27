@@ -769,6 +769,22 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   font-size: .78rem;
 }
 
+/* The account's own queue, by batch. */
+.batches { margin: 0 0 1.2rem; padding: 0; list-style: none; }
+.batch { padding: .65rem .8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.batch + .batch { margin-top: .6rem; }
+.batch-head, .batch-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; font-size: .9rem; }
+.batch-head .dim { font-size: .8rem; }
+.batch-bar { height: 7px; margin: .5rem 0; border-radius: 4px; background: var(--border); overflow: hidden; }
+.batch-bar span { display: block; height: 100%; background: var(--accent); }
+.batch-foot > span { flex: 1; color: var(--ink-muted); font-size: .85rem; }
+.batch-foot form { margin: 0; }
+.batch-foot .reqbtn { padding: .2rem .6rem; font-size: .8rem; }
+.batch-foot .queue-clear { margin: 0; font-size: .8rem; }
+.batch-foot .queue-clear form { margin-top: .35rem; }
+.batch-list { margin-top: .4rem; font-size: .85rem; }
+.batch-list summary { color: var(--accent); cursor: pointer; }
+
 /* Follow a position: the button next to its opening, and the cards. */
 .name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
 .follow { margin: 0 0 .35rem; }

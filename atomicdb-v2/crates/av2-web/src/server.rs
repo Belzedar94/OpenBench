@@ -688,6 +688,32 @@ async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, 
     }
 }
 
+/// `queue/batch/<id>/`: a whole batch of the account's waiting requests to
+/// the front of its own queue (`action=front`) or withdrawn
+/// (`action=withdraw`).  Max, 27-Dec-2026.
+async fn queue_batch(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let front = match f.get("action").map(String::as_str) {
+        Some("front") => true,
+        Some("withdraw") => false,
+        _ => return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "bad-request"})),
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let tasks = s.site.batch_waiting(&u.username, id);
+    let done = match w.queue(&u.username, QueueWrite::Batch { tasks, front }) {
+        Ok(QueueAnswer::Front(n)) => format!("?front={n}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left: 0, .. }) => format!("?cleared={withdrawn}&handed={handed}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left, .. }) => format!("?cleared={withdrawn}&handed={handed}&left={left}"),
+        Ok(_) => String::new(),
+        Err(e) if front => return busy(e),
+        Err(_) => "?clear_failed=1".into(),
+    };
+    redirect(StatusCode::FOUND, &crate::write::own_queue_page(f.get("back").map(String::as_str), &u.username, &done))
+}
+
 /// v1 `api_queue_cancel` (and its undo): back with `?<status>=<id>`.
 async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
     let (u, f) = match gate(&s, &h, &body, false) {
@@ -1297,13 +1323,22 @@ async fn sitemap(State(s): State<Shared>) -> Response<Body> {
         .unwrap_or_default()
 }
 /// `queue/anonymous/` and `queue/<user>/`: one account's requests.
-async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn account_queue(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let is_self = r.user.is_some();
         match s.site.account_queue(r.param(0)) {
             // jean_heibig, 21-Dec-2026: only the account itself.
             Some(q) if q.discreet && !is_self => (pages::missing(Some(pages::contributor::DISCREET_QUEUE)), StatusCode::NOT_FOUND),
-            Some(q) => (pages::account_queue::render(q), StatusCode::OK),
+            Some(q) => {
+                let receipt = pages::contributor::queue_receipt(&r.query, is_self).map(|(text, _)| text);
+                (pages::account_queue::render(q, is_self, receipt), StatusCode::OK)
+            }
             None => (pages::missing(Some("No requests from this account.")), StatusCode::NOT_FOUND),
         }
     }
@@ -1316,7 +1351,7 @@ async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: H
     }
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
     let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, if viewer.is_some() { q } else { HashMap::new() }, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, route, r)
 }
@@ -1634,6 +1669,7 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
             .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
+            .route("/atomicdb/queue/batch/{id}/", post(queue_batch).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
     } else {
@@ -2256,6 +2292,8 @@ mod tests {
             let clear_mode = *self.clear_mode.lock().unwrap();
             Ok(match w {
                 QueueWrite::Bump(_) => QueueAnswer::Status("moved".into()),
+                QueueWrite::Batch { tasks, front: true } => QueueAnswer::Front(tasks.len() as u64),
+                QueueWrite::Batch { tasks, .. } => QueueAnswer::Cleared { withdrawn: tasks.len() as u64, handed: 0, left: 0, error: None },
                 QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
                 QueueWrite::Clear if clear_mode == 2 => return Err(WriteError::Busy("frame too large".into())),
@@ -2358,6 +2396,31 @@ mod tests {
         assert!(w.log.lock().unwrap().is_empty(), "{:?}", w.log.lock().unwrap());
         get(&app, &uri, &[("cookie", "sessionid=mod")]).await;
         assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen"));
+    }
+
+    /// Max, 27-Dec-2026: a batch to the front, or out of the queue.
+    #[tokio::test]
+    async fn batch_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let form = |action: &str| format!("csrfmiddlewaretoken={tok}&action={action}&back=%2Fatomicdb%2Fqueue%2Fbelzedar%2F");
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("front"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?front=3");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("belzedar Batch { tasks: [70, 71, 72], front: true }"));
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("withdraw"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?cleared=3&handed=0");
+        assert_eq!(post_form(&app, "/atomicdb/queue/batch/7/", &form("burn"), &ok).await.status(), StatusCode::BAD_REQUEST);
+        // The page: the buttons for the account only.
+        let mine = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(mine.contains("Moved 3 requests to the front of your queue.") && mine.contains("Move to front"), "{mine}");
+        assert!(mine.contains("15 of 38 done"), "{mine}");
+        let other = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[]).await).await;
+        assert!(!other.contains("Move to front") && !other.contains("Moved 3"), "{other}");
     }
 
     /// Max, 27-Dec-2026: follow a position from its page, and stop.

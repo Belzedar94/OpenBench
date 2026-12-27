@@ -556,6 +556,21 @@ pub struct QueuePace {
     pub waiting: u64,
 }
 
+/// A batch of requests on the account's own queue page (Max, 27-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct QueueBatch {
+    pub id: u64,
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// Already worded (`5 minutes ago`).
+    pub when: String,
+}
+
 /// One request on an account's queue page (v1 `contributors.present_queue`
 /// rows), its detail already worded by the source.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -572,6 +587,9 @@ pub struct QueueItem {
     pub place: Option<u32>,
     /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
     pub detail: String,
+    /// Its batch, 0 without one (waiting rows).
+    #[serde(default)]
+    pub batch: u64,
 }
 
 /// One account's queue page, or the anonymous one (`user` empty).
@@ -585,6 +603,10 @@ pub struct AccountQueue {
     pub leased: Vec<QueueItem>,
     pub pending: Vec<QueueItem>,
     pub done: Vec<QueueItem>,
+    /// The unfinished batches, the latest first (the account's own copy
+    /// shows them).
+    #[serde(default)]
+    pub batches: Vec<QueueBatch>,
     /// "Discreet requests" is on: only the account itself sees this page.
     #[serde(default)]
     pub discreet: bool,
@@ -1446,6 +1468,10 @@ pub trait SiteRead: Send + Sync {
     /// signed-in visit asks this, so it words no notice.
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         self.notices(user_id, username, 50).rows.iter().any(|n| n.key == key && !n.seen)
+    }
+    /// The waiting requests of a batch of `user`, as asked.
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        Vec::new()
     }
     /// The positions `user` follows, the latest first.
     fn follows(&self, _user: &str) -> Vec<Followed> {

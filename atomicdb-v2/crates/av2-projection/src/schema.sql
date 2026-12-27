@@ -345,6 +345,7 @@ CREATE TABLE IF NOT EXISTS batch_task (
     task  INTEGER PRIMARY KEY,
     batch INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS batch_task_batch ON batch_task(batch);
 
 -- OpeningNameSuggestion, OpeningRoute, OpeningNameVote, OpeningNameFlag.
 CREATE TABLE IF NOT EXISTS name_suggestion (
