@@ -40,7 +40,8 @@ CLUB_FLOOR = 10 ** 12
 
 # Openings whose records are announced (seaside_cliff, 24-Dec-2026).  A
 # record is the best eval for White and counts from
-# the first run on: the evals before the rules of 23-Dec-2026 do not compare.
+# the first run on.  1.Nf3 is the start position's own record (section 1b).
+# The evals before the rules of 23-Dec-2026 do not compare.
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
 OPENINGS = (
@@ -72,6 +73,50 @@ OPENINGS = (
      'rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
     ('1.d4', 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
     ('1.e4', 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
+    ('2N d4',
+     'rnbqkbnr/pp1pp1pp/2p2p2/8/3P4/2N2N2/PPP1PPPP/R1BQKB1R b KQkq - 0 1'),
+    ('1.Nh3 h6 2.Nc3',
+     'rnbqkbnr/ppppppp1/7p/8/8/2N4N/PPPPPPPP/R1BQKB1R b KQkq - 0 1'),
+    ('1.Nh3 e6',
+     'rnbqkbnr/pppp1ppp/4p3/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
+    ('1.Nh3 f6',
+     'rnbqkbnr/ppppp1pp/5p2/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
+    ('1.e3 Nf6',
+     'rnbqkb1r/pppppppp/5n2/8/8/4P3/PPPP1PPP/RNBQKBNR w KQkq - 0 1'),
+    ('1.Nh3',
+     'rnbqkbnr/pppppppp/8/8/8/7N/PPPPPPPP/RNBQKB1R b KQkq - 0 1'),
+    ('1.e3',
+     'rnbqkbnr/pppppppp/8/8/8/4P3/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.Nc3',
+     'rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
+    ('1.c3',
+     'rnbqkbnr/pppppppp/8/8/8/2P5/PP1PPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.g3',
+     'rnbqkbnr/pppppppp/8/8/8/6P1/PPPPPP1P/RNBQKBNR b KQkq - 0 1'),
+    ('1.Na3',
+     'rnbqkbnr/pppppppp/8/8/8/N7/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
+    ('1.b4',
+     'rnbqkbnr/pppppppp/8/8/1P6/8/P1PPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.h3',
+     'rnbqkbnr/pppppppp/8/8/8/7P/PPPPPPP1/RNBQKBNR b KQkq - 0 1'),
+    ('1.d3',
+     'rnbqkbnr/pppppppp/8/8/8/3P4/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.a3',
+     'rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.f3',
+     'rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1'),
+    ('1.b3',
+     'rnbqkbnr/pppppppp/8/8/8/1P6/P1PPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.f4',
+     'rnbqkbnr/pppppppp/8/8/5P2/8/PPPPP1PP/RNBQKBNR b KQkq - 0 1'),
+    ('1.h4',
+     'rnbqkbnr/pppppppp/8/8/7P/8/PPPPPPP1/RNBQKBNR b KQkq - 0 1'),
+    ('1.a4',
+     'rnbqkbnr/pppppppp/8/8/P7/8/1PPPPPPP/RNBQKBNR b KQkq - 0 1'),
+    ('1.g4',
+     'rnbqkbnr/pppppppp/8/8/6P1/8/PPPPPP1P/RNBQKBNR b KQkq - 0 1'),
+    ('1.c4',
+     'rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1'),
 )
 
 COLOR = {'solve': 0xE8A33D, 'campaign': 0x7FA650, 'record': 0xB07FE8,
