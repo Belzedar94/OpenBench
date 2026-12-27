@@ -412,6 +412,12 @@ pub struct RootRow {
     pub votes_down: Option<u32>,
     #[serde(default)]
     pub under_review: Option<bool>,
+    /// Of a solved opening: the position, for the small board, and when it
+    /// was solved (unix seconds).
+    #[serde(default)]
+    pub fen: Option<String>,
+    #[serde(default)]
+    pub solved_at: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]

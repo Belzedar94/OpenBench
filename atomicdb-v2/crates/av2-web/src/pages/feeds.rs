@@ -12,7 +12,7 @@ use leptos::prelude::*;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// Django `date:"M d H:i"`.
-fn md_hm(ts: i64) -> String {
+pub(super) fn md_hm(ts: i64) -> String {
     let (_, m, d, hh, mm, _) = civil(ts);
     format!("{} {d:02} {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
 }
@@ -60,39 +60,6 @@ pub fn notifications(n: Notices) -> Page {
     }
 }
 
-pub fn milestones(events: Vec<Milestone>) -> Page {
-    let body = html(move || {
-        let items = if events.is_empty() {
-            view! { <li class="dim">"No events yet."</li> }.into_any()
-        } else {
-            events
-                .iter()
-                .map(|e| {
-                    // The line is the link; a position without one says so.
-                    let line = e.key.clone().map(|k| {
-                        let san = e.san.clone().filter(|s| s != "\u{2026}").unwrap_or_else(|| "open the position".into());
-                        view! { <a class="feed-line" href=format!("/atomicdb/explore/{k}/") title=e.full.clone()>{san}</a> }
-                    });
-                    let how = e
-                        .how
-                        .clone()
-                        .map(|(words, code)| view! { <span class="feed-how dim" title=format!("closed via {code}")>{words}</span> });
-                    view! {
-                        <li class:feed-plain=e.how.is_none()><span class="t">{md_hm(e.ts)}</span><strong>{e.text.clone()}</strong>{how}{line}</li>
-                    }
-                })
-                .collect_view()
-                .into_any()
-        };
-        view! { <h2 style="margin-top:0">"Milestones"</h2><ul class="feed feed-results">{items}</ul> }
-    });
-    Page {
-        meta: Meta { title: "Milestones \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
-}
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
 /// 23-Dec-2026), newest first.

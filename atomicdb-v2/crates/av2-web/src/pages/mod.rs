@@ -13,6 +13,7 @@ pub mod contributors;
 pub mod docs;
 pub mod explore;
 pub mod feeds;
+pub mod milestones;
 pub mod fun;
 pub mod home;
 pub mod lite;

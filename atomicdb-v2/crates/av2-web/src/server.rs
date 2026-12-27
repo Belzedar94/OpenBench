@@ -1152,7 +1152,7 @@ async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>,
 
 async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::feeds::milestones(s.site.milestones()), StatusCode::OK)
+        (pages::milestones::render(s.site.roots(), s.site.milestones()), StatusCode::OK)
     }
     let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::Fresh };
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
@@ -2499,7 +2499,7 @@ mod tests {
     async fn more_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/milestones/", "<strong>White wins</strong>"),
+            ("/atomicdb/milestones/", "<h3>Solved just now"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
             ("/atomicdb/proofs/", "No proofs yet."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),

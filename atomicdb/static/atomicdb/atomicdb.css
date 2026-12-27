@@ -1700,31 +1700,108 @@ table[aria-labelledby="moves-heading"] td strong {
   font-size: .8rem;
 }
 
-/* Milestones: the date, the result, how it was found and the line, each at
-   its own edge; the line is the link. */
-.feed-results li {
+/* Milestones (Max and seaside_cliff, 27-Dec-2026): solved openings as cards
+   with a small board, the start position's chart, the latest by line. */
+.page-title { margin-top: 0; font-size: 1.6rem; }
+
+.solved-openings h3,
+.solved-latest h3 { margin: 1.6rem 0 .8rem; font-size: 1.1rem; color: var(--ink-strong); }
+
+.solved-openings h3 .dim { font-weight: 400; }
+
+.solved-cards {
   display: grid;
-  grid-template-columns: 6.2rem 5.6rem 7rem minmax(0, 1fr);
-  gap: 0 .6rem;
-  align-items: baseline;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 1rem;
+  margin: 0 0 2rem;
+  padding: 0;
+  list-style: none;
 }
 
-.feed-results .t { margin-right: 0; }
-
-.feed-plain strong { grid-column: 2 / -1; }
-
-.feed-line {
-  overflow: hidden;
+.solved-card {
+  display: grid;
+  gap: .15rem;
+  height: 100%;
+  align-content: start;
+  padding: .6rem .6rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
   color: var(--ink);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.feed-results li:hover { background: var(--surface-2); }
+.solved-card:hover { border-color: var(--border-strong); background: var(--surface-hover); text-decoration: none; }
+
+.mini-board {
+  display: grid;
+  grid-template: repeat(8, 1fr) / repeat(8, 1fr);
+  aspect-ratio: 1;
+  margin-bottom: .45rem;
+  overflow: hidden;
+  border-radius: 4px;
+  background: repeating-conic-gradient(var(--sq-d) 0 25%, var(--sq-l) 0 50%) 0 0 / 25% 25%;
+}
+
+.mini-board img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; }
+
+.solved-name { font-weight: 600; color: var(--ink-strong); line-height: 1.25; }
+.solved-result { font-size: .88rem; }
+.solved-day { font-size: .8rem; }
+
+.solved-result::before,
+.solved-count::before {
+  display: inline-block;
+  width: .55rem;
+  height: .55rem;
+  margin-right: .4rem;
+  border-radius: 50%;
+  background: var(--draw);
+  content: "";
+}
+
+.solved-result.won::before,
+.solved-count.won::before { background: var(--won); }
+.solved-result.lost::before,
+.solved-count.lost::before { background: var(--lost); }
+
+.solved-groups { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); overflow: hidden; }
+.solved-group + .solved-group { border-top: 1px solid var(--border); }
+
+.solved-group summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .2rem 1rem;
+  margin: 0;
+  padding: .65rem .9rem;
+  color: var(--ink);
+  font-size: .95rem;
+  list-style: none;
+}
+
+.solved-group summary::-webkit-details-marker { display: none; }
+.solved-group summary:hover { background: var(--surface-hover); }
+.solved-head { flex: 1 1 14rem; font-weight: 600; }
+
+.solved-head::before {
+  display: inline-block;
+  margin-right: .6rem;
+  border-width: .28rem 0 .28rem .4rem;
+  border-style: solid;
+  border-color: transparent transparent transparent var(--ink-muted);
+  content: "";
+}
+
+.solved-group[open] .solved-head::before { transform: rotate(90deg); }
+.solved-counts { display: inline-flex; gap: 1rem; font-size: .88rem; }
+.solved-group ul { margin: 0; padding: 0 .9rem .6rem 1.9rem; list-style: none; }
+.solved-group li { display: flex; justify-content: space-between; gap: 1rem; padding: .3rem 0; font-size: .88rem; }
+.solved-group li a { min-width: 0; overflow-wrap: anywhere; }
+.solved-group li .dim { flex: none; }
+.solved-campaign { margin: 0 0 .6rem; }
 
 @media (max-width: 560px) {
-  .feed-results li { grid-template-columns: 6.2rem auto minmax(0, 1fr); }
-  .feed-line { grid-column: 1 / -1; padding: .25rem 0; }
+  .solved-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
 }
 
 h2 {

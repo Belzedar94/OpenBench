@@ -308,8 +308,8 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="Centipawns from the side to move, or pawns from White's side">
           <legend>Eval</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-eval" value="stm" checked><span>Centipawns</span></label>
-            <label><input type="radio" name="settings-eval" value="white"><span>Pawns</span></label>
+            <label><input type="radio" name="settings-eval" value="stm"><span>Centipawns</span></label>
+            <label><input type="radio" name="settings-eval" value="white" checked><span>Pawns</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated solver nodes to prove (not Stockfish nodes; display only)">
@@ -476,11 +476,12 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       delete root.dataset.eval;
     }
   };
+  // Pawns, unless this browser chose centipawns (seaside_cliff, 27-Dec-2026).
+  var evalMode = "white";
   try {
-    if (window.localStorage.getItem("atomicdb-eval") === "white") {
-      window.atomicdbEval("white");
-    }
+    if (window.localStorage.getItem("atomicdb-eval") === "stm") evalMode = "stm";
   } catch (_error) {}
+  window.atomicdbEval(evalMode);
   // v2: forms carry no per-visitor token in the cached HTML.  Django (4.1+)
   // accepts the raw secret of the csrftoken cookie as the form token, so it
   // is filled in here; a visitor without the cookie gets one minted the way

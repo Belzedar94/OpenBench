@@ -107,8 +107,8 @@
       if (!input.checked) return;
       applyEval(input.value);
       try {
-        if (input.value === 'white') {
-          window.localStorage.setItem(evalKey, 'white');
+        if (input.value === 'stm') {
+          window.localStorage.setItem(evalKey, 'stm');
         } else {
           window.localStorage.removeItem(evalKey);
         }

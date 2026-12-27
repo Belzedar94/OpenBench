@@ -2238,7 +2238,7 @@ mod tests {
         let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());
         assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer::default());
-        assert!(crate::pages::feeds::milestones(site.milestones()).body.contains("No events yet."));
+        assert!(crate::pages::milestones::render(site.roots(), site.milestones()).body.contains("No events yet."));
         done(site, s, dir);
     }
 
