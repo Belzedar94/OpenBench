@@ -8,7 +8,7 @@
     "nodes": 3300000000000,
     "served": 771190000000,
     "share": 59.7,
-    "oldest_seconds": 10800
+    "oldest_seconds": 10800, "wait_secs": 54000
    },
    {
     "user": "MoKy1978",
@@ -17,7 +17,7 @@
     "nodes": 243990000000,
     "served": 117030000000,
     "share": 9.1,
-    "oldest_seconds": 86400
+    "oldest_seconds": 86400, "wait_secs": 187000
    },
    {
     "user": "Torom",
@@ -26,7 +26,7 @@
     "nodes": 43650000000,
     "served": 215300000000,
     "share": 16.7,
-    "oldest_seconds": 2760
+    "oldest_seconds": 2760, "wait_secs": 4300
    },
    {
     "user": "whatismymainbro",
@@ -35,7 +35,7 @@
     "nodes": 32930000000,
     "served": 36870000000,
     "share": 2.9,
-    "oldest_seconds": 3180
+    "oldest_seconds": 3180, "wait_secs": 21000
    },
    {
     "user": "BManBJ",
@@ -44,7 +44,7 @@
     "nodes": 37890000000,
     "served": 113270000000,
     "share": 8.8,
-    "oldest_seconds": 2100
+    "oldest_seconds": 2100, "wait_secs": 5400
    },
    {
     "user": "MoNiKaMaDnEsS",
@@ -53,7 +53,7 @@
     "nodes": 11320000000,
     "served": 36440000000,
     "share": 2.8,
-    "oldest_seconds": 2280
+    "oldest_seconds": 2280, "wait_secs": 6100
    },
    {
     "user": "",

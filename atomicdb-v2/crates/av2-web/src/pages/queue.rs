@@ -75,7 +75,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                         <tr>
                             <th>"Account"</th><th>"Waiting"</th><th>"Running"</th><th>"Queued nodes"</th>
                             <th title=served_title>{format!("Served ({SERVED_MINUTES} min)")}</th><th>"Oldest wait"</th>
-                            <th title="Until the account's last waiting request starts, at the pace the workers started its requests in the last hour">"All started in"</th>
+                            <th title="Until the account's last waiting request starts, at the pace the workers started its requests in the last hour">"Last starts in"</th>
                         </tr>
                         {rows}
                     </tbody></table>
