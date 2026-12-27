@@ -177,6 +177,13 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
+    var tint = window.localStorage.getItem("atomicdb-tint");
+    if (tint && /^#[0-9a-f]{6}$/i.test(tint)) {
+      root.style.setProperty("--tint", tint);
+      root.dataset.tint = "custom";
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-checkmarks") === "off") {
       root.dataset.checkmarks = "off";
     }
@@ -268,6 +275,13 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           <div class="settings-choice">
             <label><input type="radio" name="settings-theme" value="dark"><span>Dark</span></label>
             <label><input type="radio" name="settings-theme" value="light"><span>Light</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" id="settings-tint-row" title="The colour of links, buttons and light backgrounds. Won and lost keep their own" hidden>
+          <legend>Site colour</legend>
+          <div class="settings-colours">
+            <label><input type="color" id="settings-tint" value="#7fa650"><span>Links and buttons</span></label>
+            <button type="button" class="settings-reset" id="settings-tint-reset">Reset</button>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
@@ -545,6 +559,31 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       }
     });
   });
+  // The site's colour: the stylesheet takes its hue (seaside_cliff,
+  // 27-Dec-2026).  Hidden where the browser cannot derive colours.
+  (function () {
+    var row = document.getElementById("settings-tint-row");
+    var pick = document.getElementById("settings-tint");
+    if (!row || !pick || !window.CSS || !CSS.supports("color", "oklch(from red l c h)")) return;
+    var green = pick.value;
+    row.hidden = false;
+    pick.value = root.style.getPropertyValue("--tint") || green;
+    function use(tint) {
+      if (tint) root.style.setProperty("--tint", tint);
+      else root.style.removeProperty("--tint");
+      if (tint) root.dataset.tint = "custom";
+      else delete root.dataset.tint;
+      try {
+        if (tint) window.localStorage.setItem("atomicdb-tint", tint);
+        else window.localStorage.removeItem("atomicdb-tint");
+      } catch (_error) {}
+    }
+    pick.addEventListener("input", function () { use(pick.value); });
+    document.getElementById("settings-tint-reset").addEventListener("click", function () {
+      pick.value = green;
+      use("");
+    });
+  })();
   // The "?" of pages::help closes on a click elsewhere and on Escape.
   function closeHelp(but) {
     Array.prototype.forEach.call(document.querySelectorAll(".help[open]"), function (help) {
@@ -994,8 +1033,11 @@ mod est_proof_settings_tests {
         assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"std\" checked"));
         assert!(SETTINGS_START.contains("name=\"settings-palette\" value=\"cb\""));
         assert!(COLUMNS_SCRIPT.contains("atomicdb-palette") && COLUMNS_SCRIPT.contains("dataset.palette"));
+        // The site's colour, before the first paint and from Settings.
+        assert!(PREPAINT.contains("atomicdb-tint") && COLUMNS_SCRIPT.contains("atomicdb-tint"));
         let css = include_str!("../../../../../atomicdb/static/atomicdb/atomicdb.css");
         assert!(css.contains(":root[data-palette=\"cb\"][data-theme=\"light\"]"));
+        assert!(css.contains(":root[data-tint][data-theme=\"light\"]"));
     }
 
     /// The proof column switch and the "sort by est. proof" toggle, both

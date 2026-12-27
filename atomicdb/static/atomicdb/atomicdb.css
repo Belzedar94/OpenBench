@@ -148,6 +148,30 @@ html[data-theme="light"] {
   --lost-surface: linear-gradient(160deg, #fbe5cd, #fff6ec);
 }
 
+/* Settings > "Site colour" (seaside_cliff, 27-Dec-2026): the greens take the
+   hue of the colour picked and keep their own lightness, so text stays
+   readable whatever it is.  Won and lost keep their colours. */
+@supports (color: oklch(from red l c h)) {
+  :root[data-tint] {
+    --accent: oklch(from var(--tint) 0.67 min(c, 0.12) h);
+    --accent-hover: oklch(from var(--tint) 0.74 min(c, 0.12) h);
+    --focus-ring: oklch(from var(--tint) 0.81 min(c, 0.13) h);
+    --opening-sheen: linear-gradient(135deg, oklch(from var(--tint) 0.67 min(c, 0.12) h / .12), rgba(232, 163, 61, .045) 60%);
+    --opening-border: oklch(from var(--tint) 0.42 min(c, 0.045) h);
+    --opening-ink: oklch(from var(--tint) 0.79 min(c, 0.1) h);
+    --opening-fill: oklch(from var(--tint) 0.67 min(c, 0.12) h / .13);
+  }
+  :root[data-tint][data-theme="light"] {
+    --accent: oklch(from var(--tint) .51 min(c, 0.12) h);
+    --accent-hover: oklch(from var(--tint) 0.43 min(c, 0.12) h);
+    --focus-ring: oklch(from var(--tint) 0.49 min(c, 0.13) h);
+    --opening-sheen: linear-gradient(135deg, oklch(from var(--tint) .51 min(c, 0.12) h / .12), rgba(232, 163, 61, .045) 60%);
+    --opening-border: oklch(from var(--tint) 0.83 min(c, 0.045) h);
+    --opening-ink: oklch(from var(--tint) 0.46 min(c, 0.1) h);
+    --opening-fill: oklch(from var(--tint) 0.94 min(c, 0.035) h);
+  }
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
