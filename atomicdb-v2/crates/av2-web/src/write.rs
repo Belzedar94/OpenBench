@@ -95,8 +95,8 @@ pub enum MetaWrite {
     /// v1 `notifications.mark_position_seen` (a signed-in visit to `key`) or
     /// `mark_seen` (every notice, `key` = `None`).
     NoticesSeen { username: String, key: Option<String> },
-    /// `notifications/settings/`: `ContributorPref.notify_ready`.
-    NotifyPref { account: String, notify_ready: bool },
+    /// `notifications/settings/`: what the bell tells the account.
+    NoticePref { account: String, prefs: crate::read::NoticePrefs },
     /// `notifications/settings/`: the default of "Request N unanalysed"
     /// (seaside_cliff, 9-Dec-2026); `None`: every reply.
     RequestDefault { account: String, unanalysed: Option<u32> },

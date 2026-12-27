@@ -775,7 +775,12 @@ impl StoreSite {
                 self.places.get(now_ms, || q.state.queue_places(now_ms, &env)).map(|p| (p.served_since(&q.state, now_ms), p))
             });
             let ahead = |id: u64| places.as_ref().and_then(|(since, p)| p.ahead(id, *since));
-            let starts = q.as_ref().map(|q| q.state.user_starts_since(now_ms, av2_queue::eta::WAIT_RATE_WINDOW)).unwrap_or(0);
+            let starts = q.as_ref().filter(|_| !lists.pending.is_empty()).map(|q| q.state.starts_by_account(now_ms));
+            let own_wait = |id: u64| {
+                let account = q.as_ref()?.state.task(id)?.effective_account();
+                let started = starts.as_ref()?.get(account).copied().unwrap_or(0);
+                av2_queue::eta::own_wait_secs(places.as_ref()?.1.own_ahead(id)?, started)
+            };
             let leased = lists
                 .leased
                 .iter()
@@ -796,7 +801,7 @@ impl StoreSite {
                 .iter()
                 .map(|t| ProfileTask {
                     place: ahead(t.id).map(|a| a as u32 + 1),
-                    eta_secs: ahead(t.id).and_then(|a| av2_queue::eta::wait_secs(a, starts, av2_queue::eta::WAIT_RATE_WINDOW)),
+                    eta_secs: own_wait(t.id),
                     when: ago(Some(t.request_time())),
                     backers: t.backers,
                     background: t.background,
@@ -806,6 +811,23 @@ impl StoreSite {
             let done = lists.done.iter().map(|t| ProfileTask { nodes: t.nodes_searched, when: ago(t.completed), ..base(t) }).collect();
             (leased, pending, done)
         })
+    }
+}
+
+fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
+    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+}
+
+/// A notice in words, without its line.
+fn notice_text(n: &av2_projection::query::Notice) -> String {
+    let cp = |v: Option<i32>| av2_view::roots::value_text(v, av2_model::Status::Unknown);
+    match (n.kind.as_str(), n.status.as_str()) {
+        ("mate", "WHITE_WIN") => "White wins".into(),
+        ("mate", "BLACK_WIN") => "Black wins".into(),
+        ("mate", _) => "Draw".into(),
+        ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
+        ("batch", _) => format!("{} analyses are ready", crate::format::thousands(n.count)),
+        _ => "Ready".into(),
     }
 }
 
@@ -916,6 +938,11 @@ impl StoreSite {
                 } else {
                     e.running += 1;
                 }
+            }
+            let starts = q.state.starts_by_account(now);
+            for r in rows.values_mut().filter(|r| r.waiting > 0) {
+                let started = starts.get(r.user.as_str()).copied().unwrap_or(0);
+                r.wait_secs = av2_queue::eta::own_wait_secs(r.waiting as usize, started);
             }
         });
         for (who, nodes) in &served {
@@ -1412,15 +1439,11 @@ impl SiteRead for StoreSite {
         if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {
             v.fleet_nodes_last_hour = n;
         }
-        // The estimate (`av2_queue::eta`): two counter reads, no scan.
+        // Two counter reads, no scan.
         let now = now_ms();
         v.pace = self.queue_read(|q| {
             let (starts, waiting) = (q.user_starts_since(now, av2_queue::eta::WAIT_RATE_WINDOW), q.user_pending_count());
-            QueuePace {
-                starts: starts as u64,
-                waiting: waiting as u64,
-                tail_secs: av2_queue::eta::wait_secs(waiting, starts, av2_queue::eta::WAIT_RATE_WINDOW),
-            }
+            QueuePace { starts: starts as u64, waiting: waiting as u64 }
         });
         if let (Some(m), Some(queue)) = (&self.meta, &self.queue) {
             v.rows = self.queue_rows(m, queue);
@@ -1629,15 +1652,13 @@ impl SiteRead for StoreSite {
             n.rows
                 .iter()
                 .map(|r| {
-                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
-                    Notice {
-                        key: r.key.clone(),
-                        play: l.play,
-                        san: l.san,
-                        full: l.full,
-                        ago: crate::time::ago(r.created / 1000, now),
-                        seen: r.seen,
+                    let ago = crate::time::ago(r.created / 1000, now);
+                    let what = notice_text(r);
+                    if r.key.is_empty() {
+                        return Notice { what, ago, seen: r.seen, ..Default::default() };
                     }
+                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
+                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, ago, seen: r.seen }
                 })
                 .collect()
         });
@@ -1646,7 +1667,7 @@ impl SiteRead for StoreSite {
 
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         match &self.meta {
-            Some(m) => m.unseen_at(username, key, 50).unwrap_or(false),
+            Some(m) => m.unseen_at(username, key, 200).unwrap_or(false),
             None => self.rest(|f| f.unseen_at(user_id, username, key)),
         }
     }
@@ -1685,9 +1706,6 @@ impl SiteRead for StoreSite {
                 1 => {
                     let mut s = format!("{} nodes", crate::format::human(t.budget));
                     s.push_str(&format!(" \u{b7} est. wait {}", crate::format::eta(t.eta_secs)));
-                    if !t.opening.is_empty() {
-                        s.push_str(&format!(" \u{b7} {}", t.opening));
-                    }
                     if !t.when.is_empty() {
                         s.push_str(&format!(" \u{b7} asked {}", t.when));
                     }
@@ -1714,6 +1732,7 @@ impl SiteRead for StoreSite {
             play: t.play.clone(),
             san: t.san.clone(),
             full: t.full.clone(),
+            opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
         };
@@ -1912,7 +1931,7 @@ impl SiteRead for StoreSite {
         campaigns.truncate(50);
         AccountSettings {
             user: user.to_string(),
-            notify_ready: m.notify_ready(user).unwrap_or(true),
+            notices: notice_prefs(m.notice_prefs(user).unwrap_or_default()),
             lifo: pref.lifo_queue,
             serve_order: match pref.serve_order {
                 av2_queue::ServeOrder::Queue => "queue".into(),
@@ -1955,7 +1974,9 @@ impl SiteRead for StoreSite {
                     live.iter().find(|t| t.state == TState::Pending && t.source == av2_queue::Source::User && t.asked_by(user)).map(|t| {
                         let said = first == Some((t.id, TState::Pending));
                         let env = av2_queue::GraphEnv::new(v);
-                        let ahead = self.places.get(now, || q.queue_places(now, &env)).and_then(|p| p.ahead(t.id, p.served_since(q, now)));
+                        let places = self.places.get(now, || q.queue_places(now, &env));
+                        let ahead = places.as_ref().and_then(|p| p.ahead(t.id, p.served_since(q, now)));
+                        let started = q.starts_by_account(now).get(t.effective_account()).copied().unwrap_or(0);
                         let place = if said { None } else { ahead.map(|a| a as u32 + 1) };
                         OwnRequest {
                             task_id: t.id,
@@ -1963,7 +1984,7 @@ impl SiteRead for StoreSite {
                             place,
                             backers: t.also.len() as u32,
                             joined: t.requested_by != user,
-                            wait_secs: ahead.and_then(|a| q.wait_estimate(a, now)),
+                            wait_secs: places.and_then(|p| p.own_ahead(t.id)).and_then(|n| av2_queue::eta::own_wait_secs(n, started)),
                         }
                     });
                 Some(ViewerExplorer {

@@ -154,42 +154,129 @@ fn totals_follow_the_completed_rows_including_revival() {
     assert_eq!(k, key(11));
 }
 
+/// The rows of `news`: who, kind, key, count.
+fn news(p: &Projector) -> Vec<(String, String, String, i64)> {
+    let mut st = p.conn().prepare("SELECT username, kind, key, count FROM news ORDER BY id").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn analysed(at: i64, task: u64, before: Option<i32>, after: Option<i32>, status: &str) -> Fact {
+    meta(at, MetaOp::AnalysisNews { task, before, after, status: status.into() })
+}
+
+/// Max, 27-Dec-2026: a mate, an eval that moved, and nothing for the rest
+/// unless the account asks for it.
 #[test]
-fn notifications_on_landing() {
+fn the_bell_tells_mates_and_eval_moves() {
     let mut p = Projector::in_memory(resolver()).unwrap();
-    // carol muted the notice.
-    apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false })]]);
-    // Backers joined (dan, carol; alice twice is one notice).
-    let mut t = Task::new(1, 10, 0, 1_000, T0 - 120_000);
-    t.source = Source::User;
-    t.requested_by = "alice".into();
-    t.also = vec!["dan".into(), "carol".into(), "alice".into()];
-    let mut frames = vec![vec![queue(T0 - 120_000, "request", vec![task_delta(&t)])]];
-    t.state = TState::Completed;
-    t.machine = "m".into();
-    t.nodes_searched = 1_000;
-    t.completed = Some(T0);
-    frames.push(vec![queue(T0, "submit", vec![task_delta(&t)]), landed(T0, 10, 1)]);
-    // The landing input comes twice (SearchLanded + queue): one notice each.
-    frames.push(vec![Fact::SearchLanded(av2_facts::SearchLanded { task: 1, position: key(10), ..Default::default() })]);
-    // An AUTO 8M landing notifies nobody (not deserved).
-    let mut a = Task::new(2, 20, 0, 8_000_000, T0);
-    a.requested_by = "alice".into();
-    a.state = TState::Completed;
-    a.completed = Some(T0);
-    frames.push(vec![queue(T0, "submit", vec![task_delta(&a)]), landed(T0, 20, 2)]);
+    // carol had muted the old notices and chose nothing since: nothing.
+    // dan wants every analysis, and evals only from 3 pawns.
+    let prefs = MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true };
+    apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false }), meta(T0, prefs)]]);
+    let mut frames = Vec::new();
+    for id in 1..=5 {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, T0);
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        // Backers; alice twice is one notice.
+        t.also = vec!["dan".into(), "carol".into(), "alice".into()];
+        // The last one is a low-priority request of the API: only its backers.
+        if id == 5 {
+            t.background = true;
+            t.also.pop();
+        }
+        frames.push(vec![queue(T0, "request", vec![task_delta(&t)])]);
+    }
+    frames.push(vec![analysed(T0 + 1, 1, Some(120), None, "WHITE_WIN")]);
+    frames.push(vec![analysed(T0 + 2, 2, Some(120), Some(20), "UNKNOWN")]);
+    frames.push(vec![analysed(T0 + 3, 3, Some(120), Some(21), "UNKNOWN")]);
+    // A first value is not a move.
+    frames.push(vec![analysed(T0 + 4, 4, None, Some(900), "UNKNOWN")]);
+    frames.push(vec![analysed(T0 + 5, 5, Some(0), Some(500), "UNKNOWN")]);
+    // A task this projection does not know.
+    frames.push(vec![analysed(T0 + 6, 99, Some(0), Some(500), "UNKNOWN")]);
     apply_all(&mut p, &frames);
-    let r = notices(&p);
-    assert_eq!(r, vec![("alice".to_string(), key(10)), ("dan".to_string(), key(10))]);
+    let row = |who: &str, kind: &str, id: u64| (who.to_string(), kind.to_string(), key(10 + id), 1);
+    assert_eq!(
+        news(&p),
+        vec![
+            row("alice", "mate", 1),
+            row("dan", "mate", 1),
+            row("alice", "eval", 2),
+            row("dan", "single", 2),
+            row("dan", "single", 3),
+            row("dan", "single", 4),
+            row("dan", "eval", 5),
+        ]
+    );
     // Seen: a visit to the position marks only that position's notices.
-    apply_all(&mut p, &[vec![meta(T0 + 5, MetaOp::NoticesSeen { username: "dan".into(), key: Some(key(99)), up_to: None })]]);
-    let unseen: i64 = p.conn().query_row("SELECT COUNT(*) FROM notification WHERE seen = 0", [], |r| r.get(0)).unwrap();
-    assert_eq!(unseen, 2);
-    apply_all(&mut p, &[vec![meta(T0 + 6, MetaOp::NoticesSeen { username: "dan".into(), key: Some(key(10)), up_to: None })]]);
-    let unseen: i64 = p.conn().query_row("SELECT COUNT(*) FROM notification WHERE seen = 0", [], |r| r.get(0)).unwrap();
-    assert_eq!(unseen, 1);
-    let created: i64 = p.conn().query_row("SELECT created FROM notification WHERE username = 'alice'", [], |r| r.get(0)).unwrap();
-    assert_eq!(created, T0);
+    let unseen = |p: &Projector| -> i64 { p.conn().query_row("SELECT COUNT(*) FROM news WHERE seen = 0", [], |r| r.get(0)).unwrap() };
+    let visit = |k: String| vec![meta(T0 + 9, MetaOp::NoticesSeen { username: "dan".into(), key: Some(k), up_to: None })];
+    apply_all(&mut p, &[visit(key(99))]);
+    assert_eq!(unseen(&p), 7);
+    apply_all(&mut p, &[visit(key(11))]);
+    assert_eq!(unseen(&p), 6);
+    let created: i64 = p.conn().query_row("SELECT MIN(created) FROM news WHERE username = 'alice'", [], |r| r.get(0)).unwrap();
+    assert_eq!(created, T0 + 1);
+}
+
+/// A batch is one notice when its last request is done, and an unread one
+/// takes in the batches that end after it.
+#[test]
+fn a_batch_is_one_notice() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let min = 60_000;
+    let ask = |id: u64, at: i64| {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, at);
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        t
+    };
+    let made = |t: &Task| vec![queue(t.created, "request", vec![task_delta(t)])];
+    let ends = |t: &Task, state: TState, at: i64| {
+        let mut t = t.clone();
+        t.state = state;
+        t.completed = Some(at);
+        vec![queue(at, "submit", vec![task_delta(&t)])]
+    };
+    // Three within minutes of one another, one of them later cancelled.
+    let (a, b, c) = (ask(1, T0), ask(2, T0 + 9 * min), ask(3, T0 + 18 * min));
+    apply_all(&mut p, &[made(&a), made(&b), made(&c), ends(&a, TState::Completed, T0 + 19 * min)]);
+    // A lease that starts or expires changes nothing.
+    let mut leased = b.clone();
+    leased.state = TState::Leased;
+    apply_all(&mut p, &[vec![queue(T0 + 20 * min, "lease", vec![task_delta(&leased)])], made(&b)]);
+    apply_all(&mut p, &[vec![queue(T0 + 21 * min, "cancel", vec![Delta::DropTask { id: 3 }])]]);
+    assert_eq!(news(&p), vec![]);
+    apply_all(&mut p, &[ends(&b, TState::Completed, T0 + 22 * min)]);
+    let batch = |n: i64| ("alice".to_string(), "batch".to_string(), String::new(), n);
+    assert_eq!(news(&p), vec![batch(2)]);
+    // One request alone is no batch.
+    let d = ask(4, T0 + 60 * min);
+    apply_all(&mut p, &[made(&d), ends(&d, TState::Completed, T0 + 61 * min)]);
+    assert_eq!(news(&p), vec![batch(2)]);
+    // The next batch joins the unread notice; after reading, a new one.
+    let two = |p: &mut Projector, id: u64, at: i64| {
+        let (x, y) = (ask(id, at), ask(id + 1, at));
+        apply_all(p, &[made(&x), made(&y), ends(&x, TState::Completed, at + min), ends(&y, TState::Completed, at + min)]);
+    };
+    two(&mut p, 5, T0 + 120 * min);
+    assert_eq!(news(&p), vec![batch(4)]);
+    apply_all(
+        &mut p,
+        &[vec![meta(T0 + 130 * min, MetaOp::NoticesSeen { username: "alice".into(), key: Some(String::new()), up_to: None })]],
+    );
+    two(&mut p, 7, T0 + 180 * min);
+    assert_eq!(news(&p), vec![batch(4), batch(2)]);
+    // Nothing is left behind.
+    let left: i64 =
+        p.conn().query_row("SELECT (SELECT COUNT(*) FROM batch) + (SELECT COUNT(*) FROM batch_task)", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+    // Turned off: no notice.
+    let off = MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false };
+    apply_all(&mut p, &[vec![meta(T0 + 200 * min, off)]]);
+    two(&mut p, 9, T0 + 240 * min);
+    assert_eq!(news(&p).len(), 2);
 }
 
 /// An account with very many unseen notices: the count stops, and a visit
@@ -200,8 +287,8 @@ fn many_unseen_notices() {
     p.conn()
         .execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
-             INSERT INTO notification(username, key, route, created, seen) SELECT 'jean', 'k' || i, '', i, 0 FROM n;
-             INSERT INTO notification(username, key, route, created, seen) VALUES ('jean', 'k2990', '', 3001, 0), ('dan', 'k2990', '', 5, 0);",
+             INSERT INTO news(username, kind, key, created) SELECT 'jean', 'single', 'k' || i, i FROM n;
+             INSERT INTO news(username, kind, key, created) VALUES ('jean', 'mate', 'k2990', 3001), ('dan', 'mate', 'k2990', 5);",
         )
         .unwrap();
     let read = |p: &Projector| {
@@ -222,7 +309,7 @@ fn many_unseen_notices() {
     );
     // A visit marks both notices of the position, and nobody else's.
     let seen = |p: &Projector| -> Vec<(String, String)> {
-        let mut st = p.conn().prepare("SELECT username, key FROM notification WHERE seen = 1 ORDER BY id").unwrap();
+        let mut st = p.conn().prepare("SELECT username, key FROM news WHERE seen = 1 ORDER BY id").unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
     };
     let visit = |key: Option<&str>| meta(T0, MetaOp::NoticesSeen { username: "jean".into(), key: key.map(str::to_string), up_to: None });
@@ -233,20 +320,10 @@ fn many_unseen_notices() {
     // "Mark all read" still marks every one.
     apply_all(&mut p, &[vec![visit(None)]]);
     let left: Vec<String> = {
-        let mut st = p.conn().prepare("SELECT username FROM notification WHERE seen = 0").unwrap();
+        let mut st = p.conn().prepare("SELECT username FROM news WHERE seen = 0").unwrap();
         st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
     };
     assert_eq!(left, ["dan"]);
-}
-
-fn notices(p: &Projector) -> Vec<(String, String)> {
-    p.conn()
-        .prepare("SELECT username, key FROM notification ORDER BY username")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
 }
 
 #[test]
@@ -660,8 +737,6 @@ fn queries_port_the_contributor_numbers() {
     assert_eq!(q.served_hour, 1); // completed exactly an hour ago counts (>=)
     assert!(r.has_activity("alice").unwrap());
     assert!(!r.has_activity("nobody").unwrap());
-    let n = r.notices("alice", 10).unwrap();
-    assert_eq!(n.unseen, 2);
     let wm = r.worker_metrics(now).unwrap();
     assert_eq!((wm.workers, wm.cores), (4, 12));
     let _ = Path::new("");
@@ -671,9 +746,7 @@ fn queries_port_the_contributor_numbers() {
 fn opaque_kinds_of_the_pipeline_and_the_follower() {
     let mut p = Projector::in_memory(resolver()).unwrap();
     let mut frames = lifecycle(1, 10, "alice", "m", "bob", 1_000, T0);
-    // Drop the queue's `landed` input: the pipeline's landing record alone
-    // must notify (and must not become a v1 event).
-    frames[2].pop();
+    // The pipeline's landing record must not become a v1 event.
     let op = |kind: &str, data: serde_json::Value| Fact::Opaque(Opaque { kind: kind.into(), data: RawJson(data.to_string()) });
     frames.push(vec![op("SEARCH_LANDED", serde_json::json!({"position": key(10), "task": 1, "lines": [1, 2, 3]}))]);
     frames.push(vec![
@@ -693,7 +766,6 @@ fn opaque_kinds_of_the_pipeline_and_the_follower() {
     frames.push(vec![op("v1.dbevent", v1)]);
     apply_all(&mut p, &frames);
     let c = p.conn();
-    assert_eq!(notices(&p), vec![("alice".to_string(), key(10))]);
     let events: Vec<(i64, i64, String)> = c
         .prepare("SELECT id, ts, kind FROM db_event ORDER BY id")
         .unwrap()

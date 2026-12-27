@@ -163,6 +163,17 @@ fn worker_row(w: &SettingsWorker, s: &AccountSettings) -> AnyView {
     .into_any()
 }
 
+/// Centipawns as the settings form shows them: `100 -> "1"`, `120 -> "1.2"`.
+fn pawns(cp: u32) -> String {
+    format!("{}", f64::from(cp) / 100.0)
+}
+
+/// The form's pawns in centipawns, 0.1 to 50; anything unreadable is 1.
+pub fn parse_pawns(v: &str) -> u32 {
+    let p: f64 = v.trim().replace(',', ".").parse().unwrap_or(1.0);
+    if p.is_finite() { (p.clamp(0.1, 50.0) * 100.0).round() as u32 } else { 100 }
+}
+
 pub fn render(s: AccountSettings, saved: bool) -> Page {
     let mut names = s.names.clone();
     if !names.iter().any(|n| n == "anonymous") {
@@ -218,11 +229,25 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
             <h2 style="margin-top:0">"Account settings"</h2>
             <form class="notif-settings acct-settings" method="post" action="/atomicdb/notifications/settings/">
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                <fieldset class="acct-group" title="About the positions you request. Low-priority requests made through the API never notify">
+                    <legend>"Notify me when"</legend>
+                    <input type="hidden" name="n_mate" value="0"/>
+                    <label class="acct-check" title="A position you requested is solved: a mate, or a draw"><input type="checkbox" name="n_mate" value="1" checked=s.notices.mate/>
+                        " A mate is found"</label>
+                    <input type="hidden" name="n_eval" value="0"/>
+                    <div class="acct-unanalysed"><label class="acct-check" title="The eval of a position you requested, before and after the search"><input type="checkbox" name="n_eval" value="1" checked=s.notices.eval/>
+                        " The eval moves by at least"</label>" "
+                        <input type="number" name="n_eval_by" min="0.1" max="50" step="0.1" inputmode="decimal" aria-label="Pawns"
+                            value=pawns(s.notices.eval_cp) style="width:5em"/></div>
+                    <input type="hidden" name="n_batch" value="0"/>
+                    <label class="acct-check" title="All the positions you requested one after another are done"><input type="checkbox" name="n_batch" value="1" checked=s.notices.batch/>
+                        " A batch of requests is done"</label>
+                    <input type="hidden" name="n_single" value="0"/>
+                    <label class="acct-check"><input type="checkbox" name="n_single" value="1" checked=s.notices.single/>
+                        " Any single analysis is done"</label>
+                </fieldset>
                 <fieldset class="acct-group">
                     <legend>"My requests"</legend>
-                    <input type="hidden" name="ready" value="0"/>
-                    <label class="acct-check" title="A notice under the bell each time a position you asked for has been analysed"><input type="checkbox" name="ready" value="1" id="notify-ready" checked=s.notify_ready/>
-                        " Notify me when my analyses are ready"</label>
                     <input type="hidden" name="lifo" value="0"/>
                     <label class="acct-check" title="Each new request goes ahead of your older ones. Other people's requests keep their turn"><input type="checkbox" name="lifo" value="1" id="lifo-queue" checked=s.lifo/>
                         " Newest first in my queue"</label>
@@ -282,6 +307,14 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pawns_and_back() {
+        assert_eq!((pawns(100), pawns(120), pawns(50)), ("1".into(), "1.2".into(), "0.5".into()));
+        for (v, cp) in [("1", 100), ("1.2", 120), (" 0,5 ", 50), ("0", 10), ("999", 5_000), ("x", 100), ("NaN", 100)] {
+            assert_eq!(parse_pawns(v), cp, "{v}");
+        }
+    }
 
     #[test]
     fn labels_like_v1() {

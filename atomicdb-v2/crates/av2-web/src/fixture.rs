@@ -458,15 +458,28 @@ impl SiteRead for FixtureSite {
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {
-            unseen: 1,
-            rows: vec![Notice {
-                key: nf3,
-                play: "g1f3".into(),
-                san: "1. Nf3".into(),
-                full: "1. Nf3".into(),
-                ago: "3\u{a0}minutes ago".into(),
-                seen: false,
-            }],
+            unseen: 3,
+            rows: vec![
+                Notice {
+                    key: nf3.clone(),
+                    play: "g1f3".into(),
+                    san: "1. Nf3".into(),
+                    full: "1. Nf3".into(),
+                    what: "White wins".into(),
+                    ago: "3\u{a0}minutes ago".into(),
+                    seen: false,
+                },
+                Notice {
+                    key: nf3,
+                    play: "g1f3".into(),
+                    san: "1. Nf3".into(),
+                    full: "1. Nf3".into(),
+                    what: "+1.20 \u{2192} +3.45".into(),
+                    ago: "20\u{a0}minutes ago".into(),
+                    seen: false,
+                },
+                Notice { what: "38 analyses are ready".into(), ago: "1\u{a0}hour ago".into(), ..Default::default() },
+            ],
         }
     }
 

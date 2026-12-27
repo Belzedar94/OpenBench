@@ -1220,9 +1220,10 @@ mod web {
                     drop(self.svc.submit(av2_server::pipeline::PipelineInput::People(Box::new(input))));
                     return Ok("ok".into());
                 }
-                MetaWrite::NotifyPref { account, notify_ready } => {
-                    PeopleInput::Meta { now, op: MetaOp::NotifyPref { account, notify_ready } }
-                }
+                MetaWrite::NoticePref { account, prefs: p } => PeopleInput::Meta {
+                    now,
+                    op: MetaOp::NoticePref { account, mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single },
+                },
                 MetaWrite::RequestDefault { account, unanalysed } => {
                     PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }
                 }

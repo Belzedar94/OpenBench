@@ -43,13 +43,14 @@
 //! bad inputs are rejected before anything is changed.
 
 use av2_facts::Fact;
+use av2_facts::meta::{Meta, MetaOp};
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED, F_REACHABLE, NO_SLACK};
 use av2_model::{Closure, Core, Edge, Fingerprint, GraphRead, GraphWrite, Move, PosId, Proof, Rng, Status};
 use av2_proof::{Campaign, Proofs, RefreshConfig, SharedProofs};
 use av2_queue::{GraphEnv, NoRefill, QueueState};
 use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::config::RulesConfig;
-use av2_rules::effects::{Attribution, Recorder};
+use av2_rules::effects::{Attribution, ClosureSource, Recorder};
 use av2_rules::exact::BoardZeroing;
 use av2_rules::loops::V1Loops;
 use av2_rules::proofs::ProofCalls;
@@ -779,6 +780,12 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PipelineOutput, RulesError> {
+        // What the search changes on its position, for the bell.
+        let value = |g: &dyn GraphWrite| {
+            let c = g.core(p.pos);
+            av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from))
+        };
+        let news = p.task.filter(|_| p.attribution.source == ClosureSource::User && g.core(p.pos).is_open()).map(|t| (t, value(&*g)));
         // Stage (a): the landing, with the closure doors (`av2-closure`)
         // reporting their closures through a climb environment of their own.
         let mut rec_a = Recorder::default();
@@ -892,6 +899,10 @@ impl PipelineRules {
             self.queue_apply(g, &av2_queue::Input::WitnessRefuted { now, pos, parents: parents.clone() }, facts);
             self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
             self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior_a) }, facts);
+        }
+        if let Some((task, before)) = news {
+            let status = g.core(p.pos).status().v1().to_string();
+            facts.push(Meta::new(now, MetaOp::AnalysisNews { task, before, after: value(&*g), status }).to_fact());
         }
         // The positions of the best line (`av2_landing::line`), below the
         // position the operator chose: the preparer put the line here.

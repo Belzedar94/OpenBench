@@ -208,6 +208,28 @@ pub enum MetaOp {
         account: String,
         notify_ready: bool,
     },
+    /// What the bell tells the account (Max and math_god, 27-Dec-2026).
+    NoticePref {
+        account: String,
+        mate: bool,
+        eval: bool,
+        /// How far the eval has to move, in centipawns.
+        eval_cp: u32,
+        batch: bool,
+        single: bool,
+    },
+    /// What a requested search changed on its position: the value before and
+    /// after from White's side, and the status it left (`UNKNOWN` while
+    /// open).  The writer logs it for the searches people asked for, on a
+    /// position that was open; the bell's notices are derived from it.
+    AnalysisNews {
+        task: u64,
+        #[serde(default)]
+        before: Option<i32>,
+        #[serde(default)]
+        after: Option<i32>,
+        status: String,
+    },
     /// How many replies "Request N unanalysed" asks for by default
     /// (seaside_cliff, 9-Dec-2026): `None` is all of them (the button's
     /// cap), as before the setting existed.

@@ -50,6 +50,12 @@ impl Places {
         self.map.get(&id).map(|&(a, _)| a.saturating_sub(served_since))
     }
 
+    /// How many waiting requests of the same account are served before `id`,
+    /// as of the merge.
+    pub fn own_ahead(&self, id: u64) -> Option<usize> {
+        self.map.get(&id).map(|&(_, same)| same)
+    }
+
     /// Visitor requests started since this merge, to pass to [`Places::ahead`].
     pub fn served_since(&self, q: &QueueState, now: Ms) -> usize {
         if now <= self.at { 0 } else { q.user_starts_since(now, now - self.at) }
@@ -136,6 +142,25 @@ pub fn wait_secs(ahead: usize, started: usize, window: Ms) -> Option<u64> {
     u64::try_from(secs).ok().filter(|&s| s <= MAX_PROMISE_SECS)
 }
 
+/// The window an account's own pace is measured on (Max, 27-Dec-2026: "show
+/// each person their own wait time"): most workers serve their owner first,
+/// so the whole fleet's pace says little about one account's requests.
+pub const OWN_RATE_WINDOW: Ms = HOUR;
+/// Starts of the account needed in [`OWN_RATE_WINDOW`] for a pace.
+pub const OWN_RATE_MIN_SAMPLE: usize = 3;
+/// Above this nothing is said of an account's own wait.
+pub const MAX_OWN_WAIT_SECS: u64 = 60 * 86_400;
+
+/// Seconds until `before` requests of an account are started, when the
+/// workers started `started` of that account in the last [`OWN_RATE_WINDOW`].
+pub fn own_wait_secs(before: usize, started: usize) -> Option<u64> {
+    if started < OWN_RATE_MIN_SAMPLE {
+        return None;
+    }
+    let secs = (before as u128 * OWN_RATE_WINDOW as u128) / (started as u128 * SECOND as u128);
+    u64::try_from(secs).ok().filter(|&s| s <= MAX_OWN_WAIT_SECS)
+}
+
 /// Seconds a search of `budget` nodes, leased `elapsed` ms ago on a slot
 /// searching at `nps`, has left.  `None` without a speed or past
 /// [`MAX_PROMISE_SECS`]; 0 once the clock says the budget is spent.
@@ -148,7 +173,7 @@ pub fn run_left_secs(budget: u64, elapsed: Ms, nps: u64) -> Option<u64> {
     u64::try_from(left).ok().filter(|&s| s <= MAX_PROMISE_SECS)
 }
 
-/// The words of an estimate: `~12 min`, `~3 h`, `under a minute`, and
+/// The words of an estimate: `~12 min`, `~3 h`, `~4 days`, `under a minute`, and
 /// `unknown` when there is none.  Coarse on purpose: it is an estimate.
 pub fn eta_text(secs: Option<u64>) -> String {
     match secs {
@@ -156,7 +181,11 @@ pub fn eta_text(secs: Option<u64>) -> String {
         Some(s) if s < 60 => "under a minute".into(),
         Some(s) => {
             let minutes = (s + 30) / 60;
-            if minutes < 120 { format!("~{minutes} min") } else { format!("~{} h", (s + 1800) / 3600) }
+            match s {
+                _ if minutes < 120 => format!("~{minutes} min"),
+                _ if s < 48 * 3600 => format!("~{} h", (s + 1800) / 3600),
+                _ => format!("~{} days", (s + 43_200) / 86_400),
+            }
         }
     }
 }
@@ -187,6 +216,18 @@ impl QueueState {
             .take_while(|(at, _)| *at <= now)
             .filter(|(_, id)| self.tasks.get(id).is_some_and(|t| t.source == Source::User))
             .count()
+    }
+
+    /// The requests of each account the workers started in the last
+    /// [`OWN_RATE_WINDOW`] (the `served` index, as `user_starts_since`).
+    pub fn starts_by_account(&self, now: Ms) -> HashMap<&str, usize> {
+        let mut out: HashMap<&str, usize> = HashMap::new();
+        for (_, id) in self.idx.served.range((now - OWN_RATE_WINDOW + 1, 0)..).take_while(|(at, _)| *at <= now) {
+            if let Some(t) = self.tasks.get(id).filter(|t| t.source == Source::User) {
+                *out.entry(t.effective_account()).or_default() += 1;
+            }
+        }
+        out
     }
 
     /// PENDING USER rows (one counter per account, no scan).  Rows on
@@ -385,5 +426,7 @@ mod tests {
         assert_eq!(eta_text(Some(2 * 3600)), "~2 h");
         assert_eq!(eta_text(Some(3 * 3600 - 600)), "~3 h");
         assert_eq!(eta_text(Some(MAX_PROMISE_SECS)), "~6 h");
+        assert_eq!(eta_text(Some(47 * 3600)), "~47 h");
+        assert_eq!(eta_text(Some(7 * 86_400)), "~7 days");
     }
 }

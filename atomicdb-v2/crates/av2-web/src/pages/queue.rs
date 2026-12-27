@@ -61,6 +61,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                         <td class="dim">{human(r.nodes)}</td>
                         <td>{served}</td>
                         <td class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
+                        <td title=crate::format::ETA_WAIT_TITLE>{(r.waiting > 0).then(|| crate::format::eta(r.wait_secs))}</td>
                     </tr>
                 }
             })
@@ -74,6 +75,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                         <tr>
                             <th>"Account"</th><th>"Waiting"</th><th>"Running"</th><th>"Queued nodes"</th>
                             <th title=served_title>{format!("Served ({SERVED_MINUTES} min)")}</th><th>"Oldest wait"</th>
+                            <th title="Until the account's last waiting request starts, at the pace the workers started its requests in the last hour">"All started in"</th>
                         </tr>
                         {rows}
                     </tbody></table>
@@ -105,23 +107,17 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
 }
 
 /// The words of the pace line: how many visitor requests started in the
-/// window, and the estimated wait of a request queued now behind every
-/// waiting one (`av2_queue::eta`, the same rule as each request's estimate).
+/// window.  The estimates are per account, in the table (Max, 27-Dec-2026).
 pub fn pace_text(p: &QueuePace) -> String {
     let started = format!("{} started in the last 10 minutes", p.starts);
     if p.waiting == 0 {
         return format!("Nothing is waiting \u{b7} {started}");
     }
-    format!(
-        "{} request{} waiting \u{b7} {started} \u{b7} estimated wait {}",
-        p.waiting,
-        if p.waiting == 1 { "" } else { "s" },
-        crate::format::eta(p.tail_secs)
-    )
+    format!("{} request{} waiting \u{b7} {started}", p.waiting, if p.waiting == 1 { "" } else { "s" },)
 }
 
 fn pace_line(p: &QueuePace) -> impl IntoView + use<> {
-    view! { <p class="dim queue-pace" title=crate::format::ETA_WAIT_TITLE>{pace_text(p)}</p> }
+    view! { <p class="dim queue-pace">{pace_text(p)}</p> }
 }
 
 #[cfg(test)]
@@ -129,15 +125,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pace_line_is_an_estimate() {
-        let p = |starts, waiting, tail_secs| QueuePace { starts, waiting, tail_secs };
-        assert_eq!(pace_text(&p(0, 0, None)), "Nothing is waiting \u{b7} 0 started in the last 10 minutes");
-        assert_eq!(pace_text(&p(5, 40, None)), "40 requests waiting \u{b7} 5 started in the last 10 minutes \u{b7} estimated wait unknown");
-        assert_eq!(
-            pace_text(&p(60, 72, Some(720))),
-            "72 requests waiting \u{b7} 60 started in the last 10 minutes \u{b7} estimated wait ~12 min"
-        );
-        assert!(pace_text(&p(1, 1, None)).starts_with("1 request waiting \u{b7} 1 started"));
+    fn the_pace_line_counts() {
+        let p = |starts, waiting| QueuePace { starts, waiting };
+        assert_eq!(pace_text(&p(0, 0)), "Nothing is waiting \u{b7} 0 started in the last 10 minutes");
+        assert_eq!(pace_text(&p(5, 40)), "40 requests waiting \u{b7} 5 started in the last 10 minutes");
+        assert!(pace_text(&p(1, 1)).starts_with("1 request waiting \u{b7} 1 started"));
     }
 
     #[test]

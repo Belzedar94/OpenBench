@@ -489,6 +489,10 @@ pub struct QueueRow {
     pub oldest_seconds: Option<u64>,
     /// Share of the fleet in the last hour, percent.
     pub share: f64,
+    /// Estimated time until its last waiting request starts, at the pace of
+    /// its own last hour (`av2_queue::eta::own_wait_secs`).
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
 }
 
 /// One community backlog (v1 `backlog.BACKLOGS` with its counts).
@@ -551,9 +555,6 @@ pub struct QueuePace {
     pub starts: u64,
     /// Visitor requests waiting.
     pub waiting: u64,
-    /// Estimated wait of a request queued now behind all of them; `None`
-    /// without a measured pace or past the ceiling.
-    pub tail_secs: Option<u64>,
 }
 
 /// One request on an account's queue page (v1 `contributors.present_queue`
@@ -565,6 +566,9 @@ pub struct QueueItem {
     pub play: String,
     pub san: String,
     pub full: String,
+    /// The last named opening on the line, or empty.
+    #[serde(default)]
+    pub opening: String,
     /// Place in the visitor queue (waiting rows).
     pub place: Option<u32>,
     /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
@@ -874,14 +878,47 @@ pub struct TreeTotals {
 /// `RequestNotification`, as `notifications.identity` words it).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Notice {
+    /// Empty when the notice is not about one position (`what` says it all).
     pub key: String,
     #[serde(default)]
     pub play: String,
     pub san: String,
     pub full: String,
+    /// The news itself, worded: `White wins`, `+1.20 \u{2192} +3.45`,
+    /// `38 analyses are ready`.
+    #[serde(default)]
+    pub what: String,
     /// Already worded (`3 hours ago`).
     pub ago: String,
     pub seen: bool,
+}
+
+impl Notice {
+    /// Where it leads: its position, or the account's own queue page.
+    pub fn href(&self) -> String {
+        if self.key.is_empty() {
+            return "/atomicdb/me/queue/".into();
+        }
+        let play = if self.play.is_empty() { String::new() } else { format!("?play={}", crate::format::query_value(&self.play)) };
+        format!("/atomicdb/explore/{}/{play}", self.key)
+    }
+}
+
+/// What the bell tells an account (Max and math_god, 27-Dec-2026).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct NoticePrefs {
+    pub mate: bool,
+    pub eval: bool,
+    /// How far the eval has to move, in centipawns.
+    pub eval_cp: u32,
+    pub batch: bool,
+    pub single: bool,
+}
+
+impl Default for NoticePrefs {
+    fn default() -> NoticePrefs {
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+    }
 }
 
 /// The unseen count stops here ("1000+").
@@ -1111,7 +1148,8 @@ pub struct SettingsWorker {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct AccountSettings {
     pub user: String,
-    pub notify_ready: bool,
+    #[serde(default)]
+    pub notices: NoticePrefs,
     pub lifo: bool,
     /// `own`, `queue` or `others`.
     pub serve_order: String,

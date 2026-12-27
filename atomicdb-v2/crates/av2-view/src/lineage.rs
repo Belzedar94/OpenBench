@@ -94,7 +94,43 @@ struct Node {
 /// `_walk_lines_to_root([id], max_plies)` for one position; `None` when the
 /// position has no FEN (unknown).
 pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
-    line_to_root_with(g, id, max_plies, &Limits::default())
+    let l = line_to_root_with(g, id, max_plies, &Limits::default())?;
+    Some(rooted(g, id, max_plies, l))
+}
+
+/// `l`, or the [`first_line`] when the walk ended before the start position.
+fn rooted(g: &dyn GraphRead, id: PosId, max_plies: usize, l: Lineage) -> Lineage {
+    if l.from_root() { l } else { first_line(g, id, max_plies.min(LINEAGE_SEARCH_MAX_PLIES)).unwrap_or(l) }
+}
+
+/// The line that first led to the position: from each position to its oldest
+/// parent.  A child is created after the parent it was reached from, so its
+/// oldest parent is older than itself and the climb reaches the start
+/// position with one step a ply.  For the deep positions whose parents are
+/// too many for [`line_to_root`]'s ceilings (Max, 27-Dec-2026: "deep line,
+/// ply 24" tells nothing).  `None` when the climb stops before the start
+/// position or passes `max_plies`.
+fn first_line(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
+    let start_fen = av2_chess::start_fen();
+    let key_of = |p: PosId| g.fen(p).map(|f| Key::of_canonical_fen(&f).to_hex());
+    let (mut pbuf, mut ebuf): (Vec<PosId>, Vec<Edge>) = (Vec::new(), Vec::new());
+    let mut steps: Vec<(Move, PosId)> = Vec::new();
+    let mut cur = id;
+    while g.fen(cur)? != start_fen {
+        if steps.len() >= max_plies {
+            return None;
+        }
+        pbuf.clear();
+        g.parents(cur, &mut pbuf);
+        let p = pbuf.iter().copied().min().filter(|&p| p < cur)?;
+        ebuf.clear();
+        g.children(p, &mut ebuf);
+        steps.push((ebuf.iter().find(|e| e.child == cur)?.mv, cur));
+        cur = p;
+    }
+    steps.reverse();
+    let keys = steps.iter().map(|&(_, p)| key_of(p)).collect::<Option<Vec<_>>>()?;
+    Some(Lineage { top: cur, top_key: key_of(cur)?, top_fen: start_fen, capped: false, steps, keys })
 }
 
 /// [`line_to_root`] under explicit ceilings.
@@ -267,7 +303,8 @@ fn move_cost(g: &dyn GraphRead, parent: PosId, e: &Edge, best: &mut HashMap<PosI
 /// one, or the start position is out of reach, the breadth-first line
 /// stands, so the answer is never worse than before.
 pub fn best_line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
-    best_line_to_root_with(g, id, max_plies, &Limits::default())
+    let l = best_line_to_root_with(g, id, max_plies, &Limits::default())?;
+    Some(rooted(g, id, max_plies, l))
 }
 
 /// [`best_line_to_root`] under explicit ceilings.

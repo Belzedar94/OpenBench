@@ -113,6 +113,19 @@ fn a_request_with_then_verify_walks_the_line_after_its_search_lands() {
         facts.clear();
         let out = rules.apply(&mut g, &[PipelineInput::Search(Box::new(p))], &mut facts).unwrap();
         assert!(matches!(&out[0], PipelineOutput::Searched(_)), "{out:?}");
+        // What the bell reads: the value before and after, for a search
+        // somebody asked for.
+        let news: Vec<_> = facts
+            .iter()
+            .filter_map(|f| match f {
+                av2_facts::Fact::Meta(raw) => match av2_facts::meta::Meta::parse(raw).unwrap().op {
+                    av2_facts::meta::MetaOp::AnalysisNews { task, before, after, status } => Some((task, before, after, status)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(news, vec![(task.task.unwrap(), None, Some(42), "UNKNOWN".to_string())]);
         // The positions of the line after the root, each with its USER task
         // for the requester when the flag was set, none otherwise.
         let mut node = root;

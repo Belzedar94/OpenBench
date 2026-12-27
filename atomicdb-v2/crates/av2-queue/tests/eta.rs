@@ -106,6 +106,33 @@ fn merge_timing_on_a_large_queue() {
     );
 }
 
+/// An account's own wait: its requests before this one, at the pace the
+/// workers started that account's requests, whatever the others get.
+#[test]
+fn an_account_waits_at_its_own_pace() {
+    let mut h = H::new();
+    for _ in 0..30 {
+        h.user("busy", B128);
+    }
+    h.drain("w", 30);
+    for _ in 0..4 {
+        h.user("quiet", B128);
+    }
+    h.drain("w", 4);
+    let starts = h.q.starts_by_account(h.now);
+    assert_eq!((starts.get("busy"), starts.get("quiet"), starts.get("none")), (Some(&30), Some(&4), None));
+    let ids: Vec<u64> = (0..8).map(|_| h.user("quiet", B128)).collect();
+    let places = Places { at: h.now, map: h.q.queue_places(h.now, &h.env) };
+    let mut own: Vec<usize> = ids.iter().map(|&id| places.own_ahead(id).unwrap()).collect();
+    own.sort();
+    assert_eq!(own, (0..8).collect::<Vec<_>>());
+    assert_eq!(own_wait_secs(8, 4), Some(2 * 3600), "eight at four an hour");
+    assert_eq!(own_wait_secs(8, 30), Some(960));
+    assert_eq!(own_wait_secs(8, 2), None, "two starts are not a pace");
+    h.advance(OWN_RATE_WINDOW + 1);
+    assert!(h.q.starts_by_account(h.now).is_empty(), "an hour later nothing counts");
+}
+
 /// The pace counts USER leases in the window only: AUTO rows, and leases
 /// older than the window, do not count.
 #[test]
