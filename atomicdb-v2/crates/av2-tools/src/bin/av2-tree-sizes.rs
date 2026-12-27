@@ -13,6 +13,13 @@
 //! closed a position the walk stops: `ends` counts those by mate length in
 //! plies (`tb`: from the tables, `?`: no length), so their own size can be
 //! added from the length.
+//!
+//! With `--open` (jean_heibig, 27-Dec-2026: "add data with no confirmed mate
+//! ... to avoid too much selection bias") the same windows also give the open
+//! positions, taken at the same rate as the solved ones: what the tree holds
+//! so far of a proof for the side ahead, its best move and every reply known
+//! (`least`: the proof has at least this many).  Then only positions with one
+//! search of `--min-nodes` to `--max-nodes`, and only evals for the winner.
 
 use av2_model::{Closure, Edge, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
@@ -28,31 +35,58 @@ const WINDOW: u64 = 2_048;
 
 struct Size {
     positions: u64,
+    /// The proof goes on: open positions at the end, or the cap.
+    least: bool,
     ends: BTreeMap<String, u64>,
 }
 
 /// The proof below `root`; `None` over `cap` positions, or where a reply is
 /// not won (a record in the middle of a change).
 fn size(g: &dyn GraphRead, root: PosId, cap: usize) -> Option<Size> {
+    walk(g, root, g.core(root).status(), cap, false)
+}
+
+/// [`size`]; with `part`, an open position is an end when the tree has no
+/// moves of it, and the cap ends the walk.
+fn walk(g: &dyn GraphRead, root: PosId, win: Status, cap: usize, part: bool) -> Option<Size> {
     let n = g.len();
-    let win = g.core(root).status();
+    let mut least = false;
     let (mut seen, mut todo, mut ends) = (HashSet::from([root]), vec![root], BTreeMap::new());
     let mut kids: Vec<Edge> = Vec::new();
     while let Some(id) = todo.pop() {
         let c = g.core(id);
         kids.clear();
-        if c.closure() == Closure::Minimax {
+        if c.closure() == Closure::Minimax || (part && c.is_open()) {
             g.children(id, &mut kids);
         }
         if kids.iter().any(|e| e.child.0 >= n) {
             return None;
+        }
+        if part && c.status() != win && (kids.is_empty() || !c.is_open()) {
+            least = true;
+            *ends.entry("open".into()).or_default() += 1;
+            continue;
         }
         if kids.is_empty() {
             let k = if c.closure() == Closure::Tb { "tb".into() } else { c.mate().map_or("?".into(), |m| m.to_string()) };
             *ends.entry(k).or_default() += 1;
             continue;
         }
-        if c.lost_to_move() {
+        if part && c.is_open() {
+            least = true;
+            if c.black_to_move() != (win == Status::WhiteWin) {
+                let sign = if win == Status::WhiteWin { 1 } else { -1 };
+                let worth = |e: &Edge| {
+                    let k = g.core(e.child);
+                    match k.status() {
+                        s if s == win => 100_000 - i32::from(k.mate().unwrap_or(u16::MAX).min(9_999)),
+                        Status::Unknown => sign * k.backed().or(k.eval()).map_or(-sign * 20_000, i32::from),
+                        _ => -100_000,
+                    }
+                };
+                kids = vec![*kids.iter().max_by_key(|e| worth(e))?];
+            }
+        } else if c.lost_to_move() {
             if kids.iter().any(|e| g.core(e.child).status() != win) {
                 return None;
             }
@@ -63,13 +97,13 @@ fn size(g: &dyn GraphRead, root: PosId, cap: usize) -> Option<Size> {
         for e in &kids {
             if seen.insert(e.child) {
                 if seen.len() > cap {
-                    return None;
+                    return part.then_some(Size { positions: seen.len() as u64, least: true, ends });
                 }
                 todo.push(e.child);
             }
         }
     }
-    Some(Size { positions: seen.len() as u64, ends })
+    Some(Size { positions: seen.len() as u64, least, ends })
 }
 
 fn main() {
@@ -77,6 +111,8 @@ fn main() {
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
     let (want, per_band, cap) = (a.n("want", 20_000), a.n("per-band", 4_000), a.n("cap", 300_000) as usize);
+    let open = a.flag("open");
+    let nodes = a.n("min-nodes", 100_000_000)..=a.n("max-nodes", 160_000_000);
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 20));
     let (mut x, mut got, mut over, mut windows) = (a.n("seed", 1), 0u64, 0u64, 0u64);
     let mut band = [0u64; BANDS.len()];
@@ -90,18 +126,30 @@ fn main() {
         for i in from..(from + WINDOW).min(v.len()) {
             let id = PosId(i);
             let c = v.core(id);
-            if c.closure() != Closure::Minimax || !matches!(c.status(), Status::WhiteWin | Status::BlackWin) {
+            let solved = c.closure() == Closure::Minimax && matches!(c.status(), Status::WhiteWin | Status::BlackWin);
+            if !solved && !(open && c.is_open()) {
                 continue;
             }
             let Some(e) = c.eval().map(i32::from).filter(|e| e.abs() < 9_900) else { continue };
-            let e = if c.status() == Status::WhiteWin { e } else { -e };
+            let win = match c.status() {
+                Status::Unknown if e > 0 => Status::WhiteWin,
+                Status::Unknown => Status::BlackWin,
+                s => s,
+            };
+            let e = if win == Status::WhiteWin { e } else { -e };
+            if open && e <= 0 {
+                continue;
+            }
             let b = BANDS.iter().rposition(|&lo| e >= lo).unwrap_or(0);
             if band[b] >= per_band {
                 continue;
             }
             // Its own search, not a parent's claim.
             let Some(ext) = v.ext(id).filter(|x| x.nodes_invested > 0) else { continue };
-            let Some(s) = size(&v, id, cap) else {
+            if open && (ext.visits != 1 || !nodes.contains(&ext.nodes_invested)) {
+                continue;
+            }
+            let Some(s) = (if open { walk(&v, id, win, cap, true) } else { size(&v, id, cap) }) else {
                 over += 1;
                 continue;
             };
@@ -110,7 +158,7 @@ fn main() {
             got += 1;
             println!(
                 "{}",
-                json!({"fen": fen, "winner": if c.status() == Status::WhiteWin { "white" } else { "black" }, "eval": e,
+                json!({"fen": fen, "winner": if win == Status::WhiteWin { "white" } else { "black" }, "solved": solved, "least": s.least, "eval": e,
                     "nodes": ext.nodes_invested, "visits": ext.visits, "mate": c.mate(), "positions": s.positions, "ends": s.ends})
             );
             if Instant::now() >= end {
@@ -149,5 +197,25 @@ mod tests {
         let open = f.named("open", false);
         f.edge(a, "d7d6", open);
         assert!(size(&f.g, top, 100).is_none(), "a reply that is not won");
+    }
+
+    #[test]
+    fn an_open_position_counts_its_best_move_and_every_reply_known() {
+        let mut f = Fixture::new();
+        let top = f.named("top", false);
+        let (a, b) = (f.named("a", true), f.named("b", true));
+        let (c, d) = (f.named("c", false), f.named("d", false));
+        f.closed(d, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(3), None, "");
+        for (id, e) in [(top, 300), (a, 900), (b, 100), (c, 800)] {
+            f.set(id, |r| r.eval_cp = e);
+        }
+        for (p, m, k) in [(top, "a2a3", a), (top, "b2b3", b), (a, "a7a6", c), (a, "b7b6", d)] {
+            f.edge(p, m, k);
+            f.set(p, |r| r.set_flag(F_EXPANDED, true));
+        }
+        let s = walk(&f.g, top, Status::WhiteWin, 100, true).unwrap();
+        assert_eq!((s.positions, s.least), (4, true), "top, a, c, d");
+        assert_eq!(s.ends, BTreeMap::from([("3".into(), 1), ("open".into(), 1)]));
+        assert!(walk(&f.g, top, Status::WhiteWin, 2, true).unwrap().least, "the cap is a lower bound too");
     }
 }
