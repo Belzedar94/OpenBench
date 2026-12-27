@@ -601,6 +601,7 @@ fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
 /// empty `moves` then means every legal move.  `solved=1` (the page of a
 /// solved position, seaside_cliff, 23-Dec-2026) asks for its moves all the
 /// same; a move that is solved itself still answers `already-solved`.
+/// `new`: the moves of `moves` that the page showed without a search.
 fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
@@ -655,6 +656,7 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         on_line,
         route,
         chosen,
+        unsearched: f.str("new").split(',').map(|t| t.trim().to_string()).filter(|t| wanted.contains(t)).collect(),
         search,
     };
     let out = match door(st, DoorInput::SiteMoves(Box::new(site))) {

@@ -158,9 +158,11 @@ window.atomicdbMultiSelect = function () {
     }
     const waiting = n('already-queued') + n('already-requested');
     if (waiting) { parts.push(waiting + ' already in the queue'); }
-    // Skipped by a chosen depth: a search that ran already reached it.
+    // Skipped by a chosen depth (a search that ran already reached it), or
+    // shown here as unanalysed and searched since the page was loaded.
     if (n('already-analyzed')) {
-      parts.push(n('already-analyzed') + ' already searched that deep');
+      parts.push(n('already-analyzed') + ' already searched'
+                 + (pickedRung() ? ' that deep' : ''));
     }
     if (n('already-solved')) {
       parts.push(n('already-solved') + ' already solved');
@@ -244,9 +246,14 @@ window.atomicdbMultiSelect = function () {
       .catch(() => end(null, true));
   }
   button.addEventListener('click', function () {
-    const moves = ticked().map(box => box.dataset.ms);
+    const picked = ticked();
+    const moves = picked.map(box => box.dataset.ms);
     if (!moves.length || sending) { return; }
     const body = {moves: moves.join(','),
+                  // Shown without a search: a first search or nothing, also
+                  // when one has landed since the page was loaded.
+                  new: picked.filter(box => box.hasAttribute('data-unanalysed'))
+                             .map(box => box.dataset.ms).join(','),
                   route: new URLSearchParams(location.search)
                            .get('play') || ''};
     const rung = pickedRung();
@@ -278,7 +285,8 @@ window.atomicdbMultiSelect = function () {
     };
     if (at === list.length) { stop(receipt(counts)); return; }
     down.textContent = 'Requesting ' + (at + 1) + ' of ' + list.length + '...';
-    const body = {moves: list[at].moves.join(','), route: list[at].route};
+    const asked = list[at].moves.join(',');
+    const body = {moves: asked, new: asked, route: list[at].route};
     const rung = pickedRung();
     if (rung) { body.budget = rung.nodes; }
     send(list[at].key, new URLSearchParams(body).toString(), 0, down,

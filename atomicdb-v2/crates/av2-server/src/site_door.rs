@@ -92,6 +92,10 @@ pub struct SiteMoves {
     /// The page's validated route, `""` when none.
     pub route: String,
     pub chosen: Option<u64>,
+    /// The moves the page showed without a search.  Such a move gets its
+    /// first search or nothing: one that landed after the page was loaded
+    /// would else buy the next rung (math_god, 27-Dec-2026).
+    pub unsearched: Vec<String>,
     /// `false`: put the moves in the tree and request nothing (jean_heibig,
     /// 22-Dec-2026: "Add all replies").
     pub search: bool,
@@ -516,7 +520,7 @@ impl PipelineRules {
                 ip: s.ip.clone(),
                 route: child_route(&s.route, &m.uci),
                 budget_floor: s.chosen,
-                only_if_missing: s.chosen.is_some(),
+                only_if_missing: s.chosen.is_some() || s.unsearched.contains(&m.uci),
                 one_search: true,
                 only_unexplored: false,
                 background: false,
