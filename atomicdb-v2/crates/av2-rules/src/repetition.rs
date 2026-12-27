@@ -101,7 +101,7 @@ impl Meter {
 /// LOOP-1.2 `_SpineCache`: `steps[(node, move)] = (child, child is open)`
 /// (graph facts) and `spines[node]` = the node's current pointer (as the
 /// ascent decides it, `wrote`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpineCache {
     pub steps: HashMap<(PosId, Move), (PosId, bool)>,
     pub spines: HashMap<PosId, Move>,
@@ -110,6 +110,18 @@ pub struct SpineCache {
 impl SpineCache {
     pub fn wrote(&mut self, key: PosId, mv: Move) {
         self.spines.insert(key, mv);
+    }
+    /// The same entries with the pointers and statuses stored now.  Between
+    /// two levels of one ascent with no other write they are the same: a
+    /// pointer decided is written before the level ends.  An edge never
+    /// changes its child.
+    pub fn refresh(&mut self, g: &dyn GraphRead) {
+        for (child, open) in self.steps.values_mut() {
+            *open = g.core(*child).status() == Status::Unknown;
+        }
+        for (&k, mv) in self.spines.iter_mut() {
+            *mv = g.core(k).backed_move;
+        }
     }
     #[inline]
     pub fn spine(&self, key: PosId) -> Move {

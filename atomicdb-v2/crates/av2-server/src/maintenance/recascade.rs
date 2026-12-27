@@ -10,7 +10,7 @@
 //! Seeds go in id order (v1: key order, D3).  The ascents are v1's: not
 //! `open_only`, generation 0.
 
-use super::{Ctx, MaintInput, MaintOutput, read};
+use super::{Ctx, read};
 use av2_model::{GraphRead, PosId, Status};
 
 #[derive(Clone, Debug)]
@@ -68,14 +68,9 @@ pub fn run(cfg: &RecascadeConfig, ctx: &Ctx) -> Result<String, String> {
             ctx.metrics.checked.inc(next - cursor);
             cursor = next;
             if !seeds.is_empty() {
-                let now = ctx.host.now_ms();
-                match ctx.submit(MaintInput::Ascent { now, seeds, open_only: false, generation: 0 })? {
-                    MaintOutput::Ascent { changed: c, .. } => {
-                        changed += c;
-                        ctx.metrics.written.inc(c);
-                    }
-                    other => return Err(format!("unexpected output {other:?}")),
-                }
+                let (c, _) = ctx.ascent(seeds, false, 0).map_err(|(_, e)| e)?;
+                changed += c;
+                ctx.metrics.written.inc(c);
             }
             if cursor >= total {
                 break;

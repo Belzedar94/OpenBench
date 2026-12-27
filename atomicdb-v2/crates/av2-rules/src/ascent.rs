@@ -29,7 +29,7 @@ use crate::backed::{Backed, ChildValue, Discrepancy, Row, Showcase, backed_for, 
 use crate::config::{BACKED_GUARD_KEYS, RulesConfig};
 use crate::conv::status_eval;
 use crate::effects::{Effects, Event, GuardReason};
-use crate::loops::{LevelChildren, LoopRules};
+use crate::loops::{LevelChildren, LoopRules, LoopsPause};
 use crate::purchase::{TaskSink, queue_cycle_disambiguation, queue_quality_convergence};
 use av2_model::record::NO_CP;
 use av2_model::{Edge, GraphRead, GraphWrite, Move, PosId, Status};
@@ -388,6 +388,43 @@ fn guard_event(
     effects.event(Event::BackedGuard { reason, processed, plies, seed_count: seeds as u64, generation, left, keys: k, dropped });
 }
 
+/// An ascent between two levels: everything it remembers.  [`climb`] starts
+/// from one and may stop at another, so that a long ascent is written in
+/// several batches and other work gets in between.  With no other write in
+/// between the result is that of the ascent in one go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AscentPause {
+    frontier: Vec<PosId>,
+    visits: HashMap<PosId, u32>,
+    left_values: HashMap<PosId, Vec<Option<i32>>>,
+    report: AscentReport,
+    dropped: Vec<PosId>,
+    returning: BTreeSet<PosId>,
+    settling: bool,
+    looked: HashSet<PosId>,
+    plies: u64,
+    seeds: usize,
+    loops: LoopsPause,
+}
+
+impl AscentPause {
+    /// An ascent that has not begun.
+    pub fn start(seeds: &[PosId]) -> AscentPause {
+        AscentPause { frontier: dedup_in_order(seeds.iter().copied()), seeds: seeds.len(), ..Default::default() }
+    }
+
+    /// The positions still to decide.
+    pub fn frontier(&self) -> &[PosId] {
+        &self.frontier
+    }
+}
+
+/// How a call of [`climb`] ended.
+pub enum Climb {
+    Done(AscentReport),
+    Paused(Box<AscentPause>),
+}
+
 /// BKD-7.1 `backup_backed_evals`: recompute the backed value from `seeds` and
 /// climb while it matters.
 pub fn backup_backed_evals(
@@ -396,24 +433,64 @@ pub fn backup_backed_evals(
     opts: AscentOpts,
     env: &mut AscentEnv,
 ) -> Result<AscentReport, av2_model::graph::GraphError> {
+    match climb(g, AscentPause::start(seeds), opts, env, u64::MAX)? {
+        Climb::Done(r) => Ok(r),
+        Climb::Paused(_) => unreachable!("an ascent without a slice does not pause"),
+    }
+}
+
+/// [`backup_backed_evals`] from `at`, pausing before a level once this call
+/// has decided `slice` rows.
+pub fn climb(
+    g: &mut dyn GraphWrite,
+    at: AscentPause,
+    opts: AscentOpts,
+    env: &mut AscentEnv,
+    slice: u64,
+) -> Result<Climb, av2_model::graph::GraphError> {
     let cfg = env.cfg;
     let max_plies = opts.max_plies.unwrap_or(cfg.backed_max_plies);
-    let mut frontier: Vec<PosId> = dedup_in_order(seeds.iter().copied());
-    let mut visits: HashMap<PosId, u32> = HashMap::new();
-    let mut left_values: HashMap<PosId, Vec<Option<i32>>> = HashMap::new();
-    let mut report = AscentReport::default();
-    let mut dropped: Vec<PosId> = Vec::new();
-    let mut returning: BTreeSet<PosId> = BTreeSet::new();
-    let mut settling = false;
-    let mut looked: HashSet<PosId> = HashSet::new();
+    let AscentPause {
+        mut frontier,
+        mut visits,
+        mut left_values,
+        mut report,
+        mut dropped,
+        mut returning,
+        mut settling,
+        mut looked,
+        mut plies,
+        seeds,
+        loops,
+    } = at;
     let mut guard: Option<GuardReason> = None;
     let mut left: Vec<PosId> = Vec::new();
-    env.loops.begin_ascent();
+    if plies == 0 {
+        env.loops.begin_ascent();
+    } else {
+        env.loops.resume_ascent(&*g, loops);
+    }
+    let stop_at = report.processed.saturating_add(slice.max(1));
     let n = g.len();
-    let mut plies = 0u64;
     loop {
         if frontier.is_empty() {
             break;
+        }
+        if report.processed >= stop_at && plies < max_plies {
+            let loops = env.loops.pause_ascent();
+            return Ok(Climb::Paused(Box::new(AscentPause {
+                frontier,
+                visits,
+                left_values,
+                report,
+                dropped,
+                returning,
+                settling,
+                looked,
+                plies,
+                seeds,
+                loops,
+            })));
         }
         if plies >= max_plies {
             guard = Some(GuardReason::PlyGuard);
@@ -524,7 +601,7 @@ pub fn backup_backed_evals(
     }
     report.levels = plies;
     if let Some(reason) = guard {
-        guard_event(&mut *env.effects, reason, &left, report.processed, plies, seeds.len(), opts.generation, None);
+        guard_event(&mut *env.effects, reason, &left, report.processed, plies, seeds, opts.generation, None);
         if reason == GuardReason::PlyGuard {
             report.carry = left.clone();
         }
@@ -536,7 +613,7 @@ pub fn backup_backed_evals(
             &dropped,
             report.processed,
             plies,
-            seeds.len(),
+            seeds,
             opts.generation,
             Some(dropped.len() as u64),
         );
@@ -545,7 +622,7 @@ pub fn backup_backed_evals(
     let mut all: HashSet<PosId> = left.iter().copied().collect();
     all.extend(dropped.iter().copied());
     report.left = all.len() as u64;
-    Ok(report)
+    Ok(Climb::Done(report))
 }
 
 /// BKD-12.1 `stale_backed_rows`: the open rows among `keys` that one level
