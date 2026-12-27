@@ -312,7 +312,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-eval" value="white" checked><span>Pawns</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated solver nodes to prove (not Stockfish nodes; display only)">
+        <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated number of positions in the finished proof (display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-proofcol" value="pn" checked><span>pn / dn</span></label>

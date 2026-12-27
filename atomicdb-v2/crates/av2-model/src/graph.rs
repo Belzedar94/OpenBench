@@ -92,6 +92,11 @@ pub trait GraphRead {
     /// Canonical FEN, if the position has one stored.
     fn fen(&self, id: PosId) -> Option<String>;
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>>;
+    /// The FEN as the column holds it; the default is an empty entry (not
+    /// stored, or kept as text).
+    fn packed(&self, id: PosId) -> crate::fen::PackedFen {
+        self.fen(id).and_then(|f| crate::fen::PackedFen::pack(&f)).unwrap_or_default()
+    }
 
     // ---- D4: claims on the edge (`docs/landing.md` section 5).
 

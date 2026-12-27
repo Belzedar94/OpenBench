@@ -1,18 +1,21 @@
-//! Display-only proof entropy: an estimate of the proof work left below a
+//! Display-only proof entropy: an estimate of the size of the proof below a
 //! position, in bits (`docs/solver/PLAN.md` section 3, "Leaf
 //! initialisation", agreed with jean on 1-Dec-2026).
 //!
-//! `H` is the log2 of the estimated number of solver leaves until the
-//! position is proven for the campaign's target side:
+//! `H` is the log2 of the estimated number of different positions in the
+//! finished proof for the campaign's target side:
 //!
 //! - an open leaf (unexpanded, or no children) at `e > 0` cp from the target
-//!   side's point of view: `H = max(0, 23.10 - 2.276 ln e)` bits below
-//!   +9900, `0` from +9900 up; `e <= 0` (or no eval at all): `+inf`.  The
-//!   coefficients are a fit to the leaf counts of solved AtomicDB subtrees
-//!   (Sirca M50, the Ne5 tree, eight solved replies of the 1...d6/2.Ng5
-//!   opening tree; 1,751 open positions in 14 subtrees, 8-Dec-2026, jean):
-//!   1.42 bits mean error on held-out subtrees, where `min(200, 80000/e)`
-//!   was off by 25;
+//!   side's point of view, with `n` pieces on the board:
+//!   `H = max(0, 40 - 3.6 ln e + 0.25 n)` bits below +9900, `0` from +9900
+//!   up; `e <= 0` (or no eval at all): `+inf`.  jean's numbers (27-Dec-2026),
+//!   rounded up from the fit `36.88 - 3.601 ln e + 0.233 n` to 3,248
+//!   positions inside checked provari proofs, 9,523 positions our tree
+//!   solved, at the size of their proof, and 58,497 open ones, at least as
+//!   big as what the tree holds below them.  Higher than the fit on purpose:
+//!   a move nobody has explored must not look cheap.  The fit of 8-Dec-2026
+//!   (`23.10 - 2.276 ln e`) counted only the leaves of subtrees of ours and
+//!   was about 10 bits too low;
 //! - a proven win for the target side: `0`; a proven loss or a draw: `+inf`;
 //! - attacker (target side to move): the minimum over every move with a
 //!   value, an unexplored move at the leaf rule of its own value (jean,
@@ -24,8 +27,7 @@
 //!   (`H = 0`) cost no leaf and are left out; one reply at `+inf` makes the
 //!   node `+inf`.
 //!
-//! The page shows it as "estimated proof nodes until closure":
-//! `2^(H - 19.93)` millions of solver nodes ([`est_proof_mn`]).
+//! The API gives it as `2^(H - 19.93)` millions of positions too ([`est_proof_mn`]).
 //!
 //! **Display only.**  `H` is computed alongside `pn`/`dn` by the same
 //! refresh and the same rebuild, stored in the row's padding
@@ -46,11 +48,17 @@ pub const H_INF: u16 = u16::MAX;
 /// The stored code of "no entropy": a defender position none of whose
 /// replies has been searched, or a position nothing has searched (null).
 pub const H_NONE: u16 = u16::MAX - 1;
-/// Leaf intercept: `H` at +1 cp (8-Dec-2026 fit).
-pub const LEAF_A: f64 = 23.10;
-/// Leaf slope: bits lost per natural-log unit of eval (about 1.58 bits per
-/// doubling).  Anchors: +500 -> 8.96 bits, +1500 -> 6.46, +5000 -> 3.71.
-pub const LEAF_C: f64 = 2.276;
+/// Leaf intercept (jean, 27-Dec-2026).
+pub const LEAF_A: f64 = 40.0;
+/// Leaf slope: bits lost per natural-log unit of eval (about 2.5 bits per
+/// doubling).  Anchors with 24 pieces: +500 -> 23.63 bits, +1000 -> 21.13,
+/// +5000 -> 15.34.
+pub const LEAF_C: f64 = 3.6;
+/// Bits per piece on the board.
+pub const LEAF_PIECE: f64 = 0.25;
+/// The pieces of a position whose board is not known: as many as there can
+/// be (the estimate stays an upper one).
+pub const PIECES_UNKNOWN: u32 = 32;
 /// From this eval up an open leaf is priced as proven (`0`): such positions
 /// of the solved subtrees averaged 0.002 bits.
 pub const LEAF_PROVEN_CP: i32 = 9_900;
@@ -58,11 +66,11 @@ pub const LEAF_PROVEN_CP: i32 = 9_900;
 pub const MN_OFFSET_BITS: f64 = 19.93;
 
 /// `H` of an open leaf from its attacker score (centipawns from the target
-/// side's point of view).
-pub fn leaf_bits(attacker_score: Option<i32>) -> f64 {
+/// side's point of view) and its number of pieces.
+pub fn leaf_bits(attacker_score: Option<i32>, pieces: Option<u32>) -> f64 {
     match attacker_score {
         Some(e) if e >= LEAF_PROVEN_CP => 0.0,
-        Some(e) if e > 0 => (LEAF_A - LEAF_C * (e as f64).ln()).max(0.0),
+        Some(e) if e > 0 => (LEAF_A - LEAF_C * (e as f64).ln() + LEAF_PIECE * f64::from(pieces.unwrap_or(PIECES_UNKNOWN))).max(0.0),
         _ => f64::INFINITY,
     }
 }
@@ -151,7 +159,7 @@ pub fn code_from_pn(pn: u64) -> u16 {
     encode(bits_from_pn(pn).unwrap_or(f64::INFINITY))
 }
 
-/// "Estimated proof nodes until closure (MN)": `2^(H - 19.93)`, `None` at
+/// The estimated size of the proof in millions of positions: `2^(H - 19.93)`, `None` at
 /// `+inf`.
 pub fn est_proof_mn(bits: f64) -> Option<f64> {
     bits.is_finite().then(|| (bits.min(H_MAX_BITS) - MN_OFFSET_BITS).exp2())
@@ -168,28 +176,32 @@ mod tests {
     #[test]
     fn leaf_anchors() {
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(near(leaf_bits(Some(500)), 8.956));
-        assert!(near(leaf_bits(Some(1_500)), 6.456));
-        assert!(near(leaf_bits(Some(5_000)), 3.715));
-        assert!(near(leaf_bits(Some(9_899)), 2.160));
-        // +1 cp: the intercept.
-        assert!(close(leaf_bits(Some(1)), LEAF_A));
+        let bits = |cp| leaf_bits(Some(cp), Some(24));
+        assert!(near(bits(500), 23.628));
+        assert!(near(bits(1_000), 21.132));
+        assert!(near(bits(5_000), 15.338));
+        assert!(near(bits(9_899), 12.879));
+        // +1 cp on an empty board: the intercept.
+        assert!(close(leaf_bits(Some(1), Some(0)), LEAF_A));
+        // Four pieces more: one bit.  An unknown board counts as a full one.
+        assert!(close(leaf_bits(Some(700), Some(28)), leaf_bits(Some(700), Some(24)) + 1.0));
+        assert!(close(leaf_bits(Some(700), None), leaf_bits(Some(700), Some(32))));
         // Monotone: a better eval never costs more.
-        assert!(leaf_bits(Some(300)) > leaf_bits(Some(301)));
+        assert!(bits(300) > bits(301));
     }
 
     #[test]
     fn a_leaf_from_9900_up_is_priced_as_proven() {
-        assert_eq!(leaf_bits(Some(LEAF_PROVEN_CP)), 0.0);
-        assert_eq!(leaf_bits(Some(20_000)), 0.0);
-        assert!(leaf_bits(Some(LEAF_PROVEN_CP - 1)) > 0.0);
+        assert_eq!(leaf_bits(Some(LEAF_PROVEN_CP), None), 0.0);
+        assert_eq!(leaf_bits(Some(20_000), None), 0.0);
+        assert!(leaf_bits(Some(LEAF_PROVEN_CP - 1), None) > 0.0);
     }
 
     #[test]
     fn a_leaf_at_or_below_zero_is_infinite() {
-        assert_eq!(leaf_bits(Some(0)), f64::INFINITY);
-        assert_eq!(leaf_bits(Some(-350)), f64::INFINITY);
-        assert_eq!(leaf_bits(None), f64::INFINITY);
+        assert_eq!(leaf_bits(Some(0), None), f64::INFINITY);
+        assert_eq!(leaf_bits(Some(-350), None), f64::INFINITY);
+        assert_eq!(leaf_bits(None, None), f64::INFINITY);
     }
 
     #[test]

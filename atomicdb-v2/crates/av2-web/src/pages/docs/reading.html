@@ -227,18 +227,20 @@ it (dn). Smaller means closer, &infin; means it can no longer be done. They are
 not probabilities. Empty when the campaign has no estimate for that move.
 1,048,576 comes from a <a href="/atomicdb/docs/repetition/#pndn">loop</a>.</p>
 <h4 id="col-estproof">entropy</h4>
-<p>An estimate of the <strong>solver work left to prove the win</strong> from a
-move, for the active proof campaign's side (White today). The estimator was
-designed by jean_heibig. It is measured in bits H: about 2<sup>H</sup> solver
-leaves are left to prove. These are solver nodes, not Stockfish nodes.</p>
+<p>An estimate of <strong>how many positions the finished proof of the win
+holds</strong> from a move, for the active proof campaign's side (White today).
+The estimator was designed by jean_heibig. It is measured in bits H: a proof of
+about 2<sup>H</sup> different positions. These are not Stockfish nodes.</p>
 <ul>
 <li><strong>A position priced from its own value</strong> counts
-H = 23.10 &minus; 2.276&middot;ln(e) bits, where e is its value in centipawns
+H = 40 &minus; 3.6&middot;ln(e) + 0.25&middot;n bits, where n is the number of
+pieces on the board and e is its value in centipawns
 for the campaign's side: its score as the table shows it (the backed value,
-else its own eval). +500 gives 9.0 bits, +1500 gives 6.5, +5000 gives 3.7.
+else its own eval). With 24 pieces, +500 gives 23.6 bits, +1000 gives 21.1, +5000 gives 15.3.
 From +9900 up it is 0. At e &le; 0 it is &infin;: no win is expected from
-there. The two numbers were fitted on 8 December 2026 to the real size of
-solved AtomicDB subtrees (about 1.4 bits off on average). A proven win is 0; a draw or a loss
+there. jean_heibig chose the numbers on 27 December 2026, a little above a fit to
+the real size of solved positions, so that a move nobody has explored does not
+look cheap. Below +500 almost nothing is solved, so there it is a guess. A proven win is 0; a draw or a loss
 is &infin;.</li>
 <li><strong>When the campaign's side is to move</strong> (the attacker), one
 winning move is enough, so H is the <em>minimum</em> over all its moves that
@@ -249,9 +251,9 @@ it comes from), &infin; at or below 0. A move with no value at all is left
 out. The position's own value is used only when none of its moves has a
 value yet.</li>
 <li><strong>When the other side is to move</strong> (the defender), every
-reply must be refuted, so the leaves add up: H = log2(&Sigma; 2<sup>H</sup>)
+reply must be refuted, so the sizes add up: H = log2(&Sigma; 2<sup>H</sup>)
 over the replies not already proven. Adding 2<sup>H</sup> rather than H keeps
-the total a count of leaves, so it stays additive wherever positions are
+the total a count of positions, so it stays additive wherever positions are
 combined. One reply at &infin; makes the whole position &infin;. The sum runs
 over every legal reply, whether it exists in the tree or not, and starts once
 at least one reply has been searched by an engine. Before that, the Black
@@ -272,12 +274,12 @@ row gives it.</li>
 <li><strong>Estimates.</strong> A value that comes from an eval rather than
 from the moves below (an unexplored move, a position none of whose moves has a
 value yet, a defender's unsearched reply) shows in muted italics with a ~ in
-front, for example ~12.04 for a move at +2000. It is an estimate from that
+front, for example ~5.61 for a move at +2000 with 24 pieces. It is an estimate from that
 eval; it counts toward the parent like any other value.</li>
 </ul>
-<p><strong>Display.</strong> The cell shows log10 of the estimated solver nodes,
-with two decimals: H &times; log10 2, since H is log2 of the estimated leaves. So 6.00 is about a
-million nodes and 12.00 about a trillion. &infin; where there is no estimate.
+<p><strong>Display.</strong> The cell shows log10 of the estimated number of
+positions, with two decimals: H &times; log10 2. So 3.00 is about a thousand
+positions and 6.00 about a million. &infin; where there is no estimate.
 Settings &rarr; "Proof column" switches this column between pn / dn (the
 default) and entropy. Settings &rarr; "Sort moves" orders the table by entropy
 instead of by value, from the point of view of the side to move: the moves
