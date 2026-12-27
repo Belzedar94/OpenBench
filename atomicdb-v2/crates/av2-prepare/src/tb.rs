@@ -29,6 +29,9 @@ pub struct ServerTables {
     /// default until jean decides, 21-Dec-2026).  Off, the event still says
     /// what the check would have found.
     pub tb_line_entry: bool,
+    /// The mate lengths of the endings of 3 and 4 men (jean, 27-Dec-2026;
+    /// `AV2_DTM_DIR`), written with a TB closure.  `None`: it has no length.
+    pub lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>,
 }
 
 /// How far the server's DTZ tables reach on production
@@ -64,7 +67,7 @@ impl<F: Fn(&str, usize) -> Option<i32> + Send + Sync> WdlProbe for F {
 
 impl ServerTables {
     pub fn new(tables: impl WdlProbe + 'static, server_max_men: usize) -> ServerTables {
-        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), tb_line_entry: false }
+        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), tb_line_entry: false, lengths: None }
     }
 
     /// v1's rule: the clock margin comes from the worker's DTZ as sent.
@@ -77,6 +80,19 @@ impl ServerTables {
     pub fn with_tb_line_entry(mut self, on: bool) -> ServerTables {
         self.tb_line_entry = on;
         self
+    }
+
+    /// [`ServerTables::lengths`].
+    pub fn with_lengths(mut self, lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>) -> ServerTables {
+        self.lengths = lengths;
+        self
+    }
+
+    /// The plies to mate of a position the tables decide (`wdl` ±2), if the
+    /// lengths hold it and agree on who wins.
+    pub fn mate(&self, fen: &str, wdl: i64) -> Option<u16> {
+        let n = self.lengths.as_ref()?.mate(fen)?;
+        (wdl == if n % 2 == 1 { 2 } else { -2 }).then_some(u16::from(n))
     }
 
     /// The DTZ the server stands behind for a decided `wdl` (±2): its own
@@ -101,6 +117,8 @@ pub struct PreparedTb {
     /// `dtz` comes from the server's own tables (it is `None`, no margin,
     /// when they could not give one); false: the worker's DTZ as sent.
     pub dtz_verified: bool,
+    /// The plies to mate ([`ServerTables::mate`]).
+    pub mate: Option<u16>,
 }
 
 /// Who delivered a worker WDL (`user` in v1): its name and whether it may be
@@ -192,7 +210,7 @@ impl ServerTables {
             Some(men) => (self.server_dtz(fen, wdl, men), true),
             None => (worker_dtz, false),
         };
-        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified })
+        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified, mate: self.mate(fen, wdl) })
     }
 
     /// `prepare_server_tb_closure` (TB-2.3).
