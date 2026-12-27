@@ -251,7 +251,7 @@ const HEADER_START: &str = r##"<header>
     <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
     <a href="/atomicdb/docs/contributing/" title="Help solve atomic chess: what you need and how to start">Run a worker</a>
     <a href="/atomicdb/fun/" title="Atomic chess games to play in the browser">Fun</a>
-    <a class="nav-openbench" href="/index/">OpenBench</a>
+    <a href="/index/">OpenBench</a>
 "##;
 
 /// The rest of the header after the approvers' moderation link's line.
