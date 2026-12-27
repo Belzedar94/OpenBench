@@ -2617,7 +2617,7 @@ mod tests {
         assert!(home.contains("identity-user") && home.contains("belzedar"));
         assert!(
             home.contains("class=\"bell-badge\"")
-                && home.contains("<b>White wins</b> \u{b7} Zukertort Opening, \u{2026} 2. e3 d5 3. Bb5+ c6")
+                && home.contains("<b>White wins</b> \u{b7} Zukertort Opening, \u{2026}\u{a0}2.\u{a0}e3 d5 3.\u{a0}Bb5+ c6")
         );
         let anon = text(get(&app, "/atomicdb/", &[]).await).await;
         assert!(anon.contains("Sign in") && !anon.contains("bell-badge"), "the anonymous copy is untouched");

@@ -53,6 +53,20 @@ pub fn last_moves(line: &str, n: usize) -> String {
     }
 }
 
+/// A numbered line whose move numbers stay next to their moves when it wraps
+/// (Max, 27-Dec-2026).
+pub fn unbroken(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    for w in line.split(' ') {
+        if !out.is_empty() {
+            let number = out.rsplit([' ', '\u{a0}']).next().is_some_and(|w| w.ends_with('.') || w == "\u{2026}");
+            out.push(if number { '\u{a0}' } else { ' ' });
+        }
+        out.push_str(w);
+    }
+    out
+}
+
 /// The tooltip of a running search's estimate.
 pub const ETA_LEFT_TITLE: &str = "An estimate: the nodes still to search at the speed the worker last reported.";
 
@@ -347,6 +361,8 @@ mod tests {
         assert_eq!(last_moves(line, 2), "\u{2026} 2... d5 3. Bb5+");
         assert_eq!(last_moves("the start position", 4), "the start position");
         assert_eq!(last_moves("", 4), "");
+        assert_eq!(unbroken("\u{2026} 2... d5 3. Bb5+ c6"), "\u{2026}\u{a0}2...\u{a0}d5 3.\u{a0}Bb5+ c6");
+        assert_eq!(unbroken("the start position"), "the start position");
     }
 
     #[test]
