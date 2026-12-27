@@ -1157,6 +1157,21 @@ fn an_accepted_proof_creates_its_longest_line() {
     assert_eq!(host.inputs.lock().unwrap().len(), n);
 }
 
+/// The tree knows a shorter mate: the proof's line is not the one shown.
+#[test]
+fn a_proof_longer_than_the_known_mate_creates_nothing() {
+    let (host, root, _) = proved();
+    host.edit(|g| {
+        let mut c = g.core(root);
+        c.mate_in = 29;
+        g.put_core(root, c).unwrap();
+    });
+    let n = host.g().len();
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((host.g().len(), &r["created"], &r["positions"]), (n, &json!(0), &json!(1)), "{r}");
+    assert_eq!(host.g().core(root).mate(), Some(29));
+}
+
 #[test]
 fn a_large_proof_is_written_from_its_root_to_the_maximum() {
     let (host, root, _) = proved();
