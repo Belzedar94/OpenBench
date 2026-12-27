@@ -2030,7 +2030,7 @@ mod tests {
             "Saved: links to that name now take this line.",
             "Restore catalogue name",
             "now reads 'Reti Opening'",
-            "move order: 1. Nf3",
+            ">1. Nf3</a>",
             "<span class=\"dim\">HIDE NAME:</span>",
             "SHOW NAME AGAIN",
             "action=\"/atomicdb/suggestions/\"",

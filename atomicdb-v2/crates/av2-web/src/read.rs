@@ -1169,6 +1169,9 @@ pub struct SuggestionItem {
     /// The move order the suggestion carries, in SAN.
     #[serde(default)]
     pub line_san: String,
+    /// The position's page by the moves shown; empty opens it by its key.
+    #[serde(default)]
+    pub url: String,
 }
 
 /// A name under review (`OpeningNameFlag` with its tallies).
@@ -1416,6 +1419,12 @@ pub trait SiteRead: Send + Sync {
     /// to `key` through positions of the tree; `None` where v1 raises, and
     /// for an empty route (v1 reads `''` as no route).  Default: `None`.
     fn validated_play(&self, _key: &str, _raw: &str) -> Option<Vec<String>> {
+        None
+    }
+    /// The moves of a `play` route as a name's line (comma-separated UCI);
+    /// `None` when they cannot be one (another position, a repeated one, too
+    /// many moves).  Default: `None`.
+    fn play_as_line(&self, _key: &str, _raw: &str) -> Option<String> {
         None
     }
 }

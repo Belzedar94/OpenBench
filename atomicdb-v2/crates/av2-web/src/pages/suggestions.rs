@@ -55,11 +55,9 @@ fn status(outcome: Option<&String>, text: fn(&str) -> &'static str) -> Option<An
 }
 
 fn position_link(s: &SuggestionItem) -> AnyView {
-    view! { <a class="qline" href=format!("/atomicdb/explore/{}/", s.key) title=s.full.clone()>{s.san.clone()}</a> }.into_any()
-}
-
-fn line_note(s: &SuggestionItem) -> Option<AnyView> {
-    (!s.line_san.is_empty()).then(|| view! { <div class="dim contrib-spec">{format!("move order: {}", s.line_san)}</div> }.into_any())
+    let url = if s.url.is_empty() { format!("/atomicdb/explore/{}/", s.key) } else { s.url.clone() };
+    let line = if s.line_san.is_empty() { &s.san } else { &s.line_san };
+    view! { <a class="qline" href=url title=s.full.clone()>{line.clone()}</a> }.into_any()
 }
 
 fn pending_name(s: &SuggestionItem) -> AnyView {
@@ -75,7 +73,7 @@ fn pending_name(s: &SuggestionItem) -> AnyView {
         .into_any(),
         _ => view! { <span class="dim">"NEW:"</span>" "<strong>{s.proposed_name.clone()}</strong> }.into_any(),
     };
-    view! { {head}{line_note(s)} }.into_any()
+    head
 }
 
 fn resolved_name(s: &SuggestionItem) -> AnyView {
@@ -92,7 +90,7 @@ fn resolved_name(s: &SuggestionItem) -> AnyView {
         }
         _ => view! { <span class="dim">"NEW:"</span>{format!(" {}", s.proposed_name)} }.into_any(),
     };
-    view! { {head}{line_note(s)} }.into_any()
+    head
 }
 
 pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
@@ -295,9 +293,11 @@ pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
         };
         view! {
             <h2 style="margin-top:0">"Opening name suggestions"</h2>
+            <h2>"Pending "<span class="dim">{format!("({})", v.pending_total)}</span></h2>
+            {pending}
             <p class="dim">"Visitors propose a name where a position has none ("<strong>"NEW"</strong>"), or a correction to the name a position already shows ("
                 <strong>"EDIT"</strong>", written as "<em>"current \u{2192} proposed"</em>"), or ask for a position to have no name ("
-                <strong>"HIDE NAME"</strong>", with their reason). Approving one publishes it on that position as a community name, or hides the name it shows. A NEW or an EDIT may carry a move order, and approving it makes that the line links to the name take."</p>
+                <strong>"HIDE NAME"</strong>", with their reason). Approving one publishes it on that position as a community name, or hides the name it shows. A NEW or an EDIT may carry a move order, shown as its position, and approving it makes that the line links to the name take. A NEW without one takes the moves its author came by."</p>
             <h2 id="review">"Names under review "<span class="dim">{format!("({})", v.flags_total)}</span></h2>
             <p class="dim">{format!("Names with at least {} votes on the ", v.flag_min_votes)}<a href="/atomicdb/roots/?sort=disputed#openings">"Openings page"</a>
                 ", three quarters of them thumbs down, widest margin first. Each one is posted once as a poll in #opening-names. The votes and the poll only advise: each button below is an ordinary approval, recorded under your name."</p>
@@ -321,8 +321,6 @@ pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
                 <button class="reqbtn" name="action" value="set">"Set line"</button>
             </form>
             {routes}
-            <h2>"Pending "<span class="dim">{format!("({})", v.pending_total)}</span></h2>
-            {pending}
             <h2>"Recently resolved"</h2>
             {history}
         }
