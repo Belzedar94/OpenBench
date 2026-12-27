@@ -161,11 +161,25 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     if !is_key(&key) {
         return missing(&s, &h, &uri);
     }
+    let name = field(&f, "name");
+    let mut line = field(&f, "line");
+    let play = f.get("play").map(String::as_str).unwrap_or("");
+    let route = s.site.validated_play(&key, play);
+    // A first name keeps the moves its author came by, or the reviewer (and,
+    // once approved, every link to it) gets the order the tree met them in.
+    // A correction leaves the line the name already has.
+    if line.trim().is_empty()
+        && !name.trim().is_empty()
+        && let Some(l) = s.site.play_as_line(&key, play)
+        && s.site.explorer(&key, &[]).is_some_and(|e| e.opening.is_none_or(|o| o.url.is_some()))
+    {
+        line = l;
+    }
     let input = PeopleWrite::Suggest {
         key: key.clone(),
-        name: field(&f, "name"),
+        name,
         comment: field(&f, "comment"),
-        line: field(&f, "line"),
+        line,
         account: session_user(&s, &h).map(|u| u.username).unwrap_or_default(),
         ip: client_ip(&h),
     };
@@ -178,7 +192,6 @@ async fn suggest(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap,
     }
     // The signed opening anchor (`opening=`) is a v1 Django signature; the v2
     // explorer never sends one, so only the `play` route comes back.
-    let route = s.site.validated_play(&key, f.get("play").map(String::as_str).unwrap_or(""));
     let url = explore_url(&key, route.as_deref());
     let joiner = if url.contains('?') { '&' } else { '?' };
     redirect(StatusCode::FOUND, &format!("{url}{joiner}suggested={}", a.status))

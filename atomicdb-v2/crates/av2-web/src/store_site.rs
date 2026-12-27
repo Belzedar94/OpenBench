@@ -84,6 +84,11 @@ fn san_text(line: &str) -> String {
     av2_view::roots::numbered(&toks)
 }
 
+/// The moves of a page as a name's line (`SiteRead::play_as_line`).
+fn route_line(key: &str, route: &[String]) -> Option<String> {
+    av2_view::routes::validate(route, Some(key)).ok().map(|_| route.join(","))
+}
+
 /// A read copy of the writer's queue, published after each commit (see
 /// `docs/web.md`, "Running inside av2-server"), with its generation.
 #[derive(Default)]
@@ -461,7 +466,22 @@ impl StoreSite {
         let secs = |ms: i64| ms / 1000;
         Some(self.reader.read(|v| {
             let item = |(r, ip): &(av2_projection::query::SuggestionRow, String), live: bool| {
-                let (preview, full) = labels(v, &r.key);
+                // The moves the suggestion came with; else those of the links to
+                // the name; else the order the tree reached the position in.
+                let line_san = if r.line.is_empty() { String::new() } else { san_text(&r.line) };
+                let line = if line_san.is_empty() {
+                    av2_view::routes::route_for(&r.key, cat.lines.get(&r.key).map_or(&[][..], Vec::as_slice), &declared).unwrap_or_default()
+                } else {
+                    r.line.split(',').map(str::to_string).collect()
+                };
+                let (preview, full) = match san_text(&line.join(",")) {
+                    s if line.is_empty() || s.is_empty() => labels(v, &r.key),
+                    s => (s.clone(), s),
+                };
+                let url = match av2_view::routes::openable(v, &[(r.key.clone(), line)]).get(&r.key) {
+                    Some(l) => av2_view::routes::explore_url(&r.key, Some(l)),
+                    None => String::new(),
+                };
                 let mut drifted = String::new();
                 // The "current" of the row is the name when it was proposed:
                 // a pending EDIT or HIDE whose name moved says so.
@@ -487,7 +507,8 @@ impl StoreSite {
                     san: if preview.is_empty() { "start position".into() } else { preview },
                     full: if full.is_empty() { "start position".into() } else { full },
                     drifted,
-                    line_san: if r.line.is_empty() { String::new() } else { san_text(&r.line) },
+                    line_san,
+                    url,
                 }
             };
             // `flags_context`: the shown name's tallies, most decided first.
@@ -1995,6 +2016,10 @@ impl SiteRead for StoreSite {
         }
         self.reader.read(|v| av2_view::lineage::validated_route(v, raw, key)).map(|(steps, _)| steps.into_iter().map(|s| s.uci).collect())
     }
+
+    fn play_as_line(&self, key: &str, raw: &str) -> Option<String> {
+        route_line(key, &self.validated_play(key, raw)?)
+    }
 }
 
 #[cfg(test)]
@@ -2002,6 +2027,23 @@ mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
     use std::collections::HashMap;
+
+    /// The page's moves are a line only when a declared one could be them.
+    #[test]
+    fn the_moves_of_a_page_as_a_line() {
+        let moves = |s: &str| s.split(',').map(str::to_string).collect::<Vec<_>>();
+        let key = |m: &[String]| {
+            let fen = m.iter().fold(av2_chess::start_fen(), |f, u| av2_chess::apply_move(&f, u).unwrap());
+            av2_chess::key_of(&fen).to_hex()
+        };
+        let (a, b) = (moves("b1c3,f7f6,g1f3"), moves("g1f3,f7f6,b1c3"));
+        assert_eq!(key(&a), key(&b), "one position");
+        assert_eq!(route_line(&key(&a), &a).as_deref(), Some("b1c3,f7f6,g1f3"), "in the order played");
+        assert_eq!(route_line(&key(&a), &b).as_deref(), Some("g1f3,f7f6,b1c3"));
+        assert_eq!(route_line(&av2_chess::root_key().to_hex(), &a), None, "another position");
+        let there_and_back = moves("g1f3,g8f6,f3g1,f6g8,e2e3");
+        assert_eq!(route_line(&key(&there_and_back), &there_and_back), None, "repeats a position");
+    }
 
     /// The pages word an estimate without the queue crate: the same words.
     #[test]
@@ -2892,7 +2934,11 @@ mod tests {
         let z = &v.pending[0];
         assert_eq!((z.ip.as_str(), z.created, z.line_san.as_str()), ("10.0.0.7", (t0 + 3000) / 1000, "1. Nf3"));
         assert_eq!(z.drifted, "(no name)", "proposed against Reti, the position shows no name now");
-        assert!(z.san.contains("Nf3"), "{}", z.san);
+        assert_eq!((z.san.as_str(), z.url.as_str()), ("1. Nf3", format!("/atomicdb/explore/{nf3}/?play=g1f3").as_str()));
+        // Without moves of its own: those of the links to the name, else the tree's.
+        assert_eq!((v.pending[1].san.as_str(), v.pending[1].line_san.as_str()), ("1. e3", ""));
+        assert_eq!(v.pending[1].url, format!("/atomicdb/explore/{e3}/?play=e2e3"));
+        assert!(v.history[0].url.is_empty() && v.history[0].san.contains("h3"), "{}", v.history[0].san);
         assert_eq!(v.history.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1], "most recently resolved first");
         assert_eq!(v.flags.len(), 1);
         let f = &v.flags[0];
@@ -2907,6 +2953,8 @@ mod tests {
         // The page renders them.
         let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new());
         assert!(page.body.contains("Zukertort") && page.body.contains("Test Opening") && page.body.contains("Old Name"));
+        let at = |s: &str| page.body.find(s).unwrap_or_else(|| panic!("{s}"));
+        assert!(at("Pending ") < at("Names under review ") && at("Zukertort") < at("Names under review "), "what waits comes first");
         assert_eq!(site.suggestions_pending(), 2);
         // `names/votes/`: the tally of the name shown, the voter's own vote, the review.
         let nv = site.name_votes(Some("t:x"));
