@@ -76,12 +76,17 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122502
+ATOMICDB_WORKER_BUILD = 2026122701
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
 # line, an import error) show up well within it.
 WORKER_RESTART_GRACE_SECONDS = 5
+# The engine list for workers that ask for the tree's eval scale (build
+# 2026122701 and later).  Older workers read manifest.json, which stays on an
+# engine that needs no such option: with a newer one their evals would be on
+# another scale.
+ENGINE_MANIFEST_PATH = '/atomicdb/engines/manifest-2.json'
 # Engine hot swap: how often a running worker re-reads the engine manifest
 # (jittered by +-20 % so a fleet does not download a new binary in the same
 # second), and how long a job whose switch failed waits before retrying.
@@ -2312,7 +2317,7 @@ def _provision_engine(server):
     the binary embeds its net), so the provenance can name it exactly."""
     key = _engine_platform_key()
     man = _http_session().get(
-        server + '/atomicdb/engines/manifest.json',
+        server + ENGINE_MANIFEST_PATH,
         timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60)).json()
     if key not in man['binaries']:
         sys.exit(f'no prebuilt engine for {key}: pass --engine with your own '
@@ -2554,7 +2559,7 @@ class EngineUpdater:
         generation, path, provenance = self.current()
         try:
             response = _http_session().get(
-                self.server + '/atomicdb/engines/manifest.json',
+                self.server + ENGINE_MANIFEST_PATH,
                 timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60))
             response.raise_for_status()
             manifest = response.json()

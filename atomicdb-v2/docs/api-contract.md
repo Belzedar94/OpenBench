@@ -374,7 +374,7 @@ not by Django: v2 does not serve them and they do not move.
 
 | Path | What the worker does with it |
 |---|---|
-| `GET /atomicdb/engines/manifest.json` | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
+| `GET /atomicdb/engines/manifest-2.json` (workers from build 2026122701) and `manifest.json` (older ones) | `{"engine": str, "cpu": str, "net": {"file", "sha256", "size_mb"}, "binaries": {"windows-x86_64"\|"linux-x86_64"\|"darwin-arm64": {"file", "sha256", "size_mb", "needs_net"?: bool, "bench"?: {...}}}, "bench": {"nnue": int}}`. `file` must be a bare name; `sha256` 64 hex. Re-read every few minutes for the engine hot swap. |
 | `GET /atomicdb/engines/<file>` | downloaded and sha256-verified before use |
 | `GET /atomicdb/engines/atomicdb_worker.py?current_build=<build>&_=<epoch>` | the auto-update: HTTPS only, no redirects (3xx is an error), `Content-Encoding` must be identity, `Content-Length` checked, the source is parsed with `ast` and must declare `ATOMICDB_WORKER_UPDATE_PROTOCOL` and a larger `ATOMICDB_WORKER_BUILD`. The query string defeats caches and is ignored by nginx. |
 | `GET /atomicdb/engines/syzygy-345/manifest.json` and the files it lists | `{"set": "atomic-syzygy-345", "files": [{"name", "bytes", "sha256"}]}` |
