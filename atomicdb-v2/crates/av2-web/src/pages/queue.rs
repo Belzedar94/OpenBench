@@ -3,7 +3,7 @@
 //! With the community backlog box (`pages::backlog`).
 
 use super::{Page, html};
-use crate::format::human;
+use crate::format::{human, thousands};
 use crate::pages::shell::{Meta, User};
 use crate::read::*;
 use leptos::prelude::*;
@@ -38,9 +38,13 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
         let served_title = format!(
             "Nodes the fleet actually spent in the last {SERVED_MINUTES} minutes, not what was asked for. An account with nothing waiting still appears while it has recent deliveries."
         );
+        // The account's own row first (Max, 27-Dec-2026).
+        let mine = |r: &&QueueRow| user.as_ref().is_some_and(|u| u.username == r.user);
         let rows = q
             .rows
             .iter()
+            .filter(mine)
+            .chain(q.rows.iter().filter(|r| !mine(r)))
             .map(|r| {
                 let name = if r.user.is_empty() {
                     view! { <a class="qline" href="/atomicdb/queue/anonymous/"><strong>"Anonymous"</strong></a> }.into_any()
@@ -54,14 +58,14 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                     view! { <span class="dim">"nothing yet"</span> }.into_any()
                 };
                 view! {
-                    <tr>
+                    <tr class=mine(&r).then_some("mine")>
                         <td>{name}</td>
-                        <td>{r.waiting}</td>
-                        <td>{r.started}</td>
-                        <td class="dim">{r.running}</td>
-                        <td class="dim">{human(r.nodes)}</td>
-                        <td>{served}</td>
-                        <td class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
+                        <td class="num">{thousands(r.waiting)}</td>
+                        <td class="num">{thousands(r.started)}</td>
+                        <td class="num dim">{thousands(r.running)}</td>
+                        <td class="num dim">{human(r.nodes)}</td>
+                        <td class="num">{served}</td>
+                        <td class="num dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
                     </tr>
                 }
             })
@@ -71,7 +75,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
         } else {
             view! {
                 <div class="contrib-scroll">
-                    <table><tbody>
+                    <table class="queue-accounts"><tbody>
                         <tr>
                             <th>"Account"</th><th>"Waiting"</th>
                             <th title="Its requests that workers started in the last hour">"Started (60 min)"</th><th>"Running"</th><th>"Queued nodes"</th>
@@ -110,11 +114,11 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
 /// window.  No estimate: it was wrong too often (math_god and Max,
 /// 27-Dec-2026).
 pub fn pace_text(p: &QueuePace) -> String {
-    let started = format!("{} started in the last 10 minutes", p.starts);
+    let started = format!("{} started in the last 10 minutes", thousands(p.starts));
     if p.waiting == 0 {
         return format!("Nothing is waiting \u{b7} {started}");
     }
-    format!("{} request{} waiting \u{b7} {started}", p.waiting, if p.waiting == 1 { "" } else { "s" },)
+    format!("{} request{} waiting \u{b7} {started}", thousands(p.waiting), if p.waiting == 1 { "" } else { "s" },)
 }
 
 fn pace_line(p: &QueuePace) -> impl IntoView + use<> {
@@ -131,6 +135,19 @@ mod tests {
         assert_eq!(pace_text(&p(0, 0)), "Nothing is waiting \u{b7} 0 started in the last 10 minutes");
         assert_eq!(pace_text(&p(5, 40)), "40 requests waiting \u{b7} 5 started in the last 10 minutes");
         assert!(pace_text(&p(1, 1)).starts_with("1 request waiting \u{b7} 1 started"));
+    }
+
+    /// Max, 27-Dec-2026: the account's own row first, and 9,868.
+    #[test]
+    fn the_own_row_comes_first() {
+        let row = |user: &str, waiting| QueueRow { user: user.into(), waiting, ..Default::default() };
+        let q = QueueView { rows: vec![row("ana", 9_868), row("bob", 3)], ..Default::default() };
+        let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
+        let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
+        let (own, other) = (page(Some(&bob)), page(None));
+        assert!(own.find(">bob<") < own.find(">ana<") && own.contains("class=\"mine\""), "{own}");
+        assert!(other.find(">ana<") < other.find(">bob<") && !other.contains("class=\"mine\""), "{other}");
+        assert!(other.contains(">9,868<"), "{other}");
     }
 
     #[test]

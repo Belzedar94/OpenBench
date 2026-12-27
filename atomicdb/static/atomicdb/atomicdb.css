@@ -729,6 +729,20 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   overflow-wrap: anywhere;
 }
 
+.queue-accounts th:not(:first-child),
+.queue-accounts .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-accounts .mine td {
+  background: var(--surface-hover);
+}
+
+.queue-accounts .mine td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .bell-line b {
   color: var(--ink-strong);
 }
