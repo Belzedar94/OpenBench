@@ -603,7 +603,7 @@ pub struct Leaderboard {
 }
 
 /// What a live worker is searching (v1 `active_workers._task_rows`): the
-/// line already readable, as on the home page's "Now analyzing".
+/// line already readable.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct FleetTask {
     pub key: String,
@@ -977,25 +977,6 @@ pub struct CampaignRow {
     pub proof: Option<CampaignProof>,
 }
 
-/// A line of the "Now analyzing" / "Up next" feeds (v1 home `analyzing`,
-/// `upnext`): the line label, its full text and what is being done.
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
-pub struct FeedRow {
-    pub key: String,
-    #[serde(default)]
-    pub play: String,
-    pub san: String,
-    pub full: String,
-    /// `USER`, `AUTO`, `FILL`... (shown title-cased).
-    pub source: Option<String>,
-    pub opening: Option<String>,
-    pub budget: Option<u64>,
-    pub machine: Option<String>,
-    /// A discreet account's request: the feed shows no line.
-    #[serde(default)]
-    pub private: bool,
-}
-
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Progress {
     pub solved_first: u32,
@@ -1039,15 +1020,48 @@ pub struct Attribution {
     pub rows_7d: Vec<Share>,
 }
 
-/// The hard ones first: the quick mates and the unknown lengths go last.
-pub fn longest_mate_first(rows: &mut [RootRow]) {
-    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
+/// An opening on the home page; the value is from White's side.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct MainOpening {
+    pub key: String,
+    #[serde(default)]
+    pub fen: String,
+    pub name: String,
+    /// The moves from the start, comma separated.
+    pub play: String,
+    #[serde(default)]
+    pub line: String,
+    pub value: Option<i32>,
+    pub status: Status,
 }
+
+/// The openings the home page picks its row from, with the names players use
+/// (seaside_cliff, 27-Dec-2026).
+pub const MAIN_OPENINGS: [(&str, &str, &str); 9] = [
+    ("2N", "g1f3,f7f6,b1c3", "1. Nf3 f6 2. Nc3"),
+    ("Nf3 e4", "g1f3,f7f6,e2e4", "1. Nf3 f6 2. e4"),
+    ("Nf3 e3", "g1f3,f7f6,e2e3", "1. Nf3 f6 2. e3"),
+    ("Nf3 d4", "g1f3,f7f6,d2d4", "1. Nf3 f6 2. d4"),
+    ("Nh3 d4", "g1h3,h7h6,d2d4", "1. Nh3 h6 2. d4"),
+    ("Nh3 e4", "g1h3,h7h6,e2e4", "1. Nh3 h6 2. e4"),
+    ("e3 Nf3", "e2e3,e7e6,g1f3", "1. e3 e6 2. Nf3"),
+    ("d4", "d2d4", "1. d4"),
+    ("e4", "e2e4", "1. e4"),
+];
 
 /// The home page's own sections (v1 `views.home`); the board and the first
 /// moves come from `explorer(root)`, the boards from `leaderboard()`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct HomeView {
+    /// The main openings, best for White first.
+    #[serde(default)]
+    pub main_lines: Vec<MainOpening>,
+    /// Solved named openings, the longest mates first, and how many there
+    /// are of each kind: `(solved, all)`.
+    #[serde(default)]
+    pub solved_openings: Vec<RootRow>,
+    #[serde(default)]
+    pub openings_count: (usize, usize),
     /// `Y-m-d H:i` of the exact counters.
     pub counters_at: Option<String>,
     pub total: Option<u64>,
@@ -1068,16 +1082,30 @@ pub struct HomeView {
     pub health: Option<ProofHealth>,
     pub attribution: Option<Attribution>,
     #[serde(default)]
-    pub analyzing: Vec<FeedRow>,
-    #[serde(default)]
-    pub upnext: Vec<FeedRow>,
-    #[serde(default)]
     pub campaigns_proposed: Vec<CampaignRow>,
     #[serde(default)]
     pub campaigns_proposed_total: usize,
     /// The proposal with the most votes of the last seven days, and how many.
     #[serde(default)]
     pub campaign_trending: Option<(CampaignRow, u64)>,
+}
+
+/// Solved openings on the home page: one row of cards.
+const HOME_SOLVED: usize = 4;
+
+impl HomeView {
+    pub fn set_solved(&mut self, openings: &[RootRow]) {
+        let mut rows: Vec<RootRow> = openings.iter().filter(|r| r.status.is_some_and(Status::is_closed)).cloned().collect();
+        self.openings_count = (rows.len(), openings.len());
+        longest_mate_first(&mut rows);
+        rows.truncate(HOME_SOLVED);
+        self.solved_openings = rows;
+    }
+}
+
+/// The hard ones first: the quick mates and the unknown lengths go last.
+pub fn longest_mate_first(rows: &mut [RootRow]) {
+    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
 }
 
 // ---------------------------------------------------------------- settings
@@ -1359,6 +1387,12 @@ pub trait SiteRead: Send + Sync {
     }
     /// Every proposed campaign, most voted first.
     fn campaigns(&self) -> Vec<CampaignRow>;
+    /// The campaigns the automatic queue works on, and the proposal with the
+    /// most votes in the last seven days, with those votes.
+    fn running_campaigns(&self) -> (Vec<CampaignCard>, Option<(CampaignRow, u64)>) {
+        let h = self.home();
+        (h.campaign_cards, h.campaign_trending)
+    }
     /// The notices of account `user_id` (bell and notifications page).
     /// `limit`: the bell shows 10 rows, the notifications page 50 (v1`notifications.DROPDOWN_ROWS`, `PAGE_ROWS`).
     fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices;

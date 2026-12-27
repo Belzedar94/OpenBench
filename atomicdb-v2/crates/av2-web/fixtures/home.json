@@ -102,110 +102,6 @@
    }
   ]
  },
- "analyzing": [
-  {
-   "key": "38748898adf32c16eb2f1f691f8c265f3424d6b8471022db66e6a9f144e25541",
-   "play": "",
-   "full": "1. Nf3 d6 2. Ng5 f5 3. e3 Qd7 4. Nf7 Qb5 5. Bxb5 c6 6. e4 Nd7 7. d4 e6 8. Nxh8 h5 9. Bg5 g6 10. c4 a5 11. O-O Nb8 12. a3 Bg7 13. e5 Na6 14. h4 Nb4",
-   "san": "1. Nf3 d6 2. Ng5 f5 … Bg7 13. e5 Na6 14. h4 Nb4",
-   "source": "USER",
-   "opening": "Villager Defense, Knight Attack By Sea",
-   "budget": 512000000,
-   "machine": "BManBJ-Blake-atomicdb#0"
-  },
-  {
-   "key": "d60abd48e2418aa6253274d6ab6dd3771d8ed41186ec6704167ea7fbb2b0c05f",
-   "play": "",
-   "full": "1. Nf3 d6 2. Ng5 f5 3. e3 Qd7 4. Nf7 Qb5 5. Bxb5 c6 6. e4 Nd7 7. d4 e6 8. Nxh8 h5 9. Bg5 g6 10. c4 a5 11. O-O Nb8 12. a3 Bg7 13. e5 Na6 14. h4 b6",
-   "san": "1. Nf3 d6 2. Ng5 f5 … Bg7 13. e5 Na6 14. h4 b6",
-   "source": "USER",
-   "opening": "Villager Defense, Knight Attack By Sea",
-   "budget": 512000000,
-   "machine": "BManBJ-Blake-atomicdb#1"
-  },
-  {
-   "key": "ca2f9e7f9ce8ea15a60350e9f08106c95f006b2c50619e5c7ddcd4bb350f73fe",
-   "play": "",
-   "full": "1. Nf3 d6 2. Ng5 f5 3. e3 Qd7 4. Nf7 Qb5 5. Bxb5 c6 6. e4 Nd7 7. d4 e6 8. Nxh8 h5 9. Bg5 g6 10. c4 a5 11. O-O Nb8 12. a3 Bg7 13. e5 Na6 14. h4 Kf8",
-   "san": "1. Nf3 d6 2. Ng5 f5 … Bg7 13. e5 Na6 14. h4 Kf8",
-   "source": "USER",
-   "opening": "Villager Defense, Knight Attack By Sea",
-   "budget": 512000000,
-   "machine": "BManBJ-Blake-atomicdb#10"
-  },
-  {
-   "key": "b0850e1837db7b39fbd2519a47a953bebc625acac7a2e155e65b218d2f206f7e",
-   "play": "",
-   "full": "1. Nf3 d6 2. Ng5 f5 3. Nf7 Qd7 4. e4 h5 5. Bb5 Qxb5 6. d4 g6 7. Nxh8 Bd7 8. e5 Bb5 9. Bh6 Bg7 10. c4 Ba4 11. b3 h4 12. a3 Kd8",
-   "san": "1. Nf3 d6 2. Ng5 f5 … Ba4 11. b3 h4 12. a3 Kd8",
-   "source": "USER",
-   "opening": "Villager Defense, Knight Attack By Sea: Bremerhaven Variation",
-   "budget": 512000000,
-   "machine": "BManBJ-Blake-atomicdb#11"
-  },
-  {
-   "key": "5e5bb59ea70119d47e705e96dab05b3461ee7f4c0394d558b2c99eae8d2db18b",
-   "play": "",
-   "full": "1. Nf3 d6 2. Ng5 f5 3. e3 Qd7 4. Nf7 Qb5 5. Bxb5 c6 6. e4 Nd7 7. d4 e6 8. Nxh8 h5 9. Bg5 g6 10. c4 a5 11. O-O Nb8 12. a3 Bg7 13. e5 Na6 14. h4 Kf7",
-   "san": "1. Nf3 d6 2. Ng5 f5 … Bg7 13. e5 Na6 14. h4 Kf7",
-   "source": "USER",
-   "opening": "Villager Defense, Knight Attack By Sea",
-   "budget": 512000000,
-   "machine": "BManBJ-Blake-atomicdb#2"
-  }
- ],
- "upnext": [
-  {
-   "key": "dfa5d13b960f05f023e5ab72f031af534fc5c2d725a70aeb51969f4dc8c5ba5c",
-   "play": "",
-   "full": "deep line, ply ≥35 · … h4 Kf7 Kh1 Bd5",
-   "san": "deep line, ply ≥35 · … h4 Kf7 Kh1 Bd5",
-   "source": null,
-   "opening": null,
-   "budget": null,
-   "machine": null
-  },
-  {
-   "key": "1521e88201c48a50c7cc8125250410b932bb4bf5b767de50b9054c9a3272571e",
-   "play": "",
-   "full": "deep line, ply ≥35 · … Ke5 a5 Kf4 c8=B",
-   "san": "deep line, ply ≥35 · … Ke5 a5 Kf4 c8=B",
-   "source": null,
-   "opening": null,
-   "budget": null,
-   "machine": null
-  },
-  {
-   "key": "df0c0bfe9ed93370ac4e851ec5faa3f1794f031b99ec6777031f8bbdd489b6f6",
-   "play": "",
-   "full": "deep line, ply ≥42 · … Bxd3 a6 d3 Kg2",
-   "san": "deep line, ply ≥42 · … Bxd3 a6 d3 Kg2",
-   "source": null,
-   "opening": null,
-   "budget": null,
-   "machine": null
-  },
-  {
-   "key": "8f8dc2c1df1b9e678772bc27ccdcc6d658de38e86f7f96ea6f6cb89608073735",
-   "play": "",
-   "full": "deep line, ply ≥41 · … Kf7 Bd7 Kg6 a6",
-   "san": "deep line, ply ≥41 · … Kf7 Bd7 Kg6 a6",
-   "source": null,
-   "opening": null,
-   "budget": null,
-   "machine": null
-  },
-  {
-   "key": "0d8caddc6ac05754e467ebf58b87de9eca133f3ba424de026c93060419f00cfc",
-   "play": "",
-   "full": "deep line, ply ≥38 · … Ba6 Be6 Kg7 Kg1",
-   "san": "deep line, ply ≥38 · … Ba6 Be6 Kg7 Kg1",
-   "source": null,
-   "opening": null,
-   "budget": null,
-   "machine": null
-  }
- ],
  "campaigns_proposed": [
   {
    "id": 2,
@@ -256,5 +152,99 @@
    "votes": 3
   }
  ],
- "campaign_trending": [{"id": 8, "root_key": "414da5b0537f0ed75001fc1a266fba995ec2d250c6ea0345fd3c4f6ddb7d42d4", "title": "Is Nh3 h6 e3 e6 Nc3 a draw?", "line_shown": "1. Nh3 e6 2. e3 h6 3. Nc3", "proposed_by": "soothdest", "votes": 7}, 3], "campaigns_proposed_total": 7
+ "campaign_trending": [
+  {
+   "id": 8,
+   "root_key": "414da5b0537f0ed75001fc1a266fba995ec2d250c6ea0345fd3c4f6ddb7d42d4",
+   "title": "Is Nh3 h6 e3 e6 Nc3 a draw?",
+   "line_shown": "1. Nh3 e6 2. e3 h6 3. Nc3",
+   "proposed_by": "soothdest",
+   "votes": 7
+  },
+  3
+ ],
+ "campaigns_proposed_total": 7,
+ "main_lines": [
+  {
+   "key": "973d2a56a0c497e578aaf388fbc56c9104860eea0f0914bcc1957946cfc118a5",
+   "name": "2N",
+   "play": "g1f3,f7f6,b1c3",
+   "value": 1121,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppp1pp/5p2/8/8/2N2N2/PPPPPPPP/R1BQKB1R b KQkq - 1 2",
+   "line": "1. Nf3 f6 2. Nc3"
+  },
+  {
+   "key": "025e0b7321202fe56334280db7e4c4582fe2408a61ee8871c4250b169402cf82",
+   "name": "Nf3 e4",
+   "play": "g1f3,f7f6,e2e4",
+   "value": 878,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppp1pp/5p2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 2",
+   "line": "1. Nf3 f6 2. e4"
+  },
+  {
+   "key": "b3de0f0a5f0c458e42155134d98ae7e69f6c219e8e9a8e1431ee816f1a3a51c8",
+   "name": "Nf3 e3",
+   "play": "g1f3,f7f6,e2e3",
+   "value": 728,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppp1pp/5p2/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 2",
+   "line": "1. Nf3 f6 2. e3"
+  },
+  {
+   "key": "40f2db0f36021dd12df78757131539c70e3972799811cc277118302a37ae8ad1",
+   "name": "Nh3 d4",
+   "play": "g1h3,h7h6,d2d4",
+   "value": 707,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppppp1/7p/8/3P4/7N/PPP1PPPP/RNBQKB1R b KQkq - 0 2",
+   "line": "1. Nh3 h6 2. d4"
+  },
+  {
+   "key": "dc0b15b8705dbcd6d13a6ceec89736752135f44167c055c868c6c7e0c294e1e5",
+   "name": "Nf3 d4",
+   "play": "g1f3,f7f6,d2d4",
+   "value": 522,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppp1pp/5p2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 2",
+   "line": "1. Nf3 f6 2. d4"
+  },
+  {
+   "key": "1ee388b727361c31c9dfef9e294ceae0fafa78f7ebcd3fb70ba5c26d33dd4cc0",
+   "name": "e3 Nf3",
+   "play": "e2e3,e7e6,g1f3",
+   "value": 435,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+   "line": "1. e3 e6 2. Nf3"
+  },
+  {
+   "key": "30f75769d9e3c40580ba7c4228f11860a7d2330ad9386dea1473b1cedcce9d50",
+   "name": "Nh3 e4",
+   "play": "g1h3,h7h6,e2e4",
+   "value": 376,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/ppppppp1/7p/8/4P3/7N/PPPP1PPP/RNBQKB1R b KQkq - 0 2",
+   "line": "1. Nh3 h6 2. e4"
+  },
+  {
+   "key": "4263f01cff2e56045fd4d53804b0ba85b915e632be58552b6bc4a461c36405a1",
+   "name": "d4",
+   "play": "d2d4",
+   "value": 358,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+   "line": "1. d4"
+  },
+  {
+   "key": "7d93ad7e3a1c986e6f76bcf307af48d8174738064c5e3acfdf17b8cd05b4f7d6",
+   "name": "e4",
+   "play": "e2e4",
+   "value": 283,
+   "status": "UNKNOWN",
+   "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+   "line": "1. e4"
+  }
+ ]
 }

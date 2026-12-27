@@ -14,7 +14,7 @@ pub const RECENT_DAYS: u32 = 30;
 /// "Discreet requests" (jean_heibig, 21-Dec-2026).
 pub const DISCREET_TITLE: &str =
     "Your requests are not listed on your profile, and the public pages do not tie them to your name or to the machine searching them";
-pub const DISCREET_HINT: &str = "Your profile shows your counts but not your queue. The workers and home pages show your searches as a private request, past ones too. Results still go into the tree for everyone.";
+pub const DISCREET_HINT: &str = "Your profile shows your counts but not your queue. The Workers page shows your searches as a private request, past ones too. Results still go into the tree for everyone.";
 
 /// v1 `preferences.SERVE_ORDER_NAMES`.
 pub fn serve_order_name(order: &str) -> &'static str {

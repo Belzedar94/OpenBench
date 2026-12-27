@@ -3,9 +3,6 @@
 //!
 //! - `workers/` (v1 `active_workers.present`): the pings, leases and lease
 //!   heartbeats of the queue copy, the speeds of the projection;
-//! - the home page's "Now analyzing" and "Up next" (v1 `views.home`): the
-//!   same leases, and v1's stored priority (`v1prio.col`, the order the
-//!   exact port leases AUTO/FILL rows by);
 //! - the home's counters, progress, proof health, attribution and running
 //!   campaign cards (v1 `metrics.tree_totals`, `_proof_health`,
 //!   `attribution_windows`, `_campaign_context`): the projection's hourly
@@ -26,11 +23,11 @@
 //! short slices (each `Reader::read` is a seqlock that re-runs when a batch
 //! lands), so it never holds the writer up and never starves.
 
-use super::{StoreSite, is_private, label, now_ms};
+use super::{StoreSite, is_private, now_ms};
 use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
 use av2_queue::{Source, TState, Task};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -46,15 +43,6 @@ const LEGACY_DISPLAY_MS: i64 = 60 * 60_000;
 const LEASE_MS: i64 = av2_queue::consts::LEASE_MINUTES;
 /// v1 `views.MAX_REPORTED_THREADS`.
 const MAX_THREADS: u32 = av2_queue::consts::MAX_REPORTED_THREADS;
-/// v1 home: five leases shown, the top twelve priorities read, five shown.
-const ANALYZING_SHOWN: usize = 5;
-const UP_NEXT_READ: usize = 12;
-const UP_NEXT_SHOWN: usize = 5;
-/// v1 `Position.objects.filter(priority__gt=-1e8)`.
-const PRIORITY_FLOOR: f64 = -1e8;
-/// How many stored priorities the first scan keeps (doubled while the open
-/// ones among them run out).
-const PRIORITY_CANDIDATES: usize = 8192;
 /// v1 `views.HOME_ACTIVE_CAMPAIGNS`.
 const HOME_ACTIVE_CAMPAIGNS: usize = 2;
 /// v1 `metrics.SEED_MAX_AGE_SECONDS`: the hourly capture's counters are used
@@ -218,52 +206,6 @@ pub fn measure_census(reader: &av2_store::Reader) -> Census {
     c
 }
 
-/// The highest stored priorities, best first, ties by id (D3).
-#[derive(Clone, Debug, Default)]
-pub struct PriorityTop {
-    pub ranked: Vec<(f64, u64)>,
-    /// How many were asked for: fewer came back when the store has fewer.
-    pub k: usize,
-}
-
-/// The best `k` of `prio` over the positions `0..n` above v1's floor.
-pub fn top_priorities(prio: &dyn av2_queue::StoredPriority, n: u64, k: usize) -> PriorityTop {
-    struct Item(f64, std::cmp::Reverse<u64>);
-    impl PartialEq for Item {
-        fn eq(&self, o: &Self) -> bool {
-            self.cmp(o).is_eq()
-        }
-    }
-    impl Eq for Item {}
-    impl PartialOrd for Item {
-        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(o))
-        }
-    }
-    impl Ord for Item {
-        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-            self.0.total_cmp(&o.0).then(self.1.cmp(&o.1))
-        }
-    }
-    let mut heap: BinaryHeap<std::cmp::Reverse<Item>> = BinaryHeap::with_capacity(k + 1);
-    for id in 0..n {
-        let p = prio.get(id);
-        if p.is_nan() || p <= PRIORITY_FLOOR {
-            continue;
-        }
-        let item = Item(p, std::cmp::Reverse(id));
-        if heap.len() < k {
-            heap.push(std::cmp::Reverse(item));
-        } else if heap.peek().is_some_and(|w| item > w.0) {
-            heap.pop();
-            heap.push(std::cmp::Reverse(item));
-        }
-    }
-    let mut ranked: Vec<(f64, u64)> = heap.into_iter().map(|r| (r.0.0, r.0.1.0)).collect();
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    PriorityTop { ranked, k }
-}
-
 /// What a proposed line reaches (v1 `proposed_campaigns.measure_campaign`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReachRow {
@@ -338,7 +280,7 @@ pub fn measure_reach(reader: &av2_store::Reader, root: PosId, cap: usize) -> Rea
     row
 }
 
-/// Every snapshot the live pages keep, and where the stored priority is.
+/// Every snapshot the live pages keep.
 #[derive(Default)]
 pub(super) struct Live {
     census: Snap<Census>,
@@ -348,7 +290,6 @@ pub(super) struct Live {
     /// v1 `metrics.attribution_windows` (`ATTRIBUTION_KEY`): a week of
     /// closure events grouped by source.
     attribution: Snap<Option<av2_projection::query::Attribution>>,
-    priority_top: Snap<PriorityTop>,
     reach: Snap<HashMap<u64, ReachRow>>,
     roots: Snap<RootsView>,
 }
@@ -773,171 +714,6 @@ impl StoreSite {
         out
     }
 
-    // -------------------------------------------------------------- home feeds
-
-    /// v1 `views.home` "Now analyzing" and "Up next".
-    pub(super) fn home_feeds(&self) -> (Vec<FeedRow>, Vec<FeedRow>) {
-        let Some(queue) = &self.queue else { return (vec![], vec![]) };
-        let now = now_ms();
-        let cat = self.names.as_ref().map(|n| n());
-        let names = cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames);
-        let (leased, on) = {
-            let Ok(q) = queue.read() else { return (vec![], vec![]) };
-            let mut live: Vec<(&String, &av2_queue::Ping)> =
-                q.state.pings().filter(|(_, p)| p.last_seen >= now - LIVE_MS).map(|((m, _), p)| (m, p)).collect();
-            live.sort_by(|a, b| a.0.cmp(b.0));
-            let mut candidates: Vec<&Task> = q.state.leased_tasks().filter(|t| current_lease(t, now)).collect();
-            candidates.sort_by(|a, b| (&a.machine, a.leased_at, a.id).cmp(&(&b.machine, b.leased_at, b.id)));
-            let by_id: HashMap<u64, &Task> = candidates.iter().map(|t| (t.id, *t)).collect();
-            let mut legacy: HashMap<&str, &Task> = HashMap::new();
-            for t in candidates.iter().copied().filter(|t| t.token.is_empty()) {
-                legacy.entry(t.machine.as_str()).or_insert(t);
-            }
-            // The exact task of a fresh worker, else the tokenless lease of
-            // its machine; then the other tokenless leases, one per machine.
-            let mut leased: Vec<Task> = Vec::new();
-            let (mut ids, mut machines) = (HashSet::new(), HashSet::new());
-            for (machine, p) in &live {
-                let t = p.current_task.and_then(|id| by_id.get(&id).copied()).or_else(|| legacy.get(machine.as_str()).copied());
-                if let Some(t) = t {
-                    leased.push(t.clone());
-                    ids.insert(t.id);
-                    machines.insert(t.machine.clone());
-                }
-            }
-            for t in &candidates {
-                if !t.token.is_empty() || ids.contains(&t.id) || machines.contains(&t.machine) {
-                    continue;
-                }
-                leased.push((*t).clone());
-                machines.insert(t.machine.clone());
-            }
-            leased.truncate(ANALYZING_SHOWN);
-            // The machine with its account when the name does not carry it.
-            let on: Vec<String> = leased.iter().map(|t| av2_queue::machine_label(&t.machine, q.state.lease_account(t))).collect();
-            (leased, on)
-        };
-        let leased_pos: HashSet<u64> = leased.iter().map(|t| t.pos).collect();
-        let top = self.up_next_ids(&leased_pos);
-        let discreet = self.discreet_set();
-        // The first PENDING row of each up-next position (by generation):
-        // its source, the route its line is labelled by, and whether it is
-        // a discreet account's request.
-        let pending: Vec<Option<(String, String, bool)>> = match queue.read() {
-            Ok(q) => top
-                .iter()
-                .map(|&pos| {
-                    q.state
-                        .live_tasks_of(pos)
-                        .into_iter()
-                        .filter(|t| t.state == TState::Pending)
-                        .min_by_key(|t| (t.generation, t.id))
-                        .map(|t| (t.source.v1().to_string(), t.route.clone(), is_private(t, &discreet)))
-                })
-                .collect(),
-            Err(_) => vec![None; top.len()],
-        };
-        self.reader.read(|v| {
-            let analyzing = leased
-                .iter()
-                .zip(&on)
-                .map(|(t, on)| {
-                    // A discreet account's request: the machine, no line.
-                    if is_private(t, &discreet) {
-                        return FeedRow {
-                            source: Some(t.source.v1().to_string()),
-                            budget: Some(t.budget),
-                            machine: Some(on.clone()),
-                            private: true,
-                            ..Default::default()
-                        };
-                    }
-                    let key = key_of(v, t.pos);
-                    let l = label(v, &key, &t.route, "start position", names);
-                    FeedRow {
-                        key,
-                        play: l.play,
-                        san: l.san,
-                        full: l.full,
-                        source: Some(t.source.v1().to_string()),
-                        opening: (!l.opening.is_empty()).then_some(l.opening),
-                        budget: Some(t.budget),
-                        machine: Some(on.clone()),
-                        private: false,
-                    }
-                })
-                .collect();
-            let upnext = top
-                .iter()
-                .zip(&pending)
-                .map(|(&pos, p)| {
-                    if let Some((source, _, true)) = p {
-                        return FeedRow { source: Some(source.clone()), private: true, ..Default::default() };
-                    }
-                    let key = key_of(v, pos);
-                    let route = p.as_ref().map(|p| p.1.as_str()).unwrap_or("");
-                    let l = label(v, &key, route, "start position", names);
-                    FeedRow {
-                        key,
-                        play: l.play,
-                        san: l.san,
-                        full: l.full,
-                        source: p.as_ref().map(|p| p.0.clone()),
-                        opening: (!l.opening.is_empty()).then_some(l.opening),
-                        budget: None,
-                        machine: None,
-                        private: false,
-                    }
-                })
-                .collect();
-            (analyzing, upnext)
-        })
-    }
-
-    /// v1 home's up-next keys: the twelve open positions of highest stored
-    /// priority above the floor (`Position.priority`, as the lease reads it:
-    /// a tombstone at `DEAD`, a revived one at 0), the leased ones skipped,
-    /// five kept.
-    fn up_next_ids(&self, leased: &HashSet<u64>) -> Vec<u64> {
-        let Some(prio) = self.priority.clone() else { return vec![] };
-        let Some(queue) = &self.queue else { return vec![] };
-        let mut k = PRIORITY_CANDIDATES;
-        loop {
-            let (r, p) = (self.reader.clone(), prio.clone());
-            let top = if k == PRIORITY_CANDIDATES {
-                // The stored values never change while the process runs: one
-                // scan, kept (rescanned only when its open rows run out).
-                self.live.priority_top.get(Duration::MAX, true, self.background, move || {
-                    let n = r.read(|v| v.len());
-                    top_priorities(&*p, n, k)
-                })
-            } else {
-                let n = r.read(|v| v.len());
-                Some(Arc::new(top_priorities(&*p, n, k)))
-            };
-            let Some(top) = top else { return vec![] };
-            // A tombstone ranks at `DEAD` and a revived one at 0.0 (v1 wrote
-            // those values): neither keeps its stored place.
-            let unmarked: Vec<u64> = match queue.read() {
-                Ok(q) => top.ranked.iter().map(|&(_, id)| id).filter(|&id| !q.state.is_dead(id) && !q.state.is_revived(id)).collect(),
-                Err(_) => return vec![],
-            };
-            let open: Vec<u64> = self.reader.read(|v| {
-                unmarked
-                    .iter()
-                    .copied()
-                    .filter(|&id| id < v.len() && v.core(PosId(id)).status() == av2_model::Status::Unknown)
-                    .take(UP_NEXT_READ)
-                    .collect()
-            });
-            if open.len() < UP_NEXT_READ && top.ranked.len() == top.k {
-                k *= 2;
-                continue;
-            }
-            return open.into_iter().filter(|id| !leased.contains(id)).take(UP_NEXT_SHOWN).collect();
-        }
-    }
-
     // -------------------------------------------------------------- roots
 
     /// v1 `roots.page_context` + `root_chart.measure`, kept 30 s.
@@ -1279,20 +1055,6 @@ mod tests {
         assert_eq!(human_seconds(0), "0s");
         assert_eq!(human_seconds(10_440), "2.9h");
         assert_eq!(human_seconds(200_000), "2.3d");
-    }
-
-    #[test]
-    fn top_priorities_best_first_ties_by_id() {
-        let mut p: HashMap<u64, f64> = HashMap::new();
-        for (id, v) in [(1, 5.0), (2, 9.0), (3, 5.0), (4, -1e9), (5, 7.0), (6, 5.0)] {
-            p.insert(id, v);
-        }
-        let t = top_priorities(&p, 8, 4);
-        assert_eq!(t.ranked, [(9.0, 2), (7.0, 5), (5.0, 1), (5.0, 3)]);
-        // Zero (the default of every other position) is above the floor.
-        let t = top_priorities(&p, 8, 8);
-        assert_eq!(t.ranked.len(), 7, "the tombstone stays out: {:?}", t.ranked);
-        assert_eq!(&t.ranked[5..], [(0.0, 0), (0.0, 7)]);
     }
 
     #[test]
