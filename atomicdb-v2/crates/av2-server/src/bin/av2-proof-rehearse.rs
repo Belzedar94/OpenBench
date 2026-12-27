@@ -244,20 +244,92 @@ fn all(db: &str, events: &str, job: &pp::ProofPositions) {
     );
 }
 
+/// `--sizes`: one line per open, searched position of the tree that lies in an
+/// accepted proof: its eval and what its own part of the proof holds.
+fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
+    use av2_prepare::provari_walk::walk;
+    let maps = Maps::open_read_only(&std::path::Path::new(db).join("graph")).expect("the store");
+    let g = View::new(&maps);
+    let probe = |fen: &str, men: usize| tb.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
+    let mut met = std::collections::HashSet::new();
+    let mut blobs = std::collections::HashSet::new();
+    for l in std::fs::read_to_string(events).expect("the events").lines() {
+        let v: Value = serde_json::from_str(l).expect("an event");
+        let blob = v["payload"]["proof_blob"].as_u64().expect("a blob");
+        if !blobs.insert(blob) {
+            continue;
+        }
+        let Some(bytes) = g.blob(BlobRef(blob)) else { continue };
+        let w = match walk(&bytes, tb.is_some().then_some(&probe), 4_000_000) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("{blob}: {e}");
+                continue;
+            }
+        };
+        let (white, tables) = (w.attacker_white, w.tablebases > 0);
+        let l = w.list(usize::MAX);
+        drop(w);
+        let Ok(rows) = pp::rows(&l, tables) else { continue };
+        drop(l);
+        // Leaves as the recursive rule counts them: a position met by two
+        // lines counts twice.
+        let mut leaves: Vec<f64> = Vec::with_capacity(rows.len());
+        for r in &rows {
+            leaves.push(if r.next.is_empty() { 1.0 } else { r.next.iter().map(|(_, j)| leaves[*j as usize]).sum() });
+        }
+        let (mut stamp, mut stack, mut work) = (vec![u32::MAX; rows.len()], Vec::new(), 0u64);
+        for (i, r) in rows.iter().enumerate().rev() {
+            let Some(p) = g.lookup(&r.new.key.fingerprint()) else { continue };
+            let c = g.core(p);
+            let visits = g.ext(p).map_or(0, |e| e.visits);
+            if !c.is_open() || visits == 0 || work > 300_000_000 || !met.insert(p.0) {
+                continue;
+            }
+            let (mut seen, mut ends) = (0u64, 0u64);
+            stack.push(i as u32);
+            stamp[i] = i as u32;
+            while let Some(j) = stack.pop() {
+                seen += 1;
+                let next = &rows[j as usize].next;
+                ends += u64::from(next.is_empty());
+                for (_, k) in next {
+                    if stamp[*k as usize] != i as u32 {
+                        stamp[*k as usize] = i as u32;
+                        stack.push(*k);
+                    }
+                }
+            }
+            work += seen;
+            println!(
+                "{}",
+                json!({"blob": blob, "root": i + 1 == rows.len(), "white": white, "winner_moves": c.black_to_move() != white, "eval": c.eval(),
+                    "backed": c.backed(), "expanded": c.expanded(), "visits": visits, "positions": seen, "ends": ends,
+                    "tree_leaves_log2": leaves[i].log2(), "mate": r.mate, "men": r.new.fen.split(' ').next().unwrap().chars().filter(|c| c.is_ascii_alphabetic()).count()})
+            );
+        }
+    }
+}
+
 fn main() {
     let (mut db, mut cfg, mut tb, mut files, mut events) = (String::new(), pp::Config::default(), None, Vec::new(), String::new());
     let mut args = std::env::args().skip(1);
+    let mut only_sizes = false;
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value");
         match a.as_str() {
             "--db" => db = v(),
             "--events" => events = v(),
+            "--sizes" => only_sizes = true,
             "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
             "--most" => cfg.most = v().parse().expect("--most N"),
             "--part" => cfg.part = v().parse().expect("--part N"),
             "--climbs" => cfg.climbs = v().parse().expect("--climbs N"),
             _ => files.push(a),
         }
+    }
+    if only_sizes {
+        return sizes(&db, &events, tb);
     }
     let job = pp::ProofPositions::new(cfg, tb);
     if !events.is_empty() {
