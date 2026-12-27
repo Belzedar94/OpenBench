@@ -19,43 +19,32 @@ pub const SUBSCRIBE_DEFAULT_SIZE: i64 = 50;
 /// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`,
 /// then v2's own list (Eclipsia, 23-Dec-2026).
 pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
-    (
-        "lost-lines",
-        "Lost lines",
-        "Open positions whose stored search kept fewer lines than it asked for. Each one is searched again at 128M nodes with five lines.",
-        1,
-    ),
-    (
-        "shallow",
-        "Shallow searches",
-        "Open positions whose shown search ran 128M nodes but stopped before depth 18. Each one is searched again at 128M nodes; an engine of 8 threads or fewer goes deepest on them.",
-        1,
-    ),
-    (
-        "clear-wins",
-        "Clear wins",
-        "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting.",
-        1,
-    ),
-    (
-        "deep-wins",
-        "Deep wins",
-        "Open positions searched twice where the side to move is ahead by 25 pawns or more. Each one is searched again at 512M nodes with one line; one such search costs as much as four at 128M, so the batches are smaller.",
-        4,
-    ),
-    (
-        "best-line",
-        "White's best line",
-        "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes.",
-        1,
-    ),
-    (
-        "held-replies",
-        "Replies that hold evals back",
-        "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 128M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day.",
-        1,
-    ),
+    ("lost-lines", "Lost lines", "Searched with fewer lines than asked. Again at 128M, five lines.", 1),
+    ("shallow", "Shallow searches", "Searched at 128M, but stopped before depth 18. Again at 128M.", 1),
+    ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
+    ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
+    ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
+    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines. 128M each.", 1),
 ];
+
+/// What the short line of a backlog leaves out, behind its "more".
+pub fn more_of(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "shallow" => {
+            "Open positions whose shown search ran 128M nodes but stopped before depth 18. Each one is searched again at 128M nodes; an engine of 8 threads or fewer goes deepest on them."
+        }
+        "clear-wins" => {
+            "Open positions searched only once, at 128M nodes, where the side to move is ahead by 33 to 90 pawns. Each one is searched again with one line, as deep as its value needs for the current engine to find the mate: 8M nodes from +52, 32M from +39, 128M from +33. A batch counts 128M searches, so it holds 16 positions at 8M for each one at 128M. The server also searches these on its own, but only when no user request is waiting."
+        }
+        "best-line" => {
+            "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
+        }
+        "held-replies" => {
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Each search here, at 128M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day."
+        }
+        _ => return None,
+    })
+}
 
 /// v1 `BACKLOGS[name]['title']`, `''` for an unknown name.
 pub fn title_of(name: &str) -> &'static str {
@@ -207,7 +196,8 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
     });
     view! {
         <tr>
-            <td><strong>{b.title.clone()}</strong><div class="dim backlog-about">{b.about.clone()}</div></td>
+            <td><strong>{b.title.clone()}</strong><div class="dim backlog-about">{b.about.clone()}
+                {more_of(&b.name).map(|t| view! { <details><summary>"more"</summary>{t}</details> })}</div></td>
             <td>{b.open}{held}</td>
             <td class="dim">{b.adopted}{adopters}</td>
             <td class="backlog-adopt">{adopt}</td>
@@ -238,10 +228,6 @@ pub fn view(
     let open: Vec<&BacklogRow> = backlogs.iter().filter(|b| !b.fully_adopted).collect();
     let adopted: Vec<&BacklogRow> = backlogs.iter().filter(|b| b.fully_adopted).collect();
     let queue_url = user.map(|u| format!("/atomicdb/queue/{}/", crate::format::query_value(&u.username))).unwrap_or_default();
-    let your_queue = match user {
-        Some(_) => view! { <a href=queue_url.clone()>"your queue"</a> }.into_any(),
-        None => "your queue".into_any(),
-    };
     let receipts = if signed_in { receipts(query, &queue_url) } else { Vec::new() };
     let n = adopted.len();
     let more = (n > 0).then(|| {
@@ -254,29 +240,26 @@ pub fn view(
     });
     let note = if signed_in {
         let places = if viewer.waiting_adopted > 0.0 {
-            format!(
-                "Your adopted positions waiting take {} of the {ADOPT_WAITING_MAX} places an account has.",
-                floatformat_1(viewer.waiting_adopted)
-            )
+            format!("Your adopted positions take {} of your {ADOPT_WAITING_MAX} places.", floatformat_1(viewer.waiting_adopted))
         } else {
-            format!("Each account has {ADOPT_WAITING_MAX} places for adopted positions waiting.")
+            format!("You have {ADOPT_WAITING_MAX} places for adopted positions.")
         };
-        let heavy: String =
-            BACKLOGS.iter().filter(|b| b.3 > 1).map(|b| format!(" A position from {} takes {} places.", b.1, b.3)).collect();
-        view! {
-            <p class="dim backlog-note">
-                {format!("{places}{heavy} A place is one search of 128M: one at 32M takes a quarter, one at 8M a sixteenth. Subscribe to a backlog and up to two batches are adopted for you whenever fewer than one batch from it are waiting; it stops by itself when the list runs out.")}
-            </p>
-        }
-        .into_any()
+        view! { <p class="dim backlog-note">{places}</p> }.into_any()
     } else {
         view! { <p class="dim backlog-note"><a href="/login/?next=/atomicdb/queue/%23backlog">"Sign in"</a>" to adopt a batch."</p> }
             .into_any()
     };
     view! {
         <section class="backlog-box" id="backlog">
-            <h3 class="contrib-sub">"Community backlog"</h3>
-            <p class="backlog-intro">"Searches the tree needs that the server only runs when nobody is requesting anything. Adopt a batch and it becomes your own request: your workers serve it first, and it shows in "{your_queue}"."</p>
+            <div class="with-help">
+                <h3 class="contrib-sub">"Community backlog"</h3>
+                {super::help("About the backlog", view! {
+                    <p>"The server runs these searches only when nobody requests anything. An adopted search is your own request: your workers do it first, and it shows in your queue."</p>
+                    <p>"A place is one search of 128M. One at 32M takes a quarter, one at 8M a sixteenth, one at 512M takes 4."</p>
+                    <p>"Subscribe adopts up to two batches for you whenever fewer than one is waiting, until the list is empty."</p>
+                })}
+            </div>
+            <p class="backlog-intro">"Adopt a batch and your workers search it first."</p>
             {receipts}
             {table(&open, signed_in, &viewer.subs)}
             {more}
@@ -323,9 +306,7 @@ mod tests {
         let sub = BacklogSub { backlog: "deep-wins".into(), active: true, batch_size: 10, last_status: "adopted".into() };
         let h = render(&[], BacklogViewer { subs: vec![sub], waiting_adopted: 12.5 });
         assert!(h.contains("Subscribed, 10 at a time") && h.contains(">Unsubscribe<"));
-        assert!(h.contains(
-            "Your adopted positions waiting take 12.5 of the 500 places an account has. A position from Deep wins takes 4 places."
-        ));
+        assert!(h.contains("Your adopted positions take 12.5 of your 500 places."));
         let ended = BacklogSub { backlog: "deep-wins".into(), active: false, batch_size: 10, last_status: "empty".into() };
         let h = render(&[], BacklogViewer { subs: vec![ended], waiting_adopted: 0.0 });
         assert!(h.contains(">Subscribe<") && h.contains("Your last subscription ended when this list ran out."));

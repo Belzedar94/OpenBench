@@ -545,6 +545,20 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       }
     });
   });
+  // The "?" of pages::help closes on a click elsewhere and on Escape.
+  function closeHelp(but) {
+    Array.prototype.forEach.call(document.querySelectorAll(".help[open]"), function (help) {
+      if (but && help.contains(but)) return;
+      help.open = false;
+    });
+  }
+  document.addEventListener("click", function (event) { closeHelp(event.target); });
+  document.addEventListener("keydown", function (event) {
+    var help = event.key === "Escape" && document.querySelector(".help[open]");
+    if (!help) return;
+    closeHelp(null);
+    help.querySelector("summary").focus();
+  });
   // Under the board: everything, or the buttons without the texts
   // (seaside_cliff, 26-Dec-2026).
   var under = document.querySelectorAll('input[name="settings-under"]');

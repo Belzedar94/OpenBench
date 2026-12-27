@@ -1512,6 +1512,16 @@ impl SiteRead for StoreSite {
             }
             let waiting = self.campaigns();
             h.campaigns_proposed_total = waiting.len();
+            // One vote is its author's own; the list is most voted first, so
+            // a tie goes to the more voted one.
+            let week = m.campaign_votes_since(now_ms() - 7 * 86_400_000).unwrap_or_default();
+            h.campaign_trending = waiting
+                .iter()
+                .filter_map(|c| Some((c, *week.get(&c.id)?)))
+                .filter(|&(_, n)| n >= 2)
+                .rev()
+                .max_by_key(|&(_, n)| n)
+                .map(|(c, n)| (c.clone(), n));
             h.campaigns_proposed = waiting.into_iter().take(HOME_PROPOSED_CAMPAIGNS).collect();
         }
         // "in queue" (`activity_totals['requested']`): PENDING USER rows on

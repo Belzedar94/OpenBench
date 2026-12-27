@@ -1909,6 +1909,17 @@ h2 {
   background: var(--opening-sheen), var(--surface-1);
 }
 
+.campaign-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: .9rem;
+  margin: 0 0 1.1rem;
+}
+.campaign-cards .campaign-card { display: flex; flex-direction: column; margin: 0; }
+.campaign-cards .campaign-foot { margin-top: auto; padding-top: .6rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; font-size: .82rem; }
+.campaign-share { display: flex; align-items: baseline; gap: .4rem; margin-top: .5rem; }
+.campaign-share strong { color: var(--ink-strong); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+
 .campaign-kicker {
   display: block;
   color: var(--accent);
@@ -1968,6 +1979,78 @@ h2 {
   margin: .45rem 0 0;
   font-size: .78rem;
 }
+
+/* The "?" beside a heading, and a page's own sections (27-Dec-2026). */
+.with-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .6rem;
+  margin-bottom: .6rem;
+}
+.with-help h2, .with-help h3 { margin: 0; }
+.help { position: relative; }
+.help > summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink-muted);
+  font-size: .82rem;
+}
+.help > summary::-webkit-details-marker { display: none; }
+.help-mark {
+  display: inline-block;
+  width: 1.45rem;
+  line-height: 1.35rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  text-align: center;
+}
+.help > summary:hover, .help[open] > summary { color: var(--accent); }
+.help > div {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + .4rem);
+  left: 0;
+  width: 22rem;
+  padding: .7rem .9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-1);
+  box-shadow: var(--shadow-board);
+  font-size: .88rem;
+}
+.help > div p { margin: 0 0 .5rem; }
+.help > div p:last-child { margin: 0; }
+@media (max-width: 48rem) {
+  .help > div { position: fixed; top: auto; left: 1rem; right: 1rem; bottom: 1rem; width: auto; }
+}
+.page-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.1rem; }
+.page-tabs a {
+  padding: .35rem .8rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--ink);
+}
+.page-tabs a:hover { background: var(--surface-hover); }
+.page-tabs a[aria-current] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.page-filter {
+  width: 22rem;
+  max-width: 100%;
+  margin: 0 0 .8rem;
+  padding: .45rem .7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font: inherit;
+}
+#first-moves, #main-line, #openings { scroll-margin-top: 7rem; }
+:root[data-roots-tab="first-moves"] #main-line,
+:root[data-roots-tab="first-moves"] #openings,
+:root[data-roots-tab="main-line"] #first-moves,
+:root[data-roots-tab="main-line"] #openings,
+:root[data-roots-tab="openings"] #first-moves,
+:root[data-roots-tab="openings"] #main-line { display: none; }
 
 .campaign-lede {
   margin: -.35rem 0 .7rem;

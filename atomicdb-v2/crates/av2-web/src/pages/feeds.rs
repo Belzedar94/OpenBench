@@ -276,8 +276,7 @@ pub fn campaigns_as(rows: Vec<CampaignRow>, status: Option<&str>, owner: bool) -
         };
         view! {
             <h2 id="campaigns">"Proposed campaigns"</h2>
-            <p class="dim campaign-lede">"Every line anyone has put up, most voted first. The "<a href="/atomicdb/#campaigns">"overview"</a>
-                {format!(" shows only the {HOME_LIMIT} most voted; the most voted open line is the one the automatic queue works on.")}</p>
+            <p class="dim campaign-lede">"The automatic queue works on the most voted open line."</p>
             {message.map(|m| view! { <p class="campaign-status">{m}</p> })}
             {list}
         }

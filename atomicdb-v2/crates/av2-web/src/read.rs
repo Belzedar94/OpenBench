@@ -1060,6 +1060,9 @@ pub struct HomeView {
     pub campaigns_proposed: Vec<CampaignRow>,
     #[serde(default)]
     pub campaigns_proposed_total: usize,
+    /// The proposal with the most votes of the last seven days, and how many.
+    #[serde(default)]
+    pub campaign_trending: Option<(CampaignRow, u64)>,
 }
 
 // ---------------------------------------------------------------- settings

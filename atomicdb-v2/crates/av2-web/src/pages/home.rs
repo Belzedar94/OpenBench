@@ -163,19 +163,17 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
                 let pct = format!("{:.1}", c.solved_pct);
                 view! {
                     <section class="campaign-card">
-                        <div class="campaign-kicker">"Community campaign \u{b7} running now"</div>
-                        <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{format!("Campaign: {}", c.title)}</a></h2>
+                        <div class="campaign-kicker">"Running campaign"</div>
+                        <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
                         {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
-                        <div class="campaign-stats dim">
-                            <span>{format!("{} vote{}", c.votes, if c.votes == 1 { "" } else { "s" })}</span>" "
-                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>" "
-                            <span>{format!("{} solved", human(c.resolved))}</span>" "
-                            <span>{format!("{pct}% of the line solved")}</span>
-                        </div>
+                        <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
                         <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
                             <span style=format!("width:{pct}%")></span>
                         </div>
-                        <div class="campaign-by dim">{format!("Proposed by {}", c.proposed_by)}</div>
+                        <div class="campaign-foot dim">
+                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>
+                            <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
+                        </div>
                         {owner.then(|| view! {
                             <div class="campaign-actions">
                                 {owner_button(c.id, "pause", "Pause", true)}
@@ -186,6 +184,25 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
                 }
             })
             .collect_view();
+        let trending = h.campaign_trending.as_ref().map(|(c, week)| {
+            view! {
+                <section class="campaign-card">
+                    <div class="campaign-kicker">"Getting votes this week"</div>
+                    <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                    {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
+                    <div class="campaign-foot dim">
+                        <span>{format!("+{week} this week \u{b7} {} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
+                        <form method="post" action=format!("/atomicdb/campaign/{}/vote/", c.id)>
+                            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                            <input type="hidden" name="back" value="1"/>
+                            <button class="reqbtn">"Vote"</button>
+                        </form>
+                    </div>
+                </section>
+            }
+        });
+        let cards = (!h.campaign_cards.is_empty() || h.campaign_trending.is_some())
+            .then(|| view! { <div class="campaign-cards">{cards}{trending}</div> });
         let progress = h.progress.as_ref().map(|pr| {
             view! {
                 <div class="progress"><div class="pkpis dim">
@@ -221,7 +238,7 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
                 view! {
                     <div class="pkpis dim">
                         {format!(
-                            "Closures by source, last 24h ({} of {} labelled): {} \u{b7} last 7d ({} of {}): {}. Labelling started at deploy: closures older than that carry no source and are counted in none of the shares above.",
+                            "Closures by source, last 24h ({} of {} labelled): {} \u{b7} last 7d ({} of {}): {}. Older closures carry no source and are not counted.",
                             a.stamped_24h, a.total_24h, shares(&a.rows_24h), a.stamped_7d, a.total_7d, shares(&a.rows_7d)
                         )}
                     </div>
