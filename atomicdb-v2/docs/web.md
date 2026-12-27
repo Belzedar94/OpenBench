@@ -730,7 +730,7 @@ other queue doors (`--web-writes`): CSRF, then a session (`format=json`:
 
 | URL | Writer input | Answer |
 |---|---|---|
-| `queue/adopt/` | `Input::BacklogAdopt { backlog, size }` (`size` as Python `int`, 0 when unreadable; 1 to 500, one input per 100) | `/atomicdb/queue/?adopt=<status>&backlog=&n=&dropped=#backlog`, or JSON `{status, adopted, dropped}` (400 `bad-request`, 429 `queue-full` with `Retry-After`) |
+| `queue/adopt/` | `Input::BacklogAdopt { backlog, size }` (`size` as Python `int`, 0 when unreadable; 1 to 10,000, one input per 100, for up to 30 seconds) | `/atomicdb/queue/?adopt=<status>&backlog=&n=&dropped=#backlog`, or JSON `{status, adopted, dropped}` (400 `bad-request`, 429 `queue-full` with `Retry-After`) |
 | `queue/subscribe/` | `BacklogSubscribe { backlog, size }` (no `size`: the backlog's middle one), or `BacklogUnsubscribe` with `action=unsubscribe` | `?sub=<status>&backlog=#backlog`, or JSON `{status}` |
 
 The box (`pages::backlog`) now shows, to a signed-in visitor:
