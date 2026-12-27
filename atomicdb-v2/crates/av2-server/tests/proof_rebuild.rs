@@ -41,8 +41,21 @@ fn wait_installed(slot: &SharedRebuild, svc: &Svc, mut seed: u64) -> u64 {
 /// Root numbers and row count of a table.
 type Summary = (Option<(u64, u64)>, u64);
 
-/// Root numbers and row count of campaign 1, and the same from scratch.
+/// Root numbers and row count of campaign 1, and the same from scratch.  The
+/// writer answers a landing before it brings the table up to it, so the two may
+/// differ for a moment.
 fn compare(svc: &Svc, rules_proofs: &av2_proof::SharedProofs) -> (Summary, Summary) {
+    let t = Instant::now();
+    loop {
+        let (live, fresh) = compare_now(svc, rules_proofs);
+        if live == fresh || t.elapsed() > Duration::from_secs(5) {
+            return (live, fresh);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn compare_now(svc: &Svc, rules_proofs: &av2_proof::SharedProofs) -> (Summary, Summary) {
     let reader = svc.reader();
     let p = rules_proofs.read().unwrap();
     let c = p.campaign(1).unwrap().clone();
