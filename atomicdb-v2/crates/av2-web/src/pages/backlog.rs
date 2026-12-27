@@ -144,7 +144,8 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
     });
     let adopt = signed_in.then(|| {
         let buttons = if b.open > 0 {
-            b.sizes
+            let buttons = b
+                .sizes
                 .iter()
                 .map(|size| {
                     view! {
@@ -156,8 +157,16 @@ fn row(b: &BacklogRow, signed_in: bool, sub: Option<&BacklogSub>) -> impl IntoVi
                         </form>
                     }
                 })
-                .collect_view()
-                .into_any()
+                .collect_view();
+            let any = view! {
+                <form method="post" action="/atomicdb/queue/adopt/">
+                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                    <input type="hidden" name="backlog" value=b.name.clone()/>
+                    <input type="number" name="size" min="1" max=ADOPT_WAITING_MAX.to_string() required=true placeholder="amount" aria-label="Amount to adopt" style="width:6em"/>" "
+                    <button type="submit" title="Queue this many of these searches as your own requests">"Adopt"</button>
+                </form>
+            };
+            view! { {buttons}{any} }.into_any()
         } else if b.adopted > 0 {
             view! { <span class="dim">"all adopted"</span> }.into_any()
         } else {

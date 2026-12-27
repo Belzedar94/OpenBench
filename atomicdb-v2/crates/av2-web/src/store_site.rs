@@ -1215,6 +1215,7 @@ impl SiteRead for StoreSite {
                     held: raw.held_moves.get(&m.uci).copied(),
                     borrowed: m.borrowed,
                     claim: r.claim.clone(),
+                    shallow: false,
                     repetition: m.repetition,
                     blocked: r.blocked,
                     returns: m.returns,

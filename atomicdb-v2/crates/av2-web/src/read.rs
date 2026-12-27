@@ -152,7 +152,7 @@ impl PositionView {
 
 /// The score of one engine line (a `multipv` info string) for the side to
 /// move, in centipawns; a mate counts beyond every eval, the shorter the more.
-fn line_score(raw: &str) -> Option<i64> {
+pub fn line_score(raw: &str) -> Option<i64> {
     let mut words = raw.split(" score ").nth(1)?.split(' ');
     let kind = words.next()?;
     let n: i64 = words.next()?.parse().ok()?;
@@ -236,6 +236,9 @@ pub struct ChildRow {
     pub borrowed: bool,
     /// v1 `claim`: an unconfirmed claim shown in italics.
     pub claim: Option<String>,
+    /// The number comes from a very short last search here; the page sets it.
+    #[serde(default)]
+    pub shallow: bool,
     pub repetition: bool,
     /// v1 `blocked`: the move repeats a position of the route.
     pub blocked: bool,

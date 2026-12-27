@@ -809,11 +809,36 @@ async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Resp
     let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
     let backlog = f.get("backlog").cloned().unwrap_or_default();
     let size = f.get("size").and_then(|v| py_int(v)).unwrap_or(0);
-    let (status, adopted, dropped) = match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size }) {
-        Ok(QueueAnswer::Adopted { status, adopted, dropped }) => (status, adopted, dropped),
-        Ok(other) => (status_word(&other), 0, 0),
-        Err(e) => return busy(e),
-    };
+    // Any amount (seaside_cliff, 27-Dec-2026), at most 100 per step of the
+    // writer, so that other work gets its turn in between.
+    let (mut status, mut adopted, mut dropped) = ("bad-request".to_string(), 0, 0);
+    let mut left = if size > i64::from(crate::pages::backlog::ADOPT_WAITING_MAX) { 0 } else { size };
+    while left > 0 {
+        let step = left.min(100);
+        left -= step;
+        match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size: step }) {
+            Ok(QueueAnswer::Adopted { status: s, adopted: a, dropped: d }) => {
+                dropped += d;
+                if s != "adopted" {
+                    // What came before stands; the refusal only ends it.
+                    if adopted == 0 {
+                        status = s;
+                    }
+                    break;
+                }
+                status = s;
+                adopted += a;
+            }
+            Ok(other) => {
+                if adopted == 0 {
+                    status = status_word(&other);
+                }
+                break;
+            }
+            Err(e) if adopted == 0 => return busy(e),
+            Err(_) => break,
+        }
+    }
     if wants_json {
         let code = match status.as_str() {
             "bad-request" => StatusCode::BAD_REQUEST,
@@ -2193,6 +2218,16 @@ mod tests {
         let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=x&size=ten&format=json"), &ok).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(text(r).await, r#"{"adopted":0,"dropped":0,"status":"bad-request"}"#);
+        // A large amount goes to the writer in steps of at most 100.
+        let before = w.log.lock().unwrap().len();
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=250"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?adopt=adopted&backlog=shallow&n=75&dropped=6#backlog");
+        let steps: Vec<String> = w.log.lock().unwrap()[before..].to_vec();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert!(steps[0].contains("size: 100 }") && steps[2].contains("size: 50 }"), "{steps:?}");
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=501&format=json"), &ok)
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.
         let r = post_form(&app, "/atomicdb/queue/subscribe/", &format!("csrfmiddlewaretoken={tok}&backlog=deep-wins"), &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/?sub=subscribed&backlog=deep-wins#backlog");

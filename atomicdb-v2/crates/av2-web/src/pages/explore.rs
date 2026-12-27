@@ -181,7 +181,10 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
         (None, Some(s)) => {
             let ev = view! { <span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span> };
             match &r.claim {
-                Some(c) => view! { <em class="dim eval-claim" style="font-style:italic" title=c.clone()>{ev}</em> }.into_any(),
+                Some(c) => {
+                    view! { <em class="dim eval-claim" style="font-style:italic" title=c.clone()>{r.shallow.then_some("~")}{ev}</em> }
+                        .into_any()
+                }
                 None => ev.into_any(),
             }
         }
@@ -204,6 +207,28 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
     });
     let line_chip = has_value.then(|| line_chip(r)).flatten();
     view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{wdl}</td> }
+}
+
+/// A search that ended below this many nodes says little of the moves it did
+/// not solve: it stopped at a mate (midbored, 27-Dec-2026).
+const SHALLOW_NODES: u64 = 1_000_000;
+
+/// Marks the row whose number comes from a line of a very short last search.
+fn mark_shallow(mut r: ChildRow, lines: &[crate::read::RawLine]) -> ChildRow {
+    let Some(claim) = r.claim.clone() else { return r };
+    let number = |raw: &str, word: &str| raw.split(' ').skip_while(|w| *w != word).nth(1).and_then(|n| n.parse::<u64>().ok());
+    let line = lines.iter().filter(|l| !l.prior).map(|l| l.raw.as_str()).find(|raw| {
+        raw.split(" pv ").nth(1).and_then(|pv| pv.split(' ').next()) == Some(r.uci.as_str())
+            && crate::read::line_score(raw) == r.score.map(i64::from)
+    });
+    if let Some(raw) = line
+        && let (Some(nodes), Some(depth)) = (number(raw, "nodes"), number(raw, "depth"))
+        && nodes < SHALLOW_NODES
+    {
+        r.shallow = true;
+        r.claim = Some(format!("a rough guess: the search that gave it ended after only {nodes} nodes, at depth {depth}. {claim}"));
+    }
+    r
 }
 
 /// What the "leftover" mark of a move says.
@@ -647,7 +672,7 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
         None => view! { "All replies known lose." }.into_any(),
     };
     Some(view! {
-        <p class="dim held-note" style="font-size:.8rem;margin:.45rem 0">
+        <p class="dim held-note under-text" style="font-size:.8rem;margin:.45rem 0">
             "The eval stays at "{p.score.map(ev)}" because "{missing}" no eval yet. "{best}" "
             <a href="/atomicdb/docs/backing/#held">"Why?"</a>
         </p>
@@ -971,7 +996,13 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
-        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref())).collect_view();
+        let tree = e
+            .rows
+            .iter()
+            .cloned()
+            .map(|r| mark_shallow(r, &p.analysis))
+            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref()))
+            .collect_view();
         let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks, stm, p.limit.as_ref())).collect_view();
         view! { {tree}{off} }.into_any()
     };
@@ -1072,6 +1103,22 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
 #[cfg(test)]
 mod row_chip_tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_a_very_short_search_wears_a_tilde() {
+        let raw = |nodes: u64| crate::read::RawLine {
+            raw: format!("info depth 4 seldepth 6 multipv 2 score cp 872 nodes {nodes} nps 1 pv d6c6 c2c4"),
+            prior: false,
+        };
+        let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
+        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None).to_html().replace("<!>", "");
+        let short = html(mark_shallow(row.clone(), &[raw(1853)]));
+        assert!(short.contains(">~<span data-cp=\"872\"") && short.contains("only 1853 nodes, at depth 4. from engine line 2"), "{short}");
+        assert!(!html(mark_shallow(row.clone(), &[raw(128_000_000)])).contains('~'));
+        // Another search's number, or a move searched itself, stays as it was.
+        assert!(!mark_shallow(ChildRow { score: Some(900), ..row.clone() }, &[raw(1853)]).shallow);
+        assert!(!mark_shallow(ChildRow { claim: None, ..row }, &[raw(1853)]).shallow);
+    }
 
     /// v1 `ReturningLineChipTests` / `_with_pending_marks` markup: the
     /// returning chip says where the line comes back and who leaves it; an
