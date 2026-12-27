@@ -232,6 +232,12 @@ impl<G: GraphRead + ?Sized> ProofGraph for ByKey<'_, G> {
     fn reply_fallback_cp(&self, id: PosId) -> Option<i32> {
         ProofGraph::reply_fallback_cp(self.0, id)
     }
+    fn pieces(&self, id: PosId) -> Option<u32> {
+        ProofGraph::pieces(self.0, id)
+    }
+    fn pieces_after(&self, parent: PosId, e: &Edge) -> Option<u32> {
+        ProofGraph::pieces_after(self.0, parent, e)
+    }
     fn out_edges(&self, id: PosId, out: &mut Vec<Edge>) {
         ProofGraph::out_edges(self.0, id, out)
     }

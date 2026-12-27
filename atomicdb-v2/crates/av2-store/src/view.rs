@@ -284,6 +284,9 @@ impl GraphRead for View<'_> {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.blob_at(r)
     }
+    fn packed(&self, id: PosId) -> PackedFen {
+        self.packed_fen(id.0)
+    }
     fn plain_evals(&self) -> bool {
         self.shown.is_some()
     }
