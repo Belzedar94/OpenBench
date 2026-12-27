@@ -242,8 +242,14 @@ pub struct PipelineRules {
     /// The proof calls of each batch computed and not yet committed, oldest
     /// first, with the batch's logical time.
     /// Per uncommitted batch: its proof calls, its time, and the positions
-    /// whose display-only entropy inputs it changed (`entropy_touch`).
-    pending: VecDeque<(Vec<Vec<PosId>>, Ms, Vec<PosId>)>,
+    /// whose display-only entropy inputs it changed (`entropy_touch`), and
+    /// the searches the bell tells about.
+    pending: VecDeque<(Vec<Vec<PosId>>, Ms, Vec<PosId>, Vec<crate::bell::Finished>)>,
+    /// The searches of the batch being computed, for the bell.
+    finished: Vec<crate::bell::Finished>,
+    /// Where the pages show other evals than the stored ones: who tells what
+    /// a search changed (`bell.rs`).  Without it the writer does.
+    pub bell: Option<Arc<crate::bell::Bell>>,
     /// Called after each commit with the queue and the batch's sequence
     /// number: how the website gets its read copy of the queue (av2-web,
     /// `docs/web.md` `Running inside av2-server`).  Outside the batch:
@@ -325,6 +331,8 @@ impl PipelineRules {
             queue,
             proofs,
             pending: VecDeque::new(),
+            finished: Vec::new(),
+            bell: None,
             publish: None,
             tables: None,
             people: Default::default(),
@@ -781,11 +789,11 @@ impl PipelineRules {
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PipelineOutput, RulesError> {
         // What the search changes on its position, for the bell.
-        let value = |g: &dyn GraphWrite| {
-            let c = g.core(p.pos);
-            av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from))
-        };
-        let news = p.task.filter(|_| p.attribution.source == ClosureSource::User && g.core(p.pos).is_open()).map(|t| (t, value(&*g)));
+        let old = g.core(p.pos);
+        let news = p.task.filter(|_| p.attribution.source == ClosureSource::User && old.is_open()).map(|task| {
+            let before = self.bell.as_ref().map_or_else(|| crate::bell::value(&old), |b| b.shown(p.pos, old));
+            crate::bell::Finished { task, pos: p.pos, before }
+        });
         // Stage (a): the landing, with the closure doors (`av2-closure`)
         // reporting their closures through a climb environment of their own.
         let mut rec_a = Recorder::default();
@@ -900,9 +908,14 @@ impl PipelineRules {
             self.queue_apply(g, &av2_queue::Input::Cascade { now, pos, open_before }, facts);
             self.queue_apply(g, &av2_queue::Input::LandingArms { now, pos, parents, interior: Some(interior_a) }, facts);
         }
-        if let Some((task, before)) = news {
-            let status = g.core(p.pos).status().v1().to_string();
-            facts.push(Meta::new(now, MetaOp::AnalysisNews { task, before, after: value(&*g), status }).to_fact());
+        if let Some(f) = news {
+            let c = g.core(p.pos);
+            if self.bell.is_some() && c.is_open() {
+                self.finished.push(f);
+            } else {
+                let (after, status) = (crate::bell::value(&c), c.status().v1().to_string());
+                facts.push(Meta::new(now, MetaOp::AnalysisNews { task: f.task, before: f.before, after, status }).to_fact());
+            }
         }
         // The positions of the best line (`av2_landing::line`), below the
         // position the operator chose: the preparer put the line here.
@@ -1406,7 +1419,7 @@ impl Rules for PipelineRules {
         // The frame's clock, for the projection's stamps (kind 14).
         facts.extend(crate::projection::clock_fact(now));
         let touched = std::mem::take(&mut touch.touched);
-        self.pending.push_back((calls, now, touched));
+        self.pending.push_back((calls, now, touched, std::mem::take(&mut self.finished)));
         Ok(out)
     }
 
@@ -1414,7 +1427,10 @@ impl Rules for PipelineRules {
         if let Some(publish) = self.publish.as_mut() {
             publish(&self.queue, seq);
         }
-        let Some((calls, now, touched)) = self.pending.pop_front() else { return };
+        let Some((calls, now, touched, finished)) = self.pending.pop_front() else { return };
+        if let Some(b) = &self.bell {
+            b.committed(seq, finished);
+        }
         if !calls.is_empty() || !touched.is_empty() {
             let mut p = self.proofs.write().unwrap();
             p.after_batch(committed, &calls, seq, now as f64 / 1000.0);

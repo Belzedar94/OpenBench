@@ -12,6 +12,7 @@
 pub mod alice;
 #[cfg(feature = "api")]
 pub mod api;
+pub mod bell;
 pub mod campaign_rotation;
 pub mod door;
 pub mod entropy_touch;

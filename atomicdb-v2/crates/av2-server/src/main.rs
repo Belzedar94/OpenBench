@@ -293,6 +293,11 @@ fn main() {
         // AUTO/FILL leases.  `--no-selector` leaves both off.
         let selector_on = !flag("--no-selector");
         rules.selector = selector_on;
+        #[cfg(any(feature = "web", feature = "api"))]
+        {
+            rules.bell = shown_evals().map(|s| Arc::new(av2_server::bell::Bell::new(s)));
+        }
+        let bell = rules.bell.clone();
         // The "improve distance" request (owner, 1-Dec-2026), off by default.
         rules.improve_distance = flag("--improve-distance") || std::env::var("AV2_IMPROVE_DISTANCE").is_ok_and(|v| v == "1");
         if rules.improve_distance {
@@ -428,6 +433,7 @@ fn main() {
         });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs.clone(), people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
+        let _bell = bell.map(|b| start_bell(&svc, b));
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
         #[cfg(feature = "api")]
@@ -592,6 +598,21 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
     let clock = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
     eprintln!("av2-server: rotating the community campaign every {} s", every.as_secs());
     spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
+}
+
+/// The bell's news in the evals the pages show (`bell.rs`).
+fn start_bell(
+    svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
+    bell: Arc<av2_server::bell::Bell>,
+) -> std::thread::JoinHandle<()> {
+    let weak = Arc::downgrade(svc);
+    let submit = Box::new(move |i| {
+        if let Some(s) = weak.upgrade() {
+            drop(s.submit(PipelineInput::People(Box::new(i))));
+        }
+    });
+    let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    av2_server::bell::spawn(bell, svc.reader(), submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
 }
 
 /// The mate length tables of `AV2_DTM_DIR`, opened once; the rules then take
