@@ -191,7 +191,7 @@ impl QueueState {
                     let cp = env.pos(child);
                     let budget =
                         server_picked_budget(DN_REPAIR_SEED_NODES.max(budget_for(&cp)), None, Some(&cp), self.config.interior_deep_rungs);
-                    let mpv = multipv_for(cp.visits, Some(budget), false, None);
+                    let mpv = analysis_multipv(cp.white_to_move, cp.visits, Some(budget), None);
                     if self.fill_child(child, budget, mpv, ARM_DN, now, env) {
                         made += 1;
                         any = true;
