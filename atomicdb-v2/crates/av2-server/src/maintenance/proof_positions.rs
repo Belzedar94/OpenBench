@@ -39,6 +39,10 @@ pub const EVENT: &str = "PROOF_POSITIONS";
 /// server must not start for ever.
 pub const STARTED: &str = "PROOF_POSITIONS_STARTED";
 pub const TRIES: i64 = 5;
+/// In every receipt.  One without it is from 27-Dec-2026, when a read that ran
+/// twice shifted the list of positions the tree has: those proofs are written
+/// again.
+const LIST: (&str, i64) = ("list", 2);
 /// Keys looked up per read of the tree.
 const LOOK: usize = 2_000;
 
@@ -137,6 +141,7 @@ pub fn rows(l: &Listing, tables: bool) -> Result<Vec<ProofRow>, String> {
 /// last row, the winner's moves and the reply with the longest mate, one the
 /// tree has where two are as long.  A move to a row left out is dropped.
 pub fn keep(rows: Vec<ProofRow>, here: &[bool]) -> Vec<ProofRow> {
+    assert_eq!(rows.len(), here.len(), "one answer a row");
     let mut kept = here.to_vec();
     let mut line = rows.len().checked_sub(1);
     while let Some(i) = line {
@@ -188,7 +193,12 @@ impl ProofPositions {
     pub fn run(&self, ctx: &Ctx) -> Result<String, String> {
         let Some(log) = ctx.host.log() else { return Ok("no event log".into()) };
         let now = ctx.host.now_ms();
-        let mut done: HashSet<u64> = log.since(EVENT, None, 0, now)?.iter().filter_map(|e| blob_of(&e.payload)).collect();
+        let mut done: HashSet<u64> = log
+            .since(EVENT, None, 0, now)?
+            .iter()
+            .filter(|e| e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1))
+            .filter_map(|e| blob_of(&e.payload))
+            .collect();
         let waiting: Vec<_> = log
             .since("PROVARI_ACCEPTED", None, 0, now)?
             .into_iter()
@@ -230,6 +240,7 @@ impl ProofPositions {
             };
             written += 1;
             receipt["proof_blob"] = json!(blob);
+            receipt[LIST.0] = json!(LIST.1);
             receipt["accepted"] = json!(e.id);
             receipt["key"] = e.payload.get("key").cloned().unwrap_or(Value::Null);
             receipt["seconds"] = json!((t.elapsed().as_secs_f64() * 10.0).round() / 10.0);
@@ -276,18 +287,23 @@ impl ProofPositions {
             if ctx.stopping() {
                 return Err(Stop::Now("stopping".into()));
             }
-            read(ctx.host, |g| {
+            // Lists of its own for each run: a read can run again.
+            let (found, bad) = read(ctx.host, |g| {
+                let (mut found, mut bad) = (Vec::with_capacity(part.len()), Vec::new());
                 for r in part {
                     let id = g.lookup(&r.new.key.fingerprint());
-                    here.push(id.is_some());
+                    found.push(id.is_some());
                     if let Some(p) = id {
                         let c = g.core(p);
                         if !c.is_open() && c.status() != win && is_verified(&c) {
-                            against.push(super::hex_of(g, p));
+                            bad.push(super::hex_of(g, p));
                         }
                     }
                 }
+                (found, bad)
             });
+            here.extend(found);
+            against.extend(bad);
         }
         if !against.is_empty() {
             return Err(Stop::Never(json!({"error": "the tree has another proven result", "conflicts": against.len(),
