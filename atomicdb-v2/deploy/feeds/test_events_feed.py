@@ -31,8 +31,8 @@ class OpeningRecords(unittest.TestCase):
         return sealed, out
 
     def test_the_first_run_only_seals(self):
-        self.assertEqual(self.runs(385), ({'1.e4': {'best': 385, 'at': '2026-12-10', 'last': 385}},
-                                          [[]]))
+        self.assertEqual(self.runs(385), ({'1.e4': {'best': 385, 'at': '2026-12-10', 'low': 385,
+                                                    'low_at': '2026-12-10', 'last': 385}}, [[]]))
 
     def test_a_record_needs_two_runs_and_a_quarter_of_a_pawn(self):
         _, out = self.runs(385, 409, 409, 410, 415, 415)
@@ -46,6 +46,29 @@ class OpeningRecords(unittest.TestCase):
     def test_the_best_stays_after_a_fall(self):
         _, out = self.runs(400, 450, 450, 100, 440, 440, 480, 480)
         self.assertEqual(out, [[], [], [(450, 400)], [], [], [], [], [(480, 450)]])
+
+    def test_an_opening_good_for_black_has_its_record_downwards(self):
+        _, out = self.runs(-500, -550, -545, -520, -400, -400, -600, -600)
+        self.assertEqual(out, [[], [], [(-545, -500)], [], [], [], [], [(-600, -545)]])
+
+    def test_a_spike_for_black_is_not_a_record(self):
+        self.assertEqual(self.runs(-500, -900, -490, -900, -490)[1], [[]] * 5)
+
+    def test_going_down_is_no_record_while_white_stands_better(self):
+        self.assertEqual(self.runs(900, 500, 500, 100, 100)[1], [[]] * 5)
+
+    def test_an_opening_that_changes_sides(self):
+        _, out = self.runs(-60, -30, -30, 40, 40, -90, -90)
+        self.assertEqual(out, [[], [], [], [], [(40, -30)], [], [(-90, -60)]])
+
+    def test_a_record_from_before_has_no_lowest_value(self):
+        sealed = {'1.g4': {'best': -748, 'at': '2026-12-27', 'last': -790}}
+        sealed, rose = opening_records({'1.g4': (-800, 'k')}, sealed, '2026-12-28')
+        self.assertEqual(rose, [])
+        sealed, rose = opening_records({'1.g4': (-820, 'k')}, sealed, '2026-12-28')
+        self.assertEqual(rose, [])
+        _, rose = opening_records({'1.g4': (-830, 'k')}, sealed, '2026-12-28')
+        self.assertEqual(rose, [('1.g4', -820, -790, '2026-12-27', 'k')])
 
     def test_an_opening_that_is_missing_keeps_its_record(self):
         sealed = {'1.e4': {'best': 385, 'last': 385}}

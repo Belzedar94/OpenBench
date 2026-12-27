@@ -39,7 +39,8 @@ NODE_GOAL_STEP = 100 * 10 ** 12
 CLUB_FLOOR = 10 ** 12
 
 # Openings whose records are announced (seaside_cliff, 24-Dec-2026).  A
-# record is the best eval for White and counts from
+# record is the best eval for the side that stands better: the highest one
+# above 0, the lowest one below it (27-Dec-2026).  It counts from
 # the first run on.  1.Nf3, 1.Nh3 and 1.e3 are left out: the start position's
 # record (section 1b) and the replies followed here cover them.
 # The evals before the rules of 23-Dec-2026 do not compare.
@@ -266,27 +267,36 @@ def renamed(sealed):
 
 
 def opening_records(values, sealed, today):
-    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'last'}}``,
-    ``at`` the day of the best; ``rose`` is ``[(name, value, old best, its day,
-    key)]``.
+    """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'low',
+    'low_at', 'last'}}``, the highest and the lowest value with their days;
+    ``rose`` is ``[(name, value, old record, its day, key)]``.
 
     An opening is sealed at its value the first time it is seen.  After that a
     value counts once two runs in a row (15 minutes apart) are at least
-    OPENING_STEP above the best: the lower one of the two is the new best, so
-    an eval that jumps up and falls back is not a record.
+    OPENING_STEP past the record: the nearer one of the two is the new one, so
+    an eval that jumps and comes back is not a record.  A highest value is
+    announced above 0 only, and a lowest one below 0 only.
     """
     new, rose = dict(sealed), []
     for name, (value, key) in values.items():
         was = sealed.get(name)
         if was is None:
-            new[name] = {'best': value, 'at': today, 'last': value}
+            new[name] = {'best': value, 'at': today, 'low': value,
+                         'low_at': today, 'last': value}
             continue
-        held = min(value, was['last'])
-        best, at = was['best'], was.get('at', OPENINGS_FROM)
-        if held >= best + OPENING_STEP:
-            rose.append((name, held, best, at, key))
-            best, at = held, today
-        new[name] = {'best': best, 'at': at, 'last': value}
+        row, since = {'last': value}, was.get('at', OPENINGS_FROM)
+        # A record from before 27-Dec-2026 has no lowest value.
+        low = was.get('low', min(was['best'], was['last']))
+        for side, field, day, old, at in (
+                (1, 'best', 'at', was['best'], since),
+                (-1, 'low', 'low_at', low, was.get('low_at', since))):
+            held = min(side * value, side * was['last'])
+            if held >= side * old + OPENING_STEP:
+                if held > 0:
+                    rose.append((name, side * held, old, at, key))
+                old, at = side * held, today
+            row[field], row[day] = old, at
+        new[name] = row
     return new, rose
 
 
@@ -426,8 +436,10 @@ def main():
                  '\n'.join(lines))
             budget -= 1
         else:
-            for name, _, old, at, _ in rose:   # the next run announces them
-                sealed[name].update(best=old, at=at)
+            for name, value, old, at, _ in rose:  # the next run announces them
+                field, day = (('best', 'at') if value > 0
+                              else ('low', 'low_at'))
+                sealed[name].update({field: old, day: at})
         state['openings'] = sealed
     except Exception as exc:
         print('aperturas: error %r' % (exc,))
