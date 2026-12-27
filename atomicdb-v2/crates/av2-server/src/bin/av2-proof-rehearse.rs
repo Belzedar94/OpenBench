@@ -296,6 +296,17 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
         }
         picked.sort_unstable();
         picked.dedup();
+        // The position before each one picked, the lowest key where several are.
+        let mut before: HashMap<u32, usize> = picked.iter().map(|i| (*i, usize::MAX)).collect();
+        for (j, r) in rows.iter().enumerate() {
+            for (_, k) in &r.next {
+                if let Some(b) = before.get_mut(k)
+                    && (*b == usize::MAX || r.new.key.fingerprint() < rows[*b].new.key.fingerprint())
+                {
+                    *b = j;
+                }
+            }
+        }
         let (mut stamp, mut stack) = (vec![u32::MAX; rows.len()], Vec::new());
         for i in picked {
             let r = &rows[i as usize];
@@ -339,7 +350,7 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
             let core = g.lookup(&r.new.key.fingerprint()).map(|p| (g.core(p), g.ext(p).map_or(0, |e| e.visits)));
             println!(
                 "{}",
-                json!({"kids": kids, "proof": blob, "fen": r.new.fen, "winner": if white { "white" } else { "black" }, "ends": ends, "positions": seen,
+                json!({"parent": rows.get(before[&i]).map(|r| &r.new.fen), "kids": kids, "proof": blob, "fen": r.new.fen, "winner": if white { "white" } else { "black" }, "ends": ends, "positions": seen,
                     "tree_leaves": leaves[i as usize], "mate_plies": r.mate, "root": i as usize + 1 == rows.len(),
                     "eval": core.and_then(|c| c.0.eval()), "visits": core.map(|c| c.1), "open": core.map(|c| c.0.is_open())})
             );
