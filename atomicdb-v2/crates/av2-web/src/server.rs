@@ -1102,12 +1102,13 @@ async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap,
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]))
 }
 
-async fn contributors(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::contributors::render(s.site.leaderboard()), StatusCode::OK)
+async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let since = r.query.get("since").map(String::as_str).unwrap_or("");
+        (pages::contributors::render(s.site.leaderboard(), since), StatusCode::OK)
     }
     let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
 async fn map(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -1966,6 +1967,7 @@ mod tests {
             ("/atomicdb/roots/?sort=-now", "Named openings"),
             ("/atomicdb/queue/", "nodes searched in the last hour"),
             ("/atomicdb/contributors/", "lb-medal first"),
+            ("/atomicdb/contributors/?since=all", "lb-medal first"),
             ("/atomicdb/map/", "id=\"conquest-map\""),
             ("/atomicdb/", "Now analyzing"),
         ] {

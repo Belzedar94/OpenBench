@@ -710,9 +710,11 @@ fn queries_port_the_contributor_numbers() {
     assert_eq!(f.users_24h["bob"].nodes, 3_000);
     assert_eq!(f.nodes_24h, 4_200);
     let boards = r.leaderboard(now, 10, None, true).unwrap();
-    assert_eq!(boards.len(), 3);
-    assert_eq!(boards[2].rows[0].name, "bob");
-    assert_eq!(boards[2].unclaimed, 500);
+    assert_eq!(boards.iter().map(|b| b.window).collect::<Vec<_>>(), ["Today (UTC)", "Last 24 hours", "Last 7 days", "All time"]);
+    // Everything here is at most three days old.
+    for b in &boards[2..] {
+        assert_eq!((b.rows[0].name.as_str(), b.fleet_nodes, b.unclaimed), ("bob", 3_000_004_200, 500), "{}", b.window);
+    }
     let me = r.contributor("bob", now, false).unwrap();
     assert_eq!(me.nodes_all, 3_000_003_500); // box#1 + shared (its pings)
     // The fleet totals the profile's per-worker shares are taken against.

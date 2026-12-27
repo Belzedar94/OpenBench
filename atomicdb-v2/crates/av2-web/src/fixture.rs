@@ -420,7 +420,7 @@ impl SiteRead for FixtureSite {
 
     fn leaderboard(&self) -> Leaderboard {
         let pick = |w: &str| self.site.boards.iter().find(|b| b.window.starts_with(w)).map(|b| b.rows.clone()).unwrap_or_default();
-        Leaderboard { today: pick("Today"), last_24h: pick("Last 24"), all_time: pick("All time") }
+        Leaderboard { last_24h: pick("Last 24"), week: pick("Last 24"), all_time: pick("All time") }
     }
 
     fn workers(&self) -> WorkersView {

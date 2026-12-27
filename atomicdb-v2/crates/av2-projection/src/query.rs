@@ -110,9 +110,12 @@ pub struct Fleet {
     pub users_all: HashMap<String, Totals>,
     pub users_24h: HashMap<String, Totals>,
     pub users_today: HashMap<String, Totals>,
+    /// The last seven days: today (UTC) and the six before.
+    pub users_week: HashMap<String, Totals>,
     pub nodes_all: u64,
     pub nodes_24h: u64,
     pub nodes_today: u64,
+    pub nodes_week: u64,
     pub measured_at: i64,
 }
 
@@ -130,7 +133,7 @@ pub struct Standing {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Board {
-    /// `Today (UTC)`, `Last 24 hours`, `All time`.
+    /// `Today (UTC)`, `Last 24 hours`, `Last 7 days`, `All time`.
     pub window: &'static str,
     pub empty: &'static str,
     pub rows: Vec<Standing>,
@@ -2076,6 +2079,22 @@ fn fleet(c: &Connection, now_ms: i64) -> Result<Fleet> {
             }
         }
     }
+    // The week, from the totals kept per day.
+    let mut st = c.prepare_cached(
+        "SELECT machine, delivered_by, SUM(nodes), SUM(tasks) FROM contrib_day WHERE day >= ?1 GROUP BY machine, delivered_by",
+    )?;
+    let rows = st.query_map([midnight / DAY_MS - 6], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    })?;
+    for row in rows {
+        let (machine, delivered, nodes, tasks) = row?;
+        let (nodes, tasks) = (nodes.max(0) as u64, tasks.max(0) as u64);
+        f.nodes_week += nodes;
+        let user = if delivered.is_empty() { owner.get(&machine).cloned() } else { Some(delivered) };
+        if let Some(u) = &user {
+            fold(&mut f.users_week, u, nodes, tasks);
+        }
+    }
     f.nodes_all = f.machines_all.values().map(|m| m.nodes).sum();
     f.nodes_24h = f.machines_24h.values().map(|m| m.nodes).sum();
     Ok(f)
@@ -2127,6 +2146,9 @@ pub fn leaderboard_of(f: &Fleet, now_ms: i64, limit: usize, all_time_limit: Opti
         out.push(board("Today (UTC)", "No worker has searched anything since 00:00 UTC.", users, nodes, limit));
     }
     out.push(board("Last 24 hours", "No worker has searched anything in the last 24 hours.", &f.users_24h, f.nodes_24h, limit));
+    if with_today {
+        out.push(board("Last 7 days", "No worker has searched anything this week.", &f.users_week, f.nodes_week, limit));
+    }
     out.push(board("All time", "No worker has searched anything yet.", &f.users_all, f.nodes_all, all_time_limit.unwrap_or(limit)));
     out
 }

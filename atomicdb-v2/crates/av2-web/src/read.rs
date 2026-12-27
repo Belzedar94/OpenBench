@@ -603,8 +603,8 @@ pub struct ContributorRow {
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Leaderboard {
-    pub today: Vec<ContributorRow>,
     pub last_24h: Vec<ContributorRow>,
+    pub week: Vec<ContributorRow>,
     pub all_time: Vec<ContributorRow>,
 }
 

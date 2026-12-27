@@ -1476,15 +1476,15 @@ impl SiteRead for StoreSite {
     }
 
     /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`,
-    /// today included); the fixture without one.  Every board gets up to
-    /// 500 rows (v1 cut today and the last 24 hours at ten): the page shows
+    /// the week included); the fixture without one.  Every board gets up to
+    /// 500 rows (v1 cut the last 24 hours at ten): the page shows
     /// ten and folds the rest behind "Show N more".
     fn leaderboard(&self) -> Leaderboard {
         use av2_projection::query::FULL_LEADERBOARD_ROWS;
         match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), FULL_LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
             Some(Ok(b)) => Leaderboard {
-                today: board_rows(&b, "Today (UTC)"),
                 last_24h: board_rows(&b, "Last 24 hours"),
+                week: board_rows(&b, "Last 7 days"),
                 all_time: board_rows(&b, "All time"),
             },
             _ => self.rest(|f| f.leaderboard()),
@@ -2316,7 +2316,7 @@ mod tests {
         let site = StoreSite::new(s.reader(), None, None).with_fixture(FixtureSite::load().unwrap()).with_meta(meta).inline_snapshots();
         // The fixture has boards and club members; the empty projection none.
         let lb = site.leaderboard();
-        assert!(lb.today.is_empty() && lb.last_24h.is_empty() && lb.all_time.is_empty());
+        assert!(lb.last_24h.is_empty() && lb.week.is_empty() && lb.all_time.is_empty());
         let clubs = site.clubs();
         assert_eq!(clubs.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(), ["100t", "10t", "1t", "100b", "10b", "1b"]);
         assert!(clubs.iter().all(|c| c.members.is_empty()));
