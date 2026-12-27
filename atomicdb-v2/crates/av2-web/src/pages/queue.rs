@@ -86,7 +86,7 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
             let oldest = q.ingest_oldest_seconds.map(|o| format!(", the oldest for {}", ago_text(o))).unwrap_or_default();
             view! { <p class="dim queue-writes"><strong>{q.ingest_pending}</strong>{format!(" finished search{s} waiting to be stored{oldest}: results appear on the site after this delay.")}</p> }.into_any()
         } else {
-            view! { <p class="dim queue-writes">"Finished searches are stored as they arrive."</p> }.into_any()
+            ().into_any()
         };
         let pace = q.pace.as_ref().map(pace_line);
         view! {
