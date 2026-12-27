@@ -121,7 +121,8 @@ An accepted proof also writes some of the positions below its root (jean,
   space;
 - the longest line to the mate, created where the tree lacks it, so that the
   main line can be followed. It ends where the proof does: at a mate in two at
-  most, or at a tablebase win.
+  most, or at a tablebase win. When the tree already knows a shorter mate, this
+  line is not the one shown and is not created.
 
 The other positions are branches below a solved position. They stay in the
 stored proof only, and a move to one of them is not written: a position with
