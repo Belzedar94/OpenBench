@@ -421,8 +421,10 @@ the tree must not reload the page.
     `__hydrateIsland`.
   - The kept v1 behaviours rerun (`atomicdbExploreInit`: tabs, play-a-line,
     FEN copy, row folding), as do notation, eval mode and CSRF fill.
-  - Hovering a link prefetches its JSON after 60 ms, at once on touch, with a
-    cache of 64 entries. A `goto/` link is never prefetched, because it
+  - The first move of the table is loaded 200 ms after a position opens, and
+    hovering a link loads it after 60 ms, at once on touch: 64 answers are
+    kept, for a minute each. An early load sends `X-Early: 1` and leaves the
+    position's notices unread; the click then counts the visit. A `goto/` link is never prefetched, because it
     writes.
   - Back and forward replay through `popstate`.
 - **Cleanup.** The old position's timers stop: the request row compares

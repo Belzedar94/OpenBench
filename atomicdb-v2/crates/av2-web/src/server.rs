@@ -509,7 +509,10 @@ fn mark_visit(s: &AppState, user: &User, key: &str) {
 /// cache entry per account and URL, the anonymous copy stays shared).
 fn explore_req(s: &AppState, h: &HeaderMap, uri: &Uri, q: HashMap<String, String>, key: String, output: Output) -> (Route, Req) {
     let user = account(s, h);
-    if let Some(u) = &user {
+    // A page loaded before the click (explore-nav.js) is not a visit yet.
+    if let Some(u) = &user
+        && !h.contains_key("x-early")
+    {
         mark_visit(s, u, &key);
     }
     let policy = if user.is_some() { Policy::PerAccount } else { Policy::Fresh };
@@ -2256,6 +2259,23 @@ mod tests {
         assert!(text(get(&app, "/atomicdb/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
         assert!(!text(get(&app, "/atomicdb/", &[]).await).await.contains(link));
         assert!(!text(get(&app, "/atomicdb/queue/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
+    }
+
+    /// The explorer loads the best move before anybody clicks it: that marks
+    /// no notice as seen, the click does.
+    #[tokio::test]
+    async fn an_early_load_is_not_a_visit() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let user = Approver.user("mod").unwrap();
+        let key = site.notices(user.id, &user.username, 50).rows.iter().find(|n| !n.seen).expect("an unseen notice").key.clone();
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let uri = format!("/atomicdb/nav/explore/{key}/");
+        get(&app, &uri, &[("cookie", "sessionid=mod"), ("x-early", "1")]).await;
+        assert!(w.log.lock().unwrap().is_empty(), "{:?}", w.log.lock().unwrap());
+        get(&app, &uri, &[("cookie", "sessionid=mod")]).await;
+        assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen"));
     }
 
     #[tokio::test]
