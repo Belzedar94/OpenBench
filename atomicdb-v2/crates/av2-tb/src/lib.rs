@@ -21,6 +21,8 @@
 //! Probing is thread-safe: a `Tablebases` is `Sync` and every probe builds its
 //! own position.
 
+pub mod dtm;
+
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;
 use shakmaty::{CastlingMode, PositionError};
