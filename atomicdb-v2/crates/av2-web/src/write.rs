@@ -103,6 +103,9 @@ pub enum MetaWrite {
     /// `notifications/settings/`: "Discreet requests" (jean_heibig,
     /// 21-Dec-2026).
     Discreet { account: String, discreet: bool },
+    /// `follow/<key>/`: follow the position, or stop (Max, 27-Dec-2026);
+    /// `value` and `status` are the ones shown now.
+    Follow { account: String, key: String, route: String, value: Option<i32>, status: String, on: bool },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }

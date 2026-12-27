@@ -425,6 +425,42 @@ pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePre
     })
 }
 
+/// Is a followed position's change, from what the bell told last to now
+/// (value, status), worth the bell of an account that asked for `least`
+/// centipawns?
+pub fn worth_telling(told: (Option<i32>, &str), now: (Option<i32>, &str), least: u32) -> bool {
+    match (now.1 == "UNKNOWN", told.1 == now.1) {
+        (_, false) => true,
+        (false, true) => false,
+        (true, true) => match (told.0, now.0) {
+            (Some(x), Some(y)) => x.abs_diff(y) >= least.max(1),
+            (None, Some(_)) => true,
+            (_, None) => false,
+        },
+    }
+}
+
+/// A position an account follows (a row of `follow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub key: String,
+    pub route: String,
+    pub since: i64,
+    /// What the page showed then.
+    pub value: Option<i32>,
+    pub status: String,
+}
+
+/// What one account was last told about a position it follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub key: String,
+    pub value: Option<i32>,
+    pub status: String,
+    /// How far the eval has to move for this account, in centipawns.
+    pub least: u32,
+}
+
 /// A notice of the bell (a row of `news`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notice {
@@ -1265,6 +1301,45 @@ impl MetaReader {
                 })?
                 .collect::<Result<_>>()?;
             Ok(Notices { unseen: unseen as u64, rows })
+        })
+    }
+
+    /// The positions the account follows, the latest first.
+    pub fn follows(&self, account: &str) -> Result<Vec<Follow>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, route, since, value, status FROM follow WHERE account = ?1 ORDER BY since DESC, key")?
+                .query_map([account], |r| {
+                    Ok(Follow { key: r.get(0)?, route: r.get(1)?, since: r.get(2)?, value: r.get(3)?, status: r.get(4)? })
+                })?
+                .collect()
+        })
+    }
+
+    pub fn is_following(&self, account: &str, key: &str) -> Result<bool> {
+        self.with(|c| {
+            c.prepare_cached("SELECT EXISTS(SELECT 1 FROM follow WHERE account = ?1 AND key = ?2)")?.query_row([account, key], |r| r.get(0))
+        })
+    }
+
+    /// What every follower was last told, by position.
+    pub fn told(&self) -> Result<Vec<Told>> {
+        self.with(|c| {
+            let mut rows = c
+                .prepare_cached("SELECT key, told_value, told_status, account FROM follow ORDER BY key")?
+                .query_map([], |r| Ok((Told { key: r.get(0)?, value: r.get(1)?, status: r.get(2)?, least: 0 }, r.get::<_, String>(3)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            let mut least: HashMap<String, u32> = HashMap::new();
+            for (t, account) in &mut rows {
+                t.least = match least.get(account) {
+                    Some(l) => *l,
+                    None => {
+                        let l = notice_prefs_of(c, account)?.eval_cp;
+                        least.insert(account.clone(), l);
+                        l
+                    }
+                };
+            }
+            Ok(rows.into_iter().map(|(t, _)| t).collect())
         })
     }
 

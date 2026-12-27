@@ -17,6 +17,81 @@ pub(super) fn md_hm(ts: i64) -> String {
     format!("{} {d:02} {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
 }
 
+/// The two pages of the bell, as tabs.
+fn bell_tabs(following: bool) -> impl IntoView {
+    let tab = |on: bool, href: &'static str, name: &'static str| {
+        view! { <a href=href aria-current=on.then_some("page")>{name}</a> }
+    };
+    view! {
+        <nav class="page-tabs" aria-label="Notifications">
+            {tab(!following, "/atomicdb/notifications/", "Notifications")}
+            {tab(following, "/atomicdb/following/", "Lines I follow")}
+        </nav>
+    }
+}
+
+/// `following/`: every position the account follows, with its small board,
+/// its eval now and how far it moved since (Max, 27-Dec-2026).
+pub fn following(rows: Vec<Followed>, full: bool) -> Page {
+    let body = html(move || {
+        let list = if rows.is_empty() {
+            view! { <p class="dim">"Nothing yet. Open a position and press \u{201c}Follow\u{201d} next to its opening: the bell tells you when its eval jumps or it is solved."</p> }.into_any()
+        } else {
+            view! { <ul class="solved-cards">{rows.iter().map(followed_card).collect_view()}</ul> }.into_any()
+        };
+        let full = full.then(|| view! { <p class="queue-receipt">{format!("You follow {FOLLOW_MAX} lines, the most there can be. Unfollow one first.")}</p> });
+        view! {
+            <h2 style="margin-top:0">"Lines I follow"</h2>
+            {bell_tabs(true)}
+            {full}
+            {list}
+        }
+    });
+    Page { meta: Meta { title: "Lines I follow \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+}
+
+fn followed_card(r: &Followed) -> impl IntoView + use<> {
+    let name = if r.opening.is_empty() { "Position".to_string() } else { r.opening.clone() };
+    let pawns = |v: Option<i32>| v.map_or("no eval yet".to_string(), crate::format::pawns_white);
+    let (now, css) = match r.status {
+        Status::WhiteWin => ("White wins".to_string(), "won"),
+        Status::BlackWin => ("Black wins".to_string(), "lost"),
+        Status::Draw => ("Draw".to_string(), "draw"),
+        Status::Unknown => (pawns(r.value), "open"),
+    };
+    let now = r.mate.map_or_else(|| now.clone(), |m| format!("{now} \u{b7} {}", crate::format::verdict_mate(m)));
+    let since = match (r.status, r.was) {
+        (Status::Unknown, (Some(x), Status::Unknown)) => match r.value.map(|v| v - x) {
+            Some(0) | None => "no change".to_string(),
+            Some(d) => format!("{} since you followed it", crate::format::pawns_white(d)),
+        },
+        (s, (_, was)) if s == was => "already solved when you followed it".to_string(),
+        (_, (v, _)) => format!("was {}", pawns(v)),
+    };
+    let href = if r.play.is_empty() {
+        format!("/atomicdb/explore/{}/", r.key)
+    } else {
+        format!("/atomicdb/explore/{}/?play={}", r.key, crate::format::query_value(&r.play))
+    };
+    view! {
+        <li class="follow-card">
+            <a class="solved-card" href=href title=r.full.clone()>
+                {super::milestones::mini_board(&r.fen)}
+                <span class="solved-name">{name}</span>
+                <span class="dim follow-line">{crate::format::unbroken(&crate::format::last_moves(&r.full, 4))}</span>
+                <span class=format!("solved-result {css}")>{now}</span>
+                <span class="solved-day dim">{since}</span>
+            </a>
+            <form method="post" action=format!("/atomicdb/follow/{}/", r.key)>
+                <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                <input type="hidden" name="on" value="0"/>
+                <input type="hidden" name="back" value="/atomicdb/following/"/>
+                <button type="submit" class="reqbtn ghost" title=format!("You followed it {}", r.since)>"Unfollow"</button>
+            </form>
+        </li>
+    }
+}
+
 pub fn notifications(n: Notices) -> Page {
     let body = html(move || {
         let list = if n.rows.is_empty() {
@@ -48,6 +123,7 @@ pub fn notifications(n: Notices) -> Page {
         };
         view! {
             <h2 style="margin-top:0">"Notifications"</h2>
+            {bell_tabs(false)}
             <p class="dim notif-lede"><a href="/atomicdb/notifications/settings/">"Choose what you get"</a></p>
             {list}
         }

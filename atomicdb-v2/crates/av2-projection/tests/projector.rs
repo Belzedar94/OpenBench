@@ -154,6 +154,51 @@ fn totals_follow_the_completed_rows_including_revival() {
     assert_eq!(k, key(11));
 }
 
+/// Max, 27-Dec-2026: a followed line has one unread notice, which follows
+/// the value; a read one is left alone; own news are not told twice.
+#[test]
+fn the_bell_tells_what_happens_to_a_followed_line() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let follow = |who: &str, on: bool| MetaOp::Follow {
+        account: who.into(),
+        key: key(7),
+        route: "g1f3".into(),
+        value: Some(100),
+        status: "UNKNOWN".into(),
+        on,
+    };
+    let now = |value: Option<i32>, status: &str| MetaOp::FollowNews { key: key(7), value, status: status.into() };
+    let prefs = MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: false };
+    let rows = |p: &Projector| -> Vec<(String, String, Option<i32>, Option<i32>)> {
+        let mut st = p.conn().prepare("SELECT username, kind, before, after FROM news ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let row = |who: &str, kind: &str, before: i32, after: Option<i32>| (who.to_string(), kind.to_string(), Some(before), after);
+    let one = |p: &mut Projector, at: i64, op: MetaOp| apply_all(p, &[vec![meta(T0 + at, op)]]);
+    for op in [prefs, follow("alice", true), follow("dan", true), follow("eve", true), follow("eve", false)] {
+        one(&mut p, 0, op);
+    }
+    one(&mut p, 1, now(Some(150), "UNKNOWN"));
+    assert_eq!(rows(&p), []);
+    one(&mut p, 2, now(Some(220), "UNKNOWN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 100, Some(220))]);
+    // Again: the same notice, from the first value.
+    one(&mut p, 3, now(Some(450), "UNKNOWN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 100, Some(450)), row("dan", "eval", 100, Some(450))]);
+    // Back where it was: nothing to tell any more.
+    one(&mut p, 4, now(Some(110), "UNKNOWN"));
+    assert_eq!(rows(&p), []);
+    one(&mut p, 5, now(Some(500), "UNKNOWN"));
+    one(&mut p, 6, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None });
+    // Solved: a new notice for the account that read the last one.
+    one(&mut p, 7, now(None, "WHITE_WIN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 110, Some(500)), row("dan", "mate", 110, None), row("alice", "mate", 500, None)]);
+    // Following twice keeps the first row, and the same news is told once.
+    one(&mut p, 8, follow("alice", true));
+    one(&mut p, 9, now(None, "WHITE_WIN"));
+    assert_eq!(rows(&p).len(), 3);
+}
+
 /// The rows of `news`: who, kind, key, count.
 fn news(p: &Projector) -> Vec<(String, String, String, i64)> {
     let mut st = p.conn().prepare("SELECT username, kind, key, count FROM news ORDER BY id").unwrap();

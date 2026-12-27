@@ -747,13 +747,26 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   line-height: 1.45;
 }
 
-.bell-all {
-  display: block;
+.bell-foot {
+  display: flex;
+  justify-content: space-between;
   padding: .5rem .8rem;
   border-top: 1px solid var(--border);
   font-size: .78rem;
-  text-align: center;
 }
+
+/* Follow a position: the button next to its opening, and the cards. */
+.name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
+.follow { margin: 0 0 .35rem; }
+.follow .reqbtn { padding: .12rem .55rem; font-size: .8rem; }
+.follow .reqbtn.on { border-color: var(--accent); color: var(--accent); }
+.follow-card { display: flex; flex-direction: column; gap: .4rem; }
+.follow-card .solved-card { height: auto; flex: 1; }
+.follow-card form { margin: 0; }
+.follow-card .reqbtn { width: 100%; padding: .25rem; font-size: .8rem; }
+.follow-line { font-size: .8rem; }
+.solved-result.open { font-weight: 600; }
+.solved-result.open::before { content: none; }
 
 /* Settings: a cog at the end of the identity zone, just left of the theme
    switch, with a panel that hangs from it like the bell's. Hidden without

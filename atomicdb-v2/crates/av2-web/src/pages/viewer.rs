@@ -180,6 +180,24 @@ pub fn proof_box(fen: &str) -> AnyView {
     .into_any()
 }
 
+/// Follow the position, or stop (Max, 27-Dec-2026), next to its opening.
+pub(super) fn follow_button(key: &str, play: &str, back: &str, following: bool) -> impl IntoView + use<> {
+    let (word, title) = if following {
+        ("\u{2605} Following", "Stop following this position")
+    } else {
+        ("\u{2606} Follow", "The bell tells you when its eval jumps or it is solved")
+    };
+    view! {
+        <form class="follow" method="post" action=format!("/atomicdb/follow/{key}/")>
+            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+            <input type="hidden" name="on" value=if following { "0" } else { "1" }/>
+            <input type="hidden" name="play" value=play.to_string()/>
+            <input type="hidden" name="back" value=back.to_string()/>
+            <button type="submit" class=if following { "reqbtn on" } else { "reqbtn" } title=title>{word}</button>
+        </form>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

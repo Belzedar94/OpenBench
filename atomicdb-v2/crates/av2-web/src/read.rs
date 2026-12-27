@@ -933,6 +933,27 @@ impl Default for NoticePrefs {
     }
 }
 
+/// How many positions an account may follow.
+pub const FOLLOW_MAX: usize = 100;
+
+/// A position the account follows (Max, 27-Dec-2026), from White's side.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Followed {
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub fen: String,
+    pub value: Option<i32>,
+    pub status: Status,
+    /// Plies to mate, when it is solved and the length is known.
+    pub mate: Option<u32>,
+    /// The value and status when the account began to follow it.
+    pub was: (Option<i32>, Status),
+    /// Already worded (`3 days ago`).
+    pub since: String,
+}
+
 /// The unseen count stops here ("1000+").
 pub const UNSEEN_CAP: u32 = 1_000;
 
@@ -1345,6 +1366,9 @@ pub struct ViewerExplorer {
     /// 9-Dec-2026): `None` asks for every reply.
     #[serde(default)]
     pub unanalysed: Option<u32>,
+    /// The account follows this position.
+    #[serde(default)]
+    pub following: bool,
 }
 
 /// What a page depends on, for [`SiteRead::page_version`].
@@ -1422,6 +1446,15 @@ pub trait SiteRead: Send + Sync {
     /// signed-in visit asks this, so it words no notice.
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         self.notices(user_id, username, 50).rows.iter().any(|n| n.key == key && !n.seen)
+    }
+    /// The positions `user` follows, the latest first.
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        Vec::new()
+    }
+    /// The value (White's side) and status a position shows; `None` when it
+    /// is not in the tree.
+    fn shown_value(&self, _key: &str) -> Option<(Option<i32>, Status)> {
+        None
     }
     /// The queue page of `user` (empty for the anonymous visitors), or
     /// `None` for an account with no requests.

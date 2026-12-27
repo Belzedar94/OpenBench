@@ -235,7 +235,7 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <label class="acct-check" title="A position you requested is solved: a mate, or a draw"><input type="checkbox" name="n_mate" value="1" checked=s.notices.mate/>
                         " A mate is found"</label>
                     <input type="hidden" name="n_eval" value="0"/>
-                    <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="The eval of a position you requested, before and after the search"><input type="checkbox" name="n_eval" value="1" checked=s.notices.eval/>
+                    <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="The eval of a position you requested, before and after the search. The same number of pawns counts for the lines you follow"><input type="checkbox" name="n_eval" value="1" checked=s.notices.eval/>
                         " The eval moves by at least"</label>" "
                         <input type="number" name="n_eval_by" min="0.1" max="50" step="0.1" inputmode="decimal" aria-label="Pawns"
                             value=pawns(s.notices.eval_cp) style="width:5em"/>" pawns"</div>

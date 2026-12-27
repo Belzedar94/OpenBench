@@ -1237,6 +1237,42 @@ async fn notifications(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Respo
     respond(&s, &h, &uri, &c, started)
 }
 
+/// `following/`: one account's page, as `notifications/`.
+async fn following(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    let started = Instant::now();
+    let Some(user) = identity(&s, &h, &uri).user else {
+        return redirect(StatusCode::FOUND, "/login/?next=/atomicdb/following/");
+    };
+    let page = pages::feeds::following(s.site.follows(&user.username), q.contains_key("full"));
+    let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let c = build(&s, page, 0, StatusCode::OK, &path, Output::Html);
+    respond(&s, &h, &uri, &c, started)
+}
+
+/// `follow/<key>/`: `on=1` follows the position, `on=0` stops; back to `back`.
+async fn follow_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate_login(&s, &h, &body, "/atomicdb/following/") {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let Some((value, status)) = s.site.shown_value(&key) else {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/");
+    };
+    let on = f.get("on").is_some_and(|v| v == "1");
+    if on && s.site.follows(&u.username).len() >= crate::read::FOLLOW_MAX {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/?full=1");
+    }
+    let play = f.get("play").map(String::as_str).unwrap_or_default();
+    let route = s.site.validated_play(&key, play).map(|_| play.to_string()).unwrap_or_default();
+    let status = status.v1().to_string();
+    if let Err(e) = w.meta(MetaWrite::Follow { account: u.username, key, route, value, status, on }) {
+        return busy(e);
+    }
+    let back = f.get("back").filter(|b| b.starts_with("/atomicdb/")).map_or("/atomicdb/following/", String::as_str);
+    redirect(StatusCode::FOUND, back)
+}
+
 /// `sitemap.xml` (v1 `views.sitemap`): the overview pages, the docs and every
 /// named opening present in the tree.
 async fn sitemap(State(s): State<Shared>) -> Response<Body> {
@@ -1579,6 +1615,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
+        .route("/atomicdb/following/", get(following))
         .route("/atomicdb/sitemap.xml", get(sitemap))
         .route("/atomicdb/docs/", get(docs))
         .route("/atomicdb/docs/{slug}/", get(docs))
@@ -1596,6 +1633,7 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/adopt/", post(queue_adopt).get(post_only))
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
+            .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
     } else {
@@ -2320,6 +2358,44 @@ mod tests {
         assert!(w.log.lock().unwrap().is_empty(), "{:?}", w.log.lock().unwrap());
         get(&app, &uri, &[("cookie", "sessionid=mod")]).await;
         assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen"));
+    }
+
+    /// Max, 27-Dec-2026: follow a position from its page, and stop.
+    #[tokio::test]
+    async fn follow_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.follows("x")[0].key.clone();
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/follow/{key}/");
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1&back=%2Fatomicdb%2Froots%2F"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/roots/");
+        let last = w.log.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("Follow { account: \"belzedar\"") && last.contains("on: true"), "{last}");
+        // Another site is no way back.
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=0&back=https%3A%2F%2Fexample.com"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/following/");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("on: false"));
+        // A position that is not in the tree, and a visitor without a session.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &format!("/atomicdb/follow/{}/", "0".repeat(64)), &format!("csrfmiddlewaretoken={tok}&on=1"), &ok).await;
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1"), &anon).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // The page: for the account only.
+        let r = get(&app, "/atomicdb/following/", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
+        let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
+        assert!(page.contains("White wins") && page.contains("M12"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains(&format!("action=\"{door}\"")), "the button");
     }
 
     #[tokio::test]

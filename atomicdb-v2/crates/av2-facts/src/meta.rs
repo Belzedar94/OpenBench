@@ -245,6 +245,28 @@ pub enum MetaOp {
         account: String,
         discreet: bool,
     },
+    /// The account follows a position, or stops (Max, 27-Dec-2026): the
+    /// moves it came by, and the value and status the page showed then.
+    Follow {
+        account: String,
+        key: String,
+        #[serde(default)]
+        route: String,
+        #[serde(default)]
+        value: Option<i32>,
+        #[serde(default)]
+        status: String,
+        on: bool,
+    },
+    /// The value and status a followed position has now, for the bells of
+    /// the accounts that follow it.  The server logs it when it changed
+    /// enough for one of them.
+    FollowNews {
+        key: String,
+        #[serde(default)]
+        value: Option<i32>,
+        status: String,
+    },
 
     // --------------------------------------------------------- trust, claims
     /// `TrustedAccount` added (writer state: the trust gate reads it).

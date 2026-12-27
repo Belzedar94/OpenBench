@@ -553,7 +553,43 @@ impl SiteRead for FixtureSite {
             }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
             unanalysed: None,
+            following: false,
         }
+    }
+
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        let start = &self.positions[&self.root];
+        let one = |i: usize, full: &str, opening: &str| -> Option<Followed> {
+            let m = start.moves.get(i)?;
+            let p = self.positions.get(&m.key)?;
+            Some(Followed {
+                key: m.key.clone(),
+                play: m.uci.clone(),
+                full: full.into(),
+                opening: opening.into(),
+                fen: p.fen.clone(),
+                value: Some(241),
+                was: (Some(120), Status::Unknown),
+                since: "3\u{a0}days ago".into(),
+                ..Default::default()
+            })
+        };
+        let mut rows: Vec<Followed> = one(0, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6", "Zukertort Opening").into_iter().collect();
+        if let Some(r) = rows.first().cloned() {
+            rows.push(Followed {
+                status: Status::WhiteWin,
+                value: Some(10_000),
+                mate: Some(23),
+                full: "1. Nf3 f6 2. Nd4".into(),
+                ..r.clone()
+            });
+            rows.push(Followed { value: Some(-35), was: (Some(20), Status::Unknown), full: "1. Nf3 e5".into(), ..r });
+        }
+        rows
+    }
+
+    fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
+        self.positions.get(key).map(|p| (p.score, p.status))
     }
 }
 

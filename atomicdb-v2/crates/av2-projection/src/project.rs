@@ -853,6 +853,63 @@ impl Projector {
         Ok(())
     }
 
+    /// `MetaOp::FollowNews`: tells each account that follows the position, if
+    /// it changed enough for it.  A line has one unread notice, which follows
+    /// the value (and goes away if the value comes back); an account whose
+    /// own request already told it the same gets nothing more.
+    fn follow_news(&mut self, key: &str, value: Option<i32>, status: &str) -> Result<()> {
+        type Row = (String, String, Option<i32>, String, Option<i64>);
+        let c = &self.conn;
+        let rows: Vec<Row> = c
+            .prepare_cached("SELECT account, route, told_value, told_status, notice FROM follow WHERE key = ?1 ORDER BY account")?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (account, route, told, told_status, notice) in rows {
+            let least = crate::query::notice_prefs_of(c, &account)?.eval_cp;
+            if !crate::query::worth_telling((told, &told_status), (value, status), least) {
+                continue;
+            }
+            let solved = status != "UNKNOWN";
+            let kind = if solved { "mate" } else { "eval" };
+            // Reopened, or a first value: noted, not told.
+            let tell = solved || (told_status == "UNKNOWN" && told.is_some());
+            let unread: Option<(i64, Option<i32>)> = c
+                .prepare_cached("SELECT id, before FROM news WHERE id = ?1 AND seen = 0")?
+                .query_row([notice], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let known: bool = c
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM news WHERE username = ?1 AND key = ?2 AND kind = ?3 AND status = ?4
+                         AND after IS ?5 AND id IS NOT ?6)",
+                )?
+                .query_row(params![account, key, kind, status, value, notice], |r| r.get(0))?;
+            let back = unread.and_then(|(_, before)| before).zip(value).is_some_and(|(x, y)| x.abs_diff(y) < least);
+            let notice = match unread {
+                Some((id, _)) if known || !tell || (back && !solved) => {
+                    c.prepare_cached("DELETE FROM news WHERE id = ?1")?.execute([id])?;
+                    None
+                }
+                Some((id, _)) => {
+                    c.prepare_cached("UPDATE news SET kind = ?2, status = ?3, after = ?4, created = ?5 WHERE id = ?1")?
+                        .execute(params![id, kind, status, value, self.clock])?;
+                    Some(id)
+                }
+                None if known || !tell => None,
+                None => {
+                    c.prepare_cached(
+                        "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )?
+                    .execute(params![account, kind, key, route, status, told, value, self.clock])?;
+                    self.stats.notifications += 1;
+                    Some(c.last_insert_rowid())
+                }
+            };
+            c.prepare_cached("UPDATE follow SET told_value = ?3, told_status = ?4, notice = ?5 WHERE account = ?1 AND key = ?2")?
+                .execute(params![account, key, value, status, notice])?;
+        }
+        Ok(())
+    }
+
     // -------------------------------------------------------------- events
 
     pub(crate) fn event(&mut self, seq: u64, kind: &str, payload: serde_json::Value) -> Result<()> {
@@ -1126,6 +1183,18 @@ impl Projector {
                     c.prepare_cached("DELETE FROM discreet_account WHERE account = ?1")?.execute([account])?;
                 }
             }
+            MetaOp::Follow { account, key, route, value, status, on: true } => {
+                let status = if status.is_empty() { "UNKNOWN".to_string() } else { status };
+                c.prepare_cached(
+                    "INSERT OR IGNORE INTO follow(account, key, route, since, value, status, told_value, told_status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5, ?6)",
+                )?
+                .execute(params![account, key, route, at, value, status])?;
+            }
+            MetaOp::Follow { account, key, on: false, .. } => {
+                c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
+            }
+            MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",

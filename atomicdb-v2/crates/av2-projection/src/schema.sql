@@ -314,6 +314,21 @@ CREATE TABLE IF NOT EXISTS notice_pref (
     batch   INTEGER NOT NULL,
     single  INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- The positions an account follows (Max, 27-Dec-2026): what the page showed
+-- when it began, what the bell told last, and that notice's row of `news`.
+CREATE TABLE IF NOT EXISTS follow (
+    account     TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    route       TEXT NOT NULL DEFAULT '',
+    since       INTEGER NOT NULL,
+    value       INTEGER,
+    status      TEXT NOT NULL DEFAULT 'UNKNOWN',
+    told_value  INTEGER,
+    told_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    notice      INTEGER,
+    PRIMARY KEY (account, key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS follow_key ON follow(key);
 -- The requests an account made on the site one after another, while any of
 -- them waits or runs, and which batch each of those requests is in.
 CREATE TABLE IF NOT EXISTS batch (

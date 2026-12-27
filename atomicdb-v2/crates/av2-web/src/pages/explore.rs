@@ -941,6 +941,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     // Where a queue button comes back to: this page, with its route.
     let back = if play.is_empty() { format!("/atomicdb/explore/{}/", p.key) } else { format!("/atomicdb/explore/{}/?play={play}", p.key) };
     let own_row = viewer.filter(|_| open).and_then(|v| v.v.own.as_ref()).map(|own| super::viewer::own_request_row(own, &back));
+    let follow = viewer.map(|v| super::viewer::follow_button(&p.key, &play, &back, v.v.following));
     let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
     // The "improve distance" request (owner, 1-Dec-2026): on a win that
     // already has a mate distance, a signed-in visitor may ask for one more
@@ -1017,7 +1018,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     };
     let body = view! {
         {(!e.line.is_empty()).then(|| line_box(&e))}
-        {opening_line(&e)}
+        <div class="name-row">{opening_line(&e)}{follow}</div>
         {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), suggested)}
         <div class="cols" style="column-gap:1.1rem">
             <div class="board-col">

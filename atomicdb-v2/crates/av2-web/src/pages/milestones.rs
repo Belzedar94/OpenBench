@@ -38,7 +38,7 @@ fn pieces(fen: &str) -> Vec<(u32, u32, String)> {
     out
 }
 
-fn mini_board(fen: &str) -> impl IntoView + use<> {
+pub(super) fn mini_board(fen: &str) -> impl IntoView + use<> {
     let men = pieces(fen)
         .into_iter()
         .map(|(row, col, name)| {
@@ -161,11 +161,8 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
         let n = solved.len();
         let cards = solved.iter().map(card).collect_view();
         let chart = roots.chart.as_ref().and_then(root_chart::measure).map(root_chart::view);
-        let list = if events.is_empty() {
-            view! { <p class="dim">"Nothing solved yet."</p> }.into_any()
-        } else {
-            latest(events).into_any()
-        };
+        let list =
+            if events.is_empty() { view! { <p class="dim">"Nothing solved yet."</p> }.into_any() } else { latest(events).into_any() };
         view! {
             <h2 class="page-title">"Milestones"</h2>
             {(n > 0).then(|| view! {
@@ -219,7 +216,11 @@ mod tests {
             ..Default::default()
         };
         let roots = RootsView {
-            openings: vec![row("Old", Status::WhiteWin, 1_795_000_000), row("New", Status::BlackWin, 1_796_000_000), row("Open", Status::Unknown, 0)],
+            openings: vec![
+                row("Old", Status::WhiteWin, 1_795_000_000),
+                row("New", Status::BlackWin, 1_796_000_000),
+                row("Open", Status::Unknown, 0),
+            ],
             ..Default::default()
         };
         let e = |full: &str, text: &str| Milestone {
@@ -233,7 +234,12 @@ mod tests {
         quick.openings[1].mate = Some(3);
         let body = render(quick, vec![], "mate").body;
         assert!(body.find(">Old<").unwrap() < body.find(">New<").unwrap(), "the longest mate first");
-        let body = render(roots, vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")], "").body;
+        let body = render(
+            roots,
+            vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")],
+            "",
+        )
+        .body;
         assert!(body.contains("2 of 3"), "{body}");
         assert!(body.find(">New<").unwrap() < body.find(">Old<").unwrap(), "newest first");
         assert!(body.contains("Black wins \u{b7} M23") && !body.contains(">Open<"));

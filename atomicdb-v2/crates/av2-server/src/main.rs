@@ -433,7 +433,11 @@ fn main() {
         });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs.clone(), people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
-        let _bell = bell.map(|b| start_bell(&svc, b));
+        #[cfg(any(feature = "web", feature = "api"))]
+        let shown_reader = svc.reader().showing(shown_evals());
+        #[cfg(not(any(feature = "web", feature = "api")))]
+        let shown_reader = svc.reader();
+        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader);
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
         #[cfg(feature = "api")]
@@ -600,10 +604,12 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
     spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
 }
 
-/// The bell's news in the evals the pages show (`bell.rs`).
+/// The bell's news, in the evals the pages show (`bell.rs`).
 fn start_bell(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
-    bell: Arc<av2_server::bell::Bell>,
+    bell: Option<Arc<av2_server::bell::Bell>>,
+    meta: Option<Arc<av2_projection::MetaReader>>,
+    reader: av2_store::Reader,
 ) -> std::thread::JoinHandle<()> {
     let weak = Arc::downgrade(svc);
     let submit = Box::new(move |i| {
@@ -612,7 +618,7 @@ fn start_bell(
         }
     });
     let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    av2_server::bell::spawn(bell, svc.reader(), submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
+    av2_server::bell::spawn(bell, meta, reader, submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
 }
 
 /// The mate length tables of `AV2_DTM_DIR`, opened once; the rules then take
@@ -1249,6 +1255,9 @@ mod web {
                     PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }
                 }
                 MetaWrite::Discreet { account, discreet } => PeopleInput::Meta { now, op: MetaOp::Discreet { account, discreet } },
+                MetaWrite::Follow { account, key, route, value, status, on } => {
+                    PeopleInput::Meta { now, op: MetaOp::Follow { account, key, route, value, status, on } }
+                }
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }
