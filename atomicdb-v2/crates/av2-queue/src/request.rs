@@ -293,6 +293,7 @@ impl QueueState {
             t.multipv = multipv;
             t.background = background;
             t.requested_at = Some(now);
+            t.own_only = false;
         });
     }
 

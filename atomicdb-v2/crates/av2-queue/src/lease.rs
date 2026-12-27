@@ -467,22 +467,10 @@ impl QueueState {
         let mut first = None;
         let mut gate = |id: u64| -> Option<Option<u64>> {
             let t = &self.tasks[&id];
-            if t.trusted_only && !trusted {
-                return None;
-            }
-            if r.max_budget.map(|m| t.budget > m).unwrap_or(false) {
-                return None;
-            }
-            if !env.serves_task(t) || self.waits_for_a_visit(t, env.visits(t.pos)) {
+            if !self.may_run(r, t, trusted, env) {
                 return None;
             }
             if t.budget >= DEEP_TASK_NODES && t.source == Source::User && capped.contains(&t.requested_by) {
-                return None;
-            }
-            if !fits_slot(t, r.telemetry.threads) {
-                return None;
-            }
-            if env.server_tables_cover(t.pos) {
                 return None;
             }
             if first.is_none() {
@@ -509,6 +497,38 @@ impl QueueState {
             }
         }
         first
+    }
+
+    /// Whether this worker may run this row at all.
+    fn may_run(&self, r: &LeaseReq, t: &Task, trusted: bool, env: &dyn QueueEnv) -> bool {
+        (!t.trusted_only || trusted)
+            && !r.max_budget.is_some_and(|m| t.budget > m)
+            && env.serves_task(t)
+            && !self.waits_for_a_visit(t, env.visits(t.pos))
+            && fits_slot(t, r.telemetry.threads)
+            && !env.server_tables_cover(t.pos)
+    }
+
+    /// What the worker takes instead of `normal`: a search kept for its
+    /// account's own workers (`Task::own_extra`).  They come after the rows
+    /// the account put first and before all else; a machine that follows the
+    /// shared queue, or helps others first, takes them when no request waits.
+    fn own_extra_before(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, normal: Option<u64>) -> Option<u64> {
+        let rows = self.idx.own_extra.get(&ctx.user)?;
+        if let Some(n) = normal.map(|id| &self.tasks[&id]) {
+            let first = match n.source {
+                Source::User => ctx.serve_order != ServeOrder::Own || ctx.own_first(n) > 0,
+                _ => ctx.house_first,
+            };
+            if first {
+                return None;
+            }
+        }
+        let trusted = env.account_trusted(&r.account);
+        rows.iter().map(|&(_, _, _, id)| id).find(|id| {
+            let t = &self.tasks[id];
+            self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
+        })
     }
 
     /// `sweep.waiting_tasks()`: PENDING sweep16 FILL rows on open positions, oldest first.
@@ -595,6 +615,7 @@ impl QueueState {
             // skipped, and its counter does not move, so the share is a
             // fraction of the leases that had no user request to serve.
             let normal = self.choose_pending(r, &ctx, env, true, false);
+            let normal = self.own_extra_before(r, &ctx, env, normal).or(normal);
             let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
             if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
                 chosen = self.choose_pending(r, &ctx, env, true, true);
@@ -658,7 +679,8 @@ impl QueueState {
     /// anything (tests and the estimator): the order and the gates only.
     pub fn peek_lease(&self, r: &LeaseReq, env: &dyn QueueEnv) -> Option<u64> {
         let ctx = ServeCtx::new(self, &r.account, &r.machine);
-        self.choose_pending(r, &ctx, env, true, false).or_else(|| self.choose_pending(r, &ctx, env, false, false))
+        let normal = self.choose_pending(r, &ctx, env, true, false);
+        self.own_extra_before(r, &ctx, env, normal).or(normal).or_else(|| self.choose_pending(r, &ctx, env, false, false))
     }
 }
 

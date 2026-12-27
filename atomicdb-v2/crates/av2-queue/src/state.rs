@@ -196,6 +196,10 @@ pub(crate) struct Indexes {
     pub user_irr_rows: BTreeMap<String, BTreeSet<u64>>,
     /// PENDING USER rows per effective account.
     pub user_pending_by_eff: BTreeMap<String, usize>,
+    /// PENDING rows only their author's workers run (`Task::own_extra`),
+    /// in window order.  They are in no `user_by_eff` partition, so the
+    /// other workers never walk over them.
+    pub own_extra: BTreeMap<String, BTreeSet<(u8, bool, i64, u64)>>,
     /// Non-USER CHARGED rows.
     pub other_charged: BTreeSet<u64>,
     pub solve_pending: BTreeSet<u64>,
@@ -450,6 +454,12 @@ impl QueueState {
                 idx.user_by_eff.remove(&eff);
             }
         }
+        if let Some(s) = idx.own_extra.get_mut(&t.requested_by) {
+            s.remove(&window_key(t));
+            if s.is_empty() {
+                idx.own_extra.remove(&t.requested_by);
+            }
+        }
         idx.other_charged.remove(&t.id);
     }
 
@@ -480,6 +490,12 @@ impl QueueState {
         if t.state.charged() {
             if t.source == Source::User {
                 idx.user_by_author.entry(t.requested_by.clone()).or_default().insert(t.id);
+                if t.own_extra() {
+                    if t.state == TState::Pending {
+                        idx.own_extra.entry(t.requested_by.clone()).or_default().insert(window_key(t));
+                    }
+                    return;
+                }
                 idx.user_by_eff.entry(t.effective_account().to_string()).or_default().insert(window_key(t));
                 if irregular(t) {
                     idx.user_irr_rows.entry(t.effective_account().to_string()).or_default().insert(t.id);
@@ -1142,6 +1158,7 @@ impl QueueState {
             || a.served != b.served
             || a.user_by_eff != b.user_by_eff
             || a.user_irr_rows != b.user_irr_rows
+        || a.own_extra != b.own_extra
             || a.user_pending_by_eff != b.user_pending_by_eff
             || a.user_by_author != b.user_by_author
             || a.other_charged != b.other_charged

@@ -104,6 +104,8 @@ pub struct RuleLimits {
     pub backlog_queue_max: usize,
     /// `backlog.ADOPT_WAITING_MAX` (Q-6.42), in places.
     pub adopt_waiting_max: f64,
+    /// `backlog::ADOPT_OWN_MAX`, in places.
+    pub adopt_own_max: f64,
 }
 
 impl Default for RuleLimits {
@@ -119,6 +121,7 @@ impl Default for RuleLimits {
             subtree_chunk: SUBTREE_CHUNK,
             backlog_queue_max: REQUEST_QUEUE_MAX,
             adopt_waiting_max: crate::backlog::ADOPT_WAITING_MAX,
+            adopt_own_max: crate::backlog::ADOPT_OWN_MAX,
         }
     }
 }

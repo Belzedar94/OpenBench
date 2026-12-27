@@ -1426,6 +1426,7 @@ impl SiteRead for StoreSite {
                     })
                     .collect(),
                 waiting_adopted: q.state.adopted_waiting(user, &env),
+                places: q.state.adopt_places(user, now_ms()),
             }
         })
     }
