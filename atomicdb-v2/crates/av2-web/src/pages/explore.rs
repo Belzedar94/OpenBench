@@ -1206,7 +1206,7 @@ mod est_proof_tests {
                 && at("class=\"dim estproof estcol\"") < at("class=\"dim depthcol\""),
             "{page}"
         );
-        assert!(page.contains("summed over Black's replies") && page.contains("not Stockfish nodes"), "{page}");
+        assert!(page.contains("summed over Black's replies") && page.contains("positions in the finished proof"), "{page}");
         assert!(page.contains("data-est=\"30\""), "the sort compares the true entropy: {page}");
         // bmanbj / jean: two moves that show the same entropy (12.04) sort by
         // their true entropy; the title gives it precisely.  Each row also
