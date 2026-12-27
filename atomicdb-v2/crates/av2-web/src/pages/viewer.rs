@@ -15,7 +15,7 @@ use crate::read::{OwnRequest, ViewerExplorer};
 use leptos::prelude::*;
 
 /// v1 `ingest.REQUEST_BUDGET_LADDER`.
-pub const LADDER: [u64; 3] = [128_000_000, 512_000_000, 2_000_000_000];
+pub const LADDER: [u64; 4] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000];
 /// v1 `ingest.SUBTREE_REQUEST_NODES`: the slider's last stop travels as the
 /// old 10B rung.
 pub const SUBTREE_REQUEST_NODES: u64 = 10_000_000_000;

@@ -134,7 +134,7 @@ fn regret_minting() {
     let Output::Minted { created, .. } = applied.output else { panic!() };
     assert!(created >= 3);
     let task_of = |q: &QueueState, p: PosId| q.live_tasks_of(p.0)[0].clone();
-    assert_eq!(task_of(&q, a).budget, B128, "a first look is minted at the floor");
+    assert_eq!(task_of(&q, a).budget, B64, "a first look is minted at the floor");
     assert_eq!(task_of(&q, b).budget, B512, "visit ladder above the floor (visits 3)");
     assert!(q.is_dead(lonely.0));
     // Tombstones are not rescored by a pass, whatever the votes.
@@ -168,7 +168,7 @@ fn an_automatic_search_never_rebuys_a_searched_budget() {
         let budget = |p: PosId| q.live_tasks_of(p.0).first().map(|t| t.budget);
         (budget(searched), budget(fresh))
     };
-    assert_eq!(mint(&g), (Some(B512), Some(B128)), "the searched position gets the next rung");
+    assert_eq!(mint(&g), (Some(B512), Some(B64)), "the searched position gets the next rung");
     // The switch off (`AV2_AUTO_REBUY_GUARD=0`): tests/rebuy_guard_off.rs.
 }
 
@@ -229,7 +229,7 @@ fn pn_minting_loop() {
     let or = plan.tasks.iter().find(|t| t.pos == ps[1]).unwrap();
     assert_eq!((or.budget, or.multipv), (OR_CLAMP_NODES, OR_CLAMP_MULTIPV), "the OR clamp keeps its price");
     let other = plan.tasks.iter().find(|t| t.pos == ps[0]).unwrap();
-    assert_eq!(other.budget, B128);
+    assert_eq!(other.budget, B64);
 
     // Campaign roots: a descent started at a campaign root marks its task.
     let camp = FakeDescent { picks: ps.clone(), campaigns: vec![1], roots: vec![(ps[3], 1.0)], or_clamp: None };
@@ -297,7 +297,7 @@ fn value_cascade_and_hourly_room() {
     assert_eq!(ev[0].kind, "VALUE_CASCADE");
     assert!(h.q.live_tasks_of(1001).is_empty());
     let t = h.q.live_tasks_of(1000)[0].clone();
-    assert_eq!((t.budget, t.arm.as_str(), t.source), (B128, ARM_CASCADE, Source::Auto));
+    assert_eq!((t.budget, t.arm.as_str(), t.source), (B64, ARM_CASCADE, Source::Auto));
     let (n, ev) = cascade(&mut h);
     assert_eq!(n, 0);
     assert_eq!(ev[0].kind, "ARM_RATE_BUDGET");
@@ -408,7 +408,7 @@ fn coverage_completion() {
     let t = h.t(promoted);
     assert_eq!((t.source, t.arm.as_str(), t.budget), (Source::Fill, ARM_COVERAGE, B128));
     let c = h.q.live_tasks_of(2001)[0].clone();
-    assert_eq!((c.source, c.budget, c.multipv), (Source::Fill, B128, DEPTH_MULTIPV));
+    assert_eq!((c.source, c.budget, c.multipv), (Source::Fill, B64, DEPTH_MULTIPV));
     assert!(h.q.live_tasks_of(2002).is_empty(), "the cap bites");
 }
 
@@ -449,7 +449,7 @@ fn dn_repair() {
     assert_eq!(a.output, Output::Made { count: 1 });
     assert_eq!(a.events[0].payload["examined"], 2);
     let t = h.q.live_tasks_of(3000)[0].clone();
-    assert_eq!((t.source, t.arm.as_str(), t.budget), (Source::Fill, ARM_DN, B128));
+    assert_eq!((t.source, t.arm.as_str(), t.budget), (Source::Fill, ARM_DN, B64));
     assert!(h.q.live_tasks_of(3002).is_empty());
     assert!(h.q.live_tasks_of(3003).is_empty());
 }

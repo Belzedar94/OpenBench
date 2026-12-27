@@ -366,7 +366,7 @@ fn the_search_that_would_settle_it_is_bought() {
     let fam = default_family("BOUGHT");
     let t = tasks_of(&fam.tasks, fam.floor);
     assert_eq!(t.len(), 1);
-    assert_eq!(t[0].0, 128_000_000);
+    assert_eq!(t[0].0, 64_000_000);
 }
 
 /// test_backprop_floor.py::FloorTests::test_the_bound_is_the_last_line_and_not_the_own_number
@@ -443,7 +443,7 @@ fn a_floor_standing_on_a_search_is_bought_by_the_rule() {
     assert!(refuses(&fam, "c8h3"));
     let t = tasks_of(&fam.tasks, fam.floor);
     assert_eq!(t.len(), 1);
-    assert_eq!(t[0].0, 128_000_000);
+    assert_eq!(t[0].0, 64_000_000);
     // source FILL, arm quality: every purchase of the ascent.
     assert_eq!((Purchase::SOURCE, Purchase::ARM), ("FILL", "quality"));
 }

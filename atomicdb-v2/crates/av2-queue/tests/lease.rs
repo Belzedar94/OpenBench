@@ -481,7 +481,7 @@ impl Refill for OneShot {
             .0
             .drain(..)
             .take(n)
-            .map(|pos| MintTask { pos, budget: B128, multipv: multipv_for_test(env.visits(pos)), source: Source::Auto, arm: String::new() })
+            .map(|pos| MintTask { pos, budget: SERVER_PICKED_MIN_NODES, multipv: multipv_for_test(env.visits(pos)), source: Source::Auto, arm: String::new() })
             .collect();
         MintPlan { tasks, ..Default::default() }
     }
@@ -498,7 +498,7 @@ fn refill_from_an_empty_queue() {
     let p = h.pos();
     h.refill = Box::new(OneShot(vec![p]));
     let id = h.lease("w", "m").unwrap();
-    assert_eq!(h.t(id).budget, B128);
+    assert_eq!(h.t(id).budget, SERVER_PICKED_MIN_NODES);
     assert_eq!(h.t(id).source, Source::Auto);
     assert_eq!(h.t(id).state, TState::Leased);
 

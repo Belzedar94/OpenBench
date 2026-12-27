@@ -477,7 +477,7 @@ impl QueueState {
             }
         }
         let completed_max = self.completed_max_budget(pos, env);
-        if target.is_none() && completed_max.map(|c| c >= REQUEST_BUDGET_LADDER[2]).unwrap_or(false) {
+        if target.is_none() && completed_max.map(|c| c >= TOP_REQUEST_BUDGET).unwrap_or(false) {
             return Outcome::LadderExhausted;
         }
         let mut floor = next_rung(completed_max);
