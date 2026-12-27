@@ -313,10 +313,33 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
                     }
                 }
             }
+            // What each reply's own part holds: together more than `seen`,
+            // for the positions they share.
+            let mut kids: Vec<u64> = Vec::new();
+            if r.best.is_none() && r.next.len() > 1 && seen < 400_000 {
+                for (n, (_, k)) in r.next.iter().enumerate() {
+                    let mark = u32::MAX - 1 - n as u32;
+                    let mut held = 0u64;
+                    stack.push(*k);
+                    stamp[*k as usize] = mark;
+                    while let Some(j) = stack.pop() {
+                        held += 1;
+                        for (_, m) in &rows[j as usize].next {
+                            if stamp[*m as usize] != mark {
+                                stamp[*m as usize] = mark;
+                                stack.push(*m);
+                            }
+                        }
+                    }
+                    kids.push(held);
+                }
+                // The marks are used again by the next position picked.
+                stamp.fill(u32::MAX);
+            }
             let core = g.lookup(&r.new.key.fingerprint()).map(|p| (g.core(p), g.ext(p).map_or(0, |e| e.visits)));
             println!(
                 "{}",
-                json!({"proof": blob, "fen": r.new.fen, "winner": if white { "white" } else { "black" }, "ends": ends, "positions": seen,
+                json!({"kids": kids, "proof": blob, "fen": r.new.fen, "winner": if white { "white" } else { "black" }, "ends": ends, "positions": seen,
                     "tree_leaves": leaves[i as usize], "mate_plies": r.mate, "root": i as usize + 1 == rows.len(),
                     "eval": core.and_then(|c| c.0.eval()), "visits": core.map(|c| c.1), "open": core.map(|c| c.0.is_open())})
             );
