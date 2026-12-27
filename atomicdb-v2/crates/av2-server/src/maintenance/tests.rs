@@ -91,8 +91,10 @@ impl TestHost {
 }
 
 impl Host for TestHost {
+    /// Twice, as the store does when a batch lands during the read.
     fn read(&self, f: &mut dyn FnMut(&dyn GraphRead)) {
         let s = self.state.lock().unwrap();
+        f(&s.0);
         f(&s.0)
     }
     fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
@@ -1218,6 +1220,18 @@ fn a_proof_meets_the_positions_the_tree_has() {
     edges.clear();
     g.children(ids[0], &mut edges);
     assert!((4..=5).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
+}
+
+/// A receipt from before the list was fixed does not count.
+#[test]
+fn a_proof_with_an_old_receipt_is_written_again() {
+    let (host, root, _) = proved();
+    let blob = host.log().of_kind("PROVARI_ACCEPTED")[0]["proof_blob"].clone();
+    host.log().push(T0, proof_positions::EVENT, json!({"proof_blob": blob, "created": 1112}));
+    all_there(&host);
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((&r["list"], &r["created"]), (&json!(2), &json!(0)), "{r}");
+    check_proof(&host.g(), root);
 }
 
 #[test]
