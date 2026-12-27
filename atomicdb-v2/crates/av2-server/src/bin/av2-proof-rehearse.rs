@@ -244,6 +244,86 @@ fn all(db: &str, events: &str, job: &pp::ProofPositions) {
     );
 }
 
+/// `--sample N`: `N` positions of every proof, as many of each size (by powers
+/// of two) as there are, with what their own part of the proof holds.  An
+/// eval of ours, open or not, goes with them where the tree has one.
+fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
+    use av2_prepare::provari_walk::walk;
+    let maps = Maps::open_read_only(&std::path::Path::new(db).join("graph")).expect("the store");
+    let g = View::new(&maps);
+    let probe = |fen: &str, men: usize| tb.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
+    for l in std::fs::read_to_string(events).expect("the events").lines() {
+        let v: Value = serde_json::from_str(l).expect("an event");
+        let blob = v["payload"]["proof_blob"].as_u64().expect("a blob");
+        let Some(bytes) = g.blob(BlobRef(blob)) else { continue };
+        let w = match walk(&bytes, tb.is_some().then_some(&probe), 4_000_000) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("{blob}: {e}");
+                continue;
+            }
+        };
+        let (white, tables) = (w.attacker_white, w.tablebases > 0);
+        let l = w.list(usize::MAX);
+        drop(w);
+        let Ok(rows) = pp::rows(&l, tables) else { continue };
+        drop(l);
+        let mut leaves: Vec<f64> = Vec::with_capacity(rows.len());
+        for r in &rows {
+            leaves.push(if r.next.is_empty() { 1.0 } else { r.next.iter().map(|(_, j)| leaves[*j as usize]).sum() });
+        }
+        // By the size the recursive rule counts, which is known for every row.
+        let mut bands: Vec<Vec<u32>> = Vec::new();
+        for (i, x) in leaves.iter().enumerate().filter(|(i, _)| !rows[*i].next.is_empty()) {
+            let b = x.log2() as usize;
+            if bands.len() <= b {
+                bands.resize(b + 1, Vec::new());
+            }
+            bands[b].push(i as u32);
+        }
+        // The key orders the rows of a band: the same choice every time, and
+        // no part of the proof before another.
+        let mut picked = vec![rows.len() as u32 - 1];
+        for b in &mut bands {
+            b.sort_by_key(|i| rows[*i as usize].new.key.fingerprint());
+        }
+        for k in 0.. {
+            let before = picked.len();
+            picked.extend(bands.iter().filter_map(|b| b.get(k)).copied());
+            if picked.len() == before || picked.len() >= n {
+                break;
+            }
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        let (mut stamp, mut stack) = (vec![u32::MAX; rows.len()], Vec::new());
+        for i in picked {
+            let r = &rows[i as usize];
+            let (mut seen, mut ends) = (0u64, 0u64);
+            stack.push(i);
+            stamp[i as usize] = i;
+            while let Some(j) = stack.pop() {
+                seen += 1;
+                let next = &rows[j as usize].next;
+                ends += u64::from(next.is_empty());
+                for (_, k) in next {
+                    if stamp[*k as usize] != i {
+                        stamp[*k as usize] = i;
+                        stack.push(*k);
+                    }
+                }
+            }
+            let core = g.lookup(&r.new.key.fingerprint()).map(|p| (g.core(p), g.ext(p).map_or(0, |e| e.visits)));
+            println!(
+                "{}",
+                json!({"proof": blob, "fen": r.new.fen, "winner": if white { "white" } else { "black" }, "ends": ends, "positions": seen,
+                    "tree_leaves": leaves[i as usize], "mate_plies": r.mate, "root": i as usize + 1 == rows.len(),
+                    "eval": core.and_then(|c| c.0.eval()), "visits": core.map(|c| c.1), "open": core.map(|c| c.0.is_open())})
+            );
+        }
+    }
+}
+
 /// `--sizes`: one line per open, searched position of the tree that lies in an
 /// accepted proof: its eval and what its own part of the proof holds.
 fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
@@ -314,19 +394,23 @@ fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
 fn main() {
     let (mut db, mut cfg, mut tb, mut files, mut events) = (String::new(), pp::Config::default(), None, Vec::new(), String::new());
     let mut args = std::env::args().skip(1);
-    let mut only_sizes = false;
+    let (mut only_sizes, mut per_proof) = (false, 0);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value");
         match a.as_str() {
             "--db" => db = v(),
             "--events" => events = v(),
             "--sizes" => only_sizes = true,
+            "--sample" => per_proof = v().parse().expect("--sample N"),
             "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
             "--most" => cfg.most = v().parse().expect("--most N"),
             "--part" => cfg.part = v().parse().expect("--part N"),
             "--climbs" => cfg.climbs = v().parse().expect("--climbs N"),
             _ => files.push(a),
         }
+    }
+    if per_proof > 0 {
+        return sample(&db, &events, tb, per_proof);
     }
     if only_sizes {
         return sizes(&db, &events, tb);
