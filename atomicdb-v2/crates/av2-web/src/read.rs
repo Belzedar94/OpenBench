@@ -898,7 +898,7 @@ impl Notice {
     /// Which position, in few words: the opening and the last moves (Max,
     /// 27-Dec-2026).  Empty when the notice is about none.
     pub fn place(&self) -> String {
-        let line = crate::format::last_moves(&self.full, 4);
+        let line = crate::format::unbroken(&crate::format::last_moves(&self.full, 4));
         match (self.opening.is_empty(), line.is_empty()) {
             (true, _) => line,
             (false, true) => self.opening.clone(),
