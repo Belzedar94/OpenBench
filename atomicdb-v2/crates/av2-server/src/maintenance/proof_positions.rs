@@ -1,7 +1,7 @@
 //! The positions of the accepted provari proofs, written into the tree
 //! (jean, 27-Dec-2026: the ones the tree already has, and the longest line to
-//! the mate; the rest would be branches below a solved position, and stays in
-//! the stored proof).
+//! the mate unless the tree knows a shorter one; the rest would be branches
+//! below a solved position, and stays in the stored proof).
 //!
 //! An accepted upload closes its own position at once (`av2_closure::provari`)
 //! and is logged (`PROVARI_ACCEPTED`).  This job looks for accepted uploads
@@ -137,16 +137,17 @@ pub fn rows(l: &Listing, tables: bool) -> Result<Vec<ProofRow>, String> {
     Ok(out)
 }
 
-/// The rows to write: the ones the tree has (`here`), and from the root, the
-/// last row, the winner's moves and the reply with the longest mate, one the
-/// tree has where two are as long.  A move to a row left out is dropped.
-pub fn keep(rows: Vec<ProofRow>, here: &[bool]) -> Vec<ProofRow> {
+/// The rows to write: the ones the tree has (`here`), and with `line`, from
+/// the root, the last row, the winner's moves and the reply with the longest
+/// mate, one the tree has where two are as long.  A move to a row left out is
+/// dropped.
+pub fn keep(rows: Vec<ProofRow>, here: &[bool], line: bool) -> Vec<ProofRow> {
     assert_eq!(rows.len(), here.len(), "one answer a row");
     let mut kept = here.to_vec();
-    let mut line = rows.len().checked_sub(1);
-    while let Some(i) = line {
+    let mut next = rows.len().checked_sub(1).filter(|_| line);
+    while let Some(i) = next {
         kept[i] = true;
-        line = rows[i].next.iter().map(|(_, j)| *j as usize).max_by_key(|&j| (rows[j].mate, here[j]));
+        next = rows[i].next.iter().map(|(_, j)| *j as usize).max_by_key(|&j| (rows[j].mate, here[j]));
     }
     let mut at = vec![None; rows.len()];
     let mut out: Vec<ProofRow> = Vec::new();
@@ -310,7 +311,13 @@ impl ProofPositions {
                                           "conflict_keys": against[..against.len().min(20)]})));
         }
         let listed = rows.len();
-        let rows = Arc::new(Rows(keep(rows, &here)));
+        // The line shown is the shortest mate's: a longer one of the proof can
+        // run for hundreds of moves that nobody follows.
+        let line = rows.last().is_some_and(|root| {
+            let known = read(ctx.host, |g| g.lookup(&root.new.key.fingerprint()).and_then(|p| g.core(p).mate()));
+            known.is_none_or(|k| root.mate.is_some_and(|m| m <= k))
+        });
+        let rows = Arc::new(Rows(keep(rows, &here, line)));
         let mut ids: Vec<PosId> = Vec::with_capacity(rows.0.len());
         let mut sum = RowsOut::default();
         while ids.len() < rows.0.len() {
