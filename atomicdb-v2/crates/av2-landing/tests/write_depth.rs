@@ -7,7 +7,7 @@
 
 use av2_chess as chess;
 use av2_expand::{self as ex, NewPosition};
-use av2_landing::apply::{DEFAULT_MIN_LINE_DEPTH, is_shallow, line_depth, min_line_depth_setting};
+use av2_landing::apply::{DEFAULT_MIN_LINE_DEPTH, is_bound, is_shallow, line_depth, min_line_depth_setting, non_writing};
 use av2_landing::prepare::{PrepareCtx, ProofBudget};
 use av2_landing::{ClaimMode, LandEnv, LandOutcome, Search, TaskContext, land, prepare};
 use av2_model::{Edge, GraphRead, GraphWrite, Move, PosId, Status};
@@ -186,6 +186,57 @@ fn an_only_shallow_pass_does_not_mark_the_position_searched() {
     // An arbitrating parent pass still refreshes the claim (CLM-2).
     ingest(&mut g, r, vec![line("e2e4", 60, 25, true), line("d2d4", 20, 25, true)], 512_000_000, MIN);
     assert_eq!(g.core(c).eval(), Some(60));
+}
+
+/// A deep line whose raw score is a fail-high / fail-low `bound`.
+fn bound_line(mv: &str, white_cp: i64, depth: u32, bound: &str) -> Value {
+    json!({"move": mv, "eval_cp": white_cp, "mate": null, "pv": [mv],
+           "raw": format!("info depth {depth} seldepth {depth} multipv 2 score cp {white_cp} {bound} nodes 288 nps 1000 hashfull 0 tbhits 0 time 1 pv {mv}")})
+}
+
+#[test]
+fn a_bound_line_is_recognised_by_its_raw_word() {
+    assert!(is_bound(&bound_line("e2e4", 30, 20, "upperbound")));
+    assert!(is_bound(&bound_line("e2e4", 30, 20, "lowerbound")));
+    assert!(!is_bound(&line("e2e4", 30, 20, true)));
+    assert!(!is_bound(&json!({"move": "e2e4", "eval_cp": 30})), "no raw line: not a bound");
+    let lines = vec![line("e2e4", 30, 20, true), bound_line("d2d4", 20, 20, "upperbound"), line("c2c4", 10, 19, true)];
+    assert_eq!(non_writing(&lines, MIN), vec![false, true, true], "the bound line and every line after it");
+    assert_eq!(non_writing(&lines, 0), vec![false, false, false], "0 turns it off (v1, the golden replays)");
+}
+
+/// jean, 13-Dec-2026 (Eclipsia on 97a4536d): a bound score is not the
+/// line's value.  The pass keeps its exact prefix: the bound line and the
+/// lines after it write no claim, do not compete for the eval and stay out
+/// of the showcase, so the last exact line is the showcase bound.
+#[test]
+fn a_bound_line_and_the_lines_after_it_write_nothing() {
+    for mode in [ClaimMode::Child, ClaimMode::Edge] {
+        let mut g = graph(mode);
+        let r = expanded(&mut g, &chess::start_fen());
+        let lines = vec![line("e2e4", 30, 24, true), bound_line("d2d4", 383, 24, "lowerbound"), line("c2c4", 10, 23, true)];
+        ingest(&mut g, r, lines, 128_000_000, MIN);
+        assert_eq!(read(&g, r, "e2e4"), Some(30), "{mode:?}");
+        assert_eq!(read(&g, r, "d2d4"), None, "{mode:?}: the fail-high wrote no claim");
+        assert_eq!(read(&g, r, "c2c4"), None, "{mode:?}: nor the line after it");
+        assert_eq!((g.core(r).eval(), g.core(r).best_move.to_uci()), (Some(30), "e2e4".to_string()), "{mode:?}");
+        assert_eq!(showcase_moves(&g, r), vec!["e2e4"], "{mode:?}");
+        assert_eq!(g.ext(r).unwrap().nodes_invested, 128_000_000, "{mode:?}: the exact prefix is a search");
+    }
+}
+
+/// A pass whose line 1 is already a bound has no exact line: it writes
+/// nothing and adds no nodes, so the stored showcase and values stand.
+#[test]
+fn a_pass_with_a_bound_first_line_writes_nothing() {
+    let mut g = graph(ClaimMode::Child);
+    let r = expanded(&mut g, &chess::start_fen());
+    ingest(&mut g, r, vec![line("e2e4", 30, 24, true), line("d2d4", 20, 24, true)], 128_000_000, MIN);
+    ingest(&mut g, r, vec![bound_line("d2d4", 400, 30, "lowerbound"), line("e2e4", 25, 29, true)], 512_000_000, MIN);
+    assert_eq!(g.core(r).eval(), Some(30));
+    assert_eq!(read(&g, r, "d2d4"), Some(20));
+    assert_eq!(showcase_moves(&g, r), vec!["e2e4", "d2d4"]);
+    assert_eq!(g.ext(r).unwrap().nodes_invested, 128_000_000, "no nodes from the bound-only pass");
 }
 
 /// The forced mate in 2 the prover proves (`test_proofs.FORCED_MATE_FEN`).
