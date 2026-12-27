@@ -4,9 +4,10 @@
 //! [`apply_provari`](crate::provari::apply_provari) closes the position a
 //! proof is for.  [`write_rows`] writes the rows of the proof below it that it
 //! is given, some at a time and children before parents: a position the tree
-//! lacks is created closed; an open one closes.  A win of the same side that nothing
-//! proved (an engine's line) is replaced whole, its distance, margin and line
-//! included, whichever is longer: the proof's numbers are the ones that hold.
+//! lacks is created closed; an open one closes.  A proof never makes a mate
+//! longer: a win of the same side that nothing proved (an engine's line) keeps
+//! everything when its mate is the shorter one, and is replaced whole, its
+//! distance, margin and line included, when it is not.
 //! A win with a proof of its own takes a lower mate bound and a larger 50-move
 //! margin.  TERMINAL and TB closures are never touched, and a position closed
 //! otherwise is left alone and named in the answer, for a human to look at.
@@ -100,13 +101,15 @@ pub fn write_rows(
             // MINIMAX one belongs to its children, and follows them.
             let own = closure_is_independent(&before);
             let slack = if own && !root { before.slack().map_or(row.slack, |s| s.max(row.slack)) } else { row.slack };
-            if !is_verified(&before) || row.mate.is_some_and(|m| c.mate().is_none_or(|old| m < old)) {
+            let shorter = row.mate.is_some_and(|m| c.mate().is_none_or(|old| m < old));
+            let as_short = c.mate().is_none() || row.mate == c.mate();
+            if shorter || (!is_verified(&before) && as_short) {
                 c.set_status(win, Closure::Solve, Proof::Provari);
                 (c.mate_in, c.best_move, c.clock_slack) = (row.mate.unwrap_or(NO_MATE), row.best, slack);
                 if !before.is_open() {
                     crate::set_won_line(g, id, None)?;
                 }
-            } else {
+            } else if is_verified(&before) {
                 if own {
                     c.clock_slack = slack;
                 }

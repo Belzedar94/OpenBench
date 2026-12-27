@@ -132,10 +132,12 @@ the loser to move counts as expanded only with every reply in the tree.
 - Each one closes as the root does (`SOLVE`, `PROVARI`), with the mate bound
   that its own part of the proof gives and the 50-move counter up to which
   that part holds as its margin.
-- A position the tree already has: an open one closes. One won by the same
-  side without a proof (an engine's line) takes everything from the proof, a
-  longer distance and a smaller margin too. One with its own proof takes a
-  lower bound and a larger margin. TERMINAL and TB closures are not touched.
+- A position the tree already has: an open one closes. A proof never makes a
+  mate longer: one won by the same side without a proof (an engine's line)
+  keeps its shorter mate, with its line and its margin, and takes everything
+  from the proof when the proof's mate is as short or shorter. One with its own
+  proof takes a lower bound and a larger margin. TERMINAL and TB closures are
+  not touched.
 - The whole list is compared with the tree first. If it contradicts a proven
   result, nothing is written and the receipt names the positions. A proven
   result that lands during the writing stops it there. An unproved result of
