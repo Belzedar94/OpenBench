@@ -4,8 +4,9 @@
 // position's page as JSON from /atomicdb/nav/explore/<key>/?play=..., swaps
 // the content of <main> and pushes the URL with history.pushState: no page
 // load, no CSS/JS re-parse, the board stays mounted and only changes
-// position.  Hovering a link prefetches it, so a click usually finds the
-// answer already here.  Back and forward replay the same way.  Anything
+// position.  Hovering a link prefetches it, and the best move of the table is
+// prefetched as soon as a position opens (jean_heibig, 27-Dec-2026), so a
+// click usually finds the answer already here.  Back and forward replay the same way.  Anything
 // unexpected (an error, the WASM not loaded yet, a modified click) falls back
 // to the normal page load, so the page works exactly as v1 without it.
 (function () {
@@ -15,7 +16,9 @@
   const GOTO = '/atomicdb/goto/';
   const PREFETCH_MAX = 64;
   const HOVER_MS = 60;
-  const cache = new Map();          // url -> Promise<data>
+  const BEST_MS = 200;              // the new position paints first
+  const FRESH_MS = 60000;           // an older answer is asked for again
+  const cache = new Map();          // url -> {p: Promise<data>, at, early}
   const times = window.__av2NavTimes = [];
   window.__av2Gen = window.__av2Gen || 0;
 
@@ -31,17 +34,42 @@
     return '/atomicdb/nav' + u.pathname.slice('/atomicdb'.length) + u.search;
   }
 
-  function load(u) {
+  function ask(u, early) {
+    const headers = {'Accept': 'application/json'};
+    // The server leaves the position's notices unread for an early load.
+    if (early) { headers['X-Early'] = '1'; }
+    return fetch(navUrl(u), {headers: headers, credentials: 'same-origin'});
+  }
+
+  function load(u, early) {
     const key = u.pathname + u.search;
-    let p = cache.get(key);
-    if (!p) {
-      p = fetch(navUrl(u), {headers: {'Accept': 'application/json'}, credentials: 'same-origin'})
-        .then(r => { if (!r.ok) { throw new Error('nav ' + r.status); } return r.json(); });
-      p.catch(() => cache.delete(key));
+    let hit = cache.get(key);
+    if (hit && Date.now() - hit.at > FRESH_MS) { cache.delete(key); hit = null; }
+    if (!hit) {
+      hit = {at: Date.now(), early: early};
+      hit.p = ask(u, early).then(r => { if (!r.ok) { throw new Error('nav ' + r.status); } return r.json(); });
+      hit.p.catch(() => { if (cache.get(key) === hit) { cache.delete(key); } });
       if (cache.size >= PREFETCH_MAX) { cache.delete(cache.keys().next().value); }
-      cache.set(key, p);
+      cache.set(key, hit);
+    } else if (hit.early && !early) {
+      // Opened now: the visit the early load did not count.
+      hit.early = false;
+      ask(u, false).catch(() => {});
     }
-    return p;
+    return hit.p;
+  }
+
+  // The first move of the table is the best one.
+  let bestTimer = null;
+  function loadBest() {
+    clearTimeout(bestTimer);
+    bestTimer = setTimeout(function () {
+      const c = navigator.connection;
+      if (document.hidden || (c && c.saveData)) { return; }
+      const cell = document.querySelector('main .movecols a[href] > strong[data-uci]');
+      const u = cell && explorerUrl(cell.parentNode.getAttribute('href'));
+      if (u && u.pathname.startsWith(EXPLORE)) { load(u, true).catch(() => {}); }
+    }, BEST_MS);
   }
 
   function ready() {
@@ -81,6 +109,7 @@
     // it, or it never shows and "Request N selected" stays at 0.
     if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
+    loadBest();
     return true;
   }
 
@@ -96,7 +125,7 @@
         u = explorerUrl(r.url);
         if (!r.ok || !u || !u.pathname.startsWith(EXPLORE)) { location.assign(r.url || href); return true; }
       }
-      const data = await load(u);
+      const data = await load(u, false);
       if (!apply(data)) { location.assign(u.href); return true; }
       if (push) { history.pushState({av2: 1}, '', u.pathname + u.search); }
       times.push(Math.round((performance.now() - t0) * 10) / 10);
@@ -142,13 +171,14 @@
     // Never prefetch a goto: it writes.
     if (!u || !u.pathname.startsWith(EXPLORE)) { return; }
     clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(() => load(u), e.type === 'touchstart' ? 0 : HOVER_MS);
+    hoverTimer = setTimeout(() => load(u, true).catch(() => {}), e.type === 'touchstart' ? 0 : HOVER_MS);
   }
   document.addEventListener('mouseover', prefetch, {passive: true});
   document.addEventListener('touchstart', prefetch, {passive: true});
   document.addEventListener('mouseout', () => clearTimeout(hoverTimer), {passive: true});
 
   history.replaceState({av2: 1}, '');
+  loadBest();
   window.addEventListener('popstate', function () {
     go(location.href, false).then(done => { if (!done) { location.reload(); } });
   });
