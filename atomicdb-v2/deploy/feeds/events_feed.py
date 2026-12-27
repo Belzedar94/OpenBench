@@ -46,23 +46,23 @@ CLUB_FLOOR = 10 ** 12
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
 OPENINGS = (
-    ('1.Nf3 f6 2.e4',
+    ('Nf3 e4',
      'rnbqkbnr/ppppp1pp/5p2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 f6 2.e3',
+    ('Nf3 e3',
      'rnbqkbnr/ppppp1pp/5p2/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 f6 2.d4',
+    ('Nf3 d4',
      'rnbqkbnr/ppppp1pp/5p2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nh3 h6 2.d4',
+    ('Nh3 d4',
      'rnbqkbnr/ppppppp1/7p/8/3P4/7N/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nh3 h6 2.e4',
+    ('Nh3 e4',
      'rnbqkbnr/ppppppp1/7p/8/4P3/7N/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.d4',
+    ('Nf3 e5 d4',
      'rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.e4',
+    ('Nf3 e5 e4',
      'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 e5 2.Ng5',
+    ('Nf3 e5 Ng5',
      'rnbqkbnr/pppp1ppp/8/4p1N1/8/8/PPPPPPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.Nf3 d6',
+    ('Nf3 d6',
      'rnbqkbnr/ppp1pppp/3p4/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
     ('2N exf5',
      'rnbqkb1r/pp1p2pp/2p1p2n/8/3P2P1/2N2N2/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
@@ -70,19 +70,19 @@ OPENINGS = (
      'r1bqkbnr/pp1p2pp/2n1pp2/1B6/3PP3/5N2/PPP2PPP/R1BQK2R b KQkq - 0 1'),
     ('Castles spam',
      'r1bqkbnr/pp1p2pp/2n1pp2/1B6/4P3/5N2/PPPP1PPP/R1BQ1RK1 b kq - 0 1'),
-    ('1.e3 e6 2.Nf3',
+    ('e3 Nf3',
      'rnbqkbnr/pppp1ppp/4p3/8/8/4PN2/PPPP1PPP/RNBQKB1R b KQkq - 0 1'),
     ('1.d4', 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1'),
     ('1.e4', 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
     ('2N d4',
      'rnbqkbnr/pp1pp1pp/2p2p2/8/3P4/2N2N2/PPP1PPPP/R1BQKB1R b KQkq - 0 1'),
-    ('1.Nh3 h6 2.Nc3',
+    ('Nh3 Nc3',
      'rnbqkbnr/ppppppp1/7p/8/8/2N4N/PPPPPPPP/R1BQKB1R b KQkq - 0 1'),
-    ('1.Nh3 e6',
+    ('Nh3 e6',
      'rnbqkbnr/pppp1ppp/4p3/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
-    ('1.Nh3 f6',
+    ('Nh3 f6',
      'rnbqkbnr/ppppp1pp/5p2/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
-    ('1.e3 Nf6',
+    ('e3 Nf6',
      'rnbqkb1r/pppppppp/5n2/8/8/4P3/PPPP1PPP/RNBQKBNR w KQkq - 0 1'),
     ('1.Nc3',
      'rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
@@ -115,6 +115,25 @@ OPENINGS = (
     ('1.c4',
      'rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1'),
 )
+
+# The names as players say them, without Black's usual reply (seaside_cliff,
+# 27-Dec-2026); the records saved under the old names move to the new ones.
+RENAMED = {
+    '1.Nf3 f6 2.e4': 'Nf3 e4',
+    '1.Nf3 f6 2.e3': 'Nf3 e3',
+    '1.Nf3 f6 2.d4': 'Nf3 d4',
+    '1.Nh3 h6 2.d4': 'Nh3 d4',
+    '1.Nh3 h6 2.e4': 'Nh3 e4',
+    '1.Nf3 e5 2.d4': 'Nf3 e5 d4',
+    '1.Nf3 e5 2.e4': 'Nf3 e5 e4',
+    '1.Nf3 e5 2.Ng5': 'Nf3 e5 Ng5',
+    '1.Nf3 d6': 'Nf3 d6',
+    '1.e3 e6 2.Nf3': 'e3 Nf3',
+    '1.Nh3 h6 2.Nc3': 'Nh3 Nc3',
+    '1.Nh3 e6': 'Nh3 e6',
+    '1.Nh3 f6': 'Nh3 f6',
+    '1.e3 Nf6': 'e3 Nf6',
+}
 
 COLOR = {'solve': 0xE8A33D, 'campaign': 0x7FA650, 'record': 0xB07FE8,
          'fleet': 0x4D91D9, 'milestone': 0x8F8A83, 'digest': 0x67615A,
@@ -237,6 +256,12 @@ def record_mate_in(body):
             or not isinstance(mate_in, int)):
         return 0
     return mate_in
+
+
+def renamed(sealed):
+    """The saved records under the names of today."""
+    return {RENAMED.get(name, name): row for name, row in sealed.items()}
+
 
 def opening_records(values, sealed, today):
     """``(sealed, rose)``: ``sealed`` is ``{name: {'best', 'at', 'last'}}``,
@@ -375,7 +400,8 @@ def main():
     try:
         values, solved = opening_values()
         today = utc(now).strftime('%Y-%m-%d')
-        sealed, rose = opening_records(values, state.get('openings', {}), today)
+        sealed, rose = opening_records(
+            values, renamed(state.get('openings', {})), today)
         # A solved one leaves the list; section 1 announces it by its name
         # when the position has one.
         for name, (status, key) in solved.items():
