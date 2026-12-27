@@ -1033,6 +1033,28 @@ fn proved() -> (TestHost, PosId, PosId) {
     proved_as(json!({"outcome": "closed", "margin_proved": true}))
 }
 
+fn proof_file() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/jean-m16.pvr")).unwrap()
+}
+
+/// Puts every position of the proof into the tree, open and without moves.
+fn all_there(host: &TestHost) {
+    let l = av2_prepare::provari_walk::walk(&proof_file(), None, usize::MAX).unwrap().list(usize::MAX);
+    host.edit(|g| {
+        for r in &l.rows {
+            av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&r.fen).unwrap(), None).unwrap();
+        }
+    });
+}
+
+/// The tree that had every position of the proof, after the writing.
+fn whole() -> (TestGraph, PosId) {
+    let (h, r, _) = proved();
+    all_there(&h);
+    write_proofs(&h, usize::MAX);
+    (h.g(), r)
+}
+
 fn proved_as(mut event: Value) -> (TestHost, PosId, PosId) {
     let mut f = Fixture::new();
     f.pos(START);
@@ -1041,9 +1063,8 @@ fn proved_as(mut event: Value) -> (TestHost, PosId, PosId) {
     f.set(before, |c| c.set_flag(F_EXPANDED, true));
     f.closed(root, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(31), None, "");
     let host = TestHost::new(f.g, true);
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-prepare/tests/fixtures/provari/jean-m16.pvr");
     let mut blob = av2_model::BlobRef(0);
-    host.edit(|g| blob = g.put_blob(&std::fs::read(path).unwrap()).unwrap());
+    host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
     (event["key"], event["proof_blob"]) = (json!(hex_of(&host.g(), root)), json!(blob.0));
     host.log().push(T0, "PROVARI_ACCEPTED", event);
     (host, root, before)
@@ -1085,14 +1106,44 @@ fn check_proof(g: &TestGraph, root: PosId) -> usize {
 }
 
 #[test]
-fn an_accepted_proof_writes_all_of_its_positions() {
-    let (host, root, before) = proved();
-    assert!(host.g().core(before).is_open());
-    let r = write_proofs(&host, 1_000_000);
-    assert_eq!((&r["complete"], &r["accepted"], &r["conflicts"]), (&json!(true), &json!(1), &json!(0)), "{r}");
+fn an_accepted_proof_writes_the_positions_the_tree_has() {
+    let (host, root, _) = proved();
+    all_there(&host);
+    let n = host.g().len();
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!((&r["complete"], &r["accepted"], &r["conflicts"], &r["created"]), (&json!(true), &json!(1), &json!(0), &json!(0)), "{r}");
+    assert_eq!(r["positions"], r["listed"]);
     let g = host.g();
     assert_eq!(json!(check_proof(&g, root)), r["winner_positions"]);
-    assert_eq!(g.core(root).mate(), Some(31));
+    assert_eq!((g.len(), g.core(root).mate()), (n, Some(31)));
+}
+
+/// Of the positions the tree lacks, only the longest line to the mate is
+/// created.
+#[test]
+fn an_accepted_proof_creates_its_longest_line() {
+    let (host, root, before) = proved();
+    assert!(host.g().core(before).is_open());
+    let n = host.g().len();
+    let r = write_proofs(&host, usize::MAX);
+    let (g, mut edges) = (host.g(), Vec::new());
+    let (mut p, mut mate) = (root, 31);
+    loop {
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof(), c.mate()), (Status::WhiteWin, Closure::Solve, Proof::Provari, Some(mate)));
+        // A position with Black to move and one written reply is not expanded.
+        assert!(!c.expanded());
+        edges.clear();
+        g.children(p, &mut edges);
+        let Some(e) = edges.first() else { break };
+        assert!(edges.len() == 1 && (c.black_to_move() || e.mv == c.best_move));
+        (p, mate) = (e.child, mate - 1);
+    }
+    // The proof itself stops there: the move is a check, and every reply loses.
+    assert!(mate <= 3 && !g.core(p).best_move.is_none(), "{mate}");
+    let line = u64::from(31 - mate);
+    assert_eq!((g.len(), &r["created"], &r["positions"]), (n + line, &json!(line), &json!(line + 1)), "{r}");
+    assert!(r["listed"].as_u64().unwrap() > 1_000, "{r}");
     // The proof knows the margin its upload did not: the quiet move before
     // it now loses.
     assert_eq!((g.core(before).status(), g.core(before).mate()), (Status::WhiteWin, Some(32)));
@@ -1100,13 +1151,14 @@ fn an_accepted_proof_writes_all_of_its_positions() {
     assert_eq!(*host.closed.lock().unwrap(), [hex_of(&g, before)]);
     // Nothing is left to do.
     let n = host.inputs.lock().unwrap().len();
-    write_proofs(&host, 1_000_000);
+    write_proofs(&host, usize::MAX);
     assert_eq!(host.inputs.lock().unwrap().len(), n);
 }
 
 #[test]
 fn a_large_proof_is_written_from_its_root_to_the_maximum() {
     let (host, root, _) = proved();
+    all_there(&host);
     let r = write_proofs(&host, 200);
     assert_eq!(r["complete"], json!(false));
     let white = check_proof(&host.g(), root);
@@ -1116,11 +1168,7 @@ fn a_large_proof_is_written_from_its_root_to_the_maximum() {
 #[test]
 fn a_proof_meets_the_positions_the_tree_has() {
     let (host, root, _) = proved();
-    let whole = {
-        let (h, r, _) = proved();
-        write_proofs(&h, 1_000_000);
-        (h.g(), r)
-    };
+    let whole = whole();
     // White's move and four of Black's replies to it, in the tree already.
     let mut edges = Vec::new();
     whole.0.children(whole.1, &mut edges);
@@ -1157,11 +1205,17 @@ fn a_proof_meets_the_positions_the_tree_has() {
     let (got, want) = (g.core(ids[3]), whole.0.core(id_of(&whole.0, &hex_of(&g, ids[3])).unwrap()));
     assert_eq!((got.closure(), got.proof(), got.mate(), got.slack()), (Closure::Solve, Proof::Provari, want.mate(), want.slack()));
     assert_eq!(g.core(root).status(), Status::WhiteWin);
+    // The replies the tree lacks are not created: White's move has the three
+    // and perhaps the longest, and is not expanded.
+    edges.clear();
+    g.children(ids[0], &mut edges);
+    assert!((3..=4).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
 }
 
 #[test]
 fn a_proof_cut_by_a_restart_starts_again() {
     let (host, root, _) = proved();
+    all_there(&host);
     let job = proof_positions::ProofPositions::new(Default::default(), None);
     // Stops after a few parts.
     struct Cut<'a>(&'a TestHost, AtomicU64);
@@ -1188,7 +1242,9 @@ fn a_proof_cut_by_a_restart_starts_again() {
     let (cut, metrics) = (Cut(&host, AtomicU64::new(0)), JobMetrics::default());
     assert!(job.run(&Ctx { host: &cut, stop: &AtomicBool::new(false), metrics: &metrics }).is_err());
     assert!(host.log().of_kind(proof_positions::EVENT).is_empty());
-    assert!(host.g().len() > 1_000);
+    let g = host.g();
+    let open = (0..g.len()).filter(|&p| g.core(PosId(p)).is_open()).count() as u64;
+    assert!((1_000..g.len() - 10).contains(&open), "{open} of {}", g.len());
     let r = write_proofs(&host, 1_000_000);
     assert_eq!(json!(check_proof(&host.g(), root)), r["winner_positions"]);
 }
@@ -1209,11 +1265,7 @@ fn a_proof_that_cannot_be_walked_is_not_tried_again() {
 fn a_proof_against_a_proven_result_writes_nothing() {
     let (host, root, _) = proved();
     let mut edges = Vec::new();
-    let (whole, r) = {
-        let (h, r, _) = proved();
-        write_proofs(&h, 1_000_000);
-        (h.g(), r)
-    };
+    let (whole, r) = whole();
     whole.children(r, &mut edges);
     whole.children(edges[0].child, &mut edges);
     let fen = whole.fen(edges.last().unwrap().child).unwrap();
@@ -1261,9 +1313,7 @@ fn a_proven_result_against_a_proof_stops_its_writing() {
             self.0.sleep(d, stop)
         }
     }
-    let (whole, r, _) = proved();
-    write_proofs(&whole, 1_000_000);
-    let (whole, mut edges) = (whole.g(), Vec::new());
+    let ((whole, r), mut edges) = (whole(), Vec::new());
     whole.children(r, &mut edges);
     let above = whole.fen(edges[0].child).unwrap();
     whole.children(edges[0].child, &mut edges);
@@ -1271,6 +1321,7 @@ fn a_proven_result_against_a_proof_stops_its_writing() {
     let longest = edges[1..].iter().map(|e| e.child).max_by_key(|k| whole.core(*k).mate()).unwrap();
     let fen = whole.fen(longest).unwrap();
     let (host, _, _) = proved();
+    all_there(&host);
     let job = proof_positions::ProofPositions::new(Default::default(), None);
     let (lands, metrics) = (Lands(&host, AtomicU64::new(0), fen.clone()), JobMetrics::default());
     job.run(&Ctx { host: &lands, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
@@ -1280,7 +1331,7 @@ fn a_proven_result_against_a_proof_stops_its_writing() {
     assert!(r["error"].is_string() && r["written"].as_u64().unwrap() > 500, "{r}");
     assert_eq!(g.core(at(&fen).unwrap()).status(), Status::BlackWin);
     // White's move, which needs an answer to that reply, is not written.
-    assert_eq!(at(&above), None);
+    assert!(g.core(at(&above).unwrap()).is_open());
 }
 
 /// An upload that improved an engine's closure kept its margin (until

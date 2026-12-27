@@ -1,5 +1,7 @@
 //! The positions of the accepted provari proofs, written into the tree
-//! (jean, 23-Dec-2026: every position of a proof, up to a maximum).
+//! (jean, 27-Dec-2026: the ones the tree already has, and the longest line to
+//! the mate; the rest would be branches below a solved position, and stays in
+//! the stored proof).
 //!
 //! An accepted upload closes its own position at once (`av2_closure::provari`)
 //! and is logged (`PROVARI_ACCEPTED`).  This job looks for accepted uploads
@@ -7,7 +9,7 @@
 //! writer (`av2_prepare::provari_walk`) and writes its positions from the ends
 //! up, [`Config::part`] rows a writer input (`av2_closure::proof_rows`).  A
 //! proof with more than [`Config::most`] positions with the winner to move is
-//! written from its root down to that many.
+//! read from its root down to that many.
 //!
 //! Before the first row the whole list is compared with the tree: a proof that
 //! contradicts a proven result writes nothing, and its receipt names the
@@ -42,7 +44,7 @@ const LOOK: usize = 2_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// Positions with the winner to move written per proof.
+    /// Positions with the winner to move looked up per proof.
     pub most: usize,
     /// Positions a proof may have to be walked at all (its memory).
     pub walk: usize,
@@ -55,7 +57,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { most: 1_000_000, walk: 4_000_000, part: 500, climbs: 4 }
+        Config { most: 4_000_000, walk: 4_000_000, part: 500, climbs: 4 }
     }
 }
 
@@ -129,6 +131,28 @@ pub fn rows(l: &Listing, tables: bool) -> Result<Vec<ProofRow>, String> {
         out.push(ProofRow { new, mate, slack, best, whole: r.step.is_none() && !next.is_empty(), next });
     }
     Ok(out)
+}
+
+/// The rows to write: the ones the tree has (`here`), and from the root, the
+/// last row, the winner's moves and the reply with the longest mate, one the
+/// tree has where two are as long.  A move to a row left out is dropped.
+pub fn keep(rows: Vec<ProofRow>, here: &[bool]) -> Vec<ProofRow> {
+    let mut kept = here.to_vec();
+    let mut line = rows.len().checked_sub(1);
+    while let Some(i) = line {
+        kept[i] = true;
+        line = rows[i].next.iter().map(|(_, j)| *j as usize).max_by_key(|&j| (rows[j].mate, here[j]));
+    }
+    let mut at = vec![None; rows.len()];
+    let mut out: Vec<ProofRow> = Vec::new();
+    for (i, mut r) in rows.into_iter().enumerate().filter(|(i, _)| kept[*i]) {
+        let all = r.next.len();
+        r.next = r.next.iter().filter_map(|(m, j)| Some((*m, at[*j as usize]?))).collect();
+        r.whole &= r.next.len() == all;
+        at[i] = Some(out.len() as u32);
+        out.push(r);
+    }
+    out
 }
 
 /// Why a proof was not written.
@@ -246,22 +270,31 @@ impl ProofPositions {
         drop(l);
         // The list is the last large thing in memory.
         ended()?;
-        let rows = Arc::new(Rows(rows.map_err(never)?));
-        let against: Vec<String> = (rows.0.chunks(LOOK).flat_map(|part| {
+        let rows = rows.map_err(never)?;
+        let (mut here, mut against) = (Vec::with_capacity(rows.len()), Vec::new());
+        for part in rows.chunks(LOOK) {
+            if ctx.stopping() {
+                return Err(Stop::Now("stopping".into()));
+            }
             read(ctx.host, |g| {
-                let ids = part.iter().filter_map(|r| g.lookup(&r.new.key.fingerprint()));
-                let against = ids.filter(|&p| {
-                    let c = g.core(p);
-                    !c.is_open() && c.status() != win && is_verified(&c)
-                });
-                against.map(|p| super::hex_of(g, p)).collect::<Vec<_>>()
-            })
-        }))
-        .collect();
+                for r in part {
+                    let id = g.lookup(&r.new.key.fingerprint());
+                    here.push(id.is_some());
+                    if let Some(p) = id {
+                        let c = g.core(p);
+                        if !c.is_open() && c.status() != win && is_verified(&c) {
+                            against.push(super::hex_of(g, p));
+                        }
+                    }
+                }
+            });
+        }
         if !against.is_empty() {
             return Err(Stop::Never(json!({"error": "the tree has another proven result", "conflicts": against.len(),
                                           "conflict_keys": against[..against.len().min(20)]})));
         }
+        let listed = rows.len();
+        let rows = Arc::new(Rows(keep(rows, &here)));
         let mut ids: Vec<PosId> = Vec::with_capacity(rows.0.len());
         let mut sum = RowsOut::default();
         while ids.len() < rows.0.len() {
@@ -298,7 +331,7 @@ impl ProofPositions {
             return Err(Stop::Never(json!({"error": "the tree got another proven result", "written": ids.len(),
                                           "conflicts": sum.conflicts.len(), "conflict_keys": named})));
         }
-        Ok(json!({"positions": rows.0.len(), "winner_positions": winner_rows, "complete": complete, "created": sum.created,
-                  "closed": sum.closed, "improved": sum.improved, "conflicts": sum.conflicts.len(), "conflict_keys": named}))
+        Ok(json!({"positions": rows.0.len(), "listed": listed, "winner_positions": winner_rows, "complete": complete,
+                  "created": sum.created, "closed": sum.closed, "improved": sum.improved, "conflicts": sum.conflicts.len(), "conflict_keys": named}))
     }
 }

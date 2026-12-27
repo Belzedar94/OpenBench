@@ -10,8 +10,7 @@
 //! provari accepted.
 //!
 //! [`Walked::list`] then gives the positions from the root down, breadth
-//! first, up to a number of positions with the winner to move (jean,
-//! 23-Dec-2026: all of a small proof, a maximum for a large one).
+//! first, up to a number of positions with the winner to move.
 
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;

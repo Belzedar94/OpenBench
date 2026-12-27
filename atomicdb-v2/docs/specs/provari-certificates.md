@@ -114,14 +114,21 @@ on a land thread.
 
 ## The positions of a proof
 
-An accepted proof also writes the positions below its root (jean,
-23-Dec-2026), so that a line that reaches one of them later is solved there:
+An accepted proof also writes some of the positions below its root (jean,
+27-Dec-2026):
 
-- all of them, up to 1,000,000 positions with the winner to move per proof. A
-  larger proof is written from its root down to that many. A move of the
-  winner is written only with every reply to it. A proof of more than
-  4,000,000 such positions is not read at all, for its memory: its receipt
-  says so.
+- the positions the tree already has, which are solved there and take no more
+  space;
+- the longest line to the mate, created where the tree lacks it, so that the
+  main line can be followed. It ends where the proof does: at a mate in two at
+  most, or at a tablebase win.
+
+The other positions are branches below a solved position. They stay in the
+stored proof only, and a move to one of them is not written: a position with
+the loser to move counts as expanded only with every reply in the tree.
+
+- A proof of more than 4,000,000 positions with the winner to move is not read
+  at all, for its memory: its receipt says so.
 - Each one closes as the root does (`SOLVE`, `PROVARI`), with the mate bound
   that its own part of the proof gives and the 50-move counter up to which
   that part holds as its margin.
@@ -139,7 +146,8 @@ An accepted proof also writes the positions below its root (jean,
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
   Uploads accepted before this existed are written too.
-- `AV2_PROOF_POSITIONS` is the maximum; 0 turns it off.
+- `AV2_PROOF_POSITIONS` is the most positions with the winner to move looked up
+  per proof, from its root down (4,000,000 by default); 0 turns it off.
 
 ## Doors
 
