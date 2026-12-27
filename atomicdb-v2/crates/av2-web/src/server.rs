@@ -1036,10 +1036,7 @@ async fn campaign_vote(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMa
     };
     let votes = if status == "unknown-campaign" { 0 } else { w.campaign_votes(id).unwrap_or(0) };
     let mut r = match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
-            redirect(StatusCode::FOUND, &format!("{page}?campaign={status}#campaigns"))
-        }
+        Some(_) => redirect(StatusCode::FOUND, &format!("/atomicdb/campaigns/?campaign={status}#campaigns")),
         None => json_response(code, serde_json::json!({"status": status, "votes": votes})),
     };
     if minted
@@ -1146,16 +1143,8 @@ async fn not_ported(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
     let c = build(&s, p, 0, StatusCode::NOT_FOUND, &path, Output::Html);
     respond(&s, &h, &uri, &c, started)
 }
-fn render_home(s: &AppState, r: &Req) -> (Page, StatusCode) {
-    let root = s.site.root_key();
-    match s.site.explorer(&root, &[]) {
-        Some(e) => {
-            let campaign = r.query.get("campaign").map(String::as_str);
-            let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-            (pages::home::render_as(e, s.site.home(), s.site.leaderboard(), campaign, owner), StatusCode::OK)
-        }
-        None => (pages::missing(None), StatusCode::NOT_FOUND),
-    }
+fn render_home(s: &AppState, _: &Req) -> (Page, StatusCode) {
+    (pages::home::render(s.site.home()), StatusCode::OK)
 }
 
 /// The visitor when it is staff (v1 `campaign_owner`): the pages with the
@@ -1168,11 +1157,8 @@ fn staff_visitor(s: &AppState, h: &HeaderMap) -> Option<User> {
 
 async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let root = s.site.root_key();
-    let mut r = req(&uri, q, vec![root]);
-    r.user = staff_visitor(&s, &h);
-    let policy = if r.user.is_some() { Policy::PerAccount } else { Policy::StaleWhileRevalidate };
-    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy };
-    serve(&s, &h, &uri, route, r)
+    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy: Policy::StaleWhileRevalidate };
+    serve(&s, &h, &uri, route, req(&uri, q, vec![root]))
 }
 
 async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -1210,7 +1196,8 @@ async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMa
 async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-        (pages::feeds::campaigns_as(s.site.campaigns(), r.query.get("campaign").map(String::as_str), owner), StatusCode::OK)
+        let status = r.query.get("campaign").map(String::as_str);
+        (pages::feeds::campaigns_as(s.site.campaigns(), s.site.running_campaigns(), status, owner), StatusCode::OK)
     }
     let mut r = req(&uri, q, vec![]);
     r.user = staff_visitor(&s, &h);
@@ -1969,7 +1956,8 @@ mod tests {
             ("/atomicdb/contributors/", "lb-medal first"),
             ("/atomicdb/contributors/?since=all", "lb-medal first"),
             ("/atomicdb/map/", "id=\"conquest-map\""),
-            ("/atomicdb/", "Now analyzing"),
+            ("/atomicdb/", "Other openings"),
+            ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
@@ -2577,7 +2565,7 @@ mod tests {
             ("/atomicdb/roots/", "root-chart-svg"),
             ("/atomicdb/roots/", "Main line by day"),
             ("/atomicdb/queue/", "Community backlog"),
-            ("/atomicdb/", "Proposed campaigns"),
+            ("/atomicdb/campaigns/", "<h3>Proposed</h3>"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");

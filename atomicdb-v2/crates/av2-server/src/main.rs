@@ -1350,11 +1350,6 @@ mod web {
         if let Ok(entries) = text.clone().and_then(|t| av2_web::store_site::catalogue_entries(&t)) {
             site = site.with_catalogue(entries);
         }
-        // "Up next": v1's stored priority, the order the lease reads.
-        match av2_queue::env::V1Priority::open(std::path::Path::new(&arg("--db").unwrap_or_default())) {
-            Ok(p) => site = site.with_priority(Arc::new(p)),
-            Err(e) => eprintln!("av2-server: website without stored priorities (v1prio.col: {e})"),
-        }
         match text.and_then(|t| av2_view::openings::Catalog::parse(&t)) {
             Ok(cat) => {
                 #[cfg(feature = "api")]

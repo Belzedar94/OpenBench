@@ -1745,6 +1745,96 @@ table[aria-labelledby="moves-heading"] td strong {
   font-size: .8rem;
 }
 
+/* Home page (Max and seaside_cliff, 27-Dec-2026): one screen, the best
+   opening, the next ones, the solved ones and a tile per page. */
+.home-top { display: grid; grid-template-columns: 21.5rem minmax(0, 1fr); gap: 1.8rem; }
+.home-best .mini-board { margin: 0; }
+.home-number { margin: 0; }
+
+.home-number strong {
+  display: block;
+  color: var(--ink-strong);
+  font-size: 2.5rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-go { display: flex; align-items: center; gap: .7rem; margin: .8rem 0 0; }
+.home-go .fenbox { flex: 0 1 22rem; margin: 0; }
+
+.home-analyze {
+  padding: .5rem 1.3rem;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.home-analyze:hover { background: var(--accent-hover); color: var(--accent-contrast); text-decoration: none; }
+
+.home-top h2,
+.home-solved h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
+
+.home-top h2 a,
+.home-solved h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
+
+.home-openings {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .8rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-opening {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  padding: .5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+}
+
+.home-opening:hover,
+.home-tile:hover { border-color: var(--border-strong); background: var(--surface-hover); text-decoration: none; }
+.home-opening .mini-board { grid-column: 1 / -1; }
+.home-opening strong { color: var(--ink-strong); }
+.home-opening-ev { font-variant-numeric: tabular-nums; }
+.home-opening.won { border-color: var(--won); }
+.home-opening.lost { border-color: var(--lost); }
+.home-opening.draw { border-color: var(--draw); }
+
+.home-solved .solved-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin: 0; }
+.home-solved .solved-card { grid-template: "board name" 1fr "board result" 1fr / 4.6rem minmax(0, 1fr); gap: .1rem .7rem; padding: .45rem; font-size: .9rem; }
+.home-solved .mini-board { grid-area: board; margin: 0; }
+.home-solved .solved-name { align-self: end; }
+.home-solved .solved-day { display: none; }
+
+.home-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0 0; }
+
+.home-tile {
+  display: grid;
+  align-content: start;
+  padding: .55rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--accent);
+  font-size: .85rem;
+}
+
+.home-tile strong { color: var(--ink-strong); font-size: 1.25rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 860px) {
+  .home-top { grid-template-columns: minmax(0, 1fr); }
+  .home-openings,
+  .home-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-solved .solved-cards { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* Milestones (Max and seaside_cliff, 27-Dec-2026): solved openings as cards
    with a small board, the start position's chart, the latest by line. */
 .page-title { margin-top: 0; font-size: 1.6rem; }

@@ -440,7 +440,9 @@ impl SiteRead for FixtureSite {
     }
 
     fn home(&self) -> HomeView {
-        self.home.clone()
+        let mut h = self.home.clone();
+        h.set_solved(&self.roots.openings);
+        h
     }
 
     fn milestones(&self) -> Vec<Milestone> {

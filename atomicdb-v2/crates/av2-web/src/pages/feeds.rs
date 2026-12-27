@@ -183,12 +183,12 @@ pub fn campaign_message(status: &str) -> Option<&'static str> {
 }
 
 /// One of the campaign owner's buttons (v1 home.html and campaigns.html under
-/// `campaign_owner`): `campaign/<id>/state/` with `back=1`.
+/// `campaign_owner`): `campaign/<id>/state/`, back to the campaigns page.
 pub fn owner_button(id: u64, action: &'static str, label: &'static str, ghost: bool) -> impl IntoView + use<> {
     view! {
         <form method="post" action=format!("/atomicdb/campaign/{id}/state/")>
             <input type="hidden" name="csrfmiddlewaretoken" value=""/>
-            <input type="hidden" name="back" value="1"/>
+            <input type="hidden" name="back" value="campaigns"/>
             <input type="hidden" name="action" value=action/>
             <button class=if ghost { "reqbtn ghost" } else { "reqbtn" }>{label}</button>
         </form>
@@ -196,14 +196,69 @@ pub fn owner_button(id: u64, action: &'static str, label: &'static str, ghost: b
 }
 
 pub fn campaigns(rows: Vec<CampaignRow>, status: Option<&str>) -> Page {
-    campaigns_as(rows, status, false)
+    campaigns_as(rows, (vec![], None), status, false)
 }
 
 /// The campaigns page; `owner` (the visitor's `is_staff`, v1
 /// `campaign_owner`) adds the Activate and Pause buttons.
-pub fn campaigns_as(rows: Vec<CampaignRow>, status: Option<&str>, owner: bool) -> Page {
+pub fn campaigns_as(
+    rows: Vec<CampaignRow>,
+    (running, trending): (Vec<CampaignCard>, Option<(CampaignRow, u64)>),
+    status: Option<&str>,
+    owner: bool,
+) -> Page {
     let message = status.and_then(campaign_message);
     let body = html(move || {
+        let cards = running
+            .iter()
+            .map(|c| {
+                let pct = format!("{:.1}", c.solved_pct);
+                view! {
+                    <section class="campaign-card">
+                        <div class="campaign-head">
+                            <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                            <span class="campaign-tag running" title="The automatic queue works on this campaign">"Running"</span>
+                        </div>
+                        {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
+                        <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
+                        <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
+                            <span style=format!("width:{pct}%")></span>
+                        </div>
+                        <div class="campaign-foot dim">
+                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>
+                            <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
+                        </div>
+                        {owner.then(|| view! {
+                            <div class="campaign-actions">
+                                {owner_button(c.id, "pause", "Pause", true)}
+                                {owner_button(c.id, "done", "Close", true)}
+                            </div>
+                        })}
+                    </section>
+                }
+            })
+            .collect_view();
+        let trending_card = trending.as_ref().map(|(c, week)| {
+            view! {
+                <section class="campaign-card">
+                    <div class="campaign-head">
+                        <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                        <span class="campaign-tag" title="The proposal with the most votes in the last seven days">{format!("\u{2191} {week} votes this week")}</span>
+                    </div>
+                    {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
+                    <div class="campaign-foot dim">
+                        <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
+                        <form method="post" action=format!("/atomicdb/campaign/{}/vote/", c.id)>
+                            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                            <input type="hidden" name="back" value="campaigns"/>
+                            <button class="reqbtn">"Vote"</button>
+                        </form>
+                    </div>
+                </section>
+            }
+        });
+        let cards =
+            (!running.is_empty() || trending_card.is_some()).then(|| view! { <div class="campaign-cards">{cards}{trending_card}</div> });
         let list = if rows.is_empty() {
             view! { <p class="dim">"No campaigns proposed yet. Open a line in the explorer and put it up from there."</p> }.into_any()
         } else {
@@ -237,13 +292,15 @@ pub fn campaigns_as(rows: Vec<CampaignRow>, status: Option<&str>, owner: bool) -
             view! { <ul class="campaign-list">{items}</ul> }.into_any()
         };
         view! {
-            <h2 id="campaigns">"Proposed campaigns"</h2>
+            <h2 class="page-title" id="campaigns">"Campaigns"</h2>
             <p class="dim campaign-lede">"The automatic queue works on the most voted open line."</p>
             {message.map(|m| view! { <p class="campaign-status">{m}</p> })}
+            {cards}
+            <h3>"Proposed"</h3>
             {list}
         }
     });
-    Page { meta: Meta { title: "AtomicDB proposed campaigns".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page { meta: Meta { title: "Campaigns \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 #[cfg(test)]
