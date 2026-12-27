@@ -1233,3 +1233,115 @@ fn backlog_state_survives_a_snapshot() {
     assert_eq!(restored.config().limits, RuleLimits::default());
     assert_eq!(restored.backlog_items().count(), 0);
 }
+
+// ---------------------------------------------------------------- more places for busy workers (27-Dec-2026)
+
+/// `n` places searched by `user` in the last hour.
+fn searched(b: &mut B, user: &str, n: usize) {
+    for _ in 0..n {
+        let (p, now, user) = (b.h.pos(), b.h.now, user.to_string());
+        b.task(p, ADOPT_BUDGET, |t| {
+            t.state = TState::Completed;
+            t.leased_at = Some(now - MINUTE);
+            t.completed = Some(now);
+            t.nodes_searched = ADOPT_BUDGET;
+            t.delivered_by = user;
+        });
+    }
+}
+
+/// A list of `n` positions, room for 10 common places and `moky` adopting `want`.
+fn over_the_common_places(n: usize, want: i64) -> B {
+    let mut b = B::new();
+    b.limits(|l| l.adopt_waiting_max = 10.0);
+    let ps: Vec<u64> = (0..n).map(|_| b.short()).collect();
+    b.offer(LOST_LINES, &ps);
+    searched(&mut b, "moky", 5);
+    b.h.ping("moky", "box#0");
+    assert_eq!(b.adopt("moky", LOST_LINES, want).adopted, want as usize);
+    b
+}
+
+fn own(b: &B) -> Vec<u64> {
+    b.of("moky", RELINES_ARM).iter().filter(|t| t.own_extra() && t.state == TState::Pending).map(|t| t.id).collect()
+}
+
+#[test]
+fn the_places_follow_what_the_own_workers_search() {
+    let mut b = B::new();
+    assert_eq!(b.h.q.adopt_places("moky", b.h.now), ADOPT_WAITING_MAX);
+    searched(&mut b, "moky", 100);
+    assert_eq!(b.h.q.adopt_places("moky", b.h.now), 600.0);
+    assert_eq!(b.h.q.adopt_places("torom", b.h.now), ADOPT_WAITING_MAX);
+    b.limits(|l| l.adopt_own_max = 550.0);
+    assert_eq!(b.h.q.adopt_places("moky", b.h.now), 550.0);
+    b.h.advance(2 * HOUR);
+    assert_eq!(b.h.q.adopt_places("moky", b.h.now), ADOPT_WAITING_MAX);
+}
+
+#[test]
+fn past_the_common_places_only_the_own_workers_search() {
+    let mut b = over_the_common_places(40, 25);
+    assert_eq!(own(&b).len(), 15);
+    // 30 places in all: 6 hours at 5 an hour.
+    assert_eq!(b.adopt("moky", LOST_LINES, 25).adopted, 5);
+    assert_eq!(b.adopt("moky", LOST_LINES, 25).status, "adopted-full");
+    let kept = own(&b);
+    // Another account gets the 10 common ones and no more.
+    for i in 0..10 {
+        let id = b.h.lease("torom", &format!("t{i}")).unwrap();
+        assert!(!kept.contains(&id));
+    }
+    assert!(b.h.lease("torom", "t10").is_none_or(|id| !kept.contains(&id)));
+    // The own workers get the rest, before the requests of others.
+    b.h.user("torom", 1_000_000);
+    for i in 0..20 {
+        assert!(kept.contains(&b.h.lease("moky", &format!("m{i}")).unwrap()), "{i}");
+    }
+    assert!(!kept.contains(&b.h.lease("moky", "m20").unwrap()));
+}
+
+#[test]
+fn own_requests_come_before_the_kept_ones() {
+    let mut b = over_the_common_places(20, 20);
+    let common: Vec<u64> = b.of("moky", RELINES_ARM).iter().filter(|t| !t.own_extra()).map(|t| t.id).collect();
+    for i in 0..10 {
+        assert!(common.contains(&b.h.lease("moky", &format!("m{i}")).unwrap()));
+    }
+    assert!(own(&b).contains(&b.h.lease("moky", "m10").unwrap()));
+}
+
+#[test]
+fn a_kept_search_somebody_else_asks_for_is_for_everybody() {
+    let mut b = over_the_common_places(20, 20);
+    let id = own(&b)[0];
+    let pos = b.h.t(id).pos;
+    b.h.request("torom", pos, |_| {});
+    assert!(b.h.t(id).also.contains(&"torom".to_string()), "{:?}", b.h.t(id));
+    assert!(!own(&b).contains(&id));
+    assert_eq!(b.h.lease("torom", "t0"), Some(id));
+}
+
+#[test]
+fn kept_searches_go_back_to_the_list_when_the_workers_stop() {
+    let mut b = over_the_common_places(20, 20);
+    let kept = own(&b);
+    b.h.advance(50 * MINUTE);
+    b.top_up();
+    assert_eq!(own(&b).len(), 10);
+    b.h.advance(20 * MINUTE);
+    b.top_up();
+    assert!(own(&b).is_empty());
+    assert_eq!(b.items(ItemState::Open).len(), 10);
+    assert!(kept.iter().all(|id| b.h.t(*id).state == TState::Cancelled));
+    // The common ones stay, and somebody else can take the others.
+    assert_eq!(b.of("moky", RELINES_ARM).iter().filter(|t| t.state == TState::Pending).count(), 10);
+    assert_eq!(b.adopt("torom", LOST_LINES, 25).adopted, 10);
+    assert!(b.of("torom", RELINES_ARM).iter().all(|t| !t.own_only));
+}
+
+#[test]
+fn a_row_without_the_mark_is_written_as_before() {
+    let t = Task::new(1, 1, 0, 1, 0);
+    assert!(!serde_json::to_string(&t).unwrap().contains("own_only"));
+}

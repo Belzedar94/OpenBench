@@ -801,6 +801,9 @@ fn backlog_gate(s: &AppState, h: &HeaderMap, body: &Bytes) -> Result<BacklogCall
     }
 }
 
+/// How long one click keeps adopting.
+const ADOPT_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// v1 `backlog.api_adopt`: the box's Adopt buttons.  Back to the queue page
 /// with the outcome in the query (`?adopt=&backlog=&n=&dropped=#backlog`),
 /// or JSON with `format=json`.
@@ -815,8 +818,10 @@ async fn queue_adopt(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> Resp
     // Any amount (seaside_cliff, 27-Dec-2026), at most 100 per step of the
     // writer, so that other work gets its turn in between.
     let (mut status, mut adopted, mut dropped) = ("bad-request".to_string(), 0, 0);
-    let mut left = if size > i64::from(crate::pages::backlog::ADOPT_WAITING_MAX) { 0 } else { size };
-    while left > 0 {
+    let mut left = if size > i64::from(crate::pages::backlog::ADOPT_OWN_MAX) { 0 } else { size };
+    // Thousands take longer than a page may: the receipt says how many it took.
+    let until = std::time::Instant::now() + ADOPT_TIME;
+    while left > 0 && (adopted == 0 || std::time::Instant::now() < until) {
         let step = left.min(100);
         left -= step;
         match w.queue(&u.username, QueueWrite::Adopt { backlog: backlog.clone(), size: step }) {
@@ -2229,7 +2234,7 @@ mod tests {
         let steps: Vec<String> = w.log.lock().unwrap()[before..].to_vec();
         assert_eq!(steps.len(), 3, "{steps:?}");
         assert!(steps[0].contains("size: 100 }") && steps[2].contains("size: 50 }"), "{steps:?}");
-        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=501&format=json"), &ok)
+        let r = post_form(&app, "/atomicdb/queue/adopt/", &format!("csrfmiddlewaretoken={tok}&backlog=shallow&size=10001&format=json"), &ok)
             .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         // Subscribe without a size: the backlog's middle size.

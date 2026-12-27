@@ -528,6 +528,8 @@ pub struct BacklogSub {
 pub struct BacklogViewer {
     pub subs: Vec<BacklogSub>,
     pub waiting_adopted: f64,
+    /// The places the account has (`adopt_places`); 0 when not known.
+    pub places: f64,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
