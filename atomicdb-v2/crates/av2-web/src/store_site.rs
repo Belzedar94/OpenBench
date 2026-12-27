@@ -2238,7 +2238,7 @@ mod tests {
         assert!(q.backlog.iter().all(|b| b.open == 0 && !b.fully_adopted));
         let page = crate::pages::queue::render(q, None, BacklogViewer::default(), Default::default());
         assert!(page.body.contains("Community backlog") && page.body.contains("Deep wins"));
-        assert_eq!(site.backlog_viewer("eve"), BacklogViewer::default());
+        assert_eq!(site.backlog_viewer("eve"), BacklogViewer { places: 500.0, ..Default::default() });
         assert!(crate::pages::milestones::render(site.roots(), site.milestones(), "").body.contains("Nothing solved yet."));
         done(site, s, dir);
     }
