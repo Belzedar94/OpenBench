@@ -1920,17 +1920,36 @@ h2 {
 .campaign-share { display: flex; align-items: baseline; gap: .4rem; margin-top: .5rem; }
 .campaign-share strong { color: var(--ink-strong); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 
-.campaign-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: .68rem;
-  font-weight: 700;
-  letter-spacing: .11em;
-  text-transform: uppercase;
+.campaign-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .4rem .8rem;
+}
+.campaign-tag {
+  flex: none;
+  padding: .16rem .55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-1);
+  color: var(--hot);
+  font-size: .76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.campaign-tag.running { color: var(--won); }
+.campaign-tag.running::before {
+  content: "";
+  display: inline-block;
+  width: .45rem;
+  height: .45rem;
+  margin-right: .35rem;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .campaign-card .campaign-title {
-  margin: .18rem 0 .5rem;
+  margin: 0 0 .5rem;
   overflow-wrap: anywhere;
   font-size: 1.12rem;
   line-height: 1.3;

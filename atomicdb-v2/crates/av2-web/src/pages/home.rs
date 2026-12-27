@@ -163,8 +163,10 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
                 let pct = format!("{:.1}", c.solved_pct);
                 view! {
                     <section class="campaign-card">
-                        <div class="campaign-kicker">"Running campaign"</div>
-                        <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                        <div class="campaign-head">
+                            <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                            <span class="campaign-tag running" title="The automatic queue works on this campaign">"Running"</span>
+                        </div>
                         {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
                         <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
                         <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
@@ -187,11 +189,13 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
         let trending = h.campaign_trending.as_ref().map(|(c, week)| {
             view! {
                 <section class="campaign-card">
-                    <div class="campaign-kicker">"Getting votes this week"</div>
-                    <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                    <div class="campaign-head">
+                        <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
+                        <span class="campaign-tag" title="The proposal with the most votes in the last seven days">{format!("\u{2191} {week} votes this week")}</span>
+                    </div>
                     {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
                     <div class="campaign-foot dim">
-                        <span>{format!("+{week} this week \u{b7} {} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
+                        <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
                         <form method="post" action=format!("/atomicdb/campaign/{}/vote/", c.id)>
                             <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                             <input type="hidden" name="back" value="1"/>
