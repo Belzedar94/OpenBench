@@ -66,6 +66,8 @@ OPENINGS = (
      'rnbqkbnr/ppp1pppp/3p4/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
     ('2N exf5',
      'rnbqkb1r/pp1p2pp/2p1p2n/8/3P2P1/2N2N2/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
+    ('2N Nh4',
+     'rnbqkb1r/pp1p2pp/2p1p2n/5p2/3PP1PN/2N5/PPP2P1P/R1BQKB1R b KQkq - 0 1'),
     ('Lesha spam',
      'r1bqkbnr/pp1p2pp/2n1pp2/1B6/3PP3/5N2/PPP2PPP/R1BQK2R b KQkq - 0 1'),
     ('Castles spam',
