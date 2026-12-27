@@ -22,7 +22,7 @@ const MAGIC: &[u8; 8] = b"AV2PNT01";
 /// Raise it with every change of what a row holds for the same graph (the
 /// numbers, their caps, the loop rule, the entropy): a table saved by an
 /// older rule is then rebuilt.
-pub const FORMULA: u32 = 1;
+pub const FORMULA: u32 = 2;
 const ROW: usize = 37;
 
 /// What the saved tables are the tables of.

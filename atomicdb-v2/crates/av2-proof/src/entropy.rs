@@ -1,18 +1,19 @@
-//! Display-only proof entropy: an estimate of the proof work left below a
+//! Display-only proof entropy: an estimate of the size of the proof below a
 //! position, in bits (`docs/solver/PLAN.md` section 3, "Leaf
 //! initialisation", agreed with jean on 1-Dec-2026).
 //!
-//! `H` is the log2 of the estimated number of solver leaves until the
-//! position is proven for the campaign's target side:
+//! `H` is the log2 of the estimated number of different positions in the
+//! finished proof for the campaign's target side:
 //!
 //! - an open leaf (unexpanded, or no children) at `e > 0` cp from the target
-//!   side's point of view: `H = max(0, 23.10 - 2.276 ln e)` bits below
+//!   side's point of view: `H = max(0, 36.50 - 2.95 ln e)` bits below
 //!   +9900, `0` from +9900 up; `e <= 0` (or no eval at all): `+inf`.  The
-//!   coefficients are a fit to the leaf counts of solved AtomicDB subtrees
-//!   (Sirca M50, the Ne5 tree, eight solved replies of the 1...d6/2.Ng5
-//!   opening tree; 1,751 open positions in 14 subtrees, 8-Dec-2026, jean):
-//!   1.42 bits mean error on held-out subtrees, where `min(200, 80000/e)`
-//!   was off by 25;
+//!   coefficients are a fit to the exact sizes of 3,248 positions inside 452
+//!   checked provari proofs (27-Dec-2026): 1.85 bits mean error on proofs
+//!   left out of the fit, where the fit of 8-Dec-2026 to subtrees of our own
+//!   tree (`23.10 - 2.276 ln e`) was 8.4 too low.  Few of them are below
+//!   +1000: there the line is continued.  The number of pieces would take the
+//!   error to 1.66, but a record does not hold it;
 //! - a proven win for the target side: `0`; a proven loss or a draw: `+inf`;
 //! - attacker (target side to move): the minimum over every move with a
 //!   value, an unexplored move at the leaf rule of its own value (jean,
@@ -24,8 +25,7 @@
 //!   (`H = 0`) cost no leaf and are left out; one reply at `+inf` makes the
 //!   node `+inf`.
 //!
-//! The page shows it as "estimated proof nodes until closure":
-//! `2^(H - 19.93)` millions of solver nodes ([`est_proof_mn`]).
+//! The API gives it as `2^(H - 19.93)` millions of positions too ([`est_proof_mn`]).
 //!
 //! **Display only.**  `H` is computed alongside `pn`/`dn` by the same
 //! refresh and the same rebuild, stored in the row's padding
@@ -46,11 +46,11 @@ pub const H_INF: u16 = u16::MAX;
 /// The stored code of "no entropy": a defender position none of whose
 /// replies has been searched, or a position nothing has searched (null).
 pub const H_NONE: u16 = u16::MAX - 1;
-/// Leaf intercept: `H` at +1 cp (8-Dec-2026 fit).
-pub const LEAF_A: f64 = 23.10;
-/// Leaf slope: bits lost per natural-log unit of eval (about 1.58 bits per
-/// doubling).  Anchors: +500 -> 8.96 bits, +1500 -> 6.46, +5000 -> 3.71.
-pub const LEAF_C: f64 = 2.276;
+/// Leaf intercept: `H` at +1 cp (27-Dec-2026 fit).
+pub const LEAF_A: f64 = 36.50;
+/// Leaf slope: bits lost per natural-log unit of eval (about 2 bits per
+/// doubling).  Anchors: +500 -> 18.17 bits, +1500 -> 14.93, +5000 -> 11.37.
+pub const LEAF_C: f64 = 2.95;
 /// From this eval up an open leaf is priced as proven (`0`): such positions
 /// of the solved subtrees averaged 0.002 bits.
 pub const LEAF_PROVEN_CP: i32 = 9_900;
@@ -151,7 +151,7 @@ pub fn code_from_pn(pn: u64) -> u16 {
     encode(bits_from_pn(pn).unwrap_or(f64::INFINITY))
 }
 
-/// "Estimated proof nodes until closure (MN)": `2^(H - 19.93)`, `None` at
+/// The estimated size of the proof in millions of positions: `2^(H - 19.93)`, `None` at
 /// `+inf`.
 pub fn est_proof_mn(bits: f64) -> Option<f64> {
     bits.is_finite().then(|| (bits.min(H_MAX_BITS) - MN_OFFSET_BITS).exp2())
@@ -168,10 +168,10 @@ mod tests {
     #[test]
     fn leaf_anchors() {
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(near(leaf_bits(Some(500)), 8.956));
-        assert!(near(leaf_bits(Some(1_500)), 6.456));
-        assert!(near(leaf_bits(Some(5_000)), 3.715));
-        assert!(near(leaf_bits(Some(9_899)), 2.160));
+        assert!(near(leaf_bits(Some(500)), 18.167));
+        assert!(near(leaf_bits(Some(1_500)), 14.926));
+        assert!(near(leaf_bits(Some(5_000)), 11.374));
+        assert!(near(leaf_bits(Some(9_899)), 9.360));
         // +1 cp: the intercept.
         assert!(close(leaf_bits(Some(1)), LEAF_A));
         // Monotone: a better eval never costs more.

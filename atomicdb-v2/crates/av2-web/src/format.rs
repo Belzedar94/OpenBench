@@ -83,8 +83,8 @@ pub fn proof_number(n: Option<u64>) -> String {
 }
 
 /// The entropy cell (display only, solver PLAN section 3): log10 of the
-/// estimated solver nodes to prove, from the entropy `bits` (log2 of the
-/// estimated leaves): `H * log10(2)`,
+/// estimated number of positions in the finished proof, from the entropy
+/// `bits` (log2 of that number): `H * log10(2)`,
 /// two decimals, computed at render time (40 bits -> `12.04`); `∞` where no
 /// proof is expected.  `H` is clamped to 1000 bits first.
 pub fn est_proof_log10(bits: f64) -> String {
@@ -356,7 +356,7 @@ mod est_proof_tests {
     fn est_proof_log10_of_the_node_count() {
         assert_eq!(est_proof_log10(f64::INFINITY), "\u{221e}");
         assert_eq!(est_proof_log10(40.0), "12.04");
-        assert_eq!(est_proof_log10(19.93), "6.00", "one million nodes");
+        assert_eq!(est_proof_log10(19.93), "6.00", "one million positions");
         assert_eq!(est_proof_log10(30.0), "9.03");
         assert_eq!(est_proof_log10(80.0), "24.08");
         assert_eq!(est_proof_log10(0.0), "0.00");
