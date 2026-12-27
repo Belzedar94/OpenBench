@@ -84,6 +84,11 @@ fn san_text(line: &str) -> String {
     av2_view::roots::numbered(&toks)
 }
 
+/// The moves of a page as a name's line (`SiteRead::play_as_line`).
+fn route_line(key: &str, route: &[String]) -> Option<String> {
+    av2_view::routes::validate(route, Some(key)).ok().map(|_| route.join(","))
+}
+
 /// A read copy of the writer's queue, published after each commit (see
 /// `docs/web.md`, "Running inside av2-server"), with its generation.
 #[derive(Default)]
@@ -2011,6 +2016,10 @@ impl SiteRead for StoreSite {
         }
         self.reader.read(|v| av2_view::lineage::validated_route(v, raw, key)).map(|(steps, _)| steps.into_iter().map(|s| s.uci).collect())
     }
+
+    fn play_as_line(&self, key: &str, raw: &str) -> Option<String> {
+        route_line(key, &self.validated_play(key, raw)?)
+    }
 }
 
 #[cfg(test)]
@@ -2018,6 +2027,23 @@ mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
     use std::collections::HashMap;
+
+    /// The page's moves are a line only when a declared one could be them.
+    #[test]
+    fn the_moves_of_a_page_as_a_line() {
+        let moves = |s: &str| s.split(',').map(str::to_string).collect::<Vec<_>>();
+        let key = |m: &[String]| {
+            let fen = m.iter().fold(av2_chess::start_fen(), |f, u| av2_chess::apply_move(&f, u).unwrap());
+            av2_chess::key_of(&fen).to_hex()
+        };
+        let (a, b) = (moves("b1c3,f7f6,g1f3"), moves("g1f3,f7f6,b1c3"));
+        assert_eq!(key(&a), key(&b), "one position");
+        assert_eq!(route_line(&key(&a), &a).as_deref(), Some("b1c3,f7f6,g1f3"), "in the order played");
+        assert_eq!(route_line(&key(&a), &b).as_deref(), Some("g1f3,f7f6,b1c3"));
+        assert_eq!(route_line(&av2_chess::root_key().to_hex(), &a), None, "another position");
+        let there_and_back = moves("g1f3,g8f6,f3g1,f6g8,e2e3");
+        assert_eq!(route_line(&key(&there_and_back), &there_and_back), None, "repeats a position");
+    }
 
     /// The pages word an estimate without the queue crate: the same words.
     #[test]

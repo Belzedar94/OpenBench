@@ -1421,6 +1421,12 @@ pub trait SiteRead: Send + Sync {
     fn validated_play(&self, _key: &str, _raw: &str) -> Option<Vec<String>> {
         None
     }
+    /// The moves of a `play` route as a name's line (comma-separated UCI);
+    /// `None` when they cannot be one (another position, a repeated one, too
+    /// many moves).  Default: `None`.
+    fn play_as_line(&self, _key: &str, _raw: &str) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]
