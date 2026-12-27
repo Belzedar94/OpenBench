@@ -2,9 +2,9 @@
 //! (`docs/specs/provari-certificates.md`, "The positions of a proof").
 //!
 //! [`apply_provari`](crate::provari::apply_provari) closes the position a
-//! proof is for.  [`write_rows`] writes the rest of the proof below it, some
-//! rows at a time and children before parents: a position the tree lacks is
-//! created closed; an open one closes.  A win of the same side that nothing
+//! proof is for.  [`write_rows`] writes the rows of the proof below it that it
+//! is given, some at a time and children before parents: a position the tree
+//! lacks is created closed; an open one closes.  A win of the same side that nothing
 //! proved (an engine's line) is replaced whole, its distance, margin and line
 //! included, whichever is longer: the proof's numbers are the ones that hold.
 //! A win with a proof of its own takes a lower mate bound and a larger 50-move
