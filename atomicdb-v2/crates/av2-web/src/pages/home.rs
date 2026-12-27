@@ -168,12 +168,14 @@ pub fn render_as(e: ExplorerView, h: HomeView, lb: Leaderboard, campaign: Option
                             <span class="campaign-tag running" title="The automatic queue works on this campaign">"Running"</span>
                         </div>
                         {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
-                        <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
-                        <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
-                            <span style=format!("width:{pct}%")></span>
-                        </div>
+                        {(c.total > 0).then(|| view! {
+                            <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
+                            <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
+                                <span style=format!("width:{pct}%")></span>
+                            </div>
+                        })}
                         <div class="campaign-foot dim">
-                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>
+                            {(c.total > 0).then(|| view! { <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span> })}
                             <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
                         </div>
                         {owner.then(|| view! {
