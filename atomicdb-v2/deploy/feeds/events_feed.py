@@ -40,7 +40,8 @@ CLUB_FLOOR = 10 ** 12
 
 # Openings whose records are announced (seaside_cliff, 24-Dec-2026).  A
 # record is the best eval for White and counts from
-# the first run on.  1.Nf3 is the start position's own record (section 1b).
+# the first run on.  1.Nf3, 1.Nh3 and 1.e3 are left out: the start position's
+# record (section 1b) and the replies followed here cover them.
 # The evals before the rules of 23-Dec-2026 do not compare.
 API = os.environ.get('EVENTS_API', 'http://127.0.0.1:8090/atomicdb/api/query')
 OPENING_STEP = 25              # centipawns above the last announced record
@@ -83,10 +84,6 @@ OPENINGS = (
      'rnbqkbnr/ppppp1pp/5p2/8/8/7N/PPPPPPPP/RNBQKB1R w KQkq - 0 1'),
     ('1.e3 Nf6',
      'rnbqkb1r/pppppppp/5n2/8/8/4P3/PPPP1PPP/RNBQKBNR w KQkq - 0 1'),
-    ('1.Nh3',
-     'rnbqkbnr/pppppppp/8/8/8/7N/PPPPPPPP/RNBQKB1R b KQkq - 0 1'),
-    ('1.e3',
-     'rnbqkbnr/pppppppp/8/8/8/4P3/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
     ('1.Nc3',
      'rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq - 0 1'),
     ('1.c3',
