@@ -57,7 +57,7 @@ fn result(status: Option<Status>) -> (&'static str, &'static str) {
     }
 }
 
-fn card(r: &RootRow) -> impl IntoView + use<> {
+pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
     let (words, css) = result(r.status);
     let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
     let line = r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone());
@@ -147,11 +147,17 @@ fn latest(events: Vec<Milestone>) -> impl IntoView {
     view! { {campaigns}<div class="solved-groups">{groups}</div> }
 }
 
-pub fn render(roots: RootsView, events: Vec<Milestone>) -> Page {
+pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
+    let by_mate = sort == "mate";
     let body = html(move || {
         let total = roots.openings.len();
         let mut solved: Vec<RootRow> = roots.openings.iter().filter(|r| r.status.is_some_and(Status::is_closed)).cloned().collect();
-        solved.sort_by_key(|r| (std::cmp::Reverse(r.solved_at), r.label.to_lowercase()));
+        if by_mate {
+            longest_mate_first(&mut solved);
+        } else {
+            solved.sort_by_key(|r| (std::cmp::Reverse(r.solved_at), r.label.to_lowercase()));
+        }
+        let tab = |on: bool, href: &'static str, words: &'static str| view! { <a href=href aria-current=on.then_some("true")>{words}</a> };
         let n = solved.len();
         let cards = solved.iter().map(card).collect_view();
         let chart = roots.chart.as_ref().and_then(root_chart::measure).map(root_chart::view);
@@ -165,6 +171,10 @@ pub fn render(roots: RootsView, events: Vec<Milestone>) -> Page {
             {(n > 0).then(|| view! {
                 <section class="solved-openings">
                     <h3>"Solved openings "<span class="dim">{format!("{n} of {total}")}</span></h3>
+                    <nav class="page-tabs" aria-label="Order">
+                        {tab(!by_mate, "/atomicdb/milestones/", "Newest")}
+                        {tab(by_mate, "/atomicdb/milestones/?sort=mate", "Longest mate")}
+                    </nav>
                     <ul class="solved-cards">{cards}</ul>
                 </section>
             })}
@@ -219,9 +229,13 @@ mod tests {
             key: Some("b".repeat(64)),
             ..Default::default()
         };
-        let body = render(roots, vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")]).body;
+        let mut quick = roots.clone();
+        quick.openings[1].mate = Some(3);
+        let body = render(quick, vec![], "mate").body;
+        assert!(body.find(">Old<").unwrap() < body.find(">New<").unwrap(), "the longest mate first");
+        let body = render(roots, vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")], "").body;
         assert!(body.contains("2 of 3"), "{body}");
-        assert!(body.find("New").unwrap() < body.find("Old").unwrap(), "newest first");
+        assert!(body.find(">New<").unwrap() < body.find(">Old<").unwrap(), "newest first");
         assert!(body.contains("Black wins \u{b7} M23") && !body.contains(">Open<"));
         assert_eq!(body.matches("<details").count(), 2);
         assert!(body.contains("2 White wins") && body.contains("closed via MATE_PV"));

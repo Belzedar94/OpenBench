@@ -1150,12 +1150,13 @@ async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>,
     serve(&s, &h, &uri, route, r)
 }
 
-async fn milestones(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        (pages::milestones::render(s.site.roots(), s.site.milestones()), StatusCode::OK)
+async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
+        (pages::milestones::render(s.site.roots(), s.site.milestones(), sort), StatusCode::OK)
     }
     let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs, everybody's or one

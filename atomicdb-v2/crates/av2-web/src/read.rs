@@ -1039,6 +1039,11 @@ pub struct Attribution {
     pub rows_7d: Vec<Share>,
 }
 
+/// The hard ones first: the quick mates and the unknown lengths go last.
+pub fn longest_mate_first(rows: &mut [RootRow]) {
+    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
+}
+
 /// The home page's own sections (v1 `views.home`); the board and the first
 /// moves come from `explorer(root)`, the boards from `leaderboard()`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
