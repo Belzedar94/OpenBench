@@ -336,23 +336,54 @@ header nav .navsep {
   opacity: .45;
 }
 
-/* Two rows on wider screens (rhaxier, 10-Dec-2026): the site's own links on
-   the first, Donate / OpenBench / Discord always on a row of their own, so
-   the row break no longer depends on the window width.  The phone menu keeps
-   its stacked groups. */
-@media (min-width: 561px) {
-  /* One group for the site's links since 12-Dec-2026 (rhaxier): it wraps
-     inside itself on a narrow window instead of overflowing. */
-  header nav .navgroup { flex-wrap: wrap; }
-  header nav .navsep-ext { display: none; }
-  header nav .navgroup-ext { flex-basis: 100%; }
-}
-
-/* One row where it all fits (Max, 27-Dec-2026), the links out at the right;
-   where it doesn't, they take a row of their own as before. */
+/* The links out at the right (Max and seaside_cliff, 27-Dec-2026). */
 @media (min-width: 561px) {
   header nav { justify-content: space-between; }
-  header nav .navgroup-ext { flex-basis: auto; }
+  header nav .navsep-ext { display: none; }
+}
+
+/* A menu of the top bar. */
+header .nav-menu { position: relative; }
+header .nav-menu summary {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+header .nav-menu { display: inline-flex; }
+header .nav-menu summary::-webkit-details-marker { display: none; }
+header .nav-menu summary::after {
+  content: "";
+  width: .38em;
+  height: .38em;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-.12em) rotate(45deg);
+}
+header .nav-menu summary:hover,
+header .nav-menu[open] summary { color: var(--ink); }
+header .nav-menu-list { display: flex; flex-direction: column; }
+@media (min-width: 561px) {
+  header .nav-menu-list {
+    position: absolute;
+    z-index: 40;
+    top: calc(100% + .55rem);
+    left: -.7rem;
+    min-width: 11rem;
+    padding: .35rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--surface-1);
+    box-shadow: 0 10px 28px rgb(0 0 0 / .35);
+  }
+  header .nav-menu-list a { padding: .4rem .55rem; border-radius: 5px; }
+  header .nav-menu-list a:hover { background: var(--surface-hover); text-decoration: none; }
+  header .nav-menu-list .nav-user-search { padding: .35rem .55rem; }
 }
 
 header nav a.nav-guide { color: var(--nav-guide); }
@@ -369,7 +400,7 @@ header nav a.nav-discord:hover {
    /atomicdb/user/<name>/, whose lookup ignores case. */
 header nav .nav-user-search { display: inline-flex; margin: 0; }
 header nav .nav-user-search input {
-  width: 7.5rem;
+  width: 100%;
   padding: .2rem .45rem;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -378,7 +409,7 @@ header nav .nav-user-search input {
   font: inherit;
   font-size: .82rem;
 }
-header nav .nav-user-search input:focus { width: 10rem; outline: none; border-color: var(--accent); }
+header nav .nav-user-search input:focus { outline: none; border-color: var(--accent); }
 
 header nav a.nav-ext {
   display: inline-flex;
@@ -2516,6 +2547,11 @@ html.theme-ready .tile {
     width: 100%;
     height: 1px;
   }
+
+  body.nav-open header nav .navgroup { width: 100%; }
+  header .nav-menu { display: block; flex: 0 0 100%; }
+  header .nav-menu summary { min-height: 2.75rem; font-size: .86rem; }
+  header .nav-menu-list { padding-left: .9rem; }
 
   header nav {
     order: 4;
