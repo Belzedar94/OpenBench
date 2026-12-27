@@ -1169,11 +1169,15 @@ fn a_large_proof_is_written_from_its_root_to_the_maximum() {
 fn a_proof_meets_the_positions_the_tree_has() {
     let (host, root, _) = proved();
     let whole = whole();
-    // White's move and four of Black's replies to it, in the tree already.
+    // White's move and five of Black's replies to it, in the tree already.
     let mut edges = Vec::new();
     whole.0.children(whole.1, &mut edges);
     whole.0.children(edges[0].child, &mut edges);
-    let fens: Vec<String> = edges[..4].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
+    let mate = |e: &av2_model::Edge| whole.0.core(e.child).mate().unwrap();
+    let long = (4..edges.len()).find(|&i| mate(&edges[i]) >= 3).unwrap();
+    edges.swap(4, long);
+    let shorter = mate(&edges[4]) - 2;
+    let fens: Vec<String> = edges[..5].iter().map(|e| whole.0.fen(e.child).unwrap()).collect();
     let mut ids = Vec::new();
     host.edit(|g| {
         for f in &fens {
@@ -1182,12 +1186,14 @@ fn a_proof_meets_the_positions_the_tree_has() {
         let mut c = g.core(ids[1]);
         c.set_status(Status::Draw, Closure::Minimax, Proof::Engine);
         g.put_core(ids[1], c).unwrap();
-        // An engine's mate, shorter than the proof's, with a margin nobody
-        // proved.
-        let mut c = g.core(ids[3]);
-        c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
-        (c.mate_in, c.clock_slack) = (1, 100);
-        g.put_core(ids[3], c).unwrap();
+        // An engine's mate, longer than the proof's, with a margin nobody
+        // proved, and one that is shorter.
+        for (i, mate) in [(3, 401), (4, shorter)] {
+            let mut c = g.core(ids[i]);
+            c.set_status(Status::WhiteWin, Closure::MatePv, Proof::Engine);
+            (c.mate_in, c.clock_slack) = (mate, 100);
+            g.put_core(ids[i], c).unwrap();
+        }
         let mut c = g.core(ids[2]);
         c.set_status(Status::WhiteWin, Closure::MatePv, Proof::AndOr);
         (c.mate_in, c.clock_slack) = (1, 99);
@@ -1205,11 +1211,13 @@ fn a_proof_meets_the_positions_the_tree_has() {
     let (got, want) = (g.core(ids[3]), whole.0.core(id_of(&whole.0, &hex_of(&g, ids[3])).unwrap()));
     assert_eq!((got.closure(), got.proof(), got.mate(), got.slack()), (Closure::Solve, Proof::Provari, want.mate(), want.slack()));
     assert_eq!(g.core(root).status(), Status::WhiteWin);
-    // The replies the tree lacks are not created: White's move has the three
+    let kept = g.core(ids[4]);
+    assert_eq!((kept.closure(), kept.proof(), kept.mate(), kept.slack()), (Closure::MatePv, Proof::Engine, Some(shorter), Some(100)));
+    // The replies the tree lacks are not created: White's move has the four
     // and perhaps the longest, and is not expanded.
     edges.clear();
     g.children(ids[0], &mut edges);
-    assert!((3..=4).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
+    assert!((4..=5).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
 }
 
 #[test]
