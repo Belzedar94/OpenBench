@@ -46,7 +46,7 @@ use crate::pipeline::{Ms, PipelineRules};
 use av2_facts::Fact;
 use av2_model::{GraphRead, GraphWrite, Key, PosId};
 use av2_rules::RulesError;
-use av2_rules::ascent::{AscentEnv, AscentOpts, backup_backed_evals};
+use av2_rules::ascent::{AscentEnv, AscentOpts, AscentPause, Climb, climb};
 use av2_rules::effects::{Attribution, GuardReason, Recorder};
 use av2_rules::proofs::ProofCalls;
 use serde_json::Value;
@@ -64,6 +64,9 @@ pub enum MaintInput {
     /// generation)`): a sweep repair, a sweep continuation of a cut ascent,
     /// a recascade chunk.
     Ascent { now: Ms, seeds: Vec<PosId>, open_only: bool, generation: u32 },
+    /// An ascent from where it paused (or not begun yet), for about `slice`
+    /// rows ([`Ctx::ascent`]).
+    AscentSlice { now: Ms, at: Box<AscentPause>, open_only: bool, generation: u32, slice: u64 },
     /// `backfill_reachable`'s clearing: the ids among these whose mark is set
     /// lose it.
     ClearReachable { now: Ms, ids: Vec<PosId> },
@@ -94,6 +97,7 @@ impl MaintInput {
     pub fn now(&self) -> Ms {
         match self {
             MaintInput::Ascent { now, .. }
+            | MaintInput::AscentSlice { now, .. }
             | MaintInput::ClearReachable { now, .. }
             | MaintInput::MarkReachable { now, .. }
             | MaintInput::Regrade { now, .. }
@@ -114,6 +118,8 @@ pub enum MaintOutput {
         processed: u64,
         guard: Option<&'static str>,
     },
+    /// An [`MaintInput::AscentSlice`] that has more to do.
+    Paused(Box<AscentPause>),
     Cleared(u64),
     Marked(Vec<PosId>),
     Regraded(av2_closure::regrade::RegradeOutcome),
@@ -148,16 +154,25 @@ impl PipelineRules {
     ) -> Result<MaintOutput, RulesError> {
         let n = g.len();
         match input {
-            MaintInput::Ascent { now, seeds, open_only, generation } => {
-                let seeds: Vec<PosId> = seeds.iter().copied().filter(|p| p.0 < n).collect();
+            MaintInput::Ascent { .. } | MaintInput::AscentSlice { .. } => {
+                let (now, at, open_only, generation, slice) = match input {
+                    MaintInput::Ascent { now, seeds, open_only, generation } => {
+                        let seeds: Vec<PosId> = seeds.iter().copied().filter(|p| p.0 < n).collect();
+                        (now, AscentPause::start(&seeds), open_only, generation, u64::MAX)
+                    }
+                    MaintInput::AscentSlice { now, at, open_only, generation, slice } => {
+                        (now, (**at).clone(), open_only, generation, *slice)
+                    }
+                    _ => unreachable!(),
+                };
                 let mut rec = Recorder::default();
-                let (report, purchases) = {
+                let (end, purchases) = {
                     let mut pc = ProofCalls::new(&mut rec);
                     let mut buyer = self.queue.quality_buyer(*now);
                     let r = {
                         let mut env = AscentEnv { cfg: &self.cfg, effects: &mut pc, tasks: &mut buyer, loops: &mut self.loops };
                         let opts = AscentOpts { max_plies: None, open_only: *open_only, generation: *generation };
-                        backup_backed_evals(g, &seeds, opts, &mut env)?
+                        climb(g, at, opts, &mut env, slice)?
                     };
                     calls.extend(pc.calls);
                     (r, buyer.finish_fact())
@@ -171,8 +186,12 @@ impl PipelineRules {
                     facts.extend(rec.events.iter().map(|e| e.to_fact(&key)));
                 }
                 self.closures(g, &rec, *now, facts);
-                let guard = report.guard.map(GuardReason::v1);
-                Ok(MaintOutput::Ascent { changed: report.changed, processed: report.processed, guard })
+                Ok(match end {
+                    Climb::Done(r) => {
+                        MaintOutput::Ascent { changed: r.changed, processed: r.processed, guard: r.guard.map(GuardReason::v1) }
+                    }
+                    Climb::Paused(p) => MaintOutput::Paused(p),
+                })
             }
             MaintInput::ClearReachable { ids, .. } => {
                 let mut cleared = 0;
@@ -536,6 +555,11 @@ impl Host for ServiceHost {
 
 // ------------------------------------------------------------ pacing
 
+/// Rows one writer input of a maintenance ascent decides, about: it stops
+/// between two levels.  Up to 50,000 in one input held the writer for 9 to
+/// 24 s (27-Dec-2026).
+pub const ASCENT_SLICE: u64 = if cfg!(test) { 1 } else { 4_000 };
+
 /// What every job shares while it runs: the stop flag, the pacing of its
 /// writer inputs and its counters.
 pub struct Ctx<'a> {
@@ -554,6 +578,25 @@ impl Ctx<'_> {
     /// writer spends at most half its time on maintenance).
     pub fn submit(&self, input: MaintInput) -> Result<MaintOutput, String> {
         self.paced(|| self.host.submit(input))
+    }
+
+    /// One backed ascent in writer inputs of about [`ASCENT_SLICE`] rows, so
+    /// that the writer serves the rest of the site between two of them; the
+    /// rows changed and the guard that cut it.  Asked to stop, it writes what
+    /// is left in one input.  An error comes with the positions still to
+    /// decide.
+    pub fn ascent(&self, seeds: Vec<PosId>, open_only: bool, generation: u32) -> Result<(u64, Option<&'static str>), (Vec<PosId>, String)> {
+        let mut at = Box::new(AscentPause::start(&seeds));
+        loop {
+            let rest = at.frontier().to_vec();
+            let slice = if self.stopping() { u64::MAX } else { ASCENT_SLICE };
+            match self.submit(MaintInput::AscentSlice { now: self.host.now_ms(), at, open_only, generation, slice }) {
+                Ok(MaintOutput::Ascent { changed, guard, .. }) => return Ok((changed, guard)),
+                Ok(MaintOutput::Paused(p)) => at = p,
+                Ok(other) => return Err((rest, format!("unexpected output {other:?}"))),
+                Err(e) => return Err((rest, e)),
+            }
+        }
     }
 
     /// [`submit`](Self::submit) for a queue input (the backlog refill).

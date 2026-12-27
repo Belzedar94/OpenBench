@@ -40,7 +40,7 @@
 //! the closure check of those merge points (CAS-6 backstop) and the hold-off
 //! of positions whose ingest is in flight (Q-4.20): v1 races only.
 
-use super::{Ctx, LoggedEvent, MaintInput, MaintOutput, chunks, hex_of, id_of, read, scan};
+use super::{Ctx, LoggedEvent, MaintInput, chunks, hex_of, id_of, read, scan};
 use av2_model::{Edge, GraphRead, PosId, Status};
 use av2_rules::backed::Backed;
 use av2_rules::config::RulesConfig;
@@ -608,9 +608,8 @@ impl Sweep {
                     hold_back(&work[i..], &mut pending);
                     break;
                 }
-                let input = MaintInput::Ascent { now: host.now_ms(), seeds: keys.clone(), open_only: true, generation: *generation };
-                match ctx.submit(input) {
-                    Ok(MaintOutput::Ascent { changed, guard, .. }) => {
+                match ctx.ascent(keys.clone(), true, *generation) {
+                    Ok((changed, guard)) => {
                         c.ascents += 1;
                         c.changed += changed;
                         ctx.metrics.written.inc(changed);
@@ -619,14 +618,13 @@ impl Sweep {
                             unsettled.extend(keys.iter().take(3));
                         }
                     }
-                    Ok(other) => return Err(format!("unexpected output {other:?}")),
-                    Err(e) if ctx.stopping() => {
-                        let _ = e;
+                    Err((rest, _)) if ctx.stopping() => {
                         valves.push("stopped");
                         hold_back(&work[i..], &mut pending);
+                        pending.extend(rest);
                         break;
                     }
-                    Err(e) => return Err(e),
+                    Err((_, e)) => return Err(e),
                 }
             }
         }
