@@ -2,7 +2,7 @@
 import unittest
 
 from av2meta import values_of
-from events_feed import opening_records, record_mate_in, short_day
+from events_feed import OPENINGS, RENAMED, opening_records, record_mate_in, renamed, short_day
 
 
 class Explain(unittest.TestCase):
@@ -61,6 +61,13 @@ class OpeningRecords(unittest.TestCase):
         _, rose = opening_records({'1.e4': (460, 'k')}, sealed, '2027-01-02')
         self.assertEqual(rose, [('1.e4', 460, 420, '2026-12-28', 'k')])
         self.assertEqual(short_day('2027-01-02'), '2 Jan')
+
+    def test_a_renamed_line_keeps_its_record(self):
+        row = {'best': 385, 'last': 385}
+        self.assertEqual(renamed({'1.Nf3 f6 2.e4': row, '1.d4': row}), {'Nf3 e4': row, '1.d4': row})
+        names = [name for name, _ in OPENINGS]
+        self.assertEqual(len(set(names)), len(names))
+        self.assertTrue(set(RENAMED.values()) <= set(names) and not set(RENAMED) & set(names))
 
 
 if __name__ == '__main__':
