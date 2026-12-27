@@ -5,7 +5,7 @@
 //! Not yet: the best-record chart (`_root_chart.html`, needs the progress
 //! snapshots) and the main line by day.
 
-use super::{Page, html};
+use super::{Page, help, html};
 use crate::format::pawns_white;
 use crate::pages::shell::Meta;
 use crate::read::*;
@@ -305,41 +305,61 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
             view! { <a href=format!("?sort={}#openings", h[i].0) title=title>{label}</a>{h[i].1} }
         };
         view! {
-            <h2 style="margin-top:0">"Start position and first moves"</h2>
-            <p class="dim campaign-lede">
-                "Each value is the one the explorer shows for that position, in pawns and from White's side. A solved position shows as White win, Black win or Draw, and a win shows the length of its mate: M30 is mate in 30. "
-                {match since {
-                    Some(d) => format!("Best and worst are the highest and lowest value each position has had since {d}, with the time it first got there (UTC)."),
-                    None => "Best and worst start with the first values recorded.".to_string(),
-                }}
-                " Once a position is solved, they show its shortest and longest mate instead: the shortest is the best of a White win, the longest the best of a Black win. The same for every "<a href="#openings">"named opening"</a>" further down."
-            </p>
+            <nav class="page-tabs" aria-label="Sections">
+                <a href="#first-moves">"First moves"</a>
+                <a href="#main-line">"Main line"</a>
+                <a href="#openings">"Named openings"</a>
+            </nav>
+            <script inner_html=TABS_JS></script>
+            <section id="first-moves">
+            <div class="with-help">
+                <h2>"Start position and first moves"</h2>
+                {help("About these values", view! {
+                    <p>"In pawns, from White's side. M30 is mate in 30."</p>
+                    <p>{match since {
+                        Some(d) => format!("Best and worst are the highest and lowest value since {d}, with the time (UTC)."),
+                        None => "Best and worst start with the first values recorded.".to_string(),
+                    }}</p>
+                    <p>"For a solved position they are its shortest and longest mate."</p>
+                })}
+            </div>
             <div class="contrib-scroll">
                 <table class="lb-table"><tbody>
                     <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n" title="How many times the value has changed">"Changes"</th></tr>
                     {rows}
                 </tbody></table>
             </div>
-            <h2>"Main line"</h2>
-            <p class="dim campaign-lede">{format!("From the start position, the best known move at each step, until a solved position or {} plies. Recorded every hour.", v.max_plies)}</p>
+            </section>
+            <section id="main-line">
+            <div class="with-help">
+                <h2>"Main line"</h2>
+                {help("About the main line", view! {
+                    <p>{format!("The best known move at each step from the start position, until a solved position or {} plies. Recorded every hour.", v.max_plies)}</p>
+                })}
+            </div>
             {main_line}
             {chart}
             <details id="main-line-by-day">
-                <summary style="cursor:pointer"><h2 style="display:inline-block">"Main line by day"</h2></summary>
-                <p class="dim campaign-lede">{format!("The last recording of each day (UTC), for the last {} days.", v.history_days)}</p>
+                <summary><h2 style="display:inline-block">"Main line by day"</h2></summary>
                 {history}
             </details>
-            <h2 id="openings">"Named openings"</h2>
-            <p class="dim campaign-lede">
-                {format!("Every position the opening catalogue names, and every position a community name has been approved for, {n_openings} in all, followed the same way: the value the explorer shows, from White's side, and the highest and lowest it has had since it was first recorded. A name approved here joins the list as soon as it is approved. Click a column to sort.")}
-            </p>
-            <p class="dim campaign-lede" id="name-votes">
-                {format!("Do you like a name? Give it a thumbs up or a thumbs down: one vote per person and name, and pressing your thumb again takes the vote back. A name with at least {} votes, three quarters of them down, goes under review: it is put to a poll in the ", v.name_min_votes)}
-                <strong>"#opening-names"</strong>
-                " channel of our Discord, and a moderator decides whether to keep it, go back to the catalogue name, remove it or rename it. Sort by "
-                <a href=format!("?sort={}#openings", head[1].0)>"most disputed"</a>
-                " to see the names with the most thumbs down."
-            </p>
+            </section>
+            <section id="openings">
+            <div class="with-help">
+                <h2>"Named openings"</h2>
+                {help("About the named openings", view! {
+                    <p>{format!("The {n_openings} positions with a name, from the opening catalogue or from the community. The values work as in \u{201c}First moves\u{201d}.")}</p>
+                })}
+                <details class="help" name="help" id="name-votes">
+                    <summary>"How votes work"</summary>
+                    <div>
+                        <p>"One vote per person and name. Press your thumb again to take it back."</p>
+                        <p>{format!("A name with {} votes or more, three quarters of them down, goes to a poll in ", v.name_min_votes)}<strong>"#opening-names"</strong>" on Discord. A moderator then decides."</p>
+                        <p><a href=format!("?sort={}#openings", head[1].0)>"Show the most disputed names"</a></p>
+                    </div>
+                </details>
+            </div>
+            <input type="search" id="opening-filter" class="page-filter" placeholder="Find a name or a line" aria-label="Find a name or a line" hidden=true/>
             {vote_message.map(|m| view! { <p class="campaign-status" role="status">{m}</p> })}
             <div class="contrib-scroll">
                 <table class="lb-table namevote-table" data-votes-url="/atomicdb/names/votes/"><tbody>
@@ -354,6 +374,8 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                     {open_rows}
                 </tbody></table>
             </div>
+            </section>
+            <script inner_html=FILTER_JS></script>
         }
     });
     Page {
@@ -364,6 +386,47 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         scripts: vec!["/static/atomicdb/name-votes.js"],
     }
 }
+
+/// One section at a time (seaside_cliff, 27-Dec-2026).  The address keeps
+/// working as before: `#openings`, `#op-<key>`, `#name-votes`,
+/// `#main-line-by-day` and `?sort=` open their own section.  Without
+/// JavaScript the page shows them all.
+const TABS_JS: &str = r##"(function () {
+  var root = document.documentElement;
+  function show() {
+    var h = location.hash.slice(1);
+    var now = h === "openings" || h === "name-votes" || h.slice(0, 3) === "op-" ? "openings"
+      : h.slice(0, 9) === "main-line" ? "main-line"
+      : !h && location.search.indexOf("sort=") > 0 ? "openings" : "first-moves";
+    root.dataset.rootsTab = now;
+    document.querySelectorAll(".page-tabs a").forEach(function (a) {
+      if (a.hash === "#" + now) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    });
+    var target = h && document.getElementById(h);
+    if (target && target.tagName === "DETAILS") target.open = true;
+    return target;
+  }
+  show();
+  window.addEventListener("hashchange", function () {
+    var target = show();
+    if (target && target.tagName !== "SECTION") target.scrollIntoView();
+  });
+}());"##;
+
+/// The box that narrows the 500 names.
+const FILTER_JS: &str = r##"(function () {
+  var box = document.getElementById("opening-filter");
+  if (!box) return;
+  box.hidden = false;
+  box.addEventListener("input", function () {
+    var words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    document.querySelectorAll('tr[id^="op-"]').forEach(function (row) {
+      var text = row.cells[0].textContent.toLowerCase();
+      row.hidden = !words.every(function (w) { return text.indexOf(w) >= 0; });
+    });
+  });
+}());"##;
 
 #[cfg(test)]
 mod tests {

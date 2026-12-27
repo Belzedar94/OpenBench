@@ -256,5 +256,5 @@
    "votes": 3
   }
  ],
- "campaigns_proposed_total": 7
+ "campaign_trending": [{"id": 8, "root_key": "414da5b0537f0ed75001fc1a266fba995ec2d250c6ea0345fd3c4f6ddb7d42d4", "title": "Is Nh3 h6 e3 e6 Nc3 a draw?", "line_shown": "1. Nh3 e6 2. e3 h6 3. Nc3", "proposed_by": "soothdest", "votes": 7}, 3], "campaigns_proposed_total": 7
 }

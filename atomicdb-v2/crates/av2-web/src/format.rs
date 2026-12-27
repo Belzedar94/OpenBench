@@ -171,6 +171,28 @@ pub fn closure_text(closure: Option<&str>, trust: Option<&str>) -> String {
     }
 }
 
+/// A result as the pages say it: `WHITE_WIN` is "White wins".
+pub fn result_words(status: &str) -> &str {
+    match status {
+        "WHITE_WIN" => "White wins",
+        "BLACK_WIN" => "Black wins",
+        "DRAW" => "Draw",
+        other => other,
+    }
+}
+
+/// How a position was solved, in a few words (docs/method.html `#gates`).
+pub fn closure_words(closure: &str) -> &str {
+    match closure {
+        "MATE_PV" => "mate found",
+        "MINIMAX" => "from its moves",
+        "TB" => "tablebase",
+        "TERMINAL" => "game over",
+        "SOLVE" => "proof",
+        other => other,
+    }
+}
+
 /// v1 verdict line: `M{(mate_in + 1) // 2}`.
 pub fn verdict_mate(mate_in: u32) -> String {
     format!("M{}", mate_in.div_ceil(2))
@@ -329,6 +351,8 @@ mod tests {
         assert_eq!(undistanced_str(true, false).0, "-TB win");
         assert_eq!(undistanced_str(false, false).0, "-win");
         assert_eq!(verdict_mate(5), "M3");
+        assert_eq!((result_words("BLACK_WIN"), closure_words("MATE_PV")), ("Black wins", "mate found"));
+        assert_eq!((result_words("?"), closure_words("ANDOR")), ("?", "ANDOR"));
         assert_eq!(cp_signed(1184), "+1184cp");
         assert_eq!(cp_signed(0), "+0cp");
         assert_eq!(cp_signed(-40), "-40cp");

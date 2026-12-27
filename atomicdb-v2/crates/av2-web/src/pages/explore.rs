@@ -181,7 +181,10 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
         (None, Some(s)) => {
             let ev = view! { <span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span> };
             match &r.claim {
-                Some(c) => view! { <em class="dim eval-claim" style="font-style:italic" title=c.clone()>{ev}</em> }.into_any(),
+                Some(c) => {
+                    view! { <em class="dim eval-claim" style="font-style:italic" title=c.clone()>{r.shallow.then_some("~")}{ev}</em> }
+                        .into_any()
+                }
                 None => ev.into_any(),
             }
         }
@@ -204,6 +207,28 @@ fn eval_cell(r: &ChildRow, win: Status, stm: &'static str, child_play: &str, lim
     });
     let line_chip = has_value.then(|| line_chip(r)).flatten();
     view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{wdl}</td> }
+}
+
+/// A search that ended below this many nodes says little of the moves it did
+/// not solve: it stopped at a mate (midbored, 27-Dec-2026).
+const SHALLOW_NODES: u64 = 1_000_000;
+
+/// Marks the row whose number comes from a line of a very short last search.
+fn mark_shallow(mut r: ChildRow, lines: &[crate::read::RawLine]) -> ChildRow {
+    let Some(claim) = r.claim.clone() else { return r };
+    let number = |raw: &str, word: &str| raw.split(' ').skip_while(|w| *w != word).nth(1).and_then(|n| n.parse::<u64>().ok());
+    let line = lines.iter().filter(|l| !l.prior).map(|l| l.raw.as_str()).find(|raw| {
+        raw.split(" pv ").nth(1).and_then(|pv| pv.split(' ').next()) == Some(r.uci.as_str())
+            && crate::read::line_score(raw) == r.score.map(i64::from)
+    });
+    if let Some(raw) = line
+        && let (Some(nodes), Some(depth)) = (number(raw, "nodes"), number(raw, "depth"))
+        && nodes < SHALLOW_NODES
+    {
+        r.shallow = true;
+        r.claim = Some(format!("a rough guess: the search that gave it ended after only {nodes} nodes, at depth {depth}. {claim}"));
+    }
+    r
 }
 
 /// What the "leftover" mark of a move says.
@@ -595,7 +620,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
             {suggest_message.map(|m| view! { <p class=if suggest_ok { "suggest-status ok" } else { "suggest-status" }>{m}</p> })}
             {is_pending.then(|| view! { <p class="suggest-current dim">"Your suggestion is still waiting for review. Sending again replaces it."</p> })}
             {current.clone().map(|c| view! {
-                <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". An approver sees your correction next to it before deciding. To propose that this position have no name, empty the name and say why."</p>
+                <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". To ask for no name, leave it empty and say why."</p>
             })}
             <form method="post" action=format!("/atomicdb/suggest/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
@@ -609,7 +634,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                 <label>"Move order "<span class="dim">"(optional: the moves from the start position, SAN or UCI)"</span>
                     <input name="line" maxlength="2000" placeholder="e.g. 1. Nf3 f6 2. Nc3" value=p_line spellcheck="false" autocomplete="off"/></label>
                 <button class="reqbtn">{if is_pending { "Update suggestion" } else { "Send for review" }}</button>
-                <span class="dim">"Public, no account. An approver reviews it before it shows up."</span>
+                <span class="dim">"No account needed. An approver reviews it first."</span>
             </form>
         </details>
     };
@@ -625,7 +650,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                 <label>"Your name "<span class="dim">"(optional)"</span>
                     <input name="name" maxlength=CAMPAIGN_NAME_MAX.to_string() placeholder="who is putting it up" autocomplete="off"/></label>
                 <button class="reqbtn">"Propose this line"</button>
-                <span class="dim">"Public, no account. A campaign collects votes on the overview page; the most voted open line is the one the automatic queue works on."</span>
+                <span class="dim">"No account needed. The automatic queue works on the most voted line."</span>
             </form>
         </details>
     };
@@ -647,7 +672,7 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
         None => view! { "All replies known lose." }.into_any(),
     };
     Some(view! {
-        <p class="dim held-note" style="font-size:.8rem;margin:.45rem 0">
+        <p class="dim held-note under-text" style="font-size:.8rem;margin:.45rem 0">
             "The eval stays at "{p.score.map(ev)}" because "{missing}" no eval yet. "{best}" "
             <a href="/atomicdb/docs/backing/#held">"Why?"</a>
         </p>
@@ -971,7 +996,13 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
-        let tree = e.rows.iter().cloned().map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref())).collect_view();
+        let tree = e
+            .rows
+            .iter()
+            .cloned()
+            .map(|r| mark_shallow(r, &p.analysis))
+            .map(|r| tree_row(r, win, stm, route, ticks, p.limit.as_ref()))
+            .collect_view();
         let off = offtree.into_iter().map(|m| offtree_row(m, &p.key, &route_str, ticks, stm, p.limit.as_ref())).collect_view();
         view! { {tree}{off} }.into_any()
     };
@@ -1000,17 +1031,25 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {verdict(&e)}
                 {won_line(&e, &play)}
                 {proof_link(&e)}
-                <p class="reqrow playrow" id="playrow" hidden=true>
+                <div class="reqrow playrow" id="playrow" hidden=true>
                     <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
                     <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
-                    <span class="dim keys-hint under-text" style="font-size:.75rem" title="Keyboard shortcuts, off while typing in a box">
-                        "keys: "<kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back / forward \u{b7} "<kbd data-key-of="back">"J"</kbd>" one move back \u{b7} "<kbd data-key-of="best">"L"</kbd>" play the arrow's move \u{b7} "<kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down / up the table \u{b7} "<kbd data-key-of="flip">"F"</kbd>" flip board"
-                        {open.then(|| view! { " \u{b7} "<kbd data-key-of="request">"Q"</kbd>" request analysis \u{b7} "<kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed" })}
-                        " \u{b7} "<kbd>"Esc"</kbd>" stop line \u{b7} "
-                        <button type="button" id="keysedit" data-keysedit>"change keys"</button>
-                    </span>
-                </p>
+                    <span class="keys-hint">{super::help("Keyboard shortcuts", view! {
+                        <p><kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back and forward"</p>
+                        <p><kbd data-key-of="back">"J"</kbd>" one move back"</p>
+                        <p><kbd data-key-of="best">"L"</kbd>" play the arrow's move"</p>
+                        <p><kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down and up the table"</p>
+                        <p><kbd data-key-of="source">"G"</kbd>" go to where the eval comes from"</p>
+                        <p><kbd data-key-of="flip">"F"</kbd>" flip the board"</p>
+                        {open.then(|| view! {
+                            <p><kbd data-key-of="request">"Q"</kbd>" request analysis"</p>
+                            <p><kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed"</p>
+                        })}
+                        <p><kbd>"Esc"</kbd>" stop the line"</p>
+                        <p><button type="button" id="keysedit" data-keysedit>"change keys"</button></p>
+                    })}</span>
+                </div>
                 // Below the verdict with the other "play best" buttons
                 // (bmanbj, 1-Dec-2026).
                 {improve}
@@ -1072,6 +1111,22 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
 #[cfg(test)]
 mod row_chip_tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_a_very_short_search_wears_a_tilde() {
+        let raw = |nodes: u64| crate::read::RawLine {
+            raw: format!("info depth 4 seldepth 6 multipv 2 score cp 872 nodes {nodes} nps 1 pv d6c6 c2c4"),
+            prior: false,
+        };
+        let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
+        let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None).to_html().replace("<!>", "");
+        let short = html(mark_shallow(row.clone(), &[raw(1853)]));
+        assert!(short.contains(">~<span data-cp=\"872\"") && short.contains("only 1853 nodes, at depth 4. from engine line 2"), "{short}");
+        assert!(!html(mark_shallow(row.clone(), &[raw(128_000_000)])).contains('~'));
+        // Another search's number, or a move searched itself, stays as it was.
+        assert!(!mark_shallow(ChildRow { score: Some(900), ..row.clone() }, &[raw(1853)]).shallow);
+        assert!(!mark_shallow(ChildRow { claim: None, ..row }, &[raw(1853)]).shallow);
+    }
 
     /// v1 `ReturningLineChipTests` / `_with_pending_marks` markup: the
     /// returning chip says where the line comes back and who leaves it; an

@@ -127,6 +127,11 @@ pub fn sizes_of(backlog: &str) -> &'static [i64] {
     if backlog == DEEP_WINS { DEEP_SIZES } else { ADOPT_SIZES }
 }
 
+/// The most one adoption takes: it is one step of the writer, and reading 100
+/// positions took it up to 11 s on a busy disk (27-Dec-2026).  The page asks
+/// several times for more.  A subscription keeps to [`sizes_of`].
+pub const ADOPT_STEP_MAX: i64 = 100;
+
 /// `default_size_of(backlog)`: the middle size.
 pub fn default_size_of(backlog: &str) -> i64 {
     let s = sizes_of(backlog);
@@ -670,7 +675,7 @@ impl QueueState {
         if user.is_empty() {
             return Adoption::new("sign-in");
         }
-        if !known(backlog) || !sizes_of(backlog).contains(&size) {
+        if !known(backlog) || !(1..=ADOPT_STEP_MAX).contains(&size) {
             return Adoption::new("bad-request");
         }
         let lim = self.config.limits.clone();

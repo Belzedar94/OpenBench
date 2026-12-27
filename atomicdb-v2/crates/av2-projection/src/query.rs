@@ -1391,6 +1391,15 @@ impl MetaReader {
         })
     }
 
+    /// How many votes every campaign got since `since` (ms).
+    pub fn campaign_votes_since(&self, since: i64) -> Result<HashMap<u64, u64>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT campaign_id, COUNT(*) FROM campaign_vote WHERE created >= ?1 GROUP BY campaign_id")?
+                .query_map([since], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))?
+                .collect()
+        })
+    }
+
     /// The campaigns this voter token voted for.
     pub fn votes_of(&self, token: &str) -> Result<HashSet<u64>> {
         self.with(|c| {

@@ -385,6 +385,15 @@ window.atomicdbExploreInit = function () {
         {id: 'back2', name: 'Two moves back', key: 'shift+j', run: step('j', 2)},
         {id: 'best', name: 'Play the selected move (at first, the best)', key: 'l', run: step('l', 1)},
         {id: 'best2', name: 'Play two best moves', key: 'shift+l', run: step('l', 2)},
+        // Not B by default: B plays the best move for those used to it.
+        {id: 'source', name: 'Go to the position the eval comes from (backed)', key: 'g',
+         run: function () {
+           const link = document.querySelector('.pos-eval a.backed-mark');
+           if (!link) { return false; }
+           stopLine();
+           link.click();
+           return true;
+         }},
         {id: 'down', name: 'Select the next move of the table', key: 'k', run: select(1)},
         {id: 'up', name: 'Select the move above it', key: 'i', run: select(-1)},
         {id: 'before', name: 'Page you visited before', key: 'arrowleft',

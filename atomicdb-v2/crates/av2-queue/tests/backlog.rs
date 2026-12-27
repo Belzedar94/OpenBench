@@ -834,8 +834,10 @@ fn deep_wins_only_its_own_sizes() {
     let l = b.short();
     b.offer(DEEP_WINS, &[d]);
     b.offer(LOST_LINES, &[l]);
-    assert_eq!(b.adopt("moky", DEEP_WINS, 25).status, "bad-request");
-    assert_eq!(b.adopt("moky", LOST_LINES, 5).status, "bad-request");
+    for size in [0, -5, 101] {
+        assert_eq!(b.adopt("moky", DEEP_WINS, size).status, "bad-request");
+        assert_eq!(b.adopt("moky", LOST_LINES, size).status, "bad-request");
+    }
     let o = b.adopt("moky", DEEP_WINS, 20);
     assert_eq!((o.status.as_str(), o.adopted, o.dropped), ("adopted", 1, 0));
 }

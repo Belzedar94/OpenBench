@@ -1150,6 +1150,17 @@ impl RootsInputs {
             r.under_review = Some(flags.iter().any(|f| f.key == r.key && f.name == r.label));
         }
         openings.sort_by_cached_key(|r| (r.label.to_lowercase(), r.line_san.clone()));
+        // The milestones page shows the solved ones with a board and the day they were first solved.
+        let solved = |r: &RootRow| r.status.is_some_and(Status::is_closed);
+        self.reader.read(|v| {
+            for r in openings.iter_mut().filter(|r| solved(r)) {
+                r.fen = StoreSite::lookup(v, &r.key).and_then(|id| v.fen(id));
+            }
+        });
+        for r in openings.iter_mut().filter(|r| solved(r)) {
+            let events = m.events_of(&r.key, 50).unwrap_or_default();
+            r.solved_at = events.iter().rfind(|e| e.kind == "NODE_CLOSED").map(|e| e.ts.div_euclid(1000));
+        }
         RootsView {
             since: since.map(iso_ms),
             chart: self.chart(m, now),
