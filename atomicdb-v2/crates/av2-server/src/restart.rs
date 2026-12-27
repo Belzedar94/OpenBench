@@ -147,16 +147,18 @@ impl RestartState {
 
     /// Write this state as the snapshot of frame `seq` (keeps the two newest).
     pub fn write(&self, store: &Path) -> Result<(), String> {
+        self.write_paced(store, 0, &AtomicBool::new(false))
+    }
+
+    /// [`Self::write`] at `rate` bytes per second at most (0 = no limit), a
+    /// piece at a time, so the disk serves everyone else in between.  Once
+    /// `stop` is set the rest goes at full speed.
+    pub fn write_paced(&self, store: &Path, rate: u64, stop: &AtomicBool) -> Result<(), String> {
         let d = Self::dir(store);
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
         let put = |name: String, bytes: &[u8]| -> Result<(), String> {
             let tmp = d.join(format!("{name}.tmp"));
-            {
-                use std::io::Write;
-                let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-                f.write_all(bytes).map_err(|e| e.to_string())?;
-                f.sync_all().map_err(|e| e.to_string())?;
-            }
+            put_paced(&tmp, bytes, rate, stop).map_err(|e| e.to_string())?;
             std::fs::rename(&tmp, d.join(name)).map_err(|e| e.to_string())
         };
         let q = self.queue.as_ref().map(QueueState::snapshot).unwrap_or_default();
@@ -202,8 +204,34 @@ pub fn restore_people(
     Ok((s, n))
 }
 
+/// Bytes per second the periodic snapshot writes.  Production's is 880 MB
+/// (27-Dec): written at once it kept the disk busy for 10 s every ten
+/// minutes, and every commit and page read of the site waited behind it.
+const SNAPSHOT_RATE: u64 = 25 << 20;
+/// What goes to the disk in one go.
+const SNAPSHOT_PIECE: usize = 8 << 20;
+
+/// Write `bytes` to `path`, durable, at `rate` bytes per second at most
+/// (0 = no limit).  Each piece is on the disk before the next is written, so
+/// at most one piece is ever waiting in the disk's queue.
+fn put_paced(path: &Path, bytes: &[u8], rate: u64, stop: &AtomicBool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    let mut rest = bytes;
+    while rate > 0 && rest.len() > SNAPSHOT_PIECE && !stop.load(Ordering::Relaxed) {
+        let start = Instant::now();
+        let (piece, after) = rest.split_at(SNAPSHOT_PIECE);
+        f.write_all(piece)?;
+        f.sync_data()?;
+        rest = after;
+        std::thread::sleep(Duration::from_secs_f64(piece.len() as f64 / rate as f64).saturating_sub(start.elapsed()));
+    }
+    f.write_all(rest)?;
+    f.sync_all()
+}
 /// Keep `<store>/snapshots/` current: every `every`, replay the new frames
-/// onto the state and write it; once more when `stop` is set.  `state` is
+/// onto the state and write it at `SNAPSHOT_RATE`; once more, at full speed,
+/// when `stop` is set.  `state` is
 /// what the writer started from (`RestartState::load`).
 pub fn spawn_snapshotter(
     store: PathBuf,
@@ -224,7 +252,7 @@ pub fn spawn_snapshotter(
                     let lookup = key_lookup(&reader);
                     match state.advance(&store, &lookup) {
                         Ok(_) if state.seq > before => {
-                            if let Err(e) = state.write(&store) {
+                            if let Err(e) = state.write_paced(&store, SNAPSHOT_RATE, &stop) {
                                 eprintln!("snapshots: {e}");
                             }
                         }
@@ -348,6 +376,26 @@ mod tests {
         let a = answer(svc.submit_wait(alice(Request::Resign { now: 4, token: b })).unwrap().output);
         assert!(matches!(a, Answer::Error { status: 404, .. }), "{a:?}");
         drop(svc.shutdown());
+    }
+    #[test]
+    fn a_paced_file_has_every_byte_and_keeps_its_rate() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f");
+        let bytes: Vec<u8> = (0..2 * SNAPSHOT_PIECE + 12_345).map(|i| (i * 31 % 251) as u8).collect();
+        // Two whole pieces at 80 MiB/s are 0.2 s at least.
+        let go = AtomicBool::new(false);
+        let start = Instant::now();
+        put_paced(&p, &bytes, 80 << 20, &go).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(195), "{:?}", start.elapsed());
+        assert!(std::fs::read(&p).unwrap() == bytes);
+        // Stopping: a rate that would take hours does not hold the exit.
+        put_paced(&p, &bytes, 1024, &AtomicBool::new(true)).unwrap();
+        assert!(std::fs::read(&p).unwrap() == bytes);
+        // Shorter than a piece, and empty.
+        for n in [0, 1, SNAPSHOT_PIECE] {
+            put_paced(&p, &bytes[..n], 1024, &go).unwrap();
+            assert!(std::fs::read(&p).unwrap() == bytes[..n]);
+        }
     }
     #[test]
     fn a_snapshot_plus_the_frames_after_it_rebuild_the_state() {
