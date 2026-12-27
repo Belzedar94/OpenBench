@@ -1173,7 +1173,7 @@ fn a_proof_meets_the_positions_the_tree_has() {
     let mut edges = Vec::new();
     whole.0.children(whole.1, &mut edges);
     whole.0.children(edges[0].child, &mut edges);
-    let mate = |e: &Edge| whole.0.core(e.child).mate().unwrap();
+    let mate = |e: &av2_model::Edge| whole.0.core(e.child).mate().unwrap();
     let long = (4..edges.len()).find(|&i| mate(&edges[i]) >= 3).unwrap();
     edges.swap(4, long);
     let shorter = mate(&edges[4]) - 2;
