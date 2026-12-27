@@ -524,6 +524,32 @@ fn the_multi_select() {
     assert_eq!(body(&r)["moves"][0]["status"], "blocked", "{}", text(&r));
 }
 
+/// A page loaded before a search landed (math_god, 27-Dec-2026): a move it
+/// showed without a search (`new`) gets its first search or nothing, never
+/// the next rung.
+#[test]
+fn a_move_searched_since_the_page_was_loaded() {
+    let t = server();
+    let start = t.start();
+    let path = format!("/atomicdb/request-moves/{start}/");
+    let ask = |form: &[(&str, &str)]| body(&t.send(&post(&path, form, Some("ana-session"))));
+    let e4 = t.walk(&["e2e4"]);
+    let d4 = t.walk(&["d2d4"]);
+    t.land(&e4, "e7e5", 20);
+    let v = ask(&[("moves", "e2e4,d2d4,g1f3"), ("new", "e2e4,d2d4,g1f3")]);
+    assert_eq!(v["counts"], serde_json::json!({"already-analyzed": 1, "queued": 2}), "{v}");
+    assert!(t.live_tasks(&e4).is_empty());
+    let first = t.live_tasks(&d4)[0].budget;
+    assert_eq!(first, av2_queue::consts::REQUEST_BUDGET_LADDER[0]);
+    // The same click again: what waits keeps its place and its size.
+    let v = ask(&[("moves", "e2e4,d2d4"), ("new", "e2e4,d2d4")]);
+    assert_eq!(v["moves"][0]["status"], "already-analyzed", "{v}");
+    assert_eq!((t.live_tasks(&d4).len(), t.live_tasks(&d4)[0].budget), (1, first));
+    // Ticked as a searched move, it gets its next rung as before.
+    let v = ask(&[("moves", "e2e4")]);
+    assert_eq!(v["counts"], serde_json::json!({"queued": 1}), "{v}");
+    assert!(t.live_tasks(&e4)[0].budget > 128_000_000);
+}
 /// "Tick moves: Always" (seaside_cliff, 23-Dec-2026): the page of a solved
 /// position asks for its unsolved moves with `solved=1`.
 #[test]
