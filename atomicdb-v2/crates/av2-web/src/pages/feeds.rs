@@ -2,6 +2,7 @@
 //! required), `milestones/` (the event feed) and `campaigns/` (every
 //! proposed campaign).  Their POSTs (mark all read, vote) stay on Django.
 
+use super::milestones::mini_board;
 use super::{Page, html};
 use crate::format::{human, proof_number};
 use crate::pages::shell::Meta;
@@ -202,43 +203,79 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
 /// How many campaigns the home page shows (v1 `home_limit`).
 pub const HOME_LIMIT: usize = 6;
 
-fn reach_view(r: &Reach) -> impl IntoView + use<> {
-    let spans: Vec<String> = if r.capped {
-        vec![
-            format!("{}+ positions", human(r.total)),
-            format!("{}+ explored", human(r.explored)),
-            format!("{}+ solved", human(r.resolved)),
-            format!("{:.1}% of the positions counted solved", r.solved_pct),
-        ]
-    } else {
-        vec![
-            format!("{} of {} positions explored", human(r.explored), human(r.total)),
-            format!("{} solved", human(r.resolved)),
-            format!("{:.1}% of the line solved", r.solved_pct),
-        ]
-    };
-    let mut spans = spans;
-    if let Some(a) = &r.measured_ago {
-        spans.push(format!("measured {a} ago"));
+/// What a campaign's row leaves out, one fact a line, for the pointer.
+fn details(c: &CampaignRow) -> String {
+    let mut out = Vec::new();
+    if !c.line_shown.is_empty() {
+        out.push(c.line_shown.clone());
     }
-    let n = spans.len();
-    let items = spans.into_iter().enumerate().map(|(i, s)| view! { <span>{s}</span>{(i + 1 < n).then_some(" ")} }).collect_view();
-    view! { <div class="campaign-stats dim">{items}</div> }
+    if let Some(r) = &c.reach {
+        let more = if r.capped { "+" } else { "" };
+        out.push(format!("{} of {}{more} positions explored, {} solved", human(r.explored), human(r.total), human(r.resolved)));
+        out.extend(r.measured_ago.as_ref().map(|a| format!("Counted {a} ago")));
+    }
+    match &c.proof {
+        Some(p) if !p.proven && !p.refuted => {
+            out.push(format!("{} positions to prove a White win, {} to show it is not", proof_number(p.pn), proof_number(p.dn)));
+        }
+        _ => {}
+    }
+    out.push(format!("Proposed by {}", c.proposed_by));
+    out.join("\n")
 }
 
-fn proof_view(p: &CampaignProof) -> impl IntoView + use<> {
-    let inner = if p.proven {
-        view! { <span>"Proven win for White"</span> }.into_any()
-    } else if p.refuted {
-        view! { <span>"Shown White cannot win"</span> }.into_any()
-    } else {
-        view! {
-            <span title="The fewest unsolved positions whose solving would prove a White win, along the cheapest lines">{format!("{} positions to prove a White win", proof_number(p.pn))}</span>" "
-            <span title="The fewest unsolved positions whose solving would show White cannot win">{format!("{} to show it is not", proof_number(p.dn))}</span>
-        }
-        .into_any()
+fn votes(n: u64) -> String {
+    format!("{} vote{}", human(n), if n == 1 { "" } else { "s" })
+}
+
+/// The share of a line already solved, as a bar and a number.
+fn share(pct: f64) -> impl IntoView + use<> {
+    let pct = format!("{pct:.1}");
+    view! {
+        <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this line already solved">
+            <span style=format!("width:{pct}%")></span>
+        </div>
+        <span class="campaign-pct"><strong>{format!("{pct}%")}</strong>" solved"</span>
+    }
+}
+
+/// A waiting campaign's progress: its result once the line has one.
+fn progress(c: &CampaignRow) -> impl IntoView + use<> {
+    let result = c.proof.as_ref().and_then(|p| match (p.proven, p.refuted) {
+        (true, _) => Some("Proven win for White"),
+        (_, true) => Some("Shown White cannot win"),
+        _ => None,
+    });
+    let pct = c.reach.as_ref().map(|r| r.solved_pct);
+    let inner = match (result, pct) {
+        (Some(words), _) => view! { <span class="campaign-pct">{words}</span> }.into_any(),
+        (None, Some(pct)) => share(pct).into_any(),
+        (None, None) => view! { <span class="campaign-pct">"Not counted yet"</span> }.into_any(),
     };
-    view! { <div class="campaign-stats dim campaign-proof">{inner}</div> }
+    view! { <div class="campaign-progress">{inner}</div> }
+}
+
+fn vote_button(id: u64) -> impl IntoView + use<> {
+    view! {
+        <form method="post" action=format!("/atomicdb/campaign/{id}/vote/")>
+            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+            <input type="hidden" name="back" value="campaigns"/>
+            <button class="reqbtn">"Vote"</button>
+        </form>
+    }
+}
+
+/// The list's orders (Max, 28-Dec-2026): votes as the site gives them, the
+/// share solved, or the newest proposal.
+fn order(rows: &mut [CampaignRow], sort: &str) {
+    match sort {
+        "solved" => {
+            let pct = |c: &CampaignRow| c.reach.as_ref().map_or(-1.0, |r| r.solved_pct);
+            rows.sort_by(|a, b| pct(b).total_cmp(&pct(a)));
+        }
+        "new" => rows.sort_by_key(|c| std::cmp::Reverse(c.id)),
+        _ => {}
+    }
 }
 
 /// v1 `CAMPAIGN_MESSAGES`: what a campaign button did (`?campaign=`).
@@ -272,38 +309,41 @@ pub fn owner_button(id: u64, action: &'static str, label: &'static str, ghost: b
 }
 
 pub fn campaigns(rows: Vec<CampaignRow>, status: Option<&str>) -> Page {
-    campaigns_as(rows, (vec![], None), status, false)
+    campaigns_as(rows, (vec![], None), status, "", false)
 }
 
 /// The campaigns page; `owner` (the visitor's `is_staff`, v1
 /// `campaign_owner`) adds the Activate and Pause buttons.
 pub fn campaigns_as(
-    rows: Vec<CampaignRow>,
+    mut rows: Vec<CampaignRow>,
     (running, trending): (Vec<CampaignCard>, Option<(CampaignRow, u64)>),
     status: Option<&str>,
+    sort: &str,
     owner: bool,
 ) -> Page {
     let message = status.and_then(campaign_message);
+    // The one with a card is not in the list too.
+    rows.retain(|c| trending.as_ref().is_none_or(|(t, _)| t.id != c.id));
+    let sort = match sort {
+        "solved" => "solved",
+        "new" => "new",
+        _ => "",
+    };
+    order(&mut rows, sort);
     let body = html(move || {
         let cards = running
             .iter()
             .map(|c| {
-                let pct = format!("{:.1}", c.solved_pct);
                 view! {
                     <section class="campaign-card">
+                        {c.fen.as_deref().map(mini_board)}
                         <div class="campaign-head">
                             <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
                             <span class="campaign-tag running" title="The automatic queue works on this campaign">"Running"</span>
                         </div>
                         {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
-                        <div class="campaign-share"><strong>{format!("{pct}%")}</strong><span class="dim">"solved"</span></div>
-                        <div class="campaign-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=pct.clone() aria-label="Share of this campaign already solved">
-                            <span style=format!("width:{pct}%")></span>
-                        </div>
-                        <div class="campaign-foot dim">
-                            <span>{format!("{} of {} positions explored", human(c.explored), human(c.total))}</span>
-                            <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
-                        </div>
+                        <div class="campaign-progress" title=format!("{} of {} positions explored", human(c.explored), human(c.total))>{share(c.solved_pct)}</div>
+                        <div class="campaign-foot dim"><span title=format!("Proposed by {}", c.proposed_by)>{votes(c.votes)}</span></div>
                         {owner.then(|| view! {
                             <div class="campaign-actions">
                                 {owner_button(c.id, "pause", "Pause", true)}
@@ -316,19 +356,23 @@ pub fn campaigns_as(
             .collect_view();
         let trending_card = trending.as_ref().map(|(c, week)| {
             view! {
-                <section class="campaign-card">
+                <section class="campaign-card" title=details(c)>
+                    {c.fen.as_deref().map(mini_board)}
                     <div class="campaign-head">
                         <h2 class="campaign-title"><a href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a></h2>
-                        <span class="campaign-tag" title="The proposal with the most votes in the last seven days">{format!("\u{2191} {week} votes this week")}</span>
+                        <span class="campaign-tag" title="The proposal with the most votes in the last seven days">{format!("\u{2191} {week} this week")}</span>
                     </div>
                     {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-line dim">{c.line_shown.clone()}</div> })}
+                    {progress(c)}
                     <div class="campaign-foot dim">
-                        <span>{format!("{} vote{} \u{b7} by {}", c.votes, if c.votes == 1 { "" } else { "s" }, c.proposed_by)}</span>
-                        <form method="post" action=format!("/atomicdb/campaign/{}/vote/", c.id)>
-                            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
-                            <input type="hidden" name="back" value="campaigns"/>
-                            <button class="reqbtn">"Vote"</button>
-                        </form>
+                        <span>{votes(c.votes)}</span>
+                        <div class="campaign-actions">
+                            {vote_button(c.id)}
+                            {owner.then(|| view! {
+                                {owner_button(c.id, "activate", "Activate", false)}
+                                {owner_button(c.id, "pause", "Pause", true)}
+                            })}
+                        </div>
                     </div>
                 </section>
             }
@@ -342,20 +386,13 @@ pub fn campaigns_as(
                 .iter()
                 .map(|c| {
                     view! {
-                        <li class="campaign-row">
-                            <div class="campaign-row-line">
-                                <a class="qline" href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a>
-                                {(!c.line_shown.is_empty()).then(|| view! { <div class="campaign-row-san dim">{c.line_shown.clone()}</div> })}
-                                {c.reach.as_ref().map(reach_view)}
-                                {c.proof.as_ref().map(proof_view)}
-                            </div>
-                            <div class="campaign-row-votes dim">{format!("proposed by {} \u{b7} {} vote{}", c.proposed_by, c.votes, if c.votes == 1 { "" } else { "s" })}</div>
+                        <li class="campaign-row" title=details(c)>
+                            {c.fen.as_deref().map(mini_board)}
+                            <a class="campaign-name" href=format!("/atomicdb/explore/{}/", c.root_key)>{c.title.clone()}</a>
+                            {progress(c)}
+                            <span class="campaign-votes">{votes(c.votes)}</span>
                             <div class="campaign-actions">
-                                <form method="post" action=format!("/atomicdb/campaign/{}/vote/", c.id)>
-                                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
-                                    <input type="hidden" name="back" value="campaigns"/>
-                                    <button class="reqbtn">"Vote"</button>
-                                </form>
+                                {vote_button(c.id)}
                                 {owner.then(|| view! {
                                     {owner_button(c.id, "activate", "Activate", false)}
                                     {owner_button(c.id, "pause", "Pause", true)}
@@ -367,12 +404,20 @@ pub fn campaigns_as(
                 .collect_view();
             view! { <ul class="campaign-list">{items}</ul> }.into_any()
         };
+        let tab = |on: bool, href: &'static str, words: &'static str| view! { <a href=href aria-current=on.then_some("true")>{words}</a> };
         view! {
             <h2 class="page-title" id="campaigns">"Campaigns"</h2>
             <p class="dim campaign-lede">"The automatic queue works on the most voted open line."</p>
             {message.map(|m| view! { <p class="campaign-status">{m}</p> })}
             {cards}
             <h3>"Proposed"</h3>
+            {(!rows.is_empty()).then(|| view! {
+                <nav class="page-tabs" aria-label="Order">
+                    {tab(sort.is_empty(), "/atomicdb/campaigns/", "Most votes")}
+                    {tab(sort == "solved", "/atomicdb/campaigns/?sort=solved", "Most solved")}
+                    {tab(sort == "new", "/atomicdb/campaigns/?sort=new", "Newest")}
+                </nav>
+            })}
             {list}
         }
     });
@@ -382,6 +427,31 @@ pub fn campaigns_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Max, 28-Dec-2026: a small board, a bar and the votes; the rest for the
+    /// pointer; the one with a card once; three orders.
+    #[test]
+    fn campaign_rows() {
+        let row = |id, pct| CampaignRow {
+            id,
+            title: format!("line-{id}"),
+            line_shown: "1. Nf3 f6".into(),
+            proposed_by: "ana".into(),
+            votes: 10 - id,
+            reach: Some(Reach { capped: true, total: 300_000, explored: 5_000, resolved: 900, solved_pct: pct, measured_ago: None }),
+            fen: Some("4k3/8/8/8/8/8/8/4K3 w - - 0 1".into()),
+            ..Default::default()
+        };
+        let rows = || vec![row(1, 2.0), row(2, 9.5), row(3, 4.0)];
+        let names = |sort: &str| {
+            let p = campaigns_as(rows(), (vec![], Some((row(2, 9.5), 3))), None, sort, false);
+            let list = p.body.split("campaign-list").nth(1).unwrap().to_string();
+            assert!(!list.contains("line-2") && p.body.contains("line-2"), "{list}");
+            assert!(list.contains("mini-board") && list.contains("width:4.0%") && list.contains("Proposed by ana"), "{list}");
+            list.find("line-1").unwrap() < list.find("line-3").unwrap()
+        };
+        assert!(names("") && !names("solved") && !names("new"));
+    }
 
     #[test]
     fn milestone_time() {

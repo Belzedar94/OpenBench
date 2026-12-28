@@ -1226,7 +1226,8 @@ async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, Stri
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
         let status = r.query.get("campaign").map(String::as_str);
-        (pages::feeds::campaigns_as(s.site.campaigns(), s.site.running_campaigns(), status, owner), StatusCode::OK)
+        let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
+        (pages::feeds::campaigns_as(s.site.campaigns(), s.site.running_campaigns(), status, sort, owner), StatusCode::OK)
     }
     let mut r = req(&uri, q, vec![]);
     r.user = staff_visitor(&s, &h);

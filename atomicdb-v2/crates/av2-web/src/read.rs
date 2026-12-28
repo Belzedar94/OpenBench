@@ -1066,6 +1066,9 @@ pub struct CampaignCard {
     pub resolved: u64,
     pub solved_pct: f64,
     pub proposed_by: String,
+    /// The position, for the small board.
+    #[serde(default)]
+    pub fen: Option<String>,
 }
 
 /// A proposed campaign waiting for votes.
@@ -1081,6 +1084,9 @@ pub struct CampaignRow {
     pub reach: Option<Reach>,
     #[serde(default)]
     pub proof: Option<CampaignProof>,
+    /// The position, for the small board.
+    #[serde(default)]
+    pub fen: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]

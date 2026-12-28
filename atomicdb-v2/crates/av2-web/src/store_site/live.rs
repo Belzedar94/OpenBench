@@ -511,9 +511,12 @@ impl StoreSite {
             return vec![];
         }
         let census = self.census(false);
+        let fens: Vec<Option<String>> =
+            self.reader.read(|v| active.iter().map(|c| StoreSite::lookup(v, &c.root_key).and_then(|id| v.fen(id))).collect());
         active
             .into_iter()
-            .map(|c| {
+            .zip(fens)
+            .map(|(c, fen)| {
                 let (total, explored, resolved) =
                     census.as_ref().and_then(|s| s.campaigns.get(&(c.id as u32)).copied()).unwrap_or_default();
                 let (line_shown, proposed_by) = identity(&c);
@@ -528,6 +531,7 @@ impl StoreSite {
                     resolved,
                     solved_pct: if total > 0 { round1(100.0 * resolved as f64 / total as f64) } else { 0.0 },
                     proposed_by,
+                    fen,
                 }
             })
             .collect()
@@ -543,7 +547,10 @@ impl StoreSite {
             ["PROPOSED", "PAUSED"].iter().filter_map(|s| m.campaigns(s).ok()).flatten().collect();
         waiting.sort_by(|a, b| b.votes.cmp(&a.votes).then(b.created.cmp(&a.created)).then(b.id.cmp(&a.id)));
         let reach = self.reach();
-        let roots: Vec<Option<PosId>> = self.reader.read(|v| waiting.iter().map(|c| StoreSite::lookup(v, &c.root_key)).collect());
+        let (roots, fens): (Vec<Option<PosId>>, Vec<Option<String>>) = self.reader.read(|v| {
+            let roots = waiting.iter().map(|c| StoreSite::lookup(v, &c.root_key));
+            roots.map(|id| (id, id.and_then(|id| v.fen(id)))).unzip()
+        });
         let numbers: Vec<Option<(u64, u64)>> = match self.proofs.as_ref().and_then(|p| p.read().ok()) {
             Some(p) => roots.iter().map(|id| id.and_then(|id| p.numbers_for(&[id]).into_iter().next().flatten())).collect(),
             None => vec![None; roots.len()],
@@ -552,9 +559,11 @@ impl StoreSite {
         waiting
             .into_iter()
             .zip(numbers)
-            .map(|(c, pn)| {
+            .zip(fens)
+            .map(|((c, pn), fen)| {
                 let (line_shown, proposed_by) = identity(&c);
                 CampaignRow {
+                    fen,
                     reach: reach.as_ref().and_then(|r| r.get(&c.id)).map(|r| Reach {
                         capped: r.capped,
                         total: r.total,
