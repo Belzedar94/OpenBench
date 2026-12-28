@@ -4,7 +4,7 @@
 //! last 50 events, about a minute of work).
 
 use super::{Page, html, root_chart};
-use crate::format::verdict_mate;
+use crate::format::{last_moves, verdict_mate};
 use crate::pages::shell::Meta;
 use crate::read::*;
 use crate::time::civil;
@@ -57,13 +57,16 @@ fn result(status: Option<Status>) -> (&'static str, &'static str) {
     }
 }
 
+/// The last moves a card shows, on one line; the whole line is its title.
+const CARD_MOVES: usize = 3;
+
 /// A solved opening: its board, its name, how it ended and when; with
-/// `moves`, also the line (Max, 28-Dec-2026).
+/// `moves`, also the end of its line (Max, 28-Dec-2026).
 pub(super) fn card(r: &RootRow, moves: bool) -> impl IntoView + use<> {
     let (words, css) = result(r.status);
     let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
     let line = super::roots::moves(r);
-    let shown = (moves && !line.is_empty()).then(|| view! { <span class="solved-moves">{line.clone()}</span> });
+    let shown = (moves && !line.is_empty()).then(|| view! { <span class="solved-moves">{last_moves(&line, CARD_MOVES)}</span> });
     view! {
         <li><a class="solved-card" href=super::roots::url(r) title=line>
             {r.fen.as_deref().map(mini_board)}
@@ -223,6 +226,15 @@ mod tests {
         let (front, back) = page.split_once("<details").unwrap();
         assert!(front.contains("m19") && front.contains("m77") && !front.contains("m18"), "{front}");
         assert!(back.contains("Show all (2 mates shorter than M10)") && back.contains("m1<") && back.contains("m18"), "{back}");
+    }
+
+    #[test]
+    fn a_card_shows_the_end_of_its_line() {
+        let row = RootRow { label: "A".into(), line_san: "1. Nf3 f6 2. Nc3 c6 3. Nd5".into(), ..Default::default() };
+        let page = card(&row, true).to_html();
+        assert!(page.contains(">\u{2026} 2. Nc3 c6 3. Nd5</span>"), "{page}");
+        assert!(page.contains("title=\"1. Nf3 f6 2. Nc3 c6 3. Nd5\""), "{page}");
+        assert!(!card(&row, false).to_html().contains("solved-moves"));
     }
 
     #[test]

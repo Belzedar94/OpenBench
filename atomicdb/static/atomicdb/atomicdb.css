@@ -1998,7 +1998,7 @@ table[aria-labelledby="moves-heading"] td strong {
 
 .solved-name { font-weight: 600; color: var(--ink-strong); line-height: 1.25; }
 .solved-result { font-size: .88rem; }
-.solved-moves { margin-top: .2rem; color: var(--ink-muted); font-size: .8rem; line-height: 1.35; overflow-wrap: anywhere; }
+.solved-moves { margin-top: .2rem; overflow: hidden; color: var(--ink-muted); font-size: .8rem; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .solved-day { font-size: .8rem; }
 
 .solved-result::before,
@@ -4088,6 +4088,24 @@ tr.fleet-quiet-row td {
   max-width: 100%;
   min-width: 0;
 }
+
+/* The board stays on screen while the moves scroll; what is under it goes
+   behind it (Max, 28-Dec-2026). */
+@media (min-width: 821px) and (min-height: 600px) {
+  .cols > .board-col { align-self: stretch; }
+
+  .board-col .boardwrap {
+    position: sticky;
+    top: .6rem;
+    z-index: 3;
+    background: var(--canvas);
+    box-shadow: 0 -.6rem 0 var(--canvas);
+  }
+}
+
+/* "Request N selected" once a move is ticked (Max, 28-Dec-2026). */
+.reqbtn.go:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--accent-contrast); }
+.reqbtn.go:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 
 /* The move table's first column: as narrow as its mark, circles and
    checkboxes on one centre line (seaside_cliff, 5-Nov-2026). */
