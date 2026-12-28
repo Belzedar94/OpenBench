@@ -48,6 +48,12 @@
 //! solved soon and tell which formula was right.  Those lines have the key and
 //! the moves.
 //!
+//! With `--window KEY` (math_god, 28-Dec-2026: search again with the new net only
+//! where White loses little) every open position reached from KEY when White
+//! plays moves at most W cp worse than the best and Black any reply up
+//! to B cp worse, for a few W and B: how many there are and how many replies and moves
+//! nobody searched.  Standard input: `id key` of what the new net searched.
+//!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
@@ -296,6 +302,68 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
     (searched >= least).then(|| json!({"fen": v.fen(root), "nodes": out}))
 }
 
+/// What a walk with these windows meets, and what it would send.
+fn window(v: &View<'_>, root: PosId, new: &HashSet<PosId>, white: i32, black: i32, cap: usize, end: Instant) -> serde_json::Value {
+    let known = |id: PosId| {
+        let c = v.core(id);
+        c.backed().or(c.eval()).map(i32::from)
+    };
+    let searched = |id: PosId| v.ext(id).is_some_and(|x| x.visits > 0);
+    let (mut seen, mut level) = (HashSet::from([root]), vec![root]);
+    let (mut sides, mut old, mut replies, mut gray, mut leaves) = ([0u64; 2], [0u64; 2], 0u64, HashSet::new(), 0u64);
+    let (mut plies, mut kids, mut whole) = (0, Vec::new(), true);
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if seen.len() >= cap || Instant::now() >= end {
+                whole = false;
+                break;
+            }
+            let c = v.core(id);
+            let b = usize::from(c.black_to_move());
+            sides[b] += 1;
+            let was_old = searched(id) && !new.contains(&id);
+            old[b] += u64::from(was_old);
+            kids.clear();
+            v.children(id, &mut kids);
+            kids.retain(|e| e.child.0 < v.len());
+            if b == 1 && was_old {
+                let missing = if c.expanded() || kids.is_empty() {
+                    0
+                } else {
+                    v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).map_or(0, |m| m.len().saturating_sub(kids.len()))
+                };
+                replies += (missing + kids.iter().filter(|e| v.core(e.child).is_open() && !searched(e.child)).count()) as u64;
+            }
+            let open: Vec<(i32, PosId)> =
+                kids.iter().filter(|e| v.core(e.child).is_open()).filter_map(|e| Some((known(e.child)?, e.child))).collect();
+            let best = if b == 1 { open.iter().map(|x| x.0).min() } else { open.iter().map(|x| x.0).max() };
+            let Some(best) = best else {
+                leaves += 1;
+                continue;
+            };
+            for (e, k) in open {
+                if (e - best).abs() > if b == 1 { black } else { white } {
+                    continue;
+                }
+                if b == 0 && !searched(k) {
+                    gray.insert(k);
+                }
+                if seen.insert(k) {
+                    next.push(k);
+                }
+            }
+        }
+        if !whole {
+            break;
+        }
+        plies += 1;
+        level = next;
+    }
+    json!({"white": white, "black": black, "whole": whole, "plies": plies, "white_to_move": sides[0], "black_to_move": sides[1], "old_net_white": old[0],
+        "old_net_black": old[1], "replies_to_send": replies, "gray_moves_to_send": gray.len(), "ends": leaves})
+}
+
 /// The open positions up to `up` moves before `from`, each once, in an order
 /// that depends on nothing but the ids.
 fn before(v: &View<'_>, from: Vec<PosId>, up: u64) -> Vec<PosId> {
@@ -394,6 +462,25 @@ fn main() {
     }
     if a.flag("endings") {
         return endings(&v);
+    }
+    if let Some(key) = a.get("window") {
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        let (mut new, mut wrong, mut lines) = (HashSet::new(), 0, 0u64);
+        for l in std::io::stdin().lines().map_while(Result::ok) {
+            let Some((id, key)) = l.split_once(' ') else { continue };
+            let Ok(id) = id.parse::<u64>() else { continue };
+            lines += 1;
+            if lines <= 200 {
+                wrong += u64::from(Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) != Some(PosId(id)));
+            }
+            new.insert(PosId(id));
+        }
+        eprintln!("{}", json!({"searched_by_the_new_net": new.len(), "ids_wrong_in_200": wrong}));
+        let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 8));
+        for (w, b) in [(0, 0), (0, 50), (25, 50), (50, 0), (50, 50), (50, 100), (50, 30_000), (100, 100)] {
+            println!("{}", window(&v, root, &new, w, b, a.n("cap", 3_000_000) as usize, end));
+        }
+        return;
     }
     if a.flag("active") {
         let (want, cap, least) = (a.n("want", 1_000), a.n("cap", 20_000) as usize, a.n("searched", 20) as usize);
