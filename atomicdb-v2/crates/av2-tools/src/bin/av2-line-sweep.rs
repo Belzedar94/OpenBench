@@ -17,10 +17,8 @@ fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
-    let start_fen = av2_chess::start_fen();
-    let mut at = (0..v.len().min(1_000))
-        .map(PosId)
-        .find(|&p| v.fen(p).as_deref() == Some(start_fen.as_str()))
+    let mut at = v
+        .lookup(&av2_model::Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint())
         .unwrap_or_else(|| die("no start position"));
     let mut edges = Vec::new();
     for m in a.get("line").unwrap_or("").split(',').filter(|m| !m.is_empty()) {
