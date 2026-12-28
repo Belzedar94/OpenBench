@@ -254,7 +254,7 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
         kids.clear();
         v.children(id, &mut kids);
         kids.retain(|e| e.child.0 < v.len());
-        let pieces = v.packed(id).pieces();
+        let pieces = v.fen(id).map(|f| f.bytes().take_while(|b| *b != b' ').filter(u8::is_ascii_alphabetic).count());
         if ids.len() + kids.len() > cap && !kids.is_empty() {
             out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, 0, null, null]));
             continue;
