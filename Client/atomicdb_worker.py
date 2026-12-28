@@ -1620,6 +1620,11 @@ _INFO_PV = re.compile(
 _INFO_BOUND = re.compile(r'\b(?:lower|upper)bound\b')
 _INFO_NODES = re.compile(r' nodes (\d+)')
 
+# The trail of a search: the eval and the best move it had at 8M nodes and at
+# every doubling below its budget, sent with the result (``trail``).  It says
+# how much a longer search changes (Max, 28-Dec-2026).
+TRAIL_FIRST_NODES = 8_000_000
+
 
 def last_complete_iteration(snapshots):
     """The exact lines of the last usable group in ``snapshots``.
@@ -1758,6 +1763,8 @@ class Engine:
     _io_lock = threading.RLock()
     _stop_requested = False
     _searching = False
+    _budget = 0
+    trail = ()
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
         # Every write to the engine goes through this lock: the heartbeat
@@ -1826,6 +1833,8 @@ class Engine:
         aplica solo a este go, verificado empiricamente).  It goes last on
         the ``go`` line because every word after it is read as a move."""
         self.last_nodes = 0
+        self.trail = []
+        self._budget = nodes
         self._send('ucinewgame')
         self._send(f'setoption name MultiPV value {multipv}')
         self._send('isready')
@@ -1854,6 +1863,7 @@ class Engine:
         snapshots = []
         started = time.monotonic()
         stm_white = fen.split()[1] == 'w'
+        best, point = None, TRAIL_FIRST_NODES
         while True:
             line = self.p.stdout.readline()
             if not line:
@@ -1867,6 +1877,11 @@ class Engine:
             if found_nodes:
                 searched = int(found_nodes.group(1))
                 self.last_nodes = max(self.last_nodes, searched)
+                # ``best`` is the last exact line 1 printed before this point.
+                while searched >= point and point < self._budget:
+                    if best is not None:
+                        self.trail.append([point // 1_000_000, *best])
+                    point *= 2
                 if progress:
                     progress(searched, max(time.monotonic() - started, 1e-6))
             m = _INFO_PV.match(line)
@@ -1888,6 +1903,10 @@ class Engine:
                     entry['mate'] = val if stm_white else -val
                     entry['eval_cp'] = (10_000 - abs(val)) * (
                         1 if entry['mate'] > 0 else -1)
+                if idx == 1 and not entry['_bound']:
+                    best = (('cp', entry['eval_cp'])
+                            if entry['mate'] is None
+                            else ('mate', entry['mate'])) + (pv[0],)
                 # A group starts again at multipv 1 (or at any index that
                 # does not follow the line before it).
                 if not snapshots or idx <= snapshots[-1][-1]['_multipv']:
@@ -3907,6 +3926,9 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     # la posicion entera sino de lo que quedaba sin resolver.
                     # Un servidor que no la conozca la ignora.
                     'searchmoves': ' '.join(t.get('searchmoves') or ()),
+                    # Additive too: a server that does not know it ignores it.
+                    **({'trail': json.dumps(eng.trail)}
+                       if getattr(eng, 'trail', None) else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])

@@ -109,6 +109,35 @@ class GoCommandTests(SimpleTestCase):
         self.assertIn('exit code 3', str(caught.exception))
 
 
+class TrailTests(SimpleTestCase):
+    """The eval and the best move at 8M nodes and at every doubling."""
+
+    def trail(self, budget, body, fen=START_FEN):
+        engine = _engine('readyok\n' + body + 'bestmove e2e4\n')
+        engine.analyse(fen, budget, 2)
+        return engine.trail
+
+    BODY = (_info(10, 1, ('cp', 30), 5_000_000, 'e2e4')
+            + _info(10, 2, ('cp', 90), 5_000_000, 'd2d4')
+            + _info(11, 1, ('cp', 75), 7_000_000, 'g1f3', bound='lowerbound')
+            + _info(11, 1, ('cp', 60), 9_000_000, 'g1f3')
+            + _info(12, 1, ('mate', 7), 40_000_000, 'g1f3')
+            + _info(13, 1, ('mate', 6), 64_000_500, 'g1f3'))
+
+    def test_each_point_has_the_last_exact_first_line_before_it(self):
+        self.assertEqual(self.trail(64_000_000, self.BODY), [
+            [8, 'cp', 30, 'e2e4'], [16, 'cp', 60, 'g1f3'],
+            [32, 'cp', 60, 'g1f3']])
+
+    def test_the_values_are_from_whites_side(self):
+        black = START_FEN.replace(' w ', ' b ')
+        self.assertEqual(self.trail(256_000_000, self.BODY, black)[-1],
+                         [64, 'mate', -7, 'g1f3'])
+
+    def test_a_short_search_has_none_and_the_next_one_starts_empty(self):
+        self.assertEqual(self.trail(8_000_000, self.BODY), [])
+
+
 class IterationFilterTests(SimpleTestCase):
     """The exact lines of the last group, from line 1 to the first bound."""
 

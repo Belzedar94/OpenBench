@@ -304,6 +304,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let Ok(tb_wdl) = parse_tb_wdl(f.get("tb_wdl")) else { return malformed("invalid tb_wdl") };
     let tb_dtz = parse_tb_dtz(f.get("tb_dtz"));
     let engine_sha = sha_field(f.str("engine_sha"));
+    let kept_sha = engine_sha.clone();
     let input = SubmitReq {
         now: st.now(),
         account: user.username.clone(),
@@ -346,6 +347,9 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         Output::Submit(SubmitOut::Accepted { claim }) => {
             let job = claim.task;
             let fen = st.reader.read(|v| v.fen(PosId(claim.pos)).unwrap_or_default());
+            if let (Some(t), Some(raw)) = (&st.trails, f.get("trail")) {
+                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, raw);
+            }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
             Resp::json(

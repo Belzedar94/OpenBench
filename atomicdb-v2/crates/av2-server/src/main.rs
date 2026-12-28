@@ -1678,6 +1678,17 @@ mod api_main {
             arg("--tb-paths").as_deref(),
             arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6),
         );
+        // The trails of the searches (`api/trails.rs`): `trails/`, next to the
+        // store; off until AV2_TRAILS=1.
+        if std::env::var("AV2_TRAILS").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("trails");
+            match api::trails::Trails::open(dir.clone()) {
+                Ok(t) => st.trails = Some(t),
+                Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
+            }
+        }
         // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
         // next to the store; off until AV2_LINE_SWEEP=1.
         if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
