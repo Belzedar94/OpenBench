@@ -285,8 +285,30 @@ window.atomicdbExploreInit = function () {
       show(open);
     })();
     if (window.atomicdbKeysHint) { window.atomicdbKeysHint(); }
+    if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
 };
 
+
+// ---- The column of the board stays on screen while the moves scroll, all of
+// it when it fits (seaside_cliff, 28-Dec-2026); atomicdb.css does the rest.
+    (function () {
+      let col = null;
+      const grown = window.ResizeObserver && new ResizeObserver(function () {
+        if (col.classList.contains('whole')) { col.style.setProperty('--col-h', col.offsetHeight + 'px'); }
+      });
+      window.atomicdbFitColumn = function () {
+        const now = document.querySelector('.cols > .board-col');
+        if (!now || !grown) { return; }
+        if (now !== col) {
+          grown.disconnect();
+          col = now;
+          grown.observe(col);
+        }
+        col.classList.add('whole');
+        if (col.offsetHeight + 20 > window.innerHeight) { col.classList.remove('whole'); }
+      };
+      window.addEventListener('resize', () => window.atomicdbFitColumn());
+    }());
 
 // ---- J and L: one move back, and the top move (seaside_cliff,
 // 26-Dec-2026).  J counts moves, not the pages visited: however the reader
@@ -469,7 +491,10 @@ window.atomicdbExploreInit = function () {
             || event.altKey) { return; }
         const target = event.target;
         if (target && (target.isContentEditable
-            || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
+            || /^(TEXTAREA|SELECT)$/.test(target.tagName)
+            // A ticked move keeps the focus: the keys still walk the moves
+            // (seaside_cliff, 28-Dec-2026), and Space ticks it.
+            || (target.tagName === 'INPUT' && (target.type !== 'checkbox' || event.key === ' ')))) { return; }
         if (document.querySelector('dialog[open]')) { return; }
         if (event.key === 'Escape') {
           if (stopLine()) { event.preventDefault(); }

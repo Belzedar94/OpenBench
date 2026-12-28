@@ -4089,19 +4089,35 @@ tr.fleet-quiet-row td {
   min-width: 0;
 }
 
-/* The board stays on screen while the moves scroll; what is under it goes
-   behind it (Max, 28-Dec-2026). */
-@media (min-width: 821px) and (min-height: 600px) {
-  .cols > .board-col { align-self: stretch; }
+/* The board stays on screen while the moves scroll (Max, 28-Dec-2026), with
+   everything under it when the screen is tall enough (`whole`, explore.js;
+   seaside_cliff, 28-Dec-2026).  What opens there later moves its top up. */
+@media (min-width: 821px) {
+  .cols > .board-col.whole {
+    position: sticky;
+    top: min(.6rem, calc(100vh - var(--col-h, 0px) - .6rem));
+  }
+}
 
-  .board-col .boardwrap {
+/* On a lower screen the board and the request button stay, and the rest goes
+   behind them. */
+@media (min-width: 821px) and (min-height: 600px) {
+  .cols > .board-col:not(.whole) { align-self: stretch; }
+
+  .board-col:not(.whole) .boardwrap,
+  .board-col:not(.whole) > leptos-island > p.reqrow:first-child {
     position: sticky;
     top: .6rem;
     z-index: 3;
     background: var(--canvas);
     box-shadow: 0 -.6rem 0 var(--canvas);
   }
+
+  .board-col:not(.whole) > leptos-island > p.reqrow:first-child { top: calc(440px + 1.2rem); z-index: 2; }
 }
+
+/* The keys that walk the table keep its row clear of the request bar. */
+.movecols tr { scroll-margin: .6rem 0 4rem; }
 
 /* "Request N selected" once a move is ticked (Max, 28-Dec-2026). */
 .reqbtn.go:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--accent-contrast); }
