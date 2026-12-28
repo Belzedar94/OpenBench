@@ -100,11 +100,12 @@ struct Opts {
     arbiter: Option<u64>,
     trusted: bool,
     climb: bool,
+    engine: &'static str,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { restricted: false, arbiter: None, trusted: true, climb: true }
+        Opts { restricted: false, arbiter: None, trusted: true, climb: true, engine: "" }
     }
 }
 
@@ -128,7 +129,7 @@ fn ingest_rec(g: &mut MemGraph, p: PosId, ls: Vec<Value>, nodes: u64, o: Opts) -
         recorded_tb: None,
         now: 1_795_851_829_000_000,
     };
-    let mut prep = prepare(&*g, p, &search, &TaskContext::default(), &ctx).unwrap();
+    let mut prep = prepare(&*g, p, &search, &TaskContext { engine_sha: o.engine.into(), ..TaskContext::default() }, &ctx).unwrap();
     if let Some(a) = o.arbiter {
         prep.arbiter = prep.nodes.max(a);
     }
@@ -181,8 +182,42 @@ fn set_ext(g: &mut MemGraph, id: PosId, f: impl FnOnce(&mut Ext)) {
 fn seed(g: &mut MemGraph, child: PosId, ev: i16) -> bool {
     // `_seed_child_eval(child, ev)` (refresh=True), called on a child whose
     // status is open.
-    let r = av2_landing::claims::seed_claim(g, ClaimMode::Child, PosId(0), Move::NONE, child, ev, true).unwrap();
+    let r = av2_landing::claims::seed_claim(g, ClaimMode::Child, PosId(0), Move::NONE, child, ev, true, false).unwrap();
     r != av2_landing::claims::ClaimOutcome::Refused
+}
+
+/// The net that gave an eval is kept with it: for the position, and for the
+/// moves a search named (jean_heibig and math_god, 28-Dec-2026).
+#[test]
+fn each_eval_says_whether_the_new_net_gave_it() {
+    const OLD: &str = "e273e31ff99daf0bbed4638de8bb1f2f763768e0a185f174843d3849f8d08424";
+    const NEW: &str = "c59c0bebe8a2575c3d798c5af6224dbe2b0a43c0658b12f75590d1b9441b7ea8";
+    let new = |g: &MemGraph, id: PosId| g.core(id).flag(av2_model::record::F_NEW_NET);
+    let by = |engine| Opts { engine, ..Opts::default() };
+    let mut g = MemGraph::new();
+    let r = root(&mut g);
+    let e = edges_by_move(&g, r);
+    let state = |g: &MemGraph| (eval(g, r), new(g, r), [0, 1, 2].map(|i: usize| (eval(g, e[i].1), new(g, e[i].1))));
+
+    let l = lines(&g, r, &[900, 800, 700]);
+    ingest_with(&mut g, r, l, 1_000, by(OLD));
+    assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), false), (Some(700), false)]));
+
+    // A shorter search changes no eval, so it changes no owner either.
+    let l = lines(&g, r, &[600, 500]);
+    ingest_with(&mut g, r, l, 500, by(NEW));
+    assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), false), (Some(700), false)]));
+
+    // The new net gives the position and the moves it names, one with the
+    // same number as before; the third move keeps the old net's.
+    let l = lines(&g, r, &[750, 800]);
+    ingest_with(&mut g, r, l, 1_000, by(NEW));
+    assert_eq!(state(&g), (Some(800), true, [(Some(750), true), (Some(800), true), (Some(700), false)]));
+
+    // An old engine somebody still runs takes it back.
+    let l = lines(&g, r, &[900]);
+    ingest_with(&mut g, r, l, 2_000, by(OLD));
+    assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), true), (Some(700), false)]));
 }
 
 // ------------------------------------------------ test_backed_eval.py::BackedIngestTests

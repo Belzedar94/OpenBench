@@ -100,6 +100,7 @@ pub fn write_line(
     if !g.core(pos).is_open() || moves.first() != Some(&g.core(pos).best_move.to_uci()) {
         return Ok(out);
     }
+    let new_net = g.core(pos).flag(av2_model::record::F_NEW_NET);
     let mut visited = vec![pos];
     let mut node = pos;
     for uci in moves.iter() {
@@ -114,7 +115,7 @@ pub fn write_line(
         let ext = g.ext(child).unwrap_or_default();
         let searched = ext.nodes_invested > 0;
         if core.is_open() && !searched && core.eval().is_none() && core.backed().is_none() {
-            core.eval_cp = *eval_cp;
+            core.set_eval(*eval_cp, new_net);
             g.put_core(child, core)?;
             out.valued += 1;
             // The parents that were there before read the new value (CLM-3).

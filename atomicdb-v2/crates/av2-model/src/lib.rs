@@ -16,6 +16,7 @@ pub mod graph;
 pub mod id;
 pub mod key;
 pub mod mv;
+pub mod nets;
 pub mod record;
 pub mod rng;
 

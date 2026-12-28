@@ -43,7 +43,8 @@ fn mark(v: &View, old: &mut OldNet, id: PosId, budget: u64, m: &mut Marked) {
         return;
     }
     old.mark(id.0);
-    let lines: Vec<serde_json::Value> = v.blob(x.analysis).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut lines: Vec<serde_json::Value> = v.blob(x.analysis).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    lines.retain(|l| !l["prior_pass"].as_bool().unwrap_or(false));
     let mut kids = Vec::new();
     v.children(id, &mut kids);
     let c = v.stored(id);

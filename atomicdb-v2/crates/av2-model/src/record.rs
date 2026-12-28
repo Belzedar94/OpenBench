@@ -324,6 +324,12 @@ impl Core {
         self.flag(F_BLACK_TO_MOVE)
     }
     #[inline]
+    /// Its eval, and whether the new net gave it ([`F_NEW_NET`]).
+    pub fn set_eval(&mut self, eval_cp: i16, new_net: bool) {
+        self.eval_cp = eval_cp;
+        self.set_flag(F_NEW_NET, new_net);
+    }
+    #[inline]
     pub fn eval(&self) -> Option<i16> {
         (self.eval_cp != NO_CP).then_some(self.eval_cp)
     }

@@ -203,6 +203,9 @@ impl GraphRead for Still<'_> {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.v.blob(r)
     }
+    fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
+        self.v.of_search(id, eval_cp)
+    }
 }
 
 /// What the frames since the last report cost.

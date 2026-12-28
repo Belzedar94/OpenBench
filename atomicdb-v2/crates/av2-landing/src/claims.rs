@@ -15,6 +15,7 @@
 //! store's control block): [`ClaimMode::of`] reads it, so the writer and the
 //! readers cannot disagree.
 
+use av2_model::record::F_NEW_NET;
 use av2_model::{GraphRead, GraphWrite, Move, PosId};
 use av2_rules::RulesError;
 
@@ -58,6 +59,7 @@ pub fn seed_claim(
     child: PosId,
     ev: i16,
     seed_arbitrates: bool,
+    new_net: bool,
 ) -> Result<ClaimOutcome, RulesError> {
     match mode {
         ClaimMode::Child => {
@@ -71,10 +73,15 @@ pub fn seed_claim(
                 return Ok(ClaimOutcome::Refused);
             }
             if c.eval() == Some(ev) {
-                // v1 rewrites the same value (and `updated`); nothing to store.
+                // v1 rewrites the same value (and `updated`); nothing to store
+                // but who gave it.
+                if c.flag(F_NEW_NET) != new_net {
+                    c.set_eval(ev, new_net);
+                    g.put_core(child, c)?;
+                }
                 return Ok(ClaimOutcome::Unchanged);
             }
-            c.eval_cp = ev;
+            c.set_eval(ev, new_net);
             g.put_core(child, c)?;
             Ok(ClaimOutcome::Reseeded)
         }
