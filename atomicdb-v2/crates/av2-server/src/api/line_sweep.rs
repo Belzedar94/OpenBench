@@ -694,9 +694,9 @@ impl Sweeper {
         // Also when this turn fails: the next one waits like any other.
         pace.walked = now;
         let mut w = self.walk_for(s);
-        // A Black position without all its replies: they go in the tree
-        // first, then the same walk finds them.
-        // So do the engine lines at the ends.
+        // What the tree lacks goes in it first: the replies of a Black
+        // position, which the same walk then finds, and the engine lines at
+        // the ends.
         let known = s.known();
         let room = s.cap - s.asked();
         let mut grown = std::mem::take(&mut s.grown);

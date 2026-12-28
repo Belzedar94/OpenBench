@@ -143,12 +143,15 @@ impl T {
     }
     /// One search of 128M nodes lands on a position, with a single line.
     fn land(&self, key: &str, mv: &str, eval: i64) {
+        self.land_nodes(key, mv, eval, 128_000_000);
+    }
+    fn land_nodes(&self, key: &str, mv: &str, eval: i64, nodes: u64) {
         let k = av2_model::Key::from_hex(key).unwrap();
         let input = self.st.reader.read(|g| {
             let id = av2_model::GraphRead::lookup(g, &k.fingerprint()).unwrap();
             let search = av2_landing::Search {
                 lines: vec![serde_json::json!({"move": mv, "eval_cp": eval, "pv": [mv]})],
-                nodes: 128_000_000,
+                nodes,
                 elapsed: 1.0,
                 ..Default::default()
             };
@@ -185,7 +188,12 @@ impl T {
         let Output::Lease(LeaseOut::Task { grant }) = queue(Input::Lease(lease)) else { panic!("no lease") };
         let fen = self.st.reader.read(|g| av2_model::GraphRead::fen(g, av2_model::PosId(grant.pos))).unwrap();
         let (pv, eval) = answer(&fen);
-        let lines = serde_json::json!([{"move": pv[0], "eval_cp": eval, "mate": null, "pv": pv}]).to_string();
+        let raw = format!(
+            "info depth 30 seldepth 40 multipv 1 score cp {eval} nodes {} nps 6000000 time 21000 pv {}",
+            grant.budget,
+            pv.join(" ")
+        );
+        let lines = serde_json::json!([{"move": pv[0], "eval_cp": eval, "mate": null, "pv": pv, "raw": raw}]).to_string();
         let submit =
             SubmitReq { now, account, machine, task: grant.id, token, nodes: grant.budget, elapsed: 7.5, lines, ..Default::default() };
         let Output::Submit(SubmitOut::Accepted { claim }) = queue(Input::Submit(submit)) else { panic!("refused") };
@@ -1103,7 +1111,7 @@ fn a_sweep_verifies_the_ends_of_the_lines() {
     // Another order of moves reaches the third position of the line below:
     // searched, but not as deep as Verify PV asks for.
     let shallow = t.walk(&["e2e3", "f7f6", "g1f3"]);
-    t.land(&shallow, "e7e5", 30);
+    t.land_nodes(&shallow, "e7e5", 30, 8_000_000);
     let line = ["g1f3", "f7f6", "e2e3", "e7e5", "f1b5"];
     let mut fens = vec![START.to_string()];
     for m in line {
