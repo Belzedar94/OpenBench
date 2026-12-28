@@ -362,7 +362,7 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize, cut:
 /// For the root and up to four large positions of each proof, at every depth
 /// up to `D`: how many positions are seen, and the positions at the edge with
 /// the real size of what hides below each one.
-fn hidden(rows: &[pp::ProofRow], picked: &[u32], cut: usize, blob: u64, white: bool) {
+fn hidden(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], cut: usize, blob: u64, white: bool) {
     let part = |from: &[u32], stamp: &mut Vec<u32>, mark: u32| {
         let (mut stack, mut held) = (Vec::new(), 0u64);
         for i in from {
