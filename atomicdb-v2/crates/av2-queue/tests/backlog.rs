@@ -1115,7 +1115,7 @@ fn the_top_up_respects_the_queue_allowance_and_leaves_the_receipt() {
 
 /// test_backlog.py::TopUp::test_it_stops_when_the_backlog_is_empty (the rule part)
 #[test]
-fn the_top_up_stops_when_the_backlog_is_empty() {
+fn the_top_up_waits_when_the_backlog_is_empty() {
     let mut b = B::new();
     let ps: Vec<u64> = (0..30).map(|_| b.short()).collect();
     b.offer(LOST_LINES, &ps);
@@ -1124,15 +1124,19 @@ fn the_top_up_stops_when_the_backlog_is_empty() {
     let ids: Vec<u64> = b.tasks().iter().map(|t| t.id).collect();
     b.complete_rows(&ids);
     let s = b.top_up();
-    assert_eq!((s.adopted, s.ended), (0, 1));
+    assert_eq!((s.adopted, s.ended), (0, 0));
     let sub = b.sub("moky", LOST_LINES);
-    assert_eq!((sub.active, sub.last_status.as_str()), (false, SUB_EMPTY));
-    assert_eq!(b.top_up().checked, 0);
+    assert_eq!((sub.active, sub.last_status.as_str()), (true, SUB_EMPTY));
+    // Unlike v1 it stays on, and goes on when the list fills again
+    // (celierra, 28-Dec-2026).
+    let more: Vec<u64> = (0..5).map(|_| b.short()).collect();
+    b.offer(LOST_LINES, &more);
+    assert_eq!(b.top_up().adopted, 5);
 }
 
 /// test_backlog.py::TopUp::test_a_list_whose_rows_all_left_on_the_way_ends_it_too
 #[test]
-fn a_list_whose_rows_all_left_on_the_way_ends_it_too() {
+fn a_list_whose_rows_all_left_on_the_way_is_empty_too() {
     let mut b = B::new();
     let ps: Vec<u64> = (0..5)
         .map(|_| {
@@ -1145,7 +1149,7 @@ fn a_list_whose_rows_all_left_on_the_way_ends_it_too() {
     b.subscribe("moky", LOST_LINES, 25);
     b.top_up();
     let sub = b.sub("moky", LOST_LINES);
-    assert_eq!((sub.active, sub.last_status.as_str()), (false, SUB_EMPTY));
+    assert_eq!((sub.active, sub.last_status.as_str()), (true, SUB_EMPTY));
     assert_eq!(b.items(ItemState::Dropped).len(), 5);
 }
 

@@ -845,7 +845,7 @@ pub fn identity_zone(id: &Identity) -> String {
                 "        </ul>\n        <div class=\"bell-foot\"><a href=\"/atomicdb/notifications/\">See all</a><a href=\"/atomicdb/following/\">Lines I follow</a></div>\n      </div>\n    </div>\n",
             );
             s.push_str(&format!(
-                "    <a class=\"identity-user\" href=\"/atomicdb/me/\"\n      title=\"Your AtomicDB contributions\">{}</a>\n    <a class=\"identity-link\" href=\"/logout/?next={}\">Sign out</a>\n",
+                "    <a class=\"identity-user\" href=\"/atomicdb/me/\"\n      title=\"Your AtomicDB contributions\">{}</a>\n    <form class=\"identity-out\" method=\"post\" action=\"/logout/\"><input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"\"><input type=\"hidden\" name=\"next\" value=\"{}\"><button type=\"submit\" class=\"identity-link\">Sign out</button></form>\n",
                 esc(&u.username),
                 esc(&id.next)
             ));

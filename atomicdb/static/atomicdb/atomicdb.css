@@ -4,8 +4,8 @@
   --surface-1: #211f1c;
   --surface-2: #2a2723;
   --surface-hover: #302d28;
-  --ink: #d8d4cf;
-  --ink-strong: #f1eee8;
+  --ink: #c3beb7;
+  --ink-strong: #dedad3;
   --ink-muted: #8f8a83;
   --border: #3a362f;
   --border-strong: #4a463f;
@@ -625,6 +625,16 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   border-color: var(--accent);
   color: var(--accent);
   text-decoration: none;
+}
+
+.identity-out { display: flex; margin: 0; }
+
+.identity-out button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
 }
 
 .identity-user {
@@ -1590,6 +1600,7 @@ details summary {
   border-top: 1px solid var(--border);
 }
 #sweeps { max-width: 40rem; }
+.sweep-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 .sweep-old > summary { color: var(--ink-muted); cursor: pointer; }
 
 .reqbtn:disabled {

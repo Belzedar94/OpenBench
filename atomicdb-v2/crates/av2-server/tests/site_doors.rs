@@ -987,6 +987,24 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     assert_eq!(t.tasks_of("ana").len(), 0, "a stopped sweep asks for nothing");
     let mine = body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))));
     assert_eq!((mine["sweeps"].as_array().unwrap().len(), mine["sweeps"][0]["state"].as_str()), (1, Some("stopped")));
+    // "Clear" takes what a sweep left waiting out of the queue, for its
+    // owner alone, and stops it first.
+    let r = t.send(&post(&path, &[("action", "start"), ("cap", "10")], Some("ana-session")));
+    let id = body(&r)["sweep"]["id"].to_string();
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").iter().filter(|t| t.state == av2_queue::TState::Pending).count(), 1);
+    let mine = |t: &T| body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))))["sweeps"][0].clone();
+    assert_eq!((mine(&t)["state"].as_str(), mine(&t)["waiting"].as_i64()), (Some("running"), Some(1)));
+    let clear = |t: &T, who| {
+        let r = t.send(&post(&path, &[("action", "clear"), ("sweep", id.as_str())], Some(who)));
+        (r.status, body(&r)["withdrawn"].as_i64())
+    };
+    assert_eq!(clear(&t, "boss-session"), (404, None));
+    assert_eq!(clear(&t, "ana-session"), (200, Some(1)));
+    assert_eq!(t.tasks_of("ana").iter().filter(|t| t.state == av2_queue::TState::Pending).count(), 0);
+    let s = mine(&t);
+    assert_eq!((s["state"].as_str(), s["waiting"].as_i64(), s["open"].as_i64()), (Some("stopped"), Some(0), Some(0)), "{s}");
+    assert_eq!(clear(&t, "ana-session"), (200, Some(0)), "nothing left to clear");
     // The list says where each one starts, with or without the visitor's route.
     let deep = t.walk(&["g1f3", "f7f6", "e2e3"]);
     for route in ["g1f3,f7f6,e2e3", ""] {

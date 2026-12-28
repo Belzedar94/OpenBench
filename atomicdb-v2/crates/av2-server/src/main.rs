@@ -1427,6 +1427,7 @@ mod web {
                     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
                     eprintln!("av2-server: website on http://{addr}/atomicdb/");
                     let site = av2_web::server::router(state);
+                    tokio::spawn(av2_web::server::keep_ready(site.clone()));
                     let app = match api {
                         Some(api) => {
                             #[allow(unused_mut)]

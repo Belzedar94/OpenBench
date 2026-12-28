@@ -1,0 +1,15 @@
+{% extends "OpenBench/base.html" %}
+
+{% block content %}
+
+    <form method="POST" action="/logout/">
+        {% csrf_token %}
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <div class="form">
+            <div class="col">
+                <input type="submit" name="submit" value="Sign out" class="anchorbutton btn-blue w-100">
+            </div>
+        </div>
+    </form>
+
+{% endblock %}

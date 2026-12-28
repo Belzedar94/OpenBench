@@ -1133,7 +1133,7 @@ async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, S
         let since = r.query.get("since").map(String::as_str).unwrap_or("");
         (pages::contributors::render(s.site.leaderboard(), since), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::Fresh };
+    let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
     serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
@@ -1195,7 +1195,7 @@ async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, Str
         let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
         (pages::milestones::render(s.site.roots(), s.site.milestones(), sort), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::Fresh };
+    let route = Route { kind: PageKind::Milestones, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
     serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
@@ -1606,6 +1606,23 @@ async fn static_file(State(s): State<Shared>, Path(path): Path<String>, h: Heade
         b = b.header(header::CONTENT_ENCODING, e);
     }
     b.body(Body::from(bytes)).unwrap_or_default()
+}
+
+/// Pages that take seconds to make when nobody asked for them lately.
+const KEPT_READY: [&str; 5] = ["/atomicdb/", "/atomicdb/contributors/", "/atomicdb/milestones/", "/atomicdb/roots/", "/atomicdb/workers/"];
+
+/// Asks for the slow pages every two minutes, so that no visitor is the one
+/// who waits for them (Max, 28-Dec-2026).  Runs as long as the site.
+pub async fn keep_ready(site: Router) {
+    use tower::ServiceExt;
+    loop {
+        for page in KEPT_READY {
+            if let Ok(r) = axum::http::Request::builder().uri(page).body(Body::empty()) {
+                let _ = site.clone().oneshot(r).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
 }
 
 pub fn router(state: Shared) -> Router {

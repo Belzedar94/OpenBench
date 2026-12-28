@@ -51,7 +51,7 @@ window.atomicdbLineSweep = function () {
   function state(s) {
     if (s.state === 'finished') { return 'Finished: nothing is missing any more'; }
     if (s.state === 'solved') { return 'Finished: the position is solved'; }
-    if (s.state === 'stopped') { return s.open ? 'Stopped. What it asked for stays in your queue' : 'Stopped'; }
+    if (s.state === 'stopped') { return s.waiting ? 'Stopped. ' + many(s.waiting, 'request still waits', 'requests still wait') + ' in your queue' : 'Stopped'; }
     if (s.state === 'cap') { return 'Finished: every request was used'; }
     if (s.queue_full) { return 'Your queue is full. It goes on when there is room'; }
     if (s.asked >= s.cap) { return 'Every request is out. Waiting for the last results'; }
@@ -72,10 +72,17 @@ window.atomicdbLineSweep = function () {
   }
   function card(s, after) {
     const running = s.ended === null;
-    const stop = running ? el('button', {type: 'button', class: 'reqbtn', click: function (event) {
-      event.target.disabled = true;
-      ask(URL_OF(s.key), {action: 'stop', sweep: s.id}).then(after, after);
-    }}, 'Stop') : null;
+    // Two buttons (Max and seaside_cliff, 28-Dec-2026): "Stop" leaves what it
+    // asked for in the queue, "Clear" takes it out.
+    const act = (action, text, title) => el('button', {type: 'button', class: 'reqbtn', title: title, click: function (event) {
+      event.target.parentNode.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      if (action === 'clear') { event.target.textContent = 'Clearing\u2026'; }
+      ask(URL_OF(s.key), {action: action, sweep: s.id}).then(after, after);
+    }}, text);
+    const buttons = el('span', {class: 'sweep-buttons'}, [
+      running ? act('stop', 'Stop', 'Ask for nothing more. What waits in your queue stays there') : null,
+      s.waiting ? act('clear', (running ? 'Stop and clear ' : 'Clear ') + number(s.waiting),
+        'Take the ' + many(s.waiting, 'request', 'requests') + ' of this sweep that nobody has started out of your queue') : null]);
     const at = document.getElementById('sweepbox');
     const link = at && at.dataset.key === s.key ? null
       : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, s.line || 'Start position');
@@ -89,9 +96,11 @@ window.atomicdbLineSweep = function () {
         count(s.asked, ' of ' + many(s.cap, 'request', 'requests') + ' used'),
         count(s.done, ' done'),
         count(s.solved, ' solved'),
-        count(s.open, ' to go')]),
+        count(running ? s.open : s.waiting, running ? ' to go' : ' waiting'),
+        s.missing ? el('span', {title: 'Searches missing on this line that the sweep has not asked for'},
+          [el('strong', {}, number(s.missing) + (s.more ? '+' : '')), ' more to ask for']) : null]),
       result(s),
-      el('p', {class: 'sweep-foot'}, [el('span', {class: 'dim'}, state(s)), stop]),
+      el('p', {class: 'sweep-foot'}, [el('span', {class: 'dim'}, state(s)), buttons]),
     ]);
   }
 

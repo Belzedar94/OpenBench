@@ -120,7 +120,7 @@ fn receipts(q: &HashMap<String, String>, your_queue: &str, places: u32) -> Vec<A
         let title = title_of(q.get("backlog").map(String::as_str).unwrap_or(""));
         let text = match status.as_str() {
             "subscribed" => format!(
-                "Subscribed to {title}: whenever fewer than one batch of your adopted positions from it are waiting, up to two more batches are adopted for you. This is checked every five minutes."
+                "Subscribed to {title}: whenever fewer than one batch of your adopted positions from it are waiting, up to two more batches are adopted for you. This is checked every five minutes. If the list is empty, it goes on when new positions come in."
             ),
             "unsubscribed" => format!("Unsubscribed from {title}. Positions already adopted stay in your queue."),
             _ => "That subscription could not be changed.".to_string(),
@@ -175,12 +175,12 @@ fn row(b: &BacklogRow, signed_in: bool, places: u32, sub: Option<&BacklogSub>) -
                     <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                     <input type="hidden" name="backlog" value=b.name.clone()/>
                     <input type="hidden" name="action" value="unsubscribe"/>
-                    <span title="Up to two batches are adopted for you whenever fewer than one batch of your adopted positions from this backlog are waiting">{format!("Subscribed, {} at a time", s.batch_size)}</span>" "
+                    <span title="Up to two batches are adopted for you whenever fewer than one batch of your adopted positions from this backlog are waiting">{format!("Subscribed, {} at a time{}", s.batch_size, if b.open == 0 { ". Waiting for new positions" } else { "" })}</span>" "
                     <button type="submit">"Unsubscribe"</button>
                 </form>
             }
             .into_any(),
-            _ if b.open > 0 => {
+            _ => {
                 let note = ended.then(|| view! { " "<span class="dim">"Your last subscription ended when this list ran out."</span> });
                 view! {
                     <form method="post" action="/atomicdb/queue/subscribe/">
@@ -195,8 +195,6 @@ fn row(b: &BacklogRow, signed_in: bool, places: u32, sub: Option<&BacklogSub>) -
                 }
                 .into_any()
             }
-            _ if ended => view! { <span class="dim">"Your subscription ended when this list ran out."</span> }.into_any(),
-            _ => ().into_any(),
         };
         view! { {buttons}<div class="backlog-sub">{sub_cell}</div> }
     });

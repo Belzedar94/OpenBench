@@ -1243,6 +1243,8 @@ impl SiteRead for StoreSite {
             (PageKind::Home, _) => every(15) ^ names,
             (PageKind::Workers, _) => every(15),
             (PageKind::Roots, _) => every(30) ^ names,
+            (PageKind::Contributors, _) => every(60),
+            (PageKind::Milestones, _) => every(60) ^ names,
             (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;

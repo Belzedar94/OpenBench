@@ -645,7 +645,8 @@ fn worker_stop(st: &ApiState, req: &Req) -> Resp {
 /// - `GET` with `limit`: what a sweep from here would ask for now;
 /// - `GET` with `limits`: a few limits with what each would ask for;
 /// - `POST action=start` with `limit`, `cap`, `route`;
-/// - `POST action=stop` with `sweep`.
+/// - `POST action=stop` with `sweep`; `action=clear` also takes what it
+///   left waiting out of the queue.
 fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
@@ -655,7 +656,7 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
             200,
             vec![
                 ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
-                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s))).collect())),
+                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s), sweeps.waiting_of(s))).collect())),
             ],
         ));
     }
@@ -664,6 +665,17 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     if post && f.get("action") == Some("stop") {
         let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         return if sweeps.stop(&account, id) { status_only(200, "stopped") } else { status_only(404, "not-running") };
+    }
+    if post && f.get("action") == Some("clear") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return match sweeps.clear(&account, id) {
+            Some(Ok(n)) => json(200, vec![("status", Json::str("cleared")), ("withdrawn", Json::Int(n as i64))]),
+            Some(Err(e)) => {
+                eprintln!("av2-server: line sweep {id}: {e}");
+                status_only(503, "busy")
+            }
+            None => status_only(404, "unknown-sweep"),
+        };
     }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
     if status != Status::Unknown {
@@ -698,7 +710,7 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     };
     let route = validated_route_for(st, f.get("route"), key);
     match sweeps.start(&account, key, pos.0, &route, limit, cap) {
-        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s)))]),
+        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
         Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
     }
 }
@@ -744,7 +756,7 @@ fn sweep_new_line(s: &super::line_sweep::Sweep) -> Option<(String, String)> {
     Some((format!("{}{more}", text.join(" ")), format!("{page}{play}")))
 }
 
-fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
+fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Json {
     let int = |n: usize| Json::Int(n as i64);
     let eval = |x: &Option<super::line_sweep::Stand>| x.as_ref().and_then(|x| x.eval).map_or(Json::Null, |v| Json::Int(v.into()));
     let new = sweep_new_line(s);
@@ -760,7 +772,11 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
         ("done", int(s.done.len())),
         ("solved", int(s.solved)),
         ("open", int(s.open.len())),
+        // Of `open`, in the account's queue and not started.
+        ("waiting", int(waiting)),
+        // Not asked for yet; `more`: at least that many.
         ("missing", int(s.missing)),
+        ("more", Json::Bool(s.more)),
         ("under", int(s.under)),
         ("queue_full", Json::Bool(s.full)),
         ("started", Json::Int(s.started)),
