@@ -20,7 +20,7 @@ use crate::door::{DoorInput, PreparedMove};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use crate::site_door::SiteMoves;
 use av2_model::{GraphRead, PosId, Status};
-use av2_queue::line_sweep::{Ask, Node, SWEEP_MAX_POSITIONS, Walk, next_asks, step};
+use av2_queue::line_sweep::{Ask, Ladder, Node, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step};
 use av2_queue::{Input, Ms, Output, QueueState, RequestReq, Source, TState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -51,6 +51,19 @@ const QUIET: Ms = 600_000;
 const KEEP_ENDED: usize = 20;
 /// Moves put in the tree per turn, for positions without all their replies.
 const GROW_TURN: usize = 50;
+/// The main line of a [`Stand`], in moves of one side.
+const STAND_PLIES: usize = 60;
+/// The sizes of the limits offered ([`Sweeper::limits`]).
+const LIMIT_SIZES: [usize; 4] = [50, 500, 5_000, 50_000];
+
+/// How the first position stands: its eval from White's side, and the main
+/// line below it with the position at its end.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stand {
+    pub eval: Option<i32>,
+    pub line: Vec<String>,
+    pub end: String,
+}
 
 /// `running`; `finished` (nothing is missing any more), `cap` (it used its
 /// requests), `stopped` (by its owner), `solved` (its first position is).
@@ -86,6 +99,12 @@ pub struct Sweep {
     pub full: bool,
     /// The last change: a request sent or a result seen.
     pub moved: Ms,
+    /// At its start and at its end (Max, 28-Dec-2026: "when its done say what
+    /// it did").
+    #[serde(default)]
+    pub before: Option<Stand>,
+    #[serde(default)]
+    pub after: Option<Stand>,
 }
 
 impl Sweep {
@@ -94,6 +113,13 @@ impl Sweep {
     }
     pub fn running(&self) -> bool {
         self.ended.is_none()
+    }
+    /// The new main line from the first move that is another one: how many
+    /// moves stay, and the rest.  `None` when it only grew or shrank.
+    pub fn new_line(&self) -> Option<(usize, &[String])> {
+        let (was, now) = (&self.before.as_ref()?.line, &self.after.as_ref()?.line);
+        let same = was.iter().zip(now).take_while(|(a, b)| a == b).count();
+        (same < was.len() && same < now.len()).then(|| (same, &now[same..]))
     }
     fn end(&mut self, state: &str, now: Ms) {
         self.state = state.into();
@@ -258,6 +284,22 @@ impl Sweeper {
         })
     }
 
+    fn stand(&self, root: u64) -> Stand {
+        let mut w = Walk::new(root, STAND_PLIES);
+        let mut last = root;
+        loop {
+            let batch = w.batch(1);
+            let Some(n) = batch.first() else { break };
+            last = n.pos;
+            w.absorb(self.reader.read(|g| step(g, &batch, None)));
+        }
+        self.reader.read(|g| Stand {
+            eval: av2_rules::conv::best_known_eval(&g.core(PosId(root))),
+            line: w.line(last).iter().map(|m| m.to_uci()).collect(),
+            end: g.fen(PosId(last)).map(|f| av2_chess::key_of(&f).to_hex()).unwrap_or_default(),
+        })
+    }
+
     /// `None`: another preview is running.
     pub fn preview(&self, root: u64, limit: Option<i32>) -> Option<Preview> {
         let _one = self.looking.try_lock().ok()?;
@@ -287,10 +329,50 @@ impl Sweeper {
         Some(p)
     }
 
+    /// A few limits with the number of searches each would ask for now, so a
+    /// person need not guess one (Max, 28-Dec-2026).  `None`: another preview
+    /// is running.
+    pub fn limits(&self, root: u64) -> Option<Vec<(i32, usize)>> {
+        let _one = self.looking.try_lock().ok()?;
+        let clock = std::time::Instant::now();
+        let mut l = Ladder::new(root, SWEEP_MAX_POSITIONS);
+        while clock.elapsed() < PREVIEW_TIME {
+            let batch = l.batch(READ);
+            if batch.is_empty() {
+                break;
+            }
+            l.absorb(self.reader.read(|g| step(g, &batch, Ladder::LIMIT)));
+        }
+        let mut found = Vec::new();
+        let mut closed = Vec::new();
+        {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            for (a, need) in l.asks() {
+                match a {
+                    Ask::Position(p) if waited_for(&q.state, p) => {}
+                    Ask::Position(_) => found.push((need, 1)),
+                    Ask::RepliesOf(p) => closed.push((need, p)),
+                }
+            }
+        }
+        closed.sort_unstable();
+        let mut known_to = l.known_to();
+        for (need, p) in closed {
+            if clock.elapsed() > PREVIEW_TIME * 2 {
+                known_to = Some(known_to.map_or(need, |k| k.min(need)));
+                break;
+            }
+            let fen = self.reader.read(|g| g.fen(PosId(p))).unwrap_or_default();
+            found.push((need, av2_chess::legal_moves(&fen).map_or(0, |m| m.len())));
+        }
+        Some(limits_for(found, known_to, &LIMIT_SIZES))
+    }
+
     /// Starts one; `Err` with the word for the page: `already-running`,
     /// `not-saved`.
     pub fn start(&self, account: &str, key: &str, root: u64, route: &str, limit: Option<i32>, cap: usize) -> Result<Sweep, &'static str> {
         let now = self.now();
+        let before = self.stand(root);
         let mut s = hold(&self.sweeps);
         if s.all.values().any(|x| x.running() && x.account == account) {
             return Err("already-running");
@@ -307,6 +389,7 @@ impl Sweeper {
             started: now,
             state: "running".into(),
             moved: now,
+            before: Some(before),
             ..Default::default()
         };
         if let Err(e) = self.save(&new) {
@@ -327,9 +410,13 @@ impl Sweeper {
     pub fn stop(&self, account: &str, id: u64) -> bool {
         let _turn = hold(&self.turn);
         let now = self.now();
+        let of = |s: &Sweeps| s.all.get(&id).filter(|x| x.account == account && x.running()).map(|x| x.root);
+        let Some(root) = of(&hold(&self.sweeps)) else { return false };
+        let after = self.stand(root);
         let mut s = hold(&self.sweeps);
-        let Some(x) = s.all.get_mut(&id).filter(|x| x.account == account && x.running()) else { return false };
+        let Some(x) = s.all.get_mut(&id).filter(|x| x.running()) else { return false };
         x.end("stopped", now);
+        x.after = Some(after);
         let x = x.clone();
         s.pace.remove(&id);
         if let Err(e) = self.save(&x) {
@@ -356,6 +443,9 @@ impl Sweeper {
             let before = s.clone();
             if let Err(e) = self.turn_of(&mut s, &mut pace) {
                 eprintln!("av2-server: line sweep {id}: {e}");
+            }
+            if !s.running() {
+                s.after = Some(self.stand(s.root));
             }
             if s != before
                 && let Err(e) = self.save(&s)
@@ -635,5 +725,28 @@ mod tests {
         let many: Vec<Ask> = (100..100 + GROW_TURN as u64 + 1).map(R).collect();
         let (opened, (grew, more)) = run(&many, &[], usize::MAX);
         assert_eq!((opened.len(), grew, more), (GROW_TURN, 20 * GROW_TURN, true));
+    }
+
+    #[test]
+    fn a_new_main_line_is_told_from_a_longer_one() {
+        let stand = |line: &str| Some(Stand { line: line.split(' ').map(str::to_string).collect(), ..Default::default() });
+        let new = |was: &str, now: &str| {
+            let s = Sweep { before: stand(was), after: stand(now), ..Default::default() };
+            s.new_line().map(|(n, l)| (n, l.join(" ")))
+        };
+        assert_eq!(new("e2e4 e7e5", "e2e4 e7e5 d2d4"), None);
+        assert_eq!(new("e2e4 e7e5 d2d4", "e2e4"), None);
+        assert_eq!(new("e2e4 e7e5 d2d4", "e2e4 d7d5 e4d5"), Some((1, "d7d5 e4d5".into())));
+        // A sweep from before this was kept says nothing.
+        let old: Sweep = serde_json::from_value(
+            serde_json::to_value(Sweep::default())
+                .map(|mut v| {
+                    v.as_object_mut().unwrap().retain(|k, _| k != "before" && k != "after");
+                    v
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(old.new_line().is_none() && old.before.is_none());
     }
 }

@@ -640,6 +640,7 @@ fn worker_stop(st: &ApiState, req: &Req) -> Resp {
 /// signed-in account:
 /// - `GET line-sweep/mine/`: its sweeps, the newest first;
 /// - `GET` with `limit`: what a sweep from here would ask for now;
+/// - `GET` with `limits`: a few limits with what each would ask for;
 /// - `POST action=start` with `limit`, `cap`, `route`;
 /// - `POST action=stop` with `sweep`.
 fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
@@ -664,6 +665,11 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
     if status != Status::Unknown {
         return status_only(200, "already-solved");
+    }
+    if !post && req.query_get("limits").is_some() {
+        let Some(l) = sweeps.limits(pos.0) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        let one = |&(cp, n): &(i32, usize)| obj(vec![("limit_cp", Json::Int(cp.into())), ("requests", Json::Int(n as i64))]);
+        return no_store(json(200, vec![("status", Json::str("ok")), ("limits", Json::Arr(l.iter().map(one).collect()))]));
     }
     let Ok(limit) = sweep_limit(if post { f.get("limit") } else { req.query_get("limit") }) else { return status_only(400, "bad-limit") };
     if !post {
@@ -704,8 +710,41 @@ fn sweep_line(st: &ApiState, s: &super::line_sweep::Sweep) -> String {
     st.svc.reader().read(|g| av2_view::lineage::line_labels(g, id, av2_view::lineage::EXPLORER_LINE_PLIES).0)
 }
 
+/// The new main line for people, from the first move that is another one, and
+/// the address of the position at its end.  Move numbers need the whole route.
+fn sweep_new_line(s: &super::line_sweep::Sweep) -> Option<(String, String)> {
+    let (same, moves) = s.new_line()?;
+    let after = s.after.as_ref()?;
+    let known = !s.route.is_empty() || s.key == Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
+    let page = format!("/atomicdb/explore/{}/", after.end);
+    if !known {
+        return Some((String::new(), page));
+    }
+    let route: Vec<String> = s.route.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect();
+    let from = route.len() + same;
+    let all: Vec<String> = route.into_iter().chain(after.line.iter().cloned()).collect();
+    let mut fen = av2_chess::start_fen();
+    let mut text = Vec::new();
+    for (i, m) in all.iter().enumerate().take(from + 4) {
+        let (Ok(san), Ok(next)) = (av2_chess::san_plus(&fen, m), av2_chess::apply_move(&fen, m)) else { break };
+        if i >= from {
+            text.push(match (i % 2, i == from) {
+                (0, _) => format!("{}. {san}", i / 2 + 1),
+                (_, true) => format!("{}...{san}", i / 2 + 1),
+                _ => san,
+            });
+        }
+        fen = next;
+    }
+    let more = if moves.len() > 4 { " \u{2026}" } else { "" };
+    let play = if all.len() <= av2_view::routes::MAX_PLIES { format!("?play={}", all.join(",")) } else { String::new() };
+    Some((format!("{}{more}", text.join(" ")), format!("{page}{play}")))
+}
+
 fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
     let int = |n: usize| Json::Int(n as i64);
+    let eval = |x: &Option<super::line_sweep::Stand>| x.as_ref().and_then(|x| x.eval).map_or(Json::Null, |v| Json::Int(v.into()));
+    let new = sweep_new_line(s);
     obj(vec![
         ("id", Json::Int(s.id as i64)),
         ("key", Json::str(s.key.clone())),
@@ -723,6 +762,10 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
         ("queue_full", Json::Bool(s.full)),
         ("started", Json::Int(s.started)),
         ("ended", s.ended.map_or(Json::Null, Json::Int)),
+        ("eval_before", eval(&s.before)),
+        ("eval_after", eval(&s.after)),
+        // `null`: not known, or the same line; else its moves and its page.
+        ("new_line", new.map_or(Json::Null, |(text, url)| obj(vec![("text", Json::str(text)), ("url", Json::str(url))]))),
     ])
 }
 
