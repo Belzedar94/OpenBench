@@ -4,7 +4,7 @@
 
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
 use av2_model::{Closure, Core, Edge, GraphRead, GraphWrite, Key, Move, PosId, Proof, Status};
-use av2_queue::line_sweep::{ALWAYS, Ask, Ladder, SWEEP_MAX_POSITIONS, limits_for, next_asks, step, walk};
+use av2_queue::line_sweep::{ALWAYS, Ask, Goal, Ladder, SWEEP_MAX_POSITIONS, limits_for, next_asks, step, walk};
 use av2_rules::testkit::TestGraph;
 use std::collections::{BTreeSet, HashSet};
 
@@ -29,6 +29,8 @@ struct P {
     solved: bool,
     expanded: bool,
     searched: bool,
+    /// Its value and its nodes come from the positions below it.
+    from_below: bool,
     eval: Option<i32>,
     top: Option<usize>,
     kids: Vec<usize>,
@@ -65,6 +67,7 @@ fn random_tree(r: &mut Rng, n: usize) -> Vec<P> {
 fn fill(r: &mut Rng, p: &mut P) {
     p.solved = r.chance(8);
     p.searched = r.chance(85);
+    p.from_below = r.chance(50);
     p.expanded = p.searched || r.chance(50);
     p.eval = if p.searched || r.chance(40) { Some(100 * r.below(14) as i32) } else { None };
     p.top = if p.searched && !p.kids.is_empty() && r.chance(90) { Some(p.kids[r.below(p.kids.len() as u64) as usize]) } else { None };
@@ -74,18 +77,18 @@ fn fill(r: &mut Rng, p: &mut P) {
     }
 }
 
-fn graph(t: &[P], r: &mut Rng) -> TestGraph {
+fn graph(t: &[P]) -> TestGraph {
     let mut g = TestGraph::new();
     for i in 0..t.len() {
         g.create(Key::of_canonical_fen(&format!("p{i}")).fingerprint(), None, Core::default()).unwrap();
     }
     for i in 0..t.len() {
-        store(&mut g, t, i, r);
+        store(&mut g, t, i);
     }
     g
 }
 
-fn store(g: &mut TestGraph, t: &[P], i: usize, r: &mut Rng) {
+fn store(g: &mut TestGraph, t: &[P], i: usize) {
     let (id, p) = (PosId(i as u64), &t[i]);
     let edges: Vec<Edge> = p.kids.iter().enumerate().map(|(n, &k)| Edge { child: PosId(k as u64), mv: mv(n) }).collect();
     g.set_children(id, &edges).unwrap();
@@ -95,8 +98,7 @@ fn store(g: &mut TestGraph, t: &[P], i: usize, r: &mut Rng) {
     if p.solved {
         c.set_status(Status::WhiteWin, Closure::Minimax, Proof::None);
     }
-    // The value and the top move may come from its own search or from below.
-    let from_below = r.chance(50);
+    let from_below = p.from_below;
     if let Some(v) = p.eval {
         if from_below { c.backed_eval = v as i16 } else { c.eval_cp = v as i16 }
     }
@@ -116,7 +118,8 @@ fn store(g: &mut TestGraph, t: &[P], i: usize, r: &mut Rng) {
 
 /// The rule, word for word, with no order and no batches: follow the main
 /// line; then add positions until nothing changes.
-fn slow(t: &[P], root: usize, limit: Option<i32>) -> HashSet<Ask> {
+fn slow(t: &[P], root: usize, goal: Goal) -> HashSet<Ask> {
+    let limit = goal.limit;
     let open = |i: usize| !t[i].solved;
     let known = |i: usize| t[i].searched && t[i].eval.is_some();
     let mut main: Vec<usize> = Vec::new();
@@ -158,13 +161,35 @@ fn slow(t: &[P], root: usize, limit: Option<i32>) -> HashSet<Ask> {
             if t[i].top.is_none() {
                 asks.insert(Ask::Position(i as u64));
             }
-        } else if !t[i].expanded {
+        } else if goal.replies && !t[i].expanded {
             asks.insert(Ask::RepliesOf(i as u64));
-        } else {
+        } else if goal.replies {
             asks.extend(t[i].kids.iter().filter(|&&k| open(k) && !known(k)).map(|&k| Ask::Position(k as u64)));
+        }
+        // The last position of a line with a search of its own.
+        let own = t[i].searched && !t[i].from_below;
+        if !own || goal.weak.is_none_or(|w| t[i].eval.is_none_or(|v| v >= w)) {
+            continue;
+        }
+        let next = if !t[i].black {
+            t[i].top.filter(|&k| open(k) && !t[k].searched)
+        } else if t[i].kids.iter().any(|&k| open(k) && known(k)) {
+            None
+        } else {
+            // The first of the best replies with an eval from above.
+            let hoped = t[i].kids.iter().copied().filter(|&k| open(k) && t[k].eval.is_some());
+            hoped.min_by_key(|&k| t[k].eval)
+        };
+        if let Some(k) = next {
+            asks.insert(Ask::LineOf(i as u64, mv(t[i].kids.iter().position(|x| *x == k).unwrap())));
         }
     }
     asks
+}
+
+fn goals(r: &mut Rng, limit: Option<i32>) -> Goal {
+    let weak = if r.chance(40) { None } else { Some(100 * r.below(15) as i32) };
+    Goal { limit, replies: weak.is_none() || r.chance(60), weak }
 }
 
 fn limits(r: &mut Rng) -> Option<i32> {
@@ -174,22 +199,27 @@ fn limits(r: &mut Rng) -> Option<i32> {
 #[test]
 fn it_finds_exactly_what_the_slow_version_finds() {
     let mut r = Rng(0x5eed);
-    let (mut asks, mut beyond) = (0, 0);
+    let (mut asks, mut beyond, mut ends) = (0, 0, 0);
     for case in 0..12_000 {
         let n = 5 + r.below(90) as usize;
         let t = random_tree(&mut r, n);
-        let g = graph(&t, &mut r);
+        let g = graph(&t);
         let limit = limits(&mut r);
-        let w = walk(&g, 0, limit, SWEEP_MAX_POSITIONS);
+        let goal = goals(&mut r, limit);
+        let w = walk(&g, 0, goal, SWEEP_MAX_POSITIONS);
         assert!(w.complete());
         let list = w.into_asks();
         let fast: HashSet<Ask> = list.iter().copied().collect();
         assert_eq!(fast.len(), list.len(), "case {case}: a search is listed twice");
-        assert_eq!(fast, slow(&t, 0, limit), "case {case}, limit {limit:?}");
+        assert_eq!(fast, slow(&t, 0, goal), "case {case}, {goal:?}");
         asks += fast.len();
-        beyond += usize::from(limit.is_some() && fast != slow(&t, 0, None));
+        beyond += usize::from(limit.is_some() && fast != slow(&t, 0, Goal { limit: None, ..goal }));
+        ends += fast.iter().filter(|a| matches!(a, Ask::LineOf(..))).count();
     }
-    assert!(asks > 10_000 && beyond > 500, "the trees are too small to mean anything: {asks} asks, {beyond} with side lines");
+    assert!(
+        asks > 10_000 && beyond > 500 && ends > 500,
+        "the trees are too small to mean anything: {asks} asks, {beyond} with side lines, {ends} ends"
+    );
 }
 
 /// One walk that counts for every limit says what a walk with each limit says,
@@ -201,7 +231,7 @@ fn one_walk_counts_for_every_limit() {
     for case in 0..3_000 {
         let n = 5 + r.below(90) as usize;
         let t = random_tree(&mut r, n);
-        let g = graph(&t, &mut r);
+        let g = graph(&t);
         let max = if r.chance(50) { SWEEP_MAX_POSITIONS } else { 1 + r.below(40) as usize };
         let size = 1 + r.below(12) as usize;
         let mut l = Ladder::new(0, max);
@@ -210,18 +240,18 @@ fn one_walk_counts_for_every_limit() {
             if batch.is_empty() {
                 break;
             }
-            l.absorb(step(&g, &batch, Ladder::LIMIT));
+            l.absorb(step(&g, &batch, Ladder::GOAL));
         }
         early += usize::from(l.known_to().is_some());
         let at = |limit: Option<i32>| {
             l.asks().filter(|a| a.1 == ALWAYS || limit.is_some_and(|l| a.1 < l)).map(|a| a.0).collect::<HashSet<Ask>>()
         };
         if l.known_to().is_none_or(|k| k != ALWAYS) {
-            assert_eq!(at(None), slow(&t, 0, None), "case {case}: the main line");
+            assert_eq!(at(None), slow(&t, 0, Goal::replies(None)), "case {case}: the main line");
         }
         for limit in (0..=1_500).step_by(50) {
             if l.known_to().is_none_or(|k| limit <= k) {
-                assert_eq!(at(Some(limit)), slow(&t, 0, Some(limit)), "case {case}, limit {limit}");
+                assert_eq!(at(Some(limit)), slow(&t, 0, Goal::replies(Some(limit))), "case {case}, limit {limit}");
                 different += usize::from(at(Some(limit)) != at(None));
             }
         }
@@ -257,12 +287,13 @@ fn a_sweep_goes_on_until_the_cap_or_until_nothing_is_missing() {
         loop {
             rounds += 1;
             assert!(rounds < 2_000, "case {case} does not end");
-            let g = graph(&t, &mut r);
+            let g = graph(&t);
             let mut missing: Vec<u64> = Vec::new();
             let mut unborn = false;
-            for a in walk(&g, 0, limit, SWEEP_MAX_POSITIONS).into_asks() {
+            for a in walk(&g, 0, Goal::replies(limit), SWEEP_MAX_POSITIONS).into_asks() {
                 match a {
                     Ask::Position(p) => missing.push(p),
+                    Ask::LineOf(..) => unreachable!("not asked for"),
                     Ask::RepliesOf(p) => {
                         // The request door puts the replies in the tree.
                         let i = p as usize;
@@ -329,7 +360,7 @@ fn a_sweep_goes_on_until_the_cap_or_until_nothing_is_missing() {
 /// The order: the main line, then the side line that costs Black least.
 #[test]
 fn the_main_line_is_asked_first() {
-    let s = |black, eval, top, kids: &[usize]| P { black, searched: true, expanded: true, eval, top, kids: kids.to_vec(), solved: false };
+    let s = |black, eval, top, kids: &[usize]| P { black, searched: true, expanded: true, eval, top, kids: kids.to_vec(), ..P::default() };
     let new = P::default();
     // 0 Black: 1 (+3.00), 2 (+4.00), 3 (+5.40), 4 (+5.50); each has a White
     // top move (5..=8) to a Black position with one reply nobody searched.
@@ -339,13 +370,13 @@ fn the_main_line_is_asked_first() {
     }
     t.extend((0..4).map(|i| s(true, None, None, &[9 + i])));
     t.extend((0..4).map(|_| new.clone()));
-    let g = graph(&t, &mut Rng(7));
-    let asks = |limit| walk(&g, 0, limit, SWEEP_MAX_POSITIONS).into_asks();
+    let g = graph(&t);
+    let asks = |limit| walk(&g, 0, Goal::replies(limit), SWEEP_MAX_POSITIONS).into_asks();
     let at = |list: &[u64]| list.iter().map(|&p| Ask::Position(p)).collect::<Vec<_>>();
     assert_eq!(asks(None), at(&[9]));
     // +5.50 itself is not below a limit of +5.50.
     assert_eq!(asks(Some(550)), at(&[9, 10, 11]));
-    assert_eq!(walk(&g, 0, Some(550), SWEEP_MAX_POSITIONS).under(), 3);
+    assert_eq!(walk(&g, 0, Goal::replies(Some(550)), SWEEP_MAX_POSITIONS).under(), 3);
     // The main line is followed even when it is above the limit.
     assert_eq!(asks(Some(100)), at(&[9]));
 }
@@ -361,12 +392,48 @@ fn an_unsearched_top_move_is_still_played() {
     ];
     t.extend(kids.map(|_| P::default()));
     let all: Vec<Ask> = kids.iter().map(|&k| Ask::Position(k as u64)).collect();
-    let run = |t: &[P]| walk(&graph(t, &mut Rng(3)), 0, None, SWEEP_MAX_POSITIONS).into_asks();
+    let run = |t: &[P]| walk(&graph(t), 0, Goal::replies(None), SWEEP_MAX_POSITIONS).into_asks();
     assert_eq!(run(&t), all);
     // Not even its replies are in the tree yet.
     t[1].expanded = false;
     t[1].kids.clear();
     assert_eq!(run(&t), vec![Ask::RepliesOf(1)]);
+}
+
+/// The end of a line is where the searches stop, not where the tree does,
+/// and only a weak one is checked.
+#[test]
+fn a_weak_end_is_the_last_searched_position() {
+    let s = |black, eval, kids: &[usize]| P {
+        black,
+        searched: true,
+        expanded: true,
+        eval: Some(eval),
+        top: if black { None } else { kids.first().copied() },
+        kids: kids.to_vec(),
+        ..P::default()
+    };
+    let hope = |black, eval| P { black, eval: Some(eval), ..P::default() };
+    // White 0 (+5.00) plays to Black 1, whose replies 2 (+5.10) and 3 (+7.00)
+    // are searched; White plays to 4 and 5, which nobody searched.
+    let t = vec![s(false, 500, &[1]), s(true, 500, &[2, 3]), s(false, 510, &[4]), s(false, 700, &[5]), hope(true, 510), hope(true, 700)];
+    let asks = |t: &[P], goal| walk(&graph(t), 0, goal, SWEEP_MAX_POSITIONS).into_asks();
+    let ends = |weak| Goal { limit: Some(1_000), replies: false, weak: Some(weak) };
+    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(2, mv(0))]);
+    assert_eq!(asks(&t, ends(800)), vec![Ask::LineOf(2, mv(0)), Ask::LineOf(3, mv(0))]);
+    assert!(asks(&t, ends(510)).is_empty(), "+5.10 itself is not below +5.10");
+    assert_eq!(asks(&t, Goal { limit: None, ..ends(800) }), vec![Ask::LineOf(2, mv(0))], "without a limit: the main line");
+    // Both: each end, then the replies after it.
+    assert_eq!(
+        asks(&t, Goal { replies: true, ..ends(800) }),
+        vec![Ask::LineOf(2, mv(0)), Ask::RepliesOf(4), Ask::LineOf(3, mv(0)), Ask::RepliesOf(5)]
+    );
+    // Black 4 gets its own search: it is the end now, with the reply its
+    // search likes best among those still open.
+    let mut t = t;
+    t[4] = P { black: true, searched: true, expanded: true, eval: Some(520), kids: vec![6, 7, 8], ..P::default() };
+    t.extend([hope(false, 560), P { solved: true, ..hope(false, 500) }, hope(false, 520)]);
+    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(4, mv(2))]);
 }
 
 #[test]
@@ -375,8 +442,8 @@ fn the_position_budget_stops_the_walk() {
     let mut stopped = 0;
     for _ in 0..200 {
         let t = random_tree(&mut r, 90);
-        let g = graph(&t, &mut r);
-        let w = walk(&g, 0, Some(1_400), 6);
+        let g = graph(&t);
+        let w = walk(&g, 0, Goal::replies(Some(1_400)), 6);
         assert!(w.positions() <= 6);
         stopped += usize::from(!w.complete());
     }

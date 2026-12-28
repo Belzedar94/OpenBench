@@ -109,6 +109,16 @@ pub struct MovesOut {
     pub outcomes: Vec<(String, String)>,
 }
 
+/// A line put in the tree move by move, as clicking through it would: each
+/// move with the whole legal list of the position before it.  Nothing is
+/// requested (a line sweep asks for its positions itself, `line_sweep.rs`).
+#[derive(Clone, Debug)]
+pub struct SiteLine {
+    pub now: av2_queue::Ms,
+    pub pos: PosId,
+    pub steps: Vec<(PreparedMove, av2_landing::link::Moves)>,
+}
+
 /// `pv-verify/<key>/` (`views.api_pv_verify` from the queue cap on).
 #[derive(Clone, Debug)]
 pub struct SiteVerify {
@@ -457,7 +467,7 @@ impl PipelineRules {
             if room == 0 {
                 break;
             }
-            let child = self.click_child(g, s.now, s.pos, m, facts, calls)?;
+            let child = self.click_child(g, s.now, s.pos, m, None, facts, calls)?;
             made += 1;
             // A move into a position the tree knew already, searched or
             // waiting, adds nothing to request.
@@ -504,7 +514,7 @@ impl PipelineRules {
             let (child, made) = match edges.get(&m.uci) {
                 Some(&c) => (c, false),
                 None => {
-                    let c = self.click_child(g, s.now, s.pos, m, facts, calls)?;
+                    let c = self.click_child(g, s.now, s.pos, m, None, facts, calls)?;
                     edges.insert(m.uci.clone(), c);
                     (c, true)
                 }
@@ -546,30 +556,40 @@ impl PipelineRules {
         Ok(MovesOut { status: "done".into(), outcomes })
     }
 
-    /// `_materialise_child(pos, uci, complete_parent=False)`.
+    /// `_materialise_child(pos, uci, complete_parent)`: `parent_moves` when
+    /// the position before is completed too.
     fn click_child(
         &mut self,
         g: &mut dyn GraphWrite,
         now: av2_queue::Ms,
         parent: PosId,
         m: &PreparedMove,
+        parent_moves: Option<av2_landing::link::Moves>,
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PosId, RulesError> {
-        let click = crate::landing::Door::Click {
-            now,
-            parent,
-            mv: m.mv,
-            child: m.child.clone(),
-            child_moves: m.child_moves.clone(),
-            parent_moves: None,
-        };
+        let click =
+            crate::landing::Door::Click { now, parent, mv: m.mv, child: m.child.clone(), child_moves: m.child_moves.clone(), parent_moves };
         let id = match self.door(g, &click, facts, calls)? {
             crate::pipeline::PipelineOutput::Door(s) => s.pos,
             _ => None,
         };
         id.or_else(|| av2_expand::find(&*g, &m.child.key).ok().flatten())
             .ok_or_else(|| RulesError::Rejected(format!("click: {} was not made", m.uci)))
+    }
+
+    pub(crate) fn site_line(
+        &mut self,
+        g: &mut dyn GraphWrite,
+        s: &SiteLine,
+        facts: &mut Vec<Fact>,
+        calls: &mut Vec<Vec<PosId>>,
+    ) -> Result<(), RulesError> {
+        let mut at = s.pos;
+        for (m, moves) in &s.steps {
+            at = self.click_child(g, s.now, at, m, Some(moves.clone()), facts, calls)?;
+        }
+        Ok(())
     }
 
     /// `pv-verify/<key>/` from the account's cap on: `None` when the cap

@@ -1,6 +1,9 @@
 //! The line sweeps people run (`av2_queue::line_sweep`; seaside_cliff,
 //! 28-Dec-2026): one click asks for every search that is missing down a line
-//! and below a limit, and goes on as results come in, up to a cap.
+//! and below a limit, and goes on as results come in, up to a cap.  With it
+//! or instead of it, the sweep verifies the ends of the lines it walks
+//! ([`end_line`]): it asks for the positions of the engine line there, as the
+//! Verify PV button does.
 //!
 //! - A sweep belongs to a signed-in account, one running sweep each.
 //! - Its requests are ordinary ones: they count in the account's queue, and
@@ -18,12 +21,12 @@
 use super::SharedQueue;
 use crate::door::{DoorInput, PreparedMove};
 use crate::pipeline::{PipelineInput, PipelineOutput};
-use crate::site_door::SiteMoves;
-use av2_model::{GraphRead, PosId, Status};
-use av2_queue::line_sweep::{Ask, Ladder, Node, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step};
+use crate::site_door::{SiteLine, SiteMoves};
+use av2_model::{GraphRead, Move, PosId, Status};
+use av2_queue::line_sweep::{Ask, Goal, Ladder, Node, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step};
 use av2_queue::{Input, Ms, Output, QueueState, RequestReq, Source, TState};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -51,6 +54,13 @@ const QUIET: Ms = 600_000;
 const KEEP_ENDED: usize = 20;
 /// Moves put in the tree per turn, for positions without all their replies.
 const GROW_TURN: usize = 50;
+/// Engine lines read per turn; one whose positions others wait for is read
+/// again until they are searched.
+const LINES_TURN: usize = 2_000;
+/// Verify PV asks for a search of this size where there is none.
+const CHECK_NODES: u64 = av2_queue::consts::REQUEST_BUDGET_LADDER[0];
+/// The searches of a line's end that the preview had no time to read.
+const LINE_GUESS: usize = 7;
 /// The main line of a [`Stand`], in moves of one side.
 const STAND_PLIES: usize = 60;
 /// The sizes of the limits offered ([`Sweeper::limits`]).
@@ -77,6 +87,12 @@ pub struct Sweep {
     pub route: String,
     /// Centipawns from White's side; `None`: the main line alone.
     pub limit: Option<i32>,
+    /// The ends of the lines are verified when their eval is below this.
+    #[serde(default)]
+    pub weak: Option<i32>,
+    /// Only the ends: no Black reply is asked for.
+    #[serde(default)]
+    pub ends_only: bool,
     pub cap: usize,
     pub started: Ms,
     pub ended: Option<Ms>,
@@ -91,6 +107,13 @@ pub struct Sweep {
     pub passed: Vec<u64>,
     /// Positions whose missing replies it put in the tree.
     pub grown: Vec<u64>,
+    /// The ends whose line it has asked for, with the line's first move.
+    #[serde(default)]
+    pub lined: BTreeMap<u64, String>,
+    /// Of `open`, the positions of such lines, with the nodes each had: some
+    /// were searched before, so more nodes are their result.
+    #[serde(default)]
+    pub checks: BTreeMap<u64, u64>,
     /// What the last walk saw.
     pub missing: usize,
     pub under: usize,
@@ -117,6 +140,19 @@ impl Sweep {
     pub fn running(&self) -> bool {
         self.ended.is_none()
     }
+    pub fn goal(&self) -> Goal {
+        Goal { limit: self.limit, replies: !self.ends_only, weak: self.weak }
+    }
+    fn is_lined(&self, end: u64, first: Move) -> bool {
+        self.lined.get(&end).is_some_and(|m| *m == first.to_uci())
+    }
+    fn known(&self) -> HashSet<u64> {
+        self.open.iter().chain(&self.done).chain(&self.passed).copied().collect()
+    }
+    fn not_open(&mut self, pos: u64) {
+        self.open.retain(|&p| p != pos);
+        self.checks.remove(&pos);
+    }
     /// The new main line from the first move that is another one: how many
     /// moves stay, and the rest.  `None` when it only grew or shrank.
     pub fn new_line(&self) -> Option<(usize, &[String])> {
@@ -133,6 +169,8 @@ impl Sweep {
         self.full = false;
         self.grown = Vec::new();
         self.passed = Vec::new();
+        self.lined = BTreeMap::new();
+        self.checks = BTreeMap::new();
     }
 }
 
@@ -146,8 +184,65 @@ pub struct Preview {
     /// Searched Black replies below the limit.
     pub under: usize,
     pub positions: usize,
+    /// Line ends below the weak limit, and about how many searches their
+    /// lines miss.
+    pub ends: usize,
+    pub checks: usize,
     /// The walk saw everything.
     pub complete: bool,
+}
+
+/// One position of the engine line of a line's end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OnLine {
+    uci: String,
+    /// `None`: the tree does not have this move of the line yet.
+    pos: Option<u64>,
+    /// Open, and nobody has searched it as deep as Verify PV asks for.
+    ask: bool,
+    /// Its own nodes so far.
+    nodes: u64,
+}
+
+/// Where a position to verify stands: the line's end and the moves from it.
+type Way = (u64, Vec<String>);
+
+/// The engine line of `end` that starts with `first`, as far as Verify PV
+/// walks it (`av2_landing::verify`); no engine line: that move alone.
+fn end_line(g: &dyn GraphRead, end: u64, first: Move) -> Vec<OnLine> {
+    let first = first.to_uci();
+    let found = av2_landing::verify::verify_candidates(g, PosId(end))
+        .into_iter()
+        .find(|c| c.pv.first().and_then(|m| m.as_str()) == Some(first.as_str()));
+    let line: Vec<String> = match found {
+        Some(c) => c.pv.iter().take(c.max_plies).map_while(|m| m.as_str().map(str::to_string)).collect(),
+        None => vec![first],
+    };
+    let Some(mut fen) = g.fen(PosId(end)) else { return Vec::new() };
+    let mut seen = HashSet::from([av2_chess::key_of(&fen)]);
+    let mut at = Some(PosId(end));
+    let mut edges = Vec::new();
+    let mut out = Vec::new();
+    for uci in line {
+        if !av2_chess::legal_moves(&fen).is_ok_and(|l| l.contains(&uci)) {
+            break;
+        }
+        let Ok(next) = av2_chess::apply_move(&fen, &uci) else { break };
+        fen = av2_chess::canonical_fen(&next);
+        if !seen.insert(av2_chess::key_of(&fen)) {
+            break;
+        }
+        edges.clear();
+        if let Some(p) = at {
+            g.children(p, &mut edges);
+        }
+        at = edges.iter().find(|e| e.mv.to_uci() == uci).map(|e| e.child);
+        let ext = at.and_then(|p| g.ext(p)).unwrap_or_default();
+        let open = at.is_none_or(|p| g.core(p).status() == Status::Unknown);
+        let deep = av2_queue::Ladder::from_ext(&ext).searched.is_some_and(|n| n >= CHECK_NODES);
+        out.push(OnLine { uci, pos: at.map(|p| p.0), ask: open && !deep, nodes: ext.nodes_invested });
+    }
+    out
 }
 
 /// When a sweep was last walked; not kept in its file.
@@ -256,7 +351,7 @@ impl Sweeper {
 
     /// Walks until `enough` of what the last read found says so.  The walk
     /// goes best line first, so what an early end leaves out matters least.
-    fn walk(&self, root: u64, limit: Option<i32>, mut enough: impl FnMut(&[(Node, Ask)]) -> bool) -> Walk {
+    fn walk(&self, root: u64, goal: Goal, mut enough: impl FnMut(&[(Node, Ask)]) -> bool) -> Walk {
         let mut w = Walk::new(root, SWEEP_MAX_POSITIONS);
         loop {
             let batch = w.batch(READ);
@@ -264,7 +359,7 @@ impl Sweeper {
                 return w;
             }
             let before = w.found().len();
-            w.absorb(self.reader.read(|g| step(g, &batch, limit)));
+            w.absorb(self.reader.read(|g| step(g, &batch, goal)));
             if enough(&w.found()[before..]) {
                 return w;
             }
@@ -274,15 +369,16 @@ impl Sweeper {
     /// The walk of a running sweep: it ends early with a turn's worth of
     /// positions that the sweep may still ask for.
     fn walk_for(&self, s: &Sweep) -> Walk {
-        let sent: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        let sent = s.known();
         let mut new = 0;
-        self.walk(s.root, s.limit, |found| {
+        self.walk(s.root, s.goal(), |found| {
             let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
             new += found
                 .iter()
                 .filter(|(_, a)| match a {
                     Ask::Position(p) => !sent.contains(p) && !waited_for(&q.state, *p),
                     Ask::RepliesOf(p) => !s.grown.contains(p),
+                    Ask::LineOf(p, first) => !s.is_lined(*p, *first),
                 })
                 .count();
             new > SEND_TURN
@@ -296,7 +392,7 @@ impl Sweeper {
             let batch = w.batch(1);
             let Some(n) = batch.first() else { break };
             last = n.pos;
-            w.absorb(self.reader.read(|g| step(g, &batch, None)));
+            w.absorb(self.reader.read(|g| step(g, &batch, Goal::replies(None))));
         }
         self.reader.read(|g| Stand {
             eval: av2_rules::conv::best_known_eval(&g.core(PosId(root))),
@@ -306,17 +402,19 @@ impl Sweeper {
     }
 
     /// `None`: another preview is running.
-    pub fn preview(&self, root: u64, limit: Option<i32>) -> Option<Preview> {
+    pub fn preview(&self, root: u64, goal: Goal) -> Option<Preview> {
         let _one = self.looking.try_lock().ok()?;
         let clock = std::time::Instant::now();
-        let w = self.walk(root, limit, |_| clock.elapsed() > PREVIEW_TIME);
+        let w = self.walk(root, goal, |_| clock.elapsed() > PREVIEW_TIME);
         let mut p = Preview { under: w.under(), positions: w.positions(), complete: w.complete(), ..Default::default() };
         let asks = w.into_asks();
-        let mut replies_of = Vec::new();
+        let mut counted: HashSet<u64> = asks.iter().filter_map(|a| if let Ask::Position(p) = a { Some(*p) } else { None }).collect();
+        let (mut replies_of, mut ends) = (Vec::new(), Vec::new());
         {
             let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
             for a in asks {
                 match a {
+                    Ask::LineOf(pos, first) => ends.push((pos, first)),
                     Ask::Position(pos) if waited_for(&q.state, pos) => p.waiting += 1,
                     Ask::Position(_) => p.requests += 1,
                     Ask::RepliesOf(pos) => replies_of.push(pos),
@@ -331,6 +429,20 @@ impl Sweeper {
             let fen = self.reader.read(|g| g.fen(PosId(pos))).unwrap_or_default();
             p.requests += av2_chess::legal_moves(&fen).map_or(0, |m| m.len());
         }
+        p.ends = ends.len();
+        let mut read = 0;
+        for some in ends.chunks(READ / 10) {
+            if clock.elapsed() > PREVIEW_TIME * 2 {
+                break;
+            }
+            let lines: Vec<OnLine> = self.reader.read(|g| some.iter().flat_map(|&(end, first)| end_line(g, end, first)).collect());
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            let missing = |x: &&OnLine| x.ask && x.pos.is_none_or(|p| counted.insert(p) && !waited_for(&q.state, p));
+            p.checks += lines.iter().filter(missing).count();
+            read += some.len();
+        }
+        // No time for the rest: as many each as the ones read.
+        p.checks = if read == 0 { p.ends * LINE_GUESS } else { p.checks * p.ends / read };
         Some(p)
     }
 
@@ -346,7 +458,7 @@ impl Sweeper {
             if batch.is_empty() {
                 break;
             }
-            l.absorb(self.reader.read(|g| step(g, &batch, Ladder::LIMIT)));
+            l.absorb(self.reader.read(|g| step(g, &batch, Ladder::GOAL)));
         }
         let mut found = Vec::new();
         let mut closed = Vec::new();
@@ -357,6 +469,7 @@ impl Sweeper {
                     Ask::Position(p) if waited_for(&q.state, p) => {}
                     Ask::Position(_) => found.push((need, 1)),
                     Ask::RepliesOf(p) => closed.push((need, p)),
+                    Ask::LineOf(..) => {}
                 }
             }
         }
@@ -375,7 +488,7 @@ impl Sweeper {
 
     /// Starts one; `Err` with the word for the page: `already-running`,
     /// `not-saved`.
-    pub fn start(&self, account: &str, key: &str, root: u64, route: &str, limit: Option<i32>, cap: usize) -> Result<Sweep, &'static str> {
+    pub fn start(&self, account: &str, key: &str, root: u64, route: &str, goal: Goal, cap: usize) -> Result<Sweep, &'static str> {
         let now = self.now();
         let before = self.stand(root);
         let mut s = hold(&self.sweeps);
@@ -389,7 +502,9 @@ impl Sweeper {
             key: key.into(),
             root,
             route: route.into(),
-            limit,
+            limit: goal.limit,
+            weak: goal.weak,
+            ends_only: !goal.replies,
             cap: cap.clamp(1, self.queue_cap(account)),
             started: now,
             state: "running".into(),
@@ -479,6 +594,7 @@ impl Sweeper {
             let mut all = hold(&self.sweeps);
             if let Some(x) = all.all.get_mut(&id) {
                 x.open.retain(|p| !gone.contains(p));
+                x.checks.retain(|p, _| !gone.contains(p));
                 if let Err(e) = self.save(x) {
                     eprintln!("av2-server: line sweep: {e}");
                 }
@@ -533,7 +649,11 @@ impl Sweeper {
                 some.iter()
                     .filter_map(|&p| {
                         let closed = g.core(PosId(p)).status() != Status::Unknown;
-                        let searched = g.ext(PosId(p)).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0);
+                        let had = s.checks.get(&p);
+                        let searched = g.ext(PosId(p)).is_some_and(|x| match had {
+                            Some(&n) => x.nodes_invested > n,
+                            None => x.nodes_invested != 0 || x.backed_nodes != 0,
+                        });
                         (closed || searched).then_some((p, closed))
                     })
                     .collect()
@@ -545,6 +665,7 @@ impl Sweeper {
             return false;
         }
         s.open.retain(|p| !done.contains(p));
+        s.checks.retain(|p, _| !done.contains(p));
         s.done.extend(done);
         s.solved += solved;
         s.moved = now;
@@ -573,19 +694,54 @@ impl Sweeper {
         // Also when this turn fails: the next one waits like any other.
         pace.walked = now;
         let mut w = self.walk_for(s);
-        // A Black position without all its replies: they go in the tree
-        // first, then the same walk finds them.
-        let known: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        // What the tree lacks goes in it first: the replies of a Black
+        // position, which the same walk then finds, and the engine lines at
+        // the ends.
+        let known = s.known();
         let room = s.cap - s.asked();
         let mut grown = std::mem::take(&mut s.grown);
-        let opened = open_as_needed(&w.asks(), &known, &mut grown, room, |p| self.add_replies(s, p, now));
+        let mut lines: HashMap<(u64, Move), Vec<OnLine>> = HashMap::new();
+        let mut added = 0;
+        let opened = open_as_needed(&w.asks(), &known, &mut grown, room, |a| match a {
+            Ask::Position(_) => Ok(Some(0)),
+            Ask::RepliesOf(p) => self.add_replies(s, p, now).map(Some),
+            Ask::LineOf(end, first) if s.is_lined(end, first) => Ok(Some(0)),
+            Ask::LineOf(end, first) => {
+                if added >= GROW_TURN || lines.len() >= LINES_TURN {
+                    return Ok(None);
+                }
+                let mut line = self.reader.read(|g| end_line(g, end, first));
+                if line.iter().any(|x| x.pos.is_none()) {
+                    self.add_line(end, &line, now)?;
+                    line = self.reader.read(|g| end_line(g, end, first));
+                    added += 1;
+                }
+                let n = line.iter().filter(|x| x.ask && x.pos.is_some_and(|p| !known.contains(&p))).count();
+                lines.insert((end, first), line);
+                Ok(Some(n))
+            }
+        });
         s.grown = grown;
         let (grew, more) = opened?;
         if grew > 0 {
             w = self.walk_for(s);
         }
-        let asks: Vec<u64> = w.asks().into_iter().filter_map(|a| if let Ask::Position(p) = a { Some(p) } else { None }).collect();
-        let mut sent: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        let (mut asks, mut on_line): (Vec<u64>, HashMap<u64, (Way, u64)>) = Default::default();
+        for a in w.asks() {
+            match a {
+                Ask::Position(p) => asks.push(p),
+                Ask::RepliesOf(_) => {}
+                Ask::LineOf(end, first) => {
+                    let line = lines.get(&(end, first)).map_or(&[][..], |l| &l[..]);
+                    for (i, x) in line.iter().enumerate().filter(|x| x.1.ask) {
+                        let Some(p) = x.pos else { continue };
+                        asks.push(p);
+                        on_line.entry(p).or_insert_with(|| ((end, line[..=i].iter().map(|x| x.uci.clone()).collect()), x.nodes));
+                    }
+                }
+            }
+        }
+        let mut sent = s.known();
         // A position the queue had no use for takes nothing from the cap.
         let cap = s.cap + s.passed.len();
         let new = {
@@ -597,10 +753,17 @@ impl Sweeper {
         s.full = free < new.len();
         for some in new.iter().take(free.min(SEND_TURN)).copied().collect::<Vec<u64>>().chunks(SEND_CHUNK) {
             sent.extend(some);
-            let ok = self.send(s, some, &w, now)?;
+            let ok = self.send(s, some, &w, &on_line, now)?;
             if !ok {
                 s.full = true;
                 break;
+            }
+        }
+        // An end is done with when nothing on its line is left to ask for.
+        let known = s.known();
+        for ((end, first), line) in &lines {
+            if line.iter().all(|x| !x.ask || x.pos.is_some_and(|p| known.contains(&p))) {
+                s.lined.insert(*end, first.to_uci());
             }
         }
         let left = new.len() > SEND_TURN || more || s.full || !w.complete();
@@ -629,15 +792,22 @@ impl Sweeper {
 
     /// Asks for `some`; `false` when the account's queue is full.  The file
     /// names them before the writer does.
-    fn send(&self, s: &mut Sweep, some: &[u64], w: &Walk, now: Ms) -> Result<bool, String> {
+    fn send(&self, s: &mut Sweep, some: &[u64], w: &Walk, on_line: &HashMap<u64, (Way, u64)>, now: Ms) -> Result<bool, String> {
         s.open.extend(some);
+        s.checks.extend(some.iter().filter_map(|p| on_line.get(p).map(|x| (*p, x.1))));
         s.moved = now;
         self.save(s)?;
+        let from_start = s.key == av2_chess::root_key().to_hex();
         let answers: Vec<_> = some
             .iter()
             .map(|&pos| {
-                let line = w.line(pos).iter().map(|m| m.to_uci()).collect::<Vec<_>>().join(",");
+                let way = on_line.get(&pos).map(|x| &x.0);
+                let mut line: Vec<String> = w.line(way.map_or(pos, |y| y.0)).iter().map(|m| m.to_uci()).collect();
+                line.extend(way.into_iter().flat_map(|y| y.1.iter().cloned()));
+                let line = line.join(",");
                 let mut route = match (s.route.is_empty(), line.is_empty()) {
+                    // From the start position the way here is the whole route.
+                    (true, _) if from_start => line,
                     (true, _) => String::new(),
                     (_, true) => s.route.clone(),
                     _ => format!("{},{line}", s.route),
@@ -651,10 +821,11 @@ impl Sweeper {
                     pos,
                     ip: String::new(),
                     route,
-                    budget_floor: None,
-                    only_if_missing: false,
+                    // On a line to verify, a shallow search is not enough.
+                    budget_floor: way.map(|_| CHECK_NODES),
+                    only_if_missing: way.is_some(),
                     one_search: true,
-                    only_unexplored: true,
+                    only_unexplored: way.is_none(),
                     background: true,
                     then_verify: false,
                     improve: false,
@@ -672,7 +843,7 @@ impl Sweeper {
                 },
                 // The writer did not take it: a later turn asks again.
                 Err(e) => {
-                    s.open.retain(|&p| p != pos);
+                    s.not_open(pos);
                     failed = Some(e);
                     continue;
                 }
@@ -680,15 +851,15 @@ impl Sweeper {
             match status.as_str() {
                 "queued" | "already-queued" | "moved-to-front" => {}
                 "already-analyzed" | "already-solved" => {
-                    s.open.retain(|&p| p != pos);
+                    s.not_open(pos);
                     s.passed.push(pos);
                 }
                 "queue-full-account" => {
-                    s.open.retain(|&p| p != pos);
+                    s.not_open(pos);
                     ok = false;
                 }
                 other => {
-                    s.open.retain(|&p| p != pos);
+                    s.not_open(pos);
                     s.passed.push(pos);
                     failed = Some(format!("request on {pos}: {other}"));
                 }
@@ -723,6 +894,22 @@ impl Sweeper {
         self.svc.submit_wait(PipelineInput::Api(Box::new(DoorInput::SiteMoves(Box::new(site)))))?;
         Ok(n)
     }
+
+    /// Puts the moves of an end's line that the tree lacks in it.
+    fn add_line(&self, end: u64, line: &[OnLine], now: Ms) -> Result<(), String> {
+        let has = line.iter().take_while(|x| x.pos.is_some()).count();
+        let pos = PosId(line[..has].last().and_then(|x| x.pos).unwrap_or(end));
+        let Some(mut fen) = self.reader.read(|g| g.fen(pos)) else { return Ok(()) };
+        let mut steps = Vec::new();
+        for x in &line[has..] {
+            let moves = av2_landing::link::prepare_moves(&fen).map_err(|e| e.to_string())?;
+            let Some(m) = super::site::prepare_moves(&fen, std::slice::from_ref(&x.uci)).pop() else { break };
+            fen = m.child.fen.clone();
+            steps.push((m, moves));
+        }
+        self.svc.submit_wait(PipelineInput::Api(Box::new(DoorInput::SiteLine(Box::new(SiteLine { now, pos, steps })))))?;
+        Ok(())
+    }
 }
 
 /// The thread: a turn every `every`, for as long as the process lives.
@@ -735,16 +922,18 @@ pub fn spawn(sweeper: Arc<Sweeper>, every: std::time::Duration) -> std::io::Resu
     })
 }
 
-/// Opens the Black positions among `asks` (`open` says how many replies one
-/// had), in the walk's order and only while the searches met so far do not
-/// fill `room`: what the cap can not pay for stays out of the tree.  At most
-/// [`GROW_TURN`] a turn; `true` when that limit left some closed.
+/// Opens the Black positions and the engine lines among `asks` (`open` says
+/// how many searches one brought; `None`: no more lines this turn), in the
+/// walk's order and only while the searches met so far do not fill `room`:
+/// what the cap can not pay for stays out of the tree.  How many replies
+/// that put in it.  At most [`GROW_TURN`] positions a turn; `true` when a
+/// limit of the turn left some closed.
 fn open_as_needed(
     asks: &[Ask],
     known: &HashSet<u64>,
     grown: &mut Vec<u64>,
     room: usize,
-    mut open: impl FnMut(u64) -> Result<usize, String>,
+    mut open: impl FnMut(Ask) -> Result<Option<usize>, String>,
 ) -> Result<(usize, bool), String> {
     let (mut met, mut grew, mut turns) = (0, 0, 0);
     for a in asks {
@@ -758,10 +947,14 @@ fn open_as_needed(
             Ask::RepliesOf(p) => {
                 turns += 1;
                 grown.push(p);
-                let n = open(p)?;
+                let n = open(*a)?.unwrap_or(0);
                 met += n;
                 grew += n;
             }
+            Ask::LineOf(..) => match open(*a)? {
+                Some(n) => met += n,
+                None => return Ok((grew, true)),
+            },
         }
     }
     Ok((grew, false))
@@ -775,13 +968,25 @@ mod tests {
     fn positions_are_opened_only_while_the_cap_can_pay() {
         let run = |asks: &[Ask], known: &[u64], room| {
             let (mut grown, mut opened) = (vec![90], Vec::new());
-            let r = open_as_needed(asks, &known.iter().copied().collect(), &mut grown, room, |p| {
-                opened.push(p);
-                Ok(20)
+            let r = open_as_needed(asks, &known.iter().copied().collect(), &mut grown, room, |a| match a {
+                Ask::Position(_) => unreachable!(),
+                Ask::RepliesOf(p) => {
+                    opened.push(p);
+                    Ok(Some(20))
+                }
+                Ask::LineOf(p, _) => {
+                    opened.push(p);
+                    Ok((p < 1_000).then_some(7))
+                }
             });
             (opened, r.unwrap())
         };
         use Ask::{Position as P, RepliesOf as R};
+        let line = |p| Ask::LineOf(p, Move::parse("e2e4").unwrap());
+        // A line takes room like the searches it brings, and is no reply.
+        assert_eq!(run(&[line(5), R(3)], &[], 8), (vec![5, 3], (20, false)));
+        assert_eq!(run(&[line(5), R(3)], &[], 7), (vec![5], (0, false)));
+        assert_eq!(run(&[line(1_000), R(3)], &[], 7), (vec![1_000], (0, true)), "no more lines this turn");
         // Nothing is opened when the searches before it use the room.
         assert_eq!(run(&[P(1), P(2), R(3)], &[], 2), (vec![], (0, false)));
         assert_eq!(run(&[P(1), P(2), R(3), R(4)], &[], 3), (vec![3], (20, false)));

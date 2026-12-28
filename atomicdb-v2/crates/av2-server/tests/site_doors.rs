@@ -10,6 +10,7 @@
 
 #![cfg(feature = "api")]
 
+use av2_queue::line_sweep::Goal;
 use av2_server::api::http::{Req, Resp};
 use av2_server::api::{self, ApiState, django};
 use av2_server::pipeline::PipelineRules;
@@ -142,12 +143,15 @@ impl T {
     }
     /// One search of 128M nodes lands on a position, with a single line.
     fn land(&self, key: &str, mv: &str, eval: i64) {
+        self.land_nodes(key, mv, eval, 128_000_000);
+    }
+    fn land_nodes(&self, key: &str, mv: &str, eval: i64, nodes: u64) {
         let k = av2_model::Key::from_hex(key).unwrap();
         let input = self.st.reader.read(|g| {
             let id = av2_model::GraphRead::lookup(g, &k.fingerprint()).unwrap();
             let search = av2_landing::Search {
                 lines: vec![serde_json::json!({"move": mv, "eval_cp": eval, "pv": [mv]})],
-                nodes: 128_000_000,
+                nodes,
                 elapsed: 1.0,
                 ..Default::default()
             };
@@ -166,6 +170,11 @@ impl T {
     /// A worker takes the next search of the queue and brings it back, as
     /// `api/lease` and `api/submit` do.  Returns its position and budget.
     fn work(&self, mv: &str) -> (u64, u64) {
+        self.work_by(|_| (vec![mv.to_string()], 20))
+    }
+    /// The same, with the line and the eval that `answer` gives for the
+    /// position's FEN.
+    fn work_by(&self, answer: impl Fn(&str) -> (Vec<String>, i64)) -> (u64, u64) {
         use av2_queue::{Input, LeaseOut, LeaseReq, Output, SubmitOut, SubmitReq};
         use av2_server::pipeline::{PipelineInput, PipelineOutput};
         let queue = |i: Input| match self.st.write(PipelineInput::Queue(Box::new(i))).map_err(|_| "busy").unwrap().output {
@@ -177,7 +186,14 @@ impl T {
         let build = av2_queue::consts::LEASE_TOKEN_BUILD;
         let lease = LeaseReq { now, account: account.clone(), machine: machine.clone(), build, token: token.clone(), ..Default::default() };
         let Output::Lease(LeaseOut::Task { grant }) = queue(Input::Lease(lease)) else { panic!("no lease") };
-        let lines = serde_json::json!([{"move": mv, "eval_cp": 20, "mate": null, "pv": [mv]}]).to_string();
+        let fen = self.st.reader.read(|g| av2_model::GraphRead::fen(g, av2_model::PosId(grant.pos))).unwrap();
+        let (pv, eval) = answer(&fen);
+        let raw = format!(
+            "info depth 30 seldepth 40 multipv 1 score cp {eval} nodes {} nps 6000000 time 21000 pv {}",
+            grant.budget,
+            pv.join(" ")
+        );
+        let lines = serde_json::json!([{"move": pv[0], "eval_cp": eval, "mate": null, "pv": pv, "raw": raw}]).to_string();
         let submit =
             SubmitReq { now, account, machine, task: grant.id, token, nodes: grant.budget, elapsed: 7.5, lines, ..Default::default() };
         let Output::Submit(SubmitOut::Accepted { claim }) = queue(Input::Submit(submit)) else { panic!("refused") };
@@ -966,6 +982,8 @@ fn a_line_sweep_is_asked_for_and_stopped() {
         (vec![("action", "start"), ("cap", "10"), ("limit", "lots")], "bad-limit"),
         (vec![("action", "start"), ("cap", "10"), ("limit", "1e9")], "bad-limit"),
         (vec![("cap", "10")], "bad-action"),
+        (vec![("action", "start"), ("cap", "10"), ("replies", "0")], "nothing-chosen"),
+        (vec![("action", "start"), ("cap", "10"), ("weak", "lots")], "bad-limit"),
     ] {
         let r = t.send(&post(&path, &form, Some("ana-session")));
         assert_eq!((r.status, body(&r)["status"].as_str().unwrap().to_string()), (400, word.to_string()), "{form:?}");
@@ -1084,6 +1102,83 @@ fn a_line_sweep_goes_on_with_the_results() {
     assert!(s.new_line().is_none(), "a longer line is not another one");
 }
 
+/// Only the ends (seaside_cliff, 28-Dec-2026): where a line stops it puts the
+/// engine line in the tree and asks for its positions, and goes on from the
+/// new end, until the eval there is not below the number.
+#[test]
+fn a_sweep_verifies_the_ends_of_the_lines() {
+    let mut t = server();
+    t.start();
+    let line = ["g1f3", "f7f6", "e2e3", "e7e5", "f1b5"];
+    let mut fens = vec![START.to_string()];
+    for m in line {
+        fens.push(av2_chess::apply_move(fens.last().unwrap(), m).unwrap());
+    }
+    let keys: Vec<String> = fens.iter().map(|f| T::key_of(f)).collect();
+    // The first search gives four moves of the line, the others the next one;
+    // after the last move the eval is above the number.
+    let answer = |fen: &str| {
+        let i = keys.iter().position(|k| *k == T::key_of(fen)).expect("a position of the line");
+        let pv = match i {
+            0 => line[..4].to_vec(),
+            5 => vec!["a7a6"],
+            _ => vec![line[i]],
+        };
+        (pv.into_iter().map(str::to_string).collect(), if i == 5 { 700 } else { 20 })
+    };
+    let (sweeper, hand) = t.with_sweeps();
+    let path = format!("/atomicdb/line-sweep/{}/", keys[0]);
+    let form = [("action", "start"), ("cap", "50"), ("replies", "0"), ("weak", "6"), ("route", "")];
+    let r = t.send(&post(&path, &form, Some("ana-session")));
+    assert_eq!((r.status, body(&r)["sweep"]["weak_cp"].as_i64(), body(&r)["sweep"]["replies"].as_bool()), (200, Some(600), Some(false)));
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").len(), 1, "no search yet: the position itself");
+    t.work_by(answer);
+    // Another order of moves reaches the third position of the line: it was
+    // searched, but not as deep as Verify PV asks for.
+    let shallow = t.walk(&["e2e3", "f7f6", "g1f3"]);
+    assert_eq!(shallow, keys[3]);
+    t.land_nodes(&shallow, "e7e5", -30, 8_000_000);
+    // What it would do now, for the page.
+    let mut look = get(&path, &[("replies", "0"), ("weak", "6")]);
+    look.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+    let p = body(&t.send(&look));
+    assert_eq!((p["requests"].as_i64(), p["ends"].as_i64(), p["checks"].as_i64()), (Some(0), Some(1), Some(4)), "{p}");
+    hand.on(30);
+    sweeper.tick();
+    let tasks = t.tasks_of("ana");
+    let routes: Vec<&str> = tasks.iter().skip(1).map(|t| t.route.as_str()).collect();
+    let wanted: Vec<String> = (1..5).map(|n| line[..n].join(",")).collect();
+    assert_eq!(routes, wanted, "the positions of the line and no other reply");
+    assert!(tasks.iter().all(|t| t.background && t.budget == 64_000_000), "{tasks:?}");
+    // The one searched before still waits for its result.
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.done.len(), s.open.len(), s.checks.len()), (1, 4, 4), "{s:?}");
+    hand.on(30);
+    sweeper.tick();
+    assert_eq!(sweeper.of("ana")[0].open.len(), 4, "a search of before is not a result");
+    // Its file reads back as it was.
+    assert_eq!(t.sweeper(&hand).of("ana")[0], sweeper.of("ana")[0]);
+    for _ in 0..4 {
+        t.work_by(answer);
+    }
+    // A new end, one move further; two orders of moves lead there now.
+    hand.on(30);
+    sweeper.tick();
+    let tasks = t.tasks_of("ana");
+    let sorted = |r: &str| {
+        let mut m: Vec<String> = r.split(',').map(str::to_string).collect();
+        m.sort();
+        m
+    };
+    assert_eq!((tasks.len(), sorted(&tasks.last().unwrap().route)), (6, sorted(&line.join(","))));
+    t.work_by(answer);
+    hand.on(30);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("finished", 6, 6), "{s:?}");
+}
+
 /// A request its owner withdraws is not asked for again, and the sweep ends
 /// when nothing else is left.
 #[test]
@@ -1097,7 +1192,7 @@ fn a_withdrawn_request_stays_withdrawn() {
             &key,
             t.st.reader.read(|g| av2_model::GraphRead::lookup(g, &av2_model::Key::from_hex(&key).unwrap().fingerprint())).unwrap().0,
             "",
-            None,
+            Goal::replies(None),
             50,
         )
         .unwrap();

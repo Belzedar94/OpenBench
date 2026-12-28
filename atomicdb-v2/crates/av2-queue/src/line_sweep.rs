@@ -12,6 +12,12 @@
 //!   person set.  Without a limit the sweep is the main line alone.
 //! - Solved positions are left alone.
 //!
+//! A person may also want the ends of the lines checked, with the replies
+//! above or instead of them ([`Goal`]).  The end of a line is the last
+//! position on it that has a search of its own: nobody has searched the
+//! position after its best move ([`Ask::LineOf`]).  When its eval is below
+//! the weak limit the sweep does there what the Verify PV button does.
+//!
 //! # What it is not
 //!
 //! It buys nothing and changes nothing.  [`Walk`] says what is missing now;
@@ -25,7 +31,7 @@
 //! of the store, like `held`.  Values may move between two batches; the
 //! request door checks every position again.
 
-use av2_model::{GraphRead, Move, PosId, Status};
+use av2_model::{Core, GraphRead, Move, PosId, Status};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -52,6 +58,25 @@ pub struct Node {
 /// [`Node::need`] of a position every sweep reaches.
 pub const ALWAYS: i32 = i32::MIN;
 
+/// What a person's sweep goes after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Goal {
+    /// Black replies with an eval below this are followed too, in centipawns
+    /// from White's side.
+    pub limit: Option<i32>,
+    /// Ask for the Black replies nobody has searched.
+    pub replies: bool,
+    /// Verify the line at the ends with an eval below this.
+    pub weak: Option<i32>,
+}
+
+impl Goal {
+    /// The replies alone: every sweep before 29-Dec-2026.
+    pub fn replies(limit: Option<i32>) -> Goal {
+        Goal { limit, replies: true, weak: None }
+    }
+}
+
 /// A search that is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ask {
@@ -59,6 +84,9 @@ pub enum Ask {
     Position(u64),
     /// Every legal reply of this position: the tree does not hold them yet.
     RepliesOf(u64),
+    /// The engine line of this position, the end of a line, that starts with
+    /// this move: what Verify PV would ask for there.
+    LineOf(u64, Move),
 }
 
 /// What one batch says.
@@ -77,8 +105,13 @@ fn explored(g: &dyn GraphRead, id: PosId) -> bool {
     g.ext(id).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0)
 }
 
-/// Read one batch; no side effects.  `limit`: centipawns from White's side.
-pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
+/// Does this open position have a search of its own, and an eval below `weak`?
+fn weak_end(g: &dyn GraphRead, id: PosId, c: &Core, weak: Option<i32>) -> bool {
+    weak.is_some_and(|w| av2_rules::conv::best_known_eval(c).is_some_and(|v| v < w)) && g.ext(id).is_some_and(|x| x.nodes_invested != 0)
+}
+
+/// Read one batch; no side effects.
+pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
     let mut out = Step::default();
     let mut edges = Vec::new();
     for &at in batch {
@@ -94,6 +127,9 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             match edges.iter().find(|e| !mv.is_none() && e.mv == mv) {
                 Some(e) => {
+                    if weak_end(g, id, &c, goal.weak) && g.core(e.child).status() == Status::Unknown && !explored(g, e.child) {
+                        out.asks.push((at, Ask::LineOf(at.pos, mv)));
+                    }
                     out.from.push((e.child.0, at.pos, e.mv));
                     out.next.push(below(at.side, at.lost, e.child, at.need));
                 }
@@ -101,26 +137,41 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
             }
             continue;
         }
-        if !c.expanded() {
+        if !c.expanded() && goal.replies {
             out.asks.push((at, Ask::RepliesOf(at.pos)));
             continue;
         }
         let mut known: Vec<(PosId, i32)> = Vec::new();
+        // The best open reply nobody has searched, by the eval its parent's
+        // search gave it.
+        let mut hoped: Option<(i32, Move)> = None;
         let mut met = HashSet::new();
         for e in edges.iter().filter(|e| met.insert(e.child)) {
             if g.core(e.child).status() != Status::Unknown {
                 continue;
             }
             out.from.push((e.child.0, at.pos, e.mv));
-            match av2_rules::conv::best_known_eval(&g.edge_core(id, e)) {
-                Some(v) if explored(g, e.child) => known.push((e.child, v)),
-                _ => out.asks.push((below(at.side, at.lost, e.child, at.need), Ask::Position(e.child.0))),
+            let eval = av2_rules::conv::best_known_eval(&g.edge_core(id, e));
+            if let Some(v) = eval.filter(|_| explored(g, e.child)) {
+                known.push((e.child, v));
+                continue;
+            }
+            if let Some(v) = eval.filter(|&v| hoped.is_none_or(|h| v < h.0)) {
+                hoped = Some((v, e.mv));
+            }
+            if goal.replies {
+                out.asks.push((below(at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
             }
         }
-        let Some(best) = known.iter().map(|k| k.1).min() else { continue };
+        let Some(best) = known.iter().map(|k| k.1).min() else {
+            if let Some((_, mv)) = hoped.filter(|_| weak_end(g, id, &c, goal.weak)) {
+                out.asks.push((at, Ask::LineOf(at.pos, mv)));
+            }
+            continue;
+        };
         let main = if at.side { None } else { known.iter().find(|k| k.1 == best).map(|k| k.0) };
         for &(child, v) in &known {
-            let low = limit.is_some_and(|l| v < l);
+            let low = goal.limit.is_some_and(|l| v < l);
             if low {
                 out.under.push(child.0);
             }
@@ -230,14 +281,14 @@ impl Walk {
 }
 
 /// The whole walk over one graph (tests, tools, a preview over a snapshot).
-pub fn walk(g: &dyn GraphRead, root: u64, limit: Option<i32>, max: usize) -> Walk {
+pub fn walk(g: &dyn GraphRead, root: u64, goal: Goal, max: usize) -> Walk {
     let mut w = Walk::new(root, max);
     loop {
         let batch = w.batch(SWEEP_BATCH);
         if batch.is_empty() {
             return w;
         }
-        w.absorb(step(g, &batch, limit));
+        w.absorb(step(g, &batch, goal));
     }
 }
 
@@ -264,8 +315,8 @@ impl Ladder {
         }
     }
 
-    /// The next positions to read; read them with [`step`] and the limit
-    /// [`Ladder::LIMIT`].  A position may come twice, when a batch finds an
+    /// The next positions to read; read them with [`step`] and
+    /// [`Ladder::GOAL`].  A position may come twice, when a batch finds an
     /// easier way to it.
     pub fn batch(&mut self, size: usize) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::new();
@@ -284,7 +335,7 @@ impl Ladder {
         out
     }
 
-    pub const LIMIT: Option<i32> = Some(i32::MAX);
+    pub const GOAL: Goal = Goal { limit: Some(i32::MAX), replies: true, weak: None };
 
     pub fn absorb(&mut self, step: Step) {
         for n in step.next {
