@@ -43,8 +43,14 @@
 //! With `--below` (Max, 28-Dec-2026: fit the entropy to the sums of the tree)
 //! the open positions with White ahead that have `--searched` searches below
 //! them, each with all that the tree holds below it, up to `--cap` positions.
+//! With `--active` too, not at random: the open positions up to `--up` moves
+//! before the keys on standard input (what is searched now), so that some are
+//! solved soon and tell which formula was right.  Those lines have the key and
+//! the moves.
+//!
+//! `--choices` takes `--max-men N`: only positions of up to N men.
 
-use av2_model::{Closure, Edge, Fingerprint, GraphRead, PosId, Status};
+use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
 use av2_store::mapped::Maps;
 use av2_store::view::View;
 use av2_tools::{Args, die};
@@ -280,6 +286,29 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
     (searched >= least).then(|| json!({"fen": v.fen(root), "nodes": out}))
 }
 
+/// The open positions up to `up` moves before `from`, each once, in an order
+/// that depends on nothing but the ids.
+fn before(v: &View<'_>, from: Vec<PosId>, up: u64) -> Vec<PosId> {
+    let mut seen: HashSet<PosId> = from.iter().copied().collect();
+    let (mut level, mut out, mut parents) = (from, Vec::new(), Vec::new());
+    for _ in 0..up {
+        let mut next = Vec::new();
+        for id in level {
+            parents.clear();
+            v.parents(id, &mut parents);
+            for p in parents.iter().filter(|p| p.0 < v.len() && v.core(**p).is_open()) {
+                if seen.insert(*p) {
+                    next.push(*p);
+                }
+            }
+        }
+        out.extend_from_slice(&next);
+        level = next;
+    }
+    out.sort_by_key(|id| id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    out
+}
+
 fn endings(v: &View<'_>) {
     let (mut by, mut shape, mut open, mut won, mut text) =
         (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0u64, 0u64, 0u64);
@@ -356,6 +385,34 @@ fn main() {
     if a.flag("endings") {
         return endings(&v);
     }
+    if a.flag("active") {
+        let (want, cap, least) = (a.n("want", 1_000), a.n("cap", 20_000) as usize, a.n("searched", 20) as usize);
+        let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 6));
+        let from =
+            std::io::stdin().lines().map_while(Result::ok).filter_map(|k| v.lookup(&Fingerprint::from_hex(k.trim()).ok()?)).collect();
+        let roots = before(&v, from, a.n("up", 4));
+        let (mut got, mut looked) = (0u64, 0u64);
+        for id in &roots {
+            if got >= want || Instant::now() >= end {
+                break;
+            }
+            looked += 1;
+            let c = v.core(*id);
+            if !c.backed().or(c.eval()).is_some_and(|e| (100..9_900).contains(&e)) {
+                continue;
+            }
+            let Some(mut line) = below(&v, *id, cap, least) else { continue };
+            let mut kids = Vec::new();
+            v.children(*id, &mut kids);
+            line["key"] = json!(v.fen(*id).map(|f| Key::of_canonical_fen(&f).to_hex()));
+            line["uci"] = json!(kids.iter().filter(|e| e.child.0 < v.len()).map(|e| e.mv.to_uci()).collect::<Vec<_>>());
+            got += 1;
+            println!("{line}");
+        }
+        eprintln!("{}", json!({"positions": got, "looked": looked, "before": roots.len()}));
+        return;
+    }
+    let max_men = a.n("max-men", 32) as usize;
     let (want, per_band, cap) = (a.n("want", 20_000), a.n("per-band", 4_000), a.n("cap", 300_000) as usize);
     let open = a.flag("open");
     let nodes = a.n("min-nodes", 100_000_000)..=a.n("max-nodes", 160_000_000);
@@ -391,6 +448,9 @@ fn main() {
             }
             if a.flag("choices") {
                 if got < want
+                    && (max_men >= 32
+                        || v.fen(id)
+                            .is_some_and(|f| f.bytes().take_while(|b| *b != b' ').filter(u8::is_ascii_alphabetic).count() <= max_men))
                     && let Some(line) = choices(&v, id, cap)
                 {
                     got += 1;
