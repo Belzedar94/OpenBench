@@ -1030,6 +1030,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         view! { {tree}{off} }.into_any()
     };
 
+    let map_play = route_str.clone();
     let board_props = BoardData {
         key: p.key.clone(),
         fen: p.fen.clone(),
@@ -1088,6 +1089,13 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             <div>
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
+                {(!terminal).then(|| view! {
+                    <div class="moves-tabs" role="group" aria-label="Moves or map">
+                        <button type="button" data-movestab="list" aria-pressed="true">"Moves"</button>
+                        <button type="button" data-movestab="map" aria-pressed="false">"Map"</button>
+                    </div>
+                    <div class="cq" data-conquest=p.key.clone() data-play=map_play></div>
+                })}
                 <div class=table_class>
                     <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
                         <tbody>
@@ -1125,9 +1133,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         // On a page without a bar it does nothing.  proof-upload.js and
         // line-sweep.js the same.
         scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js"]
+            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
         } else {
-            vec!["explore.js", "explore-nav.js"]
+            vec!["explore.js", "explore-nav.js", "conquest.js"]
         },
     }
 }

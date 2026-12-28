@@ -386,7 +386,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let then = !exhausted && !only;
     let missing = props.add_missing;
     let (sweep, sweep_key) = (props.sweep, props.key.clone());
-    let has_more = then || show_pv || depth.is_some() || props.proof;
+    let has_more = then || (show_pv && show_lines) || depth.is_some() || props.proof;
     view! {
         <p class="reqrow">
             {(!only).then(|| view! {
@@ -405,6 +405,11 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
                     aria-busy=move || busy(&all_text.get()) disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
+            // In sight (math_god, 28-Dec-2026); the settings can hide each button.
+            {show_pv.then(|| view! {
+                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
+                    aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+            })}
             {sweep.then(|| view! {
                 <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
                     title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
@@ -413,7 +418,6 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             " "
             <span class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
         </p>
-        {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
             <span class=move || format!("chip {}", live_chip.get()) id="livereq-chip"></span>
             <span id="livereq-text">{move || live_text.get()}</span>
@@ -421,21 +425,15 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         {has_more.then(|| view! {
             <details class="reqmore" id="reqmore" prop:open=move || more_open.get()>
                 <summary on:click=on_more>"Advanced"</summary>
-                {show_pv.then(|| view! {
-                    <p class="reqrow">
-                        <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
-                            aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
-                        {show_lines.then(|| view! {
-                            <span class="pvlinechoice">
-                                <label class="pvlinelab" for="pvline">"line"</label>
-                                <select id="pvline" class="pvline" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
-                                    on:change=move |ev| pv_line.set(event_target_value(&ev))>
-                                    <option value="0">"nearest gap"</option>
-                                    {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
-                                </select>
-                            </span>
-                        })}
-                    </p>
+                {(show_pv && show_lines).then(|| view! {
+                    <span class="pvlinechoice">
+                        <label class="pvlinelab" for="pvline">"Verify PV line"</label>
+                        <select id="pvline" class="pvline" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
+                            on:change=move |ev| pv_line.set(event_target_value(&ev))>
+                            <option value="0">"nearest gap"</option>
+                            {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
+                        </select>
+                    </span>
                 })}
                 {depth.map(|d| {
                     let max = d.rungs.len().saturating_sub(1).to_string();
@@ -469,6 +467,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 {props.proof.then(|| proof_box(&props.fen))}
             </details>
         })}
+        {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
     }
 }
 

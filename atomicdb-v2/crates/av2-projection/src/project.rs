@@ -884,7 +884,7 @@ impl Projector {
     /// search (author and backers), of the first kind it wants: solved, the
     /// eval moved, or the plain "ready" one.  A low-priority request of the
     /// API tells its author nothing: a program can make thousands.
-    fn analysis_news(&mut self, task: u64, before: Option<i32>, after: Option<i32>, status: &str) -> Result<()> {
+    fn analysis_news(&mut self, task: u64, before: Option<i32>, after: Option<i32>, status: &str, mate: Option<u16>) -> Result<()> {
         type Row = (String, String, String, Option<String>, bool);
         let c = &self.conn;
         let row: Option<Row> = c
@@ -902,7 +902,7 @@ impl Projector {
         let moved = before.zip(after).map(|(x, y)| x.abs_diff(y));
         for name in wanted {
             let p = crate::query::notice_prefs_of(c, &name)?;
-            let kind = if p.mate && status != "UNKNOWN" {
+            let kind = if status != "UNKNOWN" && p.wants_mate(mate) {
                 "mate"
             } else if p.eval && status == "UNKNOWN" && moved.is_some_and(|m| m >= p.eval_cp) {
                 "eval"
@@ -1262,13 +1262,13 @@ impl Projector {
                 )?
                 .execute(params![account, b(notify_ready)])?;
             }
-            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single, workers } => {
+            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single, workers, mate_min } => {
                 c.prepare_cached(
-                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single, workers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single, workers, mate_min) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?
-                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single), b(workers)])?;
+                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single), b(workers), mate_min])?;
             }
-            MetaOp::AnalysisNews { task, before, after, status } => self.analysis_news(task, before, after, &status)?,
+            MetaOp::AnalysisNews { task, before, after, status, mate } => self.analysis_news(task, before, after, &status, mate)?,
             MetaOp::RequestDefault { account, unanalysed } => {
                 c.prepare_cached(
                     "INSERT INTO request_pref(account, unanalysed) VALUES (?1, ?2)

@@ -190,6 +190,9 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
+    if (window.localStorage.getItem("atomicdb-bars") === "always") {
+      root.dataset.bars = "always";
+    }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
     }
@@ -215,6 +218,11 @@ const PREPAINT: &str = r##"<script>
     var hide = (window.localStorage.getItem("atomicdb-hidecols") || "")
       .split(" ").filter(function (c) { return /^(state|pn|depth|wdl)$/.test(c); });
     if (hide.length) root.dataset.hidecols = hide.join(" ");
+  } catch (_error) {}
+  try {
+    var gone = (window.localStorage.getItem("atomicdb-hidebtns") || "")
+      .split(" ").filter(function (c) { return /^(pv|sweep|all|add)$/.test(c); });
+    if (gone.length) root.dataset.hidebtns = gone.join(" ");
   } catch (_error) {}
   try {
     var board = JSON.parse(window.localStorage.getItem("atomicdb-board") || "null");
@@ -356,6 +364,16 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
+            <label title="Without this, the bars go away when every move of the list has the same one"><input type="checkbox" id="settings-samebars"><span>Bars also when all alike</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
+          <legend>Explorer buttons</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
+            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
+            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
+            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
@@ -544,6 +562,21 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
+  // seaside_cliff, 28-Dec-2026: which buttons stand under the board.
+  var btns = document.querySelectorAll(".settings-btn");
+  Array.prototype.forEach.call(btns, function (box) {
+    box.checked = (root.dataset.hidebtns || "").split(" ").indexOf(box.value) < 0;
+    box.addEventListener("change", function () {
+      var list = [];
+      Array.prototype.forEach.call(btns, function (b) { if (!b.checked) list.push(b.value); });
+      if (list.length) root.dataset.hidebtns = list.join(" ");
+      else delete root.dataset.hidebtns;
+      try {
+        if (list.length) window.localStorage.setItem("atomicdb-hidebtns", list.join(" "));
+        else window.localStorage.removeItem("atomicdb-hidebtns");
+      } catch (_error) {}
+    });
+  });
   var marks = document.querySelectorAll('input[name="settings-checkmarks"]');
   Array.prototype.forEach.call(marks, function (input) {
     input.checked = input.value === (root.dataset.checkmarks === "off" ? "off" : "on");
@@ -563,6 +596,18 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The tick boxes of a solved position.
+  var bars = document.getElementById("settings-samebars");
+  if (bars) {
+    bars.checked = root.dataset.bars === "always";
+    bars.addEventListener("change", function () {
+      try {
+        if (bars.checked) window.localStorage.setItem("atomicdb-bars", "always");
+        else window.localStorage.removeItem("atomicdb-bars");
+      } catch (_error) {}
+      if (bars.checked) root.dataset.bars = "always";
+      else delete root.dataset.bars;
+    });
+  }
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");

@@ -118,8 +118,8 @@ impl av2_queue::QueueEnv for ExtLadder<'_> {
 }
 
 pub struct StoreSite {
-    reader: av2_store::Reader,
-    proofs: Option<av2_proof::SharedProofs>,
+    pub(crate) reader: av2_store::Reader,
+    pub(crate) proofs: Option<av2_proof::SharedProofs>,
     queue: Option<SharedQueue>,
     /// The relational projection (`meta.sqlite`, plan D7), once av2-server
     /// hands it over: the pages it answers stop reading the fixture.
@@ -148,6 +148,8 @@ pub struct StoreSite {
     places: av2_queue::eta::PlacesCache,
     /// The count of the quick look (av2-server `api::trails::TODAY`).
     looks: Option<std::path::PathBuf>,
+    /// The bits kept each day for the conquest map.
+    pub(crate) map_days: Option<crate::conquest::Days>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -169,7 +171,7 @@ pub type OpenClaims = Arc<dyn Fn(PosId) -> Option<av2_view::source::ClaimKind> +
 
 /// Unix milliseconds now (the projection's helpers take the time as an
 /// argument).
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -338,6 +340,7 @@ impl StoreSite {
             labels: Default::default(),
             places: Default::default(),
             looks: None,
+            map_days: None,
         }
     }
 
@@ -357,6 +360,12 @@ impl StoreSite {
     /// Where the server counts what the quick look found today.
     pub fn with_looks(mut self, file: std::path::PathBuf) -> StoreSite {
         self.looks = Some(file);
+        self
+    }
+
+    /// Where the conquest map keeps a file a day.
+    pub fn with_map_days(mut self, dir: std::path::PathBuf) -> StoreSite {
+        self.map_days = Some(crate::conquest::Days::new(dir));
         self
     }
 
@@ -391,7 +400,7 @@ impl StoreSite {
 
     /// v1 `_named_right_here`: the community name in force, else the
     /// catalogue's unless an approver hid it; the fixture's without names.
-    fn opening_name(&self, key: &str) -> Option<String> {
+    pub(crate) fn opening_name(&self, key: &str) -> Option<String> {
         use av2_view::openings::OpeningNames;
         let Some(names) = &self.names else { return self.rest(|f| f.opening_of(key)) };
         let cat = names();
@@ -671,7 +680,7 @@ impl StoreSite {
             .map(|r| (r.proposed_name, r.comment, r.line.split(',').filter(|m| !m.is_empty()).collect::<Vec<_>>().join(" ")))
     }
 
-    fn lookup(v: &dyn GraphRead, key: &str) -> Option<PosId> {
+    pub(crate) fn lookup(v: &dyn GraphRead, key: &str) -> Option<PosId> {
         let k = Key::from_hex(key).ok()?;
         let id = v.lookup(&k.fingerprint())?;
         // The fingerprint is 96 bits: confirm the hit on the full key.
@@ -768,7 +777,7 @@ impl StoreSite {
         })
     }
 
-    fn queue_read<R>(&self, f: impl FnOnce(&QueueState) -> R) -> Option<R> {
+    pub(crate) fn queue_read<R>(&self, f: impl FnOnce(&QueueState) -> R) -> Option<R> {
         let q = self.queue.as_ref()?.read().ok()?;
         Some(f(&q.state))
     }
@@ -853,7 +862,15 @@ impl StoreSite {
 }
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
-    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single, workers: p.workers }
+    NoticePrefs {
+        mate: p.mate,
+        eval: p.eval,
+        eval_cp: p.eval_cp,
+        batch: p.batch,
+        single: p.single,
+        workers: p.workers,
+        mate_min: p.mate_min,
+    }
 }
 
 /// The position a route (comma-separated UCI from the start) ends on.
@@ -876,7 +893,7 @@ fn status_word(s: &str) -> Status {
 }
 
 /// The headline value of a position, from White's side.
-fn core_value(c: &av2_model::Core) -> Option<i32> {
+pub(crate) fn core_value(c: &av2_model::Core) -> Option<i32> {
     av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from))
 }
 
@@ -1173,7 +1190,7 @@ fn for_mover(white_value: Option<i32>, mover_white: bool) -> Option<i32> {
     white_value.map(|v| if mover_white { v } else { -v })
 }
 
-fn san(fen: &str, uci: &str) -> String {
+pub(crate) fn san(fen: &str, uci: &str) -> String {
     av2_chess::san_plus(fen, uci).unwrap_or_else(|_| uci.to_string())
 }
 
@@ -1285,6 +1302,10 @@ impl SiteRead for StoreSite {
             (PageKind::Static, _) => 0,
             _ => self.epoch() ^ (qgen << 40),
         }
+    }
+
+    fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
+        serde_json::to_value(self.map_below(key, route)?).ok()
     }
 
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView> {
@@ -2199,7 +2220,7 @@ impl SiteRead for StoreSite {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
 
@@ -2229,7 +2250,7 @@ mod tests {
     }
 
     /// A store with the start position and its children, two of them valued.
-    fn store() -> (av2_store::Store, std::path::PathBuf) {
+    pub(crate) fn store() -> (av2_store::Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "av2-web-store-{}-{}",
             std::process::id(),

@@ -110,6 +110,7 @@
     if (window.atomicdbMultiSelect) { window.atomicdbMultiSelect(); }
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
     if (window.atomicdbLineSweep) { window.atomicdbLineSweep(); }
+    if (window.atomicdbConquest) { window.atomicdbConquest(); }
     loadBest();
     return true;
   }

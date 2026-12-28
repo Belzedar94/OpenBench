@@ -1,22 +1,25 @@
-//! v1 `map/` (map.html): the conquest map.  The page is a static shell; the
-//! map itself is v1's `conquest-map.js` (d3 + Chessground) reading
-//! `api/map/v1`, unchanged.
+//! The conquest map (Max, 28-Dec-2026).  The page is a static shell;
+//! `conquest.js` draws `map/<key>/` (`crate::conquest`), which reads the
+//! tree as it is now.
 
 use super::Page;
-use crate::pages::shell::{Meta, esc};
+use crate::pages::shell::Meta;
 
-const BODY: &str = include_str!("map_body.html");
+const BODY: &str = r#"<div class="cq-top"><h1>Conquest map</h1><nav id="conquest-line" class="cq-line" aria-label="Current line"></nav></div>
+<div id="conquest" class="cq"></div>
+<noscript><p>The map needs JavaScript.</p></noscript>"#;
 
-pub fn render(root_key: &str, root_fen: &str) -> Page {
+pub fn render() -> Page {
     Page {
         meta: Meta {
-            title: "Atomic move tree \u{b7} AtomicDB".into(),
-            extra_head: "<link rel=\"stylesheet\" href=\"/static/atomicdb/conquest-map.css\">\n".into(),
-            extra_scripts: "<script src=\"/static/atomicdb/vendor/d3/d3.v7.9.0.min.js\"></script>\n".into(),
+            title: "Conquest map \u{b7} AtomicDB".into(),
+            description: Some(
+                "How much of atomic chess is solved: every opening as a block that fills up as its proof gets closer.".into(),
+            ),
             ..Default::default()
         },
-        main_class: "move-tree-main",
-        body: BODY.replace("__ROOT_KEY__", &esc(root_key)).replace("__ROOT_FEN__", &esc(root_fen)),
-        scripts: vec!["/static/atomicdb/conquest-map.js"],
+        main_class: "conquest-main",
+        body: BODY.into(),
+        scripts: vec!["conquest.js"],
     }
 }

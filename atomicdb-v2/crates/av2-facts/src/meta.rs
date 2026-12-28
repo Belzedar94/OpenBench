@@ -223,6 +223,10 @@ pub enum MetaOp {
         /// One of the account's workers stopped (Max, 28-Dec-2026).
         #[serde(default = "yes")]
         workers: bool,
+        /// Only mates of at least this many moves (seaside_cliff,
+        /// 28-Dec-2026); 0 is every one.
+        #[serde(default)]
+        mate_min: u32,
     },
     /// What a requested search changed on its position: the value before and
     /// after from White's side, and the status it left (`UNKNOWN` while
@@ -235,6 +239,9 @@ pub enum MetaOp {
         #[serde(default)]
         after: Option<i32>,
         status: String,
+        /// The mate's length in plies from the position, when it is known.
+        #[serde(default)]
+        mate: Option<u16>,
     },
     /// How many replies "Request N unanalysed" asks for by default
     /// (seaside_cliff, 9-Dec-2026): `None` is all of them (the button's

@@ -1290,6 +1290,7 @@ mod web {
                         batch: p.batch,
                         single: p.single,
                         workers: p.workers,
+                        mate_min: p.mate_min,
                     },
                 },
                 MetaWrite::RequestDefault { account, unanalysed } => {
@@ -1427,8 +1428,10 @@ mod web {
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
         if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
             site = site.with_looks(db.with_file_name("trails").join("look-today.json"));
+            site = site.with_map_days(db.with_file_name("map-days"));
         }
         let site = Arc::new(site);
+        av2_web::conquest::keep_days(site.clone());
         let state = av2_web::server::state_with_writer(site, sessions, writer, &site_root, &origin);
         let _ = SHELL.set(state.clone());
         std::thread::Builder::new()

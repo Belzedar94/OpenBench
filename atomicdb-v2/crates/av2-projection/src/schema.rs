@@ -56,6 +56,11 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
              UPDATE notice_pref SET workers = 0 WHERE NOT (mate OR eval OR batch OR single);",
         )?;
     }
+    let old: bool =
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('notice_pref') WHERE name = 'mate_min')", [], |r| r.get(0))?;
+    if old {
+        c.execute_batch("ALTER TABLE notice_pref ADD COLUMN mate_min INTEGER NOT NULL DEFAULT 0;")?;
+    }
     fill_request_totals(c)
 }
 

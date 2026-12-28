@@ -174,6 +174,12 @@ pub fn parse_pawns(v: &str) -> u32 {
     if p.is_finite() { (p.clamp(0.1, 50.0) * 100.0).round() as u32 } else { 100 }
 }
 
+/// The shortest mate worth a notice, in moves: blank, or anything that is not
+/// a whole number above 1, is every mate.
+pub fn parse_moves(v: &str) -> u32 {
+    v.trim().parse::<u32>().ok().filter(|&n| n > 1).map_or(0, |n| n.min(999))
+}
+
 pub fn render(s: AccountSettings, saved: bool) -> Page {
     let mut names = s.names.clone();
     if !names.iter().any(|n| n == "anonymous") {
@@ -232,8 +238,11 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                 <fieldset class="acct-group" title="About the positions you request. Low-priority requests made through the API never notify">
                     <legend>"Notify me when"</legend>
                     <input type="hidden" name="n_mate" value="0"/>
-                    <label class="acct-check" title="A position you requested is solved: a mate, or a draw"><input type="checkbox" name="n_mate" value="1" checked=s.notices.mate/>
-                        " A mate is found"</label>
+                    <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="A position you requested is solved: a mate, or a draw"><input type="checkbox" name="n_mate" value="1" checked=s.notices.mate/>
+                        " A mate is found, of at least"</label>" "
+                        <input type="number" name="n_mate_min" min="1" max="999" step="1" inputmode="numeric" aria-label="Moves"
+                            title="Shorter mates are not told. Blank is every mate. Draws, and the lines you follow, are always told"
+                            value=Some(s.notices.mate_min).filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default() placeholder="1" style="width:5em"/>" moves"</div>
                     <input type="hidden" name="n_eval" value="0"/>
                     <div class="acct-unanalysed"><label class="acct-check" style="display:inline-flex" title="The eval of a position you requested, before and after the search. The same number of pawns counts for the lines you follow"><input type="checkbox" name="n_eval" value="1" checked=s.notices.eval/>
                         " The eval moves by at least"</label>" "
@@ -316,6 +325,13 @@ mod tests {
         assert_eq!((pawns(100), pawns(120), pawns(50)), ("1".into(), "1.2".into(), "0.5".into()));
         for (v, cp) in [("1", 100), ("1.2", 120), (" 0,5 ", 50), ("0", 10), ("999", 5_000), ("x", 100), ("NaN", 100)] {
             assert_eq!(parse_pawns(v), cp, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_mate_to_tell() {
+        for (v, n) in [("10", 10), (" 7 ", 7), ("", 0), ("1", 0), ("0", 0), ("-3", 0), ("x", 0), ("5000", 999)] {
+            assert_eq!(parse_moves(v), n, "{v}");
         }
     }
 

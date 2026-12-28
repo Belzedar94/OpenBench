@@ -164,7 +164,7 @@ fn a_request_with_then_verify_walks_the_line_after_its_search_lands() {
             .iter()
             .filter_map(|f| match f {
                 av2_facts::Fact::Meta(raw) => match av2_facts::meta::Meta::parse(raw).unwrap().op {
-                    av2_facts::meta::MetaOp::AnalysisNews { task, before, after, status } => Some((task, before, after, status)),
+                    av2_facts::meta::MetaOp::AnalysisNews { task, before, after, status, .. } => Some((task, before, after, status)),
                     _ => None,
                 },
                 _ => None,
