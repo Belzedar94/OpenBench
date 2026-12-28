@@ -21,7 +21,7 @@ page</a>.</p>
   eval.</li>
 <li><a href="/atomicdb/docs/queue/">The queue</a>: one queue shared by
   account, so nobody can crowd everyone else out; your own worker serves your
-  requests first.</li>
+  requests first, unless you choose another order in the settings.</li>
 <li><a href="/atomicdb/docs/contributing/">Contributing</a>: every analysis is
   credited to the account that delivered it.</li>
 <li><a href="/atomicdb/docs/api/">API</a>: query, request and manage your
@@ -54,6 +54,15 @@ page</a>.</p>
 <tr><td>request, worker</td><td>A request asks for an analysis; a worker is a
   volunteer computer that runs it. See <a href="/atomicdb/docs/queue/">The
   queue</a>.</td></tr>
+<tr><td>entropy</td><td>A guess of how many positions the proof still needs,
+  as a power of two: 20 is about a million, and each +1 is twice as
+  many.</td></tr>
+<tr><td>quick look</td><td>After a search with Black to move, the worker
+  gives each reply that the engine did not list 10,000 nodes. It finds short
+  mates almost for free.</td></tr>
+<tr><td>line sweep</td><td>The site walks down a line you choose and requests
+  what is missing on the way, until the line is solved or you stop
+  it.</td></tr>
 <tr><td>ladder, rung</td><td>Asking again buys a deeper search: 64M, then
   128M, then 512M, then 2B.</td></tr>
 </table></div>

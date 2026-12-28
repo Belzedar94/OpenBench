@@ -1138,14 +1138,25 @@ async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, S
     serve(&s, &h, &uri, route, req(&uri, q, vec![]))
 }
 
-async fn map(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
-    fn render(s: &AppState, _: &Req) -> (Page, StatusCode) {
-        let root = s.site.root_key();
-        let fen = s.site.explorer(&root, &[]).map(|e| e.pos.fen).unwrap_or_default();
-        (pages::map::render(&root, &fen), StatusCode::OK)
+async fn map(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
+    fn render(_: &AppState, _: &Req) -> (Page, StatusCode) {
+        (pages::map::render(), StatusCode::OK)
     }
-    let route = Route { kind: PageKind::Map, render, output: Output::Html, policy: Policy::Fresh };
+    // `?play=` is the script's: one page for every line.
+    let uri = Uri::from_static("/atomicdb/map/");
+    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![]))
+}
+
+/// The two plies below a position, for the conquest map: `?play=` names the
+/// line that leads to it.
+async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let mut r = match s.site.conquest(&key, &route_of(&q)) {
+        Some(v) => json_response(StatusCode::OK, v),
+        None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "unknown position"})),
+    };
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=15"));
+    r
 }
 
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
@@ -1653,6 +1664,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
+        .route("/atomicdb/map/{key}/", get(map_data))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
@@ -2051,7 +2063,7 @@ mod tests {
             ("/atomicdb/queue/", "nodes searched in the last hour"),
             ("/atomicdb/contributors/", "lb-medal first"),
             ("/atomicdb/contributors/?since=all", "lb-medal first"),
-            ("/atomicdb/map/", "id=\"conquest-map\""),
+            ("/atomicdb/map/", "id=\"conquest\""),
             ("/atomicdb/", "Other openings"),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
@@ -2238,6 +2250,7 @@ mod tests {
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
+            ("conquest.js", include_str!("../assets/conquest.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =

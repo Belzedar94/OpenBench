@@ -1503,7 +1503,6 @@ pub enum PageKind {
     Roots,
     Queue,
     Contributors,
-    Map,
     Milestones,
     Proofs,
     Campaigns,
@@ -1541,6 +1540,10 @@ pub trait SiteRead: Send + Sync {
     /// The explorer page of `key` reached by `route` (UCI moves from the
     /// start position, v1 `?play=`); `None` when the position is unknown.
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
+    /// The conquest map below a position (`conquest::MapView`).
+    fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
+        None
+    }
     fn roots(&self) -> RootsView;
     fn queue(&self) -> QueueView;
     /// The signed-in account's part of the backlog box.  Default: nothing.
