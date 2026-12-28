@@ -422,26 +422,14 @@ impl Sweeper {
         // Also when this turn fails: the next one waits like any other.
         pace.walked = now;
         let mut w = self.walk_for(s);
-        let mut grew = 0;
         // A Black position without all its replies: they go in the tree
         // first, then the same walk finds them.
-        let mut grow: Vec<u64> = Vec::new();
-        for a in w.asks() {
-            if let Ask::RepliesOf(p) = a
-                && !s.grown.contains(&p)
-            {
-                grow.push(p);
-            }
-        }
-        let more = grow.len() > GROW_TURN;
+        let known: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
         let room = s.cap - s.asked();
-        for p in grow.into_iter().take(GROW_TURN) {
-            if grew >= room {
-                break;
-            }
-            s.grown.push(p);
-            grew += self.add_replies(s, p, now)?;
-        }
+        let mut grown = std::mem::take(&mut s.grown);
+        let opened = open_as_needed(&w.asks(), &known, &mut grown, room, |p| self.add_replies(s, p, now));
+        s.grown = grown;
+        let (grew, more) = opened?;
         if grew > 0 {
             w = self.walk_for(s);
         }
@@ -590,4 +578,62 @@ pub fn spawn(sweeper: Arc<Sweeper>, every: std::time::Duration) -> std::io::Resu
             sweeper.tick();
         }
     })
+}
+
+/// Opens the Black positions among `asks` (`open` says how many replies one
+/// had), in the walk's order and only while the searches met so far do not
+/// fill `room`: what the cap can not pay for stays out of the tree.  At most
+/// [`GROW_TURN`] a turn; `true` when that limit left some closed.
+fn open_as_needed(
+    asks: &[Ask],
+    known: &HashSet<u64>,
+    grown: &mut Vec<u64>,
+    room: usize,
+    mut open: impl FnMut(u64) -> Result<usize, String>,
+) -> Result<(usize, bool), String> {
+    let (mut met, mut grew, mut turns) = (0, 0, 0);
+    for a in asks {
+        if met >= room {
+            break;
+        }
+        match *a {
+            Ask::Position(p) => met += usize::from(!known.contains(&p)),
+            Ask::RepliesOf(p) if grown.contains(&p) => {}
+            Ask::RepliesOf(_) if turns == GROW_TURN => return Ok((grew, true)),
+            Ask::RepliesOf(p) => {
+                turns += 1;
+                grown.push(p);
+                let n = open(p)?;
+                met += n;
+                grew += n;
+            }
+        }
+    }
+    Ok((grew, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_are_opened_only_while_the_cap_can_pay() {
+        let run = |asks: &[Ask], known: &[u64], room| {
+            let (mut grown, mut opened) = (vec![90], Vec::new());
+            let r = open_as_needed(asks, &known.iter().copied().collect(), &mut grown, room, |p| {
+                opened.push(p);
+                Ok(20)
+            });
+            (opened, r.unwrap())
+        };
+        use Ask::{Position as P, RepliesOf as R};
+        // Nothing is opened when the searches before it use the room.
+        assert_eq!(run(&[P(1), P(2), R(3)], &[], 2), (vec![], (0, false)));
+        assert_eq!(run(&[P(1), P(2), R(3), R(4)], &[], 3), (vec![3], (20, false)));
+        // One that was asked for before takes no room; one opened before is not opened again.
+        assert_eq!(run(&[P(1), P(2), R(90), R(3)], &[1, 2], 1), (vec![3], (20, false)));
+        let many: Vec<Ask> = (100..100 + GROW_TURN as u64 + 1).map(R).collect();
+        let (opened, (grew, more)) = run(&many, &[], usize::MAX);
+        assert_eq!((opened.len(), grew, more), (GROW_TURN, 20 * GROW_TURN, true));
+    }
 }

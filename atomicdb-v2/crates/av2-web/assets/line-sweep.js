@@ -115,8 +115,10 @@ window.atomicdbLineSweep = function () {
     try { return JSON.parse(localStorage.getItem(KEPT)) || {}; } catch (e) { return {}; }
   }
 
-  function form(max) {
-    const was = kept();
+  function form(max, before) {
+    // The numbers used last: in this browser, else in the account's last sweep.
+    const last = before && {cap: before.cap, limit: before.limit_cp === null ? '' : String(before.limit_cp / 100)};
+    const was = Object.assign({}, last, kept());
     const limit = el('input', {type: 'text', inputmode: 'decimal', id: 'sweeplimit', autocomplete: 'off',
       placeholder: 'none', value: was.limit || '', input: soon});
     const cap = el('input', {type: 'number', id: 'sweepcap', min: '1', max: max, step: '1',
@@ -188,7 +190,7 @@ window.atomicdbLineSweep = function () {
         timer = setTimeout(fill, 10000);
         return;
       }
-      form(r.data.max_cap).forEach(x => box.append(x));
+      form(r.data.max_cap, r.data.sweeps[0]).forEach(x => box.append(x));
       if (last) { box.append(card(last, fill)); }
     }).catch(() => box.replaceChildren(el('p', {}, 'Network error, try again')));
   }
