@@ -323,7 +323,8 @@ pub(crate) fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, st
             // The count stops at `UNSEEN_CAP`, so the rows count as well.
             let unseen = id.notices.as_ref().map_or(0, |n| n.unseen);
             let bell = id.notices.iter().flat_map(|n| &n.rows).fold(0u64, |a, r| {
-                xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)))
+                let a = xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)));
+                xxhash_rust::xxh3::xxh3_64_with_seed(r.what.as_bytes(), a)
             });
             let pending = id.suggestions_pending.map_or(String::new(), |p| format!("-s{p}"));
             let etag = format!("{}-u{}-n{unseen}-{bell:x}{pending}\"", c.etag.trim_end_matches('"'), u.id);
