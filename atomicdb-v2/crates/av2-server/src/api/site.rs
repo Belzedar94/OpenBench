@@ -624,7 +624,7 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
             200,
             vec![
                 ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
-                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(sweep_json).collect())),
+                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s))).collect())),
             ],
         ));
     }
@@ -662,17 +662,28 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     };
     let route = validated_route_for(st, f.get("route"), key);
     match sweeps.start(&account, key, pos.0, &route, limit, cap) {
-        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s))]),
+        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s)))]),
         Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
     }
 }
 
-fn sweep_json(s: &super::line_sweep::Sweep) -> Json {
+/// Where the sweep starts, in moves: the route the visitor came by, or the
+/// tree's own line.  `''` for the start position.
+fn sweep_line(st: &ApiState, s: &super::line_sweep::Sweep) -> String {
+    if !s.route.is_empty() {
+        return crate::moderation::san_text(&s.route.split(',').map(str::to_string).collect::<Vec<_>>());
+    }
+    let Some((id, ..)) = position(st, &s.key) else { return String::new() };
+    st.svc.reader().read(|g| av2_view::lineage::line_labels(g, id, av2_view::lineage::EXPLORER_LINE_PLIES).0)
+}
+
+fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
     let int = |n: usize| Json::Int(n as i64);
     obj(vec![
         ("id", Json::Int(s.id as i64)),
         ("key", Json::str(s.key.clone())),
         ("route", Json::str(s.route.clone())),
+        ("line", Json::str(line)),
         ("limit_cp", s.limit.map_or(Json::Null, |l| Json::Int(l.into()))),
         ("cap", int(s.cap)),
         ("state", Json::str(s.state.clone())),

@@ -984,6 +984,15 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     assert_eq!(t.tasks_of("ana").len(), 0, "a stopped sweep asks for nothing");
     let mine = body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))));
     assert_eq!((mine["sweeps"].as_array().unwrap().len(), mine["sweeps"][0]["state"].as_str()), (1, Some("stopped")));
+    // The list says where each one starts, with or without the visitor's route.
+    let deep = t.walk(&["g1f3", "f7f6", "e2e3"]);
+    for route in ["g1f3,f7f6,e2e3", ""] {
+        let path = format!("/atomicdb/line-sweep/{deep}/");
+        let r = t.send(&post(&path, &[("action", "start"), ("cap", "5"), ("route", route)], Some("ana-session")));
+        let s = body(&r)["sweep"].clone();
+        assert_eq!(s["line"].as_str().map(|l| l.replace('\u{a0}', " ")).as_deref(), Some("1. Nf3 f6 2. e3"), "{route:?}");
+        t.send(&post(&path, &[("action", "stop"), ("sweep", &s["id"].to_string())], Some("ana-session")));
+    }
 }
 
 /// It asks for the position, then for every Black reply when the result is

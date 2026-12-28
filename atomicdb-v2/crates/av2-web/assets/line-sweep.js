@@ -50,7 +50,7 @@ window.atomicdbLineSweep = function () {
   function state(s) {
     if (s.state === 'finished') { return 'Finished: nothing is missing any more'; }
     if (s.state === 'solved') { return 'Finished: the position is solved'; }
-    if (s.state === 'stopped') { return 'Stopped'; }
+    if (s.state === 'stopped') { return s.open ? 'Stopped. What it asked for stays in your queue' : 'Stopped'; }
     if (s.state === 'cap') { return 'Finished: every request was used'; }
     if (s.queue_full) { return 'Your queue is full. It goes on when there is room'; }
     if (s.asked >= s.cap) { return 'Every request is out. Waiting for the last results'; }
@@ -65,11 +65,12 @@ window.atomicdbLineSweep = function () {
     }}, 'Stop') : null;
     const at = document.getElementById('sweepbox');
     const link = at && at.dataset.key === s.key ? null
-      : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, 'Open position');
+      : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, s.line || 'Start position');
     const what = s.limit_cp === null ? 'Main line only' : 'Main line and Black replies below ' + pawns(s.limit_cp);
     const count = (n, text) => el('span', {}, [el('strong', {}, number(n)), text]);
     return el('div', {class: running ? 'sweep on' : 'sweep'}, [
-      el('p', {class: 'sweep-what'}, [what, link ? ' \u00b7 ' : null, link]),
+      link ? el('p', {class: 'sweep-where'}, link) : null,
+      el('p', {class: 'sweep-what'}, what),
       el('progress', {max: s.cap, value: s.asked, 'aria-label': 'Requests used'}),
       el('p', {class: 'sweep-nums'}, [
         count(s.asked, ' of ' + many(s.cap, 'request', 'requests') + ' used'),
@@ -168,7 +169,7 @@ window.atomicdbLineSweep = function () {
       el('p', {class: 'sweep-lede'},
         'Follows the best line from here and asks for every Black reply nobody has searched. It goes on as results come in.'),
       el('div', {class: 'sweep-form'}, [
-        el('label', {for: 'sweeplimit'}, ['Also follow Black replies below', limit]),
+        el('label', {for: 'sweeplimit'}, ['Also follow Black replies with an eval below', limit]),
         el('label', {for: 'sweepcap'}, ['Most requests', cap])]),
       says,
       el('p', {class: 'sweep-foot'}, go),
