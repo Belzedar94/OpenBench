@@ -3,6 +3,7 @@
 //! (seaside_cliff and Max, 27-Dec-2026: the old page was v1's list of the
 //! last 50 events, about a minute of work).
 
+use super::line_row::{Line, line_row};
 use super::{Page, html, root_chart};
 use crate::format::verdict_mate;
 use crate::pages::shell::Meta;
@@ -57,15 +58,30 @@ fn result(status: Option<Status>) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
+/// How it ended, and in how many moves.
+fn verdict(r: &RootRow) -> (String, &'static str) {
     let (words, css) = result(r.status);
-    let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
-    let line = r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone());
-    let href = if r.route.is_empty() || r.route.len() > super::roots::PLAY_LINK_MAX_PLIES {
-        format!("/atomicdb/explore/{}/", r.key)
-    } else {
-        format!("/atomicdb/explore/{}/?play={}", r.key, r.route.join(","))
+    (r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m))), css)
+}
+
+/// A solved opening of the milestones page.
+fn solved_row(r: &RootRow) -> AnyView {
+    let (verdict, css) = verdict(r);
+    let line =
+        Line { href: super::roots::url(r), name: r.label.clone(), moves: super::roots::moves(r), fen: r.fen.clone(), ..Default::default() };
+    let under = view! {
+        <p class="line-facts">
+            <span class=format!("line-result {css}")>{verdict}</span>
+            {r.solved_at.map(|t| view! { <span>{day(t)}</span> })}
+        </p>
     };
+    line_row(line, None, None, under.into_any())
+}
+
+/// A solved opening of the home page.
+pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
+    let (verdict, css) = verdict(r);
+    let (href, line) = (super::roots::url(r), super::roots::moves(r));
     view! {
         <li><a class="solved-card" href=href title=line>
             {r.fen.as_deref().map(mini_board)}
@@ -83,7 +99,7 @@ const SHORT_MATE: u32 = 19;
 fn cards(solved: &[RootRow]) -> impl IntoView + use<> {
     let (short, long): (Vec<&RootRow>, Vec<&RootRow>) = solved.iter().partition(|r| r.mate.is_some_and(|m| m < SHORT_MATE));
     let all = long.is_empty();
-    let list = |rows: &[&RootRow]| view! { <ul class="solved-cards">{rows.iter().map(|r| card(r)).collect_view()}</ul> };
+    let list = |rows: &[&RootRow]| view! { <ul class="line-rows two">{rows.iter().map(|r| solved_row(r)).collect_view()}</ul> };
     let n = short.len();
     view! {
         {(!all).then(|| list(&long))}

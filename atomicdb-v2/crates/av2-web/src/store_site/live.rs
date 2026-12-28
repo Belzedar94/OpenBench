@@ -867,7 +867,7 @@ impl RootsInputs {
         // replies Black's best first.
         let first = av2_view::roots::first_table();
         let value = |k: &str| records.get(k).and_then(|r| r.value);
-        let positions: Vec<RootRow> = av2_view::roots::order_first_table(&first, &value)
+        let mut positions: Vec<RootRow> = av2_view::roots::order_first_table(&first, &value)
             .into_iter()
             .map(|w| row(&w.key, w.label.clone(), w.kind, &w.line, &w.line_san))
             .collect();
@@ -947,10 +947,10 @@ impl RootsInputs {
             r.under_review = Some(flags.iter().any(|f| f.key == r.key && f.name == r.label));
         }
         openings.sort_by_cached_key(|r| (r.label.to_lowercase(), r.line_san.clone()));
-        // The milestones page shows the solved ones with a board and the day they were first solved.
+        // Every row has a board; the milestones page also shows the day a solved one was first solved.
         let solved = |r: &RootRow| r.status.is_some_and(Status::is_closed);
         self.reader.read(|v| {
-            for r in openings.iter_mut().filter(|r| solved(r)) {
+            for r in positions.iter_mut().chain(openings.iter_mut()) {
                 r.fen = StoreSite::lookup(v, &r.key).and_then(|id| v.fen(id));
             }
         });

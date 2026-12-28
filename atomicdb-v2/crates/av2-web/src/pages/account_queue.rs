@@ -3,6 +3,7 @@
 //! served.  Not yet: the backlog subscriptions block of the account's own
 //! page (`{% backlog_subscriptions %}`).
 
+use super::line_row::{Line, bar, line_row};
 use super::{Page, html};
 use crate::format::{last_moves, moves, thousands, unbroken};
 use crate::pages::shell::Meta;
@@ -72,17 +73,11 @@ fn from_the_difference(rows: &mut [QueueItem], batch: &QueueBatch) {
 
 /// One batch: what it is, how far it is, its two buttons and its waiting
 /// requests (Max, 27-Dec-2026).
-fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> impl IntoView + use<> {
+fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> AnyView {
     let total = b.done + b.running + b.waiting;
     let percent = 100.0 * b.done as f64 / total.max(1) as f64;
-    let line = unbroken(&last_moves(&b.full, 6));
-    let counts = format!(
-        "{} of {} done \u{b7} {} running \u{b7} {} waiting",
-        thousands(b.done),
-        thousands(total),
-        thousands(b.running),
-        thousands(b.waiting)
-    );
+    let name = if b.opening.is_empty() { unbroken(&last_moves(&b.full, 6)) } else { b.opening.clone() };
+    let counts = format!("{} running \u{b7} {} waiting \u{b7} asked {}", thousands(b.running), thousands(b.waiting), b.when);
     let mut mine: Vec<QueueItem> = rows.iter().filter(|r| r.batch == b.id).cloned().collect();
     from_the_difference(&mut mine, b);
     let more = b.waiting.saturating_sub(mine.len() as u64);
@@ -112,21 +107,19 @@ fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> impl IntoView + use<
             </details>
         }
     });
-    view! {
-        <li class="batch">
-            <div class="batch-head">
-                <a href=format!("/atomicdb/explore/{}/{}", b.key, play_query(&b.play)) title=b.full.clone()>
-                    {(!b.opening.is_empty()).then(|| view! { <strong>{b.opening.clone()}</strong>" " })}{line}
-                </a>
-                <span class="dim">{format!("asked {}", b.when)}</span>
-            </div>
-            <div class="batch-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=format!("{percent:.0}")>
-                <span style=format!("width:{percent:.1}%")></span>
-            </div>
-            <div class="batch-foot"><span>{counts}</span>{buttons}</div>
-            {list}
-        </li>
-    }
+    let line = Line {
+        href: format!("/atomicdb/explore/{}/{}", b.key, play_query(&b.play)),
+        name,
+        moves: b.full.clone(),
+        fen: b.fen.clone(),
+        ..Default::default()
+    };
+    let under = view! {
+        {bar(percent, "Requests done", thousands(b.done), format!(" of {} done", thousands(total)))}
+        <p class="line-facts"><span>{counts}</span></p>
+        {list}
+    };
+    line_row(line, None, buttons.map(|v| v.into_any()), under.into_any())
 }
 
 /// The page.  `receipt`: the account itself looks at it, and what it just
@@ -160,7 +153,7 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
             let batches = (!batches.is_empty()).then(|| {
                 view! {
                     <h3 class="contrib-sub">"Batches"</h3>
-                    <ul class="batches">{batches.iter().map(|b| batch(b, &q.pending, &back)).collect_view()}</ul>
+                    <ul class="line-rows">{batches.iter().map(|b| batch(b, &q.pending, &back)).collect_view()}</ul>
                 }
             });
             let receipt = receipt.clone().map(|text| view! { <div class="queue-receipt">{text}</div> });

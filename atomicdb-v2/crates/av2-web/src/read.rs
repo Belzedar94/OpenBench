@@ -416,10 +416,10 @@ pub struct RootRow {
     pub votes_down: Option<u32>,
     #[serde(default)]
     pub under_review: Option<bool>,
-    /// Of a solved opening: the position, for the small board, and when it
-    /// was solved (unix seconds).
+    /// The position, for the small board.
     #[serde(default)]
     pub fen: Option<String>,
+    /// When a solved opening was solved (unix seconds).
     #[serde(default)]
     pub solved_at: Option<i64>,
 }
@@ -571,6 +571,9 @@ pub struct QueueBatch {
     pub done: u64,
     pub running: u64,
     pub waiting: u64,
+    /// The position, for the small board.
+    #[serde(default)]
+    pub fen: Option<String>,
     /// Already worded (`5 minutes ago`).
     pub when: String,
 }

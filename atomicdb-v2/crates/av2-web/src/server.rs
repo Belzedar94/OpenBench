@@ -2410,7 +2410,7 @@ mod tests {
         // The page: the buttons for the account only.
         let mine = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[("cookie", "sessionid=mod")]).await).await;
         assert!(mine.contains("Moved 3 requests to the front of your queue.") && mine.contains("Move to front"), "{mine}");
-        assert!(mine.contains("15 of 38 done"), "{mine}");
+        assert!(mine.contains("<strong>15</strong> of 38 done"), "{mine}");
         let other = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[]).await).await;
         assert!(!other.contains("Move to front") && !other.contains("Moved 3"), "{other}");
     }

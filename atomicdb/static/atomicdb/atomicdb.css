@@ -841,44 +841,18 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .worker-copy:hover { border-color: var(--accent); }
 
 /* The openings: the tiny graph of a row and its last 7 days. */
-.week-cell { white-space: nowrap; }
 .row-graph { vertical-align: middle; }
 .row-graph path { fill: none; stroke: var(--ink-muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.week-cell .up { color: var(--accent); }
 
 /* The solved openings with a short mate. */
 .solved-short { margin-top: 1rem; }
-.solved-short > summary { color: var(--accent); cursor: pointer; }
-.solved-short > .solved-cards { margin-top: .8rem; }
+.solved-short > .line-rows { margin-top: .8rem; }
 
-/* The account's own queue, by batch. */
-.batches { margin: 0 0 1.2rem; padding: 0; list-style: none; }
-.batch { padding: .65rem .8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
-.batch + .batch { margin-top: .6rem; }
-.batch-head, .batch-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; font-size: .9rem; }
-.batch-head .dim { font-size: .8rem; }
-.batch-bar { height: 7px; margin: .5rem 0; border-radius: 4px; background: var(--border); overflow: hidden; }
-.batch-bar span { display: block; height: 100%; background: var(--accent); }
-.batch-foot > span { flex: 1; color: var(--ink-muted); font-size: .85rem; }
-.batch-foot form { margin: 0; }
-.batch-foot .reqbtn { padding: .2rem .6rem; font-size: .8rem; }
-.batch-foot .queue-clear { margin: 0; font-size: .8rem; }
-.batch-foot .queue-clear form { margin-top: .35rem; }
-.batch-list { margin-top: .4rem; font-size: .85rem; }
-.batch-list summary { color: var(--accent); cursor: pointer; }
-
-/* Follow a position: the button next to its opening, and the cards. */
+/* Follow a position: the button next to its opening, and the page. */
 .name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
 .follow { margin: 0 0 .35rem; }
 .follow .reqbtn { padding: .12rem .55rem; font-size: .8rem; }
 .follow .reqbtn.on { border-color: var(--accent); color: var(--accent); }
-.follow-card { display: flex; flex-direction: column; gap: .4rem; }
-.follow-card .solved-card { height: auto; flex: 1; }
-.follow-card form { margin: 0; }
-.follow-card .reqbtn { width: 100%; padding: .25rem; font-size: .8rem; }
-.follow-line { font-size: .8rem; }
-.solved-result.open { font-weight: 600; }
-.solved-result.open::before { content: none; }
 
 /* Settings: a cog at the end of the identity zone, just left of the theme
    switch, with a panel that hangs from it like the bell's. Hidden without
@@ -2348,90 +2322,95 @@ h2 {
   color: var(--ink);
 }
 
-/* Campanas de exploracion: la activa arriba, con su progreso, y el buzon de
-   propuestas mas abajo.  La tarjeta toma prestada la lamina de .opening-card
-   porque es la otra cosa de la casa que dice "esto es lo importante de esta
-   pagina", y asi las dos se leen como la misma familia en claro y en oscuro. */
-.campaign-card {
-  margin: 0 0 1.1rem;
-  padding: .8rem .95rem;
-  border: 1px solid var(--opening-border);
-  border-radius: 10px;
-  background: var(--surface-1);
-}
+/* The one row of every list of lines: campaigns, followed lines, milestones,
+   queue batches and openings (Max, 28-Dec-2026). */
+.line-rows { display: grid; gap: .6rem; margin: 0 0 1.4rem; padding: 0; list-style: none; }
+.line-rows.two { grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); }
 
-.campaign-cards {
+.line-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: .9rem;
-  margin: 0 0 1.1rem;
-}
-.campaign-cards .campaign-card { margin: 0; }
-.campaign-cards .campaign-foot { margin-top: auto; padding-top: .6rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .9rem; font-size: .82rem; }
-
-.campaign-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: .4rem .8rem;
-}
-.campaign-tag {
-  flex: none;
-  padding: .16rem .55rem;
+  grid-template: "board main side" auto "board under under" 1fr / 5.6rem minmax(0, 1fr) auto;
+  gap: .5rem 1rem;
+  padding: .7rem;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--surface-1);
-  color: var(--hot);
-  font-size: .76rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.campaign-tag.running { color: var(--won); }
-.campaign-tag.running::before {
-  content: "";
-  display: inline-block;
-  width: .45rem;
-  height: .45rem;
-  margin-right: .35rem;
-  border-radius: 50%;
-  background: currentColor;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 7.1rem;
 }
 
-.campaign-card .campaign-title {
-  margin: 0 0 .5rem;
-  overflow-wrap: anywhere;
-  font-size: 1.12rem;
-  line-height: 1.3;
-}
+.line-row[hidden] { display: none; }
+.line-row.reply { margin-left: 1.8rem; }
+.line-row p { margin: 0; }
+.line-board { grid-area: board; }
+.line-board .mini-board { margin: 0; }
+.line-main { grid-area: main; min-width: 0; }
+.line-top { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .7rem; }
+.line-name { color: var(--ink-strong); font-size: 1.02rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 
-/* La linea real debajo del titulo elegido: subtitulo, no titular. Solo
-   aparece cuando dice algo que el titulo no dice ya. */
-.campaign-line {
-  margin: -.3rem 0 .1rem;
-  overflow-wrap: anywhere;
-  font-size: .84rem;
-}
-
-.campaign-bar {
+.line-moves {
+  display: -webkit-box;
   overflow: hidden;
-  flex: 1 1 5rem;
-  height: .5rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
+  color: var(--ink-muted);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
-.campaign-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--won);
+.line-side { grid-area: side; display: flex; flex-wrap: wrap; align-items: center; align-self: start; justify-content: flex-end; gap: .4rem .6rem; }
+.line-side form { margin: 0; }
+.line-side .queue-clear { margin: 0; font-size: .85rem; }
+.line-side .queue-clear form { margin-top: .35rem; }
+.line-votes { color: var(--ink-muted); font-size: .88rem; }
+.line-vote { font-variant-numeric: tabular-nums; }
+.line-vote b { margin-left: .5rem; color: var(--ink-strong); }
+.line-value { color: var(--ink-strong); font-size: 1.02rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.line-under { grid-area: under; min-width: 0; }
+.line-progress { display: flex; align-items: center; gap: .8rem; }
+.line-bar { flex: 1; height: .5rem; overflow: hidden; border-radius: 999px; background: var(--border); }
+.line-bar span { display: block; height: 100%; border-radius: 999px; background: var(--won); }
+.line-share { flex: none; min-width: 6rem; color: var(--ink-muted); font-size: .85rem; text-align: right; font-variant-numeric: tabular-nums; }
+.line-share strong { color: var(--ink-strong); }
+.line-facts { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem 1.2rem; color: var(--ink-muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.line-facts strong { color: var(--ink); font-weight: 600; }
+.line-progress + .line-facts { margin-top: .3rem; }
+.line-under details { margin-top: .4rem; font-size: .85rem; }
+.line-row .line-under summary,
+.line-row .line-side summary,
+.solved-short > summary { color: var(--ink); cursor: pointer; }
+
+.line-result { color: var(--ink-strong); font-weight: 600; }
+
+.line-result:is(.won, .lost, .draw)::before,
+.line-tag.running::before {
+  display: inline-block;
+  width: .55rem;
+  height: .55rem;
+  margin-right: .4rem;
+  border-radius: 50%;
+  background: var(--draw);
+  content: "";
 }
 
-.campaign-by {
-  margin: .45rem 0 0;
-  font-size: .78rem;
+.line-result.won::before,
+.line-tag.running::before { background: var(--won); }
+.line-result.lost::before { background: var(--lost); }
+.campaign-cards ~ h3 { margin: 0 0 .5rem; }
+.line-tag { padding: .1rem .55rem; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--ink); font-size: .76rem; font-weight: 600; white-space: nowrap; }
+
+@media (max-width: 560px) {
+  .line-row { grid-template: "board main" auto "under under" auto "side side" auto / 5rem minmax(0, 1fr); }
+  .line-row.reply { margin-left: .9rem; }
+  .line-side { justify-content: flex-start; }
 }
+
+/* A name in a list is white; green is for progress and wins. */
+.qline { color: var(--ink-strong); }
+.lb-table td a,
+.notif-link b,
+.solved-group li a { color: var(--ink-strong); font-weight: 600; }
 
 /* The "?" beside a heading, and a page's own sections (27-Dec-2026). */
 .with-help {
@@ -2514,54 +2493,6 @@ h2 {
   margin: 0 0 .9rem;
   color: var(--accent);
   font-size: .88rem;
-}
-
-.campaign-progress { display: flex; align-items: center; gap: .7rem; min-width: 0; }
-.campaign-pct { flex: none; color: var(--ink-muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
-.campaign-pct strong { color: var(--ink-strong); }
-
-.campaign-list { margin: 0; padding: 0; list-style: none; }
-
-/* Max, 28-Dec-2026: board, name, bar, votes, button; the rest on hover. */
-.campaign-row {
-  display: grid;
-  grid-template-columns: 3.4rem minmax(0, 1fr) minmax(0, 17rem) 4.6rem auto;
-  align-items: center;
-  gap: .4rem 1rem;
-  padding: .55rem .2rem;
-  border-bottom: 1px solid var(--border);
-}
-.campaign-row .mini-board { margin: 0; }
-.campaign-row .campaign-name { grid-column: 2; overflow-wrap: anywhere; }
-.campaign-row .campaign-progress { grid-column: 3; }
-.campaign-row .campaign-bar + .campaign-pct { min-width: 6rem; }
-.campaign-cards ~ .page-tabs { margin-top: .5rem; }
-.campaign-row .campaign-votes { grid-column: 4; color: var(--ink-muted); font-size: .88rem; text-align: right; font-variant-numeric: tabular-nums; }
-
-.campaign-cards .campaign-card { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; column-gap: 1rem; }
-.campaign-cards .campaign-card > * { grid-column: 2; }
-.campaign-cards .mini-board { grid-column: 1; grid-row: 1 / span 5; align-self: start; margin: 0; }
-.campaign-cards .campaign-progress { margin-top: .5rem; }
-
-@media (max-width: 700px) {
-  .campaign-row { grid-template-columns: 3.4rem minmax(0, 1fr) auto; }
-  .campaign-row .mini-board { grid-row: 1 / span 2; align-self: start; }
-  .campaign-row .campaign-progress { grid-column: 2; }
-  .campaign-row .campaign-votes { grid-column: 3; grid-row: 1; }
-  .campaign-row .campaign-actions { grid-column: 3; grid-row: 2; justify-content: flex-end; }
-}
-
-/* Cada boton es su propio formulario (un POST, una accion): sin flex se
-   apilarian, porque un <form> es un bloque. */
-.campaign-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .4rem;
-  margin-top: .55rem;
-}
-
-.campaign-row .campaign-actions {
-  margin-top: 0;
 }
 
 /* Con sesion iniciada la caja no ofrece campo de firma: dice el nombre con

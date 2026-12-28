@@ -15,6 +15,7 @@ pub mod explore;
 pub mod feeds;
 pub mod fun;
 pub mod home;
+mod line_row;
 pub mod lite;
 pub mod map;
 pub mod milestones;

@@ -529,11 +529,12 @@ impl SiteRead for FixtureSite {
             for (i, r) in q.pending.iter_mut().enumerate().take(5) {
                 r.batch = [7, 7, 7, 8, 8][i];
             }
-            let one = |id, opening: &str, full: &str, (done, running, waiting), when: &str| QueueBatch {
+            let one = |id, opening: &str, (full, fen): (&str, &str), (done, running, waiting), when: &str| QueueBatch {
                 id,
                 key: self.root.clone(),
                 opening: opening.into(),
                 full: full.into(),
+                fen: Some(fen.into()),
                 done,
                 running,
                 waiting,
@@ -541,8 +542,20 @@ impl SiteRead for FixtureSite {
                 ..Default::default()
             };
             q.batches = vec![
-                one(7, "Zukertort Opening", "1. Nf3 f6 2. e3 d5", (15, 3, 20), "12\u{a0}minutes ago"),
-                one(8, "King's Knight Opening", "1. Nf3 e5", (2, 1, 9), "1\u{a0}hour ago"),
+                one(
+                    7,
+                    "Zukertort Opening",
+                    ("1. Nf3 f6 2. e3 d5", "rnbqkbnr/ppp1p1pp/5p2/3p4/8/4PN2/PPPP1PPP/RNBQKB1R w KQkq - 0 3"),
+                    (15, 3, 20),
+                    "12\u{a0}minutes ago",
+                ),
+                one(
+                    8,
+                    "King's Knight Opening",
+                    ("1. Nf3 e5", "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2"),
+                    (2, 1, 9),
+                    "1\u{a0}hour ago",
+                ),
             ];
         }
         Some(q)
