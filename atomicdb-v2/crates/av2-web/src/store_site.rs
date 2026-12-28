@@ -273,6 +273,8 @@ struct Raw {
     /// What holds its value (BKD-4.4), and its moves', by UCI.
     held: Option<crate::read::Held>,
     limit: Option<crate::read::Limit>,
+    /// Its own search is the old net's, and its evals count divided.
+    divided: Option<i32>,
     held_moves: std::collections::HashMap<String, crate::read::Held>,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
@@ -767,6 +769,7 @@ impl StoreSite {
                 fen: v.fen(id)?,
                 core,
                 limit: limit_of(&core, analysis.as_deref()).map(|l| crate::read::Limit { cp: v.of_search(id, l.cp as i16).into(), ..l }),
+                divided: (v.of_search(id, 6_000) != 6_000).then(|| self.reader.old_counts()),
                 analysis,
                 won_line: (!ext.won_line.is_none()).then(|| v.blob(ext.won_line)).flatten(),
                 ext,
@@ -1249,7 +1252,7 @@ fn analysis_lines(blob: &[u8]) -> Vec<RawLine> {
         .iter()
         .filter_map(|l| {
             let raw = l.get("raw").and_then(|r| r.as_str())?.to_string();
-            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false), net: None })
+            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false), net: None, divided: None })
         })
         .collect()
 }
@@ -1405,6 +1408,7 @@ impl SiteRead for StoreSite {
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
         let mut analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
+        analysis.iter_mut().filter(|l| !l.prior).for_each(|l| l.divided = raw.divided);
         if !analysis.is_empty()
             && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(key).ok())
         {

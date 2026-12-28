@@ -10,11 +10,8 @@
 //! change.
 
 use av2_model::Core;
-use av2_model::record::{F_NEW_NET, NO_CP};
-
-/// The largest plain eval (`av2_rules::bands::PLAIN_MAX`); above it are the
-/// tablebase and mate bands.
-const PLAIN_MAX: i16 = 8_999;
+pub use av2_model::nets::counts;
+use av2_model::record::F_NEW_NET;
 
 pub struct OldNet {
     percent: i32,
@@ -46,33 +43,9 @@ impl OldNet {
     }
 }
 
-/// What an old eval counts as, rounded to the nearest.  `percent` 120: an old
-/// +12.00 counts as +10.00; 100: as itself.
-#[inline]
-pub fn counts(percent: i32, v: i16) -> i16 {
-    if v == NO_CP || v.unsigned_abs() > PLAIN_MAX as u16 {
-        return v;
-    }
-    let x = i32::from(v) * 100;
-    ((x + x.signum() * percent / 2) / percent) as i16
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_plain_evals_are_divided() {
-        for (v, now) in
-            [(1300, 1083), (-1300, -1083), (1200, 1000), (0, 0), (1, 1), (8_999, 7_499), (9_000, 9_000), (9_990, 9_990), (-9_990, -9_990)]
-        {
-            assert_eq!(counts(120, v), now, "{v}");
-        }
-        assert_eq!(counts(120, NO_CP), NO_CP);
-        assert_eq!(counts(100, 1_234), 1_234);
-        // Never another order.
-        assert!((-8_999..8_999).all(|v| counts(120, v) <= counts(120, v + 1)));
-    }
 
     #[test]
     fn a_position_is_old_until_the_new_net_searches_it() {

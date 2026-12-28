@@ -125,7 +125,9 @@ result whose distance was not kept); 9501 to 9999 an engine mate, 10000
 minus the moves to mate; 10000 proven. Higher always means better for the
 side it favours. The raw engine line, in <code>analysis</code>, still shows
 the score the engine printed (a tablebase win there is 20000 minus the
-plies).</p>
+plies). A plain engine eval that only the net we used until 27 December
+2026 gave counts divided by 1.2 in every field except <code>analysis</code>, which
+keeps the engine's own numbers (<a href="/atomicdb/docs/backing/#old-net">why</a>).</p>
 <div class="docs-table-wrap"><table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td><code>status</code>, <code>closure</code></td><td>The verdict and

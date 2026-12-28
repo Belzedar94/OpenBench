@@ -15,10 +15,13 @@ pub fn net_of_pass(nodes: u64, searches: &[(u64, String)]) -> Option<&'static st
     may_be.all(|net| net == Some(first)).then_some(first)
 }
 
-/// The line that names a net above its raw output.
-pub fn heading(net: &str) -> String {
-    let age = if net == NEWEST { "new" } else { "old" };
-    format!("# {age} net (Atomic-Stockfish + {net})")
+/// The line that names a net above its raw output; `divided`: 120 when its
+/// evals count divided by 1.2.
+pub fn heading(net: Option<&str>, divided: Option<i32>) -> Option<String> {
+    let age = if net == Some(NEWEST) { "new" } else { "old" };
+    let named = net.map(|n| format!(" (Atomic-Stockfish + {n})")).unwrap_or_default();
+    let counts = divided.map(|p| format!(", its evals count divided by {}", f64::from(p) / 100.0)).unwrap_or_default();
+    (net.is_some() || divided.is_some()).then(|| format!("# {age} net{named}{counts}"))
 }
 
 /// The node count of a raw `info` line.
@@ -61,8 +64,11 @@ mod tests {
 
     #[test]
     fn the_heading_and_the_nodes() {
-        assert_eq!(heading(NEWEST), "# new net (Atomic-Stockfish + atomic-a3e16ec61fc6.nnue)");
-        assert_eq!(heading(FT5), "# old net (Atomic-Stockfish + atomic-ft5-0p8B.nnue)");
+        let says = |net, divided| heading(net, divided).unwrap_or_default();
+        assert_eq!(says(Some(NEWEST), None), "# new net (Atomic-Stockfish + atomic-a3e16ec61fc6.nnue)");
+        assert_eq!(says(Some(FT5), None), "# old net (Atomic-Stockfish + atomic-ft5-0p8B.nnue)");
+        assert_eq!(says(Some(FT5), Some(120)), "# old net (Atomic-Stockfish + atomic-ft5-0p8B.nnue), its evals count divided by 1.2");
+        assert_eq!((says(None, Some(120)), heading(None, None)), ("# old net, its evals count divided by 1.2".into(), None));
         assert_eq!(nodes_of("info depth 30 score cp -1080 nodes 128000311 nps 1447607 pv a8a2"), Some(128_000_311));
         assert_eq!(nodes_of("info depth 30"), None);
     }

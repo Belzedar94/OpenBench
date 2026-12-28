@@ -1458,6 +1458,12 @@ impl Reader {
         self
     }
 
+    /// What an eval that only the old net gave counts as for this reader
+    /// (`old_net`): 120, divided by 1.2; 100, as itself.
+    pub fn old_counts(&self) -> i32 {
+        self.shown.as_ref().map_or(100, |s| s.old_counts())
+    }
+
     /// Run `f` on a consistent snapshot of the committed graph.  `f` may run
     /// more than once (if a batch was applied meanwhile) and must not have
     /// side effects other than building its result.  Keep `f` short: one

@@ -358,7 +358,11 @@ impl SiteRead for FixtureSite {
             visits: p.visits,
             nodes_invested: p.nodes,
             time_invested: p.seconds.unwrap_or(0.0),
-            analysis: p.analysis.iter().map(|l| RawLine { raw: l.raw.clone(), prior: l.prior, net: l.net.clone() }).collect(),
+            analysis: p
+                .analysis
+                .iter()
+                .map(|l| RawLine { raw: l.raw.clone(), prior: l.prior, net: l.net.clone(), divided: None })
+                .collect(),
             moves_summary: summary.join(" \u{b7} "),
         };
         // The route counts only if it leads here from the start position.

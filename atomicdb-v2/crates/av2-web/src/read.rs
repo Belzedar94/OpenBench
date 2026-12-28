@@ -101,6 +101,17 @@ pub struct RawLine {
     /// The net the pass ran with, when it is known (`crate::nets`).
     #[serde(default)]
     pub net: Option<String>,
+    /// 120: its evals count divided by 1.2 here (`av2_store::old_net`).
+    #[serde(default)]
+    pub divided: Option<i32>,
+}
+
+impl RawLine {
+    /// What a number of this line counts as.
+    pub fn counts(&self, v: i64) -> i64 {
+        let v16 = i16::try_from(v).ok().zip(self.divided);
+        v16.map_or(v, |(v, p)| av2_model::nets::counts(p, v).into())
+    }
 }
 
 /// The position a page is about (v1 `explore` context, `pos` and the
