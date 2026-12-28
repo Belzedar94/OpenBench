@@ -33,17 +33,24 @@ fn at(v: &View, id: PosId, e: Option<Entry>) -> (Option<i32>, Move) {
     }
 }
 
-fn line(v: &View, mut id: PosId, plies: usize, entry: &dyn Fn(PosId) -> Option<Entry>) -> String {
+/// The best line, and who gave the eval at its end.
+fn line(v: &View, mut id: PosId, plies: usize, old: &OldNet, entry: &dyn Fn(PosId) -> Option<Entry>) -> String {
     let (mut out, mut kids) = (Vec::new(), Vec::new());
-    for _ in 0..plies {
+    for _ in 0..200 {
         let (_, mv) = at(v, id, entry(id));
         kids.clear();
         v.children(id, &mut kids);
         let Some(e) = kids.iter().find(|e| !mv.is_none() && e.mv == mv) else { break };
         out.push(mv.to_uci());
+        if v.ext(e.child).is_none_or(|x| x.nodes_invested == 0) && v.core(e.child).is_open() {
+            break; // the eval is of the search above
+        }
         id = e.child;
     }
-    out.join(" ")
+    let who = if old.is_old(id.0, &v.stored(id)) { "old" } else { "new" };
+    let n = out.len();
+    out.truncate(plies);
+    format!("{} ({n} plies, {who} net)", out.join(" "))
 }
 
 fn main() {
@@ -63,6 +70,39 @@ fn main() {
         }
     }
     println!("new net: {n} positions, {kept} of them keep a longer old search; {}s", t.elapsed().as_secs());
+    // Evals of an older search kept on moves that the last one does not name.
+    let mut left = [0u64; 5];
+    for l in text.lines().step_by(20) {
+        let Some(id) = l.split_whitespace().next().and_then(|x| x.parse().ok()).map(PosId) else { continue };
+        let c = plain.stored(id);
+        if !c.is_open() || !plain.claims_on_edges() {
+            continue;
+        }
+        left[0] += 1;
+        let lines: Vec<serde_json::Value> =
+            plain.ext(id).and_then(|x| plain.blob(x.analysis)).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let named = |m: Move| lines.iter().any(|l| l["move"].as_str().is_some_and(|s| s == m.to_uci()));
+        let (mut claims, mut kids) = (Vec::new(), Vec::new());
+        plain.claims(id, &mut claims);
+        plain.children(id, &mut kids);
+        let black = c.black_to_move();
+        let val = shown.get(id.0).map(|e| e.eval);
+        let (mut any, mut leads) = (false, false);
+        for k in claims.iter().filter(|k| !named(k.mv)) {
+            let Some(e) = kids.iter().find(|e| e.mv == k.mv) else { continue };
+            if !plain.stored(e.child).is_open() || plain.ext(e.child).is_some_and(|x| x.nodes_invested > 0) {
+                continue;
+            }
+            any = true;
+            leads |= val.is_some_and(|v| if black { k.eval_cp <= v } else { k.eval_cp >= v });
+        }
+        left[1 + usize::from(black)] += u64::from(any);
+        left[3 + usize::from(black)] += u64::from(leads);
+    }
+    println!(
+        "of {} open positions the new net searched: evals left from an older search in {} (White) + {} (Black); they give the eval in {} + {}",
+        left[0], left[1], left[2], left[3], left[4]
+    );
     let v = View { old: Some(&old), ..View::new(&maps) };
     let mut live = Live::new(load_ready(&v));
     let mut then: HashMap<u32, Entry> = HashMap::with_capacity(live.val.len());
@@ -81,7 +121,7 @@ fn main() {
         let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) else { continue };
         let (x, y) = (at(&plain, id, now(id)), at(&v, id, new(id)));
         println!("{} -> {} {}{name}", cp(x.0), cp(y.0), if x.1 == y.1 { "" } else { "* " });
-        println!("    today {}\n    then  {}", line(&plain, id, plies, &now), line(&v, id, plies, &new));
+        println!("    today {}\n    then  {}", line(&plain, id, plies, &old, &now), line(&v, id, plies, &old, &new));
     }
     // Every open position with moves, by who is to move and by the eval today:
     // how many, how many with another best move, the mean change.

@@ -44,6 +44,9 @@ impl OldNet {
             return false;
         }
         self.mark(id);
+        if g.claims_on_edges() {
+            return true; // a claim goes by the search that made it
+        }
         let mut moves = Vec::new();
         g.children(PosId(id), &mut moves);
         for e in moves {
