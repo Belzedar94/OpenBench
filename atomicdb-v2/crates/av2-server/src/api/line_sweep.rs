@@ -1,0 +1,639 @@
+//! The line sweeps people run (`av2_queue::line_sweep`; seaside_cliff,
+//! 28-Dec-2026): one click asks for every search that is missing down a line
+//! and below a limit, and goes on as results come in, up to a cap.
+//!
+//! - A sweep belongs to a signed-in account, one running sweep each.
+//! - Its requests are ordinary ones: they count in the account's queue, and
+//!   they wait behind the ones made by hand (`background`).  A sweep leaves
+//!   [`KEEP_FREE`] places of the queue to the person.
+//! - It asks for a position once in its life, so a request its owner
+//!   withdraws stays withdrawn, and never for more positions than its cap.
+//! - It lives in a file of its own next to the store (`<dir>/<id>.json`), not
+//!   in the writer's log: a server without this module ignores it.  The file
+//!   is written before the requests go out, so a crash can make a sweep ask
+//!   for a little less, never for more than its cap.
+//!
+//! One thread runs them all, in turn ([`Sweeper::tick`]).
+
+use super::SharedQueue;
+use crate::door::{DoorInput, PreparedMove};
+use crate::pipeline::{PipelineInput, PipelineOutput};
+use crate::site_door::SiteMoves;
+use av2_model::{GraphRead, PosId, Status};
+use av2_queue::line_sweep::{Ask, Node, SWEEP_MAX_POSITIONS, Walk, next_asks, step};
+use av2_queue::{Input, Ms, Output, QueueState, RequestReq, Source, TState};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Places of the account's queue that a sweep never takes.
+pub const KEEP_FREE: usize = 500;
+/// Requests sent to the writer before waiting for its answers.
+const SEND_CHUNK: usize = 100;
+/// Requests of one sweep per turn.
+const SEND_TURN: usize = 1_000;
+/// Positions per read of the store: cold ones cost a millisecond each, and
+/// a read should not last (28-Dec-2026: 1.4 s for 1,000 on the real tree).
+const READ: usize = 200;
+/// A preview answers after this long with what it has seen.
+const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(3);
+/// The least time between two walks of one sweep; a slow walk waits longer
+/// ([`REST`] times what it took).
+const WALK_EVERY: Ms = 20_000;
+const REST: Ms = 20;
+/// A walk without news from the sweep's own searches: others work there too.
+const WALK_ANYWAY: Ms = 300_000;
+/// With nothing in the queue, nothing missing and no news for this long, a
+/// sweep is over: what it still counts as open was withdrawn.
+const QUIET: Ms = 600_000;
+/// Ended sweeps kept per account.
+const KEEP_ENDED: usize = 20;
+/// Moves put in the tree per turn, for positions without all their replies.
+const GROW_TURN: usize = 50;
+
+/// `running`; `finished` (nothing is missing any more), `cap` (it used its
+/// requests), `stopped` (by its owner), `solved` (its first position is).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    pub id: u64,
+    pub account: String,
+    pub key: String,
+    pub root: u64,
+    /// The moves to the first position, `""` when the page had none.
+    pub route: String,
+    /// Centipawns from White's side; `None`: the main line alone.
+    pub limit: Option<i32>,
+    pub cap: usize,
+    pub started: Ms,
+    pub ended: Option<Ms>,
+    pub state: String,
+    /// Asked for, and no result yet.
+    pub open: Vec<u64>,
+    /// Asked for, with a result.
+    pub done: Vec<u64>,
+    /// The ones among `done` that came back solved.
+    pub solved: usize,
+    /// The queue had no use for it (searched or solved in the meantime).
+    pub passed: Vec<u64>,
+    /// Positions whose missing replies it put in the tree.
+    pub grown: Vec<u64>,
+    /// What the last walk saw.
+    pub missing: usize,
+    pub under: usize,
+    pub positions: usize,
+    /// The account's queue has no room for more.
+    pub full: bool,
+    /// The last change: a request sent or a result seen.
+    pub moved: Ms,
+}
+
+impl Sweep {
+    pub fn asked(&self) -> usize {
+        self.open.len() + self.done.len()
+    }
+    pub fn running(&self) -> bool {
+        self.ended.is_none()
+    }
+    fn end(&mut self, state: &str, now: Ms) {
+        self.state = state.into();
+        self.ended = Some(now);
+        self.missing = 0;
+        self.full = false;
+        self.grown = Vec::new();
+        self.passed = Vec::new();
+    }
+}
+
+/// What a sweep from here would ask for now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// Searches missing now; more follow as results come in.
+    pub requests: usize,
+    /// Missing too, but somebody waits for them already.
+    pub waiting: usize,
+    /// Searched Black replies below the limit.
+    pub under: usize,
+    pub positions: usize,
+    /// The walk saw everything.
+    pub complete: bool,
+}
+
+/// When a sweep was last walked; not kept in its file.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pace {
+    walked: Ms,
+    took: Ms,
+    /// A result came in, or the last turn did not send everything.
+    news: bool,
+}
+
+#[derive(Default)]
+struct Sweeps {
+    all: BTreeMap<u64, Sweep>,
+    pace: BTreeMap<u64, Pace>,
+}
+
+pub type Clock = Arc<dyn Fn() -> Ms + Send + Sync>;
+
+pub struct Sweeper {
+    dir: PathBuf,
+    svc: Arc<super::Svc>,
+    reader: av2_store::Reader,
+    queue: SharedQueue,
+    people: Option<crate::people::SharedPeople>,
+    clock: Clock,
+    sweeps: Mutex<Sweeps>,
+    /// One preview at a time: each may read many positions.
+    looking: Mutex<()>,
+    /// Held through a turn, so that a stop never crosses a send.
+    turn: Mutex<()>,
+}
+
+fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Does a person wait for this position, or is it being searched?  Work the
+/// server lined up for itself does not count: it may wait for days.
+fn waited_for(q: &QueueState, pos: u64) -> bool {
+    q.live_tasks_of(pos).iter().any(|t| t.source == Source::User || t.state == TState::Leased)
+}
+
+impl Sweeper {
+    /// Opens the folder and takes up the sweeps in it.
+    pub fn open(
+        dir: &Path,
+        svc: Arc<super::Svc>,
+        reader: av2_store::Reader,
+        queue: SharedQueue,
+        people: Option<crate::people::SharedPeople>,
+        clock: Clock,
+    ) -> std::io::Result<Sweeper> {
+        std::fs::create_dir_all(dir)?;
+        let mut sweeps = Sweeps::default();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            match std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| serde_json::from_slice::<Sweep>(&b).map_err(|e| e.to_string()))
+            {
+                Ok(s) => {
+                    sweeps.all.insert(s.id, s);
+                }
+                Err(e) => eprintln!("av2-server: line sweep {}: {e}: left out", path.display()),
+            }
+        }
+        let sweeps = Mutex::new(sweeps);
+        Ok(Sweeper { dir: dir.into(), svc, reader, queue, people, clock, sweeps, looking: Mutex::new(()), turn: Mutex::new(()) })
+    }
+
+    fn now(&self) -> Ms {
+        (self.clock)()
+    }
+
+    fn save(&self, s: &Sweep) -> Result<(), String> {
+        let (new, path) = (self.dir.join(format!("{}.new", s.id)), self.dir.join(format!("{}.json", s.id)));
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&new)?;
+            std::io::Write::write_all(&mut f, &serde_json::to_vec(s)?)?;
+            f.sync_all()?;
+            std::fs::rename(&new, &path)
+        };
+        write().map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The most requests the account may have waiting.
+    pub fn queue_cap(&self, account: &str) -> usize {
+        match &self.people {
+            Some(p) => av2_queue::env::queue_cap_for(&p.read().unwrap_or_else(|e| e.into_inner()).trusted, account),
+            None => av2_queue::consts::REQUEST_QUEUE_MAX,
+        }
+    }
+
+    /// Places left in the account's queue for a sweep.
+    fn room(&self, account: &str) -> usize {
+        let waiting = {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            q.state.user_pending_of(account)
+        };
+        self.queue_cap(account).saturating_sub(waiting + KEEP_FREE)
+    }
+
+    /// Walks until `enough` of what the last read found says so.  The walk
+    /// goes best line first, so what an early end leaves out matters least.
+    fn walk(&self, root: u64, limit: Option<i32>, mut enough: impl FnMut(&[(Node, Ask)]) -> bool) -> Walk {
+        let mut w = Walk::new(root, SWEEP_MAX_POSITIONS);
+        loop {
+            let batch = w.batch(READ);
+            if batch.is_empty() {
+                return w;
+            }
+            let before = w.found().len();
+            w.absorb(self.reader.read(|g| step(g, &batch, limit)));
+            if enough(&w.found()[before..]) {
+                return w;
+            }
+        }
+    }
+
+    /// The walk of a running sweep: it ends early with a turn's worth of
+    /// positions that the sweep may still ask for.
+    fn walk_for(&self, s: &Sweep) -> Walk {
+        let sent: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        let mut new = 0;
+        self.walk(s.root, s.limit, |found| {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            new += found
+                .iter()
+                .filter(|(_, a)| match a {
+                    Ask::Position(p) => !sent.contains(p) && !waited_for(&q.state, *p),
+                    Ask::RepliesOf(p) => !s.grown.contains(p),
+                })
+                .count();
+            new > SEND_TURN
+        })
+    }
+
+    /// `None`: another preview is running.
+    pub fn preview(&self, root: u64, limit: Option<i32>) -> Option<Preview> {
+        let _one = self.looking.try_lock().ok()?;
+        let clock = std::time::Instant::now();
+        let w = self.walk(root, limit, |_| clock.elapsed() > PREVIEW_TIME);
+        let mut p = Preview { under: w.under(), positions: w.positions(), complete: w.complete(), ..Default::default() };
+        let asks = w.into_asks();
+        let mut replies_of = Vec::new();
+        {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            for a in asks {
+                match a {
+                    Ask::Position(pos) if waited_for(&q.state, pos) => p.waiting += 1,
+                    Ask::Position(_) => p.requests += 1,
+                    Ask::RepliesOf(pos) => replies_of.push(pos),
+                }
+            }
+        }
+        for pos in replies_of {
+            if clock.elapsed() > PREVIEW_TIME * 2 {
+                p.complete = false;
+                break;
+            }
+            let fen = self.reader.read(|g| g.fen(PosId(pos))).unwrap_or_default();
+            p.requests += av2_chess::legal_moves(&fen).map_or(0, |m| m.len());
+        }
+        Some(p)
+    }
+
+    /// Starts one; `Err` with the word for the page: `already-running`,
+    /// `not-saved`.
+    pub fn start(&self, account: &str, key: &str, root: u64, route: &str, limit: Option<i32>, cap: usize) -> Result<Sweep, &'static str> {
+        let now = self.now();
+        let mut s = hold(&self.sweeps);
+        if s.all.values().any(|x| x.running() && x.account == account) {
+            return Err("already-running");
+        }
+        let id = s.all.keys().next_back().map_or(1, |k| k + 1);
+        let new = Sweep {
+            id,
+            account: account.into(),
+            key: key.into(),
+            root,
+            route: route.into(),
+            limit,
+            cap: cap.clamp(1, self.queue_cap(account)),
+            started: now,
+            state: "running".into(),
+            moved: now,
+            ..Default::default()
+        };
+        if let Err(e) = self.save(&new) {
+            eprintln!("av2-server: line sweep: {e}");
+            return Err("not-saved");
+        }
+        s.all.insert(id, new.clone());
+        let ended: Vec<u64> =
+            s.all.values().rev().filter(|x| !x.running() && x.account == account).skip(KEEP_ENDED).map(|x| x.id).collect();
+        for old in ended {
+            s.all.remove(&old);
+            let _ = std::fs::remove_file(self.dir.join(format!("{old}.json")));
+        }
+        Ok(new)
+    }
+
+    /// The owner's stop button.  What it asked for stays in the queue.
+    pub fn stop(&self, account: &str, id: u64) -> bool {
+        let _turn = hold(&self.turn);
+        let now = self.now();
+        let mut s = hold(&self.sweeps);
+        let Some(x) = s.all.get_mut(&id).filter(|x| x.account == account && x.running()) else { return false };
+        x.end("stopped", now);
+        let x = x.clone();
+        s.pace.remove(&id);
+        if let Err(e) = self.save(&x) {
+            eprintln!("av2-server: line sweep: {e}");
+        }
+        true
+    }
+
+    /// The account's sweeps, the newest first.
+    pub fn of(&self, account: &str) -> Vec<Sweep> {
+        hold(&self.sweeps).all.values().rev().filter(|x| x.account == account).cloned().collect()
+    }
+
+    /// One turn of every running sweep.
+    pub fn tick(&self) {
+        let ids: Vec<u64> = hold(&self.sweeps).all.values().filter(|x| x.running()).map(|x| x.id).collect();
+        for id in ids {
+            let _turn = hold(&self.turn);
+            let (mut s, mut pace) = {
+                let all = hold(&self.sweeps);
+                let Some(s) = all.all.get(&id).filter(|x| x.running()) else { continue };
+                (s.clone(), all.pace.get(&id).copied().unwrap_or(Pace { news: true, ..Default::default() }))
+            };
+            let before = s.clone();
+            if let Err(e) = self.turn_of(&mut s, &mut pace) {
+                eprintln!("av2-server: line sweep {id}: {e}");
+            }
+            if s != before
+                && let Err(e) = self.save(&s)
+            {
+                eprintln!("av2-server: line sweep: {e}");
+            }
+            let mut all = hold(&self.sweeps);
+            if s.running() {
+                all.pace.insert(id, pace);
+            } else {
+                all.pace.remove(&id);
+            }
+            all.all.insert(id, s);
+        }
+    }
+
+    /// The results that came in since the last turn.
+    fn collect(&self, s: &mut Sweep, now: Ms) -> bool {
+        let mut done = HashSet::new();
+        let mut solved = 0;
+        for some in s.open.chunks(READ) {
+            let seen: Vec<(u64, bool)> = self.reader.read(|g| {
+                some.iter()
+                    .filter_map(|&p| {
+                        let closed = g.core(PosId(p)).status() != Status::Unknown;
+                        let searched = g.ext(PosId(p)).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0);
+                        (closed || searched).then_some((p, closed))
+                    })
+                    .collect()
+            });
+            solved += seen.iter().filter(|x| x.1).count();
+            done.extend(seen.into_iter().map(|x| x.0));
+        }
+        if done.is_empty() {
+            return false;
+        }
+        s.open.retain(|p| !done.contains(p));
+        s.done.extend(done);
+        s.solved += solved;
+        s.moved = now;
+        true
+    }
+
+    fn turn_of(&self, s: &mut Sweep, pace: &mut Pace) -> Result<(), String> {
+        let now = self.now();
+        pace.news |= self.collect(s, now);
+        if self.reader.read(|g| g.core(PosId(s.root)).status() != Status::Unknown) {
+            s.end("solved", now);
+            return Ok(());
+        }
+        if s.asked() >= s.cap {
+            s.missing = 0;
+            // Every request is out; it ends when they are back.
+            if s.open.is_empty() || (now - s.moved >= QUIET && !self.any_waits(s)) {
+                s.end("cap", now);
+            }
+            return Ok(());
+        }
+        let since = now - pace.walked;
+        if since < WALK_EVERY.max(pace.took * REST) || (!pace.news && since < WALK_ANYWAY) {
+            return Ok(());
+        }
+        let clock = std::time::Instant::now();
+        // Also when this turn fails: the next one waits like any other.
+        pace.walked = now;
+        let mut w = self.walk_for(s);
+        // A Black position without all its replies: they go in the tree
+        // first, then the same walk finds them.
+        let known: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        let room = s.cap - s.asked();
+        let mut grown = std::mem::take(&mut s.grown);
+        let opened = open_as_needed(&w.asks(), &known, &mut grown, room, |p| self.add_replies(s, p, now));
+        s.grown = grown;
+        let (grew, more) = opened?;
+        if grew > 0 {
+            w = self.walk_for(s);
+        }
+        let asks: Vec<u64> = w.asks().into_iter().filter_map(|a| if let Ask::Position(p) = a { Some(p) } else { None }).collect();
+        let mut sent: HashSet<u64> = s.open.iter().chain(&s.done).chain(&s.passed).copied().collect();
+        // A position the queue had no use for takes nothing from the cap.
+        let cap = s.cap + s.passed.len();
+        let new = {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            next_asks(&asks, &sent, |&p| waited_for(&q.state, p), cap)
+        };
+        (s.missing, s.under, s.positions) = (new.len(), w.under(), w.positions());
+        let free = self.room(&s.account);
+        s.full = free < new.len();
+        for some in new.iter().take(free.min(SEND_TURN)).copied().collect::<Vec<u64>>().chunks(SEND_CHUNK) {
+            sent.extend(some);
+            let ok = self.send(s, some, &w, now)?;
+            if !ok {
+                s.full = true;
+                break;
+            }
+        }
+        let left = new.len() > SEND_TURN || more || s.full || !w.complete();
+        *pace = Pace { walked: now, took: clock.elapsed().as_millis() as Ms, news: left };
+        if new.is_empty() && !more && grew == 0 && w.complete() && (s.open.is_empty() || (now - s.moved >= QUIET && !self.any_waits(s))) {
+            // What others wait for may still open new lines.
+            let others = {
+                let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+                asks.iter().any(|&p| waited_for(&q.state, p))
+            };
+            if !others {
+                s.end("finished", now);
+            }
+        }
+        Ok(())
+    }
+
+    fn any_waits(&self, s: &Sweep) -> bool {
+        let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+        s.open.iter().any(|&p| !q.state.live_tasks_of(p).is_empty())
+    }
+
+    /// Asks for `some`; `false` when the account's queue is full.  The file
+    /// names them before the writer does.
+    fn send(&self, s: &mut Sweep, some: &[u64], w: &Walk, now: Ms) -> Result<bool, String> {
+        s.open.extend(some);
+        s.moved = now;
+        self.save(s)?;
+        let answers: Vec<_> = some
+            .iter()
+            .map(|&pos| {
+                let line = w.line(pos).iter().map(|m| m.to_uci()).collect::<Vec<_>>().join(",");
+                let mut route = match (s.route.is_empty(), line.is_empty()) {
+                    (true, _) => String::new(),
+                    (_, true) => s.route.clone(),
+                    _ => format!("{},{line}", s.route),
+                };
+                if route.split(',').count() > av2_view::routes::MAX_PLIES {
+                    route.clear();
+                }
+                let req = RequestReq {
+                    now,
+                    account: s.account.clone(),
+                    pos,
+                    ip: String::new(),
+                    route,
+                    budget_floor: None,
+                    only_if_missing: false,
+                    one_search: true,
+                    only_unexplored: true,
+                    background: true,
+                    then_verify: false,
+                    improve: false,
+                    with_place: false,
+                };
+                (pos, self.svc.submit(PipelineInput::Queue(Box::new(Input::Request(req)))))
+            })
+            .collect();
+        let (mut ok, mut failed) = (true, None);
+        for (pos, rx) in answers {
+            let status = match rx.recv().map_err(|e| e.to_string()).and_then(|r| r) {
+                Ok(ack) => match ack.output {
+                    PipelineOutput::Queue(Output::Request(o)) => o.status,
+                    other => format!("unexpected writer output {other:?}"),
+                },
+                // The writer did not take it: a later turn asks again.
+                Err(e) => {
+                    s.open.retain(|&p| p != pos);
+                    failed = Some(e);
+                    continue;
+                }
+            };
+            match status.as_str() {
+                "queued" | "already-queued" | "moved-to-front" => {}
+                "already-analyzed" | "already-solved" => {
+                    s.open.retain(|&p| p != pos);
+                    s.passed.push(pos);
+                }
+                "queue-full-account" => {
+                    s.open.retain(|&p| p != pos);
+                    ok = false;
+                }
+                other => {
+                    s.open.retain(|&p| p != pos);
+                    s.passed.push(pos);
+                    failed = Some(format!("request on {pos}: {other}"));
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(ok),
+        }
+    }
+
+    /// Puts every legal reply of `pos` in the tree, as "Add all replies"
+    /// does; how many it had.
+    fn add_replies(&self, s: &Sweep, pos: u64, now: Ms) -> Result<usize, String> {
+        let Some(fen) = self.reader.read(|g| g.fen(PosId(pos))) else { return Ok(0) };
+        let ucis = av2_chess::legal_moves(&fen).map_err(|e| e.to_string())?;
+        let wanted: Vec<PreparedMove> = super::site::prepare_moves(&fen, &ucis);
+        let n = wanted.len();
+        let site = SiteMoves {
+            now,
+            account: s.account.clone(),
+            ip: String::new(),
+            pos: PosId(pos),
+            moves: av2_landing::link::prepare_moves(&fen).map_err(|e| e.to_string())?,
+            wanted,
+            on_line: Vec::new(),
+            route: String::new(),
+            chosen: None,
+            unsearched: Vec::new(),
+            search: false,
+        };
+        self.svc.submit_wait(PipelineInput::Api(Box::new(DoorInput::SiteMoves(Box::new(site)))))?;
+        Ok(n)
+    }
+}
+
+/// The thread: a turn every `every`, for as long as the process lives.
+pub fn spawn(sweeper: Arc<Sweeper>, every: std::time::Duration) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("av2-line-sweep".into()).spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            sweeper.tick();
+        }
+    })
+}
+
+/// Opens the Black positions among `asks` (`open` says how many replies one
+/// had), in the walk's order and only while the searches met so far do not
+/// fill `room`: what the cap can not pay for stays out of the tree.  At most
+/// [`GROW_TURN`] a turn; `true` when that limit left some closed.
+fn open_as_needed(
+    asks: &[Ask],
+    known: &HashSet<u64>,
+    grown: &mut Vec<u64>,
+    room: usize,
+    mut open: impl FnMut(u64) -> Result<usize, String>,
+) -> Result<(usize, bool), String> {
+    let (mut met, mut grew, mut turns) = (0, 0, 0);
+    for a in asks {
+        if met >= room {
+            break;
+        }
+        match *a {
+            Ask::Position(p) => met += usize::from(!known.contains(&p)),
+            Ask::RepliesOf(p) if grown.contains(&p) => {}
+            Ask::RepliesOf(_) if turns == GROW_TURN => return Ok((grew, true)),
+            Ask::RepliesOf(p) => {
+                turns += 1;
+                grown.push(p);
+                let n = open(p)?;
+                met += n;
+                grew += n;
+            }
+        }
+    }
+    Ok((grew, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_are_opened_only_while_the_cap_can_pay() {
+        let run = |asks: &[Ask], known: &[u64], room| {
+            let (mut grown, mut opened) = (vec![90], Vec::new());
+            let r = open_as_needed(asks, &known.iter().copied().collect(), &mut grown, room, |p| {
+                opened.push(p);
+                Ok(20)
+            });
+            (opened, r.unwrap())
+        };
+        use Ask::{Position as P, RepliesOf as R};
+        // Nothing is opened when the searches before it use the room.
+        assert_eq!(run(&[P(1), P(2), R(3)], &[], 2), (vec![], (0, false)));
+        assert_eq!(run(&[P(1), P(2), R(3), R(4)], &[], 3), (vec![3], (20, false)));
+        // One that was asked for before takes no room; one opened before is not opened again.
+        assert_eq!(run(&[P(1), P(2), R(90), R(3)], &[1, 2], 1), (vec![3], (20, false)));
+        let many: Vec<Ask> = (100..100 + GROW_TURN as u64 + 1).map(R).collect();
+        let (opened, (grew, more)) = run(&many, &[], usize::MAX);
+        assert_eq!((opened.len(), grew, more), (GROW_TURN, 20 * GROW_TURN, true));
+    }
+}

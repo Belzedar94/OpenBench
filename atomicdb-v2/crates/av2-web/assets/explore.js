@@ -445,6 +445,7 @@ window.atomicdbExploreInit = function () {
          run: function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); return true; }},
         {id: 'request', name: 'Request analysis', key: 'q', run: press('reqbtn')},
         {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
+        {id: 'sweep', name: 'Open the line sweep', key: 's', run: press('sweepbtn')},
       ];
       const byId = id => ACTIONS.find(a => a.id === id);
       // A number before a key repeats it, as in vim: 6L, 2K (seaside_cliff,

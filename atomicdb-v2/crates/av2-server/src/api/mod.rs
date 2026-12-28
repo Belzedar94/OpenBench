@@ -19,6 +19,7 @@ pub mod django;
 pub mod fixture;
 pub mod http;
 pub mod landing;
+pub mod line_sweep;
 pub mod map;
 pub mod openings;
 pub mod proof;
@@ -268,6 +269,8 @@ pub struct ApiState {
     /// `my-queue`'s places in the visitor queue (`av2_queue::eta`): one merge
     /// of the service order per 20 s at most, shared by every call.
     pub places: Arc<av2_queue::eta::PlacesCache>,
+    /// The line sweeps (`line_sweep.rs`): `None` keeps their door closed.
+    pub sweeps: Option<Arc<line_sweep::Sweeper>>,
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
     /// (`AV2_PROVARI`, off by default).
     pub provari: Option<Arc<proof::ProvariDoor>>,
@@ -328,6 +331,7 @@ impl ApiState {
             gate: GateFiles::new(av2_queue::gate::DEFAULT_POLICY_FILE, av2_queue::gate::DEFAULT_ENGINES_DIR),
             landings: Arc::new(landing::RecordOnly::new(1024)),
             drain: Default::default(),
+            sweeps: None,
             queue,
             projection: Arc::new(NoProjection),
             map: None,
