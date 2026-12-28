@@ -213,34 +213,41 @@ pub fn replay_claim_book<'a>(
     facts: impl IntoIterator<Item = &'a Fact>,
     lookup: impl Fn(&str) -> Option<av2_model::PosId>,
 ) -> ClaimBook {
+    let mut book = book.restore();
+    replay_claims(&mut book, facts, lookup);
+    book
+}
+
+/// [`replay_claim_book`] onto a book whose index is built.  The cost is that
+/// of the facts, not of the book: a restart calls it once per frame, and
+/// indexing the whole book each time took 9 ms a frame (28-Dec-2026).
+pub fn replay_claims<'a>(
+    book: &mut ClaimBook,
+    facts: impl IntoIterator<Item = &'a Fact>,
+    lookup: impl Fn(&str) -> Option<av2_model::PosId>,
+) {
     use av2_closure::claims::{ClaimKind, PendingClaim, Winner};
     use av2_facts::meta::{Meta, MetaOp};
-    let mut book = book.restore();
     for f in facts {
         match f {
             Fact::Meta(raw) => match Meta::parse(raw).map(|m| (m.at, m.op)) {
                 Ok((at, MetaOp::ClaimStored { id, position_key, parent_key, task, account, engine_sha, kind, winner, pv })) => {
                     let (Some(position), Some(parent)) = (lookup(&position_key), lookup(&parent_key)) else { continue };
                     let id = id.unwrap_or(book.next_id);
-                    book.next_id = book.next_id.max(id + 1);
-                    book.claims.insert(
+                    book.insert(PendingClaim {
                         id,
-                        PendingClaim {
-                            id,
-                            position,
-                            parent,
-                            task,
-                            account,
-                            engine_sha,
-                            kind: if kind == "TB" { ClaimKind::Tb } else { ClaimKind::Mate },
-                            winner: if winner == "BLACK" { Winner::Black } else { Winner::White },
-                            pv,
-                            created: at,
-                            resolved: None,
-                            resolution: None,
-                        },
-                    );
-                    book = book.restore();
+                        position,
+                        parent,
+                        task,
+                        account,
+                        engine_sha,
+                        kind: if kind == "TB" { ClaimKind::Tb } else { ClaimKind::Mate },
+                        winner: if winner == "BLACK" { Winner::Black } else { Winner::White },
+                        pv,
+                        created: at,
+                        resolved: None,
+                        resolution: None,
+                    });
                 }
                 Ok((at, MetaOp::ClaimRefuted { position_key, pv, .. })) => {
                     if let Some(pos) = lookup(&position_key) {
@@ -264,5 +271,4 @@ pub fn replay_claim_book<'a>(
         }
     }
     book.take_changes();
-    book
 }

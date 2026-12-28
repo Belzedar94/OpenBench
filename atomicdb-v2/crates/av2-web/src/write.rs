@@ -24,6 +24,9 @@ pub enum QueueWrite {
     Undo(u64),
     /// `queue/clear/` with `confirm=1` (`ClearQueue`).
     Clear,
+    /// `queue/batch/<id>/`: these requests, in this order, to the front of
+    /// the account's own queue, or withdrawn (Max, 27-Dec-2026).
+    Batch { tasks: Vec<u64>, front: bool },
     /// `queue/lifo/`: newest first in the account's queue (`SetPref`).
     Lifo(bool),
     /// `notifications/settings/`: the account's preferences; `None` keeps a
@@ -78,6 +81,8 @@ pub enum QueueAnswer {
         left: u64,
         error: Option<String>,
     },
+    /// How many requests of a batch are at the front now.
+    Front(u64),
     /// v1 `backlog.Adoption`: `adopted`, `empty`, `adopted-full`,
     /// `queue-full`, `bad-request`, `sign-in`.
     Adopted {
@@ -103,6 +108,9 @@ pub enum MetaWrite {
     /// `notifications/settings/`: "Discreet requests" (jean_heibig,
     /// 21-Dec-2026).
     Discreet { account: String, discreet: bool },
+    /// `follow/<key>/`: follow the position, or stop (Max, 27-Dec-2026);
+    /// `value` and `status` are the ones shown now.
+    Follow { account: String, key: String, route: String, value: Option<i32>, status: String, on: bool },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }

@@ -35,6 +35,8 @@ pub const OPENING_QUERY_MAX_CHARS: usize = 80;
 pub const OPENING_RESULTS_MAX: usize = 40;
 /// The most guesses at a misspelt name.
 const OPENING_GUESSES_MAX: usize = 10;
+/// The openings the top bar's search lists under the box.
+const OPENING_SUGGESTIONS_MAX: usize = 8;
 /// `views.PGN_MAX_CHARS`, `PGN_MAX_PLIES`.
 pub const PGN_MAX_CHARS: usize = 20_000;
 pub const PGN_MAX_PLIES: usize = 300;
@@ -78,6 +80,11 @@ fn segments(rest: &str, n: usize) -> Option<Vec<&str>> {
 pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
     let p = req.path.strip_prefix("/atomicdb/")?;
     if p == "fen/" {
+        if req.method == "GET"
+            && let Some(q) = req.query_get("q")
+        {
+            return Some(opening_suggestions(st, q));
+        }
         return Some(csrf_check(st, req).unwrap_or_else(|| fen_jump(st, req)));
     }
     let (door, rest) = p.split_once('/')?;
@@ -1576,9 +1583,15 @@ fn named_rows(st: &ApiState) -> Vec<NamedRow> {
 /// that contain it, with the ones that say it with other punctuation, order
 /// or spelling of "defence", shortest first.
 fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
+    let (exact, partial) = named_matches(st, query);
+    if exact.is_empty() { partial } else { exact }
+}
+
+/// The names that are the text, and the ones that contain it or its words.
+fn named_matches(st: &ApiState, query: &str) -> (Vec<OpeningHit>, Vec<OpeningHit>) {
     let wanted = folded(query);
     if wanted.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let (mut exact, mut partial): (Vec<OpeningHit>, Vec<OpeningHit>) = (Vec::new(), Vec::new());
     let rows = named_rows(st);
@@ -1596,16 +1609,51 @@ fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
             partial.push(row);
         }
     }
-    if !exact.is_empty() {
-        exact.sort_by_key(|r| r.name.to_lowercase());
-        return exact;
-    }
+    exact.sort_by_key(|r| r.name.to_lowercase());
     if !partial.is_empty() {
         let typed = name_words(query);
         partial.extend(others.iter().filter_map(|r| r.with_words(&typed)));
     }
     partial.sort_by_key(|r| (r.name.chars().count(), r.name.to_lowercase()));
-    partial
+    (exact, partial)
+}
+
+/// `GET /atomicdb/fen/?q=<text>` (Max, 28-Dec-2026): the openings of the
+/// tree the top bar lists while a name is typed, each with its eval from
+/// White's side.  Reads only; Enter posts the form as before.
+fn opening_suggestions(st: &ApiState, query: &str) -> Resp {
+    let query = query.trim();
+    let mut found = Vec::new();
+    if !query.contains('/') && query.chars().count() <= OPENING_QUERY_MAX_CHARS {
+        let (exact, partial) = named_matches(st, query);
+        found.extend(exact);
+        found.extend(partial);
+        if found.is_empty() {
+            found = opening_guesses(st, query).0;
+        }
+    }
+    let rows: Vec<(OpeningHit, String)> = st.reader.read(|g| {
+        let valued = found.iter().filter_map(|h| {
+            let c = g.core(by_key(g, &h.key)?);
+            let value = av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from));
+            Some((h.clone(), av2_view::roots::value_text(value, c.status())))
+        });
+        valued.take(OPENING_SUGGESTIONS_MAX).collect()
+    });
+    let declared = declared_routes(st);
+    let keys: Vec<String> = rows.iter().map(|(h, _)| h.key.clone()).collect();
+    let urls = opening_result_urls(st, &keys, &declared);
+    let list = rows.into_iter().map(|(h, value)| {
+        let line = if h.line.is_empty() { declared.get(&h.key).map(|(_, san)| san.clone()).unwrap_or_default() } else { h.line };
+        obj(vec![
+            ("name", Json::str(h.name)),
+            ("also", Json::str(h.also)),
+            ("line", Json::str(line)),
+            ("value", Json::str(value)),
+            ("url", Json::str(urls[&h.key].clone())),
+        ])
+    });
+    json(200, vec![("openings", Json::Arr(list.collect()))]).with_header("Cache-Control", "public, max-age=60")
 }
 
 /// The words of a name as people type them: lower case, no punctuation, no

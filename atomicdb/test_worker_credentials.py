@@ -3,8 +3,9 @@
 At startup the worker reads .env from the current directory, else next to
 the script; its ATOMICDB_USER / ATOMICDB_PASSWORD make -U / -P optional, and
 -U / -P on the command line win over it.  --dotenv PATH reads one specific
-file and is exclusive with -U / -P.  The server and process environment are
-never read.  The password is never printed.
+file and is exclusive with -U / -P.  The server is never read, nor the process
+environment, except to pass a typed password through a restart.  The password
+is never printed.
 """
 
 import importlib.util
@@ -210,6 +211,50 @@ class ResolveAccountTests(SimpleTestCase):
         self.assertIn('missing -U', problem)
         self.assertIn(f'{self.cwd_env} has no ATOMICDB_USER', problem)
         self.assertNotIn(SECRET, problem)
+
+    def test_a_password_given_nowhere_is_asked_for(self):
+        asked = []
+        a = _args(U='alice')
+        problem, note = worker.resolve_account(
+            a, self.candidates, ask=lambda user: asked.append(user) or SECRET)
+        self.assertEqual((problem, note), (None, None))
+        self.assertEqual((asked, a.P), (['alice'], SECRET))
+        # No terminal: the old message.  A password given, or no user: no
+        # question.
+        problem, _ = worker.resolve_account(_args(U='alice'), self.candidates,
+                                            ask=lambda user: None)
+        self.assertIn('missing -P', problem)
+
+        def never(user):
+            raise AssertionError('asked')
+        self.assertIsNone(worker.resolve_account(
+            _args('alice', 'pw'), self.candidates, ask=never)[0])
+        self.assertIn('missing -U, -P', worker.resolve_account(
+            _args(), self.candidates, ask=never)[0])
+
+    def test_a_typed_password_survives_one_restart(self):
+        self.addCleanup(setattr, worker, '_asked_password', None)
+        terminal = mock.Mock(isatty=lambda: True)
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(worker.sys, 'stdin', terminal), \
+                mock.patch.object(worker.getpass, 'getpass',
+                                  return_value=SECRET) as typed:
+            self.assertEqual(worker.ask_password('alice'), SECRET)
+            self.assertNotIn(SECRET, typed.call_args.args[0])
+            seen = []
+            keep = lambda *a, **k: seen.append(
+                os.environ.get(worker.RESTART_PASSWORD_ENV))
+            with mock.patch.object(worker, '_spawn_replacement', keep), \
+                    mock.patch.object(worker.os, 'execv', keep):
+                worker._restart_updated_worker('worker.py')
+            self.assertEqual(seen, [SECRET])
+            self.assertNotIn(worker.RESTART_PASSWORD_ENV, os.environ)
+            # The new process: no terminal, and the variable is gone at once.
+            os.environ[worker.RESTART_PASSWORD_ENV] = SECRET
+            terminal.isatty = lambda: False
+            self.assertEqual(worker.ask_password('alice'), SECRET)
+            self.assertNotIn(worker.RESTART_PASSWORD_ENV, os.environ)
+            self.assertIsNone(worker.ask_password('alice'))
 
     def test_explicit_dotenv_and_the_flags_are_exclusive(self):
         for a in (_args(U='alice', dotenv=''), _args(P='pw', dotenv='x')):

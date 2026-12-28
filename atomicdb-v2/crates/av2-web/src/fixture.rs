@@ -295,6 +295,28 @@ impl FixtureSite {
     }
 }
 
+/// A month of made-up values for the graphs, ending at each row's own.
+fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
+    let mut rows = rows.to_vec();
+    for (i, r) in rows.iter_mut().enumerate().filter(|(i, _)| i % 5 != 4) {
+        let Some(v) = r.value else { continue };
+        let v = if r.status.is_some_and(Status::is_closed) { 900 } else { v };
+        let i = i as i32;
+        r.days = [
+            (30, -60),
+            (24, -45 + 9 * (i % 7)),
+            (17, 25 - 12 * (i % 4)),
+            (11, 35 - 19 * (i % 6)),
+            (6, 30 - 14 * (i % 5)),
+            (2, 8 * (i % 3) - 6),
+        ]
+        .map(|(day, d)| (day, v + d))
+        .to_vec();
+        r.days.push((0, r.value.unwrap_or(v)));
+    }
+    rows
+}
+
 impl SiteRead for FixtureSite {
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
@@ -386,8 +408,8 @@ impl SiteRead for FixtureSite {
     fn roots(&self) -> RootsView {
         RootsView {
             since: self.roots.since.clone(),
-            positions: self.roots.positions.clone(),
-            openings: self.roots.openings.clone(),
+            positions: with_days(&self.roots.positions),
+            openings: with_days(&self.roots.openings),
             main_line: self.roots_extra.main_line.as_ref().map(|m| MainLine {
                 value: m.value,
                 status: Some(Status::Unknown),
@@ -470,7 +492,7 @@ impl SiteRead for FixtureSite {
                     opening: "Zukertort Opening".into(),
                     what: "White wins".into(),
                     ago: "3\u{a0}minutes ago".into(),
-                    seen: false,
+                    ..Default::default()
                 },
                 Notice {
                     key: nf3,
@@ -480,7 +502,7 @@ impl SiteRead for FixtureSite {
                     opening: "Zukertort Opening".into(),
                     what: "+1.20 \u{2192} +3.45".into(),
                     ago: "20\u{a0}minutes ago".into(),
-                    seen: false,
+                    ..Default::default()
                 },
                 Notice {
                     what: "38 analyses are ready".into(),
@@ -494,7 +516,40 @@ impl SiteRead for FixtureSite {
     }
 
     fn account_queue(&self, user: &str) -> Option<AccountQueue> {
-        self.queues.queues.iter().find(|q| q.user.eq_ignore_ascii_case(user)).cloned()
+        let mut q = self
+            .queues
+            .queues
+            .iter()
+            .find(|q| q.user.eq_ignore_ascii_case(user))
+            // The accounts of the tests and of the local preview.
+            .or_else(|| self.queues.queues.iter().find(|q| !q.user.is_empty() && matches!(user, "belzedar" | "someone")))?
+            .clone();
+        if !q.user.is_empty() {
+            q.user = user.into();
+            for (i, r) in q.pending.iter_mut().enumerate().take(5) {
+                r.batch = [7, 7, 7, 8, 8][i];
+            }
+            let one = |id, opening: &str, full: &str, (done, running, waiting), when: &str| QueueBatch {
+                id,
+                key: self.root.clone(),
+                opening: opening.into(),
+                full: full.into(),
+                done,
+                running,
+                waiting,
+                when: when.into(),
+                ..Default::default()
+            };
+            q.batches = vec![
+                one(7, "Zukertort Opening", "1. Nf3 f6 2. e3 d5", (15, 3, 20), "12\u{a0}minutes ago"),
+                one(8, "King's Knight Opening", "1. Nf3 e5", (2, 1, 9), "1\u{a0}hour ago"),
+            ];
+        }
+        Some(q)
+    }
+
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        vec![70, 71, 72]
     }
 
     fn live_request(&self, _key: &str) -> Option<LiveRequest> {
@@ -555,7 +610,51 @@ impl SiteRead for FixtureSite {
             }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
             unanalysed: None,
+            following: false,
         }
+    }
+
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        let start = &self.positions[&self.root];
+        let one = |i: usize, full: &str, opening: &str| -> Option<Followed> {
+            let m = start.moves.get(i)?;
+            let p = self.positions.get(&m.key)?;
+            Some(Followed {
+                key: m.key.clone(),
+                play: m.uci.clone(),
+                full: full.into(),
+                opening: opening.into(),
+                fen: p.fen.clone(),
+                value: Some(241),
+                was: (Some(120), Status::Unknown),
+                since: "3\u{a0}days ago".into(),
+                ..Default::default()
+            })
+        };
+        let mut rows: Vec<Followed> = one(0, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6", "Zukertort Opening").into_iter().collect();
+        let fens = [
+            "rnbqkbnr/pp2p1pp/2p2p2/1B1p4/8/4PN2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+            "rnbqkbnr/ppppp1pp/5p2/8/3N4/8/PPPPPPPP/RNBQKB1R b KQkq - 1 2",
+            "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2",
+        ];
+        if let Some(r) = rows.first().cloned() {
+            rows.push(Followed {
+                status: Status::WhiteWin,
+                value: Some(10_000),
+                mate: Some(23),
+                full: "1. Nf3 f6 2. Nd4".into(),
+                ..r.clone()
+            });
+            rows.push(Followed { value: Some(-35), was: (Some(20), Status::Unknown), full: "1. Nf3 e5".into(), ..r });
+        }
+        for (r, f) in rows.iter_mut().zip(fens) {
+            r.fen = f.into();
+        }
+        rows
+    }
+
+    fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
+        self.positions.get(key).map(|p| (p.score, p.status))
     }
 }
 

@@ -411,10 +411,86 @@ header nav .nav-user-search input {
 }
 header nav .nav-user-search input:focus { outline: none; border-color: var(--accent); }
 
+/* Find an opening from any page (Max, 28-Dec-2026): search.js lists the
+   matches with their eval while a name is typed, and "/" jumps here. */
+header nav .nav-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 9rem;
+  max-width: 17rem;
+  margin: 0;
+}
+header nav .nav-search input {
+  width: 100%;
+  padding: .3rem 1.7rem .3rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: .86rem;
+}
+header nav .nav-search input:focus { outline: none; border-color: var(--accent); }
+header nav .nav-search kbd {
+  position: absolute;
+  right: .45rem;
+  padding: 0 .3rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: .72rem;
+  pointer-events: none;
+}
+header nav .nav-search input:focus + kbd { visibility: hidden; }
+header .nav-search-list {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + .4rem);
+  left: 0;
+  width: max(100%, 25rem);
+  max-width: calc(100vw - 1.5rem);
+  padding: .35rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-1);
+  box-shadow: 0 10px 28px rgb(0 0 0 / .35);
+}
+header nav .nav-search-list a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .05rem .8rem;
+  min-height: 0;
+  padding: .35rem .55rem;
+  border-radius: 5px;
+  color: var(--ink);
+}
+header nav .nav-search-list a:hover,
+header nav .nav-search-list a[aria-selected="true"] {
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+.nav-search-list span { overflow: hidden; text-overflow: ellipsis; }
+.nav-search-list .nav-search-value { font-variant-numeric: tabular-nums; }
+.nav-search-list .nav-search-line {
+  grid-column: 1 / -1;
+  color: var(--ink-muted);
+  font-size: .78rem;
+}
+
 header nav a.nav-ext {
   display: inline-flex;
   align-items: center;
   gap: .3rem;
+}
+
+/* Between a phone and a wide window the bar keeps one row: the links out
+   show their icon only. */
+@media (min-width: 561px) and (max-width: 1020px) {
+  header nav a.nav-ext { font-size: 0; }
+  header nav .nav-search { flex-basis: 6rem; }
+  header nav { column-gap: .8rem; }
 }
 
 header nav a.nav-ext img,
@@ -761,13 +837,59 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   line-height: 1.45;
 }
 
-.bell-all {
-  display: block;
+.bell-foot {
+  display: flex;
+  justify-content: space-between;
   padding: .5rem .8rem;
   border-top: 1px solid var(--border);
   font-size: .78rem;
-  text-align: center;
 }
+
+/* The worker's commands, with one button for the block. */
+.worker-os { display: flex; align-items: center; justify-content: space-between; margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
+.worker-cmd .rawline { padding: .3rem 0; }
+.worker-copy { padding: .2rem .8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: .75rem; cursor: pointer; }
+.worker-copy:hover { border-color: var(--accent); }
+
+/* The openings: the tiny graph of a row and its last 7 days. */
+.week-cell { white-space: nowrap; }
+.row-graph { vertical-align: middle; }
+.row-graph path { fill: none; stroke: var(--ink-muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.week-cell .up { color: var(--accent); }
+
+/* The solved openings with a short mate. */
+.solved-short { margin-top: 1rem; }
+.solved-short > summary { color: var(--accent); cursor: pointer; }
+.solved-short > .solved-cards { margin-top: .8rem; }
+
+/* The account's own queue, by batch. */
+.batches { margin: 0 0 1.2rem; padding: 0; list-style: none; }
+.batch { padding: .65rem .8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.batch + .batch { margin-top: .6rem; }
+.batch-head, .batch-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; font-size: .9rem; }
+.batch-head .dim { font-size: .8rem; }
+.batch-bar { height: 7px; margin: .5rem 0; border-radius: 4px; background: var(--border); overflow: hidden; }
+.batch-bar span { display: block; height: 100%; background: var(--accent); }
+.batch-foot > span { flex: 1; color: var(--ink-muted); font-size: .85rem; }
+.batch-foot form { margin: 0; }
+.batch-foot .reqbtn { padding: .2rem .6rem; font-size: .8rem; }
+.batch-foot .queue-clear { margin: 0; font-size: .8rem; }
+.batch-foot .queue-clear form { margin-top: .35rem; }
+.batch-list { margin-top: .4rem; font-size: .85rem; }
+.batch-list summary { color: var(--accent); cursor: pointer; }
+
+/* Follow a position: the button next to its opening, and the cards. */
+.name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
+.follow { margin: 0 0 .35rem; }
+.follow .reqbtn { padding: .12rem .55rem; font-size: .8rem; }
+.follow .reqbtn.on { border-color: var(--accent); color: var(--accent); }
+.follow-card { display: flex; flex-direction: column; gap: .4rem; }
+.follow-card .solved-card { height: auto; flex: 1; }
+.follow-card form { margin: 0; }
+.follow-card .reqbtn { width: 100%; padding: .25rem; font-size: .8rem; }
+.follow-line { font-size: .8rem; }
+.solved-result.open { font-weight: 600; }
+.solved-result.open::before { content: none; }
 
 /* Settings: a cog at the end of the identity zone, just left of the theme
    switch, with a panel that hangs from it like the bell's. Hidden without
@@ -1417,6 +1539,34 @@ details summary {
 .reqbtn:hover:not(:disabled) {
   border-color: var(--won);
 }
+
+/* The one action of a position; the others wait in "Advanced" (Max,
+   28-Dec-2026). */
+.reqbtn.main {
+  padding: .6rem 1.4rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.reqbtn.main:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+.reqbtn.main:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.reqmore {
+  margin: .2rem 0 .7rem;
+  font-size: .85rem;
+}
+.reqmore > summary {
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.reqmore[open] {
+  padding: .5rem .8rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.reqmore > .then-verify { margin: .2rem 0 .5rem; }
 
 .reqbtn:disabled {
   color: var(--ink-muted);
@@ -2653,6 +2803,11 @@ html.theme-ready .tile {
   }
 
   body.nav-open header nav .navgroup { width: 100%; }
+  /* The menu scrolls sideways, so the list opens in the flow. */
+  header nav .nav-search { flex: none; flex-wrap: wrap; order: -1; width: 100%; max-width: none; }
+  header nav .nav-search input { min-height: 2.75rem; font-size: 1rem; }
+  header nav .nav-search kbd { display: none; }
+  header .nav-search-list { position: static; width: 100%; margin-top: .4rem; box-shadow: none; }
   header .nav-menu { display: block; flex: 0 0 100%; }
   header .nav-menu summary { min-height: 2.75rem; font-size: .86rem; }
   header .nav-menu-list { padding-left: .9rem; }
@@ -3146,6 +3301,20 @@ table.fleet-workers .qline {
   min-width: 0;
   padding: .5rem .6rem;
   overflow-wrap: anywhere;
+}
+
+/* Numbers, one under the other (Max, 28-Dec-2026). */
+.fleet-owner-row > span:not(:first-child),
+table.fleet-workers .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The unit, once, in the header. */
+.fleet-unit {
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
 }
 
 .fleet-owner-row .contrib-spec {

@@ -835,7 +835,7 @@ impl StoreSite {
 }
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
-    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single, workers: p.workers }
 }
 
 /// The position a route (comma-separated UCI from the start) ends on.
@@ -847,15 +847,36 @@ fn route_end(route: &str) -> Option<String> {
     (!route.is_empty()).then(|| av2_chess::key_of(&fen).to_hex())
 }
 
+/// A stored status word.
+fn status_word(s: &str) -> Status {
+    match s {
+        "WHITE_WIN" => Status::WhiteWin,
+        "BLACK_WIN" => Status::BlackWin,
+        "DRAW" => Status::Draw,
+        _ => Status::Unknown,
+    }
+}
+
+/// The headline value of a position, from White's side.
+fn core_value(c: &av2_model::Core) -> Option<i32> {
+    av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from))
+}
+
 /// A notice in words, without its line.
 fn notice_text(n: &av2_projection::query::Notice) -> String {
     let cp = |v: Option<i32>| av2_view::roots::value_text(v, av2_model::Status::Unknown);
+    let many = crate::format::thousands(n.count);
     match (n.kind.as_str(), n.status.as_str()) {
+        ("mate", _) if n.count > 1 => format!("{many} positions solved"),
+        ("eval", _) if n.count > 1 => format!("{many} evals moved"),
+        ("single", _) if n.count > 1 => format!("{many} analyses are ready"),
         ("mate", "WHITE_WIN") => "White wins".into(),
         ("mate", "BLACK_WIN") => "Black wins".into(),
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
-        ("batch", _) => format!("{} analyses are ready", crate::format::thousands(n.count)),
+        ("batch", _) => format!("{many} analyses are ready"),
+        ("workers", name) if !name.is_empty() => format!("Your worker {name} stopped"),
+        ("workers", _) => format!("{many} of your workers stopped"),
         _ => "Ready".into(),
     }
 }
@@ -1688,15 +1709,58 @@ impl SiteRead for StoreSite {
                         None => (r.key.as_str(), r.route.as_str()),
                     };
                     if at.is_empty() {
-                        return Notice { what, ago, seen: r.seen, ..Default::default() };
+                        return Notice { what, ago, seen: r.seen, workers: r.kind == "workers", ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
-                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
+                    // A batch leads to the account's queue, solved positions to
+                    // the line they share.
+                    let key = if r.kind == "batch" { String::new() } else { at.to_string() };
+                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen, workers: false }
                 })
                 .collect()
         });
         Notices { unseen: n.unseen.min(u64::from(crate::read::UNSEEN_CAP)) as u32, rows }
+    }
+
+    fn batch_waiting(&self, user: &str, batch: u64) -> Vec<u64> {
+        self.meta.as_ref().and_then(|m| m.batch_waiting(user, batch).ok()).unwrap_or_default()
+    }
+
+    /// Projection (`MetaReader::follows`), each with what it shows now.
+    fn follows(&self, user: &str) -> Vec<Followed> {
+        let Some(m) = &self.meta else { return self.rest(|f| f.follows(user)) };
+        let rows = m.follows(user).unwrap_or_default();
+        let now = now_ms() / 1000;
+        self.reader.read(|v| {
+            rows.iter()
+                .filter_map(|r| {
+                    let id = Self::lookup(v, &r.key)?;
+                    let c = v.core(id);
+                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
+                    let mate = av2_view::roots::mate_of(c.status(), Some(c.mate_in).filter(|&m| m != av2_model::record::NO_MATE));
+                    Some(Followed {
+                        key: r.key.clone(),
+                        play: l.play,
+                        full: l.full,
+                        opening: l.opening,
+                        fen: v.fen(id)?,
+                        value: core_value(&c),
+                        status: c.status().into(),
+                        mate: mate.map(u32::from),
+                        was: (r.value, status_word(&r.status)),
+                        since: crate::time::ago(r.since / 1000, now),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
+        self.reader.read(|v| {
+            let c = v.core(Self::lookup(v, key)?);
+            Some((core_value(&c), c.status().into()))
+        })
     }
 
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
@@ -1760,6 +1824,30 @@ impl SiteRead for StoreSite {
                 }
             }
         };
+        let own: Vec<u64> = pending.iter().map(|t| t.task_id).collect();
+        let batch_of = if user.is_empty() { Default::default() } else { m.batch_of(&own).unwrap_or_default() };
+        let batches = if user.is_empty() { Vec::new() } else { m.batches(user, 20).unwrap_or_default() };
+        let batches = self.reader.read(|v| {
+            batches
+                .iter()
+                .map(|b| {
+                    // The moves they all start with, or the first one's position.
+                    let key = route_end(&b.route).unwrap_or_else(|| b.first.clone());
+                    let l = self.label_cached(v, &key, &b.route, "the start position");
+                    QueueBatch {
+                        id: b.id,
+                        key,
+                        play: l.play,
+                        full: l.full,
+                        opening: l.opening,
+                        done: b.done,
+                        running: b.running,
+                        waiting: b.waiting,
+                        when: crate::time::ago(b.last / 1000, now_ms / 1000),
+                    }
+                })
+                .collect()
+        });
         let item = |t: &ProfileTask, kind: u8| QueueItem {
             key: t.key.clone(),
             play: t.play.clone(),
@@ -1768,6 +1856,7 @@ impl SiteRead for StoreSite {
             opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
+            batch: batch_of.get(&t.task_id).copied().filter(|_| kind == 1).unwrap_or(0),
         };
         let h = crate::format::human;
         Some(AccountQueue {
@@ -1779,6 +1868,7 @@ impl SiteRead for StoreSite {
             leased: leased.iter().map(|t| item(t, 0)).collect(),
             pending: pending.iter().map(|t| item(t, 1)).collect(),
             done: done.iter().map(|t| item(t, 2)).collect(),
+            batches,
             discreet: self.is_discreet(user),
         })
     }
@@ -1985,7 +2075,8 @@ impl SiteRead for StoreSite {
     /// The signed-in parts of the explorer, from the queue copy, read in one
     /// store snapshot (the place in the queue reads the positions' status).
     fn viewer(&self, key: &str, user: &str, is_staff: bool) -> ViewerExplorer {
-        let Some(queue) = self.queue.as_ref() else { return ViewerExplorer { may_choose: is_staff, ..Default::default() } };
+        let following = self.meta.as_ref().is_some_and(|m| m.is_following(user, key).unwrap_or(false));
+        let Some(queue) = self.queue.as_ref() else { return ViewerExplorer { may_choose: is_staff, following, ..Default::default() } };
         let now = now_ms();
         self.reader
             .read(|v| {
@@ -2031,6 +2122,7 @@ impl SiteRead for StoreSite {
                     own,
                     suggestion: None,
                     unanalysed: None,
+                    following,
                 })
             })
             .map(|mut out| {

@@ -42,6 +42,7 @@ short status every few minutes; -v/--verbose adds the server's raw replies.
 
 import argparse
 import ast
+import getpass
 import gzip
 import hashlib
 import json
@@ -76,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122701
+ATOMICDB_WORKER_BUILD = 2026122801
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -698,14 +699,20 @@ def _restart_updated_worker(script_path=None, once=False):
     """
     script = Path(script_path or __file__).resolve()
     argv = [sys.executable, str(script), *sys.argv[1:]]
-    if os.name == 'nt':
-        return _spawn_replacement(argv, once=once)
+    # A password typed at the start is in no file and on no command line, and
+    # nobody may be there to type it again.
+    if _asked_password:
+        os.environ[RESTART_PASSWORD_ENV] = _asked_password
     try:
+        if os.name == 'nt':
+            return _spawn_replacement(argv, once=once)
         os.execv(sys.executable, argv)
     except OSError as exc:
         print(f'AtomicDB worker restart failed: {exc}; the validated update '
               'is installed and will load on the next start', flush=True)
         return False
+    finally:
+        os.environ.pop(RESTART_PASSWORD_ENV, None)
     return True
 
 
@@ -4106,11 +4113,19 @@ def plan_threads(total, jobs, solve):
 # file.  --dotenv PATH points at one specific file instead, and then -U / -P
 # are refused (the account comes from that file only).  The file gives the
 # user name and the password only; the server is -S, which defaults to the
-# public server.  Process environment variables are never read.  No
-# python-dotenv: the format is plain KEY=VALUE lines.
+# public server.  The process environment is not read, except for
+# RESTART_PASSWORD_ENV below.  No python-dotenv: the format is plain
+# KEY=VALUE lines.
+#
+# With a user name and no password anywhere, a worker started in a terminal
+# asks for it (Max, 28-Dec-2026).  When that worker installs an update, it
+# hands the password to the new process in RESTART_PASSWORD_ENV, which the new
+# process removes before anything else runs.
 DEFAULT_SERVER = 'https://belzedar.duckdns.org'
 DOTENV_KEYS = (('U', 'ATOMICDB_USER'), ('P', 'ATOMICDB_PASSWORD'))
 ENV_FILE_NAME = '.env'
+RESTART_PASSWORD_ENV = 'ATOMICDB_WORKER_RESTART_PASSWORD'
+_asked_password = None
 _ENV_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 
 
@@ -4211,8 +4226,26 @@ def read_dotenv_values(path):
     return {name: values[name] for _, name in DOTENV_KEYS if values.get(name)}
 
 
-def resolve_account(a, candidates=None):
+def ask_password(user):
+    """The password typed in the terminal, or the one the worker before this
+    restart was given.  None when there is no terminal to ask in."""
+    global _asked_password
+    password = os.environ.pop(RESTART_PASSWORD_ENV, None)
+    if not password:
+        try:
+            if not sys.stdin.isatty():
+                return None
+            password = getpass.getpass(f'AtomicDB password for {user}: ')
+        except (AttributeError, EOFError, OSError, ValueError):
+            return None
+    _asked_password = password or None
+    return _asked_password
+
+
+def resolve_account(a, candidates=None, ask=None):
     """Fill a.U / a.P; return (error, note), each None or one line.
+
+    ``ask(user)`` is called for a password that is given nowhere.
 
     ``note`` names the file used (never a value).  With ``--dotenv`` (a.dotenv
     not None) the account comes from that file only and -U / -P are refused;
@@ -4242,6 +4275,8 @@ def resolve_account(a, candidates=None):
         elif name in values:
             setattr(a, flag, values[name])
             used.append(name)
+    if a.U and not a.P and ask is not None:
+        a.P = ask(a.U)
     missing = [flag for flag, _ in DOTENV_KEYS if not getattr(a, flag, None)]
     if missing:
         flags = ', '.join(f'-{flag}' for flag in missing)
@@ -4286,7 +4321,7 @@ def main():
     ap.add_argument('-P', default=None, metavar='PASSWORD',
                     help='your password on the server.  Optional when that '
                          '.env file has ATOMICDB_PASSWORD; given here, it '
-                         'wins')
+                         'wins.  Given nowhere, the worker asks for it')
     ap.add_argument('--dotenv', nargs='?', const='', default=None,
                     metavar='PATH',
                     help='read ATOMICDB_USER and ATOMICDB_PASSWORD from this '
@@ -4365,7 +4400,11 @@ def main():
                     help='start even if the engine does not identify itself '
                          'as an Atomic-Stockfish build')
     a = ap.parse_args()
-    problem, note = resolve_account(a)
+    try:
+        problem, note = resolve_account(a, ask=ask_password)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    os.environ.pop(RESTART_PASSWORD_ENV, None)
     if problem:
         ap.error(problem)
     if note:

@@ -799,6 +799,8 @@ impl RootsInputs {
         let now = now_ms();
         let watched = m.watched_keys().unwrap_or_default();
         let extremes = m.root_extremes().unwrap_or_default();
+        let today = now / 86_400_000;
+        let days = m.root_days(today - i64::from(crate::pages::roots::GRAPH_DAYS)).unwrap_or_default();
         let mut records: HashMap<String, Record> = self.reader.read(|v| {
             watched
                 .iter()
@@ -844,6 +846,10 @@ impl RootsInputs {
                 best_mate: best.mate,
                 worst_mate: worst.mate,
                 changes: x.map(|x| x.changes.max(0) as u64),
+                days: days
+                    .get(key)
+                    .map(|d| d.iter().map(|&(day, value, _)| ((today - day).max(0) as u32, value as i32)).collect())
+                    .unwrap_or_default(),
                 route: line.to_vec(),
                 ..Default::default()
             }

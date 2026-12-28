@@ -31,6 +31,9 @@ pub type Row = serde_json::Map<String, serde_json::Value>;
 fn proposed() -> String {
     "PROPOSED".to_string()
 }
+fn yes() -> bool {
+    true
+}
 fn new_kind() -> String {
     "NEW".to_string()
 }
@@ -217,6 +220,9 @@ pub enum MetaOp {
         eval_cp: u32,
         batch: bool,
         single: bool,
+        /// One of the account's workers stopped (Max, 28-Dec-2026).
+        #[serde(default = "yes")]
+        workers: bool,
     },
     /// What a requested search changed on its position: the value before and
     /// after from White's side, and the status it left (`UNKNOWN` while
@@ -244,6 +250,28 @@ pub enum MetaOp {
     Discreet {
         account: String,
         discreet: bool,
+    },
+    /// The account follows a position, or stops (Max, 27-Dec-2026): the
+    /// moves it came by, and the value and status the page showed then.
+    Follow {
+        account: String,
+        key: String,
+        #[serde(default)]
+        route: String,
+        #[serde(default)]
+        value: Option<i32>,
+        #[serde(default)]
+        status: String,
+        on: bool,
+    },
+    /// The value and status a followed position has now, for the bells of
+    /// the accounts that follow it.  The server logs it when it changed
+    /// enough for one of them.
+    FollowNews {
+        key: String,
+        #[serde(default)]
+        value: Option<i32>,
+        status: String,
     },
 
     // --------------------------------------------------------- trust, claims

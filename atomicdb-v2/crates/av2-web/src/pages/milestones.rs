@@ -76,6 +76,26 @@ pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
     }
 }
 
+/// Shorter mates wait behind a button (Max, 27-Dec-2026), in plies: under M10.
+const SHORT_MATE: u32 = 19;
+
+/// The solved openings, the short mates behind "Show all".
+fn cards(solved: &[RootRow]) -> impl IntoView + use<> {
+    let (short, long): (Vec<&RootRow>, Vec<&RootRow>) = solved.iter().partition(|r| r.mate.is_some_and(|m| m < SHORT_MATE));
+    let all = long.is_empty();
+    let list = |rows: &[&RootRow]| view! { <ul class="solved-cards">{rows.iter().map(|r| card(r)).collect_view()}</ul> };
+    let n = short.len();
+    view! {
+        {(!all).then(|| list(&long))}
+        {(!short.is_empty()).then(|| view! {
+            <details class="solved-short" open=all>
+                <summary>{format!("Show all ({n} mate{} shorter than M10)", if n == 1 { "" } else { "s" })}</summary>
+                {list(&short)}
+            </details>
+        })}
+    }
+}
+
 /// The plies a line of the latest list is grouped by.
 const GROUP_PLIES: usize = 4;
 
@@ -159,7 +179,7 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
         }
         let tab = |on: bool, href: &'static str, words: &'static str| view! { <a href=href aria-current=on.then_some("true")>{words}</a> };
         let n = solved.len();
-        let cards = solved.iter().map(card).collect_view();
+        let cards = cards(&solved);
         let chart = roots.chart.as_ref().and_then(root_chart::measure).map(root_chart::view);
         let list =
             if events.is_empty() { view! { <p class="dim">"Nothing solved yet."</p> }.into_any() } else { latest(events).into_any() };
@@ -172,7 +192,7 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
                         {tab(!by_mate, "/atomicdb/milestones/", "Newest")}
                         {tab(by_mate, "/atomicdb/milestones/?sort=mate", "Longest mate")}
                     </nav>
-                    <ul class="solved-cards">{cards}</ul>
+                    {cards}
                 </section>
             })}
             {chart}
@@ -195,6 +215,15 @@ mod tests {
     fn a_fen_places_its_pieces() {
         let p = pieces("r3k3/8/8/8/8/8/8/4K2R w K - 0 1");
         assert_eq!(p, vec![(1, 1, "bR".into()), (1, 5, "bK".into()), (8, 5, "wK".into()), (8, 8, "wR".into())]);
+    }
+
+    #[test]
+    fn short_mates_wait_behind_a_button() {
+        let row = |mate| RootRow { label: format!("m{mate}"), status: Some(Status::WhiteWin), mate: Some(mate), ..Default::default() };
+        let page = cards(&[row(1), row(18), row(19), row(77)]).to_html();
+        let (front, back) = page.split_once("<details").unwrap();
+        assert!(front.contains("m19") && front.contains("m77") && !front.contains("m18"), "{front}");
+        assert!(back.contains("Show all (2 mates shorter than M10)") && back.contains("m1<") && back.contains("m18"), "{back}");
     }
 
     #[test]

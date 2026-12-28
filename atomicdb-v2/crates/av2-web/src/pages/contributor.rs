@@ -60,6 +60,14 @@ pub fn queue_receipt(query: &HashMap<String, String>, is_self: bool) -> Option<(
             None,
         ));
     }
+    if let Some(n) = query.get("front").filter(|n| digits(n)) {
+        let n: u64 = n.parse().unwrap_or(0);
+        let text = match n {
+            0 => "Nothing of that batch was waiting, so nothing changed.".to_string(),
+            _ => format!("Moved {n} request{} to the front of your queue.", s(n)),
+        };
+        return Some((text, None));
+    }
     if let Some(cleared) = query.get("cleared").filter(|c| digits(c)) {
         let count: u64 = cleared.parse().unwrap_or(0);
         let handed: u64 = query.get("handed").filter(|h| digits(h)).and_then(|h| h.parse().ok()).unwrap_or(0);

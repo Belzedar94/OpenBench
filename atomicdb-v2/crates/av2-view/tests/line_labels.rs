@@ -1,4 +1,4 @@
-//! v1's line labels ("1. Nf3 f6 … ", "deep line, ply ≥N · …", "… Nf6"):
+//! v1's line labels ("1. Nf3 f6 … ", "… Nf6"):
 //! ports of `atomicdb/test_lineage_render.py` and the label tests of
 //! `atomicdb/tests.py` (milestones, transpositions, fragments, the parent
 //! cap), plus the declared-route labels of `_walk_route_labels`.
@@ -63,18 +63,15 @@ fn keep_head_still_means_head_only() {
 }
 
 #[test]
-fn a_budget_exhausted_line_is_labelled_not_muted() {
+fn a_budget_exhausted_line_keeps_its_last_moves() {
     let text = format_san_line(false, false, &line(LINEAGE_SEARCH_MAX_PLIES), 16, false);
-    assert!(text.contains("deep line"));
-    assert!(text.contains(&format!("ply \u{2265}{LINEAGE_SEARCH_MAX_PLIES}")));
-    assert!(!text.starts_with('\u{2026}'));
+    assert_eq!(text, "\u{2026} M92 M93 M94 M95");
 }
 
 #[test]
 fn a_short_orphan_fragment_keeps_its_old_honest_shape() {
     let text = format_san_line(false, false, &line(2), 16, false);
     assert!(text.starts_with("\u{2026} "));
-    assert!(!text.contains("deep line"));
 }
 
 #[test]
@@ -136,7 +133,7 @@ fn all_solved_paths_still_yield_a_lineage() {
 // ---- CappedWalkLabelTests
 
 #[test]
-fn a_node_capped_walk_labels_as_deep_not_orphan() {
+fn a_node_capped_walk_shows_its_last_moves() {
     let mut f = Fixture::new();
     let mut pos = f.pos(&av2_chess::start_fen());
     for uci in ["a2a3", "a7a6", "b2b3", "b7b6"] {
@@ -145,7 +142,7 @@ fn a_node_capped_walk_labels_as_deep_not_orphan() {
     let lim = Limits { max_nodes: 2, ..Limits::default() };
     let l = line_to_root_with(&f.g, pos, 96, &lim).unwrap();
     let text = format_san_line(l.from_root(), l.capped, &l.named_steps(&f.g), 16, false);
-    assert!(text.starts_with("deep line"), "{text}");
+    assert!(text.starts_with("\u{2026} ") && text.ends_with("b6"), "{text}");
 }
 
 /// More parents than the walk may visit, and the one on the line among those
@@ -166,6 +163,30 @@ fn a_position_with_too_many_parents_shows_the_line_that_led_to_it() {
     // Solved parents go last, so the real one is past the ceiling.
     f.close(before, Status::WhiteWin, Closure::Minimax, Proof::None);
     assert!(!line_to_root_with(&f.g, pos, 96, &Limits::default()).unwrap().from_root(), "the walk alone does not get there");
+    assert_eq!(line_labels(&f.g, pos, 10).1, "1. Nf3 f6 2. Nc3 c6");
+}
+
+/// A position that was in the tree before its parents, and an older parent
+/// that leads nowhere: the climb goes back and finds the line.
+#[test]
+fn the_climb_goes_back_from_a_parent_that_leads_nowhere() {
+    let mut f = Fixture::new();
+    let line = ["g1f3", "f7f6", "b1c3", "c7c6"];
+    let fens: Vec<String> = (0..=4).map(|n| line[..n].iter().fold(av2_chess::start_fen(), |p, m| play(&p, m))).collect();
+    let pos = f.pos(&fens[4]);
+    // Parents out of nowhere, one of them older than the start position.
+    for m in av2_chess::legal_moves(&av2_chess::start_fen()).unwrap().iter().filter(|m| *m != "g1f3") {
+        let fake = f.pos(&play(&av2_chess::start_fen(), m));
+        f.edge(fake, "a1a2", pos);
+    }
+    let mut cur = f.pos(&fens[0]);
+    for (m, fen) in line.iter().zip(&fens[1..]) {
+        let next = f.pos(fen);
+        f.edge(cur, m, next);
+        cur = next;
+    }
+    let before = f.pos(&fens[3]);
+    f.close(before, Status::WhiteWin, Closure::Minimax, Proof::None);
     assert_eq!(line_labels(&f.g, pos, 10).1, "1. Nf3 f6 2. Nc3 c6");
 }
 

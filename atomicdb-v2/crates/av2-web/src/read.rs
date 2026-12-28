@@ -402,6 +402,10 @@ pub struct RootRow {
     #[serde(default)]
     pub worst_mate: Option<u32>,
     pub changes: Option<u64>,
+    /// The value by day, oldest first: days before today (0 is today) and
+    /// the value.  A day without a change has no point.
+    #[serde(default)]
+    pub days: Vec<(u32, i32)>,
     #[serde(default)]
     pub route: Vec<String>,
     #[serde(default)]
@@ -556,6 +560,21 @@ pub struct QueuePace {
     pub waiting: u64,
 }
 
+/// A batch of requests on the account's own queue page (Max, 27-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct QueueBatch {
+    pub id: u64,
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// Already worded (`5 minutes ago`).
+    pub when: String,
+}
+
 /// One request on an account's queue page (v1 `contributors.present_queue`
 /// rows), its detail already worded by the source.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -572,6 +591,9 @@ pub struct QueueItem {
     pub place: Option<u32>,
     /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
     pub detail: String,
+    /// Its batch, 0 without one (waiting rows).
+    #[serde(default)]
+    pub batch: u64,
 }
 
 /// One account's queue page, or the anonymous one (`user` empty).
@@ -585,6 +607,10 @@ pub struct AccountQueue {
     pub leased: Vec<QueueItem>,
     pub pending: Vec<QueueItem>,
     pub done: Vec<QueueItem>,
+    /// The unfinished batches, the latest first (the account's own copy
+    /// shows them).
+    #[serde(default)]
+    pub batches: Vec<QueueBatch>,
     /// "Discreet requests" is on: only the account itself sees this page.
     #[serde(default)]
     pub discreet: bool,
@@ -892,6 +918,9 @@ pub struct Notice {
     /// Already worded (`3 hours ago`).
     pub ago: String,
     pub seen: bool,
+    /// It is about the account's workers.
+    #[serde(default)]
+    pub workers: bool,
 }
 
 impl Notice {
@@ -908,6 +937,9 @@ impl Notice {
 
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
+        if self.workers {
+            return "/atomicdb/workers/".into();
+        }
         if self.key.is_empty() {
             return "/atomicdb/me/queue/".into();
         }
@@ -925,12 +957,35 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
+    /// One of its workers stopped (Max, 28-Dec-2026).
+    pub workers: bool,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
     }
+}
+
+/// How many positions an account may follow.
+pub const FOLLOW_MAX: usize = 100;
+
+/// A position the account follows (Max, 27-Dec-2026), from White's side.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Followed {
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub fen: String,
+    pub value: Option<i32>,
+    pub status: Status,
+    /// Plies to mate, when it is solved and the length is known.
+    pub mate: Option<u32>,
+    /// The value and status when the account began to follow it.
+    pub was: (Option<i32>, Status),
+    /// Already worded (`3 days ago`).
+    pub since: String,
 }
 
 /// The unseen count stops here ("1000+").
@@ -1373,6 +1428,9 @@ pub struct ViewerExplorer {
     /// 9-Dec-2026): `None` asks for every reply.
     #[serde(default)]
     pub unanalysed: Option<u32>,
+    /// The account follows this position.
+    #[serde(default)]
+    pub following: bool,
 }
 
 /// What a page depends on, for [`SiteRead::page_version`].
@@ -1456,6 +1514,19 @@ pub trait SiteRead: Send + Sync {
     /// signed-in visit asks this, so it words no notice.
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         self.notices(user_id, username, 50).rows.iter().any(|n| n.key == key && !n.seen)
+    }
+    /// The waiting requests of a batch of `user`, as asked.
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        Vec::new()
+    }
+    /// The positions `user` follows, the latest first.
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        Vec::new()
+    }
+    /// The value (White's side) and status a position shows; `None` when it
+    /// is not in the tree.
+    fn shown_value(&self, _key: &str) -> Option<(Option<i32>, Status)> {
+        None
     }
     /// The queue page of `user` (empty for the anonymous visitors), or
     /// `None` for an account with no requests.

@@ -155,29 +155,22 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
     .into_any()
 }
 
-/// The largest proof file the server reads (`av2_prepare::provari_check::MAX_PROOF_BYTES`).
-const PROOF_MAX_BYTES: usize = 4 << 20;
-
-/// "Upload a proof" (seaside_cliff, 23-Dec-2026): a provari proof file of
-/// this position, sent by `proof-upload.js` to `POST /atomicdb/api/proof`.
-pub fn proof_box(fen: &str) -> AnyView {
+/// Follow the position, or stop (Max, 27-Dec-2026), next to its opening.
+pub(super) fn follow_button(key: &str, play: &str, back: &str, following: bool) -> impl IntoView + use<> {
+    let (word, title) = if following {
+        ("\u{2605} Following", "Stop following this position")
+    } else {
+        ("\u{2606} Follow", "The bell tells you when its eval jumps or it is solved")
+    };
     view! {
-        <details id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
-            <summary>"Upload a proof"</summary>
-            <p class="dim" style="font-size:.8rem;margin:.4rem 0">
-                "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
-                " made for this position. The server checks the whole proof. If it is correct, the position closes. "
-                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
-                <a href="/atomicdb/proofs/">"Uploaded proofs"</a>
-            </p>
-            <p class="reqrow">
-                <input type="file" id="prooffile" accept=".pvr" aria-label="Proof file"/>" "
-                <button type="button" class="reqbtn" id="proofsend" disabled>"Upload and check"</button>
-            </p>
-            <p class="reqnote" id="proofnote" role="status" hidden></p>
-        </details>
+        <form class="follow" method="post" action=format!("/atomicdb/follow/{key}/")>
+            <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+            <input type="hidden" name="on" value=if following { "0" } else { "1" }/>
+            <input type="hidden" name="play" value=play.to_string()/>
+            <input type="hidden" name="back" value=back.to_string()/>
+            <button type="submit" class=if following { "reqbtn on" } else { "reqbtn" } title=title>{word}</button>
+        </form>
     }
-    .into_any()
 }
 
 #[cfg(test)]

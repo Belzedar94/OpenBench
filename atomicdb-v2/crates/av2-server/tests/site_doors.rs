@@ -405,6 +405,17 @@ fn opening_names_in_the_box() {
     // An alias matches too; an exact name beats the partial ones.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "open game")], None));
     assert_eq!(r.status, 302);
+    // The top bar's list while typing: the openings of the tree only, with
+    // their eval; nothing is seeded, and no text lists nothing.
+    let list = |typed: &str| text(&t.send(&get("/atomicdb/fen/", &[("q", typed)])));
+    let one = list("opening");
+    assert!(one.contains("King's Pawn Opening") && one.contains("1. e4") && one.contains("?play=e2e4"), "{one}");
+    assert!(one.contains("\"value\"") && !one.contains("Zukertort"), "{one}");
+    assert!(list("Open Gmae").contains("King's Pawn Opening"), "a misspelt name");
+    for nothing in ["", "banana split", START] {
+        assert!(!list(nothing).contains("name"), "{nothing}");
+    }
+    assert!(!t.exists(&T::key_of(&nf3)));
     // Two matches: the list, with the lines.
     let r = t.send(&post("/atomicdb/fen/", &[("fen", "opening")], None));
     assert_eq!(r.status, 200);
