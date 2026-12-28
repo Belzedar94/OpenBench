@@ -616,19 +616,22 @@ fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
 }
 
 /// `worker-stop/`, the visitor's own workers (Max, 28-Dec-2026).  GET: the
-/// ones told to stop; POST `machine` and `action=stop|go`.
+/// ones told to stop; POST `machine` (one name a line) and `action=stop|go`.
 fn worker_stop(st: &ApiState, req: &Req) -> Resp {
     let Some(user) = session_user(st, req) else { return status_only(403, "sign-in") };
     if req.method == "POST" {
         let f = req.form();
-        let machine = f.str("machine");
-        if machine.is_empty() || machine.chars().count() > 64 {
+        let machines: Vec<&str> = f.str("machine").lines().filter(|m| !m.is_empty()).collect();
+        if machines.is_empty() || machines.len() > 1_000 || machines.iter().any(|m| m.chars().count() > 64) {
             return status_only(400, "bad-machine");
         }
         match f.str("action") {
-            "stop" if !st.stops.ask(&user.username, machine, st.now()) => return status_only(409, "too-many"),
-            "stop" => {}
-            "go" => st.stops.undo(&user.username, machine),
+            "stop" => {
+                if !machines.iter().all(|m| st.stops.ask(&user.username, m, st.now())) {
+                    return status_only(409, "too-many");
+                }
+            }
+            "go" => machines.iter().for_each(|m| st.stops.undo(&user.username, m)),
             _ => return status_only(400, "bad-action"),
         }
     }

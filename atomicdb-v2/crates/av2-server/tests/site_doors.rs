@@ -1116,6 +1116,10 @@ fn a_worker_is_stopped_by_its_owner() {
     let r = body(&t.send(&post(path, &[("machine", "pc#1"), ("action", "stop")], Some("ana-session"))));
     assert_eq!((r["account"].as_str(), r["stopping"][0].as_str()), (Some("ana"), Some("pc#1")));
     assert_eq!((mine("ana-session").as_array().unwrap().len(), mine("boss-session").as_array().unwrap().len()), (1, 0));
+    // A whole computer at once.
+    let all = |action| post(path, &[("machine", "box#0\nbox#1"), ("action", action)], Some("ana-session"));
+    assert_eq!(body(&t.send(&all("stop")))["stopping"], serde_json::json!(["box#0", "box#1", "pc#1"]));
+    assert_eq!(body(&t.send(&all("go")))["stopping"], serde_json::json!(["pc#1"]));
     // Somebody else's click changes nothing.
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("boss-session")));
     let now = t.st.now();
