@@ -323,7 +323,8 @@ pub(crate) fn respond(state: &AppState, h: &HeaderMap, uri: &Uri, c: &Cached, st
             // The count stops at `UNSEEN_CAP`, so the rows count as well.
             let unseen = id.notices.as_ref().map_or(0, |n| n.unseen);
             let bell = id.notices.iter().flat_map(|n| &n.rows).fold(0u64, |a, r| {
-                xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)))
+                let a = xxhash_rust::xxh3::xxh3_64_with_seed(r.key.as_bytes(), a.wrapping_mul(2).wrapping_add(u64::from(r.seen)));
+                xxhash_rust::xxh3::xxh3_64_with_seed(r.what.as_bytes(), a)
             });
             let pending = id.suggestions_pending.map_or(String::new(), |p| format!("-s{p}"));
             let etag = format!("{}-u{}-n{unseen}-{bell:x}{pending}\"", c.etag.trim_end_matches('"'), u.id);
@@ -688,6 +689,32 @@ async fn queue_bump(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, 
     }
 }
 
+/// `queue/batch/<id>/`: a whole batch of the account's waiting requests to
+/// the front of its own queue (`action=front`) or withdrawn
+/// (`action=withdraw`).  Max, 27-Dec-2026.
+async fn queue_batch(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate(&s, &h, &body, false) {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let front = match f.get("action").map(String::as_str) {
+        Some("front") => true,
+        Some("withdraw") => false,
+        _ => return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"status": "bad-request"})),
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let tasks = s.site.batch_waiting(&u.username, id);
+    let done = match w.queue(&u.username, QueueWrite::Batch { tasks, front }) {
+        Ok(QueueAnswer::Front(n)) => format!("?front={n}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left: 0, .. }) => format!("?cleared={withdrawn}&handed={handed}"),
+        Ok(QueueAnswer::Cleared { withdrawn, handed, left, .. }) => format!("?cleared={withdrawn}&handed={handed}&left={left}"),
+        Ok(_) => String::new(),
+        Err(e) if front => return busy(e),
+        Err(_) => "?clear_failed=1".into(),
+    };
+    redirect(StatusCode::FOUND, &crate::write::own_queue_page(f.get("back").map(String::as_str), &u.username, &done))
+}
+
 /// v1 `api_queue_cancel` (and its undo): back with `?<status>=<id>`.
 async fn queue_cancel(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMap, body: Bytes) -> Response<Body> {
     let (u, f) = match gate(&s, &h, &body, false) {
@@ -953,6 +980,8 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
             eval_cp: crate::pages::settings::parse_pawns(&last("n_eval_by").unwrap_or_default()),
             batch: on("n_batch"),
             single: on("n_single"),
+            // A page opened before the choice existed does not send it.
+            workers: last("n_workers").is_none_or(|v| v == "1"),
         };
         if let Err(e) = w.meta(MetaWrite::NoticePref { account: u.username.clone(), prefs }) {
             return busy(e);
@@ -1036,10 +1065,7 @@ async fn campaign_vote(State(s): State<Shared>, Path(id): Path<u64>, h: HeaderMa
     };
     let votes = if status == "unknown-campaign" { 0 } else { w.campaign_votes(id).unwrap_or(0) };
     let mut r = match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
-            redirect(StatusCode::FOUND, &format!("{page}?campaign={status}#campaigns"))
-        }
+        Some(_) => redirect(StatusCode::FOUND, &format!("/atomicdb/campaigns/?campaign={status}#campaigns")),
         None => json_response(code, serde_json::json!({"status": status, "votes": votes})),
     };
     if minted
@@ -1146,16 +1172,8 @@ async fn not_ported(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response
     let c = build(&s, p, 0, StatusCode::NOT_FOUND, &path, Output::Html);
     respond(&s, &h, &uri, &c, started)
 }
-fn render_home(s: &AppState, r: &Req) -> (Page, StatusCode) {
-    let root = s.site.root_key();
-    match s.site.explorer(&root, &[]) {
-        Some(e) => {
-            let campaign = r.query.get("campaign").map(String::as_str);
-            let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-            (pages::home::render_as(e, s.site.home(), s.site.leaderboard(), campaign, owner), StatusCode::OK)
-        }
-        None => (pages::missing(None), StatusCode::NOT_FOUND),
-    }
+fn render_home(s: &AppState, _: &Req) -> (Page, StatusCode) {
+    (pages::home::render(s.site.home()), StatusCode::OK)
 }
 
 /// The visitor when it is staff (v1 `campaign_owner`): the pages with the
@@ -1168,11 +1186,8 @@ fn staff_visitor(s: &AppState, h: &HeaderMap) -> Option<User> {
 
 async fn home(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     let root = s.site.root_key();
-    let mut r = req(&uri, q, vec![root]);
-    r.user = staff_visitor(&s, &h);
-    let policy = if r.user.is_some() { Policy::PerAccount } else { Policy::StaleWhileRevalidate };
-    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy };
-    serve(&s, &h, &uri, route, r)
+    let route = Route { kind: PageKind::Home, render: render_home, output: Output::Html, policy: Policy::StaleWhileRevalidate };
+    serve(&s, &h, &uri, route, req(&uri, q, vec![root]))
 }
 
 async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
@@ -1210,7 +1225,9 @@ async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMa
 async fn campaigns(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let owner = r.user.as_ref().is_some_and(|u| u.is_staff);
-        (pages::feeds::campaigns_as(s.site.campaigns(), r.query.get("campaign").map(String::as_str), owner), StatusCode::OK)
+        let status = r.query.get("campaign").map(String::as_str);
+        let sort = r.query.get("sort").map(String::as_str).unwrap_or("");
+        (pages::feeds::campaigns_as(s.site.campaigns(), s.site.running_campaigns(), status, sort, owner), StatusCode::OK)
     }
     let mut r = req(&uri, q, vec![]);
     r.user = staff_visitor(&s, &h);
@@ -1237,6 +1254,42 @@ async fn notifications(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Respo
     respond(&s, &h, &uri, &c, started)
 }
 
+/// `following/`: one account's page, as `notifications/`.
+async fn following(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    let started = Instant::now();
+    let Some(user) = identity(&s, &h, &uri).user else {
+        return redirect(StatusCode::FOUND, "/login/?next=/atomicdb/following/");
+    };
+    let page = pages::feeds::following(s.site.follows(&user.username), q.contains_key("full"));
+    let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let c = build(&s, page, 0, StatusCode::OK, &path, Output::Html);
+    respond(&s, &h, &uri, &c, started)
+}
+
+/// `follow/<key>/`: `on=1` follows the position, `on=0` stops; back to `back`.
+async fn follow_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    let (u, f) = match gate_login(&s, &h, &body, "/atomicdb/following/") {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let Some((value, status)) = s.site.shown_value(&key) else {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/");
+    };
+    let on = f.get("on").is_some_and(|v| v == "1");
+    if on && s.site.follows(&u.username).len() >= crate::read::FOLLOW_MAX {
+        return redirect(StatusCode::FOUND, "/atomicdb/following/?full=1");
+    }
+    let play = f.get("play").map(String::as_str).unwrap_or_default();
+    let route = s.site.validated_play(&key, play).map(|_| play.to_string()).unwrap_or_default();
+    let status = status.v1().to_string();
+    if let Err(e) = w.meta(MetaWrite::Follow { account: u.username, key, route, value, status, on }) {
+        return busy(e);
+    }
+    let back = f.get("back").filter(|b| b.starts_with("/atomicdb/")).map_or("/atomicdb/following/", String::as_str);
+    redirect(StatusCode::FOUND, back)
+}
+
 /// `sitemap.xml` (v1 `views.sitemap`): the overview pages, the docs and every
 /// named opening present in the tree.
 async fn sitemap(State(s): State<Shared>) -> Response<Body> {
@@ -1261,13 +1314,22 @@ async fn sitemap(State(s): State<Shared>) -> Response<Body> {
         .unwrap_or_default()
 }
 /// `queue/anonymous/` and `queue/<user>/`: one account's requests.
-async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn account_queue(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let is_self = r.user.is_some();
         match s.site.account_queue(r.param(0)) {
             // jean_heibig, 21-Dec-2026: only the account itself.
             Some(q) if q.discreet && !is_self => (pages::missing(Some(pages::contributor::DISCREET_QUEUE)), StatusCode::NOT_FOUND),
-            Some(q) => (pages::account_queue::render(q), StatusCode::OK),
+            Some(q) => {
+                let receipt = pages::contributor::queue_receipt(&r.query, is_self).map(|(text, _)| text);
+                (pages::account_queue::render(q, is_self, receipt), StatusCode::OK)
+            }
             None => (pages::missing(Some("No requests from this account.")), StatusCode::NOT_FOUND),
         }
     }
@@ -1280,7 +1342,7 @@ async fn account_queue(State(s): State<Shared>, user: Option<Path<String>>, h: H
     }
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
     let route = Route { kind: PageKind::AccountQueue, render, output: Output::Html, policy };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, if viewer.is_some() { q } else { HashMap::new() }, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, route, r)
 }
@@ -1579,6 +1641,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/proofs/{user}/", get(proofs))
         .route("/atomicdb/campaigns/", get(campaigns))
         .route("/atomicdb/notifications/", get(notifications))
+        .route("/atomicdb/following/", get(following))
         .route("/atomicdb/sitemap.xml", get(sitemap))
         .route("/atomicdb/docs/", get(docs))
         .route("/atomicdb/docs/{slug}/", get(docs))
@@ -1596,6 +1659,8 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/adopt/", post(queue_adopt).get(post_only))
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
+            .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
+            .route("/atomicdb/queue/batch/{id}/", post(queue_batch).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
     } else {
@@ -1969,7 +2034,8 @@ mod tests {
             ("/atomicdb/contributors/", "lb-medal first"),
             ("/atomicdb/contributors/?since=all", "lb-medal first"),
             ("/atomicdb/map/", "id=\"conquest-map\""),
-            ("/atomicdb/", "Now analyzing"),
+            ("/atomicdb/", "Other openings"),
+            ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
@@ -2153,6 +2219,7 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("line-sweep.js", include_str!("../assets/line-sweep.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
@@ -2218,6 +2285,8 @@ mod tests {
             let clear_mode = *self.clear_mode.lock().unwrap();
             Ok(match w {
                 QueueWrite::Bump(_) => QueueAnswer::Status("moved".into()),
+                QueueWrite::Batch { tasks, front: true } => QueueAnswer::Front(tasks.len() as u64),
+                QueueWrite::Batch { tasks, .. } => QueueAnswer::Cleared { withdrawn: tasks.len() as u64, handed: 0, left: 0, error: None },
                 QueueWrite::Withdraw(_) => QueueAnswer::Status("cancelled".into()),
                 QueueWrite::Undo(_) => QueueAnswer::Status("restored".into()),
                 QueueWrite::Clear if clear_mode == 2 => return Err(WriteError::Busy("frame too large".into())),
@@ -2322,6 +2391,69 @@ mod tests {
         assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen"));
     }
 
+    /// Max, 27-Dec-2026: a batch to the front, or out of the queue.
+    #[tokio::test]
+    async fn batch_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let form = |action: &str| format!("csrfmiddlewaretoken={tok}&action={action}&back=%2Fatomicdb%2Fqueue%2Fbelzedar%2F");
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("front"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?front=3");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("belzedar Batch { tasks: [70, 71, 72], front: true }"));
+        let r = post_form(&app, "/atomicdb/queue/batch/7/", &form("withdraw"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/queue/belzedar/?cleared=3&handed=0");
+        assert_eq!(post_form(&app, "/atomicdb/queue/batch/7/", &form("burn"), &ok).await.status(), StatusCode::BAD_REQUEST);
+        // The page: the buttons for the account only.
+        let mine = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(mine.contains("Moved 3 requests to the front of your queue.") && mine.contains("Move to front"), "{mine}");
+        assert!(mine.contains("<strong>15</strong> of 38 done"), "{mine}");
+        let other = text(get(&app, "/atomicdb/queue/belzedar/?front=3", &[]).await).await;
+        assert!(!other.contains("Move to front") && !other.contains("Moved 3"), "{other}");
+    }
+
+    /// Max, 27-Dec-2026: follow a position from its page, and stop.
+    #[tokio::test]
+    async fn follow_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.follows("x")[0].key.clone();
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/follow/{key}/");
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1&back=%2Fatomicdb%2Froots%2F"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/roots/");
+        let last = w.log.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("Follow { account: \"belzedar\"") && last.contains("on: true"), "{last}");
+        // Another site is no way back.
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=0&back=https%3A%2F%2Fexample.com"), &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], "/atomicdb/following/");
+        assert!(w.log.lock().unwrap().last().unwrap().contains("on: false"));
+        // A position that is not in the tree, and a visitor without a session.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &format!("/atomicdb/follow/{}/", "0".repeat(64)), &format!("csrfmiddlewaretoken={tok}&on=1"), &ok).await;
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&on=1"), &anon).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // The page: for the account only.
+        let r = get(&app, "/atomicdb/following/", &[]).await;
+        assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
+        let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
+        assert!(page.contains("White wins") && page.contains("M12"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains(&format!("action=\"{door}\"")), "the button");
+    }
+
     #[tokio::test]
     async fn people_doors() {
         let site = Arc::new(FixtureSite::load().unwrap());
@@ -2345,7 +2477,7 @@ mod tests {
         let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
         let log = w.log.lock().unwrap().join("\n");
-        assert!(log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false }"), "{log}");
+        assert!(log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false, workers: true }"), "{log}");
         assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
@@ -2577,7 +2709,7 @@ mod tests {
             ("/atomicdb/roots/", "root-chart-svg"),
             ("/atomicdb/roots/", "Main line by day"),
             ("/atomicdb/queue/", "Community backlog"),
-            ("/atomicdb/", "Proposed campaigns"),
+            ("/atomicdb/campaigns/", "<h3>Proposed</h3>"),
         ] {
             let r = get(&app, uri, &[]).await;
             assert_eq!(r.status(), StatusCode::OK, "{uri}");

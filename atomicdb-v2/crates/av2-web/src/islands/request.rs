@@ -92,6 +92,11 @@ pub struct RequestProps {
     /// (Black to move, signed in).
     #[serde(default)]
     pub add_missing: usize,
+    /// "Upload a proof" is in "Advanced" too.
+    pub proof: bool,
+    /// "Sweep line" (`line-sweep.js`).
+    #[serde(default)]
+    pub sweep: bool,
 }
 
 /// The N of "Request N unanalysed": every unanalysed reply, or the
@@ -249,6 +254,32 @@ pub fn all_note(a: AllAnswer) -> String {
     format!("\u{2713} {}", parts.join(" \u{b7} "))
 }
 
+/// The largest proof file the server reads (`av2_prepare::provari_check::MAX_PROOF_BYTES`).
+const PROOF_MAX_BYTES: usize = 4 << 20;
+
+/// "Upload a proof" (seaside_cliff, 23-Dec-2026): a provari proof file of
+/// this position, sent by `proof-upload.js` to `POST /atomicdb/api/proof`.
+pub fn proof_box(fen: &str) -> impl IntoView + use<> {
+    view! {
+        <details id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
+            <summary>"Upload a proof"</summary>
+            <p class="dim" style="font-size:.8rem;margin:.4rem 0">
+                "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
+                " made for this position. The server checks the whole proof. If it is correct, the position closes. "
+                <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
+                <a href="/atomicdb/proofs/">"Uploaded proofs"</a>
+            </p>
+            <p class="reqrow">
+                <input type="file" id="prooffile" accept=".pvr" aria-label="Proof file"/>" "
+                <button type="button" class="reqbtn" id="proofsend" disabled>"Upload and check"</button>
+            </p>
+            <p class="reqnote" id="proofnote" role="status" hidden></p>
+        </details>
+    }
+}
+
+/// The request row: one big button, and the rest in "Advanced" (Max,
+/// 28-Dec-2026).
 #[island]
 pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let idle = idle_label(&props);
@@ -268,6 +299,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let pv_line = RwSignal::new("0".to_string());
     let then_verify = RwSignal::new(false);
     let depth_index = RwSignal::new(0usize);
+    let more_open = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
     let ctl = client::Controls {
@@ -288,6 +320,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         pv_line,
         then_verify,
         depth_index,
+        more_open,
         state: Default::default(),
     };
     #[cfg(feature = "hydrate")]
@@ -296,8 +329,8 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         Effect::new(move |_| c.start());
     }
     #[cfg(feature = "hydrate")]
-    let (on_req, on_all, on_pv, on_verify) = {
-        let (a, b, c, d) = (ctl.clone(), ctl.clone(), ctl.clone(), ctl.clone());
+    let (on_req, on_all, on_pv, on_verify, on_more) = {
+        let (a, b, c, d, e) = (ctl.clone(), ctl.clone(), ctl.clone(), ctl.clone(), ctl.clone());
         (
             move |_| a.click_request(),
             // The second click of a double click is not one more request;
@@ -309,10 +342,12 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             },
             move |_| c.click_pv(),
             move |ev: leptos::ev::Event| d.toggle_verify(event_target_checked(&ev)),
+            move |_: leptos::ev::MouseEvent| e.toggle_more(),
         )
     };
     #[cfg(not(feature = "hydrate"))]
-    let (on_req, on_all, on_pv, on_verify) = (|_| {}, |_: leptos::ev::MouseEvent| {}, |_| {}, |_: leptos::ev::Event| {});
+    let (on_req, on_all, on_pv, on_verify, on_more) =
+        (|_| {}, |_: leptos::ev::MouseEvent| {}, |_| {}, |_: leptos::ev::Event| {}, |_: leptos::ev::MouseEvent| {});
     // v1's slider handler: the tooltip and the button name the chosen stop.
     let on_depth = {
         let rungs = props.depth.as_ref().map(|d| d.rungs.clone()).unwrap_or_default();
@@ -343,74 +378,92 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     } else {
         "Queues one engine search for each move that no engine has searched yet, the moves not in the tree included. Press U, or U twice for two clicks"
     };
+    let then = !exhausted && !only;
+    let missing = props.add_missing;
+    let (sweep, sweep_key) = (props.sweep, props.key.clone());
+    let has_more = then || show_pv || depth.is_some() || props.proof;
     view! {
         <p class="reqrow">
-            // `multiselect.js` sends it, as it does the ticked moves.
-            {(props.add_missing > 0).then(|| view! {
-                <button type="button" class="reqbtn" id="msadd"
-                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({} missing)", props.add_missing)}</button>
-                <span class="reqnote" id="msaddnote" hidden></span>
-            })}
             {(!only).then(|| view! {
-                <button class="reqbtn" class:sent=move || req_disabled.get() id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
+                <button class="reqbtn main" class:sent=move || req_disabled.get() id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
                     {move || req_text.get()}
                 </button>
             })}
-            {(!exhausted && !only).then(|| view! {
-                <label class="then-verify" title="When this search lands, queue analysis along the line it finds, so the whole line gets checked">
-                    <input type="checkbox" id="thenverify" autocomplete="off" prop:checked=move || then_verify.get() on:change=on_verify/>
-                    " then verify its line"
-                </label>
+            // Beside the request, by the poll of 25-Dec-2026.  `multiselect.js`
+            // sends it, as it does the ticked moves.
+            {(missing > 0).then(|| view! {
+                <button type="button" class="reqbtn" id="msadd"
+                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({missing} missing)")}</button>
+                <span class="reqnote" id="msaddnote" hidden></span>
             })}
             {show_all.then(|| view! {
-                <button class="reqbtn" class:sent=move || all_disabled.get() id="allbtn" title=all_title
+                <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
                     disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
+            {sweep.then(|| view! {
+                <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
+                    title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
+            })}
             {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
-            {show_pv.then(|| view! {
-                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
-                    disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
-            })}
-            {show_lines.then(|| view! {
-                <span class="pvlinechoice">
-                    <label class="pvlinelab" for="pvline">"line"</label>
-                    <select id="pvline" class="pvline" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
-                        on:change=move |ev| pv_line.set(event_target_value(&ev))>
-                        <option value="0">"nearest gap"</option>
-                        {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
-                    </select>
-                </span>
-            })}
             " "
             <span class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
         </p>
-        {depth.map(|d| {
-            let max = d.rungs.len().saturating_sub(1).to_string();
-            let spent = d.spent_label.clone();
-            let ticks = d.rungs.iter().map(|r| view! { <span title=format!("{} {}", r.label, r.unit)>{r.label.clone()}</span> }).collect_view();
-            let (d1, d2) = (d.clone(), d.clone());
-            view! {
-                <div class="depthrow">
-                    <label class="depthlab" for="depth">"Depth"</label>
-                    <span class="depthscale">
-                        <input type="range" id="depth" min="0" max=max step="1" value="0"
-                            aria-valuetext=move || {
-                                let i = depth_index.get();
-                                match (i, d1.rungs.get(i)) {
-                                    (0, _) | (_, None) => format!("{} nodes", d1.default_label),
-                                    (_, Some(r)) => format!("{} {}", r.label, r.unit),
-                                }
-                            }
-                            title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
-                        <span class="depthticks" aria-hidden="true">{ticks}</span>
-                    </span>
-                </div>
-            }
-        })}
+        {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
             <span class=move || format!("chip {}", live_chip.get()) id="livereq-chip"></span>
             <span id="livereq-text">{move || live_text.get()}</span>
         </p>
+        {has_more.then(|| view! {
+            <details class="reqmore" id="reqmore" prop:open=move || more_open.get()>
+                <summary on:click=on_more>"Advanced"</summary>
+                {show_pv.then(|| view! {
+                    <p class="reqrow">
+                        <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
+                            disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+                        {show_lines.then(|| view! {
+                            <span class="pvlinechoice">
+                                <label class="pvlinelab" for="pvline">"line"</label>
+                                <select id="pvline" class="pvline" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
+                                    on:change=move |ev| pv_line.set(event_target_value(&ev))>
+                                    <option value="0">"nearest gap"</option>
+                                    {lines.into_iter().map(|(i, label)| view! { <option value=i.to_string()>{format!("{i}. {label}")}</option> }).collect_view()}
+                                </select>
+                            </span>
+                        })}
+                    </p>
+                })}
+                {depth.map(|d| {
+                    let max = d.rungs.len().saturating_sub(1).to_string();
+                    let spent = d.spent_label.clone();
+                    let ticks = d.rungs.iter().map(|r| view! { <span title=format!("{} {}", r.label, r.unit)>{r.label.clone()}</span> }).collect_view();
+                    let (d1, d2) = (d.clone(), d.clone());
+                    view! {
+                        <div class="depthrow">
+                            <label class="depthlab" for="depth">"Depth"</label>
+                            <span class="depthscale">
+                                <input type="range" id="depth" min="0" max=max step="1" value="0"
+                                    aria-valuetext=move || {
+                                        let i = depth_index.get();
+                                        match (i, d1.rungs.get(i)) {
+                                            (0, _) | (_, None) => format!("{} nodes", d1.default_label),
+                                            (_, Some(r)) => format!("{} {}", r.label, r.unit),
+                                        }
+                                    }
+                                    title=move || d2.title(depth_index.get()) data-spent=spent on:input=on_depth/>
+                                <span class="depthticks" aria-hidden="true">{ticks}</span>
+                            </span>
+                        </div>
+                    }
+                })}
+                {then.then(|| view! {
+                    <label class="then-verify" title="When this search lands, queue analysis along the line it finds, so the whole line gets checked">
+                        <input type="checkbox" id="thenverify" autocomplete="off" prop:checked=move || then_verify.get() on:change=on_verify/>
+                        " verify the line of my request when it lands"
+                    </label>
+                })}
+                {props.proof.then(|| proof_box(&props.fen))}
+            </details>
+        })}
     }
 }
 
@@ -470,6 +523,8 @@ mod client {
         pub then_verify: RwSignal<bool>,
         /// The depth slider's stop (0: the default rung, nothing sent).
         pub depth_index: RwSignal<usize>,
+        /// "Advanced" is open: this browser keeps the choice.
+        pub more_open: RwSignal<bool>,
         pub state: Rc<State>,
     }
 
@@ -570,6 +625,7 @@ mod client {
             }
             if let Some(s) = window().local_storage().ok().flatten() {
                 self.then_verify.set(s.get_item("atomicdb-then-verify").ok().flatten().as_deref() == Some("1"));
+                self.more_open.set(s.get_item("atomicdb-advanced").ok().flatten().as_deref() == Some("1"));
             }
             if self.live_shown.get_untracked() {
                 self.state.live_seen.set(true);
@@ -615,6 +671,16 @@ mod client {
             self.then_verify.set(on);
             if let Some(s) = window().local_storage().ok().flatten() {
                 let _ = s.set_item("atomicdb-then-verify", if on { "1" } else { "0" });
+            }
+        }
+
+        /// A click on "Advanced": the browser opens or closes it itself, and
+        /// the next position's page starts the same way.
+        pub fn toggle_more(&self) {
+            let doc = window().document();
+            let was = doc.and_then(|d| d.get_element_by_id("reqmore")).is_some_and(|e| e.has_attribute("open"));
+            if let Some(s) = window().local_storage().ok().flatten() {
+                let _ = s.set_item("atomicdb-advanced", if was { "0" } else { "1" });
             }
         }
 

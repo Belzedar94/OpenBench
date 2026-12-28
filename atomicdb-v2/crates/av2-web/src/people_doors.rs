@@ -385,14 +385,13 @@ async fn name_votes_get(State(s): State<Shared>, h: HeaderMap) -> Response<Body>
 
 // ---------------------------------------------------------------- campaigns
 
-/// v1 `_campaign_reply`: JSON by default; with `back`, the home page (or the
-/// campaigns page for `back=campaigns`) with `?campaign=<status>`.
+/// v1 `_campaign_reply`: JSON by default; with `back`, the campaigns page
+/// with `?campaign=<status>`.
 fn campaign_reply(f: &HashMap<String, String>, data: serde_json::Value, code: StatusCode) -> Response<Body> {
     match f.get("back").filter(|b| !b.is_empty()) {
-        Some(b) => {
-            let page = if b == "campaigns" { "/atomicdb/campaigns/" } else { "/atomicdb/" };
+        Some(_) => {
             let status = data.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
-            redirect(StatusCode::FOUND, &format!("{page}?campaign={}#campaigns", crate::format::query_value(&status)))
+            redirect(StatusCode::FOUND, &format!("/atomicdb/campaigns/?campaign={}#campaigns", crate::format::query_value(&status)))
         }
         None => json_response(code, data),
     }
@@ -790,7 +789,7 @@ mod tests {
         // Signed in: the account signs, the free field is ignored.
         let r =
             post(&app, "/atomicdb/campaign/propose/", &format!("key={ROOT}&name=Someone+Else&back=1"), &from_site(Some("plain"), "")).await;
-        assert_eq!(location(&r), "/atomicdb/?campaign=ok#campaigns", "a button press lands back on the overview");
+        assert_eq!(location(&r), "/atomicdb/campaigns/?campaign=ok#campaigns", "a button press lands on the campaigns");
         assert!(matches!(w.last(), Some(PeopleWrite::ProposeCampaign { proposed_by, .. }) if proposed_by == "plain"));
         for (status, code) in [("unknown-position", 404), ("rate-limited", 429), ("name-taken", 409), ("exists", 200)] {
             w.answer(status, Some(serde_json::json!({"status": status, "id": null})));
@@ -818,7 +817,7 @@ mod tests {
         assert_eq!(w.last(), Some(PeopleWrite::CampaignAction { campaign: 3, action: " Activate ".into(), staff: true }));
         w.answer("paused", Some(serde_json::json!({"status": "paused", "id": 3})));
         let r = post(&app, "/atomicdb/campaign/3/state/", "action=pause&back=1", &boss).await;
-        assert_eq!(location(&r), "/atomicdb/?campaign=paused#campaigns");
+        assert_eq!(location(&r), "/atomicdb/campaigns/?campaign=paused#campaigns");
         for (status, code) in [("bad-action", 400), ("unknown-campaign", 404)] {
             w.answer(status, Some(serde_json::json!({"status": status})));
             let r = post(&app, "/atomicdb/campaign/3/state/", "action=x&back=1", &boss).await;
@@ -828,11 +827,11 @@ mod tests {
     }
 
     /// `test_campaigns.HomeCampaignTests`: the owner's buttons for staff only,
-    /// on the overview and the full list; everybody else shares one copy.
+    /// on the campaigns page; everybody else shares one copy.
     #[tokio::test]
     async fn the_owner_buttons() {
         let (app, _, _) = app();
-        for page in ["/atomicdb/", "/atomicdb/campaigns/"] {
+        for page in ["/atomicdb/campaigns/"] {
             let anon = text(send(&app, "GET", page, "", &[]).await).await;
             assert!(!anon.contains("/state/"), "{page}");
             let plain = text(send(&app, "GET", page, "", &from_site(Some("plain"), "")).await).await;
@@ -844,8 +843,8 @@ mod tests {
             let again = text(send(&app, "GET", page, "", &[]).await).await;
             assert_eq!(anon, again, "the anonymous copy is untouched");
         }
-        let home = text(send(&app, "GET", "/atomicdb/", "", &from_site(Some("boss"), "")).await).await;
-        assert!(home.contains("<input type=\"hidden\" name=\"action\" value=\"done\">"), "Close on the running card");
+        let boss = text(send(&app, "GET", "/atomicdb/campaigns/", "", &from_site(Some("boss"), "")).await).await;
+        assert!(boss.contains("<input type=\"hidden\" name=\"action\" value=\"done\">"), "Close on the running card");
     }
 
     /// `names/votes/`: served without a writer too, never cached, no cookie

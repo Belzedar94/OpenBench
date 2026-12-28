@@ -154,6 +154,128 @@ fn totals_follow_the_completed_rows_including_revival() {
     assert_eq!(k, key(11));
 }
 
+/// Max, 27-Dec-2026: the account's queue by batch.
+#[test]
+fn a_batch_counts_what_waits_runs_and_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let t = |id: u64, state: TState, at: i64| {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, if id == 5 { at } else { T0 });
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        t.route = format!("g1f3,{}", ["f7f6", "e7e5"][id as usize % 2]);
+        t.state = state;
+        t.completed = (state == TState::Completed).then_some(at);
+        t.leased_at = (state == TState::Leased).then_some(at);
+        vec![queue(at, "request", vec![task_delta(&t)])]
+    };
+    let mut frames: Vec<Vec<Fact>> = (1..=4).map(|id| t(id, TState::Pending, T0)).collect();
+    // Alone, hours later: no batch to show.
+    frames.push(t(5, TState::Pending, T0 + 6 * 3_600_000));
+    frames.extend([t(1, TState::Leased, T0 + 1), t(1, TState::Completed, T0 + 2), t(2, TState::Leased, T0 + 3)]);
+    apply_all(&mut p, &frames);
+    let m = MetaReader::open(&db).unwrap();
+    let all = m.batches("alice", 20).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let b = &all[0];
+    assert_eq!((b.done, b.running, b.waiting, b.route.as_str()), (1, 1, 2, "g1f3"));
+    assert_eq!(m.batch_waiting("alice", b.id).unwrap(), [3, 4]);
+    assert_eq!(m.batch_waiting("bob", b.id).unwrap(), [0u64; 0]);
+    let of = m.batch_of(&[1, 3, 4, 5]).unwrap();
+    assert_eq!((of.get(&1), of.get(&3), of.get(&5) == Some(&b.id)), (None, Some(&b.id), false));
+}
+
+/// Max, 28-Dec-2026: one notice for all the workers that stopped, none for
+/// a restart of the site or for an account that does not want it.
+#[test]
+fn the_bell_tells_that_workers_stopped() {
+    const MIN: i64 = 60_000;
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let beat = |at: i64, who: &[(&str, &str)]| -> Vec<Fact> {
+        let ping = Ping { threads: 1, last_seen: T0 + at * MIN, ..Default::default() };
+        let one = |(m, u): &(&str, &str)| Delta::Ping { machine: m.to_string(), user: u.to_string(), ping: ping.clone() };
+        vec![queue(T0 + at * MIN, "heartbeat", who.iter().map(one).collect())]
+    };
+    let rows = |p: &Projector| -> Vec<(String, String, i64, i64)> {
+        let mut st = p.conn().prepare("SELECT username, status, count, seen FROM news WHERE kind = 'workers' ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let run = |p: &mut Projector, from: i64, to: i64, who: &[(&str, &str)]| {
+        apply_all(p, &(from..to).map(|m| beat(m, who)).collect::<Vec<_>>());
+    };
+    let off =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: false };
+    apply_all(&mut p, &[vec![meta(T0, off)]]);
+    let all = [("a#1", "alice"), ("a#2", "alice"), ("a#3", "alice"), ("d", "dan"), ("e", "eve")];
+    run(&mut p, 0, 40, &all);
+    assert_eq!(rows(&p), [], "all alive");
+    // One of alice's stops, and dan's.
+    run(&mut p, 40, 69, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p), [], "not half an hour yet");
+    run(&mut p, 69, 80, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p), [("alice".into(), "a#3".into(), 1, 0)]);
+    // The other two: the same notice.
+    run(&mut p, 80, 120, &[all[4]]);
+    assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 0)]);
+    // Back, and the site is down for an hour: nobody stopped.
+    apply_all(&mut p, &[vec![meta(T0 + 120 * MIN, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None })]]);
+    run(&mut p, 120, 125, &all);
+    run(&mut p, 185, 186, &[all[4]]);
+    run(&mut p, 186, 240, &all);
+    assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 1)]);
+    // One that did not come back after it is told, half an hour later.
+    run(&mut p, 300, 301, &[all[4]]);
+    run(&mut p, 301, 335, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p)[1..], [("alice".into(), "a#3".into(), 1, 0)]);
+}
+
+/// Max, 27-Dec-2026: a followed line has one unread notice, which follows
+/// the value; a read one is left alone; own news are not told twice.
+#[test]
+fn the_bell_tells_what_happens_to_a_followed_line() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let follow = |who: &str, on: bool| MetaOp::Follow {
+        account: who.into(),
+        key: key(7),
+        route: "g1f3".into(),
+        value: Some(100),
+        status: "UNKNOWN".into(),
+        on,
+    };
+    let now = |value: Option<i32>, status: &str| MetaOp::FollowNews { key: key(7), value, status: status.into() };
+    let prefs =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: false, workers: true };
+    let rows = |p: &Projector| -> Vec<(String, String, Option<i32>, Option<i32>)> {
+        let mut st = p.conn().prepare("SELECT username, kind, before, after FROM news ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let row = |who: &str, kind: &str, before: i32, after: Option<i32>| (who.to_string(), kind.to_string(), Some(before), after);
+    let one = |p: &mut Projector, at: i64, op: MetaOp| apply_all(p, &[vec![meta(T0 + at, op)]]);
+    for op in [prefs, follow("alice", true), follow("dan", true), follow("eve", true), follow("eve", false)] {
+        one(&mut p, 0, op);
+    }
+    one(&mut p, 1, now(Some(150), "UNKNOWN"));
+    assert_eq!(rows(&p), []);
+    one(&mut p, 2, now(Some(220), "UNKNOWN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 100, Some(220))]);
+    // Again: the same notice, from the first value.
+    one(&mut p, 3, now(Some(450), "UNKNOWN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 100, Some(450)), row("dan", "eval", 100, Some(450))]);
+    // Back where it was: nothing to tell any more.
+    one(&mut p, 4, now(Some(110), "UNKNOWN"));
+    assert_eq!(rows(&p), []);
+    one(&mut p, 5, now(Some(500), "UNKNOWN"));
+    one(&mut p, 6, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None });
+    // Solved: a new notice for the account that read the last one.
+    one(&mut p, 7, now(None, "WHITE_WIN"));
+    assert_eq!(rows(&p), [row("alice", "eval", 110, Some(500)), row("dan", "mate", 110, None), row("alice", "mate", 500, None)]);
+    // Following twice keeps the first row, and the same news is told once.
+    one(&mut p, 8, follow("alice", true));
+    one(&mut p, 9, now(None, "WHITE_WIN"));
+    assert_eq!(rows(&p).len(), 3);
+}
+
 /// The rows of `news`: who, kind, key, count.
 fn news(p: &Projector) -> Vec<(String, String, String, i64)> {
     let mut st = p.conn().prepare("SELECT username, kind, key, count FROM news ORDER BY id").unwrap();
@@ -171,7 +293,8 @@ fn the_bell_tells_mates_and_eval_moves() {
     let mut p = Projector::in_memory(resolver()).unwrap();
     // carol had muted the old notices and chose nothing since: nothing.
     // dan wants every analysis, and evals only from 3 pawns.
-    let prefs = MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true };
+    let prefs =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true, workers: true };
     apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false }), meta(T0, prefs)]]);
     let mut frames = Vec::new();
     for id in 1..=5 {
@@ -245,6 +368,16 @@ fn many_mates_are_one_notice() {
         .unwrap();
     apply_all(&mut p, &[mate(4)]);
     assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 4)], ("g1f3,f7f6".into(), key(11))));
+    // The notice of a followed line is not counted in.
+    p.conn()
+        .execute_batch(
+            "INSERT INTO news(id, username, kind, key, created) VALUES (900, 'alice', 'mate', 'followed', 2);
+             INSERT INTO follow(account, key, route, notice, since) VALUES ('alice', 'followed', '', 900, 2);",
+        )
+        .unwrap();
+    apply_all(&mut p, &[mate(4)]);
+    assert_eq!(news(&p), vec![one(String::new(), 5), one("followed".into(), 1)]);
+    p.conn().execute("DELETE FROM news WHERE id = 900", []).unwrap();
     // Read: the next one is a notice of its own again.
     let read = MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None };
     apply_all(&mut p, &[vec![meta(T0 + 9, read)], mate(3)]);
@@ -310,7 +443,8 @@ fn a_batch_is_one_notice() {
         p.conn().query_row("SELECT (SELECT COUNT(*) FROM batch) + (SELECT COUNT(*) FROM batch_task)", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
     // Turned off: no notice.
-    let off = MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false };
+    let off =
+        MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false, workers: true };
     apply_all(&mut p, &[vec![meta(T0 + 200 * min, off)]]);
     two(&mut p, 9, T0 + 240 * min);
     assert_eq!(news(&p).len(), 2);
@@ -567,6 +701,29 @@ fn the_records_carry_mate_lengths() {
     let new = serde_json::json!({"key": "k", "best_value": 10_000, "best_status": "WHITE_WIN", "short_mate": 53, "short_at": T0, "long_mate": 61, "long_at": T0, "last_mate": 59});
     apply_all(&mut p, &[vec![meta(T0 + 1, row(new))]]);
     assert_eq!(read(&p), (10_000, Some(53), Some(61), Some(59)));
+}
+
+/// Max, 27-Dec-2026: one value per day of the openings' graph, starting with
+/// the value from before the table.
+#[test]
+fn the_values_of_the_openings_are_kept_by_day() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let row = |at: i64, v: i64| {
+        let row = serde_json::json!({"key": "k", "last_value": v, "last_status": "UNKNOWN", "changed_at": at});
+        vec![meta(at, MetaOp::RootExtreme { row: row.as_object().unwrap().clone().into_iter().collect() })]
+    };
+    apply_all(&mut p, &[row(T0, 100)]);
+    p.conn().execute("DELETE FROM root_day", []).unwrap();
+    apply_all(&mut p, &[row(T0 + 20 * DAY, 120), row(T0 + 20 * DAY + 1, 130), row(T0 + 22 * DAY, 90)]);
+    p.commit().unwrap();
+    let m = MetaReader::open(&db).unwrap();
+    let d0 = T0 / DAY;
+    let days = |since: i64| m.root_days(since).unwrap()["k"].iter().map(|d| (d.0 - d0, d.1)).collect::<Vec<_>>();
+    assert_eq!(days(d0 + 5), [(0, 100), (20, 130), (22, 90)]);
+    assert_eq!(days(d0 + 21), [(20, 130), (22, 90)]);
 }
 
 #[test]

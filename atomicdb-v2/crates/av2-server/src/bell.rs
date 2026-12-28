@@ -7,19 +7,27 @@
 //! value from before, and [`spawn`]'s thread logs the news
 //! (`MetaOp::AnalysisNews`) once the shown evals hold that frame.  A restart
 //! forgets the searches still waiting: seconds of them.
+//!
+//! The same thread looks at the positions people follow, every
+//! [`FOLLOWED_EVERY`], and logs the ones that changed enough for one of them
+//! (`MetaOp::FollowNews`).
 
 use crate::people::{Ms, PeopleInput};
 use av2_facts::meta::MetaOp;
-use av2_model::{Core, GraphRead, PosId};
+use av2_model::{Core, GraphRead, Key, PosId};
+use av2_projection::MetaReader;
+use av2_projection::query::worth_telling;
 use av2_store::Reader;
 use av2_store::shown::Shown;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the thread looks.
 pub const EVERY: Duration = Duration::from_secs(2);
+/// How often the thread looks at the followed positions.
+pub const FOLLOWED_EVERY: Duration = Duration::from_secs(60);
 /// The searches kept while `av2-shown` is stopped; the oldest go first.
 const KEPT: usize = 10_000;
 
@@ -71,33 +79,62 @@ impl Bell {
         w.drain(..n).map(|(_, f)| f).collect()
     }
 
-    /// The news of the searches that are ready.
+    /// The news of the searches that are ready (`reader` shows what the pages
+    /// show).
     pub fn news(&self, reader: &Reader) -> Vec<MetaOp> {
         self.ready()
             .into_iter()
             .map(|f| {
                 let c = reader.read(|g| g.core(f.pos));
-                let (after, status) = (self.shown(f.pos, c), c.status().v1().to_string());
-                MetaOp::AnalysisNews { task: f.task, before: f.before, after, status }
+                MetaOp::AnalysisNews { task: f.task, before: f.before, after: value(&c), status: c.status().v1().to_string() }
             })
             .collect()
     }
 }
 
+/// The followed positions that changed enough for somebody who follows them.
+pub fn followed(meta: &MetaReader, reader: &Reader) -> Vec<MetaOp> {
+    let told = match meta.told() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("av2-bell: followed positions: {e}");
+            return Vec::new();
+        }
+    };
+    told.chunk_by(|a, b| a.key == b.key)
+        .filter_map(|same| {
+            let key = &same[0].key;
+            let fp = Key::from_hex(key).ok()?.fingerprint();
+            let c = reader.read(|g| g.lookup(&fp).map(|id| g.core(id)))?;
+            let (value, status) = (value(&c), c.status().v1());
+            let news = same.iter().any(|t| worth_telling((t.value, &t.status), (value, status), t.least));
+            news.then(|| MetaOp::FollowNews { key: key.clone(), value, status: status.to_string() })
+        })
+        .collect()
+}
+
 /// How the thread hands an input to the writer.
 pub type Submit = Box<dyn Fn(PeopleInput) + Send>;
 
-/// Logs the news every [`EVERY`], until `stop`.
+/// Logs the news every [`EVERY`], until `stop`.  `reader` shows what the
+/// pages show.
 pub fn spawn(
-    bell: Arc<Bell>,
+    bell: Option<Arc<Bell>>,
+    meta: Option<Arc<MetaReader>>,
     reader: Reader,
     submit: Submit,
     clock: impl Fn() -> Ms + Send + 'static,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new().name("av2-bell".into()).spawn(move || {
+        let mut looked = Instant::now();
         while !stop.load(Ordering::Acquire) {
-            for op in bell.news(&reader) {
+            let mut news = bell.as_ref().map(|b| b.news(&reader)).unwrap_or_default();
+            if looked.elapsed() >= FOLLOWED_EVERY {
+                looked = Instant::now();
+                news.extend(meta.iter().flat_map(|m| followed(m, &reader)));
+            }
+            for op in news {
                 submit(PeopleInput::Meta { now: clock(), op });
             }
             std::thread::sleep(EVERY);

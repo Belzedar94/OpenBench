@@ -33,10 +33,7 @@ use std::sync::{Arc, RwLock};
 /// The workers page, the home's live sections, the roots page and the
 /// campaigns' reach from their real sources.
 mod live;
-pub use live::{CatalogueEntry, Census, PriorityTop, ReachRow, catalogue_entries, measure_census, measure_reach, top_priorities};
-
-/// v1's stored priority (`v1prio.col`), as the home's "Up next" reads it.
-pub type Priority = Arc<dyn av2_queue::StoredPriority + Send + Sync>;
+pub use live::{CatalogueEntry, Census, ReachRow, catalogue_entries, measure_census, measure_reach};
 
 /// v1 `ingest.REQUEST_LADDER`.
 const LADDER: [u64; 5] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
@@ -138,8 +135,6 @@ pub struct StoreSite {
     names_epoch: Option<NamesEpoch>,
     /// v1 `name_votes.min_votes()` (`ATOMICDB_NAME_REVIEW_MIN_VOTES`, default 4).
     min_votes: u32,
-    /// v1's stored priority (`Position.priority`): "Up next".
-    priority: Option<Priority>,
     /// The opening catalogue in its own order (the roots page).
     catalogue: Arc<Vec<CatalogueEntry>>,
     /// The aggregates v1 keeps in its shared cache (`live::Snap`).
@@ -283,6 +278,47 @@ struct Raw {
 }
 
 impl StoreSite {
+    /// The open campaign with the most votes in the last seven days.  One
+    /// vote is its author's own; the list is most voted first, so a tie goes
+    /// to the more voted one.
+    fn campaign_trending(&self, waiting: &[CampaignRow]) -> Option<(CampaignRow, u64)> {
+        let week = self.meta.as_ref()?.campaign_votes_since(now_ms() - 7 * 86_400_000).unwrap_or_default();
+        waiting
+            .iter()
+            .filter_map(|c| Some((c, *week.get(&c.id)?)))
+            .filter(|&(_, n)| n >= 2)
+            .rev()
+            .max_by_key(|&(_, n)| n)
+            .map(|(c, n)| (c.clone(), n))
+    }
+
+    /// The home page's openings in the tree with their values now, best for
+    /// White first.
+    fn main_openings(&self) -> Vec<MainOpening> {
+        self.reader.read(|v| {
+            let one = |&(name, play, line): &(&str, &str, &str)| -> Option<MainOpening> {
+                let mut fen = av2_chess::start_fen();
+                for mv in play.split(',') {
+                    fen = av2_chess::apply_move(&fen, mv).ok()?;
+                }
+                let key = Key::of_canonical_fen(&fen).to_hex();
+                let c = v.core(Self::lookup(v, &key)?);
+                Some(MainOpening {
+                    key,
+                    fen,
+                    name: name.into(),
+                    play: play.into(),
+                    line: line.into(),
+                    value: av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from)),
+                    status: c.status().into(),
+                })
+            };
+            let mut rows: Vec<MainOpening> = MAIN_OPENINGS.iter().filter_map(one).collect();
+            rows.sort_by_key(|o| std::cmp::Reverse(o.value));
+            rows
+        })
+    }
+
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
         StoreSite {
             reader,
@@ -294,7 +330,6 @@ impl StoreSite {
             names: None,
             names_epoch: None,
             min_votes: NAME_REVIEW_MIN_VOTES,
-            priority: None,
             catalogue: Arc::new(Vec::new()),
             live: live::Live::default(),
             background: true,
@@ -313,13 +348,6 @@ impl StoreSite {
     /// v1 `name_votes.min_votes()`: `ATOMICDB_NAME_REVIEW_MIN_VOTES`, at least 1.
     pub fn with_min_votes(mut self, min_votes: u32) -> StoreSite {
         self.min_votes = min_votes.max(1);
-        self
-    }
-
-    /// Read v1's stored priority (`av2_queue::V1Priority` of the store) for
-    /// the home's "Up next".
-    pub fn with_priority(mut self, priority: Priority) -> StoreSite {
-        self.priority = Some(priority);
         self
     }
 
@@ -807,7 +835,7 @@ impl StoreSite {
 }
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
-    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single, workers: p.workers }
 }
 
 /// The position a route (comma-separated UCI from the start) ends on.
@@ -817,6 +845,21 @@ fn route_end(route: &str) -> Option<String> {
         fen = av2_chess::apply_move(&fen, uci).ok()?;
     }
     (!route.is_empty()).then(|| av2_chess::key_of(&fen).to_hex())
+}
+
+/// A stored status word.
+fn status_word(s: &str) -> Status {
+    match s {
+        "WHITE_WIN" => Status::WhiteWin,
+        "BLACK_WIN" => Status::BlackWin,
+        "DRAW" => Status::Draw,
+        _ => Status::Unknown,
+    }
+}
+
+/// The headline value of a position, from White's side.
+fn core_value(c: &av2_model::Core) -> Option<i32> {
+    av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from))
 }
 
 /// A notice in words, without its line.
@@ -832,6 +875,8 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
         ("batch", _) => format!("{many} analyses are ready"),
+        ("workers", name) if !name.is_empty() => format!("Your worker {name} stopped"),
+        ("workers", _) => format!("{many} of your workers stopped"),
         _ => "Ready".into(),
     }
 }
@@ -1511,6 +1556,10 @@ impl SiteRead for StoreSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.rest(|f| f.home());
+        h.main_lines = self.main_openings();
+        if self.meta.is_some() {
+            h.set_solved(&self.roots().openings);
+        }
         // v1 `metrics.tree_totals`: the hourly capture while recent, else
         // the census of the graph, with the time it was taken.
         let totals = self.tree_totals();
@@ -1543,9 +1592,6 @@ impl SiteRead for StoreSite {
             (h.health, h.attribution) = self.proof_health();
             h.campaign_cards = self.campaign_cards();
         }
-        if self.queue.is_some() {
-            (h.analyzing, h.upnext) = self.home_feeds();
-        }
         if let Some(p) = &self.proofs
             && let Ok(p) = p.read()
         {
@@ -1565,16 +1611,7 @@ impl SiteRead for StoreSite {
             }
             let waiting = self.campaigns();
             h.campaigns_proposed_total = waiting.len();
-            // One vote is its author's own; the list is most voted first, so
-            // a tie goes to the more voted one.
-            let week = m.campaign_votes_since(now_ms() - 7 * 86_400_000).unwrap_or_default();
-            h.campaign_trending = waiting
-                .iter()
-                .filter_map(|c| Some((c, *week.get(&c.id)?)))
-                .filter(|&(_, n)| n >= 2)
-                .rev()
-                .max_by_key(|&(_, n)| n)
-                .map(|(c, n)| (c.clone(), n));
+            h.campaign_trending = self.campaign_trending(&waiting);
             h.campaigns_proposed = waiting.into_iter().take(HOME_PROPOSED_CAMPAIGNS).collect();
         }
         // "in queue" (`activity_totals['requested']`): PENDING USER rows on
@@ -1645,6 +1682,13 @@ impl SiteRead for StoreSite {
         self.campaign_rows()
     }
 
+    fn running_campaigns(&self) -> (Vec<CampaignCard>, Option<(CampaignRow, u64)>) {
+        if self.meta.is_none() {
+            return self.rest(|f| f.running_campaigns());
+        }
+        (self.campaign_cards(), self.campaign_trending(&self.campaigns()))
+    }
+
     /// Projection (`MetaReader::notices`), each row labelled from its route
     /// or the canonical line (v1 `notifications.presented`).
     fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices {
@@ -1665,18 +1709,58 @@ impl SiteRead for StoreSite {
                         None => (r.key.as_str(), r.route.as_str()),
                     };
                     if at.is_empty() {
-                        return Notice { what, ago, seen: r.seen, ..Default::default() };
+                        return Notice { what, ago, seen: r.seen, workers: r.kind == "workers", ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
                     // A batch leads to the account's queue, solved positions to
                     // the line they share.
                     let key = if r.kind == "batch" { String::new() } else { at.to_string() };
-                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
+                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen, workers: false }
                 })
                 .collect()
         });
         Notices { unseen: n.unseen.min(u64::from(crate::read::UNSEEN_CAP)) as u32, rows }
+    }
+
+    fn batch_waiting(&self, user: &str, batch: u64) -> Vec<u64> {
+        self.meta.as_ref().and_then(|m| m.batch_waiting(user, batch).ok()).unwrap_or_default()
+    }
+
+    /// Projection (`MetaReader::follows`), each with what it shows now.
+    fn follows(&self, user: &str) -> Vec<Followed> {
+        let Some(m) = &self.meta else { return self.rest(|f| f.follows(user)) };
+        let rows = m.follows(user).unwrap_or_default();
+        let now = now_ms() / 1000;
+        self.reader.read(|v| {
+            rows.iter()
+                .filter_map(|r| {
+                    let id = Self::lookup(v, &r.key)?;
+                    let c = v.core(id);
+                    let l = self.label_cached(v, &r.key, &r.route, "the start position");
+                    let mate = av2_view::roots::mate_of(c.status(), Some(c.mate_in).filter(|&m| m != av2_model::record::NO_MATE));
+                    Some(Followed {
+                        key: r.key.clone(),
+                        play: l.play,
+                        full: l.full,
+                        opening: l.opening,
+                        fen: v.fen(id)?,
+                        value: core_value(&c),
+                        status: c.status().into(),
+                        mate: mate.map(u32::from),
+                        was: (r.value, status_word(&r.status)),
+                        since: crate::time::ago(r.since / 1000, now),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
+        self.reader.read(|v| {
+            let c = v.core(Self::lookup(v, key)?);
+            Some((core_value(&c), c.status().into()))
+        })
     }
 
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
@@ -1740,6 +1824,31 @@ impl SiteRead for StoreSite {
                 }
             }
         };
+        let own: Vec<u64> = leased.iter().chain(&pending).map(|t| t.task_id).collect();
+        let batch_of = if user.is_empty() { Default::default() } else { m.batch_of(&own).unwrap_or_default() };
+        let batches = if user.is_empty() { Vec::new() } else { m.batches(user, 20).unwrap_or_default() };
+        let batches = self.reader.read(|v| {
+            batches
+                .iter()
+                .map(|b| {
+                    // The moves they all start with, or the first one's position.
+                    let key = route_end(&b.route).unwrap_or_else(|| b.first.clone());
+                    let l = self.label_cached(v, &key, &b.route, "the start position");
+                    QueueBatch {
+                        id: b.id,
+                        fen: Self::lookup(v, &key).and_then(|id| v.fen(id)),
+                        key,
+                        play: l.play,
+                        full: l.full,
+                        opening: l.opening,
+                        done: b.done,
+                        running: b.running,
+                        waiting: b.waiting,
+                        when: crate::time::ago(b.last / 1000, now_ms / 1000),
+                    }
+                })
+                .collect()
+        });
         let item = |t: &ProfileTask, kind: u8| QueueItem {
             key: t.key.clone(),
             play: t.play.clone(),
@@ -1748,6 +1857,7 @@ impl SiteRead for StoreSite {
             opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
+            batch: batch_of.get(&t.task_id).copied().filter(|_| kind != 2).unwrap_or(0),
         };
         let h = crate::format::human;
         Some(AccountQueue {
@@ -1759,6 +1869,7 @@ impl SiteRead for StoreSite {
             leased: leased.iter().map(|t| item(t, 0)).collect(),
             pending: pending.iter().map(|t| item(t, 1)).collect(),
             done: done.iter().map(|t| item(t, 2)).collect(),
+            batches,
             discreet: self.is_discreet(user),
         })
     }
@@ -1965,7 +2076,8 @@ impl SiteRead for StoreSite {
     /// The signed-in parts of the explorer, from the queue copy, read in one
     /// store snapshot (the place in the queue reads the positions' status).
     fn viewer(&self, key: &str, user: &str, is_staff: bool) -> ViewerExplorer {
-        let Some(queue) = self.queue.as_ref() else { return ViewerExplorer { may_choose: is_staff, ..Default::default() } };
+        let following = self.meta.as_ref().is_some_and(|m| m.is_following(user, key).unwrap_or(false));
+        let Some(queue) = self.queue.as_ref() else { return ViewerExplorer { may_choose: is_staff, following, ..Default::default() } };
         let now = now_ms();
         self.reader
             .read(|v| {
@@ -2011,6 +2123,7 @@ impl SiteRead for StoreSite {
                     own,
                     suggestion: None,
                     unanalysed: None,
+                    following,
                 })
             })
             .map(|mut out| {
@@ -2062,7 +2175,6 @@ impl SiteRead for StoreSite {
 mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
-    use std::collections::HashMap;
 
     /// The page's moves are a line only when a declared one could be them.
     #[test]
@@ -2460,13 +2572,13 @@ mod tests {
 
     /// The workers page and the home's feeds from the queue copy: v1's
     /// ordering, the exact task before the tokenless fallback, stale leases
-    /// left out, quiet slots, the requester words, the stored priority.
+    /// left out, quiet slots, the requester words.
     #[test]
-    fn workers_and_feeds_from_the_queue_copy() {
+    fn workers_from_the_queue_copy() {
         use av2_queue::{Ping, Source, Task};
         let (s, dir) = store();
         let reader = s.reader();
-        let (root, k) = kids(&reader);
+        let (_, k) = kids(&reader);
         let now = now_ms();
         let mut q = QueueState::default();
         let ping = |threads: u32, ago: i64, task: Option<u64>| Ping {
@@ -2504,21 +2616,8 @@ mod tests {
         q.import_task(t);
         // A token lease silent for ten minutes is not current.
         q.import_task(leased(12, kid(&k, "d2d4"), "box#10", "x", Some(now - 600_000)));
-        // A visitor's request waiting on a position of high priority.
-        let mut t = Task::new(13, kid(&k, "b1c3").0, 0, 1, now);
-        t.source = Source::User;
-        q.import_task(t);
-        q.import_dead(kid(&k, "a2a3").0);
-        let prio: HashMap<u64, f64> = [
-            (kid(&k, "g1f3").0, 50.0),
-            (kid(&k, "e2e3").0, 40.0),
-            (kid(&k, "b1c3").0, 30.0),
-            (kid(&k, "a2a3").0, 25.0),
-            (kid(&k, "h2h4").0, 20.0),
-        ]
-        .into();
         let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
-        let site = StoreSite::new(reader.clone(), None, Some(queue)).with_priority(Arc::new(prio)).inline_snapshots();
+        let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
         let w = site.workers();
         let rows: Vec<(&str, &str)> = w.workers.iter().map(|w| (w.owner.as_str(), w.machine.as_str())).collect();
         assert_eq!(rows, [("Bob", "old"), ("eve", "box#2"), ("eve", "box#10")]);
@@ -2533,25 +2632,9 @@ mod tests {
         assert_eq!(w.quiet, [QuietPing { owner: "eve".into(), machine: "box#3".into(), seen: (now - 3_600_000) / 1000 }]);
         let page = crate::pages::workers::render(w);
         assert!(page.body.contains("3 workers from 2 accounts"), "{}", page.body);
-        // Now analyzing: the live pings by machine, the exact task, then the
-        // machine's tokenless lease.
-        let (analyzing, upnext) = site.home_feeds();
-        let got: Vec<(&str, &str)> = analyzing.iter().map(|f| (f.machine.as_deref().unwrap(), f.source.as_deref().unwrap())).collect();
-        // math_god, 16-Dec-2026: a machine name without its account gets it.
-        assert_eq!(got, [("box#2 (eve)", "USER"), ("old (Bob)", "AUTO")]);
-        assert_eq!((analyzing[0].san.as_str(), analyzing[0].budget), ("1. Nf3", Some(512_000_000)));
         // The explorer's live line names the account the same way.
         let live = site.live_request(&key_hex(&reader, kid(&k, "g1f3"))).expect("a live request");
         assert!(live.text.starts_with("Searching now on box#2 (eve) \u{b7} 512.0M nodes"), "{}", live.text);
-        // Up next: the stored priority, open, not a tombstone, not leased;
-        // the rest at 0 by id.
-        let keys: Vec<String> = upnext.iter().map(|f| f.key.clone()).collect();
-        assert_eq!(keys.len(), 5);
-        assert_eq!(keys[0], key_hex(&reader, kid(&k, "b1c3")));
-        assert_eq!(upnext[0].source.as_deref(), Some("USER"), "its PENDING row's source");
-        assert_eq!(keys[1], key_hex(&reader, kid(&k, "h2h4")));
-        assert_eq!(keys[2], key_hex(&reader, root), "priority 0, the lowest id");
-        assert!(upnext[1].source.is_none());
         // jean_heibig, 21-Dec-2026: with eve discreet, her request shows no
         // line next to her machine and no name; the server's repair is as before.
         let (db, c) = meta_db(&dir);
@@ -2564,10 +2647,6 @@ mod tests {
         assert_eq!((t.key.as_str(), t.san.as_str(), t.play.as_str(), t.requested_by.as_str()), ("", "", "", ""));
         assert_eq!((t.budget, t.more, t.since.as_str()), (512_000_000, 1, "2\u{a0}minutes ago"));
         assert!(!w.workers[0].task.as_ref().unwrap().private, "the server's own work");
-        let (analyzing, _) = site.home_feeds();
-        assert!(analyzing[0].private && analyzing[0].san.is_empty() && analyzing[0].key.is_empty(), "{:?}", analyzing[0]);
-        assert_eq!(analyzing[0].machine.as_deref(), Some("box#2 (eve)"), "the machine, with no line");
-        assert!(!analyzing[1].private && analyzing[1].machine.as_deref() == Some("old (Bob)"));
         let live = site.live_request(&key_hex(&reader, kid(&k, "g1f3"))).expect("a live request");
         assert!(live.text.starts_with("Searching now \u{b7} 512.0M nodes"), "no machine: {}", live.text);
         done((site, reader), s, dir);
@@ -2815,9 +2894,8 @@ mod tests {
         );
         // The proposed one: its line is its title, so no subtitle.
         assert_eq!(h.campaigns_proposed[0].line_shown, "");
-        let e = site.explorer(&site.root_key(), &[]).unwrap();
-        let page = crate::pages::home::render(e, h, Leaderboard::default(), None);
-        assert!(page.body.contains("Root conquest: 1/20 first moves solved \u{b7} 25.0% of tree positions solved"), "{}", page.body);
+        let page = crate::pages::home::render(h);
+        assert!(page.body.contains("<strong>1,000</strong>") && page.body.contains("<strong>250</strong>"), "{}", page.body);
         assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
         assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
         // The census and the reach walk.

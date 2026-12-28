@@ -35,6 +35,8 @@ pub const OPENING_QUERY_MAX_CHARS: usize = 80;
 pub const OPENING_RESULTS_MAX: usize = 40;
 /// The most guesses at a misspelt name.
 const OPENING_GUESSES_MAX: usize = 10;
+/// The openings the top bar's search lists under the box.
+const OPENING_SUGGESTIONS_MAX: usize = 8;
 /// `views.PGN_MAX_CHARS`, `PGN_MAX_PLIES`.
 pub const PGN_MAX_CHARS: usize = 20_000;
 pub const PGN_MAX_PLIES: usize = 300;
@@ -47,7 +49,7 @@ pub const PLAY_ROUTE_TOO_LONG: &str = "move path is too long: a link carries at 
 
 /// The paths of the site doors (under `/atomicdb/`), for the listener that
 /// routes them here.
-pub const DOOR_PREFIXES: [&str; 10] = [
+pub const DOOR_PREFIXES: [&str; 11] = [
     "request",
     "request-unexplored",
     "request-moves",
@@ -58,6 +60,7 @@ pub const DOOR_PREFIXES: [&str; 10] = [
     "proven-line-end",
     "borrowed-source",
     "line-replies",
+    "line-sweep",
 ];
 
 /// Is this one of the site doors' paths?
@@ -78,6 +81,11 @@ fn segments(rest: &str, n: usize) -> Option<Vec<&str>> {
 pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
     let p = req.path.strip_prefix("/atomicdb/")?;
     if p == "fen/" {
+        if req.method == "GET"
+            && let Some(q) = req.query_get("q")
+        {
+            return Some(opening_suggestions(st, q));
+        }
         return Some(csrf_check(st, req).unwrap_or_else(|| fen_jump(st, req)));
     }
     let (door, rest) = p.split_once('/')?;
@@ -111,6 +119,10 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "proven-line-end" => {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| proven_line_end(st, req, &key))
+        }
+        "line-sweep" => {
+            let key = one()?;
+            csrf_check(st, req).unwrap_or_else(|| line_sweep(st, req, &key))
         }
         "line-replies" => {
             let key = one()?;
@@ -582,10 +594,115 @@ fn missing_moves(st: &ApiState, pos: PosId, fen: &str) -> Option<(Vec<PreparedMo
     Some((prepare_moves(fen, &out), av2_landing::link::prepare_moves(fen).ok()?))
 }
 
+// ------------------------------------------------------------ line-sweep/<key>/
+
+/// The limit as the form sends it, in pawns from White's side (`5.5`);
+/// `None`: the main line alone.  `Err`: not a number of the board's range.
+fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
+    let raw = raw.unwrap_or("").trim().replace(',', ".");
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match raw.parse::<f64>() {
+        Ok(v) if v.is_finite() && v.abs() <= 99.0 => Ok(Some((v * 100.0).round() as i32)),
+        _ => Err(()),
+    }
+}
+
+/// `line-sweep/<key>/` (`line_sweep.rs`; seaside_cliff, 28-Dec-2026), for a
+/// signed-in account:
+/// - `GET line-sweep/mine/`: its sweeps, the newest first;
+/// - `GET` with `limit`: what a sweep from here would ask for now;
+/// - `POST action=start` with `limit`, `cap`, `route`;
+/// - `POST action=stop` with `sweep`.
+fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
+    let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
+    let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
+    let account = user.username;
+    if key == "mine" {
+        return no_store(json(
+            200,
+            vec![
+                ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
+                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s))).collect())),
+            ],
+        ));
+    }
+    let f = req.form();
+    let post = req.method == "POST";
+    if post && f.get("action") == Some("stop") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return if sweeps.stop(&account, id) { status_only(200, "stopped") } else { status_only(404, "not-running") };
+    }
+    let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
+    if status != Status::Unknown {
+        return status_only(200, "already-solved");
+    }
+    let Ok(limit) = sweep_limit(if post { f.get("limit") } else { req.query_get("limit") }) else { return status_only(400, "bad-limit") };
+    if !post {
+        let Some(p) = sweeps.preview(pos.0, limit) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        return no_store(json(
+            200,
+            vec![
+                ("status", Json::str("ok")),
+                ("requests", Json::Int(p.requests as i64)),
+                ("waiting", Json::Int(p.waiting as i64)),
+                ("under", Json::Int(p.under as i64)),
+                ("positions", Json::Int(p.positions as i64)),
+                ("complete", Json::Bool(p.complete)),
+                ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
+            ],
+        ));
+    }
+    if f.get("action") != Some("start") {
+        return status_only(400, "bad-action");
+    }
+    let Some(cap) = f.get("cap").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&c| c > 0) else {
+        return status_only(400, "bad-cap");
+    };
+    let route = validated_route_for(st, f.get("route"), key);
+    match sweeps.start(&account, key, pos.0, &route, limit, cap) {
+        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s)))]),
+        Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
+    }
+}
+
+/// Where the sweep starts, in moves: the route the visitor came by, or the
+/// tree's own line.  `''` for the start position.
+fn sweep_line(st: &ApiState, s: &super::line_sweep::Sweep) -> String {
+    if !s.route.is_empty() {
+        return crate::moderation::san_text(&s.route.split(',').map(str::to_string).collect::<Vec<_>>());
+    }
+    let Some((id, ..)) = position(st, &s.key) else { return String::new() };
+    st.svc.reader().read(|g| av2_view::lineage::line_labels(g, id, av2_view::lineage::EXPLORER_LINE_PLIES).0)
+}
+
+fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
+    let int = |n: usize| Json::Int(n as i64);
+    obj(vec![
+        ("id", Json::Int(s.id as i64)),
+        ("key", Json::str(s.key.clone())),
+        ("route", Json::str(s.route.clone())),
+        ("line", Json::str(line)),
+        ("limit_cp", s.limit.map_or(Json::Null, |l| Json::Int(l.into()))),
+        ("cap", int(s.cap)),
+        ("state", Json::str(s.state.clone())),
+        ("asked", int(s.asked())),
+        ("done", int(s.done.len())),
+        ("solved", int(s.solved)),
+        ("open", int(s.open.len())),
+        ("missing", int(s.missing)),
+        ("under", int(s.under)),
+        ("queue_full", Json::Bool(s.full)),
+        ("started", Json::Int(s.started)),
+        ("ended", s.ended.map_or(Json::Null, Json::Int)),
+    ])
+}
+
 // ------------------------------------------------------------ request-moves/<key>/
 
 /// The legal moves of `fen` prepared for the writer (child, its moves).
-fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
+pub(super) fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
     let mut out = Vec::with_capacity(ucis.len());
     for uci in ucis {
         let (Ok(mv), Ok(child_fen)) = (av2_model::Move::parse(uci), av2_chess::apply_move(fen, uci)) else { continue };
@@ -1576,9 +1693,15 @@ fn named_rows(st: &ApiState) -> Vec<NamedRow> {
 /// that contain it, with the ones that say it with other punctuation, order
 /// or spelling of "defence", shortest first.
 fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
+    let (exact, partial) = named_matches(st, query);
+    if exact.is_empty() { partial } else { exact }
+}
+
+/// The names that are the text, and the ones that contain it or its words.
+fn named_matches(st: &ApiState, query: &str) -> (Vec<OpeningHit>, Vec<OpeningHit>) {
     let wanted = folded(query);
     if wanted.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let (mut exact, mut partial): (Vec<OpeningHit>, Vec<OpeningHit>) = (Vec::new(), Vec::new());
     let rows = named_rows(st);
@@ -1596,16 +1719,51 @@ fn opening_matches(st: &ApiState, query: &str) -> Vec<OpeningHit> {
             partial.push(row);
         }
     }
-    if !exact.is_empty() {
-        exact.sort_by_key(|r| r.name.to_lowercase());
-        return exact;
-    }
+    exact.sort_by_key(|r| r.name.to_lowercase());
     if !partial.is_empty() {
         let typed = name_words(query);
         partial.extend(others.iter().filter_map(|r| r.with_words(&typed)));
     }
     partial.sort_by_key(|r| (r.name.chars().count(), r.name.to_lowercase()));
-    partial
+    (exact, partial)
+}
+
+/// `GET /atomicdb/fen/?q=<text>` (Max, 28-Dec-2026): the openings of the
+/// tree the top bar lists while a name is typed, each with its eval from
+/// White's side.  Reads only; Enter posts the form as before.
+fn opening_suggestions(st: &ApiState, query: &str) -> Resp {
+    let query = query.trim();
+    let mut found = Vec::new();
+    if !query.contains('/') && query.chars().count() <= OPENING_QUERY_MAX_CHARS {
+        let (exact, partial) = named_matches(st, query);
+        found.extend(exact);
+        found.extend(partial);
+        if found.is_empty() {
+            found = opening_guesses(st, query).0;
+        }
+    }
+    let rows: Vec<(OpeningHit, String)> = st.reader.read(|g| {
+        let valued = found.iter().filter_map(|h| {
+            let c = g.core(by_key(g, &h.key)?);
+            let value = av2_view::roots::value_of(c.status(), c.backed().map(i32::from), c.eval().map(i32::from));
+            Some((h.clone(), av2_view::roots::value_text(value, c.status())))
+        });
+        valued.take(OPENING_SUGGESTIONS_MAX).collect()
+    });
+    let declared = declared_routes(st);
+    let keys: Vec<String> = rows.iter().map(|(h, _)| h.key.clone()).collect();
+    let urls = opening_result_urls(st, &keys, &declared);
+    let list = rows.into_iter().map(|(h, value)| {
+        let line = if h.line.is_empty() { declared.get(&h.key).map(|(_, san)| san.clone()).unwrap_or_default() } else { h.line };
+        obj(vec![
+            ("name", Json::str(h.name)),
+            ("also", Json::str(h.also)),
+            ("line", Json::str(line)),
+            ("value", Json::str(value)),
+            ("url", Json::str(urls[&h.key].clone())),
+        ])
+    });
+    json(200, vec![("openings", Json::Arr(list.collect()))]).with_header("Cache-Control", "public, max-age=60")
 }
 
 /// The words of a name as people type them: lower case, no punctuation, no

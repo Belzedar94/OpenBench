@@ -395,11 +395,13 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
+    /// One of its workers stopped.
+    pub workers: bool,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
     }
 }
 
@@ -407,9 +409,16 @@ impl Default for NoticePrefs {
 /// an account that had turned the old "ready" notices off.
 pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePrefs> {
     let own = c
-        .prepare_cached("SELECT mate, eval, eval_cp, batch, single FROM notice_pref WHERE account = ?1")?
+        .prepare_cached("SELECT mate, eval, eval_cp, batch, single, workers FROM notice_pref WHERE account = ?1")?
         .query_row([account], |r| {
-            Ok(NoticePrefs { mate: r.get(0)?, eval: r.get(1)?, eval_cp: r.get(2)?, batch: r.get(3)?, single: r.get(4)? })
+            Ok(NoticePrefs {
+                mate: r.get(0)?,
+                eval: r.get(1)?,
+                eval_cp: r.get(2)?,
+                batch: r.get(3)?,
+                single: r.get(4)?,
+                workers: r.get(5)?,
+            })
         })
         .optional()?;
     if let Some(p) = own {
@@ -420,9 +429,59 @@ pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePre
         .query_row([account], |r| r.get(0))
         .optional()?;
     Ok(match off {
-        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, ..Default::default() },
+        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, workers: false, ..Default::default() },
         _ => NoticePrefs::default(),
     })
+}
+
+/// Is a followed position's change, from what the bell told last to now
+/// (value, status), worth the bell of an account that asked for `least`
+/// centipawns?
+pub fn worth_telling(told: (Option<i32>, &str), now: (Option<i32>, &str), least: u32) -> bool {
+    match (now.1 == "UNKNOWN", told.1 == now.1) {
+        (_, false) => true,
+        (false, true) => false,
+        (true, true) => match (told.0, now.0) {
+            (Some(x), Some(y)) => x.abs_diff(y) >= least.max(1),
+            (None, Some(_)) => true,
+            (_, None) => false,
+        },
+    }
+}
+
+/// A batch of an account's requests, not finished yet (a row of `batch`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    pub id: u64,
+    /// Its last request.
+    pub last: i64,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// The position of its first request, and the moves they all start with.
+    pub first: String,
+    pub route: String,
+}
+
+/// A position an account follows (a row of `follow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub key: String,
+    pub route: String,
+    pub since: i64,
+    /// What the page showed then.
+    pub value: Option<i32>,
+    pub status: String,
+}
+
+/// What one account was last told about a position it follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub key: String,
+    pub value: Option<i32>,
+    pub status: String,
+    /// How far the eval has to move for this account, in centipawns.
+    pub least: u32,
 }
 
 /// A notice of the bell (a row of `news`).
@@ -891,13 +950,11 @@ impl MetaReader {
             } else {
                 (suggestions, 0)
             };
-            let requests_total: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM task WHERE requested_by = ?1 AND source = 'USER' AND state != 'CANCELLED'")?
-                .query_row([username], |r| r.get(0))?;
+            let totals = request_totals(c, username)?;
             let share = if f.nodes_24h > 0 { round1(100.0 * nodes_24h as f64 / f.nodes_24h as f64) } else { 0.0 };
             Ok(Contributor {
                 username: username.to_string(),
-                requests_total: requests_total as u64,
+                requests_total: totals.asked,
                 queue,
                 workers_more: pings.len() - shown.len(),
                 workers_total: pings.len(),
@@ -914,7 +971,7 @@ impl MetaReader {
                 badges: badges(nodes_all),
                 suggestions,
                 suggestions_more,
-                first_at: first_contribution(c, username, &machines)?,
+                first_at: first_contribution(c, username, &machines, totals.first)?,
                 spark: spark(c, &machines, now_ms)?,
             })
         })
@@ -1265,6 +1322,88 @@ impl MetaReader {
                 })?
                 .collect::<Result<_>>()?;
             Ok(Notices { unseen: unseen as u64, rows })
+        })
+    }
+
+    /// The account's unfinished batches of two requests or more, the latest
+    /// first (Max, 27-Dec-2026).
+    pub fn batches(&self, account: &str, limit: usize) -> Result<Vec<Batch>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT b.id, b.last, b.done, SUM(t.state = 'LEASED'), SUM(t.state = 'PENDING'), b.first, b.route
+                 FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.account = ?1 AND b.open + b.done > 1 GROUP BY b.id ORDER BY b.last DESC LIMIT ?2",
+            )?
+            .query_map(params![account, limit as i64], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|x| x.max(0) as u64);
+                Ok(Batch { id: n(0)?, last: r.get(1)?, done: n(2)?, running: n(3)?, waiting: n(4)?, first: r.get(5)?, route: r.get(6)? })
+            })?
+            .collect()
+        })
+    }
+
+    /// The waiting requests of one of the account's batches, as asked.
+    pub fn batch_waiting(&self, account: &str, batch: u64) -> Result<Vec<u64>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT t.id FROM batch b JOIN batch_task bt ON bt.batch = b.id JOIN task t ON t.id = bt.task
+                 WHERE b.id = ?1 AND b.account = ?2 AND t.state = 'PENDING' ORDER BY t.id",
+            )?
+            .query_map(params![batch as i64, account], |r| r.get::<_, i64>(0).map(|x| x as u64))?
+            .collect()
+        })
+    }
+
+    /// The batch of each of these requests that is in one.
+    pub fn batch_of(&self, tasks: &[u64]) -> Result<HashMap<u64, u64>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached("SELECT batch FROM batch_task WHERE task = ?1")?;
+            let mut out = HashMap::new();
+            for &t in tasks {
+                if let Some(b) = st.query_row([t as i64], |r| r.get::<_, i64>(0)).optional()? {
+                    out.insert(t, b as u64);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The positions the account follows, the latest first.
+    pub fn follows(&self, account: &str) -> Result<Vec<Follow>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT key, route, since, value, status FROM follow WHERE account = ?1 ORDER BY since DESC, key")?
+                .query_map([account], |r| {
+                    Ok(Follow { key: r.get(0)?, route: r.get(1)?, since: r.get(2)?, value: r.get(3)?, status: r.get(4)? })
+                })?
+                .collect()
+        })
+    }
+
+    pub fn is_following(&self, account: &str, key: &str) -> Result<bool> {
+        self.with(|c| {
+            c.prepare_cached("SELECT EXISTS(SELECT 1 FROM follow WHERE account = ?1 AND key = ?2)")?.query_row([account, key], |r| r.get(0))
+        })
+    }
+
+    /// What every follower was last told, by position.
+    pub fn told(&self) -> Result<Vec<Told>> {
+        self.with(|c| {
+            let mut rows = c
+                .prepare_cached("SELECT key, told_value, told_status, account FROM follow ORDER BY key")?
+                .query_map([], |r| Ok((Told { key: r.get(0)?, value: r.get(1)?, status: r.get(2)?, least: 0 }, r.get::<_, String>(3)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            let mut least: HashMap<String, u32> = HashMap::new();
+            for (t, account) in &mut rows {
+                t.least = match least.get(account) {
+                    Some(l) => *l,
+                    None => {
+                        let l = notice_prefs_of(c, account)?.eval_cp;
+                        least.insert(account.clone(), l);
+                        l
+                    }
+                };
+            }
+            Ok(rows.into_iter().map(|(t, _)| t).collect())
         })
     }
 
@@ -1934,6 +2073,25 @@ impl MetaReader {
         })
     }
 
+    /// The days each watched position's value changed, from `since` (days
+    /// since 1970) on and the last one before it, oldest first: `(day,
+    /// value, status)`.
+    #[allow(clippy::type_complexity)]
+    pub fn root_days(&self, since: i64) -> Result<HashMap<String, Vec<(i64, i64, String)>>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT key, day, value, status FROM root_day d
+                 WHERE day >= COALESCE((SELECT MAX(day) FROM root_day WHERE key = d.key AND day <= ?1), ?1) ORDER BY key, day",
+            )?;
+            let mut out: HashMap<String, Vec<(i64, i64, String)>> = HashMap::new();
+            for r in st.query_map([since], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))? {
+                let (key, day) = r?;
+                out.entry(key).or_default().push(day);
+            }
+            Ok(out)
+        })
+    }
+
     /// `RootRecord` rows of a key, oldest first: `(at, value, status)`.
     pub fn root_records(&self, key: &str) -> Result<Vec<(i64, i64, String)>> {
         self.with(|c| {
@@ -2234,11 +2392,36 @@ fn queue_lists(c: &Connection, username: &str, with_done: bool) -> Result<QueueL
         .query_map(params![username, (QUEUE_ROWS + 1) as i64], task_row)?
         .collect::<Result<_>>()?;
     let (done, done_more) = if done.len() > QUEUE_ROWS {
-        (done[..QUEUE_ROWS].to_vec(), count("COMPLETED")?.saturating_sub(QUEUE_ROWS as u64))
+        (done[..QUEUE_ROWS].to_vec(), request_totals(c, username)?.done.saturating_sub(QUEUE_ROWS as u64))
     } else {
         (done, 0)
     };
     Ok(QueueLists { pending, pending_more, leased, running_total, done, done_more })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RequestTotals {
+    asked: u64,
+    done: u64,
+    first: Option<i64>,
+}
+
+/// An account's requests: the row the triggers of `task` keep, or a count
+/// when it has none.
+fn request_totals(c: &Connection, username: &str) -> Result<RequestTotals> {
+    let row = |r: &rusqlite::Row| {
+        Ok(RequestTotals { asked: r.get::<_, i64>(0)?.max(0) as u64, done: r.get::<_, i64>(1)?.max(0) as u64, first: r.get(2)? })
+    };
+    if let Some(t) =
+        c.prepare_cached("SELECT asked, done, first FROM request_total WHERE account = ?1")?.query_row([username], row).optional()?
+    {
+        return Ok(t);
+    }
+    c.prepare_cached(
+        "SELECT COALESCE(SUM(state <> 'CANCELLED'), 0), COALESCE(SUM(state = 'COMPLETED'), 0), MIN(id) FROM task
+         WHERE requested_by = ?1 AND source = 'USER'",
+    )?
+    .query_row([username], row)
 }
 
 /// `contributors.speeds`: `{(account, machine): (nps, searches)}` over the
@@ -2345,7 +2528,7 @@ fn worker_rows(c: &Connection, pings: &[Ping], f: &Fleet, now_ms: i64) -> Result
 }
 
 /// `contributors._first_contribution`.
-fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Result<Option<i64>> {
+fn first_contribution(c: &Connection, username: &str, machines: &[String], first_request: Option<i64>) -> Result<Option<i64>> {
     let mut stamps = Vec::new();
     if !machines.is_empty() {
         // contrib_day keeps the first completion of every (day, machine,
@@ -2359,10 +2542,9 @@ fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Re
     }
     if let Some(t) = c
         // Ids are given in creation order, so the first request is the lowest
-        // id: an index-only scan (task_requester carries the rowid) and one
-        // row read, instead of reading `created` from every row.
-        .prepare_cached("SELECT created FROM task WHERE id = (SELECT MIN(id) FROM task WHERE requested_by = ?1 AND source = 'USER')")?
-        .query_row([username], |r| r.get::<_, i64>(0))
+        // id.
+        .prepare_cached("SELECT created FROM task WHERE id = ?1")?
+        .query_row([first_request], |r| r.get::<_, i64>(0))
         .optional()?
     {
         stamps.push(t);
@@ -2413,6 +2595,53 @@ mod tests {
 
     fn t(n: u64) -> Totals {
         Totals { nodes: n, tasks: 1, seconds: 0.0 }
+    }
+
+    /// Whatever writes to `task`, the kept totals are the count over it.
+    #[test]
+    fn request_totals_are_the_count() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&c).unwrap();
+        let put = |id: i64, who: &str, source: &str, state: &str| {
+            c.execute(
+                "INSERT INTO task(id, pos_id, state, source, requested_by, created) VALUES (?1, ?1, ?4, ?3, ?2, ?1)
+                 ON CONFLICT(id) DO UPDATE SET state = ?4, source = ?3, requested_by = ?2",
+                params![id, who, source, state],
+            )
+            .unwrap();
+        };
+        let check = |want: &[(&str, u64, u64, Option<i64>)]| {
+            for &(who, asked, done, first) in want {
+                let t = RequestTotals { asked, done, first };
+                assert_eq!(request_totals(&c, who).unwrap(), t, "kept, {who}");
+                let kept: i64 = c.query_row("SELECT COUNT(*) FROM request_total WHERE account = ?1", [who], |r| r.get(0)).unwrap();
+                assert_eq!(kept, 1, "{who} has a row");
+                c.execute_batch("SAVEPOINT s; DELETE FROM request_total").unwrap();
+                assert_eq!(request_totals(&c, who).unwrap(), t, "counted, {who}");
+                c.execute_batch("ROLLBACK TO s; RELEASE s").unwrap();
+            }
+        };
+        put(1, "ann", "USER", "PENDING");
+        put(2, "ann", "USER", "PENDING");
+        put(3, "ann", "USER", "CANCELLED");
+        put(4, "", "AUTO", "PENDING");
+        check(&[("ann", 2, 0, Some(1))]);
+        put(2, "ann", "USER", "LEASED");
+        put(2, "ann", "USER", "COMPLETED");
+        check(&[("ann", 2, 1, Some(1))]);
+        // An automatic search somebody asks for; a request that changes hands.
+        put(4, "bob", "USER", "PENDING");
+        put(1, "bob", "USER", "COMPLETED");
+        check(&[("ann", 1, 1, Some(2)), ("bob", 2, 1, Some(1))]);
+        // Withdrawn, and searched again after it was served.
+        c.execute("DELETE FROM task WHERE id = 1", []).unwrap();
+        put(2, "ann", "USER", "PENDING");
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        // A file from before the table: one pass fills it.
+        c.execute_batch("DELETE FROM request_total; DELETE FROM meta WHERE name = 'request_totals'").unwrap();
+        crate::schema::migrate(&c).unwrap();
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        assert_eq!(request_totals(&c, "nobody").unwrap(), RequestTotals { asked: 0, done: 0, first: None });
     }
 
     #[test]

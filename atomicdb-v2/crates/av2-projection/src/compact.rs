@@ -106,7 +106,8 @@ pub fn compact(
         progress(&name, n);
         rep.tables.push((name, n));
     }
-    for (name, sql) in ddl("index")? {
+    // The triggers last: the rows they keep are copied, not counted again.
+    for (name, sql) in ddl("index")?.into_iter().chain(ddl("trigger")?) {
         c.execute_batch(&sql)?;
         progress(&name, 0);
     }

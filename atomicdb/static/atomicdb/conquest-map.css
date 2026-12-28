@@ -417,11 +417,7 @@ html[data-theme="light"] .move-tree {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--hot), var(--border) 68%);
   border-radius: var(--tree-radius);
-  background:
-    linear-gradient(100deg,
-      color-mix(in srgb, var(--hot), transparent 92%),
-      transparent 38%),
-    var(--tree-card);
+  background: var(--tree-card);
 }
 
 .work-rail-heading {
@@ -1038,7 +1034,7 @@ html[data-theme="light"] .move-tree {
   padding: .55rem .64rem;
   border: 1px solid var(--opening-border);
   border-radius: 10px;
-  background: var(--opening-sheen), var(--tree-card-raised);
+  background: var(--tree-card-raised);
 }
 
 .inspector-opening[hidden] {
@@ -1755,12 +1751,9 @@ html[data-theme="light"] .move-tree {
   height: clamp(35rem, 66vh, 52rem);
   min-height: 35rem;
   background-image:
-    radial-gradient(circle at 48% 48%,
-      color-mix(in srgb, var(--hot), transparent 96%),
-      transparent 42%),
     radial-gradient(circle at 1px 1px,
       var(--tree-grid) 1px, transparent 1.2px);
-  background-size: auto, 22px 22px;
+  background-size: 22px 22px;
 }
 
 .tree-legend {
@@ -1828,11 +1821,7 @@ html[data-theme="light"] .move-tree {
   border: 0;
   border-top: 1px solid var(--border);
   border-radius: 0;
-  background:
-    linear-gradient(100deg,
-      color-mix(in srgb, var(--hot), transparent 94%),
-      transparent 36%),
-    var(--tree-card);
+  background: var(--tree-card);
 }
 
 .work-rail-docked .work-rail-heading {
@@ -1873,11 +1862,7 @@ html[data-theme="light"] .move-tree {
 }
 
 .work-rail-docked .work-rail-item[data-state="active"] {
-  background:
-    linear-gradient(90deg,
-      color-mix(in srgb, var(--hot), transparent 89%),
-      transparent 72%),
-    var(--canvas);
+  background: color-mix(in srgb, var(--hot) 8%, var(--canvas));
 }
 
 .tree-node.is-selected .node-card,

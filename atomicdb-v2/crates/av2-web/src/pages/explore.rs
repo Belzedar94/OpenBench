@@ -331,7 +331,9 @@ fn tree_row(
     let child_play = play_param(&child_route);
     let url = format!("/atomicdb/explore/{}/?play={}", r.key, child_play);
     let state = match (r.status, r.closure.clone()) {
-        (Status::Unknown, _) => view! { <span class="dim">{if r.unexplored { "unexplored" } else { "unsolved" }}</span> }.into_any(),
+        // An open move says nothing here (Max, 28-Dec-2026), unless no
+        // engine has looked at it.
+        (Status::Unknown, _) => r.unexplored.then(|| view! { <span class="dim">"unexplored"</span> }).into_any(),
         (s, c) => {
             let tip = trust_tip(c.as_deref(), r.trust.as_deref());
             let shown = closure_text(c.as_deref(), r.trust.as_deref());
@@ -914,6 +916,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     // adds them (seaside_cliff, 26-Dec-2026).
     let unexplored = e.request.unexplored_count + if viewer.is_some() { offtree.len() as u32 } else { 0 };
     let offer = request_offer(&p, unexplored, viewer.is_some());
+    // In the request row's "Advanced", or by itself where there is no row.
+    let proof_row = viewer.is_some() && !terminal;
     let request = (offer != RequestOffer::Nothing).then(|| {
         let props = RequestProps {
             key: p.key.clone(),
@@ -935,12 +939,15 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             // "Add all replies" (jean_heibig, 22-Dec-2026): a proof needs
             // every Black reply, so it is offered with Black to move.
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
+            proof: proof_row,
+            sweep: open && viewer.is_some() && line_sweeps(),
         };
         view! { <RequestRow props=props/> }
     });
     // Where a queue button comes back to: this page, with its route.
     let back = if play.is_empty() { format!("/atomicdb/explore/{}/", p.key) } else { format!("/atomicdb/explore/{}/?play={play}", p.key) };
     let own_row = viewer.filter(|_| open).and_then(|v| v.v.own.as_ref()).map(|own| super::viewer::own_request_row(own, &back));
+    let follow = viewer.map(|v| super::viewer::follow_button(&p.key, &play, &back, v.v.following));
     let receipt = viewer.and_then(|v| v.receipt.as_ref()).map(|(text, undo)| super::viewer::receipt(text, undo.as_deref(), &back));
     // The "improve distance" request (owner, 1-Dec-2026): on a win that
     // already has a mate distance, a signed-in visitor may ask for one more
@@ -1017,7 +1024,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     };
     let body = view! {
         {(!e.line.is_empty()).then(|| line_box(&e))}
-        {opening_line(&e)}
+        <div class="name-row">{opening_line(&e)}{follow}</div>
         {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), suggested)}
         <div class="cols" style="column-gap:1.1rem">
             <div class="board-col">
@@ -1055,7 +1062,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {improve}
                 <script type="application/json" id="atomicdb-playline" inner_html=json_script(&playline_json)></script>
                 {fen_box(&p.fen)}
-                {(viewer.is_some() && !terminal).then(|| super::viewer::proof_box(&p.fen))}
+                {(proof_row && offer == RequestOffer::Nothing).then(|| crate::islands::request::proof_box(&p.fen))}
                 <p class="dim under-text" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
                 <p class="dim under-text" style="font-size:.8rem">
                     {format!("visits {} \u{b7} nodes {} \u{b7} {}", p.visits, human(p.nodes_invested), seconds(p.time_invested))}{summary}
@@ -1099,13 +1106,21 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         // multiselect.js for every signed-in visitor, not only on an open
         // position: the in-place navigation (explore-nav.js) can move from a
         // closed position to an open one, whose bar must then come to life.
-        // On a page without a bar it does nothing.  proof-upload.js the same.
+        // On a page without a bar it does nothing.  proof-upload.js and
+        // line-sweep.js the same.
         scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js"]
+            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js"]
         } else {
             vec!["explore.js", "explore-nav.js"]
         },
     }
+}
+
+/// Line sweeps are on: the server's own switch (`AV2_LINE_SWEEP=1`,
+/// av2-server's `api/line_sweep.rs`), read once.
+pub fn line_sweeps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1"))
 }
 
 #[cfg(test)]
@@ -1369,7 +1384,11 @@ mod lost_to_move_tests {
         let row = |m: &str| ChildRow { uci: m.into(), key: m.into(), ..Default::default() };
         let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
         let (add, search) = (html.find("Add all replies (2 missing)").unwrap(), html.find("Search 128M").unwrap());
-        assert!(add < search && !html[add..search].contains("</p>"), "one row: {html}");
+        assert!(search < add && !html[search..add].contains("</p>"), "one row: {html}");
+        // The rest is in "Advanced" (Max, 28-Dec-2026).
+        let more = html.find("id=\"reqmore\"").unwrap();
+        assert!(add < more && more < html.find("id=\"thenverify\"").unwrap() && more < html.find("id=\"proofup\"").unwrap());
+        assert_eq!(html.matches("id=\"proofup\"").count(), 1);
         assert_eq!(html.matches("id=\"msadd\"").count(), 1);
         let full = ["e8d8", "e8f8", "e8d7"].map(row).into();
         let html = render_for(view("b", full), &[], Some(&signed_in())).body;

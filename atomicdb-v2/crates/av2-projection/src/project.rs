@@ -124,6 +124,8 @@ pub struct Projector {
     applied: u64,
     clock: i64,
     in_tx: bool,
+    /// The minute of the log's clock [`Projector::stopped_workers`] ran last.
+    minute: i64,
     /// id -> key answers already read or resolved (bounded: cleared when full).
     keys: std::collections::HashMap<u64, String>,
     pub stats: Stats,
@@ -131,6 +133,11 @@ pub struct Projector {
 
 /// Requests made within this time of the last one are one batch.
 const BATCH_GAP: i64 = 10 * 60 * 1_000;
+/// A worker that sent nothing for this long has stopped.
+const STOPPED_AFTER: i64 = 30 * 60 * 1_000;
+/// The log stood still for longer than this: the site was down, and the
+/// silence of the workers says nothing.
+const DOWN_AFTER: i64 = 5 * 60 * 1_000;
 /// Unseen notices a visit to a position looks back through, newest first.
 const SEEN_LOOK_BACK: i64 = 1_000;
 /// Entries of the id -> key cache before it is cleared.
@@ -172,6 +179,11 @@ fn day_of(ms: i64) -> i64 {
     ms.div_euclid(DAY_MS)
 }
 
+/// The minute [`Projector::stopped_workers`] ran last, as the file has it.
+fn last_minute(c: &Connection) -> rusqlite::Result<i64> {
+    Ok(schema::get_u64(c, "workers_ran")?.map_or(0, |ms| (ms as i64).div_euclid(60_000)))
+}
+
 fn b(x: bool) -> i64 {
     x as i64
 }
@@ -184,7 +196,8 @@ impl Projector {
         schema::migrate(&conn)?;
         let applied = schema::get_u64(&conn, "applied_seq")?.unwrap_or(0);
         let clock = schema::get_u64(&conn, "clock_ms")?.unwrap_or(0) as i64;
-        Ok(Projector { conn, resolver, applied, clock, in_tx: false, keys: Default::default(), stats: Stats::default() })
+        let minute = last_minute(&conn)?;
+        Ok(Projector { conn, resolver, applied, clock, in_tx: false, minute, keys: Default::default(), stats: Stats::default() })
     }
 
     /// An in-memory projection (tests).
@@ -192,7 +205,7 @@ impl Projector {
         let conn = Connection::open_in_memory()?;
         conn.set_prepared_statement_cache_capacity(256);
         schema::migrate(&conn)?;
-        Ok(Projector { conn, resolver, applied: 0, clock: 0, in_tx: false, keys: Default::default(), stats: Stats::default() })
+        Ok(Projector { conn, resolver, applied: 0, clock: 0, in_tx: false, minute: 0, keys: Default::default(), stats: Stats::default() })
     }
 
     pub fn conn(&self) -> &Connection {
@@ -230,6 +243,7 @@ impl Projector {
         if self.in_tx {
             self.conn.execute_batch("ROLLBACK")?;
             self.in_tx = false;
+            self.minute = last_minute(&self.conn)?;
             self.applied = schema::get_u64(&self.conn, "applied_seq")?.unwrap_or(0);
             self.clock = schema::get_u64(&self.conn, "clock_ms")?.unwrap_or(0) as i64;
         }
@@ -258,6 +272,7 @@ impl Projector {
             self.apply_fact(seq, f)?;
             self.stats.facts += 1;
         }
+        self.stopped_workers()?;
         self.applied = seq;
         self.stats.frames += 1;
         Ok(true)
@@ -749,6 +764,58 @@ impl Projector {
         Ok(())
     }
 
+    /// Once a minute of the log's clock: tells each account that workers of
+    /// its own fell silent [`STOPPED_AFTER`] ago (Max, 28-Dec-2026).  It has
+    /// one unread notice for all of them.  A worker is told once each time it
+    /// stops: `workers_told` is the last heartbeat already looked at.
+    fn stopped_workers(&mut self) -> Result<()> {
+        let minute = self.clock.div_euclid(60_000);
+        if minute == self.minute {
+            return Ok(());
+        }
+        self.minute = minute;
+        let c = &self.conn;
+        let get = |name: &str| Ok::<_, ProjError>(schema::get_u64(c, name)?.map(|v| v as i64));
+        let set = |name: &str, v: i64| schema::set(c, name, &v.max(0).to_string());
+        let ran = get("workers_ran")?;
+        set("workers_ran", self.clock)?;
+        let upto = self.clock - STOPPED_AFTER;
+        let Some(told) = get("workers_told")? else {
+            set("workers_up", self.clock)?;
+            return Ok(set("workers_told", upto)?);
+        };
+        if ran.is_none_or(|t| self.clock - t > DOWN_AFTER) {
+            set("workers_up", self.clock)?;
+        }
+        if get("workers_up")?.is_some_and(|up| upto < up) || upto <= told {
+            return Ok(());
+        }
+        set("workers_told", upto)?;
+        let stopped: Vec<(String, i64, String)> = c
+            .prepare_cached(
+                "SELECT user, COUNT(*), MIN(machine) FROM worker_ping WHERE last_seen > ?1 AND last_seen <= ?2 AND user <> ''
+                 GROUP BY user ORDER BY user",
+            )?
+            .query_map([told, upto], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (account, count, name) in stopped {
+            if !crate::query::notice_prefs_of(c, &account)?.workers {
+                continue;
+            }
+            let more = c
+                .prepare_cached(
+                    "UPDATE news SET count = count + ?2, status = '', created = ?3 WHERE username = ?1 AND kind = 'workers' AND seen = 0",
+                )?
+                .execute(params![account, count, self.clock])?;
+            if more == 0 {
+                c.prepare_cached("INSERT INTO news(username, kind, status, count, created) VALUES (?1, 'workers', ?2, ?3, ?4)")?
+                    .execute(params![account, if count == 1 { name.as_str() } else { "" }, count, self.clock])?;
+            }
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
     /// A request made on the site joins the account's batch: the requests
     /// made at most [`BATCH_GAP`] after one another.
     fn join_batch(&mut self, task: u64, account: &str, at: i64, key: &str, route: &str) -> Result<()> {
@@ -846,8 +913,12 @@ impl Projector {
             };
             // One unread notice per kind: a list of positions that are all
             // mates would fill the bell.  The second one makes it a count.
+            // The notice of a followed line stays its own.
             let mut unread: Vec<(i64, String, String, i64, String)> = c
-                .prepare_cached("SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0 ORDER BY id")?
+                .prepare_cached(
+                    "SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0
+                         AND id NOT IN (SELECT notice FROM follow WHERE account = ?1 AND notice IS NOT NULL) ORDER BY id",
+                )?
                 .query_map(params![name, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<std::result::Result<_, _>>()?;
             let again = matches!(unread.as_slice(), [(_, k, ..)] if *k == key);
@@ -879,6 +950,63 @@ impl Projector {
                 .execute(params![name, kind, key, route, status, before, after, self.clock])?;
             }
             self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
+    /// `MetaOp::FollowNews`: tells each account that follows the position, if
+    /// it changed enough for it.  A line has one unread notice, which follows
+    /// the value (and goes away if the value comes back); an account whose
+    /// own request already told it the same gets nothing more.
+    fn follow_news(&mut self, key: &str, value: Option<i32>, status: &str) -> Result<()> {
+        type Row = (String, String, Option<i32>, String, Option<i64>);
+        let c = &self.conn;
+        let rows: Vec<Row> = c
+            .prepare_cached("SELECT account, route, told_value, told_status, notice FROM follow WHERE key = ?1 ORDER BY account")?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (account, route, told, told_status, notice) in rows {
+            let least = crate::query::notice_prefs_of(c, &account)?.eval_cp;
+            if !crate::query::worth_telling((told, &told_status), (value, status), least) {
+                continue;
+            }
+            let solved = status != "UNKNOWN";
+            let kind = if solved { "mate" } else { "eval" };
+            // Reopened, or a first value: noted, not told.
+            let tell = solved || (told_status == "UNKNOWN" && told.is_some());
+            let unread: Option<(i64, Option<i32>)> = c
+                .prepare_cached("SELECT id, before FROM news WHERE id = ?1 AND seen = 0")?
+                .query_row([notice], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let known: bool = c
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM news WHERE username = ?1 AND key = ?2 AND kind = ?3 AND status = ?4
+                         AND after IS ?5 AND id IS NOT ?6)",
+                )?
+                .query_row(params![account, key, kind, status, value, notice], |r| r.get(0))?;
+            let back = unread.and_then(|(_, before)| before).zip(value).is_some_and(|(x, y)| x.abs_diff(y) < least);
+            let notice = match unread {
+                Some((id, _)) if known || !tell || (back && !solved) => {
+                    c.prepare_cached("DELETE FROM news WHERE id = ?1")?.execute([id])?;
+                    None
+                }
+                Some((id, _)) => {
+                    c.prepare_cached("UPDATE news SET kind = ?2, status = ?3, after = ?4, created = ?5 WHERE id = ?1")?
+                        .execute(params![id, kind, status, value, self.clock])?;
+                    Some(id)
+                }
+                None if known || !tell => None,
+                None => {
+                    c.prepare_cached(
+                        "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )?
+                    .execute(params![account, kind, key, route, status, told, value, self.clock])?;
+                    self.stats.notifications += 1;
+                    Some(c.last_insert_rowid())
+                }
+            };
+            c.prepare_cached("UPDATE follow SET told_value = ?3, told_status = ?4, notice = ?5 WHERE account = ?1 AND key = ?2")?
+                .execute(params![account, key, value, status, notice])?;
         }
         Ok(())
     }
@@ -1134,11 +1262,11 @@ impl Projector {
                 )?
                 .execute(params![account, b(notify_ready)])?;
             }
-            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single } => {
+            MetaOp::NoticePref { account, mate, eval, eval_cp, batch, single, workers } => {
                 c.prepare_cached(
-                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT OR REPLACE INTO notice_pref(account, mate, eval, eval_cp, batch, single, workers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )?
-                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single)])?;
+                .execute(params![account, b(mate), b(eval), eval_cp, b(batch), b(single), b(workers)])?;
             }
             MetaOp::AnalysisNews { task, before, after, status } => self.analysis_news(task, before, after, &status)?,
             MetaOp::RequestDefault { account, unanalysed } => {
@@ -1156,6 +1284,18 @@ impl Projector {
                     c.prepare_cached("DELETE FROM discreet_account WHERE account = ?1")?.execute([account])?;
                 }
             }
+            MetaOp::Follow { account, key, route, value, status, on: true } => {
+                let status = if status.is_empty() { "UNKNOWN".to_string() } else { status };
+                c.prepare_cached(
+                    "INSERT OR IGNORE INTO follow(account, key, route, since, value, status, told_value, told_status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5, ?6)",
+                )?
+                .execute(params![account, key, route, at, value, status])?;
+            }
+            MetaOp::Follow { account, key, on: false, .. } => {
+                c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
+            }
+            MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",
@@ -1234,6 +1374,19 @@ impl Projector {
             }
             MetaOp::RootExtreme { row } => {
                 let Some(key) = row_str(&row, "key") else { return self.skip(seq, "root-extreme-without-key") };
+                // The value until now, when no day of this key is kept yet.
+                c.prepare_cached(
+                    "INSERT INTO root_day(key, day, value, status)
+                     SELECT key, changed_at / 86400000, last_value, last_status FROM root_extreme
+                     WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM root_day WHERE key = ?1)",
+                )?
+                .execute([key])?;
+                c.prepare_cached("INSERT OR REPLACE INTO root_day(key, day, value, status) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
+                    key,
+                    at / 86_400_000,
+                    row_i64(&row, "last_value").unwrap_or(0),
+                    row_str(&row, "last_status").unwrap_or("UNKNOWN"),
+                ])?;
                 c.prepare_cached(
                     "INSERT OR REPLACE INTO root_extreme(key, best_value, best_status, best_at, worst_value, worst_status, worst_at,
                          last_value, last_status, changed_at, changes, since)

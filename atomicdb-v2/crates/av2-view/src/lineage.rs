@@ -28,6 +28,8 @@ pub const LINEAGE_SEARCH_MAX_NODES: usize = 1024;
 pub const LINEAGE_SEARCH_MAX_FRONTIER: usize = 64;
 pub const LINEAGE_SEARCH_MAX_PARENTS_PER_CHILD: usize = 16;
 pub const LINEAGE_SEARCH_MAX_EDGE_ROWS: usize = 4096;
+/// Positions [`first_line`] looks at before it gives up.
+const FIRST_LINE_MAX_NODES: usize = 2_000;
 
 /// The ceilings of one walk (v1's module constants; tests lower them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +62,7 @@ pub struct Lineage {
     pub top: PosId,
     pub top_key: String,
     pub top_fen: String,
-    /// The walk hit its own ceilings without a real boundary ("deep line",
-    /// never an orphan fragment).
+    /// The walk hit its own ceilings without a real boundary.
     pub capped: bool,
     /// `(move, position it leads to)` from `top` down to the position.
     pub steps: Vec<(Move, PosId)>,
@@ -95,42 +96,67 @@ struct Node {
 /// position has no FEN (unknown).
 pub fn line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
     let l = line_to_root_with(g, id, max_plies, &Limits::default())?;
-    Some(rooted(g, id, max_plies, l))
+    Some(rooted(g, id, l))
 }
 
 /// `l`, or the [`first_line`] when the walk ended before the start position.
-fn rooted(g: &dyn GraphRead, id: PosId, max_plies: usize, l: Lineage) -> Lineage {
-    if l.from_root() { l } else { first_line(g, id, max_plies.min(LINEAGE_SEARCH_MAX_PLIES)).unwrap_or(l) }
+fn rooted(g: &dyn GraphRead, id: PosId, l: Lineage) -> Lineage {
+    if l.from_root() { l } else { first_line(g, id, PLAY_ROUTE_MAX_PLIES).unwrap_or(l) }
 }
 
 /// The line that first led to the position: from each position to its oldest
-/// parent.  A child is created after the parent it was reached from, so its
-/// oldest parent is older than itself and the climb reaches the start
-/// position with one step a ply.  For the deep positions whose parents are
-/// too many for [`line_to_root`]'s ceilings (Max, 27-Dec-2026: "deep line,
-/// ply 24" tells nothing).  `None` when the climb stops before the start
-/// position or passes `max_plies`.
+/// parent, which most often is the one it was reached from.  Where that ends
+/// before the start position (a position that was in the tree before its
+/// parents), the climb goes back and takes the next parent.  For the deep
+/// positions whose parents are too many for [`line_to_root`]'s ceilings (Max,
+/// 27-Dec-2026: "deep line, ply 24" tells nothing).  `None` when no line of
+/// `max_plies` is found within [`FIRST_LINE_MAX_NODES`] positions.
 fn first_line(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
     let start_fen = av2_chess::start_fen();
     let key_of = |p: PosId| g.fen(p).map(|f| Key::of_canonical_fen(&f).to_hex());
-    let (mut pbuf, mut ebuf): (Vec<PosId>, Vec<Edge>) = (Vec::new(), Vec::new());
-    let mut steps: Vec<(Move, PosId)> = Vec::new();
-    let mut cur = id;
-    while g.fen(cur)? != start_fen {
-        if steps.len() >= max_plies {
-            return None;
+    // The parents of `p`, the oldest last: the next one to try.
+    let parents = |p: PosId| {
+        let mut v = Vec::new();
+        g.parents(p, &mut v);
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.dedup();
+        v
+    };
+    let mut ebuf: Vec<Edge> = Vec::new();
+    let mut seen: HashSet<PosId> = HashSet::from([id]);
+    // Each position of the climb, the parents it has left, and the move it
+    // was reached from (none for `id`).
+    let mut climb: Vec<(PosId, Vec<PosId>, Option<Move>)> = vec![(id, parents(id), None)];
+    loop {
+        let plies = climb.len() - 1;
+        let (cur, left, _) = climb.last_mut()?;
+        let cur = *cur;
+        if g.fen(cur)? == start_fen {
+            break;
         }
-        pbuf.clear();
-        g.parents(cur, &mut pbuf);
-        let p = pbuf.iter().copied().min().filter(|&p| p < cur)?;
-        ebuf.clear();
-        g.children(p, &mut ebuf);
-        steps.push((ebuf.iter().find(|e| e.child == cur)?.mv, cur));
-        cur = p;
+        match left.pop().filter(|_| plies < max_plies) {
+            Some(p) if seen.contains(&p) => {}
+            Some(p) => {
+                if seen.len() >= FIRST_LINE_MAX_NODES {
+                    return None;
+                }
+                seen.insert(p);
+                ebuf.clear();
+                g.children(p, &mut ebuf);
+                if let Some(e) = ebuf.iter().find(|e| e.child == cur) {
+                    climb.push((p, parents(p), Some(e.mv)));
+                }
+            }
+            None if plies == 0 => return None,
+            None => {
+                climb.pop();
+            }
+        }
     }
-    steps.reverse();
+    let top = climb.last()?.0;
+    let steps: Vec<(Move, PosId)> = climb.windows(2).rev().filter_map(|w| Some((w[1].2?, w[0].0))).collect();
     let keys = steps.iter().map(|&(_, p)| key_of(p)).collect::<Option<Vec<_>>>()?;
-    Some(Lineage { top: cur, top_key: key_of(cur)?, top_fen: start_fen, capped: false, steps, keys })
+    Some(Lineage { top, top_key: key_of(top)?, top_fen: start_fen, capped: false, steps, keys })
 }
 
 /// [`line_to_root`] under explicit ceilings.
@@ -304,7 +330,7 @@ fn move_cost(g: &dyn GraphRead, parent: PosId, e: &Edge, best: &mut HashMap<PosI
 /// stands, so the answer is never worse than before.
 pub fn best_line_to_root(g: &dyn GraphRead, id: PosId, max_plies: usize) -> Option<Lineage> {
     let l = best_line_to_root_with(g, id, max_plies, &Limits::default())?;
-    Some(rooted(g, id, max_plies, l))
+    Some(rooted(g, id, l))
 }
 
 /// [`best_line_to_root`] under explicit ceilings.
@@ -424,9 +450,9 @@ impl Lineage {
 
 /// `views._format_san_line(top, line, max_plies, keep_head)`: the numbered
 /// SAN breadcrumb from the start position, the ellipsis in the middle when
-/// too long; a line the walk could not root says why: `deep line, ply ≥N ·
-/// … tail` when it ran out of budget (`capped`, or `LINEAGE_SEARCH_MAX_PLIES`
-/// plies), `… fragment` when it ran out of ancestors.
+/// too long; of a line the walk could not root, `… tail` when it ran out of
+/// budget (`capped`, or `LINEAGE_SEARCH_MAX_PLIES` plies), `… fragment` when
+/// it ran out of ancestors.
 pub fn format_san_line(from_start: bool, capped: bool, line: &[Step], max_plies: usize, keep_head: bool) -> String {
     if line.is_empty() {
         return if from_start { String::new() } else { "\u{2026}".into() };
@@ -434,7 +460,7 @@ pub fn format_san_line(from_start: bool, capped: bool, line: &[Step], max_plies:
     if !from_start {
         if line.len() >= LINEAGE_SEARCH_MAX_PLIES || capped {
             let tail: Vec<&str> = line[line.len().saturating_sub(4)..].iter().map(|s| s.san.as_str()).collect();
-            return format!("deep line, ply \u{2265}{} \u{b7} \u{2026} {}", line.len(), tail.join(" "));
+            return format!("\u{2026} {}", tail.join(" "));
         }
         let all: Vec<&str> = line.iter().map(|s| s.san.as_str()).collect();
         return format!("\u{2026} {}", all.join(" "));

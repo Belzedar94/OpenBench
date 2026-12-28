@@ -402,6 +402,10 @@ pub struct RootRow {
     #[serde(default)]
     pub worst_mate: Option<u32>,
     pub changes: Option<u64>,
+    /// The value by day, oldest first: days before today (0 is today) and
+    /// the value.  A day without a change has no point.
+    #[serde(default)]
+    pub days: Vec<(u32, i32)>,
     #[serde(default)]
     pub route: Vec<String>,
     #[serde(default)]
@@ -412,10 +416,10 @@ pub struct RootRow {
     pub votes_down: Option<u32>,
     #[serde(default)]
     pub under_review: Option<bool>,
-    /// Of a solved opening: the position, for the small board, and when it
-    /// was solved (unix seconds).
+    /// The position, for the small board.
     #[serde(default)]
     pub fen: Option<String>,
+    /// When a solved opening was solved (unix seconds).
     #[serde(default)]
     pub solved_at: Option<i64>,
 }
@@ -556,6 +560,24 @@ pub struct QueuePace {
     pub waiting: u64,
 }
 
+/// A batch of requests on the account's own queue page (Max, 27-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct QueueBatch {
+    pub id: u64,
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub done: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// The position, for the small board.
+    #[serde(default)]
+    pub fen: Option<String>,
+    /// Already worded (`5 minutes ago`).
+    pub when: String,
+}
+
 /// One request on an account's queue page (v1 `contributors.present_queue`
 /// rows), its detail already worded by the source.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -572,6 +594,9 @@ pub struct QueueItem {
     pub place: Option<u32>,
     /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
     pub detail: String,
+    /// Its batch, 0 without one (running and waiting rows).
+    #[serde(default)]
+    pub batch: u64,
 }
 
 /// One account's queue page, or the anonymous one (`user` empty).
@@ -585,6 +610,10 @@ pub struct AccountQueue {
     pub leased: Vec<QueueItem>,
     pub pending: Vec<QueueItem>,
     pub done: Vec<QueueItem>,
+    /// The unfinished batches, the latest first (the account's own copy
+    /// shows them).
+    #[serde(default)]
+    pub batches: Vec<QueueBatch>,
     /// "Discreet requests" is on: only the account itself sees this page.
     #[serde(default)]
     pub discreet: bool,
@@ -608,7 +637,7 @@ pub struct Leaderboard {
 }
 
 /// What a live worker is searching (v1 `active_workers._task_rows`): the
-/// line already readable, as on the home page's "Now analyzing".
+/// line already readable.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct FleetTask {
     pub key: String,
@@ -892,6 +921,9 @@ pub struct Notice {
     /// Already worded (`3 hours ago`).
     pub ago: String,
     pub seen: bool,
+    /// It is about the account's workers.
+    #[serde(default)]
+    pub workers: bool,
 }
 
 impl Notice {
@@ -908,6 +940,9 @@ impl Notice {
 
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
+        if self.workers {
+            return "/atomicdb/workers/".into();
+        }
         if self.key.is_empty() {
             return "/atomicdb/me/queue/".into();
         }
@@ -925,12 +960,35 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
+    /// One of its workers stopped (Max, 28-Dec-2026).
+    pub workers: bool,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
     }
+}
+
+/// How many positions an account may follow.
+pub const FOLLOW_MAX: usize = 100;
+
+/// A position the account follows (Max, 27-Dec-2026), from White's side.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Followed {
+    pub key: String,
+    pub play: String,
+    pub full: String,
+    pub opening: String,
+    pub fen: String,
+    pub value: Option<i32>,
+    pub status: Status,
+    /// Plies to mate, when it is solved and the length is known.
+    pub mate: Option<u32>,
+    /// The value and status when the account began to follow it.
+    pub was: (Option<i32>, Status),
+    /// Already worded (`3 days ago`).
+    pub since: String,
 }
 
 /// The unseen count stops here ("1000+").
@@ -1011,6 +1069,9 @@ pub struct CampaignCard {
     pub resolved: u64,
     pub solved_pct: f64,
     pub proposed_by: String,
+    /// The position, for the small board.
+    #[serde(default)]
+    pub fen: Option<String>,
 }
 
 /// A proposed campaign waiting for votes.
@@ -1026,25 +1087,9 @@ pub struct CampaignRow {
     pub reach: Option<Reach>,
     #[serde(default)]
     pub proof: Option<CampaignProof>,
-}
-
-/// A line of the "Now analyzing" / "Up next" feeds (v1 home `analyzing`,
-/// `upnext`): the line label, its full text and what is being done.
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
-pub struct FeedRow {
-    pub key: String,
+    /// The position, for the small board.
     #[serde(default)]
-    pub play: String,
-    pub san: String,
-    pub full: String,
-    /// `USER`, `AUTO`, `FILL`... (shown title-cased).
-    pub source: Option<String>,
-    pub opening: Option<String>,
-    pub budget: Option<u64>,
-    pub machine: Option<String>,
-    /// A discreet account's request: the feed shows no line.
-    #[serde(default)]
-    pub private: bool,
+    pub fen: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -1090,15 +1135,48 @@ pub struct Attribution {
     pub rows_7d: Vec<Share>,
 }
 
-/// The hard ones first: the quick mates and the unknown lengths go last.
-pub fn longest_mate_first(rows: &mut [RootRow]) {
-    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
+/// An opening on the home page; the value is from White's side.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct MainOpening {
+    pub key: String,
+    #[serde(default)]
+    pub fen: String,
+    pub name: String,
+    /// The moves from the start, comma separated.
+    pub play: String,
+    #[serde(default)]
+    pub line: String,
+    pub value: Option<i32>,
+    pub status: Status,
 }
+
+/// The openings the home page picks its row from, with the names players use
+/// (seaside_cliff, 27-Dec-2026).
+pub const MAIN_OPENINGS: [(&str, &str, &str); 9] = [
+    ("2N", "g1f3,f7f6,b1c3", "1. Nf3 f6 2. Nc3"),
+    ("Nf3 e4", "g1f3,f7f6,e2e4", "1. Nf3 f6 2. e4"),
+    ("Nf3 e3", "g1f3,f7f6,e2e3", "1. Nf3 f6 2. e3"),
+    ("Nf3 d4", "g1f3,f7f6,d2d4", "1. Nf3 f6 2. d4"),
+    ("Nh3 d4", "g1h3,h7h6,d2d4", "1. Nh3 h6 2. d4"),
+    ("Nh3 e4", "g1h3,h7h6,e2e4", "1. Nh3 h6 2. e4"),
+    ("e3 Nf3", "e2e3,e7e6,g1f3", "1. e3 e6 2. Nf3"),
+    ("d4", "d2d4", "1. d4"),
+    ("e4", "e2e4", "1. e4"),
+];
 
 /// The home page's own sections (v1 `views.home`); the board and the first
 /// moves come from `explorer(root)`, the boards from `leaderboard()`.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct HomeView {
+    /// The main openings, best for White first.
+    #[serde(default)]
+    pub main_lines: Vec<MainOpening>,
+    /// Solved named openings, the longest mates first, and how many there
+    /// are of each kind: `(solved, all)`.
+    #[serde(default)]
+    pub solved_openings: Vec<RootRow>,
+    #[serde(default)]
+    pub openings_count: (usize, usize),
     /// `Y-m-d H:i` of the exact counters.
     pub counters_at: Option<String>,
     pub total: Option<u64>,
@@ -1119,16 +1197,30 @@ pub struct HomeView {
     pub health: Option<ProofHealth>,
     pub attribution: Option<Attribution>,
     #[serde(default)]
-    pub analyzing: Vec<FeedRow>,
-    #[serde(default)]
-    pub upnext: Vec<FeedRow>,
-    #[serde(default)]
     pub campaigns_proposed: Vec<CampaignRow>,
     #[serde(default)]
     pub campaigns_proposed_total: usize,
     /// The proposal with the most votes of the last seven days, and how many.
     #[serde(default)]
     pub campaign_trending: Option<(CampaignRow, u64)>,
+}
+
+/// Solved openings on the home page: one row of cards.
+const HOME_SOLVED: usize = 4;
+
+impl HomeView {
+    pub fn set_solved(&mut self, openings: &[RootRow]) {
+        let mut rows: Vec<RootRow> = openings.iter().filter(|r| r.status.is_some_and(Status::is_closed)).cloned().collect();
+        self.openings_count = (rows.len(), openings.len());
+        longest_mate_first(&mut rows);
+        rows.truncate(HOME_SOLVED);
+        self.solved_openings = rows;
+    }
+}
+
+/// The hard ones first: the quick mates and the unknown lengths go last.
+pub fn longest_mate_first(rows: &mut [RootRow]) {
+    rows.sort_by_key(|r| (std::cmp::Reverse(r.mate), r.label.to_lowercase()));
 }
 
 // ---------------------------------------------------------------- settings
@@ -1345,6 +1437,9 @@ pub struct ViewerExplorer {
     /// 9-Dec-2026): `None` asks for every reply.
     #[serde(default)]
     pub unanalysed: Option<u32>,
+    /// The account follows this position.
+    #[serde(default)]
+    pub following: bool,
 }
 
 /// What a page depends on, for [`SiteRead::page_version`].
@@ -1415,6 +1510,12 @@ pub trait SiteRead: Send + Sync {
     }
     /// Every proposed campaign, most voted first.
     fn campaigns(&self) -> Vec<CampaignRow>;
+    /// The campaigns the automatic queue works on, and the proposal with the
+    /// most votes in the last seven days, with those votes.
+    fn running_campaigns(&self) -> (Vec<CampaignCard>, Option<(CampaignRow, u64)>) {
+        let h = self.home();
+        (h.campaign_cards, h.campaign_trending)
+    }
     /// The notices of account `user_id` (bell and notifications page).
     /// `limit`: the bell shows 10 rows, the notifications page 50 (v1`notifications.DROPDOWN_ROWS`, `PAGE_ROWS`).
     fn notices(&self, user_id: i64, username: &str, limit: usize) -> Notices;
@@ -1422,6 +1523,19 @@ pub trait SiteRead: Send + Sync {
     /// signed-in visit asks this, so it words no notice.
     fn unseen_at(&self, user_id: i64, username: &str, key: &str) -> bool {
         self.notices(user_id, username, 50).rows.iter().any(|n| n.key == key && !n.seen)
+    }
+    /// The waiting requests of a batch of `user`, as asked.
+    fn batch_waiting(&self, _user: &str, _batch: u64) -> Vec<u64> {
+        Vec::new()
+    }
+    /// The positions `user` follows, the latest first.
+    fn follows(&self, _user: &str) -> Vec<Followed> {
+        Vec::new()
+    }
+    /// The value (White's side) and status a position shows; `None` when it
+    /// is not in the tree.
+    fn shown_value(&self, _key: &str) -> Option<(Option<i32>, Status)> {
+        None
     }
     /// The queue page of `user` (empty for the anonymous visitors), or
     /// `None` for an account with no requests.

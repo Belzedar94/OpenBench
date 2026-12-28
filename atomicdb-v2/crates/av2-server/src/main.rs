@@ -102,16 +102,15 @@ fn restored_rules(
     root: av2_model::PosId,
     projection: Option<&av2_server::projection::Projection>,
 ) -> (PipelineRules, av2_server::recovery::PendingLandings, std::thread::JoinHandle<()>) {
-    let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
+    fn empty_queue() -> av2_queue::QueueState {
+        av2_queue::QueueState::new(av2_queue::QueueConfig::default())
+    }
     let reader = store.reader();
     let lookup = av2_server::restart::key_lookup(&reader);
-    let load = || {
-        av2_server::restart::RestartState::load(db, empty_queue, &lookup).unwrap_or_else(|e| {
-            eprintln!("error: restart state: {e}");
-            std::process::exit(2)
-        })
-    };
-    let st = load();
+    let st = av2_server::restart::RestartState::load(db, empty_queue, &lookup).unwrap_or_else(|e| {
+        eprintln!("error: restart state: {e}");
+        std::process::exit(2)
+    });
     eprintln!("av2-server: restart state at frame {}", st.seq);
     let pending = st.pending.clone();
     let mut rules = PipelineRules::with_defaults(root);
@@ -138,7 +137,8 @@ fn restored_rules(
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
-        load(),
+        None,
+        empty_queue,
         every,
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         store.reader(),
@@ -433,7 +433,11 @@ fn main() {
         });
         let _measure = flag("--measure").then(|| start_measurer(&svc, _projection.as_ref(), proofs.clone(), people_state));
         let _campaigns = flag("--rotate-campaigns").then(|| start_campaign_rotation(&svc));
-        let _bell = bell.map(|b| start_bell(&svc, b));
+        #[cfg(any(feature = "web", feature = "api"))]
+        let shown_reader = svc.reader().showing(shown_evals());
+        #[cfg(not(any(feature = "web", feature = "api")))]
+        let shown_reader = svc.reader();
+        let _bell = start_bell(&svc, bell, _projection.as_ref().map(|p| p.reader()), shown_reader);
         // v1's scheduled maintenance (maintenance.rs): not in a benchmark.
         // The backlog refill reads the queue through the API's published copy.
         #[cfg(feature = "api")]
@@ -600,10 +604,12 @@ fn start_campaign_rotation(svc: &Arc<Service<PipelineInput, av2_server::pipeline
     spawn(submit, clock, every, Arc::new(AtomicBool::new(false))).expect("campaign rotation thread")
 }
 
-/// The bell's news in the evals the pages show (`bell.rs`).
+/// The bell's news, in the evals the pages show (`bell.rs`).
 fn start_bell(
     svc: &Arc<Service<PipelineInput, av2_server::pipeline::PipelineOutput>>,
-    bell: Arc<av2_server::bell::Bell>,
+    bell: Option<Arc<av2_server::bell::Bell>>,
+    meta: Option<Arc<av2_projection::MetaReader>>,
+    reader: av2_store::Reader,
 ) -> std::thread::JoinHandle<()> {
     let weak = Arc::downgrade(svc);
     let submit = Box::new(move |i| {
@@ -612,7 +618,7 @@ fn start_bell(
         }
     });
     let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    av2_server::bell::spawn(bell, svc.reader(), submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
+    av2_server::bell::spawn(bell, meta, reader, submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
 }
 
 /// The mate length tables of `AV2_DTM_DIR`, opened once; the rules then take
@@ -1164,6 +1170,28 @@ mod web {
         }
     }
 
+    impl ServiceWrite {
+        /// A whole batch, one input per request, [`av2_server::queue_clear::batch`].
+        fn batch(&self, account: &str, tasks: &[u64], front: bool) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
+            use av2_server::pipeline::{PipelineInput, PipelineOutput};
+            let r = av2_server::queue_clear::batch(account, tasks, front, now_ms, |inputs| {
+                let sent: Vec<_> = inputs.into_iter().map(|i| self.svc.submit(PipelineInput::Queue(Box::new(i)))).collect();
+                sent.into_iter()
+                    .map(|rx| match rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?.output {
+                        PipelineOutput::Queue(o) => Ok(o),
+                        other => Err(format!("unexpected writer output {other:?}")),
+                    })
+                    .collect()
+            })
+            .map_err(av2_web::write::WriteError::Busy)?;
+            Ok(if front {
+                av2_web::write::QueueAnswer::Front(r.front)
+            } else {
+                av2_web::write::QueueAnswer::Cleared { withdrawn: r.withdrawn, handed: r.handed, left: r.left, error: r.error }
+            })
+        }
+    }
+
     impl av2_web::write::SiteWrite for ServiceWrite {
         fn queue(&self, account: &str, w: av2_web::write::QueueWrite) -> Result<av2_web::write::QueueAnswer, av2_web::write::WriteError> {
             use av2_queue::{Input, Output, ServeOrder, Serving, WorkerMode};
@@ -1175,6 +1203,7 @@ mod web {
                 QueueWrite::Undo(task) => Input::Undo { now, account, task },
                 // In chunks: one input for a whole queue can outgrow a log frame.
                 QueueWrite::Clear => return self.clear_queue(&account),
+                QueueWrite::Batch { tasks, front } => return self.batch(&account, &tasks, front),
                 QueueWrite::Lifo(on) => {
                     let mut pref = self.pref(&account);
                     pref.lifo_queue = on;
@@ -1243,12 +1272,23 @@ mod web {
                 }
                 MetaWrite::NoticePref { account, prefs: p } => PeopleInput::Meta {
                     now,
-                    op: MetaOp::NoticePref { account, mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single },
+                    op: MetaOp::NoticePref {
+                        account,
+                        mate: p.mate,
+                        eval: p.eval,
+                        eval_cp: p.eval_cp,
+                        batch: p.batch,
+                        single: p.single,
+                        workers: p.workers,
+                    },
                 },
                 MetaWrite::RequestDefault { account, unanalysed } => {
                     PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }
                 }
                 MetaWrite::Discreet { account, discreet } => PeopleInput::Meta { now, op: MetaOp::Discreet { account, discreet } },
+                MetaWrite::Follow { account, key, route, value, status, on } => {
+                    PeopleInput::Meta { now, op: MetaOp::Follow { account, key, route, value, status, on } }
+                }
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }
@@ -1349,11 +1389,6 @@ mod web {
         // The roots page lists the catalogue in its own order.
         if let Ok(entries) = text.clone().and_then(|t| av2_web::store_site::catalogue_entries(&t)) {
             site = site.with_catalogue(entries);
-        }
-        // "Up next": v1's stored priority, the order the lease reads.
-        match av2_queue::env::V1Priority::open(std::path::Path::new(&arg("--db").unwrap_or_default())) {
-            Ok(p) => site = site.with_priority(Arc::new(p)),
-            Err(e) => eprintln!("av2-server: website without stored priorities (v1prio.col: {e})"),
         }
         match text.and_then(|t| av2_view::openings::Catalog::parse(&t)) {
             Ok(cat) => {
@@ -1643,6 +1678,24 @@ mod api_main {
             arg("--tb-paths").as_deref(),
             arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6),
         );
+        // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
+        // next to the store; off until AV2_LINE_SWEEP=1.
+        if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("line-sweeps");
+            let clock: api::line_sweep::Clock = Arc::new(api::time::now_ms);
+            match api::line_sweep::Sweeper::open(&dir, svc.clone(), st.reader.clone(), st.queue.clone(), st.people.clone(), clock) {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    match api::line_sweep::spawn(s.clone(), std::time::Duration::from_secs(5)) {
+                        Ok(_) => st.sweeps = Some(s),
+                        Err(e) => eprintln!("av2-server: no line sweep thread ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: line sweeps: {}: {e}", dir.display()),
+            }
+        }
         // The operator's own proof files: `proof-files/`, next to the store.
         if let (Some(door), Some(db)) = (st.provari.clone(), arg("--db").map(std::path::PathBuf::from)) {
             let (weak, dir) = (Arc::downgrade(&svc), db.with_file_name("proof-files"));

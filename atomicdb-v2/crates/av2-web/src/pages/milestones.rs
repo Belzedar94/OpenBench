@@ -4,7 +4,7 @@
 //! last 50 events, about a minute of work).
 
 use super::{Page, html, root_chart};
-use crate::format::verdict_mate;
+use crate::format::{last_moves, verdict_mate};
 use crate::pages::shell::Meta;
 use crate::read::*;
 use crate::time::civil;
@@ -38,7 +38,7 @@ fn pieces(fen: &str) -> Vec<(u32, u32, String)> {
     out
 }
 
-fn mini_board(fen: &str) -> impl IntoView + use<> {
+pub(super) fn mini_board(fen: &str) -> impl IntoView + use<> {
     let men = pieces(fen)
         .into_iter()
         .map(|(row, col, name)| {
@@ -57,22 +57,44 @@ fn result(status: Option<Status>) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
+/// The last moves a card shows, on one line; the whole line is its title.
+const CARD_MOVES: usize = 3;
+
+/// A solved opening: its board, its name, how it ended and when; with
+/// `moves`, also the end of its line (Max, 28-Dec-2026).
+pub(super) fn card(r: &RootRow, moves: bool) -> impl IntoView + use<> {
     let (words, css) = result(r.status);
     let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
-    let line = r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone());
-    let href = if r.route.is_empty() || r.route.len() > super::roots::PLAY_LINK_MAX_PLIES {
-        format!("/atomicdb/explore/{}/", r.key)
-    } else {
-        format!("/atomicdb/explore/{}/?play={}", r.key, r.route.join(","))
-    };
+    let line = super::roots::moves(r);
+    let shown = (moves && !line.is_empty()).then(|| view! { <span class="solved-moves">{last_moves(&line, CARD_MOVES)}</span> });
     view! {
-        <li><a class="solved-card" href=href title=line>
+        <li><a class="solved-card" href=super::roots::url(r) title=line>
             {r.fen.as_deref().map(mini_board)}
             <span class="solved-name">{r.label.clone()}</span>
             <span class=format!("solved-result {css}")>{verdict}</span>
             {r.solved_at.map(|t| view! { <span class="solved-day dim">{day(t)}</span> })}
+            {shown}
         </a></li>
+    }
+}
+
+/// Shorter mates wait behind a button (Max, 27-Dec-2026), in plies: under M10.
+const SHORT_MATE: u32 = 19;
+
+/// The solved openings, the short mates behind "Show all".
+fn cards(solved: &[RootRow]) -> impl IntoView + use<> {
+    let (short, long): (Vec<&RootRow>, Vec<&RootRow>) = solved.iter().partition(|r| r.mate.is_some_and(|m| m < SHORT_MATE));
+    let all = long.is_empty();
+    let list = |rows: &[&RootRow]| view! { <ul class="solved-cards">{rows.iter().map(|r| card(r, true)).collect_view()}</ul> };
+    let n = short.len();
+    view! {
+        {(!all).then(|| list(&long))}
+        {(!short.is_empty()).then(|| view! {
+            <details class="solved-short" open=all>
+                <summary>{format!("Show all ({n} mate{} shorter than M10)", if n == 1 { "" } else { "s" })}</summary>
+                {list(&short)}
+            </details>
+        })}
     }
 }
 
@@ -159,13 +181,10 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
         }
         let tab = |on: bool, href: &'static str, words: &'static str| view! { <a href=href aria-current=on.then_some("true")>{words}</a> };
         let n = solved.len();
-        let cards = solved.iter().map(card).collect_view();
+        let cards = cards(&solved);
         let chart = roots.chart.as_ref().and_then(root_chart::measure).map(root_chart::view);
-        let list = if events.is_empty() {
-            view! { <p class="dim">"Nothing solved yet."</p> }.into_any()
-        } else {
-            latest(events).into_any()
-        };
+        let list =
+            if events.is_empty() { view! { <p class="dim">"Nothing solved yet."</p> }.into_any() } else { latest(events).into_any() };
         view! {
             <h2 class="page-title">"Milestones"</h2>
             {(n > 0).then(|| view! {
@@ -175,7 +194,7 @@ pub fn render(roots: RootsView, events: Vec<Milestone>, sort: &str) -> Page {
                         {tab(!by_mate, "/atomicdb/milestones/", "Newest")}
                         {tab(by_mate, "/atomicdb/milestones/?sort=mate", "Longest mate")}
                     </nav>
-                    <ul class="solved-cards">{cards}</ul>
+                    {cards}
                 </section>
             })}
             {chart}
@@ -201,6 +220,24 @@ mod tests {
     }
 
     #[test]
+    fn short_mates_wait_behind_a_button() {
+        let row = |mate| RootRow { label: format!("m{mate}"), status: Some(Status::WhiteWin), mate: Some(mate), ..Default::default() };
+        let page = cards(&[row(1), row(18), row(19), row(77)]).to_html();
+        let (front, back) = page.split_once("<details").unwrap();
+        assert!(front.contains("m19") && front.contains("m77") && !front.contains("m18"), "{front}");
+        assert!(back.contains("Show all (2 mates shorter than M10)") && back.contains("m1<") && back.contains("m18"), "{back}");
+    }
+
+    #[test]
+    fn a_card_shows_the_end_of_its_line() {
+        let row = RootRow { label: "A".into(), line_san: "1. Nf3 f6 2. Nc3 c6 3. Nd5".into(), ..Default::default() };
+        let page = card(&row, true).to_html();
+        assert!(page.contains(">\u{2026} 2. Nc3 c6 3. Nd5</span>"), "{page}");
+        assert!(page.contains("title=\"1. Nf3 f6 2. Nc3 c6 3. Nd5\""), "{page}");
+        assert!(!card(&row, false).to_html().contains("solved-moves"));
+    }
+
+    #[test]
     fn a_line_splits_after_two_moves() {
         assert_eq!(split_line("1. e4 d6 2. d4 f6 3. Nf3"), ("1. e4 d6 2. d4 f6".into(), "3. Nf3".into()));
         assert_eq!(split_line("1. e4"), ("1. e4".into(), String::new()));
@@ -219,7 +256,11 @@ mod tests {
             ..Default::default()
         };
         let roots = RootsView {
-            openings: vec![row("Old", Status::WhiteWin, 1_795_000_000), row("New", Status::BlackWin, 1_796_000_000), row("Open", Status::Unknown, 0)],
+            openings: vec![
+                row("Old", Status::WhiteWin, 1_795_000_000),
+                row("New", Status::BlackWin, 1_796_000_000),
+                row("Open", Status::Unknown, 0),
+            ],
             ..Default::default()
         };
         let e = |full: &str, text: &str| Milestone {
@@ -233,7 +274,12 @@ mod tests {
         quick.openings[1].mate = Some(3);
         let body = render(quick, vec![], "mate").body;
         assert!(body.find(">Old<").unwrap() < body.find(">New<").unwrap(), "the longest mate first");
-        let body = render(roots, vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")], "").body;
+        let body = render(
+            roots,
+            vec![e("1. e4 d6 2. d4 f6 3. Nf3", "White wins"), e("1. e4 d6 2. d4 f6", "White wins"), e("1. g4 Nf6", "Black wins")],
+            "",
+        )
+        .body;
         assert!(body.contains("2 of 3"), "{body}");
         assert!(body.find(">New<").unwrap() < body.find(">Old<").unwrap(), "newest first");
         assert!(body.contains("Black wins \u{b7} M23") && !body.contains(">Open<"));

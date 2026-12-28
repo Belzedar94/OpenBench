@@ -285,14 +285,55 @@ window.atomicdbExploreInit = function () {
       show(open);
     })();
     if (window.atomicdbKeysHint) { window.atomicdbKeysHint(); }
+    if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
 };
 
+
+// ---- The column of the board stays on screen while the moves scroll, all of
+// it when it fits (seaside_cliff, 28-Dec-2026); atomicdb.css does the rest.
+    (function () {
+      let col = null;
+      const grown = window.ResizeObserver && new ResizeObserver(function () {
+        if (col.classList.contains('whole')) { col.style.setProperty('--col-h', col.offsetHeight + 'px'); }
+      });
+      window.atomicdbFitColumn = function () {
+        const now = document.querySelector('.cols > .board-col');
+        if (!now || !grown) { return; }
+        if (now !== col) {
+          grown.disconnect();
+          col = now;
+          grown.observe(col);
+        }
+        col.classList.add('whole');
+        if (col.offsetHeight + 20 > window.innerHeight) { col.classList.remove('whole'); }
+      };
+      window.addEventListener('resize', () => window.atomicdbFitColumn());
+    }());
 
 // ---- J and L: one move back, and the top move (seaside_cliff,
 // 26-Dec-2026).  J counts moves, not the pages visited: however the reader
 // got here, it is one ply less of the line above the board.  Quick presses
 // add up: JJ goes straight two moves back, LL plays two top moves.
     (function () {
+      // A move under the mouse draws a second arrow, beside the one of the
+      // best move (Max, 28-Dec-2026; chessground_glue.js draws it).  L still
+      // plays the best move.
+      let spot = '';
+      function hover(uci) {
+        if ((window.__av2HoverMove || '') === uci) { return; }
+        window.__av2HoverMove = uci;
+        window.dispatchEvent(new CustomEvent('atomicdb-arrow-move'));
+      }
+      document.addEventListener('pointermove', function (e) {
+        // A page that changes under a still mouse also sends this event.
+        const now = e.screenX + ',' + e.screenY;
+        if (e.pointerType !== 'mouse' || now === spot) { return; }
+        spot = now;
+        const row = e.target.closest && e.target.closest('.movecols tr');
+        const cell = row && row.querySelector('strong[data-uci]');
+        hover(cell ? cell.dataset.uci : '');
+      }, {passive: true});
+      window.addEventListener('atomicdb-leave', () => hover(''));
       // The arrow's move, as board.rs draws it: the table's choice when
       // shell.rs set one, else the server's best move.
       window.atomicdbTopMove = function () {
@@ -404,6 +445,7 @@ window.atomicdbExploreInit = function () {
          run: function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); return true; }},
         {id: 'request', name: 'Request analysis', key: 'q', run: press('reqbtn')},
         {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
+        {id: 'sweep', name: 'Open the line sweep', key: 's', run: press('sweepbtn')},
       ];
       const byId = id => ACTIONS.find(a => a.id === id);
       // A number before a key repeats it, as in vim: 6L, 2K (seaside_cliff,
@@ -446,7 +488,10 @@ window.atomicdbExploreInit = function () {
             || event.altKey) { return; }
         const target = event.target;
         if (target && (target.isContentEditable
-            || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
+            || /^(TEXTAREA|SELECT)$/.test(target.tagName)
+            // A ticked move keeps the focus: the keys still walk the moves
+            // (seaside_cliff, 28-Dec-2026), and Space ticks it.
+            || (target.tagName === 'INPUT' && (target.type !== 'checkbox' || event.key === ' ')))) { return; }
         if (document.querySelector('dialog[open]')) { return; }
         if (event.key === 'Escape') {
           if (stopLine()) { event.preventDefault(); }

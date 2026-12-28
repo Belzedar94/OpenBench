@@ -66,6 +66,51 @@ CREATE INDEX IF NOT EXISTS task_requester ON task(requested_by, source, state, c
 CREATE INDEX IF NOT EXISTS task_key ON task(key, id);
 CREATE INDEX IF NOT EXISTS task_pos ON task(pos_id);
 
+-- How many requests an account has made (withdrawn ones aside), how many are
+-- served, and its first one.  Counting them when a profile opens took 15 s for
+-- an account with 9 million (Max, 28-Dec-2026).  The triggers keep a row equal
+-- to the count over `task` whatever writes there; an account without a row is
+-- counted (`query::request_totals`).  `schema::migrate` fills the table once.
+-- (No OR IGNORE in a trigger: the upsert that fires it has its own rule for
+-- conflicts, and that one wins.)
+CREATE TABLE IF NOT EXISTS request_total (
+    account TEXT PRIMARY KEY,
+    asked   INTEGER NOT NULL,
+    done    INTEGER NOT NULL,
+    first   INTEGER
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS request_total_insert AFTER INSERT ON task
+WHEN NEW.source = 'USER' AND NEW.requested_by <> '' BEGIN
+    INSERT INTO request_total(account, asked, done)
+        SELECT NEW.requested_by, 0, 0 WHERE NEW.source = 'USER' AND NEW.requested_by <> ''
+            AND NOT EXISTS (SELECT 1 FROM request_total WHERE account = NEW.requested_by)
+            AND NOT EXISTS (SELECT 1 FROM task WHERE requested_by = NEW.requested_by AND source = 'USER' AND id <> NEW.id);
+    UPDATE request_total SET asked = asked + (NEW.state <> 'CANCELLED'), done = done + (NEW.state = 'COMPLETED'),
+            first = MIN(COALESCE(first, NEW.id), NEW.id)
+        WHERE account = NEW.requested_by AND NEW.source = 'USER';
+END;
+CREATE TRIGGER IF NOT EXISTS request_total_update AFTER UPDATE OF state, source, requested_by ON task
+WHEN OLD.state <> NEW.state OR OLD.source <> NEW.source OR OLD.requested_by <> NEW.requested_by BEGIN
+    UPDATE request_total SET asked = asked - (OLD.state <> 'CANCELLED'), done = done - (OLD.state = 'COMPLETED'),
+            first = CASE WHEN first = OLD.id AND (NEW.source <> 'USER' OR OLD.requested_by <> NEW.requested_by)
+                THEN (SELECT MIN(id) FROM task WHERE requested_by = OLD.requested_by AND source = 'USER') ELSE first END
+        WHERE account = OLD.requested_by AND OLD.source = 'USER';
+    INSERT INTO request_total(account, asked, done)
+        SELECT NEW.requested_by, 0, 0 WHERE NEW.source = 'USER' AND NEW.requested_by <> ''
+            AND NOT EXISTS (SELECT 1 FROM request_total WHERE account = NEW.requested_by)
+            AND NOT EXISTS (SELECT 1 FROM task WHERE requested_by = NEW.requested_by AND source = 'USER' AND id <> NEW.id);
+    UPDATE request_total SET asked = asked + (NEW.state <> 'CANCELLED'), done = done + (NEW.state = 'COMPLETED'),
+            first = MIN(COALESCE(first, NEW.id), NEW.id)
+        WHERE account = NEW.requested_by AND NEW.source = 'USER';
+END;
+CREATE TRIGGER IF NOT EXISTS request_total_delete AFTER DELETE ON task
+WHEN OLD.source = 'USER' AND OLD.requested_by <> '' BEGIN
+    UPDATE request_total SET asked = asked - (OLD.state <> 'CANCELLED'), done = done - (OLD.state = 'COMPLETED'),
+            first = CASE WHEN first = OLD.id
+                THEN (SELECT MIN(id) FROM task WHERE requested_by = OLD.requested_by AND source = 'USER') ELSE first END
+        WHERE account = OLD.requested_by AND OLD.source = 'USER';
+END;
+
 -- Completed-task totals by (machine, delivered_by): all time, and per UTC
 -- day.  Maintained with every task upsert (old contribution out, new in),
 -- so they always equal the GROUP BY of `task` (contributors._totals).
@@ -288,8 +333,9 @@ CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
 
 -- What the bell shows since 27-Dec-2026 (`notification` above is v1's, one
 -- row per analysis, kept as history): `mate` (the position was solved),
--- `eval` (it moved), `batch` (`count` analyses are done, no key) and
--- `single` (one analysis, for the accounts that want them).
+-- `eval` (it moved), `batch` (`count` analyses are done, no key),
+-- `single` (one analysis, for the accounts that want them) and `workers`
+-- (`count` of its workers stopped; `status` is the name of the only one).
 CREATE TABLE IF NOT EXISTS news (
     id       INTEGER PRIMARY KEY,
     username TEXT NOT NULL,
@@ -312,8 +358,24 @@ CREATE TABLE IF NOT EXISTS notice_pref (
     eval    INTEGER NOT NULL,
     eval_cp INTEGER NOT NULL,
     batch   INTEGER NOT NULL,
-    single  INTEGER NOT NULL
+    single  INTEGER NOT NULL,
+    workers INTEGER NOT NULL DEFAULT 1
 ) WITHOUT ROWID;
+-- The positions an account follows (Max, 27-Dec-2026): what the page showed
+-- when it began, what the bell told last, and that notice's row of `news`.
+CREATE TABLE IF NOT EXISTS follow (
+    account     TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    route       TEXT NOT NULL DEFAULT '',
+    since       INTEGER NOT NULL,
+    value       INTEGER,
+    status      TEXT NOT NULL DEFAULT 'UNKNOWN',
+    told_value  INTEGER,
+    told_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    notice      INTEGER,
+    PRIMARY KEY (account, key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS follow_key ON follow(key);
 -- The requests an account made on the site one after another, while any of
 -- them waits or runs, and which batch each of those requests is in.
 CREATE TABLE IF NOT EXISTS batch (
@@ -330,6 +392,7 @@ CREATE TABLE IF NOT EXISTS batch_task (
     task  INTEGER PRIMARY KEY,
     batch INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS batch_task_batch ON batch_task(batch);
 
 -- OpeningNameSuggestion, OpeningRoute, OpeningNameVote, OpeningNameFlag.
 CREATE TABLE IF NOT EXISTS name_suggestion (
@@ -449,6 +512,15 @@ CREATE TABLE IF NOT EXISTS root_extreme (
     changed_at   INTEGER NOT NULL,
     changes      INTEGER NOT NULL DEFAULT 0,
     since        INTEGER NOT NULL
+) WITHOUT ROWID;
+-- The last value of each day a watched position's value changed (UTC days
+-- since 1970), for the openings page (Max, 28-Dec-2026).
+CREATE TABLE IF NOT EXISTS root_day (
+    key    TEXT NOT NULL,
+    day    INTEGER NOT NULL,
+    value  INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (key, day)
 ) WITHOUT ROWID;
 -- The mate lengths (plies) of `root_extreme`'s solved positions: the
 -- shortest and longest recorded and the last seen.  A table of its own, so

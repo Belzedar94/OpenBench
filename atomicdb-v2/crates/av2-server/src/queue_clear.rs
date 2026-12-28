@@ -64,6 +64,63 @@ pub struct ClearReport {
     pub inputs: u32,
     /// Why it stopped with `left > 0`.
     pub error: Option<String>,
+    /// [`batch`] with `front`: the requests at the front now.
+    pub front: u64,
+}
+
+/// Requests of a batch sent to the writer before waiting for its answers.
+pub const BATCH_CHUNK: usize = 200;
+
+/// Move `tasks` to the front of the account's own queue, in this order, or
+/// withdraw them.  `submit` sends some inputs and gives their answers.
+/// `Err` only when nothing was done; a later failure stops with `error` set.
+pub fn batch(
+    account: &str,
+    tasks: &[u64],
+    front: bool,
+    mut now: impl FnMut() -> Ms,
+    mut submit: impl FnMut(Vec<Input>) -> Vec<Result<Output, String>>,
+) -> Result<ClearReport, String> {
+    let mut r = ClearReport { left: tasks.len() as u64, ..Default::default() };
+    // Each one goes before the last: the first of them is the last to move.
+    let order: Vec<u64> = if front { tasks.iter().rev().copied().collect() } else { tasks.to_vec() };
+    for some in order.chunks(BATCH_CHUNK) {
+        let now = now();
+        let account = || account.to_string();
+        let inputs = some
+            .iter()
+            .map(|&task| match front {
+                true => Input::Bump { now, account: account(), task, lift: true },
+                false => Input::Withdraw { now, account: account(), task },
+            })
+            .collect();
+        for answer in submit(inputs) {
+            match answer {
+                Ok(Output::Status { status }) => {
+                    match status.as_str() {
+                        "moved" | "already-first" => r.front += 1,
+                        "cancelled" => r.withdrawn += 1,
+                        "handed-over" => r.handed += 1,
+                        // Started or gone since the page was made.
+                        _ => {}
+                    }
+                    r.left -= 1;
+                    r.inputs += 1;
+                }
+                Ok(other) => r.error = Some(format!("unexpected writer answer {other:?}")),
+                Err(e) => r.error = Some(e),
+            }
+        }
+        match r.error.take() {
+            Some(e) if r.inputs == 0 => return Err(e),
+            Some(e) => {
+                r.error = Some(e);
+                return Ok(r);
+            }
+            None => {}
+        }
+    }
+    Ok(r)
 }
 
 /// Clear `account`'s waiting requests `chunk` at a time through `submit`
@@ -111,6 +168,51 @@ pub fn clear_in_chunks(
 mod tests {
     use super::*;
 
+    /// Max, 27-Dec-2026: a whole batch to the front, in the order asked.
+    #[test]
+    fn a_batch_moves_in_its_own_order() {
+        let mut seen = Vec::new();
+        let r = batch(
+            "ana",
+            &[4, 7, 9],
+            true,
+            || 5,
+            |inputs| {
+                inputs
+                    .into_iter()
+                    .map(|i| {
+                        let Input::Bump { account, task, lift: true, .. } = i else { panic!("{i:?}") };
+                        seen.push((account, task));
+                        let status = if task == 7 { "not-yours" } else { "moved" };
+                        Ok(Output::Status { status: status.into() })
+                    })
+                    .collect()
+            },
+        );
+        let r = r.unwrap();
+        assert_eq!((r.front, r.left, r.error), (2, 0, None));
+        assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [9, 7, 4]);
+        // Refused at once: nothing was done.  Refused later: it says how many are left.
+        assert!(batch("ana", &[4], false, || 5, |i| i.iter().map(|_| Err("busy".into())).collect()).is_err());
+        let many: Vec<u64> = (0..BATCH_CHUNK as u64 + 3).collect();
+        let mut calls = 0;
+        let r = batch(
+            "ana",
+            &many,
+            false,
+            || 5,
+            |inputs| {
+                calls += 1;
+                inputs
+                    .iter()
+                    .map(|_| if calls == 1 { Ok(Output::Status { status: "cancelled".into() }) } else { Err("stop".into()) })
+                    .collect()
+            },
+        );
+        let r = r.unwrap();
+        assert_eq!((r.withdrawn, r.left, r.error.as_deref()), (BATCH_CHUNK as u64, 3, Some("stop")));
+    }
+
     /// A fake writer over `waiting` requests that fails input `fail_at`
     /// (0-based) without changing anything, as a refused frame does.
     fn writer(mut waiting: usize, fail_at: Option<u32>) -> impl FnMut(Input) -> Result<Output, String> {
@@ -131,7 +233,7 @@ mod tests {
     #[test]
     fn more_than_one_chunk_is_cleared_entirely() {
         let r = clear_in_chunks("t", 2_000, || 1, writer(40_000, None)).unwrap();
-        assert_eq!(r, ClearReport { withdrawn: 40_000, handed: 0, left: 0, inputs: 20, error: None });
+        assert_eq!(r, ClearReport { withdrawn: 40_000, handed: 0, left: 0, inputs: 20, error: None, front: 0 });
     }
 
     #[test]
@@ -202,9 +304,9 @@ mod tests {
         };
         let store = av2_store::Store::create(d.path(), cfg).unwrap();
         let mut rules = crate::pipeline::PipelineRules::with_defaults(av2_model::PosId(0));
-        let copy = Arc::new(Mutex::new(QueueState::default()));
+        let copy = Arc::new(Mutex::new((QueueState::default(), 0)));
         let to = copy.clone();
-        rules.publish = Some(Box::new(move |q, _| *to.lock().unwrap() = q.clone()));
+        rules.publish = Some(Box::new(move |q, seq| *to.lock().unwrap() = (q.clone(), seq)));
         let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, crate::ServiceConfig::default()).unwrap();
         let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
         let create = crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() };
@@ -214,9 +316,20 @@ mod tests {
             let req = Input::Request(RequestReq { now, account: account.into(), ip: account.into(), pos: 0, ..Default::default() });
             svc.submit_wait(PipelineInput::Queue(Box::new(req))).unwrap();
         }
+        // The writer answers first and publishes the copy right after: wait for
+        // the copy of the last answered batch.
+        let writer = svc.clone();
         let look: QueueLook = Arc::new(move |f| {
-            f(&copy.lock().unwrap());
-            true
+            for _ in 0..2_000 {
+                let copy = copy.lock().unwrap();
+                if copy.1 as f64 >= writer.metrics.last_seq.get() {
+                    f(&copy.0);
+                    return true;
+                }
+                drop(copy);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
         });
         let call = |q: &str| admin(&svc, &look, q).unwrap();
         assert_eq!(admin(&svc, &look, "apply=1").unwrap_err().0, 400);
