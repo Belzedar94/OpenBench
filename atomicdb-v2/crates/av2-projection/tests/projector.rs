@@ -615,6 +615,29 @@ fn the_records_carry_mate_lengths() {
     assert_eq!(read(&p), (10_000, Some(53), Some(61), Some(59)));
 }
 
+/// Max, 27-Dec-2026: one value per day of the openings' graph, starting with
+/// the value from before the table.
+#[test]
+fn the_values_of_the_openings_are_kept_by_day() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let row = |at: i64, v: i64| {
+        let row = serde_json::json!({"key": "k", "last_value": v, "last_status": "UNKNOWN", "changed_at": at});
+        vec![meta(at, MetaOp::RootExtreme { row: row.as_object().unwrap().clone().into_iter().collect() })]
+    };
+    apply_all(&mut p, &[row(T0, 100)]);
+    p.conn().execute("DELETE FROM root_day", []).unwrap();
+    apply_all(&mut p, &[row(T0 + 20 * DAY, 120), row(T0 + 20 * DAY + 1, 130), row(T0 + 22 * DAY, 90)]);
+    p.commit().unwrap();
+    let m = MetaReader::open(&db).unwrap();
+    let d0 = T0 / DAY;
+    let days = |since: i64| m.root_days(since).unwrap()["k"].iter().map(|d| (d.0 - d0, d.1)).collect::<Vec<_>>();
+    assert_eq!(days(d0 + 5), [(0, 100), (20, 130), (22, 90)]);
+    assert_eq!(days(d0 + 21), [(20, 130), (22, 90)]);
+}
+
 #[test]
 fn idempotent_and_batch_size_independent() {
     let mut frames: Vec<Vec<Fact>> = Vec::new();

@@ -769,6 +769,23 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   font-size: .78rem;
 }
 
+/* The worker's commands, each with its button. */
+.worker-os { margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
+.worker-cmd .rawline { display: flex; align-items: center; gap: .8rem; padding: .2rem 0; }
+.worker-copy { flex: none; margin-left: auto; padding: .15rem .6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: .75rem; cursor: pointer; }
+.worker-copy:hover { border-color: var(--accent); }
+
+/* The openings: the tiny graph of a row and its last 7 days. */
+.week-cell { white-space: nowrap; }
+.row-graph { margin-right: .6rem; vertical-align: middle; }
+.row-graph path { fill: none; stroke: var(--ink-muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.week-cell .up { color: var(--accent); }
+
+/* The solved openings with a short mate. */
+.solved-short { margin-top: 1rem; }
+.solved-short > summary { color: var(--accent); cursor: pointer; }
+.solved-short > .solved-cards { margin-top: .8rem; }
+
 /* The account's own queue, by batch. */
 .batches { margin: 0 0 1.2rem; padding: 0; list-style: none; }
 .batch { padding: .65rem .8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }

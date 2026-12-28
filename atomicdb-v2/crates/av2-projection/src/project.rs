@@ -1273,6 +1273,19 @@ impl Projector {
             }
             MetaOp::RootExtreme { row } => {
                 let Some(key) = row_str(&row, "key") else { return self.skip(seq, "root-extreme-without-key") };
+                // The value until now, when no day of this key is kept yet.
+                c.prepare_cached(
+                    "INSERT INTO root_day(key, day, value, status)
+                     SELECT key, changed_at / 86400000, last_value, last_status FROM root_extreme
+                     WHERE key = ?1 AND NOT EXISTS (SELECT 1 FROM root_day WHERE key = ?1)",
+                )?
+                .execute([key])?;
+                c.prepare_cached("INSERT OR REPLACE INTO root_day(key, day, value, status) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
+                    key,
+                    at / 86_400_000,
+                    row_i64(&row, "last_value").unwrap_or(0),
+                    row_str(&row, "last_status").unwrap_or("UNKNOWN"),
+                ])?;
                 c.prepare_cached(
                     "INSERT OR REPLACE INTO root_extreme(key, best_value, best_status, best_at, worst_value, worst_status, worst_at,
                          last_value, last_status, changed_at, changes, since)
