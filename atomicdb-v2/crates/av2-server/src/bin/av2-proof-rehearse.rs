@@ -231,7 +231,14 @@ fn all(db: &str, events: &str, job: &pp::ProofPositions) {
             }
         }
         if odd.len() > was && was < 12 {
-            println!("ODD {:?} {:?} {:?} -> {:?} {:?}", View::new(&g.maps).fen(PosId(*id)), old.status(), old.mate(), new.status(), new.mate());
+            println!(
+                "ODD {:?} {:?} {:?} -> {:?} {:?}",
+                View::new(&g.maps).fen(PosId(*id)),
+                old.status(),
+                old.mate(),
+                new.status(),
+                new.mate()
+            );
         }
     }
     println!(
@@ -247,7 +254,7 @@ fn all(db: &str, events: &str, job: &pp::ProofPositions) {
 /// `--sample N`: `N` positions of every proof, as many of each size (by powers
 /// of two) as there are, with what their own part of the proof holds.  An
 /// eval of ours, open or not, goes with them where the tree has one.
-fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
+fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize, cut: usize) {
     use av2_prepare::provari_walk::walk;
     let maps = Maps::open_read_only(&std::path::Path::new(db).join("graph")).expect("the store");
     let g = View::new(&maps);
@@ -297,6 +304,10 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
         picked.sort_unstable();
         picked.dedup();
         let (mut stamp, mut stack) = (vec![u32::MAX; rows.len()], Vec::new());
+        if cut > 0 {
+            hidden(&rows, &picked, cut, blob, white);
+            continue;
+        }
         for i in picked {
             let r = &rows[i as usize];
             let (mut seen, mut ends) = (0u64, 0u64);
@@ -344,6 +355,71 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize) {
                     "eval": core.and_then(|c| c.0.eval()), "visits": core.map(|c| c.1), "open": core.map(|c| c.0.is_open())})
             );
         }
+    }
+}
+
+/// `--cut D`: what a proof looks like when only its first plies are known.
+/// For the root and up to four large positions of each proof, at every depth
+/// up to `D`: how many positions are seen, and the positions at the edge with
+/// the real size of what hides below each one.
+fn hidden(rows: &[pp::ProofRow], picked: &[u32], cut: usize, blob: u64, white: bool) {
+    let part = |from: &[u32], stamp: &mut Vec<u32>, mark: u32| {
+        let (mut stack, mut held) = (Vec::new(), 0u64);
+        for i in from {
+            if stamp[*i as usize] != mark {
+                stamp[*i as usize] = mark;
+                stack.push(*i);
+            }
+        }
+        while let Some(j) = stack.pop() {
+            held += 1;
+            for (_, k) in &rows[j as usize].next {
+                if stamp[*k as usize] != mark {
+                    stamp[*k as usize] = mark;
+                    stack.push(*k);
+                }
+            }
+        }
+        held
+    };
+    let (mut stamp, mut mark) = (vec![0u32; rows.len()], 0u32);
+    let root = rows.len() as u32 - 1;
+    let mut starts = vec![root];
+    starts.extend(picked.iter().rev().filter(|i| **i != root).take(60));
+    let mut told = 0;
+    for start in starts {
+        mark += 1;
+        let size = part(&[start], &mut stamp, mark);
+        if size < 1_000 || told == 5 {
+            continue;
+        }
+        told += 1;
+        let mut met = std::collections::HashSet::from([start]);
+        let (mut edge, mut inside, mut levels) = (vec![start], 0usize, Vec::new());
+        for _ in 0..cut {
+            let mut next = Vec::new();
+            for i in &edge {
+                inside += 1;
+                next.extend(rows[*i as usize].next.iter().map(|(_, k)| *k).filter(|k| met.insert(*k)));
+            }
+            edge = next;
+            if edge.is_empty() || edge.len() > 150 {
+                break;
+            }
+            let below: Vec<Value> = edge
+                .iter()
+                .map(|i| {
+                    mark += 1;
+                    json!([rows[*i as usize].new.fen, part(&[*i], &mut stamp, mark), rows[*i as usize].mate])
+                })
+                .collect();
+            levels.push(json!({"seen": inside, "edge": below}));
+        }
+        println!(
+            "{}",
+            json!({"proof": blob, "winner": if white { "white" } else { "black" }, "root": start == root, "fen": rows[start as usize].new.fen,
+                "positions": size, "levels": levels})
+        );
     }
 }
 
@@ -417,7 +493,7 @@ fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
 fn main() {
     let (mut db, mut cfg, mut tb, mut files, mut events) = (String::new(), pp::Config::default(), None, Vec::new(), String::new());
     let mut args = std::env::args().skip(1);
-    let (mut only_sizes, mut per_proof) = (false, 0);
+    let (mut only_sizes, mut per_proof, mut cut) = (false, 0, 0);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value");
         match a.as_str() {
@@ -425,6 +501,7 @@ fn main() {
             "--events" => events = v(),
             "--sizes" => only_sizes = true,
             "--sample" => per_proof = v().parse().expect("--sample N"),
+            "--cut" => cut = v().parse().expect("--cut D"),
             "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
             "--most" => cfg.most = v().parse().expect("--most N"),
             "--part" => cfg.part = v().parse().expect("--part N"),
@@ -433,7 +510,7 @@ fn main() {
         }
     }
     if per_proof > 0 {
-        return sample(&db, &events, tb, per_proof);
+        return sample(&db, &events, tb, per_proof, cut);
     }
     if only_sizes {
         return sizes(&db, &events, tb);
