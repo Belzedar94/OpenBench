@@ -5,8 +5,9 @@ Release of 11-Nov-2026 (worker build 2026111101), item 5 of the AtomicDB plan:
 
   * ``go nodes N mate 250`` stops at the first mate.  Closures were 14 % of the
     fleet's compute and needed a median of ~2,400 nodes of their 128M;
-  * ``ucinewgame`` + ``isready`` before every task, so a result does not
-    depend on the position the engine searched before;
+  * ``ucinewgame`` + ``isready`` before a task, so a result does not depend
+    on the position the engine searched before (since 28-Dec-2026, but for two
+    replies of the same position in a row);
   * the lines sent are the last complete iteration's, never a
     ``lowerbound``/``upperbound`` line or the half of an iteration that the
     node limit cut;
@@ -81,6 +82,19 @@ class GoCommandTests(SimpleTestCase):
         self.assertEqual(engine.p.sent(), [
             'ucinewgame', 'setoption name MultiPV value 3', 'isready',
             f'position fen {START_FEN}', 'go nodes 1000 mate 250'])
+
+    def test_two_replies_of_one_position_in_a_row_keep_the_table(self):
+        after = 'rnbqkbnr/pppppppp/8/8/8/{}/{}/{} b KQkq - 0 1'
+        nf3 = after.format('5N2', 'PPPPPPPP', 'RNBQKB1R')
+        nc3 = after.format('2N5', 'PPPPPPPP', 'R1BQKBNR')
+        once = ('readyok\n' + _info(1, 1, ('cp', 12), 100, 'e7e5')
+                + 'bestmove e7e5\n')
+        for fens, cleared in (([nf3, nc3], 1), ([nf3, nf3], 2),
+                              ([START_FEN, nf3], 2), ([nf3, START_FEN, nc3], 3)):
+            engine = _engine(once * len(fens))
+            for fen in fens:
+                engine.analyse(fen, 1000, 1)
+            self.assertEqual(engine.p.sent().count('ucinewgame'), cleared, fens)
 
     def test_searchmoves_stays_last_on_the_go_line(self):
         engine = _engine('readyok\n' + _info(1, 1, ('cp', 12), 100, 'e2e4')

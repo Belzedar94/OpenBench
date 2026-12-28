@@ -1743,6 +1743,22 @@ def check_engine_identity(path, timeout=60):
     return engine_identity_problem(output)
 
 
+def sister_positions(a, b):
+    """True for two replies of one position: the same side to move, and boards
+    that differ in at most four squares, as two moves without a capture leave
+    them.  Two captures may change more: then the answer is False, as it is
+    for the same position twice."""
+    def squares(board):
+        return ''.join('.' * int(c) if c.isdigit() else c
+                       for c in board if c != '/')
+    a, b = a.split(), b.split()
+    if a[1:2] != b[1:2]:
+        return False
+    x, y = squares(a[0]), squares(b[0])
+    return (len(x) == len(y)
+            and 0 < sum(p != q for p, q in zip(x, y)) <= 4)
+
+
 def _engine_alive(engine):
     """False once ``engine``'s process has exited; True while it runs, and
     for an engine without a process to ask (a stand-in)."""
@@ -1764,6 +1780,7 @@ class Engine:
     _stop_requested = False
     _searching = False
     _budget = 0
+    _last_fen = None
     trail = ()
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
@@ -1819,10 +1836,12 @@ class Engine:
                 mate=MATE_STOP_MOVES):
         """Devuelve lines=[{'move','eval_cp','mate','pv','raw'}] White-POV.
 
-        Every task starts from a cleared engine (``ucinewgame``, then
-        ``isready`` so the clearing is over before the search starts): a hash
-        table still warm from another position changes scores and move order,
-        and a result nobody can reproduce cannot be audited.
+        A task starts from a cleared engine (``ucinewgame``, then ``isready``
+        so the clearing is over before the search starts): a hash table still
+        warm from another position changes scores and move order.  The one
+        exception is a reply of the same position as the task before
+        (``sister_positions``): it keeps the table, which saves about 12% of
+        the time and lost no mate in the tests (jean_heibig, 28-Dec-2026).
 
         The search stops at the first mate (``mate``; 0 or None searches the
         whole budget) and only the exact lines of the last group the engine
@@ -1835,7 +1854,9 @@ class Engine:
         self.last_nodes = 0
         self.trail = []
         self._budget = nodes
-        self._send('ucinewgame')
+        if self._last_fen is None or not sister_positions(self._last_fen, fen):
+            self._send('ucinewgame')
+        self._last_fen = fen
         self._send(f'setoption name MultiPV value {multipv}')
         self._send('isready')
         if not self._wait('readyok'):
