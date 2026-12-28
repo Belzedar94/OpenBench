@@ -302,9 +302,16 @@ fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
         let Some(v) = r.value else { continue };
         let v = if r.status.is_some_and(Status::is_closed) { 900 } else { v };
         let i = i as i32;
-        r.days = [(30, -60), (24, -45 + 9 * (i % 7)), (17, 25 - 12 * (i % 4)), (11, -20), (6, 30 - 14 * (i % 5)), (2, 8 * (i % 3) - 6)]
-            .map(|(day, d)| (day, v + d))
-            .to_vec();
+        r.days = [
+            (30, -60),
+            (24, -45 + 9 * (i % 7)),
+            (17, 25 - 12 * (i % 4)),
+            (11, 35 - 19 * (i % 6)),
+            (6, 30 - 14 * (i % 5)),
+            (2, 8 * (i % 3) - 6),
+        ]
+        .map(|(day, d)| (day, v + d))
+        .to_vec();
         r.days.push((0, r.value.unwrap_or(v)));
     }
     rows

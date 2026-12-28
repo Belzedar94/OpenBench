@@ -322,6 +322,16 @@ fn many_mates_are_one_notice() {
         .unwrap();
     apply_all(&mut p, &[mate(4)]);
     assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 4)], ("g1f3,f7f6".into(), key(11))));
+    // The notice of a followed line is not counted in.
+    p.conn()
+        .execute_batch(
+            "INSERT INTO news(id, username, kind, key, created) VALUES (900, 'alice', 'mate', 'followed', 2);
+             INSERT INTO follow(account, key, route, notice, since) VALUES ('alice', 'followed', '', 900, 2);",
+        )
+        .unwrap();
+    apply_all(&mut p, &[mate(4)]);
+    assert_eq!(news(&p), vec![one(String::new(), 5), one("followed".into(), 1)]);
+    p.conn().execute("DELETE FROM news WHERE id = 900", []).unwrap();
     // Read: the next one is a notice of its own again.
     let read = MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None };
     apply_all(&mut p, &[vec![meta(T0 + 9, read)], mate(3)]);

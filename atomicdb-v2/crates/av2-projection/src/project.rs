@@ -846,8 +846,12 @@ impl Projector {
             };
             // One unread notice per kind: a list of positions that are all
             // mates would fill the bell.  The second one makes it a count.
+            // The notice of a followed line stays its own.
             let mut unread: Vec<(i64, String, String, i64, String)> = c
-                .prepare_cached("SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0 ORDER BY id")?
+                .prepare_cached(
+                    "SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0
+                         AND id NOT IN (SELECT notice FROM follow WHERE account = ?1 AND notice IS NOT NULL) ORDER BY id",
+                )?
                 .query_map(params![name, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<std::result::Result<_, _>>()?;
             let again = matches!(unread.as_slice(), [(_, k, ..)] if *k == key);
