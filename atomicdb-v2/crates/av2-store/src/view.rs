@@ -10,7 +10,7 @@ use crate::mapped::Maps;
 use crate::old_net;
 use av2_model::fen::FenSlot;
 use av2_model::id::get_u40;
-use av2_model::record::{CORE_SIZE, EXT_SIZE, F_NEW_NET};
+use av2_model::record::{CORE_SIZE, EXT_SIZE};
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
 
 /// A key-map shard as described by its directory entry.
@@ -91,8 +91,8 @@ pub struct View<'a> {
     pub shard_bits: u32,
     /// The evals to show in place of the stored ones (`shown`).
     pub shown: Option<&'a crate::shown::Shown>,
-    /// What the old net's evals count as (`old_net`).  Without it a reader of
-    /// the shown evals goes by what their file says.
+    /// What the old net's evals count as (`old_net`), for whoever works out
+    /// the shown evals; a reader of these goes by what their file says.
     pub old: Option<&'a crate::old_net::OldNet>,
 }
 
@@ -112,7 +112,7 @@ impl<'a> View<'a> {
     fn old_percent(&self, id: PosId, stored: &Core) -> Option<i32> {
         match self.old {
             Some(o) => o.is_old(id.0, stored).then(|| o.percent()),
-            None => self.shown.map(|s| s.old_counts()).filter(|&p| p > 100 && !stored.flag(F_NEW_NET)),
+            None => self.shown.and_then(|s| s.divided(stored)),
         }
     }
 
@@ -264,10 +264,13 @@ impl GraphRead for View<'_> {
     }
     fn core(&self, id: PosId) -> Core {
         let mut c = self.stored(id);
+        if let Some(s) = self.shown {
+            return s.on(id.0, c);
+        }
         if let Some(percent) = self.old_percent(id, &c) {
             c.eval_cp = old_net::counts(percent, c.eval_cp);
         }
-        self.shown.map_or(c, |s| s.on(id.0, c))
+        c
     }
     fn ext(&self, id: PosId) -> Option<Ext> {
         self.stored(id).ext_index().and_then(|i| self.ext_at(i))

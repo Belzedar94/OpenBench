@@ -11,7 +11,8 @@
 //! Layout: a page of header, then 8 bytes a position, by id, written whole
 //! (one atomic store), so a reader never sees half an entry.
 
-use av2_model::record::NO_CP;
+use crate::old_net;
+use av2_model::record::{F_NEW_NET, NO_CP};
 use av2_model::{Core, Move};
 use memmap2::{MmapOptions, MmapRaw};
 use std::fs::OpenOptions;
@@ -133,10 +134,19 @@ impl Shown {
         self.word(4).store(percent.max(100) as u64, Ordering::Release);
     }
 
+    /// What the own evals of `c` are divided by, if they are.
+    #[inline]
+    pub fn divided(&self, c: &Core) -> Option<i32> {
+        Some(self.old_counts()).filter(|&p| p > 100 && !c.flag(F_NEW_NET))
+    }
+
     /// `c` as a reader of the shown evals sees it.
     #[inline]
     pub fn on(&self, id: u64, mut c: Core) -> Core {
         if c.is_open() {
+            if let Some(percent) = self.divided(&c) {
+                c.eval_cp = old_net::counts(percent, c.eval_cp);
+            }
             let e = self.get(id).unwrap_or(Entry { eval: NO_CP, mv: Move::NONE, plies: 0 });
             (c.backed_eval, c.backed_move, c.backed_plies) = (e.eval, e.mv, e.plies);
         }
@@ -171,6 +181,11 @@ mod tests {
         let mut won = stored;
         won.set_status(Status::WhiteWin, Closure::Minimax, Proof::None);
         assert_eq!(r.on(5, won), won, "a proven one is left alone");
+        // The old net's evals count divided once the file says so.
+        w.set_old_counts(120);
+        assert_eq!((r.on(5, stored).eval_cp, r.on(5, stored).backed_eval, r.on(5, won)), (42, -321, won));
+        let new = Core { flags: stored.flags | F_NEW_NET, ..stored };
+        assert_eq!(r.on(6, new).eval_cp, 50);
         // The writer changes it under an open reader.
         w.put(5, None);
         assert_eq!(r.get(5), None);
