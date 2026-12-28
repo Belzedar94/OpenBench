@@ -194,14 +194,14 @@ pub struct Preview {
 
 /// One position of the engine line of a line's end.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OnLine {
-    uci: String,
+pub struct OnLine {
+    pub uci: String,
     /// `None`: the tree does not have this move of the line yet.
-    pos: Option<u64>,
+    pub pos: Option<u64>,
     /// Open, and nobody has searched it as deep as Verify PV asks for.
-    ask: bool,
+    pub ask: bool,
     /// Its own nodes so far.
-    nodes: u64,
+    pub nodes: u64,
 }
 
 /// Where a position to verify stands: the line's end and the moves from it.
@@ -209,7 +209,7 @@ type Way = (u64, Vec<String>);
 
 /// The engine line of `end` that starts with `first`, as far as Verify PV
 /// walks it (`av2_landing::verify`); no engine line: that move alone.
-fn end_line(g: &dyn GraphRead, end: u64, first: Move) -> Vec<OnLine> {
+pub fn end_line(g: &dyn GraphRead, end: u64, first: Move) -> Vec<OnLine> {
     let first = first.to_uci();
     let found = av2_landing::verify::verify_candidates(g, PosId(end))
         .into_iter()
