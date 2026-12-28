@@ -941,13 +941,11 @@ impl MetaReader {
             } else {
                 (suggestions, 0)
             };
-            let requests_total: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM task WHERE requested_by = ?1 AND source = 'USER' AND state != 'CANCELLED'")?
-                .query_row([username], |r| r.get(0))?;
+            let totals = request_totals(c, username)?;
             let share = if f.nodes_24h > 0 { round1(100.0 * nodes_24h as f64 / f.nodes_24h as f64) } else { 0.0 };
             Ok(Contributor {
                 username: username.to_string(),
-                requests_total: requests_total as u64,
+                requests_total: totals.asked,
                 queue,
                 workers_more: pings.len() - shown.len(),
                 workers_total: pings.len(),
@@ -964,7 +962,7 @@ impl MetaReader {
                 badges: badges(nodes_all),
                 suggestions,
                 suggestions_more,
-                first_at: first_contribution(c, username, &machines)?,
+                first_at: first_contribution(c, username, &machines, totals.first)?,
                 spark: spark(c, &machines, now_ms)?,
             })
         })
@@ -2385,11 +2383,36 @@ fn queue_lists(c: &Connection, username: &str, with_done: bool) -> Result<QueueL
         .query_map(params![username, (QUEUE_ROWS + 1) as i64], task_row)?
         .collect::<Result<_>>()?;
     let (done, done_more) = if done.len() > QUEUE_ROWS {
-        (done[..QUEUE_ROWS].to_vec(), count("COMPLETED")?.saturating_sub(QUEUE_ROWS as u64))
+        (done[..QUEUE_ROWS].to_vec(), request_totals(c, username)?.done.saturating_sub(QUEUE_ROWS as u64))
     } else {
         (done, 0)
     };
     Ok(QueueLists { pending, pending_more, leased, running_total, done, done_more })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RequestTotals {
+    asked: u64,
+    done: u64,
+    first: Option<i64>,
+}
+
+/// An account's requests: the row the triggers of `task` keep, or a count
+/// when it has none.
+fn request_totals(c: &Connection, username: &str) -> Result<RequestTotals> {
+    let row = |r: &rusqlite::Row| {
+        Ok(RequestTotals { asked: r.get::<_, i64>(0)?.max(0) as u64, done: r.get::<_, i64>(1)?.max(0) as u64, first: r.get(2)? })
+    };
+    if let Some(t) =
+        c.prepare_cached("SELECT asked, done, first FROM request_total WHERE account = ?1")?.query_row([username], row).optional()?
+    {
+        return Ok(t);
+    }
+    c.prepare_cached(
+        "SELECT COALESCE(SUM(state <> 'CANCELLED'), 0), COALESCE(SUM(state = 'COMPLETED'), 0), MIN(id) FROM task
+         WHERE requested_by = ?1 AND source = 'USER'",
+    )?
+    .query_row([username], row)
 }
 
 /// `contributors.speeds`: `{(account, machine): (nps, searches)}` over the
@@ -2496,7 +2519,7 @@ fn worker_rows(c: &Connection, pings: &[Ping], f: &Fleet, now_ms: i64) -> Result
 }
 
 /// `contributors._first_contribution`.
-fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Result<Option<i64>> {
+fn first_contribution(c: &Connection, username: &str, machines: &[String], first_request: Option<i64>) -> Result<Option<i64>> {
     let mut stamps = Vec::new();
     if !machines.is_empty() {
         // contrib_day keeps the first completion of every (day, machine,
@@ -2510,10 +2533,9 @@ fn first_contribution(c: &Connection, username: &str, machines: &[String]) -> Re
     }
     if let Some(t) = c
         // Ids are given in creation order, so the first request is the lowest
-        // id: an index-only scan (task_requester carries the rowid) and one
-        // row read, instead of reading `created` from every row.
-        .prepare_cached("SELECT created FROM task WHERE id = (SELECT MIN(id) FROM task WHERE requested_by = ?1 AND source = 'USER')")?
-        .query_row([username], |r| r.get::<_, i64>(0))
+        // id.
+        .prepare_cached("SELECT created FROM task WHERE id = ?1")?
+        .query_row([first_request], |r| r.get::<_, i64>(0))
         .optional()?
     {
         stamps.push(t);
@@ -2564,6 +2586,53 @@ mod tests {
 
     fn t(n: u64) -> Totals {
         Totals { nodes: n, tasks: 1, seconds: 0.0 }
+    }
+
+    /// Whatever writes to `task`, the kept totals are the count over it.
+    #[test]
+    fn request_totals_are_the_count() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&c).unwrap();
+        let put = |id: i64, who: &str, source: &str, state: &str| {
+            c.execute(
+                "INSERT INTO task(id, pos_id, state, source, requested_by, created) VALUES (?1, ?1, ?4, ?3, ?2, ?1)
+                 ON CONFLICT(id) DO UPDATE SET state = ?4, source = ?3, requested_by = ?2",
+                params![id, who, source, state],
+            )
+            .unwrap();
+        };
+        let check = |want: &[(&str, u64, u64, Option<i64>)]| {
+            for &(who, asked, done, first) in want {
+                let t = RequestTotals { asked, done, first };
+                assert_eq!(request_totals(&c, who).unwrap(), t, "kept, {who}");
+                let kept: i64 = c.query_row("SELECT COUNT(*) FROM request_total WHERE account = ?1", [who], |r| r.get(0)).unwrap();
+                assert_eq!(kept, 1, "{who} has a row");
+                c.execute_batch("SAVEPOINT s; DELETE FROM request_total").unwrap();
+                assert_eq!(request_totals(&c, who).unwrap(), t, "counted, {who}");
+                c.execute_batch("ROLLBACK TO s; RELEASE s").unwrap();
+            }
+        };
+        put(1, "ann", "USER", "PENDING");
+        put(2, "ann", "USER", "PENDING");
+        put(3, "ann", "USER", "CANCELLED");
+        put(4, "", "AUTO", "PENDING");
+        check(&[("ann", 2, 0, Some(1))]);
+        put(2, "ann", "USER", "LEASED");
+        put(2, "ann", "USER", "COMPLETED");
+        check(&[("ann", 2, 1, Some(1))]);
+        // An automatic search somebody asks for; a request that changes hands.
+        put(4, "bob", "USER", "PENDING");
+        put(1, "bob", "USER", "COMPLETED");
+        check(&[("ann", 1, 1, Some(2)), ("bob", 2, 1, Some(1))]);
+        // Withdrawn, and searched again after it was served.
+        c.execute("DELETE FROM task WHERE id = 1", []).unwrap();
+        put(2, "ann", "USER", "PENDING");
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        // A file from before the table: one pass fills it.
+        c.execute_batch("DELETE FROM request_total; DELETE FROM meta WHERE name = 'request_totals'").unwrap();
+        crate::schema::migrate(&c).unwrap();
+        check(&[("ann", 1, 0, Some(2)), ("bob", 1, 0, Some(4))]);
+        assert_eq!(request_totals(&c, "nobody").unwrap(), RequestTotals { asked: 0, done: 0, first: None });
     }
 
     #[test]
