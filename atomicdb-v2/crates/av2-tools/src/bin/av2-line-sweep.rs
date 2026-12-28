@@ -47,6 +47,19 @@ fn main() {
         }
         let (n, under, complete, secs) = (w.positions(), w.under(), w.complete(), begin.elapsed().as_secs_f64());
         let asks = w.into_asks();
+        // Asked for although somebody searched it: White to move, and its top
+        // move is not in the tree (or it has none).
+        let again: Vec<String> = asks
+            .iter()
+            .filter_map(|a| match *a {
+                Ask::Position(p) => v.ext(PosId(p)).filter(|x| x.nodes_invested != 0 || x.backed_nodes != 0).map(|_| {
+                    let c = v.core(PosId(p));
+                    format!("{p} {} {} expanded {} black {}", c.best_move.to_uci(), c.backed_move.to_uci(), c.expanded(), c.black_to_move())
+                }),
+                Ask::RepliesOf(_) => None,
+            })
+            .collect();
+        println!("  already searched among them: {} {:?}", again.len(), again.iter().take(4).collect::<Vec<_>>());
         let replies = asks.iter().filter(|a| matches!(a, Ask::RepliesOf(_))).count();
         println!(
             "limit {l}: {} searches missing ({replies} of them whole positions of replies), {under} replies below the limit, {n} positions read, complete {complete}, {secs:.2} s, slowest read {:.0} ms",
@@ -60,7 +73,7 @@ fn main() {
             };
             println!("  {what} {p} {}", v.fen(PosId(p)).unwrap_or_default());
         }
-        let again = walk(&v, at.0, limit, max).into_asks();
-        println!("  a second walk: {}", if again == asks { "the same" } else { "different (the tree moved)" });
+        let twice = walk(&v, at.0, limit, max).into_asks();
+        println!("  a second walk: {}", if twice == asks { "the same" } else { "different (the tree moved)" });
     }
 }
