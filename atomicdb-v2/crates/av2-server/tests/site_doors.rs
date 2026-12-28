@@ -1108,10 +1108,7 @@ fn a_line_sweep_goes_on_with_the_results() {
 #[test]
 fn a_sweep_verifies_the_ends_of_the_lines() {
     let mut t = server();
-    // Another order of moves reaches the third position of the line below:
-    // searched, but not as deep as Verify PV asks for.
-    let shallow = t.walk(&["e2e3", "f7f6", "g1f3"]);
-    t.land_nodes(&shallow, "e7e5", 30, 8_000_000);
+    t.start();
     let line = ["g1f3", "f7f6", "e2e3", "e7e5", "f1b5"];
     let mut fens = vec![START.to_string()];
     for m in line {
@@ -1137,6 +1134,11 @@ fn a_sweep_verifies_the_ends_of_the_lines() {
     sweeper.tick();
     assert_eq!(t.tasks_of("ana").len(), 1, "no search yet: the position itself");
     t.work_by(answer);
+    // Another order of moves reaches the third position of the line: it was
+    // searched, but not as deep as Verify PV asks for.
+    let shallow = t.walk(&["e2e3", "f7f6", "g1f3"]);
+    assert_eq!(shallow, keys[3]);
+    t.land_nodes(&shallow, "e7e5", -30, 8_000_000);
     // What it would do now, for the page.
     let mut look = get(&path, &[("replies", "0"), ("weak", "6")]);
     look.headers.push(("cookie".into(), cookies(Some("ana-session"))));
@@ -1160,11 +1162,16 @@ fn a_sweep_verifies_the_ends_of_the_lines() {
     for _ in 0..4 {
         t.work_by(answer);
     }
-    // A new end, one move further.
+    // A new end, one move further; two orders of moves lead there now.
     hand.on(30);
     sweeper.tick();
     let tasks = t.tasks_of("ana");
-    assert_eq!((tasks.len(), tasks.last().unwrap().route.clone()), (6, line.join(",")));
+    let sorted = |r: &str| {
+        let mut m: Vec<String> = r.split(',').map(str::to_string).collect();
+        m.sort();
+        m
+    };
+    assert_eq!((tasks.len(), sorted(&tasks.last().unwrap().route)), (6, sorted(&line.join(","))));
     t.work_by(answer);
     hand.on(30);
     sweeper.tick();
