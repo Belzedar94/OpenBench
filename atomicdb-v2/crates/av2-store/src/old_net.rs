@@ -8,8 +8,8 @@
 //! Only plain evals: mates, tablebase results and solved positions do not
 //! change.
 
+use av2_model::Core;
 use av2_model::record::{F_NEW_NET, NO_CP};
-use av2_model::{Core, GraphRead, PosId};
 
 /// The largest plain eval (`av2_rules::bands::PLAIN_MAX`); above it are the
 /// tablebase and mate bands.
@@ -34,27 +34,6 @@ impl OldNet {
             self.seen.resize(at + 1, 0);
         }
         self.seen[at] |= 1 << (id % 64);
-    }
-
-    /// The position `id`, searched by the new net with `budget` nodes: its eval
-    /// is that net's unless an older, longer search is kept (EXP-2.6), and so
-    /// are those of its moves that nobody searched.
-    pub fn mark_search(&mut self, g: &dyn GraphRead, id: u64, budget: u64) -> bool {
-        if g.ext(PosId(id)).is_some_and(|x| x.searched_exact > budget) {
-            return false;
-        }
-        self.mark(id);
-        if g.claims_on_edges() {
-            return true; // a claim goes by the search that made it
-        }
-        let mut moves = Vec::new();
-        g.children(PosId(id), &mut moves);
-        for e in moves {
-            if g.ext(e.child).is_none_or(|x| x.nodes_invested == 0) {
-                self.mark(e.child.0);
-            }
-        }
-        true
     }
 
     #[inline]

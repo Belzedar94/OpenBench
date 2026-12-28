@@ -20,6 +20,53 @@ use av2_tools::{Args, die};
 use std::collections::HashMap;
 use std::time::Instant;
 
+#[derive(Default, Debug)]
+#[allow(dead_code)] // printed
+struct Marked {
+    /// Positions that keep the eval of an older, longer search (EXP-2.6).
+    longer_old_search: u64,
+    /// Unsearched moves whose number is the new net's.
+    moves: u64,
+    /// Those that keep the number of an older search: open positions with
+    /// White and with Black to move that have one, and those where it is the
+    /// eval of the position today or better.
+    left: [u64; 2],
+    leads: [u64; 2],
+}
+
+/// The position `id`, searched by the new net with `budget` nodes: its eval is
+/// that net's, and so are the numbers of the moves its last search named.
+fn mark(v: &View, old: &mut OldNet, id: PosId, budget: u64, m: &mut Marked) {
+    let Some(x) = v.ext(id) else { return };
+    if x.searched_exact > budget {
+        m.longer_old_search += 1;
+        return;
+    }
+    old.mark(id.0);
+    let lines: Vec<serde_json::Value> = v.blob(x.analysis).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut kids = Vec::new();
+    v.children(id, &mut kids);
+    let c = v.stored(id);
+    let black = usize::from(c.black_to_move());
+    let (mut any, mut leads) = (false, false);
+    for e in kids {
+        let k = v.stored(e.child);
+        let Some(number) = k.eval().filter(|_| k.is_open() && v.ext(e.child).is_none_or(|x| x.nodes_invested == 0)) else { continue };
+        let uci = e.mv.to_uci();
+        if lines.iter().any(|l| l["move"].as_str() == Some(&uci) && l["eval_cp"].as_i64() == Some(number.into())) {
+            old.mark(e.child.0);
+            m.moves += 1;
+        } else {
+            any = true;
+            leads |= c.eval().is_some_and(|own| if black == 1 { number <= own } else { number >= own });
+        }
+    }
+    if c.is_open() {
+        m.left[black] += u64::from(any);
+        m.leads[black] += u64::from(leads);
+    }
+}
+
 /// Eval and move of a position: the entry's, else its own search's.
 fn at(v: &View, id: PosId, e: Option<Entry>) -> (Option<i32>, Move) {
     let c: Core = v.core(id);
@@ -60,49 +107,16 @@ fn main() {
     let plain = View::new(&maps);
     let shown = Shown::open(&a.path("shown")).unwrap_or_else(|e| die(&e.to_string()));
     let mut old = OldNet::new(a.n("by", 120) as i32);
-    let (mut kept, mut n) = (0, 0);
+    let (mut c, mut n) = (Marked::default(), 0);
     let text = std::fs::read_to_string(a.path("new")).unwrap_or_else(|e| die(&e.to_string()));
     for l in text.lines() {
         let mut f = l.split_whitespace().map(|x| x.parse::<u64>().ok());
         if let (Some(Some(id)), Some(Some(budget))) = (f.next(), f.next()) {
             n += 1;
-            kept += u64::from(!old.mark_search(&plain, id, budget));
+            mark(&plain, &mut old, PosId(id), budget, &mut c);
         }
     }
-    println!("new net: {n} positions, {kept} of them keep a longer old search; {}s", t.elapsed().as_secs());
-    // Evals of an older search kept on moves that the last one does not name.
-    let mut left = [0u64; 5];
-    for l in text.lines().step_by(20) {
-        let Some(id) = l.split_whitespace().next().and_then(|x| x.parse().ok()).map(PosId) else { continue };
-        let c = plain.stored(id);
-        if !c.is_open() || !plain.claims_on_edges() {
-            continue;
-        }
-        left[0] += 1;
-        let lines: Vec<serde_json::Value> =
-            plain.ext(id).and_then(|x| plain.blob(x.analysis)).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let named = |m: Move| lines.iter().any(|l| l["move"].as_str().is_some_and(|s| s == m.to_uci()));
-        let (mut claims, mut kids) = (Vec::new(), Vec::new());
-        plain.claims(id, &mut claims);
-        plain.children(id, &mut kids);
-        let black = c.black_to_move();
-        let val = shown.get(id.0).map(|e| e.eval);
-        let (mut any, mut leads) = (false, false);
-        for k in claims.iter().filter(|k| !named(k.mv)) {
-            let Some(e) = kids.iter().find(|e| e.mv == k.mv) else { continue };
-            if !plain.stored(e.child).is_open() || plain.ext(e.child).is_some_and(|x| x.nodes_invested > 0) {
-                continue;
-            }
-            any = true;
-            leads |= val.is_some_and(|v| if black { k.eval_cp <= v } else { k.eval_cp >= v });
-        }
-        left[1 + usize::from(black)] += u64::from(any);
-        left[3 + usize::from(black)] += u64::from(leads);
-    }
-    println!(
-        "of {} open positions the new net searched: evals left from an older search in {} (White) + {} (Black); they give the eval in {} + {}",
-        left[0], left[1], left[2], left[3], left[4]
-    );
+    println!("new net: {n} positions, {c:?}; {}s", t.elapsed().as_secs());
     let v = View { old: Some(&old), ..View::new(&maps) };
     let mut live = Live::new(load_ready(&v));
     let mut then: HashMap<u32, Entry> = HashMap::with_capacity(live.val.len());
