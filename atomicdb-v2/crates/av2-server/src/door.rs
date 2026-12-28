@@ -56,6 +56,18 @@ pub enum DoorInput {
 }
 
 impl DoorInput {
+    /// Who asks for searches, from which address and when.
+    fn asker(&self) -> Option<(&str, &str, av2_queue::Ms)> {
+        match self {
+            DoorInput::Request(r) => Some((&r.req.account, &r.req.ip, r.req.now)),
+            DoorInput::Children(c) => Some((&c.account, &c.ip, c.now)),
+            DoorInput::SiteRequest(s) => Some((&s.req.account, &s.req.ip, s.req.now)),
+            DoorInput::SiteUnexplored(s) => Some((&s.account, &s.ip, s.now)),
+            DoorInput::SiteMoves(s) => Some((&s.account, &s.ip, s.now)),
+            _ => None,
+        }
+    }
+
     pub fn now(&self) -> av2_queue::Ms {
         match self {
             DoorInput::Request(r) => r.req.now,
@@ -215,6 +227,11 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<DoorOutput, RulesError> {
+        if let (Some(c), Some((account, ip, now))) = (self.connections.as_mut(), d.asker())
+            && let Some(shared) = c.note(account, ip, now)
+        {
+            self.queue.set_connections(shared);
+        }
         match d {
             DoorInput::Request(r) => self.api_request(g, r, facts, calls).map(DoorOutput::Request),
             DoorInput::Solve(s) => self.api_solve(g, s, facts, calls),

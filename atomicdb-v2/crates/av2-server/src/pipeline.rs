@@ -288,6 +288,8 @@ pub struct PipelineRules {
     pub own_mate: bool,
     /// What the written lines added since the start (`/metrics`).
     pub line_counts: Arc<LineCounts>,
+    /// Which accounts ask from the same connection (`AV2_CONNECTION_PART=1`).
+    pub connections: Option<crate::connections::Connections>,
 }
 
 /// Counters of `av2_landing::line`.
@@ -344,6 +346,7 @@ impl PipelineRules {
             min_line_depth: av2_landing::apply::DEFAULT_MIN_LINE_DEPTH,
             own_mate: true,
             line_counts: Default::default(),
+            connections: None,
         }
     }
 

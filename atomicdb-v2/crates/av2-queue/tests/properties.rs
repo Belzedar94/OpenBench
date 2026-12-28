@@ -246,6 +246,33 @@ fn workload(seed: u64, steps: usize) {
     }
 }
 
+/// Three accounts on one connection get, together, the turns of one account.
+#[test]
+fn accounts_of_one_connection_share_one_part() {
+    let mut h = H::new();
+    for a in ["ann", "alt1", "alt2", "alt3"] {
+        for _ in 0..60 {
+            h.row(B128, |t| {
+                t.source = Source::User;
+                t.requested_by = a.to_string();
+            });
+        }
+    }
+    let first = |h: &H| {
+        let (order, _) = h.q.orders_for_test("worker", "box", h.now, &h.env);
+        let ann = order[..40].iter().filter(|id| h.t(**id).requested_by == "ann").count();
+        (ann, order[..40].iter().filter(|id| h.t(**id).requested_by == "alt1").count())
+    };
+    assert_eq!(first(&h), (10, 10), "a quarter each");
+    let alts = ["alt1", "alt2", "alt3"].map(|a| (a.to_string(), 0));
+    h.q.set_connections(std::sync::Arc::new(alts.into()));
+    let (ann, alt) = first(&h);
+    assert!((18..=21).contains(&ann) && (6..=8).contains(&alt), "ann {ann}, alt1 {alt}");
+    // Alone in the queue, it is an account like any other.
+    h.q.set_connections(std::sync::Arc::new([("ann".to_string(), 0), ("gone".to_string(), 0)].into()));
+    assert_eq!(first(&h), (10, 10));
+}
+
 /// The lazy lease order (plain partitions merged by their heads) equals the
 /// full sorted order, for random queues and every kind of worker.
 #[test]
@@ -254,6 +281,10 @@ fn lazy_order_equals_full_order() {
         let mut rng = Rng::new(seed);
         let mut h = H::new();
         let accounts = ["", "alice", "bob", "Carol", "carol", "dave", "eve"];
+        if seed % 2 == 0 {
+            let shared = [("alice", 0), ("dave", 0), ("eve", 0), ("bob", 1), ("nobody", 1)];
+            h.q.set_connections(std::sync::Arc::new(shared.map(|(a, c)| (a.to_string(), c)).into()));
+        }
         for _ in 0..(20 + rng.below(200)) {
             let a = accounts[rng.below(accounts.len() as u64) as usize].to_string();
             let budget = [B128, B512, B2, B10][rng.below(4) as usize];

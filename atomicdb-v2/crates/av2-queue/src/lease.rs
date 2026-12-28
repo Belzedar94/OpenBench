@@ -319,6 +319,19 @@ impl QueueState {
         env.serves_task(t)
     }
 
+    /// `(n, i)` of every account with waiting requests whose connection other
+    /// such accounts use too: it is the `i`-th of `n`.
+    fn shared_parts(&self) -> BTreeMap<&str, (u64, u64)> {
+        let mut of: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+        for (account, &c) in self.connections.iter() {
+            if self.user_pending_of(account) > 0 {
+                of.entry(c).or_default().push(account);
+            }
+        }
+        let all = of.values().filter(|v| v.len() > 1);
+        all.flat_map(|v| v.iter().enumerate().map(|(i, a)| (*a, (v.len() as u64, i as u64)))).collect()
+    }
+
     /// The ordered PENDING candidates of Q-2.15/Q-2.16 for this worker.
     pub(crate) fn lease_order(&self, ctx: &ServeCtx, now: Ms, env: &dyn QueueEnv) -> Vec<(OrderKey, u64)> {
         let starved = now - STARVED_AFTER;
@@ -338,15 +351,17 @@ impl QueueState {
                 }
             }
         };
+        let parts = self.shared_parts();
         for (acct, rows) in &self.idx.user_by_eff {
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
+            let part = parts.get(acct.as_str()).copied().unwrap_or((1, 0));
             let mut cum: u64 = 0;
             for &(_, _, _, id) in rows {
                 let t = &self.tasks[&id];
                 if !self.passes(ctx, t, env) {
                     continue;
                 }
-                let ahead = cum;
+                let ahead = lane_ahead(cum, part);
                 cum = cum.saturating_add(t.budget);
                 if t.state != TState::Pending {
                     continue;
@@ -688,6 +703,14 @@ impl QueueState {
 /// differ inside one partition (band and source do not, in the lazy path).
 type Class = (i8, i8);
 
+/// The nodes ahead of a row in its account's lane.  Account `i` of the `n`
+/// on one connection moves at a `n`-th of the pace and starts `i` searches
+/// later, so the `n` lanes together take the turns of one account.  It grows
+/// with `cum`, which is what `merge` needs.
+fn lane_ahead(cum: u64, (n, i): (u64, u64)) -> u64 {
+    cum.saturating_mul(n).saturating_add(i.saturating_mul(REQUEST_BUDGET_LADDER[0]))
+}
+
 fn class_of(ctx: &ServeCtx, t: &Task, starved: Ms) -> Class {
     (ctx.own_first(t), (!t.requested_by.is_empty() || t.created < starved) as i8)
 }
@@ -696,6 +719,8 @@ fn class_of(ctx: &ServeCtx, t: &Task, starved: Ms) -> Class {
 pub(crate) struct Walker<'a> {
     iter: std::collections::btree_set::Iter<'a, (u8, bool, i64, u64)>,
     cum: u64,
+    /// Its part of the connection's turns (`shared_parts`).
+    part: (u64, u64),
     served: u32,
     /// PENDING rows of each class not walked yet.
     remaining: BTreeMap<Class, usize>,
@@ -723,6 +748,7 @@ impl Merge<'_> {
     fn open_partitions(&mut self) {
         let (q, ctx) = (self.q, self.ctx);
         let ranks = q.served_ranks(self.now);
+        let parts = q.shared_parts();
         for (acct, rows) in &q.idx.user_by_eff {
             let pending = q.idx.user_pending_by_eff.get(acct).copied().unwrap_or(0);
             if pending == 0 {
@@ -742,8 +768,9 @@ impl Merge<'_> {
                 *remaining.entry((ctx.own_first_of_author(acct), 1)).or_default() += pending - irregular_pending;
             }
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
+            let part = parts.get(acct.as_str()).copied().unwrap_or((1, 0));
             let w = self.walkers.len();
-            self.walkers.push(Walker { iter: rows.iter(), cum: 0, served, remaining, queues: BTreeMap::new() });
+            self.walkers.push(Walker { iter: rows.iter(), cum: 0, part, served, remaining, queues: BTreeMap::new() });
             let classes: Vec<Class> = self.walkers[w].remaining.keys().copied().collect();
             for c in classes {
                 self.refill(w, c);
@@ -774,7 +801,7 @@ impl Merge<'_> {
             if !q.passes(ctx, t, env) {
                 continue;
             }
-            let ahead = walker.cum;
+            let ahead = lane_ahead(walker.cum, walker.part);
             walker.cum = walker.cum.saturating_add(t.budget);
             if let Some(k) = class {
                 let key: OrderKey = (
