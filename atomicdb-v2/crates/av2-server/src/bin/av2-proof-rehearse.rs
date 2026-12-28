@@ -254,7 +254,7 @@ fn all(db: &str, events: &str, job: &pp::ProofPositions) {
 /// `--sample N`: `N` positions of every proof, as many of each size (by powers
 /// of two) as there are, with what their own part of the proof holds.  An
 /// eval of ours, open or not, goes with them where the tree has one.
-fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize, cut: usize) {
+fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize, cut: usize, sum: bool) {
     use av2_prepare::provari_walk::walk;
     let maps = Maps::open_read_only(&std::path::Path::new(db).join("graph")).expect("the store");
     let g = View::new(&maps);
@@ -304,6 +304,10 @@ fn sample(db: &str, events: &str, tb: Option<av2_tb::Tablebases>, n: usize, cut:
         picked.sort_unstable();
         picked.dedup();
         let (mut stamp, mut stack) = (vec![u32::MAX; rows.len()], Vec::new());
+        if sum {
+            added_up(&rows, &picked, blob, white);
+            continue;
+        }
         if cut > 0 {
             hidden(&rows, &picked, cut, blob, white);
             continue;
@@ -423,6 +427,91 @@ fn hidden(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], cut: usize
     }
 }
 
+/// `--sum`: the real sizes of the positions `d` plies down, added up level by
+/// level to the start, against the real size of the start (Max, 28-Dec-2026).
+/// Positions reached by two move orders count twice at every level; each
+/// exponent `a` takes `a * log2(real replies)` bits off where the losing side
+/// moves.  A real reply is one with 16 positions or more below it.
+fn added_up(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], blob: u64, white: bool) {
+    const OFF: [f64; 9] = [0.0, 0.1, 0.17, 0.25, 0.35, 0.5, 0.7, 0.85, 1.0];
+    struct Sizes<'a> {
+        rows: &'a [av2_closure::proof_rows::ProofRow],
+        stamp: Vec<u32>,
+        mark: u32,
+        known: std::collections::HashMap<u32, u64>,
+        steps: u64,
+    }
+    impl Sizes<'_> {
+        fn of(&mut self, i: u32) -> u64 {
+            if let Some(n) = self.known.get(&i) {
+                return *n;
+            }
+            self.mark += 1;
+            let (mut stack, mut held) = (vec![i], 0u64);
+            self.stamp[i as usize] = self.mark;
+            while let Some(j) = stack.pop() {
+                held += 1;
+                for (_, k) in &self.rows[j as usize].next {
+                    if self.stamp[*k as usize] != self.mark {
+                        self.stamp[*k as usize] = self.mark;
+                        stack.push(*k);
+                    }
+                }
+            }
+            self.steps += held;
+            self.known.insert(i, held);
+            held
+        }
+        fn up(&mut self, i: u32, left: usize, memo: &mut std::collections::HashMap<(u32, usize), [f64; 9]>) -> [f64; 9] {
+            if left == 0 || self.rows[i as usize].next.is_empty() {
+                return [self.of(i) as f64; 9];
+            }
+            if let Some(v) = memo.get(&(i, left)) {
+                return *v;
+            }
+            let next: Vec<u32> = self.rows[i as usize].next.iter().map(|(_, k)| *k).collect();
+            let real = next.iter().filter(|k| self.of(**k) >= 16).count().max(1) as f64;
+            let mut v = [0.0; 9];
+            for k in next {
+                let below = self.up(k, left - 1, memo);
+                for (x, y) in v.iter_mut().zip(below) {
+                    *x += y;
+                }
+            }
+            for (x, a) in v.iter_mut().zip(OFF) {
+                *x = 1.0 + *x * real.powf(-a);
+            }
+            memo.insert((i, left), v);
+            v
+        }
+    }
+    let mut z = Sizes { rows, stamp: vec![0; rows.len()], mark: 0, known: Default::default(), steps: 0 };
+    let root = rows.len() as u32 - 1;
+    let mut starts = vec![root];
+    starts.extend(picked.iter().rev().filter(|i| **i != root));
+    let mut told = 0;
+    for start in starts {
+        let size = z.of(start);
+        if size < 1_000 || told == 12 || z.steps > 1_500_000_000 {
+            continue;
+        }
+        told += 1;
+        let deep: Vec<_> = [2, 4, 6, 8]
+            .iter()
+            .filter(|_| z.steps < 1_500_000_000)
+            .copied()
+            .collect::<Vec<usize>>()
+            .into_iter()
+            .map(|d| json!([d, z.up(start, d, &mut Default::default())]))
+            .collect();
+        println!(
+            "{}",
+            json!({"proof": blob, "winner": if white { "white" } else { "black" }, "root": start == root, "fen": rows[start as usize].new.fen,
+                "positions": size, "off": OFF, "sum": deep})
+        );
+    }
+}
+
 /// `--sizes`: one line per open, searched position of the tree that lies in an
 /// accepted proof: its eval and what its own part of the proof holds.
 fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
@@ -493,7 +582,7 @@ fn sizes(db: &str, events: &str, tb: Option<av2_tb::Tablebases>) {
 fn main() {
     let (mut db, mut cfg, mut tb, mut files, mut events) = (String::new(), pp::Config::default(), None, Vec::new(), String::new());
     let mut args = std::env::args().skip(1);
-    let (mut only_sizes, mut per_proof, mut cut) = (false, 0, 0);
+    let (mut only_sizes, mut per_proof, mut cut, mut sum) = (false, 0, 0, false);
     while let Some(a) = args.next() {
         let mut v = || args.next().expect("a value");
         match a.as_str() {
@@ -502,6 +591,7 @@ fn main() {
             "--sizes" => only_sizes = true,
             "--sample" => per_proof = v().parse().expect("--sample N"),
             "--cut" => cut = v().parse().expect("--cut D"),
+            "--sum" => sum = true,
             "--tb" => tb = Some(av2_tb::Tablebases::open_list_with(&v(), av2_tb::Access::Mmap)),
             "--most" => cfg.most = v().parse().expect("--most N"),
             "--part" => cfg.part = v().parse().expect("--part N"),
@@ -510,7 +600,7 @@ fn main() {
         }
     }
     if per_proof > 0 {
-        return sample(&db, &events, tb, per_proof, cut);
+        return sample(&db, &events, tb, per_proof, cut, sum);
     }
     if only_sizes {
         return sizes(&db, &events, tb);
