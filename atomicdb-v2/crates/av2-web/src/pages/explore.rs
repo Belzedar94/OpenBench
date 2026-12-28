@@ -1135,7 +1135,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         scripts: if viewer.is_some() {
             vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
         } else {
-            vec!["explore.js", "explore-nav.js"]
+            vec!["explore.js", "explore-nav.js", "conquest.js"]
         },
     }
 }

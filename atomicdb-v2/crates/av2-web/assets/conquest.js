@@ -192,6 +192,7 @@
       if (w > 118 && h > 92) text(n ? Math.min(30, Math.max(18, w / 8)) : 16, more);
       else if (w > Math.max(78, 9 * t.length + 14) && h > 44) text(15, more.length && w > 92 ? [more[more.length - 1]] : []);
       else if (w > 8 * t.length + 12 && h > 22) text(13, []);
+      else if (!n && w > 46 && h > 54) { text(12, []); b.lastChild.classList.add("cq-wrap"); }
       else if (small) b.title = t;
       if (side) {
         const over = () => tell(full, n ? null : item);

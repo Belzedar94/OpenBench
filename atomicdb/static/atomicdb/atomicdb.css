@@ -4657,6 +4657,7 @@ a.cq-block:hover, a.cq-block:focus-visible { outline: 2px solid var(--accent); o
 .cq-text b { display: block; color: var(--ink-strong); font-weight: 600; line-height: 1.15; margin-bottom: 2px; }
 .cq-text i { display: block; font-style: normal; overflow: hidden; text-overflow: ellipsis; }
 .cq-strip .cq-text { top: 3px; }
+.cq-text.cq-wrap { white-space: normal; }
 .cq-head { position: absolute; left: 1px; right: 0; top: 0; height: 24px; margin: 0; display: flex; gap: 8px; align-items: baseline; white-space: nowrap; overflow: hidden; font-size: .78rem; color: var(--ink-muted); text-decoration: none; }
 .cq-head b { font-size: 1rem; font-weight: 600; color: var(--ink-strong); }
 .cq-head span { overflow: hidden; text-overflow: ellipsis; }
@@ -4686,7 +4687,11 @@ a.cq-head:hover b { color: var(--accent); }
 .moves-tabs button { font: inherit; font-size: .85rem; padding: .2rem .7rem; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--ink-muted); cursor: pointer; }
 .moves-tabs button[aria-pressed="true"] { background: var(--surface-2); color: var(--ink-strong); }
 :root:not([data-movestab="map"]) [data-conquest] { display: none; }
-:root[data-movestab="map"] [data-conquest] ~ .movecols { display: none; }
+:root[data-movestab="map"] [data-conquest] ~ .movecols, :root[data-movestab="map"] #msbar { display: none; }
 [data-conquest].cq { display: block; }
 :root:not([data-movestab="map"]) [data-conquest].cq { display: none; }
 [data-conquest] .cq-map { height: 520px; }
+
+/* The buttons that the settings hide; hidden ones still answer their keys. */
+:root[data-hidebtns~="pv"] #pvbtn, :root[data-hidebtns~="sweep"] #sweepbtn,
+:root[data-hidebtns~="all"] #allbtn:not(.main), :root[data-hidebtns~="add"] #msadd { display: none; }

@@ -386,7 +386,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let then = !exhausted && !only;
     let missing = props.add_missing;
     let (sweep, sweep_key) = (props.sweep, props.key.clone());
-    let has_more = then || sweep || (show_pv && show_lines) || depth.is_some() || props.proof;
+    let has_more = then || (show_pv && show_lines) || depth.is_some() || props.proof;
     view! {
         <p class="reqrow">
             {(!only).then(|| view! {
@@ -405,10 +405,14 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
                     aria-busy=move || busy(&all_text.get()) disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
-            // In sight, and "Sweep line" in "Advanced" (math_god, 28-Dec-2026).
+            // In sight (math_god, 28-Dec-2026); the settings can hide each button.
             {show_pv.then(|| view! {
                 <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
                     aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+            })}
+            {sweep.then(|| view! {
+                <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
+                    title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
             })}
             {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
             " "
@@ -421,10 +425,6 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
         {has_more.then(|| view! {
             <details class="reqmore" id="reqmore" prop:open=move || more_open.get()>
                 <summary on:click=on_more>"Advanced"</summary>
-                {sweep.then(|| view! {
-                    <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
-                        title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
-                })}
                 {(show_pv && show_lines).then(|| view! {
                     <span class="pvlinechoice">
                         <label class="pvlinelab" for="pvline">"Verify PV line"</label>
@@ -467,7 +467,6 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 {props.proof.then(|| proof_box(&props.fen))}
             </details>
         })}
-        // Outside, for the S key while "Advanced" is closed.
         {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
     }
 }
