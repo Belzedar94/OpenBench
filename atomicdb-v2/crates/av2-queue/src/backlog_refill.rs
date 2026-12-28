@@ -54,7 +54,7 @@ use crate::history_walk::HistoryRow;
 use crate::{Input, Ms, Output, QueueState};
 use av2_model::GraphRead;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// What a run reads and writes through.  The service implements it over the
 /// store's reader, the published queue copy, the projection's task history
@@ -68,6 +68,11 @@ pub trait RefillIo {
     /// The same over the graph itself; not called where there is none (the
     /// `held` walk is then skipped).
     fn graph(&mut self, _f: &mut dyn FnMut(&dyn GraphRead)) {}
+    /// Positions a short search has solved elsewhere: the `held` list offers
+    /// them before the rest, so the quick mates come first (Max, 28-Dec-2026).
+    fn quick(&mut self) -> HashSet<u64> {
+        HashSet::new()
+    }
     /// COMPLETED task rows with `floor <= id < cursor` the queue may have
     /// folded out of memory (the projection).
     fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String>;
@@ -486,7 +491,11 @@ impl Run<'_> {
         self.rep.held_walked = walk.positions();
         self.rep.held_positions = walk.held;
         let complete = walk.complete();
-        let found = walk.into_rows();
+        let mut found = walk.into_rows();
+        let quick = self.io.quick();
+        for r in found.iter_mut().filter(|r| quick.contains(&r.pos)) {
+            r.rank = 0;
+        }
         self.rep.held_listed = found.len();
         let (rows, mut gone) = q.held_changes(&found);
         if !complete {

@@ -1211,7 +1211,9 @@ main {
 }
 :root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
 /* Switched off from Settings > Explorer columns > "W/D/L bars". */
-:root[data-hidecols~="wdl"] .wdl { display: none; }
+:root[data-hidecols~="wdl"] .wdl,
+/* And when all of them are the same (Max, 28-Dec-2026). */
+.movecols.same-bars .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-l { background: var(--won); }
@@ -2216,6 +2218,8 @@ h2 {
   color: var(--accent-contrast);
   font-weight: 700;
 }
+
+.linebox a.cur .dim { color: inherit; }
 
 .opening-card {
   margin: 0 0 1rem;
@@ -4341,11 +4345,12 @@ table[aria-labelledby="moves-heading"] td:first-child .ms-pick {
 }
 
 
-/* Board colours chosen in the cog (seaside_cliff, 6-Nov-2026).  Chessground's
-   brown board is a background image; a custom pair replaces it with a
+/* Every board has the two colours of the site, or the pair chosen in the cog
+   (seaside_cliff, 6-Nov-2026; Max, 28-Dec-2026: the same on every page).
+   Chessground's own board is a background image; this replaces it with a
    checkerboard drawn from the two colours.  The conic order puts a light
    square top-left, as on every board in both orientations. */
-html[data-board="custom"] cg-board {
+html cg-board {
   background-color: var(--sq-l);
   background-image: repeating-conic-gradient(var(--sq-d) 0 25%, var(--sq-l) 0 50%);
   background-size: 25% 25%;
@@ -4545,6 +4550,7 @@ html[data-board="custom"] cg-board {
 /* Explorer columns a visitor switched off in the settings panel (BManBJ,
    11-Nov-2026).  The hook class sits on the table's wrapper. */
 :root[data-hidecols~="state"] .movecols table tr > :nth-child(3),
+.movecols.no-state table tr > :nth-child(3),
 :root[data-hidecols~="pn"] .movecols table tr > :nth-child(5),
 :root[data-hidecols~="depth"] .movecols table tr > :nth-child(6) { display: none; }
 .settings-cp { display: inline-flex; align-items: center; gap: .3rem; }
