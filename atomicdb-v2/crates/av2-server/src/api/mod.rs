@@ -282,6 +282,9 @@ pub struct ApiState {
     pub provari: Option<Arc<proof::ProvariDoor>>,
     /// The searches that list every legal move (`AV2_ALL_LINES`, off).
     pub all_lines: AllLines,
+    /// Nodes of the quick look at every reply a search with Black to move
+    /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
+    pub look_nodes: u32,
 }
 
 /// Which open positions are searched with a line for every legal move, so
@@ -359,6 +362,7 @@ impl ApiState {
             places: Default::default(),
             provari: None,
             all_lines: AllLines::default(),
+            look_nodes: 0,
         }
     }
 

@@ -1846,6 +1846,9 @@ class Engine:
             go += f' mate {int(mate)}'
         if searchmoves:
             go += ' searchmoves ' + ' '.join(searchmoves)
+        return self._go(go, fen.split()[1] == 'w', progress)
+
+    def _go(self, go, stm_white, progress=None):
         with self._io_lock:
             if self._stop_requested:
                 # The task's lease went while the search was being set up.
@@ -1853,16 +1856,70 @@ class Engine:
             self._send(go)
             self._searching = True
         try:
-            return self._read_search(fen, progress)
+            return self._read_search(stm_white, progress)
         finally:
             with self._io_lock:
                 self._searching = False
 
-    def _read_search(self, fen, progress):
+    def legal_moves(self, fen):
+        """The legal moves of ``fen``, as the engine lists them."""
+        self._send(f'position fen {fen}')
+        self._send('go perft 1')
+        moves = []
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise self._died('while listing moves')
+            m = re.match(r'([a-h][1-8][a-h][1-8][qrbnk]?): \d+\s*$', line)
+            if m:
+                moves.append(m.group(1))
+            elif line.startswith('Nodes searched'):
+                return moves
+
+    def look(self, fen, nodes, skip=(), moves=None):
+        """A quick look at the replies the search did not list: ``nodes``
+        each, after a search of ``fen``.  Returns ``(looked, lines)``, one
+        line for each reply that is a mate and whose moves run to the end of
+        the game, so that the server can check it.  The table stays warm: a
+        line that does not check is worth nothing, so nothing depends on it.
+
+        What ``analyse`` left (``last_nodes``, ``trail``) stays as it is."""
+        kept = self.last_nodes, self.trail, self._budget
+        looked, found = 0, []
+        try:
+            self._budget = 0            # no trail of a look
+            self._send('setoption name MultiPV value 1')
+            for move in moves or self.legal_moves(fen):
+                if move in skip:
+                    continue
+                self._send(f'position fen {fen} moves {move}')
+                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
+                                 fen.split()[1] != 'w')
+                if self._stop_requested:
+                    break
+                looked += 1
+                line = lines[0] if lines else None
+                if line is None or not line['mate']:
+                    continue
+                pv = [move] + line['pv']
+                # Moves to the mate of the side that wins, counted from
+                # ``fen``; the last ply is the winner's.
+                wins = (line['mate'] > 0) == (fen.split()[1] == 'w')
+                if len(pv) != 2 * abs(line['mate']) + (1 if wins else 0):
+                    continue
+                mate = (len(pv) + 1) // 2
+                sign = 1 if line['mate'] > 0 else -1
+                found.append({'move': move, 'pv': pv, 'mate': sign * mate,
+                              'eval_cp': sign * (10_000 - mate),
+                              'raw': '', 'look': True})
+        finally:
+            self.last_nodes, self.trail, self._budget = kept
+        return looked, found
+
+    def _read_search(self, stm_white, progress):
         """Read one ``go`` up to its ``bestmove`` (see ``analyse``)."""
         snapshots = []
         started = time.monotonic()
-        stm_white = fen.split()[1] == 'w'
         best, point = None, TRAIL_FIRST_NODES
         while True:
             line = self.p.stdout.readline()
@@ -3914,6 +3971,20 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 _hand_back(a.S, auth, machine, t, held, slot)
                 continue
             engine_failures = 0
+            looked = None
+            if t.get('look') and lines[0].get('mate') is None:
+                # Asked for by the server: the replies this search did not
+                # list, a few nodes each.  Whatever goes wrong here, the
+                # search itself is sent.
+                try:
+                    count, mates = eng.look(
+                        t['fen'], int(t['look']),
+                        {ln['move'] for ln in lines}, t.get('searchmoves'))
+                    looked = [int(t['look']), count, len(mates)]
+                    lines = lines + mates
+                except Exception as e:
+                    print(f'{prefix}quick look not finished: '
+                          f'{ascii_text(e)}', flush=True)
             try:
                 rr = _submit_until_definitive(a.S, {
                     **auth, **provenance,
@@ -3929,6 +4000,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     # Additive too: a server that does not know it ignores it.
                     **({'trail': json.dumps(eng.trail)}
                        if getattr(eng, 'trail', None) else {}),
+                    **({'looked': json.dumps(looked)} if looked else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])

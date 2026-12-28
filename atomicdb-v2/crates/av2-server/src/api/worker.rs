@@ -158,11 +158,12 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
     };
     match out {
         Output::Lease(LeaseOut::Task { grant }) => {
-            let (fen, searchmoves, multipv) = st.reader.read(|v| {
+            let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
                 let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
                 let fen = v.fen(id).unwrap_or_default();
                 let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
-                (fen, live_moves(v, id), multipv)
+                let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
+                (fen, live_moves(v, id), multipv, look)
             });
             let mut task = vec![
                 ("id", Json::Int(grant.id as i64)),
@@ -183,6 +184,11 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
             // v1's exact keys.
             if grant.improve {
                 task.push(("improve", Json::Bool(true)));
+            }
+            // A quick look at the replies the search does not list; workers
+            // before build 2026122802 ignore the word.
+            if look && st.look_nodes > 0 {
+                task.push(("look", Json::Int(i64::from(st.look_nodes))));
             }
             let task = obj(task);
             Resp::json(200, &obj(vec![("tasks", Json::Arr(vec![task]))]))
@@ -347,8 +353,8 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         Output::Submit(SubmitOut::Accepted { claim }) => {
             let job = claim.task;
             let fen = st.reader.read(|v| v.fen(PosId(claim.pos)).unwrap_or_default());
-            if let (Some(t), Some(raw)) = (&st.trails, f.get("trail")) {
-                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, raw);
+            if let Some(t) = &st.trails {
+                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, f.str("trail"), f.str("looked"));
             }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
