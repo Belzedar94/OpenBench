@@ -138,7 +138,7 @@ mod tests {
         // Dan does not ask for a week; cat does, always from the same place,
         // the last time by a line sweep.
         assert_eq!(c.shared().len(), 2);
-        assert!(c.note("cat", "2001:db8:1:2:aaaa::1", FORGET - 5).is_none());
+        assert!(c.note("cat", "2001:db8:1:2:aaaa::1", FORGET - TIDY).is_none());
         assert!(c.note("cat", "", FORGET + 4).unwrap().is_empty());
         assert!(c.seen.contains_key("cat") && !c.seen.contains_key("dan"));
         // Nor does a restart bring back who was away.
