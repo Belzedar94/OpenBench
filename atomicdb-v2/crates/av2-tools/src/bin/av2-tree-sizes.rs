@@ -39,6 +39,10 @@
 //! a line for every White win of 7 men or more where White has only pawns and
 //! Black pawns and at most two minor pieces, and at the end how many open
 //! positions of 7 men there are by material and by the files of the pawns.
+//!
+//! With `--below` (Max, 28-Dec-2026: fit the entropy to the sums of the tree)
+//! the open positions with White ahead that have `--searched` searches below
+//! them, each with all that the tree holds below it, up to `--cap` positions.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
@@ -209,6 +213,73 @@ fn sisters(v: &View<'_>, id: PosId) -> serde_json::Value {
     json!({"status": c.status().v1(), "how": c.closure().v1(), "own": c.eval(), "now": eval(id), "mate": c.mate(), "before": before})
 }
 
+/// The last line of a stored search (White's side), as the entropy reads it
+/// for a reply that nobody searched.
+fn last_line(v: &View<'_>, id: PosId) -> Option<i32> {
+    let blob = v.ext(id).filter(|e| !e.analysis.is_none()).and_then(|e| v.blob(e.analysis))?;
+    let lines: serde_json::Value = serde_json::from_slice(&blob).ok()?;
+    let line = lines.as_array()?.iter().rev().find(|l| l.is_object() && !l["prior_pass"].as_bool().unwrap_or(false))?;
+    line["eval_cp"].as_f64().map(|x| x as i32).or_else(|| {
+        let m = line["mate"].as_i64()?;
+        let n = m.unsigned_abs().min(9_999) as i32;
+        Some(if m > 0 { 10_000 - n } else { n - 10_000 })
+    })
+}
+
+/// What the tree holds below `root`, nearest first, up to `cap` positions:
+/// `[Black to move, 0 open 1 White wins 2 other, own eval, best known eval,
+/// pieces, searches, moves missing in the tree, eval of a reply nobody
+/// searched, [moves]]`.  A position at the edge of the cap has no moves here
+/// (`null`).  `None`: fewer than `least` searches.
+fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_json::Value> {
+    let (mut ids, mut at) = (vec![root], std::collections::HashMap::from([(root, 0usize)]));
+    let (mut out, mut searched, mut kids) = (Vec::new(), 0, Vec::new());
+    let mut i = 0;
+    while i < ids.len() {
+        let id = ids[i];
+        i += 1;
+        let c = v.core(id);
+        let status = match c.status() {
+            Status::Unknown => 0,
+            Status::WhiteWin => 1,
+            _ => 2,
+        };
+        let known = c.backed().or(c.eval());
+        let visits = v.ext(id).map_or(0, |x| x.visits);
+        searched += usize::from(visits > 0);
+        if status != 0 {
+            out.push(json!([u8::from(c.black_to_move()), status, c.eval(), known, null, visits]));
+            continue;
+        }
+        kids.clear();
+        v.children(id, &mut kids);
+        kids.retain(|e| e.child.0 < v.len());
+        let pieces = v.packed(id).pieces();
+        if ids.len() + kids.len() > cap && !kids.is_empty() {
+            out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, 0, null, null]));
+            continue;
+        }
+        let mut moves = Vec::with_capacity(kids.len());
+        for e in &kids {
+            let n = ids.len();
+            let k = *at.entry(e.child).or_insert(n);
+            if k == n {
+                ids.push(e.child);
+            }
+            moves.push(k);
+        }
+        let missing = if c.expanded() || kids.is_empty() {
+            0
+        } else {
+            v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).map_or(0, |m| m.len().saturating_sub(kids.len()))
+        };
+        let open = missing > 0 || kids.iter().any(|e| v.core(e.child).is_open() && v.ext(e.child).is_none_or(|x| x.visits == 0));
+        let fallback = (c.black_to_move() && open).then(|| last_line(v, id)).flatten();
+        out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, missing, fallback, moves]));
+    }
+    (searched >= least).then(|| json!({"fen": v.fen(root), "nodes": out}))
+}
+
 fn endings(v: &View<'_>) {
     let (mut by, mut shape, mut open, mut won, mut text) =
         (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0u64, 0u64, 0u64);
@@ -324,6 +395,22 @@ fn main() {
                 {
                     got += 1;
                     println!("{line}");
+                }
+                continue;
+            }
+            if a.flag("below") {
+                let c = v.core(id);
+                if got < want
+                    && c.is_open()
+                    && c.backed().or(c.eval()).is_some_and(|e| (100..9_900).contains(&e))
+                    && v.ext(id).is_some_and(|x| x.visits > 0)
+                    && let Some(line) = below(&v, id, cap, a.n("searched", 20) as usize)
+                {
+                    got += 1;
+                    println!("{line}");
+                }
+                if Instant::now() >= end {
+                    break;
                 }
                 continue;
             }
