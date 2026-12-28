@@ -144,7 +144,9 @@ window.atomicdbLineSweep = function () {
     function offer() {
       ask(URL_OF(key) + '?limits=1').then(function (r) {
         if (!here() || !picks.isConnected) { return; }
-        if (r.data.status === 'busy' && ++tries < 6) { setTimeout(offer, 2500); return; }
+        // None: the look ended before the first limit. The next one gets further.
+        const none = r.data.status === 'ok' && !(r.data.limits || []).length && tries < 4;
+        if ((none || r.data.status === 'busy') && ++tries < 6) { setTimeout(offer, 2500); return; }
         (r.data.limits || []).forEach(function (l) {
           const text = '+' + l.limit_cp / 100;
           picks.append(el('button', {type: 'button', class: 'reqbtn', 'data-cp': l.limit_cp, click: function () {
