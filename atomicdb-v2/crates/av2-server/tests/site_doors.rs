@@ -971,6 +971,9 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     }
     let r = body(&t.send(&ana(get(&path, &[("limit", "5.5")]))));
     assert_eq!((r["requests"].as_i64(), r["complete"].as_bool(), r["max_cap"].as_i64()), (Some(1), Some(true), Some(10_000)), "{r}");
+    // The limits offered: nothing below the start position but the main line.
+    let r = body(&t.send(&ana(get(&path, &[("limits", "1")]))));
+    assert_eq!((r["status"].as_str(), r["limits"].as_array().map(Vec::len)), (Some("ok"), Some(0)), "{r}");
     // One at a time per account; a stop is the owner's alone.
     let r = t.send(&post(&path, &[("action", "start"), ("cap", "999999"), ("limit", "5.5")], Some("ana-session")));
     let s = body(&r)["sweep"].clone();
@@ -1053,6 +1056,11 @@ fn a_line_sweep_goes_on_with_the_results() {
     restarted.tick();
     let s = restarted.of("ana")[0].clone();
     assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("cap", 8, 8), "{s:?}");
+    // What it did: there was no line and no eval, now there is one.
+    let (was, now) = (s.before.clone().unwrap(), s.after.clone().unwrap());
+    assert_eq!((was.eval, was.line.len()), (None, 0));
+    assert!(now.eval.is_some() && now.line[0] == "g1f3", "{now:?}");
+    assert!(s.new_line().is_none(), "a longer line is not another one");
 }
 
 /// A request its owner withdraws is not asked for again, and the sweep ends

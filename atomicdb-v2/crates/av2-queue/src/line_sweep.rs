@@ -44,7 +44,13 @@ pub struct Node {
     pub lost: i64,
     pub ply: u32,
     pub pos: u64,
+    /// The worst eval for Black among the side replies on the way here: a
+    /// sweep comes here only with a limit above it.  [`ALWAYS`]: the main line.
+    pub need: i32,
 }
+
+/// [`Node::need`] of a position every sweep reaches.
+pub const ALWAYS: i32 = i32::MIN;
 
 /// A search that is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -83,13 +89,13 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
         }
         edges.clear();
         g.children(id, &mut edges);
-        let below = |side: bool, lost: i64, pos: PosId| Node { side, lost, ply: at.ply + 1, pos: pos.0 };
+        let below = |side: bool, lost: i64, pos: PosId, need: i32| Node { side, lost, ply: at.ply + 1, pos: pos.0, need };
         if !c.black_to_move() {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             match edges.iter().find(|e| !mv.is_none() && e.mv == mv) {
                 Some(e) => {
                     out.from.push((e.child.0, at.pos, e.mv));
-                    out.next.push(below(at.side, at.lost, e.child));
+                    out.next.push(below(at.side, at.lost, e.child, at.need));
                 }
                 None => out.asks.push((at, Ask::Position(at.pos))),
             }
@@ -108,7 +114,7 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
             out.from.push((e.child.0, at.pos, e.mv));
             match av2_rules::conv::best_known_eval(&g.edge_core(id, e)) {
                 Some(v) if explored(g, e.child) => known.push((e.child, v)),
-                _ => out.asks.push((below(at.side, at.lost, e.child), Ask::Position(e.child.0))),
+                _ => out.asks.push((below(at.side, at.lost, e.child, at.need), Ask::Position(e.child.0))),
             }
         }
         let Some(best) = known.iter().map(|k| k.1).min() else { continue };
@@ -119,7 +125,8 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
                 out.under.push(child.0);
             }
             if low || main == Some(child) {
-                out.next.push(below(main != Some(child), at.lost + i64::from(v) - i64::from(best), child));
+                let need = if main == Some(child) { ALWAYS } else { at.need.max(v) };
+                out.next.push(below(main != Some(child), at.lost + i64::from(v) - i64::from(best), child, need));
             }
         }
     }
@@ -142,7 +149,7 @@ impl Walk {
     pub fn new(root: u64, max: usize) -> Walk {
         Walk {
             seen: HashSet::new(),
-            queue: BinaryHeap::from([Reverse(Node { side: false, lost: 0, ply: 0, pos: root })]),
+            queue: BinaryHeap::from([Reverse(Node { side: false, lost: 0, ply: 0, pos: root, need: ALWAYS })]),
             asks: Vec::new(),
             asked: HashSet::new(),
             under: HashSet::new(),
@@ -232,6 +239,112 @@ pub fn walk(g: &dyn GraphRead, root: u64, limit: Option<i32>, max: usize) -> Wal
         }
         w.absorb(step(g, &batch, limit));
     }
+}
+
+/// What every limit at once would find (Max, 28-Dec-2026: "nobody can guess
+/// the limit").  The walk goes in the order of [`Node::need`], the smallest
+/// first, so whenever it stops, all that is missing below [`Ladder::known_to`]
+/// has been found.
+pub struct Ladder {
+    need: HashMap<u64, i32>,
+    queue: BinaryHeap<Reverse<(i32, u64)>>,
+    asks: HashMap<Ask, i32>,
+    reads: usize,
+    max: usize,
+}
+
+impl Ladder {
+    pub fn new(root: u64, max: usize) -> Ladder {
+        Ladder {
+            need: HashMap::from([(root, ALWAYS)]),
+            queue: BinaryHeap::from([Reverse((ALWAYS, root))]),
+            asks: HashMap::new(),
+            reads: 0,
+            max,
+        }
+    }
+
+    /// The next positions to read; read them with [`step`] and the limit
+    /// [`Ladder::LIMIT`].  A position may come twice, when a batch finds an
+    /// easier way to it.
+    pub fn batch(&mut self, size: usize) -> Vec<Node> {
+        let mut out: Vec<Node> = Vec::new();
+        while out.len() < size && self.reads < self.max {
+            let Some(&Reverse((need, pos))) = self.queue.peek() else { break };
+            let side = need != ALWAYS;
+            if out.first().is_some_and(|f| f.side != side) {
+                break;
+            }
+            self.queue.pop();
+            if self.need.get(&pos) == Some(&need) {
+                self.reads += 1;
+                out.push(Node { side, lost: 0, ply: 0, pos, need });
+            }
+        }
+        out
+    }
+
+    pub const LIMIT: Option<i32> = Some(i32::MAX);
+
+    pub fn absorb(&mut self, step: Step) {
+        for n in step.next {
+            if self.need.get(&n.pos).is_none_or(|&was| n.need < was) {
+                self.need.insert(n.pos, n.need);
+                self.queue.push(Reverse((n.need, n.pos)));
+            }
+        }
+        for (n, a) in step.asks {
+            let was = self.asks.entry(a).or_insert(n.need);
+            *was = n.need.min(*was);
+        }
+    }
+
+    /// Everything a sweep with this limit or a lower one finds is found.
+    /// `None`: any limit, the walk is over.
+    pub fn known_to(&self) -> Option<i32> {
+        self.queue.peek().map(|r| r.0.0)
+    }
+
+    /// The missing searches with the limit each needs: a sweep asks for one
+    /// when its limit is above it.
+    pub fn asks(&self) -> impl Iterator<Item = (Ask, i32)> + '_ {
+        self.asks.iter().map(|(a, n)| (*a, *n))
+    }
+}
+
+/// The limits worth offering: for each of `most`, the highest limit (in steps
+/// of half a pawn) that asks for at most that many searches, with their
+/// number.  `found`: `(need, searches)`; only limits above the main line's own
+/// count, each once.
+pub fn limits_for(mut found: Vec<(i32, usize)>, known_to: Option<i32>, most: &[usize]) -> Vec<(i32, usize)> {
+    const STEP: i32 = 50;
+    found.sort_unstable();
+    let alone: usize = found.iter().filter(|f| f.0 == ALWAYS).map(|f| f.1).sum();
+    let Some(&(first, _)) = found.iter().find(|f| f.0 != ALWAYS) else { return Vec::new() };
+    let last = found.last().map_or(first, |f| f.0);
+    let mut out: Vec<(i32, usize)> = Vec::new();
+    let (mut at, mut count, mut limit) = (0, 0, first.div_euclid(STEP) * STEP);
+    let mut steps = Vec::new();
+    while limit <= last {
+        limit += STEP;
+        if known_to.is_some_and(|k| limit > k) {
+            break;
+        }
+        while at < found.len() && found[at].0 < limit {
+            count += found[at].1;
+            at += 1;
+        }
+        steps.push((limit, count));
+    }
+    for &m in most {
+        if let Some(&s) = steps.iter().rev().find(|s| s.1 <= m)
+            && s.1 > alone
+            && out.last().is_none_or(|o| s.1 > o.1)
+        {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// Which of the missing searches (`missing`, in the walk's order, one entry a
