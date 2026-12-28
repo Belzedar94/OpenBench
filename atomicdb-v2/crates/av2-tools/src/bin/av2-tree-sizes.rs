@@ -312,6 +312,8 @@ fn window(v: &View<'_>, root: PosId, new: &HashSet<PosId>, white: i32, black: i3
     let (mut seen, mut level) = (HashSet::from([root]), vec![root]);
     let (mut sides, mut old, mut replies, mut gray, mut leaves) = ([0u64; 2], [0u64; 2], 0u64, HashSet::new(), 0u64);
     let (mut plies, mut kids, mut whole) = (0, Vec::new(), true);
+    // Replies the old net searched, up to 1, 2 and 3 pawns worse, followed or not.
+    let mut again = [HashSet::new(), HashSet::new(), HashSet::new()];
     while !level.is_empty() {
         let mut next = Vec::new();
         for id in level {
@@ -343,6 +345,13 @@ fn window(v: &View<'_>, root: PosId, new: &HashSet<PosId>, white: i32, black: i3
                 continue;
             };
             for (e, k) in open {
+                if b == 1 && searched(k) && !new.contains(&k) {
+                    for (i, set) in again.iter_mut().enumerate() {
+                        if e - best <= 100 * (i as i32 + 1) {
+                            set.insert(k);
+                        }
+                    }
+                }
                 if (e - best).abs() > if b == 1 { black } else { white } {
                     continue;
                 }
@@ -361,7 +370,7 @@ fn window(v: &View<'_>, root: PosId, new: &HashSet<PosId>, white: i32, black: i3
         level = next;
     }
     json!({"white": white, "black": black, "whole": whole, "plies": plies, "white_to_move": sides[0], "black_to_move": sides[1], "old_net_white": old[0],
-        "old_net_black": old[1], "replies_to_send": replies, "gray_moves_to_send": gray.len(), "ends": leaves})
+        "old_net_black": old[1], "replies_to_send": replies, "gray_moves_to_send": gray.len(), "ends": leaves, "old_replies_within_100_200_300": again.map(|s| s.len())})
 }
 
 /// The open positions up to `up` moves before `from`, each once, in an order
@@ -476,9 +485,9 @@ fn main() {
             new.insert(PosId(id));
         }
         eprintln!("{}", json!({"searched_by_the_new_net": new.len(), "ids_wrong_in_200": wrong}));
-        let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 8));
-        for (w, b) in [(0, 0), (0, 50), (25, 50), (50, 0), (50, 50), (50, 100), (50, 30_000), (100, 100)] {
-            println!("{}", window(&v, root, &new, w, b, a.n("cap", 3_000_000) as usize, end));
+        for (w, b) in [(50, 50), (25, 50), (0, 200), (0, 300), (10, 200), (10, 300), (25, 300)] {
+            let end = Instant::now() + Duration::from_secs(a.n("seconds", 75));
+            println!("{}", window(&v, root, &new, w, b, a.n("cap", 4_000_000) as usize, end));
         }
         return;
     }
