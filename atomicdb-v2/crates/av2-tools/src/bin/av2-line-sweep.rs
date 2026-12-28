@@ -4,14 +4,195 @@
 //!
 //! ```text
 //! av2-line-sweep --db DIR --line g1f3,f7f6 [--limits none,300,550] [--max N] [--show N]
+//! av2-line-sweep --db DIR --line g1f3,f7f6 --simulate CAP [--limits ...] [--seed N]
 //! ```
+//!
+//! `--simulate`: whole sweeps on the real tree, with made-up results that stay
+//! in memory.
 
-use av2_model::{GraphRead, PosId};
-use av2_queue::line_sweep::{Ask, SWEEP_BATCH, SWEEP_MAX_POSITIONS, Walk, step, walk};
+use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
+use av2_model::{BlobRef, Claim, Closure, Core, Edge, Ext, Fingerprint, GraphRead, Move, PosId, Proof, Status};
+use av2_queue::line_sweep::{Ask, SWEEP_BATCH, SWEEP_MAX_POSITIONS, Walk, next_asks, step, walk};
 use av2_store::mapped::Maps;
 use av2_store::view::View;
 use av2_tools::{Args, die};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+
+/// The real tree with changes kept in memory.
+struct Over<'a> {
+    v: View<'a>,
+    base: u64,
+    cores: HashMap<u64, Core>,
+    exts: HashMap<u64, Ext>,
+    kids: HashMap<u64, Vec<Edge>>,
+    fens: Vec<String>,
+    by_key: HashMap<Fingerprint, PosId>,
+}
+
+impl GraphRead for Over<'_> {
+    fn len(&self) -> u64 {
+        self.base + self.fens.len() as u64
+    }
+    fn core(&self, id: PosId) -> Core {
+        self.cores.get(&id.0).copied().unwrap_or_else(|| self.v.core(id))
+    }
+    fn ext(&self, id: PosId) -> Option<Ext> {
+        self.exts.get(&id.0).copied().or_else(|| (id.0 < self.base).then(|| self.v.ext(id)).flatten())
+    }
+    fn children(&self, id: PosId, out: &mut Vec<Edge>) {
+        match self.kids.get(&id.0) {
+            Some(k) => out.extend_from_slice(k),
+            None if id.0 < self.base => self.v.children(id, out),
+            None => {}
+        }
+    }
+    fn parents(&self, id: PosId, out: &mut Vec<PosId>) {
+        if id.0 < self.base {
+            self.v.parents(id, out)
+        }
+    }
+    fn lookup(&self, fp: &Fingerprint) -> Option<PosId> {
+        self.by_key.get(fp).copied().or_else(|| self.v.lookup(fp).filter(|p| p.0 < self.base))
+    }
+    fn fen(&self, id: PosId) -> Option<String> {
+        if id.0 < self.base { self.v.fen(id) } else { self.fens.get((id.0 - self.base) as usize).cloned() }
+    }
+    fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
+        self.v.blob(r)
+    }
+    fn claims_on_edges(&self) -> bool {
+        self.v.claims_on_edges()
+    }
+    fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
+        if parent.0 < self.base {
+            self.v.claims(parent, out)
+        }
+    }
+}
+
+impl Over<'_> {
+    /// Every legal move of the position is in the tree from now on.
+    fn expand(&mut self, id: PosId) -> Vec<Edge> {
+        let fen = self.fen(id).unwrap_or_default();
+        let mut edges = Vec::new();
+        self.children(id, &mut edges);
+        for uci in av2_chess::legal_moves(&fen).unwrap_or_default() {
+            if edges.iter().any(|e| e.mv.to_uci() == uci) {
+                continue;
+            }
+            let (Ok(mv), Ok(next)) = (Move::parse(&uci), av2_chess::apply_move(&fen, &uci)) else { continue };
+            let fp = av2_chess::key_of(&next).fingerprint();
+            let child = self.lookup(&fp).unwrap_or_else(|| {
+                let p = PosId(self.len());
+                let mut c = Core::default();
+                c.set_flag(F_BLACK_TO_MOVE, next.split(' ').nth(1) == Some("b"));
+                if av2_chess::legal_moves(&next).is_ok_and(|m| m.is_empty()) {
+                    c.set_status(Status::WhiteWin, Closure::Minimax, Proof::None);
+                }
+                self.fens.push(next.clone());
+                self.cores.insert(p.0, c);
+                self.by_key.insert(fp, p);
+                p
+            });
+            edges.push(Edge { child, mv });
+        }
+        let mut c = self.core(id);
+        c.set_flag(F_EXPANDED, true);
+        self.cores.insert(id.0, c);
+        self.kids.insert(id.0, edges.clone());
+        edges
+    }
+
+    /// A made-up search result: an eval near `about`, a random top move, and
+    /// one position in eight solved.
+    fn result(&mut self, id: PosId, about: i32, rng: &mut u64) {
+        let mut below = |n: u64| {
+            *rng ^= *rng << 13;
+            *rng ^= *rng >> 7;
+            *rng ^= *rng << 17;
+            *rng % n
+        };
+        let edges = self.expand(id);
+        let mut c = self.core(id);
+        if below(8) == 0 {
+            c.set_status(Status::WhiteWin, Closure::Minimax, Proof::None);
+        }
+        c.eval_cp = (about + below(300) as i32 - 100).clamp(100, 9_000) as i16;
+        if !edges.is_empty() {
+            c.best_move = edges[below(edges.len() as u64) as usize].mv;
+        }
+        self.cores.insert(id.0, c);
+        let mut x = self.ext(id).unwrap_or_default();
+        x.nodes_invested = 64_000_000;
+        self.exts.insert(id.0, x);
+    }
+}
+
+fn simulate(v: View<'_>, base: u64, root: PosId, limit: Option<i32>, cap: usize, max: usize, mut rng: u64) {
+    let mut g =
+        Over { v, base, cores: HashMap::new(), exts: HashMap::new(), kids: HashMap::new(), fens: Vec::new(), by_key: HashMap::new() };
+    let (mut sent, mut waiting): (HashSet<u64>, Vec<u64>) = (HashSet::new(), Vec::new());
+    let (mut rounds, mut opened, mut faults, mut most) = (0, 0, 0, 0f64);
+    let begin = Instant::now();
+    let end = loop {
+        if rounds == 5_000 || begin.elapsed().as_secs() > 60 {
+            break "no end in sight";
+        }
+        rounds += 1;
+        let t = Instant::now();
+        let w = walk(&g, root.0, limit, max);
+        most = most.max(t.elapsed().as_secs_f64());
+        let (mut missing, mut born) = (Vec::new(), 0);
+        for a in w.into_asks() {
+            match a {
+                Ask::Position(p) => missing.push(p),
+                Ask::RepliesOf(p) if born < 200 => {
+                    g.expand(PosId(p));
+                    born += 1;
+                }
+                Ask::RepliesOf(_) => {}
+            }
+        }
+        opened += born;
+        if born > 0 {
+            continue;
+        }
+        let live: HashSet<u64> = waiting.iter().copied().collect();
+        for k in next_asks(&missing, &sent, |k| live.contains(k), cap) {
+            let (c, x) = (g.core(PosId(k)), g.ext(PosId(k)).unwrap_or_default());
+            // Asked twice, solved, or searched with a top move that is in the tree.
+            let mut edges = Vec::new();
+            g.children(PosId(k), &mut edges);
+            let known = x.nodes_invested > 0 && c.eval().is_some() && edges.iter().any(|e| e.mv == c.best_move);
+            faults += usize::from(!sent.insert(k) || !c.is_open() || known);
+            waiting.push(k);
+        }
+        faults += usize::from(sent.len() > cap);
+        if missing.iter().any(|k| !sent.contains(k)) && sent.len() < cap {
+            faults += 1;
+        }
+        if waiting.is_empty() {
+            break if sent.len() == cap { "every request used" } else { "nothing is missing" };
+        }
+        // A third of them come back.
+        for _ in 0..1 + waiting.len() / 3 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let k = waiting.swap_remove((rng % waiting.len() as u64) as usize);
+            g.result(PosId(k), limit.unwrap_or(1_000), &mut rng);
+            if waiting.is_empty() {
+                break;
+            }
+        }
+    };
+    println!(
+        "limit {limit:?} cap {cap}: {end}; {} requests in {rounds} turns, {opened} positions opened, {faults} faults, longest walk {most:.2} s, all {:.1} s",
+        sent.len(),
+        begin.elapsed().as_secs_f64()
+    );
+}
 
 fn main() {
     let a = Args::parse();
@@ -30,6 +211,13 @@ fn main() {
     println!("position {} {} {:?}", at.0, v.fen(at).unwrap_or_default(), v.core(at).status());
     for l in a.get("limits").unwrap_or("none,300,550").split(',') {
         let limit = l.parse::<i32>().ok();
+        let cap = a.n("simulate", 0) as usize;
+        if cap > 0 {
+            for n in 0..a.n("runs", 3) {
+                simulate(View::new(&maps), v.len(), at, limit, cap, max, a.n("seed", 28) * 0x9e37_79b9 + n + 1);
+            }
+            continue;
+        }
         let begin = Instant::now();
         // The slowest single read is what other readers and the writer feel.
         let (mut w, mut worst) = (Walk::new(at.0, max), 0f64);
