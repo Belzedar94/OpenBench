@@ -53,6 +53,9 @@ pub enum DoorInput {
     SiteSeed(Box<crate::site_door::SiteSeed>),
     /// `POST /atomicdb/api/proof`: a provari proof, checked off the writer.
     Proof(Box<DoorProof>),
+    /// A line sweep starts: who asks and from where (its requests go straight
+    /// to the queue, with no address).
+    Asker { account: String, ip: String, now: av2_queue::Ms },
 }
 
 impl DoorInput {
@@ -64,6 +67,7 @@ impl DoorInput {
             DoorInput::SiteRequest(s) => Some((&s.req.account, &s.req.ip, s.req.now)),
             DoorInput::SiteUnexplored(s) => Some((&s.account, &s.ip, s.now)),
             DoorInput::SiteMoves(s) => Some((&s.account, &s.ip, s.now)),
+            DoorInput::Asker { account, ip, now } => Some((account, ip, *now)),
             _ => None,
         }
     }
@@ -81,6 +85,7 @@ impl DoorInput {
             DoorInput::SiteProvenLine(s) => s.now,
             DoorInput::SiteSeed(s) => s.now,
             DoorInput::Proof(p) => p.now,
+            DoorInput::Asker { now, .. } => *now,
         }
     }
 }
@@ -126,6 +131,8 @@ pub struct DoorRequestOut {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DoorOutput {
+    /// `DoorInput::Asker`.
+    Noted,
     Request(DoorRequestOut),
     /// The queue's answer, and the tree half's summary for a COMPLETED one.
     Solve(av2_queue::SolveSubmitOut, Option<av2_closure::solve::SolveSummary>),
@@ -227,10 +234,8 @@ impl PipelineRules {
         facts: &mut Vec<Fact>,
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<DoorOutput, RulesError> {
-        if let (Some(c), Some((account, ip, now))) = (self.connections.as_mut(), d.asker())
-            && let Some(shared) = c.note(account, ip, now)
-        {
-            self.queue.set_connections(shared);
+        if let Some((account, ip, now)) = d.asker() {
+            self.note_asker(account, ip, now);
         }
         match d {
             DoorInput::Request(r) => self.api_request(g, r, facts, calls).map(DoorOutput::Request),
@@ -244,6 +249,14 @@ impl PipelineRules {
             DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),
             DoorInput::SiteSeed(s) => self.site_seed(g, s, facts, calls).map(DoorOutput::SiteSeed),
             DoorInput::Proof(p) => self.api_proof(g, p, facts, calls).map(DoorOutput::Proof),
+            DoorInput::Asker { .. } => Ok(DoorOutput::Noted),
+        }
+    }
+
+    /// `account` asked for searches from `ip` (`connections.rs`).
+    pub(crate) fn note_asker(&mut self, account: &str, ip: &str, now: av2_queue::Ms) {
+        if let Some(shared) = self.connections.as_mut().and_then(|c| c.note(account, ip, now)) {
+            self.queue.set_connections(shared);
         }
     }
 

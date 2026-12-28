@@ -268,6 +268,26 @@ fn accounts_of_one_connection_share_one_part() {
     h.q.set_connections(std::sync::Arc::new(alts.into()));
     let (ann, alt) = first(&h);
     assert!((18..=21).contains(&ann) && (6..=8).contains(&alt), "ann {ann}, alt1 {alt}");
+    // Served one at a time, or by eight workers: the connection still gets
+    // half, and its three accounts take turns.
+    for workers in [1, 8] {
+        let mut h = H { q: h.q.clone(), env: h.env.clone(), ..H::new() };
+        let mut got: BTreeMap<String, u32> = BTreeMap::new();
+        let mut at_work: std::collections::VecDeque<u64> = Default::default();
+        for turn in 0..60 {
+            h.advance(SECOND);
+            if at_work.len() == workers {
+                let done = h.submit_req(at_work.pop_front().unwrap());
+                h.apply(Input::Submit(done));
+            }
+            let lease = h.lease_req("worker", &format!("box{}", turn % workers));
+            let Output::Lease(LeaseOut::Task { grant }) = h.apply(Input::Lease(lease)).output else { panic!("no search") };
+            *got.entry(h.t(grant.id).requested_by.clone()).or_default() += 1;
+            at_work.push_back(grant.id);
+        }
+        assert!((28..=32).contains(&got["ann"]), "{workers} workers: {got:?}");
+        assert!(["alt1", "alt2", "alt3"].iter().all(|a| (9..=11).contains(&got[*a])), "{workers} workers: {got:?}");
+    }
     // Alone in the queue, it is an account like any other.
     h.q.set_connections(std::sync::Arc::new([("ann".to_string(), 0), ("gone".to_string(), 0)].into()));
     assert_eq!(first(&h), (10, 10));

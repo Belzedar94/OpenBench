@@ -1356,6 +1356,9 @@ impl Rules for PipelineRules {
                 }
                 PipelineInput::Queue(q) => {
                     now = now.max(q.now());
+                    if let av2_queue::Input::Request(r) = &**q {
+                        self.note_asker(&r.account, &r.ip, r.now);
+                    }
                     let o = self.queue_apply(g, q, facts);
                     // An accepted submit: what recovery re-lands if the
                     // process stops before the landing commits.

@@ -320,16 +320,24 @@ impl QueueState {
     }
 
     /// `(n, i)` of every account with waiting requests whose connection other
-    /// such accounts use too: it is the `i`-th of `n`.
-    fn shared_parts(&self) -> BTreeMap<&str, (u64, u64)> {
+    /// such accounts use too, and the served rank of that connection.  The
+    /// `n` accounts take turns: `i` = 0 for the one served longest ago.  To
+    /// the rest of the queue they are one account, served when any of them was.
+    fn shared_parts(&self, ranks: &BTreeMap<String, u32>) -> BTreeMap<&str, ((u64, u64), u32)> {
         let mut of: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for (account, &c) in self.connections.iter() {
             if self.user_pending_of(account) > 0 {
                 of.entry(c).or_default().push(account);
             }
         }
-        let all = of.values().filter(|v| v.len() > 1);
-        all.flat_map(|v| v.iter().enumerate().map(|(i, a)| (*a, (v.len() as u64, i as u64)))).collect()
+        let rank = |a: &str| ranks.get(a).copied().unwrap_or(0);
+        let mut parts = BTreeMap::new();
+        for v in of.values_mut().filter(|v| v.len() > 1) {
+            v.sort_by_key(|a| rank(a));
+            let (n, last) = (v.len() as u64, rank(v[v.len() - 1]));
+            parts.extend(v.iter().enumerate().map(|(i, a)| (*a, ((n, i as u64), last))));
+        }
+        parts
     }
 
     /// The ordered PENDING candidates of Q-2.15/Q-2.16 for this worker.
@@ -351,10 +359,10 @@ impl QueueState {
                 }
             }
         };
-        let parts = self.shared_parts();
+        let parts = self.shared_parts(&ranks);
         for (acct, rows) in &self.idx.user_by_eff {
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
-            let part = parts.get(acct.as_str()).copied().unwrap_or((1, 0));
+            let (part, served) = parts.get(acct.as_str()).copied().unwrap_or(((1, 0), served));
             let mut cum: u64 = 0;
             for &(_, _, _, id) in rows {
                 let t = &self.tasks[&id];
@@ -748,7 +756,7 @@ impl Merge<'_> {
     fn open_partitions(&mut self) {
         let (q, ctx) = (self.q, self.ctx);
         let ranks = q.served_ranks(self.now);
-        let parts = q.shared_parts();
+        let parts = q.shared_parts(&ranks);
         for (acct, rows) in &q.idx.user_by_eff {
             let pending = q.idx.user_pending_by_eff.get(acct).copied().unwrap_or(0);
             if pending == 0 {
@@ -768,7 +776,7 @@ impl Merge<'_> {
                 *remaining.entry((ctx.own_first_of_author(acct), 1)).or_default() += pending - irregular_pending;
             }
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
-            let part = parts.get(acct.as_str()).copied().unwrap_or((1, 0));
+            let (part, served) = parts.get(acct.as_str()).copied().unwrap_or(((1, 0), served));
             let w = self.walkers.len();
             self.walkers.push(Walker { iter: rows.iter(), cum: 0, part, served, remaining, queues: BTreeMap::new() });
             let classes: Vec<Class> = self.walkers[w].remaining.keys().copied().collect();

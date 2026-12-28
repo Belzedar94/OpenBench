@@ -308,7 +308,7 @@ fn main() {
         // Accounts on one connection share one account's turns (community
         // vote, 28-Dec-2026).
         if std::env::var("AV2_CONNECTION_PART").is_ok_and(|v| v == "1") {
-            let c = av2_server::connections::Connections::open(&db.join("connections.json"));
+            let c = av2_server::connections::Connections::open(&db.join("connections.json"), av2_server::measure::now_ms());
             rules.queue.set_connections(c.shared());
             rules.connections = Some(c);
             eprintln!("av2-server: accounts on one connection share the turns of one account");

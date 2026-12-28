@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 /// An account that asked for nothing in this long shares with nobody.
 const FORGET: Ms = 7 * 24 * 3_600_000;
+/// How often the forgotten ones are taken out and the file is written again.
+const TIDY: Ms = 3_600_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Seen {
@@ -27,6 +29,7 @@ struct Seen {
 pub struct Connections {
     path: Option<PathBuf>,
     seen: BTreeMap<String, Seen>,
+    tidied: Ms,
 }
 
 /// The connection of an address: the address, or the first 64 bits of a v6
@@ -45,15 +48,16 @@ fn net_of(ip: &str) -> Option<String> {
 
 impl Connections {
     /// What the file at `path` says; a missing or unreadable one is a fresh start.
-    pub fn open(path: &Path) -> Connections {
-        let seen = match std::fs::read(path) {
+    pub fn open(path: &Path, now: Ms) -> Connections {
+        let mut seen: BTreeMap<String, Seen> = match std::fs::read(path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 eprintln!("av2-server: connections: {} unreadable ({e}): starting over", path.display());
                 BTreeMap::new()
             }),
             Err(_) => BTreeMap::new(),
         };
-        Connections { path: Some(path.to_path_buf()), seen }
+        seen.retain(|_, s| s.at > now - FORGET);
+        Connections { path: Some(path.to_path_buf()), seen, tidied: now }
     }
 
     /// Account -> number of its connection, for the connections that more
@@ -67,20 +71,27 @@ impl Connections {
         Arc::new(many.flat_map(|(n, v)| v.into_iter().map(move |a| (a.to_string(), n as u32))).collect())
     }
 
-    /// A request of `account` from `ip`.  `Some` when that changes who shares.
+    /// A request of `account` from `ip`; an empty `ip` (a line sweep at work)
+    /// keeps the connection it has.  `Some` when who shares may have changed.
     pub fn note(&mut self, account: &str, ip: &str, now: Ms) -> Option<Arc<BTreeMap<String, u32>>> {
         if account.is_empty() {
             return None;
         }
-        let net = net_of(ip)?;
-        if let Some(s) = self.seen.get_mut(account).filter(|s| s.net == net) {
+        let net = net_of(ip);
+        let moved = net.is_some() && self.seen.get(account).map(|s| &s.net) != net.as_ref();
+        if let Some(net) = net {
+            self.seen.insert(account.to_string(), Seen { net, at: now });
+        } else if let Some(s) = self.seen.get_mut(account) {
             s.at = now;
+        }
+        if !moved && now - self.tidied < TIDY {
             return None;
         }
+        self.tidied = now;
+        let n = self.seen.len();
         self.seen.retain(|_, s| s.at > now - FORGET);
-        self.seen.insert(account.to_string(), Seen { net, at: now });
         self.save();
-        Some(self.shared())
+        (moved || self.seen.len() < n).then(|| self.shared())
     }
 
     fn save(&self) {
@@ -105,7 +116,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("av2-conn-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("connections.json");
-        let mut c = Connections::open(&path);
+        let mut c = Connections::open(&path, 0);
         assert!(c.note("ann", "203.0.113.7", 1).unwrap().is_empty());
         assert!(c.note("", "203.0.113.7", 1).is_none(), "nobody is signed in");
         assert!(c.note("bob", "127.0.0.1", 1).is_none(), "says nothing");
@@ -119,13 +130,20 @@ mod tests {
         // The file brings it back, with no address in it.
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("203.0.113") && !text.contains("2001:db8"), "{text}");
-        let mut c = Connections::open(&path);
+        let mut c = Connections::open(&path, 4);
         assert_eq!(c.shared().len(), 4);
         // Bob moves house: ann is alone again.
         let left = c.note("bob", "198.51.100.4", 4).unwrap();
         assert!(!left.contains_key("ann") && !left.contains_key("bob"));
-        // A week without asking.
-        assert!(c.note("eve", "198.51.100.5", 5 + FORGET).unwrap().is_empty());
+        // Dan does not ask for a week; cat does, always from the same place,
+        // the last time by a line sweep.
+        assert_eq!(c.shared().len(), 2);
+        assert!(c.note("cat", "2001:db8:1:2:aaaa::1", FORGET - 5).is_none());
+        assert!(c.note("cat", "", FORGET + 4).unwrap().is_empty());
+        assert!(c.seen.contains_key("cat") && !c.seen.contains_key("dan"));
+        // Nor does a restart bring back who was away.
+        let c = Connections::open(&path, 2 * FORGET + 5);
+        assert!(c.seen.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
