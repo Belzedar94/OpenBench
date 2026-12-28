@@ -77,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122801
+ATOMICDB_WORKER_BUILD = 2026122802
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -829,7 +829,27 @@ def _lost_lease_error(response):
     return error if error in HEARTBEAT_LOST_LEASE_ERRORS else None
 
 
-def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
+_STARTED = time.monotonic()
+
+
+def _age_seconds():
+    """How long this process has run: a stop asked for on the website before
+    it started was meant for the process before it."""
+    return int(time.monotonic() - _STARTED)
+
+
+def _asks_to_stop(response):
+    """The heartbeat's ``stop``: "Stop after this search" on the workers
+    page (Max, 28-Dec-2026)."""
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and body.get('stop') is True
+
+
+def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None,
+                    leave=None):
     """Keep capacity visible during long blocking engine searches.
 
     A 409 that says the lease of the task it named is gone flags that task
@@ -841,7 +861,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
         try:
             current = current_task.snapshot()
             payload = dict(auth, worker_build=ATOMICDB_WORKER_BUILD,
-                           nps=current['nps'] if current else 0)
+                           nps=current['nps'] if current else 0,
+                           age=_age_seconds())
             if current:
                 payload.update(task_id=current['id'],
                                lease_token=current['lease_token'])
@@ -858,6 +879,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
                           'longer be submitted', flush=True)
             else:
                 response.raise_for_status()
+                if leave is not None:
+                    leave.asked(_asks_to_stop(response))
         except requests.RequestException as exc:
             print(f'heartbeat skipped: {exc}', flush=True)
         if SESSION.due():
@@ -874,7 +897,8 @@ def _request_tasks(server, auth, lease_session):
     try:
         response = _http_session().post(
             server + '/atomicdb/api/lease',
-            data=dict(auth, lease_session=lease_session),
+            data=dict(auth, lease_session=lease_session,
+                      age=_age_seconds()),
             timeout=(LEASE_CONNECT_TIMEOUT_SECONDS,
                      LEASE_READ_TIMEOUT_SECONDS))
     except requests.RequestException as exc:
@@ -1347,6 +1371,44 @@ class Drain:
         _say(f'[{name}] has finished working')
 
 
+class SlotLeave:
+    """One job's way out: the worker's own drain, or "Stop after this search"
+    pressed for this job on the workers page.
+
+    The job finishes and sends its search and then ends; the worker exits
+    with its last job.  Until the job has ended, "Keep running" on the page
+    takes the stop back (``asked(False)``).
+    """
+
+    def __init__(self, drain, name):
+        self._drain = drain
+        self._name = name
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._over = False
+
+    def is_set(self):
+        return self._event.is_set() or self._drain.is_set()
+
+    def asked(self, stop):
+        with self._lock:
+            if self._over or stop == self._event.is_set():
+                return
+            (self._event.set if stop else self._event.clear)()
+        _say(f'[{self._name}] stop asked for on the website: finishing this '
+             'search first' if stop else
+             f'[{self._name}] keeps running (asked for on the website)')
+
+    def leaves(self):
+        """True when the job ends here, which can no longer be undone."""
+        with self._lock:
+            self._over = self._over or self.is_set()
+            return self._over
+
+    def finished(self, name):
+        self._drain.finished(name)
+
+
 def _idle_wait(stop, drain, seconds):
     """``stop.wait(seconds)`` for a job that is not searching, which also
     ends at once when a drain begins.  True when the job should leave its
@@ -1558,6 +1620,11 @@ _INFO_PV = re.compile(
 _INFO_BOUND = re.compile(r'\b(?:lower|upper)bound\b')
 _INFO_NODES = re.compile(r' nodes (\d+)')
 
+# The trail of a search: the eval and the best move it had at 8M nodes and at
+# every doubling below its budget, sent with the result (``trail``).  It says
+# how much a longer search changes (Max, 28-Dec-2026).
+TRAIL_FIRST_NODES = 8_000_000
+
 
 def last_complete_iteration(snapshots):
     """The exact lines of the last usable group in ``snapshots``.
@@ -1696,6 +1763,8 @@ class Engine:
     _io_lock = threading.RLock()
     _stop_requested = False
     _searching = False
+    _budget = 0
+    trail = ()
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
         # Every write to the engine goes through this lock: the heartbeat
@@ -1764,6 +1833,8 @@ class Engine:
         aplica solo a este go, verificado empiricamente).  It goes last on
         the ``go`` line because every word after it is read as a move."""
         self.last_nodes = 0
+        self.trail = []
+        self._budget = nodes
         self._send('ucinewgame')
         self._send(f'setoption name MultiPV value {multipv}')
         self._send('isready')
@@ -1775,6 +1846,9 @@ class Engine:
             go += f' mate {int(mate)}'
         if searchmoves:
             go += ' searchmoves ' + ' '.join(searchmoves)
+        return self._go(go, fen.split()[1] == 'w', progress)
+
+    def _go(self, go, stm_white, progress=None):
         with self._io_lock:
             if self._stop_requested:
                 # The task's lease went while the search was being set up.
@@ -1782,16 +1856,71 @@ class Engine:
             self._send(go)
             self._searching = True
         try:
-            return self._read_search(fen, progress)
+            return self._read_search(stm_white, progress)
         finally:
             with self._io_lock:
                 self._searching = False
 
-    def _read_search(self, fen, progress):
+    def legal_moves(self, fen):
+        """The legal moves of ``fen``, as the engine lists them."""
+        self._send(f'position fen {fen}')
+        self._send('go perft 1')
+        moves = []
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise self._died('while listing moves')
+            m = re.match(r'([a-h][1-8][a-h][1-8][qrbnk]?): \d+\s*$', line)
+            if m:
+                moves.append(m.group(1))
+            elif line.startswith('Nodes searched'):
+                return moves
+
+    def look(self, fen, nodes, skip=(), moves=None):
+        """A quick look at the replies the search did not list: ``nodes``
+        each, after a search of ``fen``.  Returns ``(looked, lines)``, one
+        line for each reply that is a mate and whose moves run to the end of
+        the game, so that the server can check it.  The table stays warm: a
+        line that does not check is worth nothing, so nothing depends on it.
+
+        What ``analyse`` left (``last_nodes``, ``trail``) stays as it is."""
+        kept = self.last_nodes, self.trail, self._budget
+        looked, found = 0, []
+        try:
+            self._budget = 0            # no trail of a look
+            self._send('setoption name MultiPV value 1')
+            for move in moves or self.legal_moves(fen):
+                if move in skip:
+                    continue
+                self._send(f'position fen {fen} moves {move}')
+                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
+                                 fen.split()[1] != 'w')
+                if self._stop_requested:
+                    break
+                looked += 1
+                line = lines[0] if lines else None
+                if line is None or not line['mate']:
+                    continue
+                pv = [move] + line['pv']
+                # Moves to the mate of the side that wins, counted from
+                # ``fen``; the last ply is the winner's.
+                wins = (line['mate'] > 0) == (fen.split()[1] == 'w')
+                if len(pv) != 2 * abs(line['mate']) + (1 if wins else 0):
+                    continue
+                mate = (len(pv) + 1) // 2
+                sign = 1 if line['mate'] > 0 else -1
+                found.append({'move': move, 'pv': pv, 'mate': sign * mate,
+                              'eval_cp': sign * (10_000 - mate),
+                              'raw': '', 'look': True})
+        finally:
+            self.last_nodes, self.trail, self._budget = kept
+        return looked, found
+
+    def _read_search(self, stm_white, progress):
         """Read one ``go`` up to its ``bestmove`` (see ``analyse``)."""
         snapshots = []
         started = time.monotonic()
-        stm_white = fen.split()[1] == 'w'
+        best, point = None, TRAIL_FIRST_NODES
         while True:
             line = self.p.stdout.readline()
             if not line:
@@ -1805,6 +1934,11 @@ class Engine:
             if found_nodes:
                 searched = int(found_nodes.group(1))
                 self.last_nodes = max(self.last_nodes, searched)
+                # ``best`` is the last exact line 1 printed before this point.
+                while searched >= point and point < self._budget:
+                    if best is not None:
+                        self.trail.append([point // 1_000_000, *best])
+                    point *= 2
                 if progress:
                     progress(searched, max(time.monotonic() - started, 1e-6))
             m = _INFO_PV.match(line)
@@ -1826,6 +1960,10 @@ class Engine:
                     entry['mate'] = val if stm_white else -val
                     entry['eval_cp'] = (10_000 - abs(val)) * (
                         1 if entry['mate'] > 0 else -1)
+                if idx == 1 and not entry['_bound']:
+                    best = (('cp', entry['eval_cp'])
+                            if entry['mate'] is None
+                            else ('mate', entry['mate'])) + (pv[0],)
                 # A group starts again at multipv 1 (or at any index that
                 # does not follow the line before it).
                 if not snapshots or idx <= snapshots[-1][-1]['_multipv']:
@@ -3588,6 +3726,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     current_task = CurrentTaskState()
     if drain is not None:
         drain.watch(current_task)   # its time left sizes the hard stop
+        drain = SlotLeave(drain, slot)
 
     def stop_lost_search():
         # Runs on this slot's heartbeat thread, under current_task's lock
@@ -3599,7 +3738,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
 
     threading.Thread(
         target=_heartbeat_loop,
-        args=(a.S, auth, current_task, stop, stop_lost_search),
+        args=(a.S, auth, current_task, stop, stop_lost_search, drain),
         name=f'atomicdb-heartbeat-{slot}', daemon=True).start()
 
     next_update_check = time.monotonic() + WORKER_UPDATE_INTERVAL_SECONDS
@@ -3610,7 +3749,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     lease_failures = 0
 
     while not stop.is_set():
-        if drain is not None and drain.is_set():
+        if drain is not None and drain.leaves():
             drain.finished(slot)
             break
         # Only one slot drives the self-update, and it does so between batches
@@ -3832,6 +3971,20 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 _hand_back(a.S, auth, machine, t, held, slot)
                 continue
             engine_failures = 0
+            looked = None
+            if t.get('look') and lines[0].get('mate') is None:
+                # Asked for by the server: the replies this search did not
+                # list, a few nodes each.  Whatever goes wrong here, the
+                # search itself is sent.
+                try:
+                    count, mates = eng.look(
+                        t['fen'], int(t['look']),
+                        {ln['move'] for ln in lines}, t.get('searchmoves'))
+                    looked = [int(t['look']), count, len(mates)]
+                    lines = lines + mates
+                except Exception as e:
+                    print(f'{prefix}quick look not finished: '
+                          f'{ascii_text(e)}', flush=True)
             try:
                 rr = _submit_until_definitive(a.S, {
                     **auth, **provenance,
@@ -3844,6 +3997,10 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     # la posicion entera sino de lo que quedaba sin resolver.
                     # Un servidor que no la conozca la ignora.
                     'searchmoves': ' '.join(t.get('searchmoves') or ()),
+                    # Additive too: a server that does not know it ignores it.
+                    **({'trail': json.dumps(eng.trail)}
+                       if getattr(eng, 'trail', None) else {}),
+                    **({'looked': json.dumps(looked)} if looked else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])

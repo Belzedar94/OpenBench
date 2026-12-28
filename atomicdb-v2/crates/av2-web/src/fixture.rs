@@ -464,6 +464,12 @@ impl SiteRead for FixtureSite {
     fn home(&self) -> HomeView {
         let mut h = self.home.clone();
         h.set_solved(&self.roots.openings);
+        let r = self.roots();
+        h.today = TodayNews::pick(r.positions.iter().chain(&r.openings));
+        if let Some(t) = &mut h.today {
+            t.opening.fen = self.positions.get(&t.opening.key).map(|p| p.fen.clone()).unwrap_or_default();
+        }
+        h.top = self.leaderboard().last_24h.into_iter().take(HOME_TOP).collect();
         h
     }
 

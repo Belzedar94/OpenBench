@@ -1,0 +1,125 @@
+//! The trail of a search (Max, 28-Dec-2026): the eval and the best move it had
+//! at 8M, 16M, 32M... nodes, sent by workers of build 2026122802 or later.
+//! It says how much a longer search would have changed.  With it, what the
+//! quick look after the search found (`AV2_LOOK_NODES`): how many replies it
+//! looked at and how many are mates.
+//!
+//! For measurements only, so it stays out of the log and the database: one
+//! JSON line a search in `trails/<yyyy-mm>.jsonl`, next to the store.  A trail
+//! that is malformed or cannot be written is dropped; the search is not.
+
+use serde_json::Value;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Points of one trail: 8M doubled eleven times is past every budget.
+const MAX_POINTS: usize = 12;
+const MAX_BYTES: usize = 1_000;
+
+pub struct Trails {
+    dir: PathBuf,
+    one: Mutex<()>,
+}
+
+/// `[[millions of nodes, "cp" | "mate", value from White's side, move], ...]`,
+/// written again from its parts; `None`: not a trail.
+fn clean(raw: &str) -> Option<Vec<Value>> {
+    if raw.len() > MAX_BYTES {
+        return None;
+    }
+    let Value::Array(points) = serde_json::from_str(raw).ok()? else { return None };
+    if points.is_empty() || points.len() > MAX_POINTS {
+        return None;
+    }
+    let mut last = 0;
+    let mut out = Vec::new();
+    for p in &points {
+        let [nodes, kind, value, mv] = p.as_array()?.as_slice() else { return None };
+        let (nodes, kind, value, mv) = (nodes.as_u64()?, kind.as_str()?, value.as_i64()?, mv.as_str()?);
+        let plain = (4..=5).contains(&mv.len()) && mv.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        if nodes <= last || nodes > 1_000_000 || !matches!(kind, "cp" | "mate") || value.abs() > 10_000 || !plain {
+            return None;
+        }
+        last = nodes;
+        out.push(serde_json::json!([nodes, kind, value, mv]));
+    }
+    Some(out)
+}
+
+/// `[nodes a reply, replies looked at, mates]`.
+fn clean_look(raw: &str) -> Option<[u64; 3]> {
+    let v: [u64; 3] = serde_json::from_str(raw).ok()?;
+    (v[0] <= 100_000_000 && v[1] <= 256 && v[2] <= v[1]).then_some(v)
+}
+
+impl Trails {
+    pub fn open(dir: PathBuf) -> std::io::Result<Trails> {
+        std::fs::create_dir_all(&dir)?;
+        Ok(Trails { dir, one: Mutex::new(()) })
+    }
+
+    /// Keeps the trail of an accepted search, and its quick look.  `now`:
+    /// `yyyy-mm-dd...`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn keep(&self, now: &str, task: u64, fen: &str, nodes: u64, engine: &str, trail: &str, looked: &str) {
+        let (trail, looked, Some(month)) = (clean(trail), clean_look(looked), now.get(..7)) else { return };
+        if trail.is_none() && looked.is_none() {
+            return;
+        }
+        let mut row = serde_json::json!({ "at": now, "task": task, "fen": fen, "nodes": nodes, "engine": engine });
+        if let Some(t) = trail {
+            row["trail"] = Value::Array(t);
+        }
+        if let Some(l) = looked {
+            row["looked"] = serde_json::json!(l);
+        }
+        let line = format!("{row}\n");
+        let _one = self.one.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.dir.join(format!("{month}.jsonl"));
+        let done = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
+        if let Err(e) = done {
+            eprintln!("av2-server: trails: {}: {e}", path.display());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trail_is_read_and_anything_else_is_not() {
+        assert_eq!(clean(r#"[[8,"cp",-120,"g1f3"],[16,"mate",12,"e7e8q"]]"#).unwrap().len(), 2);
+        for bad in [
+            "",
+            "[]",
+            "{}",
+            r#"[[8,"cp",-120]]"#,
+            r#"[[8,"wdl",1,"g1f3"]]"#,
+            r#"[[8,"cp",20000,"g1f3"]]"#,
+            r#"[[8,"cp",1,"G1f3; x"]]"#,
+            r#"[[16,"cp",1,"g1f3"],[8,"cp",1,"g1f3"]]"#,
+        ] {
+            assert!(clean(bad).is_none(), "{bad}");
+        }
+        let long = format!("[{}]", (1..=13).map(|n| format!(r#"[{n},"cp",1,"g1f3"]"#)).collect::<Vec<_>>().join(","));
+        assert!(clean(&long).is_none());
+    }
+
+    #[test]
+    fn one_line_a_search_in_the_file_of_its_month() {
+        let dir = std::env::temp_dir().join(format!("av2-trails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = Trails::open(dir.clone()).unwrap();
+        t.keep("2026-12-28T08:00:00Z", 7, "fen one", 64_000_100, "abc", r#"[[8,"cp",30,"g1f3"]]"#, "");
+        t.keep("2026-12-28T08:00:01Z", 8, "fen two", 0, "abc", "nonsense", "[1,2,3]");
+        t.keep("2026-12-31T23:59:59Z", 9, "fen three", 20_000_000, "abc", r#"[[8,"cp",31,"e2e4"],[16,"cp",35,"g1f3"]]"#, "[10000,24,7]");
+        let rows: Vec<Value> =
+            std::fs::read_to_string(dir.join("2026-12.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(rows.iter().map(|r| r["task"].as_u64().unwrap()).collect::<Vec<_>>(), [7, 9]);
+        assert_eq!(rows[1]["trail"][1], serde_json::json!([16, "cp", 35, "g1f3"]));
+        assert_eq!((rows[0].get("looked"), &rows[1]["looked"]), (None, &serde_json::json!([10000, 24, 7])));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

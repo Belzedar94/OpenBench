@@ -4,8 +4,8 @@
   --surface-1: #211f1c;
   --surface-2: #2a2723;
   --surface-hover: #302d28;
-  --ink: #d8d4cf;
-  --ink-strong: #f1eee8;
+  --ink: #c3beb7;
+  --ink-strong: #dedad3;
   --ink-muted: #8f8a83;
   --border: #3a362f;
   --border-strong: #4a463f;
@@ -627,6 +627,16 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   text-decoration: none;
 }
 
+.identity-out { display: flex; margin: 0; }
+
+.identity-out button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
 .identity-user {
   overflow: hidden;
   min-width: 0;
@@ -1201,7 +1211,9 @@ main {
 }
 :root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
 /* Switched off from Settings > Explorer columns > "W/D/L bars". */
-:root[data-hidecols~="wdl"] .wdl { display: none; }
+:root[data-hidecols~="wdl"] .wdl,
+/* And when all of them are the same (Max, 28-Dec-2026). */
+.movecols.same-bars .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-l { background: var(--won); }
@@ -1535,6 +1547,8 @@ details summary {
 }
 .reqmore > .then-verify { margin: .2rem 0 .5rem; }
 
+.worker-stop { margin: .35rem 0; font-size: .8rem; }
+.worker-stop .reqbtn { padding: .25rem .6rem; font-size: .8rem; white-space: nowrap; }
 /* The line sweep: its form and how far it is (line-sweep.js). */
 .sweepbox {
   max-width: 34rem;
@@ -1561,6 +1575,11 @@ details summary {
   font: inherit;
 }
 .sweep-says span { display: block; }
+.sweep-picks { display: flex; flex-wrap: wrap; gap: .4rem; }
+.sweep-picks[hidden] { display: none; }
+.sweep-picks .reqbtn { padding: .25rem .6rem; font-size: .85rem; color: var(--ink-muted); }
+.sweep-picks .reqbtn strong { color: var(--ink); }
+.sweep-picks .reqbtn[aria-pressed="true"] { border-color: var(--accent); }
 .sweep progress {
   display: block;
   width: 100%;
@@ -1583,6 +1602,7 @@ details summary {
   border-top: 1px solid var(--border);
 }
 #sweeps { max-width: 40rem; }
+.sweep-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 .sweep-old > summary { color: var(--ink-muted); cursor: pointer; }
 
 .reqbtn:disabled {
@@ -1940,10 +1960,12 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-analyze:hover { background: var(--accent-hover); color: var(--accent-contrast); text-decoration: none; }
 
 .home-top h2,
-.home-solved h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
+.home-solved h2,
+.home-people h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
 
 .home-top h2 a,
-.home-solved h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
+.home-solved h2 a,
+.home-people h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
 
 .home-openings {
   display: grid;
@@ -1979,6 +2001,29 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-solved .mini-board { grid-area: board; margin: 0; }
 .home-solved .solved-name { align-self: end; }
 .home-solved .solved-day { display: none; }
+
+.home-best[hidden] { display: none; }
+.home-today {
+  display: block;
+  width: 100%;
+  margin: .6rem 0 0;
+  padding: .45rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font: inherit;
+  font-size: .92rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.home-today:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.home-today[aria-pressed="true"] { border-color: var(--accent); }
+.home-today strong { color: var(--ink-strong); }
+.home-people ol { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: 0; padding: 0; list-style: none; }
+.home-people li { display: flex; gap: .45rem; }
+.home-people li span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 
 .home-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0 0; }
 
@@ -2173,6 +2218,8 @@ h2 {
   color: var(--accent-contrast);
   font-weight: 700;
 }
+
+.linebox a.cur .dim { color: inherit; }
 
 .opening-card {
   margin: 0 0 1rem;
@@ -4298,11 +4345,12 @@ table[aria-labelledby="moves-heading"] td:first-child .ms-pick {
 }
 
 
-/* Board colours chosen in the cog (seaside_cliff, 6-Nov-2026).  Chessground's
-   brown board is a background image; a custom pair replaces it with a
+/* Every board has the two colours of the site, or the pair chosen in the cog
+   (seaside_cliff, 6-Nov-2026; Max, 28-Dec-2026: the same on every page).
+   Chessground's own board is a background image; this replaces it with a
    checkerboard drawn from the two colours.  The conic order puts a light
    square top-left, as on every board in both orientations. */
-html[data-board="custom"] cg-board {
+html cg-board {
   background-color: var(--sq-l);
   background-image: repeating-conic-gradient(var(--sq-d) 0 25%, var(--sq-l) 0 50%);
   background-size: 25% 25%;
@@ -4502,6 +4550,7 @@ html[data-board="custom"] cg-board {
 /* Explorer columns a visitor switched off in the settings panel (BManBJ,
    11-Nov-2026).  The hook class sits on the table's wrapper. */
 :root[data-hidecols~="state"] .movecols table tr > :nth-child(3),
+.movecols.no-state table tr > :nth-child(3),
 :root[data-hidecols~="pn"] .movecols table tr > :nth-child(5),
 :root[data-hidecols~="depth"] .movecols table tr > :nth-child(6) { display: none; }
 .settings-cp { display: inline-flex; align-items: center; gap: .3rem; }

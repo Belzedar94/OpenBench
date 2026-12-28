@@ -971,6 +971,9 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     }
     let r = body(&t.send(&ana(get(&path, &[("limit", "5.5")]))));
     assert_eq!((r["requests"].as_i64(), r["complete"].as_bool(), r["max_cap"].as_i64()), (Some(1), Some(true), Some(10_000)), "{r}");
+    // The limits offered: nothing below the start position but the main line.
+    let r = body(&t.send(&ana(get(&path, &[("limits", "1")]))));
+    assert_eq!((r["status"].as_str(), r["limits"].as_array().map(Vec::len)), (Some("ok"), Some(0)), "{r}");
     // One at a time per account; a stop is the owner's alone.
     let r = t.send(&post(&path, &[("action", "start"), ("cap", "999999"), ("limit", "5.5")], Some("ana-session")));
     let s = body(&r)["sweep"].clone();
@@ -984,6 +987,24 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     assert_eq!(t.tasks_of("ana").len(), 0, "a stopped sweep asks for nothing");
     let mine = body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))));
     assert_eq!((mine["sweeps"].as_array().unwrap().len(), mine["sweeps"][0]["state"].as_str()), (1, Some("stopped")));
+    // "Clear" takes what a sweep left waiting out of the queue, for its
+    // owner alone, and stops it first.
+    let r = t.send(&post(&path, &[("action", "start"), ("cap", "10")], Some("ana-session")));
+    let id = body(&r)["sweep"]["id"].to_string();
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").iter().filter(|t| t.state == av2_queue::TState::Pending).count(), 1);
+    let mine = |t: &T| body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))))["sweeps"][0].clone();
+    assert_eq!((mine(&t)["state"].as_str(), mine(&t)["waiting"].as_i64()), (Some("running"), Some(1)));
+    let clear = |t: &T, who| {
+        let r = t.send(&post(&path, &[("action", "clear"), ("sweep", id.as_str())], Some(who)));
+        (r.status, body(&r)["withdrawn"].as_i64())
+    };
+    assert_eq!(clear(&t, "boss-session"), (404, None));
+    assert_eq!(clear(&t, "ana-session"), (200, Some(1)));
+    assert_eq!(t.tasks_of("ana").iter().filter(|t| t.state == av2_queue::TState::Pending).count(), 0);
+    let s = mine(&t);
+    assert_eq!((s["state"].as_str(), s["waiting"].as_i64(), s["open"].as_i64()), (Some("stopped"), Some(0), Some(0)), "{s}");
+    assert_eq!(clear(&t, "ana-session"), (200, Some(0)), "nothing left to clear");
     // The list says where each one starts, with or without the visitor's route.
     let deep = t.walk(&["g1f3", "f7f6", "e2e3"]);
     for route in ["g1f3,f7f6,e2e3", ""] {
@@ -1053,6 +1074,11 @@ fn a_line_sweep_goes_on_with_the_results() {
     restarted.tick();
     let s = restarted.of("ana")[0].clone();
     assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("cap", 8, 8), "{s:?}");
+    // What it did: there was no line and no eval, now there is one.
+    let (was, now) = (s.before.clone().unwrap(), s.after.clone().unwrap());
+    assert_eq!((was.eval, was.line.len()), (None, 0));
+    assert!(now.eval.is_some() && now.line[0] == "g1f3", "{now:?}");
+    assert!(s.new_line().is_none(), "a longer line is not another one");
 }
 
 /// A request its owner withdraws is not asked for again, and the sweep ends
@@ -1087,4 +1113,35 @@ fn a_withdrawn_request_stays_withdrawn() {
     let s = sweeper.of("ana")[0].clone();
     assert_eq!((s.state.as_str(), s.asked()), ("finished", 1), "{s:?}");
     assert!(t.live_tasks(&key).is_empty());
+}
+
+/// "Stop after this search": the owner alone, his own workers alone; the
+/// other answers of the door.
+#[test]
+fn a_worker_is_stopped_by_its_owner() {
+    let t = server();
+    let path = "/atomicdb/worker-stop/";
+    let mine = |who| {
+        let mut r = get(path, &[]);
+        r.headers.push(("cookie".into(), cookies(Some(who))));
+        body(&t.send(&r))["stopping"].clone()
+    };
+    assert_eq!(t.send(&get(path, &[])).status, 403);
+    assert_eq!(t.send(&post(path, &[("machine", "pc"), ("action", "stop")], None)).status, 403);
+    for bad in [vec![("action", "stop")], vec![("machine", "pc")], vec![("machine", "pc"), ("action", "burn")]] {
+        assert_eq!(t.send(&post(path, &bad, Some("ana-session"))).status, 400, "{bad:?}");
+    }
+    let r = body(&t.send(&post(path, &[("machine", "pc#1"), ("action", "stop")], Some("ana-session"))));
+    assert_eq!((r["account"].as_str(), r["stopping"][0].as_str()), (Some("ana"), Some("pc#1")));
+    assert_eq!((mine("ana-session").as_array().unwrap().len(), mine("boss-session").as_array().unwrap().len()), (1, 0));
+    // A whole computer at once.
+    let all = |action| post(path, &[("machine", "box#0\nbox#1"), ("action", action)], Some("ana-session"));
+    assert_eq!(body(&t.send(&all("stop")))["stopping"], serde_json::json!(["box#0", "box#1", "pc#1"]));
+    assert_eq!(body(&t.send(&all("go")))["stopping"], serde_json::json!(["pc#1"]));
+    // Somebody else's click changes nothing.
+    t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("boss-session")));
+    let now = t.st.now();
+    assert!(t.st.stops.told("ana", "pc#1", None, now) && !t.st.stops.told("ana", "pc#2", None, now));
+    t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("ana-session")));
+    assert!(!t.st.stops.told("ana", "pc#1", None, now) && mine("ana-session").as_array().unwrap().is_empty());
 }

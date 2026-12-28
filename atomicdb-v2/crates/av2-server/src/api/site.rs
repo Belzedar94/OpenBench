@@ -124,6 +124,12 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| line_sweep(st, req, &key))
         }
+        "worker-stop" => {
+            if !rest.is_empty() {
+                return None;
+            }
+            csrf_check(st, req).unwrap_or_else(|| worker_stop(st, req))
+        }
         "line-replies" => {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| line_replies(st, req, &key))
@@ -609,12 +615,38 @@ fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
     }
 }
 
+/// `worker-stop/`, the visitor's own workers (Max, 28-Dec-2026).  GET: the
+/// ones told to stop; POST `machine` (one name a line) and `action=stop|go`.
+fn worker_stop(st: &ApiState, req: &Req) -> Resp {
+    let Some(user) = session_user(st, req) else { return status_only(403, "sign-in") };
+    if req.method == "POST" {
+        let f = req.form();
+        let machines: Vec<&str> = f.str("machine").lines().filter(|m| !m.is_empty()).collect();
+        if machines.is_empty() || machines.len() > 1_000 || machines.iter().any(|m| m.chars().count() > 64) {
+            return status_only(400, "bad-machine");
+        }
+        match f.str("action") {
+            "stop" => {
+                if !machines.iter().all(|m| st.stops.ask(&user.username, m, st.now())) {
+                    return status_only(409, "too-many");
+                }
+            }
+            "go" => machines.iter().for_each(|m| st.stops.undo(&user.username, m)),
+            _ => return status_only(400, "bad-action"),
+        }
+    }
+    let list = st.stops.of(&user.username, st.now()).into_iter().map(Json::Str).collect();
+    no_store(json(200, vec![("status", Json::str("ok")), ("account", Json::str(user.username)), ("stopping", Json::Arr(list))]))
+}
+
 /// `line-sweep/<key>/` (`line_sweep.rs`; seaside_cliff, 28-Dec-2026), for a
 /// signed-in account:
 /// - `GET line-sweep/mine/`: its sweeps, the newest first;
 /// - `GET` with `limit`: what a sweep from here would ask for now;
+/// - `GET` with `limits`: a few limits with what each would ask for;
 /// - `POST action=start` with `limit`, `cap`, `route`;
-/// - `POST action=stop` with `sweep`.
+/// - `POST action=stop` with `sweep`; `action=clear` also takes what it
+///   left waiting out of the queue.
 fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
@@ -624,7 +656,7 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
             200,
             vec![
                 ("max_cap", Json::Int(sweeps.queue_cap(&account) as i64)),
-                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s))).collect())),
+                ("sweeps", Json::Arr(sweeps.of(&account).iter().map(|s| sweep_json(s, sweep_line(st, s), sweeps.waiting_of(s))).collect())),
             ],
         ));
     }
@@ -634,9 +666,25 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
         let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         return if sweeps.stop(&account, id) { status_only(200, "stopped") } else { status_only(404, "not-running") };
     }
+    if post && f.get("action") == Some("clear") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        return match sweeps.clear(&account, id) {
+            Some(Ok(n)) => json(200, vec![("status", Json::str("cleared")), ("withdrawn", Json::Int(n as i64))]),
+            Some(Err(e)) => {
+                eprintln!("av2-server: line sweep {id}: {e}");
+                status_only(503, "busy")
+            }
+            None => status_only(404, "unknown-sweep"),
+        };
+    }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
     if status != Status::Unknown {
         return status_only(200, "already-solved");
+    }
+    if !post && req.query_get("limits").is_some() {
+        let Some(l) = sweeps.limits(pos.0) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        let one = |&(cp, n): &(i32, usize)| obj(vec![("limit_cp", Json::Int(cp.into())), ("requests", Json::Int(n as i64))]);
+        return no_store(json(200, vec![("status", Json::str("ok")), ("limits", Json::Arr(l.iter().map(one).collect()))]));
     }
     let Ok(limit) = sweep_limit(if post { f.get("limit") } else { req.query_get("limit") }) else { return status_only(400, "bad-limit") };
     if !post {
@@ -662,7 +710,7 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     };
     let route = validated_route_for(st, f.get("route"), key);
     match sweeps.start(&account, key, pos.0, &route, limit, cap) {
-        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s)))]),
+        Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
         Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
     }
 }
@@ -677,8 +725,41 @@ fn sweep_line(st: &ApiState, s: &super::line_sweep::Sweep) -> String {
     st.svc.reader().read(|g| av2_view::lineage::line_labels(g, id, av2_view::lineage::EXPLORER_LINE_PLIES).0)
 }
 
-fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
+/// The new main line for people, from the first move that is another one, and
+/// the address of the position at its end.  Move numbers need the whole route.
+fn sweep_new_line(s: &super::line_sweep::Sweep) -> Option<(String, String)> {
+    let (same, moves) = s.new_line()?;
+    let after = s.after.as_ref()?;
+    let known = !s.route.is_empty() || s.key == Key::of_canonical_fen(&av2_chess::start_fen()).to_hex();
+    let page = format!("/atomicdb/explore/{}/", after.end);
+    if !known {
+        return Some((String::new(), page));
+    }
+    let route: Vec<String> = s.route.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect();
+    let from = route.len() + same;
+    let all: Vec<String> = route.into_iter().chain(after.line.iter().cloned()).collect();
+    let mut fen = av2_chess::start_fen();
+    let mut text = Vec::new();
+    for (i, m) in all.iter().enumerate().take(from + 4) {
+        let (Ok(san), Ok(next)) = (av2_chess::san_plus(&fen, m), av2_chess::apply_move(&fen, m)) else { break };
+        if i >= from {
+            text.push(match (i % 2, i == from) {
+                (0, _) => format!("{}. {san}", i / 2 + 1),
+                (_, true) => format!("{}...{san}", i / 2 + 1),
+                _ => san,
+            });
+        }
+        fen = next;
+    }
+    let more = if moves.len() > 4 { " \u{2026}" } else { "" };
+    let play = if all.len() <= av2_view::routes::MAX_PLIES { format!("?play={}", all.join(",")) } else { String::new() };
+    Some((format!("{}{more}", text.join(" ")), format!("{page}{play}")))
+}
+
+fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Json {
     let int = |n: usize| Json::Int(n as i64);
+    let eval = |x: &Option<super::line_sweep::Stand>| x.as_ref().and_then(|x| x.eval).map_or(Json::Null, |v| Json::Int(v.into()));
+    let new = sweep_new_line(s);
     obj(vec![
         ("id", Json::Int(s.id as i64)),
         ("key", Json::str(s.key.clone())),
@@ -691,11 +772,19 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String) -> Json {
         ("done", int(s.done.len())),
         ("solved", int(s.solved)),
         ("open", int(s.open.len())),
+        // Of `open`, in the account's queue and not started.
+        ("waiting", int(waiting)),
+        // Not asked for yet; `more`: at least that many.
         ("missing", int(s.missing)),
+        ("more", Json::Bool(s.more)),
         ("under", int(s.under)),
         ("queue_full", Json::Bool(s.full)),
         ("started", Json::Int(s.started)),
         ("ended", s.ended.map_or(Json::Null, Json::Int)),
+        ("eval_before", eval(&s.before)),
+        ("eval_after", eval(&s.after)),
+        // `null`: not known, or the same line; else its moves and its page.
+        ("new_line", new.map_or(Json::Null, |(text, url)| obj(vec![("text", Json::str(text)), ("url", Json::str(url))]))),
     ])
 }
 

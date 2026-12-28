@@ -566,10 +566,8 @@ impl QueueState {
     /// Places of the adopted searches that any worker may run.
     fn common_waiting(&self, user: &str, env: &dyn QueueEnv) -> f64 {
         let own = self.idx.own_extra.get(user).into_iter().flatten().map(|&(_, _, _, id)| &self.tasks[&id]);
-        let own: f64 = own
-            .filter(|t| ARMS.contains(&t.arm.as_str()) && env.status(t.pos) == Status::Unknown)
-            .map(|t| places_of(t.budget))
-            .sum();
+        let own: f64 =
+            own.filter(|t| ARMS.contains(&t.arm.as_str()) && env.status(t.pos) == Status::Unknown).map(|t| places_of(t.budget)).sum();
         self.adopted_waiting(user, env) - own
     }
 
@@ -1072,8 +1070,10 @@ impl QueueState {
             return (SUB_ACCOUNT.into(), 0, false);
         }
         let open = *memo.entry(backlog.to_string()).or_insert_with(|| self.backlog.has_open(backlog));
+        // An empty list may fill again: the subscription waits for it
+        // (celierra, 28-Dec-2026).
         if !open {
-            return (SUB_EMPTY.into(), 0, false);
+            return (SUB_EMPTY.into(), 0, true);
         }
         let waiting = self.backlog_waiting(user, backlog, env);
         if waiting >= (batch.div_euclid(TOPUP_DIVISOR)) as f64 {
@@ -1090,7 +1090,7 @@ impl QueueState {
                     let fresh = self.backlog.has_open(backlog);
                     memo.insert(backlog.to_string(), fresh);
                     if !fresh {
-                        return (SUB_EMPTY.into(), 0, false);
+                        return (SUB_EMPTY.into(), 0, true);
                     }
                 }
                 break;

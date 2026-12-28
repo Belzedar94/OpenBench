@@ -276,6 +276,33 @@ class DrainHeartbeatTests(SimpleTestCase):
         self.assertEqual(set(named), {5275448})
 
 
+    def test_the_heartbeat_hears_the_stop_and_says_its_age(self):
+        answers = [{'ok': True}, {'ok': True, 'stop': True}, {'ok': True}]
+        stop, heard, ages = threading.Event(), [], []
+
+        def post(url, data, timeout):
+            ages.append(data['age'])
+            return _Response(200, answers[min(len(ages), 3) - 1])
+
+        with redirect_stdout(io.StringIO()), \
+                mock.patch.object(worker, 'HEARTBEAT_INTERVAL_SECONDS',
+                                  0.01), \
+                mock.patch.object(worker, '_http_session',
+                                  return_value=mock.Mock(post=post)):
+            beat = threading.Thread(
+                target=worker._heartbeat_loop,
+                args=('https://server', {}, worker.CurrentTaskState(), stop,
+                      None, SimpleNamespace(asked=heard.append)))
+            beat.start()
+            self.assertTrue(_wait_until(lambda: len(heard) >= 3, 10))
+            stop.set()
+            beat.join(10)
+
+        self.assertEqual(heard[:3], [False, True, False])
+        self.assertTrue(all(isinstance(age, int) and age >= 0
+                            for age in ages))
+
+
 LINES = [{'move': 'e2e4', 'pv': ['e2e4'], 'eval_cp': 10, 'mate': None,
           'raw': 'info depth 1 nodes 100 pv e2e4'}]
 
@@ -289,7 +316,7 @@ class SlotDrainTests(SimpleTestCase):
     """``_analysis_slot`` with a drain."""
 
     def run_slot(self, leases, search=lambda drain: LINES, begun=False,
-                 adaptive=False):
+                 adaptive=False, beat=lambda *args: None):
         """``leases``: what each api/lease answers, as functions of the drain
         (the slot then stops after the script runs out)."""
         stop = threading.Event()
@@ -338,12 +365,47 @@ class SlotDrainTests(SimpleTestCase):
                     mock.patch.object(worker, '_submit_until_definitive',
                                       submit), \
                     mock.patch.object(worker, '_release_leases', release), \
-                    mock.patch.object(worker, '_heartbeat_loop',
-                                      lambda *args: None):
+                    mock.patch.object(worker, '_heartbeat_loop', beat):
                 worker._analysis_slot(0, a, None, {'machine': 'box#0'}, {},
                                       1, stop, False, held=held, jobs=2,
                                       drain=drain)
         return log, held, stop, out.getvalue()
+
+    def test_a_stop_from_the_website_ends_this_job_alone(self):
+        """"Stop after this search" (Max, 28-Dec-2026): the search is sent,
+        the job ends, and the worker's own drain has not begun."""
+        beats, drains = [], []
+
+        def search(drain):
+            drains.append(drain)
+            beats[0][5].asked(True)
+            return LINES
+
+        log, held, stop, out = self.run_slot(
+            [lambda drain: [_task()], lambda drain: [_task(10)]],
+            search=search, beat=lambda *args: beats.append(args))
+
+        self.assertEqual(log, ['lease', 'search', ('submit', 9), 'close'])
+        self.assertEqual(held.snapshot(), [])
+        self.assertFalse(drains[0].is_set())
+        self.assertFalse(stop.is_set())
+        self.assertIn('[0] stop asked for on the website', out)
+        self.assertIn('[0] has finished working', out)
+
+    def test_keep_running_takes_the_stop_back(self):
+        beats = []
+
+        def search(drain):
+            beats[0][5].asked(True)
+            beats[0][5].asked(False)
+            return LINES
+
+        log, held, stop, out = self.run_slot(
+            [lambda drain: [_task()]], search=search,
+            beat=lambda *args: beats.append(args))
+
+        self.assertEqual(log[:4], ['lease', 'search', ('submit', 9), 'lease'])
+        self.assertIn('[0] keeps running', out)
 
     def test_a_drained_slot_takes_no_task(self):
         log, held, stop, out = self.run_slot([lambda drain: [_task()]],

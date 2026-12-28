@@ -109,6 +109,82 @@ class GoCommandTests(SimpleTestCase):
         self.assertIn('exit code 3', str(caught.exception))
 
 
+class TrailTests(SimpleTestCase):
+    """The eval and the best move at 8M nodes and at every doubling."""
+
+    def trail(self, budget, body, fen=START_FEN):
+        engine = _engine('readyok\n' + body + 'bestmove e2e4\n')
+        engine.analyse(fen, budget, 2)
+        return engine.trail
+
+    BODY = (_info(10, 1, ('cp', 30), 5_000_000, 'e2e4')
+            + _info(10, 2, ('cp', 90), 5_000_000, 'd2d4')
+            + _info(11, 1, ('cp', 75), 7_000_000, 'g1f3', bound='lowerbound')
+            + _info(11, 1, ('cp', 60), 9_000_000, 'g1f3')
+            + _info(12, 1, ('mate', 7), 40_000_000, 'g1f3')
+            + _info(13, 1, ('mate', 6), 64_000_500, 'g1f3'))
+
+    def test_each_point_has_the_last_exact_first_line_before_it(self):
+        self.assertEqual(self.trail(64_000_000, self.BODY), [
+            [8, 'cp', 30, 'e2e4'], [16, 'cp', 60, 'g1f3'],
+            [32, 'cp', 60, 'g1f3']])
+
+    def test_the_values_are_from_whites_side(self):
+        black = START_FEN.replace(' w ', ' b ')
+        self.assertEqual(self.trail(256_000_000, self.BODY, black)[-1],
+                         [64, 'mate', -7, 'g1f3'])
+
+    def test_a_short_search_has_none_and_the_next_one_starts_empty(self):
+        self.assertEqual(self.trail(8_000_000, self.BODY), [])
+
+
+class QuickLookTests(SimpleTestCase):
+    """The replies a search with Black to move did not list."""
+
+    FEN = START_FEN.replace(' w ', ' b ')
+    PERFT = 'a7a6: 1\nb7b6: 1\nc7c6: 1\nd7d6: 1\n\nNodes searched: 4\n\n'
+
+    def look(self, body, **kwargs):
+        engine = _engine(body)
+        engine._stop_requested = False
+        engine.last_nodes, engine.trail, engine._budget = 5, ['kept'], 7
+        out = engine.look(self.FEN, 10_000, **kwargs)
+        self.assertEqual((engine.last_nodes, engine.trail, engine._budget),
+                         (5, ['kept'], 7))
+        return engine, out
+
+    def test_whole_mates_are_sent_from_whites_side(self):
+        engine, (looked, found) = self.look(
+            self.PERFT
+            + _info(5, 1, ('mate', 2), 900, 'e2e4 e7e5 d1h5') + 'bestmove e2e4\n'
+            + _info(5, 1, ('mate', 3), 900, 'e2e4') + 'bestmove e2e4\n'
+            + _info(9, 1, ('cp', 700), 10_000, 'e2e4') + 'bestmove e2e4\n',
+            skip={'d7d6'})
+        self.assertEqual(looked, 3)
+        # The second mate is cut short: nobody could check it.
+        self.assertEqual(found, [{
+            'move': 'a7a6', 'pv': ['a7a6', 'e2e4', 'e7e5', 'd1h5'],
+            'mate': 2, 'eval_cp': 9_998, 'raw': '', 'look': True}])
+        self.assertIn(f'position fen {self.FEN} moves c7c6', engine.p.sent())
+        self.assertNotIn(f'position fen {self.FEN} moves d7d6',
+                         engine.p.sent())
+        self.assertNotIn('ucinewgame', engine.p.sent())
+
+    def test_a_win_for_black_is_counted_from_the_position(self):
+        _, (looked, found) = self.look(
+            _info(5, 1, ('mate', -1), 900, 'e2e4 e7e5') + 'bestmove e2e4\n',
+            moves=['a7a6'])
+        self.assertEqual((looked, found[0]['mate'], found[0]['eval_cp']),
+                         (1, -2, -9_998))
+
+    def test_a_stop_ends_it(self):
+        engine = _engine('')
+        engine._stop_requested = True
+        engine.trail, engine._budget = [], 0
+        self.assertEqual(engine.look(self.FEN, 10_000, moves=['a7a6']),
+                         (0, []))
+
+
 class IterationFilterTests(SimpleTestCase):
     """The exact lines of the last group, from line 1 to the first bound."""
 

@@ -29,6 +29,8 @@ pub mod roots;
 pub mod site;
 pub mod time;
 pub mod worker;
+pub mod trails;
+pub mod worker_stop;
 
 use crate::metrics::{Family, Histogram};
 use crate::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
@@ -269,6 +271,10 @@ pub struct ApiState {
     /// `my-queue`'s places in the visitor queue (`av2_queue::eta`): one merge
     /// of the service order per 20 s at most, shared by every call.
     pub places: Arc<av2_queue::eta::PlacesCache>,
+    /// Workers their owners stopped from the site (`worker_stop.rs`).
+    pub stops: worker_stop::Stops,
+    /// The trails of the searches (`trails.rs`): `None` keeps none.
+    pub trails: Option<trails::Trails>,
     /// The line sweeps (`line_sweep.rs`): `None` keeps their door closed.
     pub sweeps: Option<Arc<line_sweep::Sweeper>>,
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
@@ -276,6 +282,9 @@ pub struct ApiState {
     pub provari: Option<Arc<proof::ProvariDoor>>,
     /// The searches that list every legal move (`AV2_ALL_LINES`, off).
     pub all_lines: AllLines,
+    /// Nodes of the quick look at every reply a search with Black to move
+    /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
+    pub look_nodes: u32,
 }
 
 /// Which open positions are searched with a line for every legal move, so
@@ -332,6 +341,8 @@ impl ApiState {
             landings: Arc::new(landing::RecordOnly::new(1024)),
             drain: Default::default(),
             sweeps: None,
+            trails: None,
+            stops: Default::default(),
             queue,
             projection: Arc::new(NoProjection),
             map: None,
@@ -351,6 +362,7 @@ impl ApiState {
             places: Default::default(),
             provari: None,
             all_lines: AllLines::default(),
+            look_nodes: 0,
         }
     }
 

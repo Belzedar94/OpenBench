@@ -37,6 +37,10 @@ pub const FULL_LEADERBOARD_ROWS: usize = 500;
 pub const WORKER_ROWS: usize = 10;
 /// `contributors.FLEET_CACHE_SECONDS`.
 pub const FLEET_CACHE_SECONDS: i64 = 60;
+/// How old the totals behind an account's page may be: they read every
+/// analysis of the last day, 1 to 9 seconds, and the contributors page, kept
+/// ready every two minutes, measures them for the others.
+const FLEET_PAGE_SECONDS: i64 = 300;
 /// `contributors.MILESTONES`, highest first.
 pub const CLUBS: [(u64, &str); 6] = [
     (100_000_000_000_000, "100T club"),
@@ -856,7 +860,7 @@ impl MetaReader {
     /// `contributors.fleet(now)`: the shared snapshot, measured again when
     /// it is `FLEET_CACHE_SECONDS` old (or from the future of `now_ms`).
     pub fn fleet(&self, now_ms: i64) -> Result<Arc<Fleet>> {
-        self.with(|c| self.fleet_snapshot(c, now_ms))
+        self.with(|c| self.fleet_within(c, now_ms, FLEET_CACHE_SECONDS))
     }
 
     /// `contributors.measure_fleet(now)`, uncached.
@@ -865,9 +869,13 @@ impl MetaReader {
     }
 
     fn fleet_snapshot(&self, c: &Connection, now_ms: i64) -> Result<Arc<Fleet>> {
+        self.fleet_within(c, now_ms, FLEET_PAGE_SECONDS)
+    }
+
+    fn fleet_within(&self, c: &Connection, now_ms: i64, seconds: i64) -> Result<Arc<Fleet>> {
         if let Some(f) = self.fleet_cache.lock().unwrap().as_ref()
             && now_ms >= f.measured_at
-            && now_ms < f.measured_at + FLEET_CACHE_SECONDS * 1000
+            && now_ms < f.measured_at + seconds * 1000
         {
             return Ok(f.clone());
         }

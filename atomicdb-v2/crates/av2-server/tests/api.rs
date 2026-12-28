@@ -547,6 +547,30 @@ fn a_black_search_lists_every_reply() {
     assert_eq!(status, 200, "{v}");
 }
 
+/// `AV2_LOOK_NODES` (Max, 28-Dec-2026): only a search with Black to move is
+/// asked to look at the other replies, and never when it is off.
+#[test]
+fn a_black_search_is_asked_for_a_quick_look() {
+    let white = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let black = "r1bqk2r/ppp2ppp/2n5/3pp3/1b1P4/2N5/PPP2PPP/R1BQKB1R b KQkq - 0 1";
+    for (nodes, asked) in [(0, None), (10_000, Some(10_000))] {
+        let s = server_with(false, |st, _| st.look_nodes = nodes);
+        let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+        let mut call = |door: &str, extra: &[(&str, &str)]| {
+            let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+            f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()
+        };
+        for (machine, fen, look) in [("m1", white, None), ("m2", black, asked)] {
+            assert_eq!(call("request", &[("fen", fen)])["status"], "queued");
+            let v = call("lease", &[("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine)]);
+            assert_eq!(v["tasks"][0]["fen"].as_str(), Some(fen), "{v}");
+            assert_eq!(v["tasks"][0].get("look").and_then(|l| l.as_i64()), look, "{v}");
+        }
+    }
+}
+
 /// `AV2_SHOWN_EVALS` (jean_heibig, 24-Dec-2026): answers show the evals of
 /// `av2-shown`'s file, and the store keeps its own, so taking the setting
 /// away is the whole way back.

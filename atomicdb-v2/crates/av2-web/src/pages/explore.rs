@@ -87,6 +87,23 @@ pub fn row_wdl(r: &ChildRow, win: Status) -> Option<Wdl> {
     }
 }
 
+/// The classes of the move table (Max, 28-Dec-2026): the state column goes
+/// when no row has a state, and the bars go when they say nothing, because
+/// all of them are the same length.
+fn table_class(rows: &[ChildRow], win: Status, off_tree: bool) -> &'static str {
+    let no_state =
+        !off_tree && rows.iter().all(|r| r.status == Status::Unknown && !r.unexplored && r.pending.is_none() && r.claim_mark.is_none());
+    let bars: Vec<u32> = rows.iter().filter_map(|r| row_wdl(r, win)).map(|w| w.w + w.d / 2).collect();
+    let (low, high) = (bars.iter().min(), bars.iter().max());
+    let same = bars.len() > 1 && high.zip(low).is_some_and(|(h, l)| h - l <= 3);
+    match (no_state, same) {
+        (true, true) => "table-scroll movecols no-state same-bars",
+        (true, false) => "table-scroll movecols no-state",
+        (false, true) => "table-scroll movecols same-bars",
+        (false, false) => "table-scroll movecols",
+    }
+}
+
 fn wdl_view(w: Wdl, stm: &'static str) -> impl IntoView {
     let class = if w.proven { "wdl" } else { "wdl wdl-est" };
     view! {
@@ -1000,6 +1017,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     // bmanbj: "sort by entropy" from the side to move: the attacker wants
     // the cheapest proof first, the defender the hardest (no estimate first).
     let entropy_sort = if e.entropy_attacker == Some(false) { "desc" } else { "asc" };
+    let table_class = table_class(&e.rows, win, !offtree.is_empty());
     let rows_view = if terminal {
         view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
@@ -1072,7 +1090,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             <div>
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
-                <div class="table-scroll movecols">
+                <div class=table_class>
                     <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
                         <tbody>
                             <tr>
@@ -1397,6 +1415,21 @@ mod lost_to_move_tests {
         assert!(!html.contains("msadd") && html.contains("Search 128M"), "signed out: {html}");
         let html = render_for(view("w", vec![]), &[], Some(&signed_in())).body;
         assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
+    }
+
+    /// Max, 28-Dec-2026: no empty state column, no bars that are all alike.
+    #[test]
+    fn the_move_table_drops_what_says_nothing() {
+        let row = |cp: i32| ChildRow { score: Some(cp), ..Default::default() };
+        let class = |rows: &[ChildRow], off| table_class(rows, Status::WhiteWin, off);
+        let won = [row(1900), row(1500), row(1100)];
+        assert_eq!(class(&won, false), "table-scroll movecols no-state same-bars");
+        assert_eq!(class(&won, true), "table-scroll movecols same-bars", "a move out of the tree has a state");
+        assert_eq!(class(&[row(700), row(300)], false), "table-scroll movecols no-state");
+        assert_eq!(class(&[row(700)], false), "table-scroll movecols no-state", "one bar has nothing to be like");
+        let solved = ChildRow { status: Status::WhiteWin, ..row(1900) };
+        assert_eq!(class(&[solved, row(300)], false), "table-scroll movecols");
+        assert_eq!(class(&[ChildRow { unexplored: true, ..row(700) }, row(300)], false), "table-scroll movecols");
     }
 
     fn lost(unexplored: u32) -> ExplorerView {

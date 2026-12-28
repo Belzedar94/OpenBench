@@ -8,6 +8,7 @@
 window.atomicdbLineSweep = function () {
   const URL_OF = key => '/atomicdb/line-sweep/' + key + '/';
   const KEPT = 'atomicdb.linesweep';
+  const OPEN = 'atomicdb.linesweep.open';
   const list = document.getElementById('sweeps');
   const button = document.getElementById('sweepbtn');
   const gen = window.__av2Gen;
@@ -50,19 +51,38 @@ window.atomicdbLineSweep = function () {
   function state(s) {
     if (s.state === 'finished') { return 'Finished: nothing is missing any more'; }
     if (s.state === 'solved') { return 'Finished: the position is solved'; }
-    if (s.state === 'stopped') { return s.open ? 'Stopped. What it asked for stays in your queue' : 'Stopped'; }
+    if (s.state === 'stopped') { return s.waiting ? 'Stopped. ' + many(s.waiting, 'request still waits', 'requests still wait') + ' in your queue' : 'Stopped'; }
     if (s.state === 'cap') { return 'Finished: every request was used'; }
     if (s.queue_full) { return 'Your queue is full. It goes on when there is room'; }
     if (s.asked >= s.cap) { return 'Every request is out. Waiting for the last results'; }
     if (s.open) { return 'Running. It asks for more as results come in'; }
     return 'Running';
   }
+  // What it did: the eval before and after, and the new main line.
+  function result(s) {
+    if (s.ended === null || s.state === 'solved') { return null; }
+    const said = [];
+    if (s.eval_before !== null && s.eval_after !== null) {
+      said.push(el('span', {}, s.eval_before === s.eval_after ? ['Eval still ', el('strong', {}, pawns(s.eval_after))]
+        : ['Eval ', pawns(s.eval_before), ' \u2192 ', el('strong', {}, pawns(s.eval_after))]));
+      said.push(el('span', {}, s.new_line ? ['New main line: ', el('a', {href: s.new_line.url}, s.new_line.text || 'open it')]
+        : 'Same main line'));
+    }
+    return said.length ? el('p', {class: 'sweep-nums'}, said) : null;
+  }
   function card(s, after) {
     const running = s.ended === null;
-    const stop = running ? el('button', {type: 'button', class: 'reqbtn', click: function (event) {
-      event.target.disabled = true;
-      ask(URL_OF(s.key), {action: 'stop', sweep: s.id}).then(after, after);
-    }}, 'Stop') : null;
+    // Two buttons (Max and seaside_cliff, 28-Dec-2026): "Stop" leaves what it
+    // asked for in the queue, "Clear" takes it out.
+    const act = (action, text, title) => el('button', {type: 'button', class: 'reqbtn', title: title, click: function (event) {
+      event.target.parentNode.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      if (action === 'clear') { event.target.textContent = 'Clearing\u2026'; }
+      ask(URL_OF(s.key), {action: action, sweep: s.id}).then(after, after);
+    }}, text);
+    const buttons = el('span', {class: 'sweep-buttons'}, [
+      running ? act('stop', 'Stop', 'Ask for nothing more. What waits in your queue stays there') : null,
+      s.waiting ? act('clear', (running ? 'Stop and clear ' : 'Clear ') + number(s.waiting),
+        'Take the ' + many(s.waiting, 'request', 'requests') + ' of this sweep that nobody has started out of your queue') : null]);
     const at = document.getElementById('sweepbox');
     const link = at && at.dataset.key === s.key ? null
       : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, s.line || 'Start position');
@@ -76,8 +96,11 @@ window.atomicdbLineSweep = function () {
         count(s.asked, ' of ' + many(s.cap, 'request', 'requests') + ' used'),
         count(s.done, ' done'),
         count(s.solved, ' solved'),
-        count(s.open, ' to go')]),
-      el('p', {class: 'sweep-foot'}, [el('span', {class: 'dim'}, state(s)), stop]),
+        count(running ? s.open : s.waiting, running ? ' to go' : ' waiting'),
+        s.missing ? el('span', {title: 'Searches missing on this line that the sweep has not asked for'},
+          [el('strong', {}, number(s.missing) + (s.more ? '+' : '')), ' more to ask for']) : null]),
+      result(s),
+      el('p', {class: 'sweep-foot'}, [el('span', {class: 'dim'}, state(s)), buttons]),
     ]);
   }
 
@@ -98,7 +121,7 @@ window.atomicdbLineSweep = function () {
           list.append(el('details', {class: 'sweep-old', open: open},
             [el('summary', {}, 'Earlier \u00b7 ' + old.length)].concat(old.map(s => card(s, show)))));
         }
-        if (now.length) { setTimeout(show, 15000); }
+        if (now.length) { setTimeout(show, 5000); }
       }).catch(() => setTimeout(show, 60000));
     };
     show();
@@ -111,6 +134,20 @@ window.atomicdbLineSweep = function () {
   const key = box.dataset.key;
   let timer = 0;
   let looks = 0;
+  // Once opened the panel stays open, here and further down the same line,
+  // until it is closed by hand (seaside_cliff, 28-Dec-2026).
+  const route = () => new URLSearchParams(location.search).get('play') || '';
+  function staysOpen() {
+    let at = null;
+    try { at = JSON.parse(localStorage.getItem(OPEN)); } catch (e) { return false; }
+    return !!at && (at.key === key || !at.route || (route() + ',').startsWith(at.route + ','));
+  }
+  function remember(open) {
+    try {
+      if (!open) { localStorage.removeItem(OPEN); return; }
+      localStorage.setItem(OPEN, JSON.stringify({key: key, route: route()}));
+    } catch (e) { /* a private window keeps nothing */ }
+  }
   function kept() {
     try { return JSON.parse(localStorage.getItem(KEPT)) || {}; } catch (e) { return {}; }
   }
@@ -124,6 +161,27 @@ window.atomicdbLineSweep = function () {
     const cap = el('input', {type: 'number', id: 'sweepcap', min: '1', max: max, step: '1',
       autocomplete: 'off', value: Math.min(was.cap || 200, max), input: soon});
     const says = el('p', {class: 'sweep-says', role: 'status'}, 'Looking\u2026');
+    // A few limits with what each asks for, so nobody has to guess one.
+    const picks = el('div', {class: 'sweep-picks', role: 'group', 'aria-label': 'Limits to pick', hidden: true});
+    const same = b => b.setAttribute('aria-pressed', String(Number(limit.value.replace(',', '.')) * 100 === Number(b.dataset.cp) && !!limit.value.trim()));
+    let tries = 0;
+    function offer() {
+      ask(URL_OF(key) + '?limits=1').then(function (r) {
+        if (!here() || !picks.isConnected) { return; }
+        // None: the look ended before the first limit. The next one gets further.
+        const none = r.data.status === 'ok' && !(r.data.limits || []).length && tries < 4;
+        if ((none || r.data.status === 'busy') && ++tries < 6) { setTimeout(offer, 2500); return; }
+        (r.data.limits || []).forEach(function (l) {
+          const text = '+' + l.limit_cp / 100;
+          picks.append(el('button', {type: 'button', class: 'reqbtn', 'data-cp': l.limit_cp, click: function () {
+            limit.value = String(l.limit_cp / 100);
+            soon();
+          }}, [el('strong', {}, text), ' ' + many(l.requests, 'search', 'searches')]));
+        });
+        picks.hidden = !picks.children.length;
+        [...picks.children].forEach(same);
+      }).catch(() => {});
+    }
     const go = el('button', {type: 'button', class: 'reqbtn main', disabled: true, click: start}, 'Start sweep');
     function look() {
       const mine = ++looks;
@@ -132,6 +190,7 @@ window.atomicdbLineSweep = function () {
         if (mine !== looks || !here()) { return; }
         if (r.data.status === 'busy') { timer = setTimeout(look, 2000); return; }
         if (r.data.status !== 'ok') { says.textContent = word(r); return; }
+        if (!tries++) { offer(); }
         const d = r.data;
         const n = Math.min(Number(cap.value), d.max_cap);
         const more = d.complete ? '' : 'More than ';
@@ -153,6 +212,7 @@ window.atomicdbLineSweep = function () {
     function soon() {
       looks++;
       go.disabled = true;
+      [...picks.children].forEach(same);
       clearTimeout(timer);
       timer = setTimeout(look, 400);
     }
@@ -161,8 +221,7 @@ window.atomicdbLineSweep = function () {
       try {
         localStorage.setItem(KEPT, JSON.stringify({limit: limit.value.trim(), cap: Number(cap.value)}));
       } catch (e) { /* a private window keeps nothing */ }
-      const route = new URLSearchParams(location.search).get('play') || '';
-      ask(URL_OF(key), {action: 'start', limit: limit.value, cap: cap.value, route: route})
+      ask(URL_OF(key), {action: 'start', limit: limit.value, cap: cap.value, route: route()})
         .then(r => { if (r.data.status === 'started') { fill(); } else { says.textContent = word(r); } })
         .catch(() => { says.textContent = 'Network error, try again'; });
     }
@@ -172,6 +231,7 @@ window.atomicdbLineSweep = function () {
         'Follows the best line from here and asks for every Black reply nobody has searched. It goes on as results come in.'),
       el('div', {class: 'sweep-form'}, [
         el('label', {for: 'sweeplimit'}, ['Also follow Black replies with an eval below', limit]),
+        picks,
         el('label', {for: 'sweepcap'}, ['Most requests', cap])]),
       says,
       el('p', {class: 'sweep-foot'}, go),
@@ -187,18 +247,34 @@ window.atomicdbLineSweep = function () {
       box.replaceChildren();
       if (running) {
         box.append(card(running, fill));
-        timer = setTimeout(fill, 10000);
+        timer = setTimeout(fill, 5000);
         return;
       }
       form(r.data.max_cap, r.data.sweeps[0]).forEach(x => box.append(x));
       if (last) { box.append(card(last, fill)); }
-    }).catch(() => box.replaceChildren(el('p', {}, 'Network error, try again')));
+    }).catch(function () {
+      if (!here() || box.hidden) { return; }
+      box.replaceChildren(el('p', {}, 'Network error, trying again'));
+      timer = setTimeout(fill, 15000);
+    });
+  }
+  function show(open) {
+    box.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    clearTimeout(timer);
+    looks++;
   }
   button.addEventListener('click', function () {
-    box.hidden = !box.hidden;
-    button.setAttribute('aria-expanded', String(!box.hidden));
-    if (box.hidden) { clearTimeout(timer); looks++; return; }
-    fill();
+    show(box.hidden);
+    remember(!box.hidden);
+    if (!box.hidden) { fill(); }
   });
+  // explore-nav.js sets the address of the new page after this has run.
+  setTimeout(function () {
+    if (!here() || !box.hidden || !staysOpen()) { return; }
+    show(true);
+    // Somebody stepping through moves asks for nothing on the way.
+    timer = setTimeout(fill, 500);
+  }, 0);
 };
 window.atomicdbLineSweep();

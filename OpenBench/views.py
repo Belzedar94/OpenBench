@@ -224,6 +224,10 @@ def login(request):
 
 def logout(request):
 
+    # Loading an address signs nobody out: a link opens a page with a button
+    if request.method != 'POST':
+        return render(request, 'logout.html', { 'next' : safe_next(request, '') }, always_allow=True)
+
     destination = safe_next(request)
     django.contrib.auth.logout(request)
     return redirect(request, destination, status='Logged out')

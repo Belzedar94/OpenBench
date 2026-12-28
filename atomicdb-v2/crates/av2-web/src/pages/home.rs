@@ -4,7 +4,7 @@
 
 use super::Page;
 use super::milestones::mini_board;
-use crate::format::{human, proof_number, thousands};
+use crate::format::{human, pawns_white, proof_number, thousands};
 use crate::pages::shell::{Meta, START_EXPLORE_URL};
 use crate::read::*;
 use leptos::prelude::*;
@@ -52,6 +52,42 @@ fn shares(rows: &[Share]) -> String {
     rows.iter().map(|r| format!("{} {:.1}% ({})", r.source, r.pct, r.count)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
+/// One press shows today's opening on the big board, the next one brings the
+/// best opening back.
+const TODAY_JS: &str = r##"(function () {
+  var b = document.querySelector(".home-today");
+  if (!b) return;
+  b.addEventListener("click", function () {
+    var on = b.getAttribute("aria-pressed") !== "true";
+    b.setAttribute("aria-pressed", String(on));
+    document.querySelectorAll(".home-best").forEach(function (a, i) { a.hidden = (i === 1) !== on; });
+  });
+})();"##;
+
+fn best_board(o: &MainOpening, hidden: bool) -> impl IntoView + use<> {
+    let href = format!("/atomicdb/explore/{}/{}", o.key, play_query(&o.play));
+    view! { <a class="home-best" href=href aria-label=o.name.clone() hidden=hidden>{mini_board(&o.fen)}</a> }
+}
+
+/// Today's line under the big board (Max, 28-Dec-2026).
+fn today(t: &TodayNews) -> impl IntoView + use<> {
+    let o = &t.opening;
+    let words = match (o.status, o.value) {
+        (Status::Unknown, Some(v)) => format!("{} \u{2192} {}", pawns_white(t.before), pawns_white(v)),
+        (s, _) => match t.mate {
+            Some(m) => format!("{} \u{b7} {}", crate::format::result_words(s.v1()), crate::format::verdict_mate(m)),
+            None => crate::format::result_words(s.v1()).to_string(),
+        },
+    };
+    let what = if o.status == Status::Unknown { "Today: " } else { "Solved today: " };
+    view! {
+        <button type="button" class="home-today" aria-pressed="false" title=format!("{}. Press to see it on the board", o.line)>
+            <span class="dim">{what}</span><strong>{o.name.clone()}</strong>" "{words}
+        </button>
+        <script inner_html=TODAY_JS></script>
+    }
+}
+
 pub fn render(h: HomeView) -> Page {
     let at = h.counters_at.clone().unwrap_or_default();
     let body = super::html(move || {
@@ -60,7 +96,10 @@ pub fn render(h: HomeView) -> Page {
             let others = h.main_lines.iter().skip(1).take(OTHERS).map(main_opening).collect_view();
             view! {
                 <div class="home-top">
-                    <a class="home-best" href=format!("/atomicdb/explore/{}/{}", o.key, play_query(&o.play)) aria-label=o.name.clone()>{mini_board(&o.fen)}</a>
+                    <div>
+                        {best_board(&o, false)}
+                        {h.today.as_ref().filter(|t| !t.opening.fen.is_empty()).map(|t| view! { {best_board(&t.opening, true)}{today(t)} })}
+                    </div>
                     <div>
                         <p class="home-number"><strong>{o.name.clone()}" "{opening_value(&o)}</strong>
                             <span class="dim">{format!("White's best opening so far: {}", o.line)}</span></p>
@@ -95,6 +134,19 @@ pub fn render(h: HomeView) -> Page {
                 <section class="home-solved">
                     <h2>"Solved openings "<a href="/atomicdb/milestones/">{format!("all {n_solved} of {n_named}")}</a></h2>
                     <ul class="solved-cards">{h.solved_openings.iter().map(|r| super::milestones::card(r, false)).collect_view()}</ul>
+                </section>
+            }
+        });
+        // math_god, 28-Dec-2026: a short list below the boards.
+        let top = (!h.top.is_empty()).then(|| {
+            let rows = h.top.iter().map(|r| {
+                let href = format!("/atomicdb/user/{}/", crate::format::query_value(&r.user));
+                view! { <li><a href=href>{r.user.clone()}</a><span>{human(r.nodes)}</span></li> }
+            });
+            view! {
+                <section class="home-people">
+                    <h2>"Most nodes in 24 hours "<a href="/atomicdb/contributors/">"all contributors"</a></h2>
+                    <ol>{rows.collect_view()}</ol>
                 </section>
             }
         });
@@ -137,6 +189,7 @@ pub fn render(h: HomeView) -> Page {
         view! {
             {hero}
             {solved_openings}
+            {top}
             {tiles}
             {more}
         }

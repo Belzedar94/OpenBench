@@ -85,6 +85,12 @@ fn telemetry(f: &Form) -> Telemetry {
     }
 }
 
+/// Whether this worker's owner stopped it (`worker_stop.rs`).
+fn told_to_stop(st: &ApiState, f: &Form, user: &Account) -> bool {
+    let age = f.get("age").and_then(|a| a.parse::<u32>().ok()).map(|s| i64::from(s) * 1000);
+    st.stops.told(&user.username, &machine_of(f, user), age, st.now())
+}
+
 fn queue_input(st: &ApiState, input: Input) -> Result<(Output, u64), Resp> {
     let ack = st.write(PipelineInput::Queue(Box::new(input)))?;
     match ack.output {
@@ -131,6 +137,10 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         // D8: nothing leased, no WorkerPing written (contract section 10).
         return Resp::error(400, "upgrade-required");
     }
+    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
+    if told_to_stop(st, &f, &user) {
+        return empty();
+    }
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
@@ -146,14 +156,14 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         Ok((o, _)) => o,
         Err(r) => return r,
     };
-    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
     match out {
         Output::Lease(LeaseOut::Task { grant }) => {
-            let (fen, searchmoves, multipv) = st.reader.read(|v| {
+            let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
                 let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
                 let fen = v.fen(id).unwrap_or_default();
                 let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
-                (fen, live_moves(v, id), multipv)
+                let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
+                (fen, live_moves(v, id), multipv, look)
             });
             let mut task = vec![
                 ("id", Json::Int(grant.id as i64)),
@@ -174,6 +184,11 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
             // v1's exact keys.
             if grant.improve {
                 task.push(("improve", Json::Bool(true)));
+            }
+            // A quick look at the replies the search does not list; workers
+            // before build 2026122802 ignore the word.
+            if look && st.look_nodes > 0 {
+                task.push(("look", Json::Int(i64::from(st.look_nodes))));
             }
             let task = obj(task);
             Resp::json(200, &obj(vec![("tasks", Json::Arr(vec![task]))]))
@@ -228,14 +243,18 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         nps,
     });
     match queue_input(st, input) {
-        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => Resp::json(
-            200,
-            &obj(vec![
+        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => {
+            let mut out = vec![
                 ("ok", Json::Bool(true)),
                 ("machine", Json::str(machine)),
                 ("current_task_id", current.map(|c| Json::Int(c as i64)).unwrap_or(Json::Null)),
-            ]),
-        ),
+            ];
+            // Only when it is so: every other answer keeps v1's exact keys.
+            if told_to_stop(st, &f, &user) {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
         Ok((Output::Heartbeat(HeartbeatOut::StaleLease), _)) => Resp::error(409, "stale-lease"),
         Ok((other, _)) => unexpected(other),
         Err(r) => r,
@@ -291,6 +310,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let Ok(tb_wdl) = parse_tb_wdl(f.get("tb_wdl")) else { return malformed("invalid tb_wdl") };
     let tb_dtz = parse_tb_dtz(f.get("tb_dtz"));
     let engine_sha = sha_field(f.str("engine_sha"));
+    let kept_sha = engine_sha.clone();
     let input = SubmitReq {
         now: st.now(),
         account: user.username.clone(),
@@ -333,6 +353,9 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
         Output::Submit(SubmitOut::Accepted { claim }) => {
             let job = claim.task;
             let fen = st.reader.read(|v| v.fen(PosId(claim.pos)).unwrap_or_default());
+            if let Some(t) = &st.trails {
+                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, f.str("trail"), f.str("looked"));
+            }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
             Resp::json(

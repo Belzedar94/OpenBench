@@ -300,7 +300,7 @@ pub fn query_value(s: &str) -> String {
 const WDL_MIDPOINT_CP: f64 = 400.0;
 const WDL_SCALE_CP: f64 = 150.0;
 
-fn win_per_mille(cp: f64) -> f64 {
+pub(crate) fn win_per_mille(cp: f64) -> f64 {
     let e = (WDL_MIDPOINT_CP - cp) / WDL_SCALE_CP;
     if e > 50.0 {
         0.0

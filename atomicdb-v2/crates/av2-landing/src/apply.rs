@@ -103,6 +103,12 @@ pub fn line_depth(line: &Value) -> Option<u64> {
     showcase::info_fields(m.get("raw")).get("depth").and_then(Value::as_u64)
 }
 
+/// A mate from a worker's quick look at a reply its search did not list
+/// (Max, 28-Dec-2026).
+pub fn is_look(line: &Value) -> bool {
+    line.get("look").and_then(Value::as_bool) == Some(true)
+}
+
 /// The write depth threshold: a line searched to less than `min_depth` plies
 /// (a MultiPV side line of a search the mate stop cut short) writes no value
 /// of its own.  A line that ends in mate always counts, however shallow: it
@@ -252,7 +258,11 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     // for the eval and do not take the showcase.  A pass with nothing but
     // shallow lines is no search of the position: it adds no nodes, so it
     // cannot make a value it did not write (a claim) count as searched.
-    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_shallow(l, env.min_line_depth)).collect();
+    //
+    // The mates of a quick look (`look`: replies the search did not list,
+    // each looked at with a few nodes) are no lines of the search either:
+    // they close their reply when they check, and do nothing else.
+    let shallow_lines: Vec<bool> = lines.iter().map(|l| is_look(l) || is_shallow(l, env.min_line_depth)).collect();
     let deep_lines: Vec<Value> = lines.iter().zip(&shallow_lines).filter(|(_, s)| !**s).map(|(l, _)| l.clone()).collect();
     let only_shallow = !lines.is_empty() && deep_lines.is_empty();
 
@@ -329,8 +339,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         Some(Value::Array(a)) => a,
         _ => Vec::new(),
     };
+    let searched: Vec<Value> = lines.iter().filter(|l| !is_look(l)).cloned().collect();
     let summary = showcase::pass_summary(
-        &lines,
+        &searched,
         p.nodes,
         best.as_ref().map(|b| &b.1),
         best.as_ref().map(|b| b.2.as_str()),

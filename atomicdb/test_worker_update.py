@@ -343,7 +343,9 @@ class WorkerAutoUpdateTests(SimpleTestCase):
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0],
                          'https://example.invalid/atomicdb/api/heartbeat')
-        self.assertEqual(post.call_args.kwargs['data'], {
+        data = dict(post.call_args.kwargs['data'])
+        self.assertGreaterEqual(data.pop('age'), 0)
+        self.assertEqual(data, {
             'machine': 'm1',
             'worker_build': atomicdb_worker.ATOMICDB_WORKER_BUILD,
             'task_id': 3016,
