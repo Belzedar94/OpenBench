@@ -3,12 +3,17 @@
 //! the live writer.
 //!
 //! ```text
-//! av2-old-net-look --db DIR --shown FILE --new FILE [--by 120] [--plies 12] [--active FILE] < KEYS
+//! av2-old-net-look --db DIR --shown FILE --new FILE [--by 120] [--plies 12] [--active FILE]
+//!                  [--windows 50:50,100:100] < KEYS
 //! ```
 //!
 //! `--new`: `id budget` of what the new net searched, a line each.  Standard
 //! input: `key name`; for each the eval and the main line, today and then.
 //! `--active`: keys; how many of these positions change their best move.
+//! `--windows W:B,...` (math_god, 28-Dec-2026: a list that searches the main
+//! branches with the new net): every open position reached from the first key
+//! when White plays moves at most W cp worse than the best and Black replies
+//! at most B cp worse, and what the new net has not searched there.
 
 use av2_model::{Core, Fingerprint, GraphRead, Move, PosId};
 use av2_store::mapped::Maps;
@@ -17,8 +22,8 @@ use av2_store::shown::{Entry, Shown};
 use av2_store::view::View;
 use av2_tools::minimax::{Live, load_ready};
 use av2_tools::{Args, die};
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 #[derive(Default, Debug)]
 #[allow(dead_code)] // printed
@@ -101,6 +106,54 @@ fn line(v: &View, mut id: PosId, plies: usize, old: &OldNet, entry: &dyn Fn(PosI
     format!("{} ({n} plies, {who} net)", out.join(" "))
 }
 
+/// What a walk from `root` with this window meets.
+fn window(v: &View, root: PosId, old: &OldNet, entry: &dyn Fn(PosId) -> Option<Entry>, white: i32, black: i32, end: Instant) -> String {
+    let searched = |id: PosId| v.ext(id).is_some_and(|x| x.nodes_invested > 0);
+    let (mut seen, mut level, mut kids) = (HashSet::from([root]), vec![root], Vec::new());
+    // By who is to move: met; last searched by the old net; by nobody.
+    let (mut met, mut last_old, mut never) = ([0u64; 2], [0u64; 2], [0u64; 2]);
+    let (mut unnamed, mut plies, mut whole) = (0, 0, true);
+    while !level.is_empty() && whole {
+        let mut next = Vec::new();
+        for id in level {
+            if Instant::now() >= end {
+                whole = false;
+                break;
+            }
+            let c = v.stored(id);
+            let b = usize::from(c.black_to_move());
+            met[b] += 1;
+            if !searched(id) {
+                never[b] += 1;
+            } else if old.is_old(id.0, &c) {
+                last_old[b] += 1;
+            }
+            kids.clear();
+            v.children(id, &mut kids);
+            // Replies of Black that nobody searched and that have no number.
+            let open: Vec<(i32, PosId)> = kids
+                .iter()
+                .filter(|e| v.stored(e.child).is_open())
+                .filter_map(|e| {
+                    let known = at(v, e.child, entry(e.child)).0;
+                    unnamed += u64::from(b == 1 && known.is_none());
+                    Some((known?, e.child))
+                })
+                .collect();
+            let best = if b == 1 { open.iter().map(|x| x.0).min() } else { open.iter().map(|x| x.0).max() };
+            let Some(best) = best else { continue };
+            next.extend(open.iter().filter(|x| (x.0 - best).abs() <= [white, black][b] && seen.insert(x.1)).map(|x| x.1));
+        }
+        plies += 1;
+        level = next;
+    }
+    format!(
+        "window {white}:{black}{}: {} positions, {plies} plies; [White, Black] to move: all {met:?}, last searched by the old net {last_old:?}, by nobody {never:?}; replies with no number {unnamed}",
+        if whole { "" } else { " (not whole)" },
+        met[0] + met[1]
+    )
+}
+
 fn main() {
     let a = Args::parse();
     let t = Instant::now();
@@ -130,13 +183,22 @@ fn main() {
     println!("{} positions with moves; {}s", then.len(), t.elapsed().as_secs());
     let (now, new) = (|id: PosId| shown.get(id.0), |id: PosId| then.get(&(id.0 as u32)).copied());
     let plies = a.n("plies", 12) as usize;
+    let mut first = None;
     let cp = |x: Option<i32>| x.map_or("-".into(), |x| format!("{:+.2}", f64::from(x) / 100.0));
     for l in std::io::stdin().lines().map_while(Result::ok) {
         let (key, name) = l.split_once(' ').unwrap_or((l.as_str(), ""));
         let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) else { continue };
+        first.get_or_insert(id);
         let (x, y) = (at(&plain, id, now(id)), at(&v, id, new(id)));
         println!("{} -> {} {}{name}", cp(x.0), cp(y.0), if x.1 == y.1 { "" } else { "* " });
         println!("    today {}\n    then  {}", line(&plain, id, plies, &old, &now), line(&v, id, plies, &old, &new));
+    }
+    let windows = a.get("windows").unwrap_or_default().to_string();
+    for w in windows.split(',').filter_map(|w| w.split_once(':')) {
+        let (Some(root), Ok(white), Ok(black)) = (first, w.0.parse(), w.1.parse()) else { continue };
+        let end = || Instant::now() + Duration::from_secs(a.n("seconds", 60));
+        println!("today {}", window(&plain, root, &old, &now, white, black, end()));
+        println!("then  {}; {}s", window(&v, root, &old, &new, white, black, end()), t.elapsed().as_secs());
     }
     // Every open position with moves, by who is to move and by the eval today:
     // how many, how many with another best move, the mean change.
