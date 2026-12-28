@@ -5,7 +5,6 @@
 //! Not yet: the best-record chart (`_root_chart.html`, needs the progress
 //! snapshots) and the main line by day.
 
-use super::line_row::{BOARDS_JS, Line, line_row};
 use super::{Page, help, html};
 use crate::format::pawns_white;
 use crate::pages::shell::Meta;
@@ -84,38 +83,20 @@ fn graph(r: &RootRow) -> Option<String> {
     Some(path)
 }
 
-/// The moves of a named opening: the line people reach it by, or its own.
-pub(super) fn moves(r: &RootRow) -> String {
-    r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone())
-}
-
-/// A row of either list: the value at its end; the best, the worst and the
-/// last days below (Max, 28-Dec-2026).
-fn value_row(r: &RootRow, line: Line, tag: Option<AnyView>, votes: Option<AnyView>, marks: Option<AnyView>) -> AnyView {
-    let at = |words: &'static str, value: String, at: &Option<String>| {
-        view! { <span>{words}" "<strong>{value}</strong>{at.as_deref().map(|a| format!(" {}", day(a)))}</span> }
-    };
-    let graph = graph(r).map(|d| {
+/// The graph and the 7 days of a row, a column each (Max, 28-Dec-2026).
+fn week_cell(r: &RootRow) -> impl IntoView + use<> {
+    let line = graph(r).map(|d| {
         view! { <svg class="row-graph" viewBox=format!("0 0 {GRAPH_W} {GRAPH_H}") width=GRAPH_W height=GRAPH_H aria-hidden="true"><path d=d/></svg> }
     });
-    let week = week(r).map(|m| if m == 0 { "0.00".to_string() } else { pawns_white(m) });
-    let changes = r.changes.map(|c| format!("The value has changed {c} times"));
-    let css = match r.status {
-        Some(Status::WhiteWin) => "line-value line-result won",
-        Some(Status::BlackWin) => "line-value line-result lost",
-        Some(Status::Draw) => "line-value line-result draw",
-        _ => "line-value",
+    let (words, css) = match week(r) {
+        Some(0) => ("0.00".to_string(), "dim"),
+        Some(m) => (pawns_white(m), if m > 0 { "up" } else { "down" }),
+        None => ("\u{2014}".to_string(), "dim"),
     };
-    let side = view! { {votes}<span class=css>{solved_h(r.value, r.status, r.mate)}</span> };
-    let under = view! {
-        <p class="line-facts" title=changes>
-            {at("Best", solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
-            {at("Worst", solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
-            {(graph.is_some() || week.is_some()).then(|| view! { <span>{graph}{week.map(|w| view! { " 7 days "<strong>{w}</strong> })}</span> })}
-            {marks}
-        </p>
-    };
-    line_row(line, tag, Some(side.into_any()), under.into_any())
+    view! {
+        <td class="n">{line}</td>
+        <td class="n week-cell" title=r.changes.map(|c| format!("The value has changed {c} times"))><span class=css>{words}</span></td>
+    }
 }
 
 /// `Y-m-d H:i` of an ISO time (UTC).
@@ -162,12 +143,22 @@ fn day(iso: &str) -> String {
     iso.get(..10).unwrap_or_default().to_string()
 }
 
+/// The moves of a named opening: the line people reach it by, or its own.
+pub(super) fn moves(r: &RootRow) -> String {
+    r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone())
+}
+
 pub(super) fn url(r: &RootRow) -> String {
     if r.route.is_empty() || r.route.len() > PLAY_LINK_MAX_PLIES {
         format!("/atomicdb/explore/{}/", r.key)
     } else {
         format!("/atomicdb/explore/{}/?play={}", r.key, r.route.join(","))
     }
+}
+
+fn at_cell(v: String, at: &Option<String>) -> impl IntoView + use<> {
+    let at = at.as_deref().map(day);
+    view! { <td class="n">{v}{at.map(|a| view! { <div class="dim contrib-spec" style="white-space:normal">{a}</div> })}</td> }
 }
 
 /// Columns of the openings table (v1 `roots.SORTS`): the name and whether a
@@ -267,16 +258,17 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let line = Line {
-                    href: url(r),
-                    name: r.label.clone(),
-                    moves: if i == 0 { String::new() } else { r.line_san.clone() },
-                    fen: r.fen.clone(),
-                    lazy: true,
-                    reply: r.route.len() >= 2,
-                    ..Default::default()
-                };
-                value_row(r, line, None, None, None)
+                let indent = (r.route.len() >= 2).then_some("padding-left:1.6rem");
+                let label = if i == 0 { view! { <strong>{r.label.clone()}</strong> }.into_any() } else { r.label.clone().into_any() };
+                view! {
+                    <tr>
+                        <td style=indent><a href=url(r)>{label}</a></td>
+                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
+                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
+                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
+                        {week_cell(r)}
+                    </tr>
+                }
             })
             .collect_view();
         let main_line = match &v.main_line {
@@ -325,12 +317,23 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         let open_rows = openings
             .iter()
             .map(|r| {
+                let mut spec = moves(r);
+                if r.community {
+                    if !spec.is_empty() {
+                        spec.push_str(" \u{b7} ");
+                    }
+                    spec.push_str(&format!("community name \u{b7} named by {}", r.named_by.clone().unwrap_or_default()));
+                }
+                if !r.present {
+                    if !spec.is_empty() {
+                        spec.push_str(" \u{b7} ");
+                    }
+                    spec.push_str("not in the tree yet");
+                }
                 let votable = r.votes_up.is_some();
-                let marks = view! {
-                    {r.community.then(|| view! { <span>{format!("Named by {}", r.named_by.clone().unwrap_or_default())}</span> })}
-                    {(!r.present).then(|| view! { <span>"Not in the tree yet"</span> })}
-                    {votable.then(|| view! { <span class="namevote-flag" hidden=!r.under_review.unwrap_or(false)>"under review"</span> })}
-                };
+                let marks = votable.then(|| {
+                    view! { <div class="namevote-marks"><span class="namevote-flag" hidden=!r.under_review.unwrap_or(false)>"under review"</span></div> }
+                });
                 let vote = votable.then(|| {
                     let label = r.label.clone();
                     view! {
@@ -347,24 +350,24 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                         </form>
                     }
                 });
-                let line = Line {
-                    id: Some(format!("op-{}", r.key)),
-                    href: url(r),
-                    name: r.label.clone(),
-                    moves: moves(r),
-                    fen: r.fen.clone(),
-                    lazy: true,
-                    ..Default::default()
-                };
-                value_row(r, line, None, vote.map(|v| v.into_any()), Some(marks.into_any()))
+                view! {
+                    <tr id=format!("op-{}", r.key)>
+                        <td style="overflow-wrap:anywhere"><a href=url(r)>{r.label.clone()}</a><div class="dim contrib-spec">{spec}</div>{marks}</td>
+                        <td class="namevote-cell">{vote}</td>
+                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
+                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
+                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
+                        {week_cell(r)}
+                    </tr>
+                }
             })
             .collect_view();
         let h = head.clone();
         let th = move |i: usize, label: &'static str, title: Option<&'static str>| {
-            view! { <a href=format!("?sort={}#openings", h[i].0) title=title aria-current=(!h[i].1.is_empty()).then_some("true")>{label}{h[i].1}</a> }
+            view! { <a href=format!("?sort={}#openings", h[i].0) title=title>{label}</a>{h[i].1} }
         };
         view! {
-            <nav class="page-tabs roots-tabs" aria-label="Sections">
+            <nav class="page-tabs" aria-label="Sections">
                 <a href="#first-moves">"First moves"</a>
                 <a href="#main-line">"Main line"</a>
                 <a href="#openings">"Named openings"</a>
@@ -383,7 +386,12 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                     <p>"The graph shows the value over the last 30 days. The last column is the change in the last 7 days."</p>
                 })}
             </div>
-            <ul class="line-rows">{rows}</ul>
+            <div class="contrib-scroll">
+                <table class="lb-table"><tbody>
+                    <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n">"30 days"</th><th class="n">"7 days"</th></tr>
+                    {rows}
+                </tbody></table>
+            </div>
             </section>
             <section id="main-line">
             <div class="with-help">
@@ -416,18 +424,22 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
             </div>
             <input type="search" id="opening-filter" class="page-filter" placeholder="Find a name or a line" aria-label="Find a name or a line" hidden=true/>
             {vote_message.map(|m| view! { <p class="campaign-status" role="status">{m}</p> })}
-            <nav class="page-tabs" aria-label="Order">
-                {th(0, "Name", None)}
-                {th(1, "Votes", Some("Most thumbs down first"))}
-                {th(2, "Now", None)}
-                {th(3, "Best", None)}
-                {th(4, "Worst", None)}
-                {th(5, "7 days", Some("The biggest moves first"))}
-            </nav>
-            <ul class="line-rows namevote-table" data-votes-url="/atomicdb/names/votes/">{open_rows}</ul>
+            <div class="contrib-scroll">
+                <table class="lb-table namevote-table" data-votes-url="/atomicdb/names/votes/"><tbody>
+                    <tr>
+                        <th style="width:40%">{th(0, "Opening", None)}</th>
+                        <th class="namevote-head">{th(1, "Votes", Some("Most thumbs down first"))}</th>
+                        <th class="n">{th(2, "Now", None)}</th>
+                        <th class="n">{th(3, "Best", None)}</th>
+                        <th class="n">{th(4, "Worst", None)}</th>
+                        <th class="n">"30 days"</th>
+                    <th class="n">{th(5, "7 days", Some("The biggest moves first"))}</th>
+                    </tr>
+                    {open_rows}
+                </tbody></table>
+            </div>
             </section>
             <script inner_html=FILTER_JS></script>
-            <script inner_html=BOARDS_JS></script>
         }
     });
     Page {
@@ -451,7 +463,7 @@ const TABS_JS: &str = r##"(function () {
       : h.slice(0, 9) === "main-line" ? "main-line"
       : !h && location.search.indexOf("sort=") > 0 ? "openings" : "first-moves";
     root.dataset.rootsTab = now;
-    document.querySelectorAll(".roots-tabs a").forEach(function (a) {
+    document.querySelectorAll(".page-tabs a").forEach(function (a) {
       if (a.hash === "#" + now) a.setAttribute("aria-current", "true");
       else a.removeAttribute("aria-current");
     });
@@ -473,8 +485,8 @@ const FILTER_JS: &str = r##"(function () {
   box.hidden = false;
   box.addEventListener("input", function () {
     var words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
-    document.querySelectorAll('.line-row[id^="op-"]').forEach(function (row) {
-      var text = row.querySelector(".line-main").textContent.toLowerCase();
+    document.querySelectorAll('tr[id^="op-"]').forEach(function (row) {
+      var text = row.cells[0].textContent.toLowerCase();
       row.hidden = !words.every(function (w) { return text.indexOf(w) >= 0; });
     });
   });

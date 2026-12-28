@@ -841,12 +841,16 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .worker-copy:hover { border-color: var(--accent); }
 
 /* The openings: the tiny graph of a row and its last 7 days. */
+.week-cell { white-space: nowrap; }
 .row-graph { vertical-align: middle; }
 .row-graph path { fill: none; stroke: var(--ink-muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
+.week-cell .up { color: var(--accent); }
+.lb-table th a { color: inherit; }
+
 /* The solved openings with a short mate. */
 .solved-short { margin-top: 1rem; }
-.solved-short > .line-rows { margin-top: .8rem; }
+.solved-short > .solved-cards { margin-top: .8rem; }
 
 /* Follow a position: the button next to its opening, and the page. */
 .name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
@@ -1994,6 +1998,7 @@ table[aria-labelledby="moves-heading"] td strong {
 
 .solved-name { font-weight: 600; color: var(--ink-strong); line-height: 1.25; }
 .solved-result { font-size: .88rem; }
+.solved-moves { margin-top: .2rem; color: var(--ink-muted); font-size: .8rem; line-height: 1.35; overflow-wrap: anywhere; }
 .solved-day { font-size: .8rem; }
 
 .solved-result::before,
@@ -2322,10 +2327,9 @@ h2 {
   color: var(--ink);
 }
 
-/* The one row of every list of lines: campaigns, followed lines, milestones,
-   queue batches and openings (Max, 28-Dec-2026). */
+/* The one row of every list of lines: campaigns, followed lines
+   and queue batches (Max, 28-Dec-2026). */
 .line-rows { display: grid; gap: .6rem; margin: 0 0 1.4rem; padding: 0; list-style: none; }
-.line-rows.two { grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); }
 
 .line-row {
   display: grid;
@@ -2335,12 +2339,8 @@ h2 {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-1);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 7.1rem;
 }
 
-.line-row[hidden] { display: none; }
-.line-row.reply { margin-left: 1.8rem; }
 .line-row p { margin: 0; }
 .line-board { grid-area: board; }
 .line-board .mini-board { margin: 0; }
@@ -2365,7 +2365,6 @@ h2 {
 .line-votes { color: var(--ink-muted); font-size: .88rem; }
 .line-vote { font-variant-numeric: tabular-nums; }
 .line-vote b { margin-left: .5rem; color: var(--ink-strong); }
-.line-value { color: var(--ink-strong); font-size: 1.02rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .line-under { grid-area: under; min-width: 0; }
 .line-progress { display: flex; align-items: center; gap: .8rem; }
@@ -2373,13 +2372,16 @@ h2 {
 .line-bar span { display: block; height: 100%; border-radius: 999px; background: var(--won); }
 .line-share { flex: none; min-width: 6rem; color: var(--ink-muted); font-size: .85rem; text-align: right; font-variant-numeric: tabular-nums; }
 .line-share strong { color: var(--ink-strong); }
-.line-facts { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem 1.2rem; color: var(--ink-muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.line-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem 1.2rem; color: var(--ink-muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
 .line-facts strong { color: var(--ink); font-weight: 600; }
 .line-progress + .line-facts { margin-top: .3rem; }
-.line-under details { margin-top: .4rem; font-size: .85rem; }
+.line-facts details[open] { flex-basis: 100%; }
+.line-facts .feed { margin: .3rem 0 .5rem; }
 .line-row .line-under summary,
 .line-row .line-side summary,
+.queue-served > summary,
 .solved-short > summary { color: var(--ink); cursor: pointer; }
+.queue-served { margin-top: 1.2rem; font-size: .9rem; }
 
 .line-result { color: var(--ink-strong); font-weight: 600; }
 
@@ -2402,7 +2404,6 @@ h2 {
 
 @media (max-width: 560px) {
   .line-row { grid-template: "board main" auto "under under" auto "side side" auto / 5rem minmax(0, 1fr); }
-  .line-row.reply { margin-left: .9rem; }
   .line-side { justify-content: flex-start; }
 }
 

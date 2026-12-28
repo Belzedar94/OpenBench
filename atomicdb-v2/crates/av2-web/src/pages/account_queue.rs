@@ -71,16 +71,31 @@ fn from_the_difference(rows: &mut [QueueItem], batch: &QueueBatch) {
     }
 }
 
-/// One batch: what it is, how far it is, its two buttons and its waiting
-/// requests (Max, 27-Dec-2026).
-fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> AnyView {
+/// One batch: what it is, how far it is, its two buttons, and its running and
+/// waiting requests (Max, 27 and 28-Dec-2026).
+fn batch(b: &QueueBatch, running: &[QueueItem], waiting: &[QueueItem], back: &str) -> AnyView {
     let total = b.done + b.running + b.waiting;
     let percent = 100.0 * b.done as f64 / total.max(1) as f64;
     let name = if b.opening.is_empty() { unbroken(&last_moves(&b.full, 6)) } else { b.opening.clone() };
-    let counts = format!("{} running \u{b7} {} waiting \u{b7} asked {}", thousands(b.running), thousands(b.waiting), b.when);
-    let mut mine: Vec<QueueItem> = rows.iter().filter(|r| r.batch == b.id).cloned().collect();
-    from_the_difference(&mut mine, b);
-    let more = b.waiting.saturating_sub(mine.len() as u64);
+    // How many, and which when opened.
+    let part = |n: u64, words: &'static str, rows: &[QueueItem], lead: &'static str| {
+        let mut mine: Vec<QueueItem> = rows.iter().filter(|r| r.batch == b.id).cloned().collect();
+        from_the_difference(&mut mine, b);
+        let count = format!("{} {words}", thousands(n));
+        let more = n.saturating_sub(mine.len() as u64);
+        match (n, mine.is_empty()) {
+            (0, _) => ().into_any(),
+            (_, true) => view! { <span>{count}</span> }.into_any(),
+            _ => view! {
+                <details>
+                    <summary>{count}</summary>
+                    {feed(&mine, lead, "")}
+                    {(more > 0).then(|| view! { <p class="dim">{format!("and {} more.", thousands(more))}</p> })}
+                </details>
+            }
+            .into_any(),
+        }
+    };
     let action = format!("/atomicdb/queue/batch/{}/", b.id);
     let hidden = |name: &'static str, value: String| view! { <input type="hidden" name=name value=value/> };
     let buttons = (b.waiting > 0).then(|| {
@@ -98,15 +113,6 @@ fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> AnyView {
             </details>
         }
     });
-    let list = (!mine.is_empty()).then(|| {
-        view! {
-            <details class="batch-list">
-                <summary>"Waiting requests"</summary>
-                {feed(&mine, "place", "")}
-                {(more > 0).then(|| view! { <p class="dim">{format!("and {} more.", thousands(more))}</p> })}
-            </details>
-        }
-    });
     let line = Line {
         href: format!("/atomicdb/explore/{}/{}", b.key, play_query(&b.play)),
         name,
@@ -116,8 +122,11 @@ fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> AnyView {
     };
     let under = view! {
         {bar(percent, "Requests done", thousands(b.done), format!(" of {} done", thousands(total)))}
-        <p class="line-facts"><span>{counts}</span></p>
-        {list}
+        <div class="line-facts">
+            {part(b.running, "running", running, "hot")}
+            {part(b.waiting, "waiting", waiting, "place")}
+            <span>{format!("asked {}", b.when)}</span>
+        </div>
     };
     line_row(line, None, buttons.map(|v| v.into_any()), under.into_any())
 }
@@ -147,13 +156,42 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
             let total = q.served_total.clone().unwrap_or_default();
             let back = format!("/atomicdb/queue/{}/", crate::format::query_value(&q.user));
             let batches: &[QueueBatch] = if own { &q.batches } else { &[] };
-            // The rest of the list: what no batch above shows.
-            let rest: Vec<QueueItem> = q.pending.iter().filter(|r| !batches.iter().any(|b| b.id == r.batch)).cloned().collect();
-            let none = if batches.is_empty() { "Nothing waiting." } else { "Nothing else waiting." };
-            let batches = (!batches.is_empty()).then(|| {
+            // What no batch shows: with batches, the page is just them (Max,
+            // 28-Dec-2026), and the rest only when there is some.
+            let has = !batches.is_empty();
+            let loose = |rows: &[QueueItem]| -> Vec<QueueItem> {
+                rows.iter().filter(|r| !batches.iter().any(|b| b.id == r.batch)).cloned().collect()
+            };
+            let (running, waiting) = (loose(&q.leased), loose(&q.pending));
+            let served = feed(&q.done, "won", "Nothing served yet.");
+            let lists = if has {
+                view! {
+                    {(!running.is_empty()).then(|| view! { <h3 class="contrib-sub">"Also running"</h3>{feed(&running, "hot", "")} })}
+                    {(!waiting.is_empty()).then(|| view! { <h3 class="contrib-sub">"Also waiting"</h3>{feed(&waiting, "place", "")} })}
+                    <details class="queue-served"><summary>{format!("Served \u{b7} {total}")}</summary>{served}</details>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <h3 class="contrib-sub">{format!("Running now \u{b7} {r}")}</h3>
+                    {feed(&running, "hot", "Nothing on a worker right now.")}
+                    <div class="queue-cols">
+                        <div>
+                            <h3 class="contrib-sub">{format!("Waiting \u{b7} {w}")}</h3>
+                            {feed(&waiting, "place", "Nothing waiting.")}
+                        </div>
+                        <div>
+                            <h3 class="contrib-sub">{format!("Served \u{b7} {total}")}</h3>
+                            {served}
+                        </div>
+                    </div>
+                }
+                .into_any()
+            };
+            let batches = has.then(|| {
                 view! {
                     <h3 class="contrib-sub">"Batches"</h3>
-                    <ul class="line-rows">{batches.iter().map(|b| batch(b, &q.pending, &back)).collect_view()}</ul>
+                    <ul class="line-rows">{batches.iter().map(|b| batch(b, &q.leased, &q.pending, &back)).collect_view()}</ul>
                 }
             });
             let receipt = receipt.clone().map(|text| view! { <div class="queue-receipt">{text}</div> });
@@ -168,18 +206,7 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
                 {receipt}
                 <section class="contrib-section">
                     {batches}
-                    <h3 class="contrib-sub">{format!("Running now \u{b7} {r}")}</h3>
-                    {feed(&q.leased, "hot", "Nothing on a worker right now.")}
-                    <div class="queue-cols">
-                        <div>
-                            <h3 class="contrib-sub">{format!("Waiting \u{b7} {w}")}</h3>
-                            {feed(&rest, "place", none)}
-                        </div>
-                        <div>
-                            <h3 class="contrib-sub">{format!("Served \u{b7} {total}")}</h3>
-                            {feed(&q.done, "won", "Nothing served yet.")}
-                        </div>
-                    </div>
+                    {lists}
                 </section>
             }
             .into_any()

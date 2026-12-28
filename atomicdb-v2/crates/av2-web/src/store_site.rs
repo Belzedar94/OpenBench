@@ -1824,7 +1824,7 @@ impl SiteRead for StoreSite {
                 }
             }
         };
-        let own: Vec<u64> = pending.iter().map(|t| t.task_id).collect();
+        let own: Vec<u64> = leased.iter().chain(&pending).map(|t| t.task_id).collect();
         let batch_of = if user.is_empty() { Default::default() } else { m.batch_of(&own).unwrap_or_default() };
         let batches = if user.is_empty() { Vec::new() } else { m.batches(user, 20).unwrap_or_default() };
         let batches = self.reader.read(|v| {
@@ -1857,7 +1857,7 @@ impl SiteRead for StoreSite {
             opening: t.opening.clone(),
             place: if kind == 1 { t.place } else { None },
             detail: detail(t, kind),
-            batch: batch_of.get(&t.task_id).copied().filter(|_| kind == 1).unwrap_or(0),
+            batch: batch_of.get(&t.task_id).copied().filter(|_| kind != 2).unwrap_or(0),
         };
         let h = crate::format::human;
         Some(AccountQueue {

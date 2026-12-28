@@ -526,9 +526,31 @@ impl SiteRead for FixtureSite {
             .clone();
         if !q.user.is_empty() {
             q.user = user.into();
-            for (i, r) in q.pending.iter_mut().enumerate().take(5) {
-                r.batch = [7, 7, 7, 8, 8][i];
-            }
+            let of = |rows: &mut Vec<QueueItem>, lines: [(u64, &str); 4]| {
+                rows.truncate(lines.len());
+                for (r, (batch, line)) in rows.iter_mut().zip(lines) {
+                    (r.batch, r.full, r.san, r.opening) = (batch, line.into(), line.into(), String::new());
+                }
+            };
+            of(
+                &mut q.leased,
+                [
+                    (7, "1. Nf3 f6 2. e3 d5 3. Bb5+ c6"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. Nd4 e5"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. d4 Bg4"),
+                    (8, "1. Nf3 e5 2. e4 Nc6"),
+                ],
+            );
+            of(
+                &mut q.pending,
+                [
+                    (7, "1. Nf3 f6 2. e3 d5 3. c4 e6"),
+                    (7, "1. Nf3 f6 2. e3 d5 3. Nc3 c6"),
+                    (8, "1. Nf3 e5 2. Nc3 Nf6"),
+                    (8, "1. Nf3 e5 2. d4 e4"),
+                ],
+            );
+            (q.running, q.waiting) = (Some("4".into()), Some("29".into()));
             let one = |id, opening: &str, (full, fen): (&str, &str), (done, running, waiting), when: &str| QueueBatch {
                 id,
                 key: self.root.clone(),

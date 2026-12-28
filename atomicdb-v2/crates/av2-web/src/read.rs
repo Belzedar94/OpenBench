@@ -594,7 +594,7 @@ pub struct QueueItem {
     pub place: Option<u32>,
     /// `128.0M nodes on <machine> · started …`, `… · asked 2 minutes ago`.
     pub detail: String,
-    /// Its batch, 0 without one (waiting rows).
+    /// Its batch, 0 without one (running and waiting rows).
     #[serde(default)]
     pub batch: u64,
 }

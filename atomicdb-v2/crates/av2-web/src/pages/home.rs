@@ -94,7 +94,7 @@ pub fn render(h: HomeView) -> Page {
             view! {
                 <section class="home-solved">
                     <h2>"Solved openings "<a href="/atomicdb/milestones/">{format!("all {n_solved} of {n_named}")}</a></h2>
-                    <ul class="solved-cards">{h.solved_openings.iter().map(super::milestones::card).collect_view()}</ul>
+                    <ul class="solved-cards">{h.solved_openings.iter().map(|r| super::milestones::card(r, false)).collect_view()}</ul>
                 </section>
             }
         });

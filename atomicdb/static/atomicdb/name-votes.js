@@ -23,7 +23,7 @@
   }
 
   function markReview(form, pollUrl) {
-    var row = form.closest('.line-row');
+    var row = form.closest('tr');
     var flag = row && row.querySelector('.namevote-flag');
     if (!flag) return;
     flag.hidden = false;

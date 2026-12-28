@@ -867,7 +867,7 @@ impl RootsInputs {
         // replies Black's best first.
         let first = av2_view::roots::first_table();
         let value = |k: &str| records.get(k).and_then(|r| r.value);
-        let mut positions: Vec<RootRow> = av2_view::roots::order_first_table(&first, &value)
+        let positions: Vec<RootRow> = av2_view::roots::order_first_table(&first, &value)
             .into_iter()
             .map(|w| row(&w.key, w.label.clone(), w.kind, &w.line, &w.line_san))
             .collect();
@@ -947,11 +947,21 @@ impl RootsInputs {
             r.under_review = Some(flags.iter().any(|f| f.key == r.key && f.name == r.label));
         }
         openings.sort_by_cached_key(|r| (r.label.to_lowercase(), r.line_san.clone()));
-        // Every row has a board; the milestones page also shows the day a solved one was first solved.
+        // The milestones page shows the solved ones with a board, their moves
+        // and the day they were first solved.  Few have a declared line: the
+        // others take the tree's own.
         let solved = |r: &RootRow| r.status.is_some_and(Status::is_closed);
         self.reader.read(|v| {
-            for r in positions.iter_mut().chain(openings.iter_mut()) {
-                r.fen = StoreSite::lookup(v, &r.key).and_then(|id| v.fen(id));
+            for r in openings.iter_mut().filter(|r| solved(r)) {
+                let Some(id) = StoreSite::lookup(v, &r.key) else { continue };
+                r.fen = v.fen(id);
+                if r.route.is_empty()
+                    && let Some(l) =
+                        av2_view::lineage::line_to_root(v, id, av2_view::lineage::EXPLORER_LINE_PLIES).filter(|l| l.from_root())
+                {
+                    r.route = l.ucis();
+                    r.route_san = Some(route_san(&r.route));
+                }
             }
         });
         for r in openings.iter_mut().filter(|r| solved(r)) {

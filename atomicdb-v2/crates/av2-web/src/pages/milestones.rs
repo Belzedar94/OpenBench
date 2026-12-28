@@ -3,7 +3,6 @@
 //! (seaside_cliff and Max, 27-Dec-2026: the old page was v1's list of the
 //! last 50 events, about a minute of work).
 
-use super::line_row::{Line, line_row};
 use super::{Page, html, root_chart};
 use crate::format::verdict_mate;
 use crate::pages::shell::Meta;
@@ -58,36 +57,20 @@ fn result(status: Option<Status>) -> (&'static str, &'static str) {
     }
 }
 
-/// How it ended, and in how many moves.
-fn verdict(r: &RootRow) -> (String, &'static str) {
+/// A solved opening: its board, its name, how it ended and when; with
+/// `moves`, also the line (Max, 28-Dec-2026).
+pub(super) fn card(r: &RootRow, moves: bool) -> impl IntoView + use<> {
     let (words, css) = result(r.status);
-    (r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m))), css)
-}
-
-/// A solved opening of the milestones page.
-fn solved_row(r: &RootRow) -> AnyView {
-    let (verdict, css) = verdict(r);
-    let line =
-        Line { href: super::roots::url(r), name: r.label.clone(), moves: super::roots::moves(r), fen: r.fen.clone(), ..Default::default() };
-    let under = view! {
-        <p class="line-facts">
-            <span class=format!("line-result {css}")>{verdict}</span>
-            {r.solved_at.map(|t| view! { <span>{day(t)}</span> })}
-        </p>
-    };
-    line_row(line, None, None, under.into_any())
-}
-
-/// A solved opening of the home page.
-pub(super) fn card(r: &RootRow) -> impl IntoView + use<> {
-    let (verdict, css) = verdict(r);
-    let (href, line) = (super::roots::url(r), super::roots::moves(r));
+    let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
+    let line = super::roots::moves(r);
+    let shown = (moves && !line.is_empty()).then(|| view! { <span class="solved-moves">{line.clone()}</span> });
     view! {
-        <li><a class="solved-card" href=href title=line>
+        <li><a class="solved-card" href=super::roots::url(r) title=line>
             {r.fen.as_deref().map(mini_board)}
             <span class="solved-name">{r.label.clone()}</span>
             <span class=format!("solved-result {css}")>{verdict}</span>
             {r.solved_at.map(|t| view! { <span class="solved-day dim">{day(t)}</span> })}
+            {shown}
         </a></li>
     }
 }
@@ -99,7 +82,7 @@ const SHORT_MATE: u32 = 19;
 fn cards(solved: &[RootRow]) -> impl IntoView + use<> {
     let (short, long): (Vec<&RootRow>, Vec<&RootRow>) = solved.iter().partition(|r| r.mate.is_some_and(|m| m < SHORT_MATE));
     let all = long.is_empty();
-    let list = |rows: &[&RootRow]| view! { <ul class="line-rows two">{rows.iter().map(|r| solved_row(r)).collect_view()}</ul> };
+    let list = |rows: &[&RootRow]| view! { <ul class="solved-cards">{rows.iter().map(|r| card(r, true)).collect_view()}</ul> };
     let n = short.len();
     view! {
         {(!all).then(|| list(&long))}
