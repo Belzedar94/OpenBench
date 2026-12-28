@@ -315,18 +315,15 @@ window.atomicdbExploreInit = function () {
 // got here, it is one ply less of the line above the board.  Quick presses
 // add up: JJ goes straight two moves back, LL plays two top moves.
     (function () {
-      // A move under the mouse draws its arrow (Max, 28-Dec-2026).  The
-      // table's own choice waits in `chosen`: L still plays that one, and
-      // it is back when the mouse leaves the moves.
-      let chosen = null;
+      // A move under the mouse draws a second arrow, beside the one of the
+      // best move (Max, 28-Dec-2026; chessground_glue.js draws it).  L still
+      // plays the best move.
       let spot = '';
-      window.atomicdbHoverMove = function (uci) {
-        if (uci ? chosen !== null && window.__av2ArrowMove === uci : chosen === null) { return; }
-        if (chosen === null) { chosen = window.__av2ArrowMove || ''; }
-        window.__av2ArrowMove = uci || chosen;
-        if (!uci) { chosen = null; }
+      function hover(uci) {
+        if ((window.__av2HoverMove || '') === uci) { return; }
+        window.__av2HoverMove = uci;
         window.dispatchEvent(new CustomEvent('atomicdb-arrow-move'));
-      };
+      }
       document.addEventListener('pointermove', function (e) {
         // A page that changes under a still mouse also sends this event.
         const now = e.screenX + ',' + e.screenY;
@@ -334,14 +331,14 @@ window.atomicdbExploreInit = function () {
         spot = now;
         const row = e.target.closest && e.target.closest('.movecols tr');
         const cell = row && row.querySelector('strong[data-uci]');
-        window.atomicdbHoverMove(cell ? cell.dataset.uci : '');
+        hover(cell ? cell.dataset.uci : '');
       }, {passive: true});
-      window.addEventListener('atomicdb-leave', () => window.atomicdbHoverMove(''));
+      window.addEventListener('atomicdb-leave', () => hover(''));
       // The arrow's move, as board.rs draws it: the table's choice when
       // shell.rs set one, else the server's best move.
       window.atomicdbTopMove = function () {
         const board = document.querySelector('[data-best-move]');
-        const choices = [chosen === null ? window.__av2ArrowMove : chosen, board ? board.getAttribute('data-best-move') : ''];
+        const choices = [window.__av2ArrowMove, board ? board.getAttribute('data-best-move') : ''];
         for (const best of choices) {
           const cell = best && document.querySelector('a > strong[data-uci="' + best + '"]');
           if (cell) { return cell.parentNode.href; }
@@ -418,7 +415,6 @@ window.atomicdbExploreInit = function () {
           const row = cell.closest('tr');
           row.classList.add('keypick');
           row.scrollIntoView({block: 'nearest'});
-          window.atomicdbHoverMove('');
           window.__av2ArrowMove = cell.dataset.uci;
           window.dispatchEvent(new CustomEvent('atomicdb-arrow-move'));
           return true;
