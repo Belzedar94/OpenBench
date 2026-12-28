@@ -59,6 +59,18 @@
     return out;
   }
 
+  // Equal tiles in rows, the one with most left first: only the fill differs.
+  function tiles(items, x, y, w, h) {
+    const n = items.length;
+    let best = Infinity, cols = 1;
+    for (let c = 1; c <= n; c++) {
+      const rows = Math.ceil(n / c), shape = Math.abs(Math.log(w / c / (h / rows) / 1.25)) + (4 * (c * rows - n)) / n;
+      if (shape < best) { best = shape; cols = c; }
+    }
+    const tw = w / cols, th = h / Math.ceil(n / cols);
+    return items.sort((p, q) => (p.last || 0) - (q.last || 0) || q.w - p.w).map((i, k) => [i, x + (k % cols) * tw, y + Math.floor(k / cols) * th, tw, th]);
+  }
+
   // What a position is cut into.  Black's replies: bigger when more is left,
   // the solved ones together.  White's moves: bigger when nearer to done,
   // the far ones together.
@@ -209,7 +221,7 @@
       const list = parts(node, most);
       const strip = w > 260 && h > 170 && list.length > 1 && list.find((i) => i.kind === "solved");
       const rest = strip ? list.filter((i) => i !== strip) : list;
-      for (const r of squarify(rest, x, y, w, strip ? h - 28 : h)) out.push(block(r[0], r, gap, path));
+      for (const r of (black(node) ? tiles : squarify)(rest, x, y, w, strip ? h - 28 : h)) out.push(block(r[0], r, gap, path));
       if (strip) {
         const b = block(strip, [strip, x, y + h - 28, w, 28], gap, path);
         b.classList.add("cq-strip");

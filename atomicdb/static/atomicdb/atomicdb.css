@@ -39,8 +39,9 @@
   --sq-l: #f0d9b5;
   --sq-d: #b58863;
 
-  --btn: color-mix(in srgb, var(--surface-1), var(--ink) 11%);
-  --btn-hover: color-mix(in srgb, var(--surface-1), var(--ink) 20%);
+  --btn: color-mix(in srgb, var(--surface-1), var(--ink) 15%);
+  --btn-quiet: color-mix(in srgb, var(--surface-1), var(--ink) 6%);
+  --btn-hover: color-mix(in srgb, var(--surface-1), var(--ink) 23%);
   --drop-ink: color-mix(in srgb, var(--lost), var(--ink-strong) 55%);
 
   /* Compatibility aliases while the older AtomicDB views are modernized. */
@@ -1526,7 +1527,7 @@ details summary {
 .pos-tools > .pos-tab {
   border: 0;
   border-radius: 6px;
-  background: none;
+  background: var(--btn-quiet);
   color: var(--ink-muted);
   font: inherit;
   font-size: .85rem;
