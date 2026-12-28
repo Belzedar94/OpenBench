@@ -797,6 +797,7 @@ impl Sweeper {
         s.checks.extend(some.iter().filter_map(|p| on_line.get(p).map(|x| (*p, x.1))));
         s.moved = now;
         self.save(s)?;
+        let from_start = s.key == av2_chess::root_key().to_hex();
         let answers: Vec<_> = some
             .iter()
             .map(|&pos| {
@@ -805,6 +806,8 @@ impl Sweeper {
                 line.extend(way.into_iter().flat_map(|y| y.1.iter().cloned()));
                 let line = line.join(",");
                 let mut route = match (s.route.is_empty(), line.is_empty()) {
+                    // From the start position the way here is the whole route.
+                    (true, _) if from_start => line,
                     (true, _) => String::new(),
                     (_, true) => s.route.clone(),
                     _ => format!("{},{line}", s.route),
