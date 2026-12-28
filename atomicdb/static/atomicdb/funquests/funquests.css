@@ -89,23 +89,20 @@
 }
 
 .aa-btn {
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  background: var(--btn);
+  border: 0;
+  border-radius: 6px;
   padding: .4rem .8rem;
   cursor: pointer;
 }
 
-.aa-btn:hover { background: var(--surface-hover); }
+.aa-btn:hover:not(:disabled) { background: var(--btn-hover); color: var(--ink-strong); }
+.aa-btn:active:not(:disabled) { transform: translateY(1px); }
 
-.aa-btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-}
-
-.aa-btn-primary:hover { background: var(--accent-hover); }
-.aa-btn-danger { color: var(--lost); }
+.aa-btn-primary { color: var(--accent); font-weight: 600; }
+.aa-btn-primary:hover:not(:disabled) { color: var(--accent-hover); }
+.aa-btn-danger { background: none; color: var(--drop-ink); }
+.aa-btn-danger:hover:not(:disabled) { background: var(--lost-surface); color: var(--drop-ink); }
 .aa-btn:disabled { opacity: .6; cursor: default; }
 
 .aa-invite {

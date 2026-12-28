@@ -256,6 +256,10 @@ pub struct QueueState {
     /// `(position, arm)` of searched COMPLETED rows of `REMEMBERED_ARMS`
     /// folded out of memory.
     pub(crate) arm_searched: BTreeSet<(u64, String)>,
+    /// Account -> the connection it asks from, only for connections that
+    /// more than one account uses (`set_connections`).  Not in the snapshot:
+    /// the writer hands it over, and what it decides lands in the deltas.
+    pub(crate) connections: std::sync::Arc<BTreeMap<String, u32>>,
 }
 
 /// Serialised form of the whole state (snapshot next to a checkpoint).
@@ -297,6 +301,12 @@ const SNAPSHOT_FORMATS_READ: [u32; 2] = [2, 3];
 impl QueueState {
     pub fn new(config: QueueConfig) -> QueueState {
         QueueState { config, next_task: 1, next_solve: 1, ..Default::default() }
+    }
+
+    /// The accounts that share a connection: together they get the turns of
+    /// one account (community vote, 28-Dec-2026).
+    pub fn set_connections(&mut self, shared: std::sync::Arc<BTreeMap<String, u32>>) {
+        self.connections = shared;
     }
 
     pub fn config(&self) -> &QueueConfig {
@@ -1158,7 +1168,7 @@ impl QueueState {
             || a.served != b.served
             || a.user_by_eff != b.user_by_eff
             || a.user_irr_rows != b.user_irr_rows
-        || a.own_extra != b.own_extra
+            || a.own_extra != b.own_extra
             || a.user_pending_by_eff != b.user_pending_by_eff
             || a.user_by_author != b.user_by_author
             || a.other_charged != b.other_charged

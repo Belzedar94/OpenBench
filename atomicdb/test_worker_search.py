@@ -165,6 +165,9 @@ class QuickLookTests(SimpleTestCase):
         self.assertEqual(found, [{
             'move': 'a7a6', 'pv': ['a7a6', 'e2e4', 'e7e5', 'd1h5'],
             'mate': 2, 'eval_cp': 9_998, 'raw': '', 'look': True}])
+        # The evals of all three are kept, for measurements.
+        self.assertEqual(engine.look_evals, [
+            ['a7a6', 'mate', 2], ['b7b6', 'mate', 3], ['c7c6', 'cp', 700]])
         self.assertIn(f'position fen {self.FEN} moves c7c6', engine.p.sent())
         self.assertNotIn(f'position fen {self.FEN} moves d7d6',
                          engine.p.sent())

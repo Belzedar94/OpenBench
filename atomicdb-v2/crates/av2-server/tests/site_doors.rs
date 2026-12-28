@@ -43,6 +43,7 @@ fn server() -> T {
     )
     .unwrap();
     let mut rules = PipelineRules::with_defaults(av2_model::PosId(0));
+    rules.connections = Some(av2_server::connections::Connections::open(&dir.path().join("connections.json"), 0));
     let (queue, stale) = api::install_publisher(&mut rules);
     let svc: Arc<api::Svc> =
         Service::start(store, rules, ServiceConfig { max_batch: 64, metrics_addr: None, ..ServiceConfig::default() }).unwrap();
@@ -976,6 +977,8 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     assert_eq!((r["status"].as_str(), r["limits"].as_array().map(Vec::len)), (Some("ok"), Some(0)), "{r}");
     // One at a time per account; a stop is the owner's alone.
     let r = t.send(&post(&path, &[("action", "start"), ("cap", "999999"), ("limit", "5.5")], Some("ana-session")));
+    let known = std::fs::read_to_string(t._dir.path().join("connections.json")).unwrap();
+    assert!(known.contains("ana"), "a sweep tells where its owner asks from: {known}");
     let s = body(&r)["sweep"].clone();
     assert_eq!((s["cap"].as_i64(), s["limit_cp"].as_i64(), s["state"].as_str()), (Some(10_000), Some(550), Some("running")));
     let again = t.send(&post(&path, &[("action", "start"), ("cap", "5")], Some("ana-session")));

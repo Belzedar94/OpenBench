@@ -77,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122802
+ATOMICDB_WORKER_BUILD = 2026122901
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1883,9 +1883,12 @@ class Engine:
         the game, so that the server can check it.  The table stays warm: a
         line that does not check is worth nothing, so nothing depends on it.
 
-        What ``analyse`` left (``last_nodes``, ``trail``) stays as it is."""
+        What ``analyse`` left (``last_nodes``, ``trail``) stays as it is.
+        ``look_evals`` keeps ``[move, 'cp' or 'mate', value]`` of every reply
+        looked at, from White's side: for measurements, never a result."""
         kept = self.last_nodes, self.trail, self._budget
         looked, found = 0, []
+        self.look_evals = []
         try:
             self._budget = 0            # no trail of a look
             self._send('setoption name MultiPV value 1')
@@ -1899,6 +1902,10 @@ class Engine:
                     break
                 looked += 1
                 line = lines[0] if lines else None
+                if line is not None:
+                    self.look_evals.append(
+                        [move, 'mate', line['mate']] if line['mate']
+                        else [move, 'cp', line['eval_cp']])
                 if line is None or not line['mate']:
                     continue
                 pv = [move] + line['pv']
@@ -4000,7 +4007,10 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     # Additive too: a server that does not know it ignores it.
                     **({'trail': json.dumps(eng.trail)}
                        if getattr(eng, 'trail', None) else {}),
-                    **({'looked': json.dumps(looked)} if looked else {}),
+                    **({'looked': json.dumps(looked),
+                        'look_evals': json.dumps(eng.look_evals,
+                                                 separators=(',', ':'))}
+                       if looked else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])

@@ -436,6 +436,7 @@ impl SiteRead for FixtureSite {
             ingest_oldest_seconds: None,
             propagation_backlog: 0,
             fleet_nodes_last_hour: self.site.queue.fleet_nodes_last_hour,
+            looked_mates: 332,
             pace: None,
         }
     }

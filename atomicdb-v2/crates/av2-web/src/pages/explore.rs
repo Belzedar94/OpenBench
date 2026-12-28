@@ -795,10 +795,10 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
                 aria-label="FEN of this position. Edit it, or paste another FEN or a PGN, to go there"
                 title="Edit this FEN, or paste another FEN or a PGN, to go there"/>
             <button class="reqbtn">"Go"</button>
-            <button type="button" class="reqbtn fen-icon fen-copy" id="fen-copy" aria-label="Copy this FEN" title="Copy this FEN"
+            <button type="button" class="reqbtn ghost fen-icon fen-copy" id="fen-copy" aria-label="Copy this FEN" title="Copy this FEN"
                 inner_html=FEN_COPY_ICONS>
             </button>
-            <a class="reqbtn fen-icon fen-lichess" id="fen-lichess" href=lichess_analysis(fen) target="_blank" rel="noopener"
+            <a class="reqbtn ghost fen-icon fen-lichess" id="fen-lichess" href=lichess_analysis(fen) target="_blank" rel="noopener"
                 aria-label="Open this position on lichess" title="Open this position on the lichess atomic analysis board"
                 inner_html=LICHESS_ICON>
             </a>
@@ -979,9 +979,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                 <input type="hidden" name="improve" value="1"/>
                 <input type="hidden" name="back" value=back.clone()/>
-                // bmanbj, 1-Dec-2026: the house button shape (as "Analyze"),
-                // only its outline in the win colour, not a full coloured pill.
-                <button type="submit" class="reqbtn" style="border-color:var(--won)" title=IMPROVE_TITLE>"Improve mate distance"</button>
+                <button type="submit" class="reqbtn" title=IMPROVE_TITLE>"Improve mate distance"</button>
                 " "<span class="dim">"uses fleet time"</span>
             </form>
         }
@@ -1057,8 +1055,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                 {won_line(&e, &play)}
                 {proof_link(&e)}
                 <div class="reqrow playrow" id="playrow" hidden=true>
-                    <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
-                    <button type="button" class="reqbtn" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
+                    <button type="button" class="reqbtn ghost" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
+                    <button type="button" class="reqbtn ghost" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
                     <span class="reqnote" id="playnote" hidden=true></span>" "
                     <span class="keys-hint">{super::help("Keyboard shortcuts", view! {
                         <p><kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back and forward"</p>

@@ -709,6 +709,10 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
         return status_only(400, "bad-cap");
     };
     let route = validated_route_for(st, f.get("route"), key);
+    let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
+    if st.write(PipelineInput::Api(Box::new(asker))).is_err() {
+        return status_only(503, "busy").with_header("Retry-After", "2");
+    }
     match sweeps.start(&account, key, pos.0, &route, limit, cap) {
         Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
         Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),

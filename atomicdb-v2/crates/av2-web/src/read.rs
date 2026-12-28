@@ -547,6 +547,8 @@ pub struct QueueView {
     pub ingest_oldest_seconds: Option<u64>,
     pub propagation_backlog: u64,
     pub fleet_nodes_last_hour: u64,
+    /// Mates the quick look after a search found today (Max, 28-Dec-2026).
+    pub looked_mates: u64,
     /// The visitor queue's pace (`av2_queue::eta`); `None` without a queue.
     pub pace: Option<QueuePace>,
 }

@@ -278,6 +278,11 @@ pub fn proof_box(fen: &str) -> impl IntoView + use<> {
     }
 }
 
+/// Words that end in dots: something is on its way.
+fn busy(words: &str) -> Option<&'static str> {
+    words.ends_with("...").then_some("true")
+}
+
 /// The request row: one big button, and the rest in "Advanced" (Max,
 /// 28-Dec-2026).
 #[island]
@@ -385,7 +390,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     view! {
         <p class="reqrow">
             {(!only).then(|| view! {
-                <button class="reqbtn main" class:sent=move || req_disabled.get() id="reqbtn" title=req_title disabled=move || req_disabled.get() on:click=on_req>
+                <button class="reqbtn main" class:sent=move || req_disabled.get() id="reqbtn" title=req_title aria-busy=move || busy(&req_text.get()) disabled=move || req_disabled.get() on:click=on_req>
                     {move || req_text.get()}
                 </button>
             })}
@@ -398,7 +403,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             })}
             {show_all.then(|| view! {
                 <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
-                    disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
+                    aria-busy=move || busy(&all_text.get()) disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
             {sweep.then(|| view! {
                 <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
@@ -419,7 +424,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 {show_pv.then(|| view! {
                     <p class="reqrow">
                         <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
-                            disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+                            aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
                         {show_lines.then(|| view! {
                             <span class="pvlinechoice">
                                 <label class="pvlinelab" for="pvline">"line"</label>

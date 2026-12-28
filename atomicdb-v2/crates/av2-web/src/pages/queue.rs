@@ -95,12 +95,15 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
             ().into_any()
         };
         let pace = q.pace.as_ref().map(pace_line);
+        let looked = (q.looked_mates > 0).then(|| view! {
+            " \u{b7} "<span title="After a search with Black to move, the worker gives every other reply 10k nodes. Each mate found is a reply that nobody has to request"><strong>{thousands(q.looked_mates)}</strong>" quick mates today"</span>
+        });
         view! {
             <h2 style="margin-top:0">"Queue "
                 <a href="/atomicdb/docs/queue/" title="How the queue works" aria-label="How the queue works" style="font-size:.8em;text-decoration:none">"\u{24d8}"</a>" "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"workers"</a>
             </h2>
-            <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span></p>
+            <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span>{looked}</p>
             {pace}
             {writes}
             {table}
