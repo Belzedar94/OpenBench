@@ -905,3 +905,176 @@ fn a_plain_form_request_comes_back_to_the_explorer() {
     let r = t.send(&post(&format!("/atomicdb/request/{start}/"), &[("back", "https://evil.example/")], Some("boss-session")));
     assert_eq!(r.status, 200);
 }
+
+// ------------------------------------------------------------ line-sweep/
+
+/// A clock the sweep tests turn by hand.
+struct Hand(std::sync::atomic::AtomicI64);
+
+impl T {
+    fn with_sweeps(&mut self) -> (Arc<api::line_sweep::Sweeper>, Arc<Hand>) {
+        let hand = Arc::new(Hand(std::sync::atomic::AtomicI64::new(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64,
+        )));
+        let s = self.sweeper(&hand);
+        self.st.sweeps = Some(s.clone());
+        (s, hand)
+    }
+    fn sweeper(&self, hand: &Arc<Hand>) -> Arc<api::line_sweep::Sweeper> {
+        let h = hand.clone();
+        let clock: api::line_sweep::Clock = Arc::new(move || h.0.load(std::sync::atomic::Ordering::SeqCst));
+        let dir = self._dir.path().join("line-sweeps");
+        let (svc, reader, queue) = (self.st.svc.clone(), self.st.reader.clone(), self.st.queue.clone());
+        Arc::new(api::line_sweep::Sweeper::open(&dir, svc, reader, queue, None, clock).unwrap())
+    }
+    /// Wait until the queue copy shows what the writer did.
+    fn settle(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(1_300));
+    }
+    fn tasks_of(&self, account: &str) -> Vec<av2_queue::Task> {
+        self.settle();
+        self.st.queue.read().unwrap().state.tasks().filter(|t| t.requested_by == account).cloned().collect()
+    }
+}
+
+impl Hand {
+    fn on(&self, secs: i64) {
+        self.0.fetch_add(secs * 1000, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The door: who may use it, what it answers to a bad form, the preview.
+#[test]
+fn a_line_sweep_is_asked_for_and_stopped() {
+    let mut t = server();
+    let key = t.start();
+    let path = format!("/atomicdb/line-sweep/{key}/");
+    let ana = |mut r: Req| {
+        r.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+        r
+    };
+    // Closed until the server opens it.
+    assert_eq!(t.send(&ana(get(&path, &[]))).status, 404);
+    let (sweeper, _) = t.with_sweeps();
+    assert_eq!(t.send(&get(&path, &[])).status, 403, "signed in only");
+    assert_eq!(t.send(&post(&path, &[("action", "start"), ("cap", "10")], None)).status, 403);
+    for (form, word) in [
+        (vec![("action", "start"), ("cap", "0")], "bad-cap"),
+        (vec![("action", "start")], "bad-cap"),
+        (vec![("action", "start"), ("cap", "10"), ("limit", "lots")], "bad-limit"),
+        (vec![("action", "start"), ("cap", "10"), ("limit", "1e9")], "bad-limit"),
+        (vec![("cap", "10")], "bad-action"),
+    ] {
+        let r = t.send(&post(&path, &form, Some("ana-session")));
+        assert_eq!((r.status, body(&r)["status"].as_str().unwrap().to_string()), (400, word.to_string()), "{form:?}");
+    }
+    let r = body(&t.send(&ana(get(&path, &[("limit", "5.5")]))));
+    assert_eq!((r["requests"].as_i64(), r["complete"].as_bool(), r["max_cap"].as_i64()), (Some(1), Some(true), Some(10_000)), "{r}");
+    // One at a time per account; a stop is the owner's alone.
+    let r = t.send(&post(&path, &[("action", "start"), ("cap", "999999"), ("limit", "5.5")], Some("ana-session")));
+    let s = body(&r)["sweep"].clone();
+    assert_eq!((s["cap"].as_i64(), s["limit_cp"].as_i64(), s["state"].as_str()), (Some(10_000), Some(550), Some("running")));
+    let again = t.send(&post(&path, &[("action", "start"), ("cap", "5")], Some("ana-session")));
+    assert_eq!((again.status, body(&again)["status"].as_str()), (409, Some("already-running")));
+    let id = s["id"].to_string();
+    let stop = |who| t.send(&post(&path, &[("action", "stop"), ("sweep", id.as_str())], Some(who))).status;
+    assert_eq!((stop("boss-session"), stop("ana-session"), stop("ana-session")), (404, 200, 404));
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").len(), 0, "a stopped sweep asks for nothing");
+    let mine = body(&t.send(&ana(get("/atomicdb/line-sweep/mine/", &[]))));
+    assert_eq!((mine["sweeps"].as_array().unwrap().len(), mine["sweeps"][0]["state"].as_str()), (1, Some("stopped")));
+}
+
+/// It asks for the position, then for every Black reply when the result is
+/// in, never twice, never over its cap, behind the requests made by hand; and
+/// a restart takes it up where it was.
+#[test]
+fn a_line_sweep_goes_on_with_the_results() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    let path = format!("/atomicdb/line-sweep/{key}/");
+    let r = t.send(&post(&path, &[("action", "start"), ("cap", "8"), ("route", "")], Some("ana-session")));
+    assert_eq!(r.status, 200, "{}", text(&r));
+    sweeper.tick();
+    let tasks = t.tasks_of("ana");
+    assert_eq!(tasks.len(), 1, "White has no move yet: the position itself");
+    assert!(tasks[0].background, "behind the requests made by hand");
+    // Nothing new to say: more turns ask for nothing.
+    for _ in 0..3 {
+        hand.on(30);
+        sweeper.tick();
+    }
+    assert_eq!(t.tasks_of("ana").len(), 1);
+    // The search comes back with 1. Nf3: the sweep steps into it, puts all
+    // twenty replies in the tree and asks for as many as its cap leaves.
+    let (pos, _) = t.work("g1f3");
+    assert_eq!(pos, tasks[0].pos);
+    hand.on(30);
+    sweeper.tick();
+    hand.on(30);
+    sweeper.tick();
+    let asked = |t: &T| t.tasks_of("ana").iter().filter(|x| x.pos != pos).map(|x| x.pos).collect::<std::collections::BTreeSet<_>>();
+    let first = asked(&t);
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.asked(), s.done.len(), s.open.len(), first.len()), (8, 1, 7, 7), "{s:?}");
+    let after = t.edge(&key, "g1f3").unwrap();
+    let k = av2_model::Key::from_hex(&after).unwrap();
+    let replies = t.st.reader.read(|g| {
+        let id = av2_model::GraphRead::lookup(g, &k.fingerprint()).unwrap();
+        let mut es = Vec::new();
+        av2_model::GraphRead::children(g, id, &mut es);
+        es.iter().map(|e| e.child.0).collect::<std::collections::BTreeSet<_>>()
+    });
+    assert!(replies.len() == 20 && first.is_subset(&replies));
+    // A new process reads the same sweep from its file and asks no more.
+    let restarted = t.sweeper(&hand);
+    assert_eq!(restarted.of("ana")[0], s);
+    hand.on(400);
+    restarted.tick();
+    assert_eq!(asked(&t), first);
+    // All results in: the sweep is over, its cap used.
+    for _ in 0..7 {
+        let mv = "e2e4";
+        let (p, _) = t.work(mv);
+        assert!(first.contains(&p));
+    }
+    hand.on(30);
+    restarted.tick();
+    let s = restarted.of("ana")[0].clone();
+    assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("cap", 8, 8), "{s:?}");
+}
+
+/// A request its owner withdraws is not asked for again, and the sweep ends
+/// when nothing else is left.
+#[test]
+fn a_withdrawn_request_stays_withdrawn() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    sweeper
+        .start(
+            "ana",
+            &key,
+            t.st.reader.read(|g| av2_model::GraphRead::lookup(g, &av2_model::Key::from_hex(&key).unwrap().fingerprint())).unwrap().0,
+            "",
+            None,
+            50,
+        )
+        .unwrap();
+    sweeper.tick();
+    let task = t.tasks_of("ana")[0].id;
+    let now = hand.0.load(std::sync::atomic::Ordering::SeqCst);
+    t.st.write(av2_server::pipeline::PipelineInput::Queue(Box::new(av2_queue::Input::Withdraw { now, account: "ana".into(), task })))
+        .map_err(|_| "busy")
+        .unwrap();
+    t.settle();
+    hand.on(60);
+    sweeper.tick();
+    assert!(sweeper.of("ana")[0].running());
+    hand.on(700);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.state.as_str(), s.asked()), ("finished", 1), "{s:?}");
+    assert!(t.live_tasks(&key).is_empty());
+}
