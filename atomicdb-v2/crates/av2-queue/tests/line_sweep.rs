@@ -4,7 +4,7 @@
 
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
 use av2_model::{Closure, Core, Edge, GraphRead, GraphWrite, Key, Move, PosId, Proof, Status};
-use av2_queue::line_sweep::{Ask, SWEEP_MAX_POSITIONS, next_asks, walk};
+use av2_queue::line_sweep::{ALWAYS, Ask, Ladder, SWEEP_MAX_POSITIONS, limits_for, next_asks, step, walk};
 use av2_rules::testkit::TestGraph;
 use std::collections::{BTreeSet, HashSet};
 
@@ -190,6 +190,55 @@ fn it_finds_exactly_what_the_slow_version_finds() {
         beyond += usize::from(limit.is_some() && fast != slow(&t, 0, None));
     }
     assert!(asks > 10_000 && beyond > 500, "the trees are too small to mean anything: {asks} asks, {beyond} with side lines");
+}
+
+/// One walk that counts for every limit says what a walk with each limit says,
+/// also when it stops early.
+#[test]
+fn one_walk_counts_for_every_limit() {
+    let mut r = Rng(0x1add);
+    let (mut early, mut different) = (0, 0);
+    for case in 0..3_000 {
+        let n = 5 + r.below(90) as usize;
+        let t = random_tree(&mut r, n);
+        let g = graph(&t, &mut r);
+        let max = if r.chance(50) { SWEEP_MAX_POSITIONS } else { 1 + r.below(40) as usize };
+        let size = 1 + r.below(12) as usize;
+        let mut l = Ladder::new(0, max);
+        loop {
+            let batch = l.batch(size);
+            if batch.is_empty() {
+                break;
+            }
+            l.absorb(step(&g, &batch, Ladder::LIMIT));
+        }
+        early += usize::from(l.known_to().is_some());
+        let at = |limit: Option<i32>| {
+            l.asks().filter(|a| a.1 == ALWAYS || limit.is_some_and(|l| a.1 < l)).map(|a| a.0).collect::<HashSet<Ask>>()
+        };
+        if l.known_to().is_none_or(|k| k != ALWAYS) {
+            assert_eq!(at(None), slow(&t, 0, None), "case {case}: the main line");
+        }
+        for limit in (0..=1_500).step_by(50) {
+            if l.known_to().is_none_or(|k| limit <= k) {
+                assert_eq!(at(Some(limit)), slow(&t, 0, Some(limit)), "case {case}, limit {limit}");
+                different += usize::from(at(Some(limit)) != at(None));
+            }
+        }
+    }
+    assert!(early > 300 && different > 5_000, "{early} stopped early, {different} limits with side lines");
+}
+
+#[test]
+fn the_limits_offered_are_the_highest_that_fit() {
+    let found = vec![(ALWAYS, 3), (900, 20), (1_010, 60), (1_190, 800), (1_440, 9_000)];
+    assert_eq!(limits_for(found.clone(), None, &[100, 1_000, 10_000]), vec![(1_150, 83), (1_400, 883), (1_450, 9_883)]);
+    // Known only up to +12.00: nothing is said above it.
+    assert_eq!(limits_for(found.clone(), Some(1_200), &[100, 1_000, 10_000]), vec![(1_150, 83), (1_200, 883)]);
+    // Two sizes with the same answer: once.  Nothing beside the main line: no offer.
+    assert_eq!(limits_for(found, None, &[30, 40]), vec![(1_000, 23)]);
+    assert!(limits_for(vec![(ALWAYS, 5)], None, &[100]).is_empty());
+    assert!(limits_for(vec![(ALWAYS, 5), (700, 4_000)], None, &[100]).is_empty());
 }
 
 /// Whole sweeps: ask, let some results arrive (which open new positions, move
