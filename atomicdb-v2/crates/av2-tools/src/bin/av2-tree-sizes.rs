@@ -25,6 +25,10 @@
 //! with the smaller proof first?) a line for every position whose side to move
 //! has two or more moves that win and that kept an ordinary eval of their own
 //! search, with the size of each.
+//!
+//! With `--unsearched` (Max, 28-Dec-2026: how many of all unsearched replies
+//! are quick mates?) open positions nobody searched, one in 64 of the windows
+//! looked at; the last line says how many there are.
 
 use av2_model::{Closure, Edge, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
@@ -112,6 +116,12 @@ fn walk(g: &dyn GraphRead, root: PosId, win: Status, cap: usize, part: bool) -> 
     Some(Size { positions: seen.len() as u64, least, ends })
 }
 
+/// `--unsearched`: open, no eval and no search of its own.
+fn unsearched(v: &View<'_>, id: PosId) -> bool {
+    let c = v.core(id);
+    c.is_open() && c.eval().is_none() && v.ext(id).is_none_or(|x| x.nodes_invested == 0 && x.visits == 0)
+}
+
 /// The winning moves of `id` with an ordinary eval of their own search, each
 /// with its size; `None`: fewer than two.
 fn choices(v: &View<'_>, id: PosId, cap: usize) -> Option<serde_json::Value> {
@@ -145,6 +155,7 @@ fn main() {
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 20));
     let (mut x, mut got, mut over, mut windows) = (a.n("seed", 1), 0u64, 0u64, 0u64);
     let mut band = [0u64; BANDS.len()];
+    let mut looked = 0u64;
     while got < want && Instant::now() < end {
         // splitmix64: windows in random places, the same for the same seed.
         x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -154,6 +165,23 @@ fn main() {
         windows += 1;
         for i in from..(from + WINDOW).min(v.len()) {
             let id = PosId(i);
+            if a.flag("unsearched") {
+                looked += 1;
+                if unsearched(&v, id) {
+                    band[usize::from(v.core(id).black_to_move())] += 1;
+                    if i % 64 == 0
+                        && got < want
+                        && let Some(fen) = v.fen(id)
+                    {
+                        got += 1;
+                        let mut up = Vec::new();
+                        v.parents(id, &mut up);
+                        let open = up.iter().filter(|p| p.0 < v.len() && v.core(**p).is_open()).count();
+                        println!("{}", json!({"fen": fen, "open_parents": open}));
+                    }
+                }
+                continue;
+            }
             if a.flag("choices") {
                 if got < want
                     && let Some(line) = choices(&v, id, cap)
@@ -203,6 +231,13 @@ fn main() {
                 break;
             }
         }
+    }
+    if a.flag("unsearched") {
+        eprintln!(
+            "{}",
+            json!({"positions": got, "looked": looked, "tree": v.len(), "unsearched_white_to_move": band[0], "unsearched_black_to_move": band[1]})
+        );
+        return;
     }
     eprintln!("{}", json!({"positions": got, "left_out": over, "windows": windows, "bands_from": BANDS, "by_band": band}));
 }
