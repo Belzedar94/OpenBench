@@ -1464,6 +1464,34 @@ details summary {
   border-color: var(--won);
 }
 
+/* The one action of a position; the others wait in "Advanced" (Max,
+   28-Dec-2026). */
+.reqbtn.main {
+  padding: .6rem 1.4rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.reqbtn.main:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+.reqbtn.main:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.reqmore {
+  margin: .2rem 0 .7rem;
+  font-size: .85rem;
+}
+.reqmore > summary {
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.reqmore[open] {
+  padding: .5rem .8rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.reqmore > .then-verify { margin: .2rem 0 .5rem; }
+
 .reqbtn:disabled {
   color: var(--ink-muted);
   cursor: default;
