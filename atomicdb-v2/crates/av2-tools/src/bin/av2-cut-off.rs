@@ -85,10 +85,8 @@ fn main() {
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
     let text = std::fs::read_to_string(a.path("ids")).unwrap_or_else(|e| die(&e.to_string()));
-    let start_fen = av2_chess::start_fen();
-    let start = (0..v.len().min(1_000))
-        .map(PosId)
-        .find(|&p| v.fen(p).as_deref() == Some(start_fen.as_str()))
+    let start = v
+        .lookup(&av2_model::Key::of_canonical_fen(av2_rules::testkit::START_FEN).fingerprint())
         .unwrap_or_else(|| die("no start position"));
     let mut c = Climb { known: HashMap::new(), cap: a.n("cap", 100_000) as usize, read: 0 };
     let (begin, end) = (Instant::now(), Duration::from_secs(60 * a.n("minutes", 10)));
