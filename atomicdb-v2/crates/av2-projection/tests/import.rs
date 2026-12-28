@@ -128,6 +128,8 @@ fn import_then_continue() {
     let r = MetaReader::open(&db).unwrap();
     assert_eq!(r.fleet(now).unwrap().users_all["bob"].nodes, 136_000_000);
     assert_eq!(r.activity(now).unwrap().analyses, 3);
-    assert_eq!(r.searches_of(77).unwrap(), vec![(8_000_000, "abc".to_string())]);
-    assert!(r.searches_of(78).unwrap().is_empty());
+    // The imported searches of a position count too.
+    assert_eq!(r.searches_of(&k2).unwrap(), vec![(5_000, String::new()), (8_000_000, "abc".to_string())]);
+    assert_eq!(r.searches_of(&k1).unwrap(), vec![(128_000_000, String::new())]);
+    assert!(r.searches_of(&"c".repeat(64)).unwrap().is_empty());
 }

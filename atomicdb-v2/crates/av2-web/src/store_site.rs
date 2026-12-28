@@ -1400,7 +1400,7 @@ impl SiteRead for StoreSite {
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
         let mut analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
         if !analysis.is_empty()
-            && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(raw.id.0).ok())
+            && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(key).ok())
         {
             name_nets(&mut analysis, &searches);
         }

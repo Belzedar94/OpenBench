@@ -50,12 +50,10 @@ fn net_of(engine_sha: &str) -> Option<&'static str> {
 /// The net of a pass whose lines end at `nodes`, from the finished searches
 /// of its position (nodes, engine).  The last line of a search can come some
 /// time before its end, so without an equal count every search at least that
-/// long may be the one: they must agree.
+/// long may be the one.  Those that may be the one must agree.
 pub fn net_of_pass(nodes: u64, searches: &[(u64, String)]) -> Option<&'static str> {
-    if let Some((_, sha)) = searches.iter().find(|(n, _)| *n == nodes) {
-        return net_of(sha);
-    }
-    let mut may_be = searches.iter().filter(|(n, _)| *n > nodes).map(|(_, sha)| net_of(sha));
+    let same = searches.iter().any(|(n, _)| *n == nodes);
+    let mut may_be = searches.iter().filter(|(n, _)| if same { *n == nodes } else { *n > nodes }).map(|(_, sha)| net_of(sha));
     let first = may_be.next()??;
     may_be.all(|net| net == Some(first)).then_some(first)
 }
@@ -86,6 +84,9 @@ mod tests {
         let both = [s(64_000_120, NEW), s(128_000_311, OLD)];
         assert_eq!(net_of_pass(128_000_311, &both), Some(FT5));
         assert_eq!(net_of_pass(64_000_120, &both), Some(NEWEST));
+        // A new search does not always replace the pass on show.
+        assert_eq!(net_of_pass(128_000_311, &[s(128_000_311, NEW), s(128_000_311, OLD)]), None);
+        assert_eq!(net_of_pass(128_000_311, &[s(128_000_311, OLD), s(128_000_311, OLD)]), Some(FT5));
     }
 
     #[test]

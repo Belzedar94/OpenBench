@@ -1072,11 +1072,13 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
                         <p><kbd data-key-of="back">"J"</kbd>" one move back"</p>
                         <p><kbd data-key-of="best">"L"</kbd>" play the arrow's move"</p>
                         <p><kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down and up the table"</p>
-                        <p><kbd data-key-of="source">"G"</kbd>" go to where the eval comes from"</p>
+                        <p><kbd data-key-of="source">"G"</kbd>" go to where the eval of the arrow's move comes from"</p>
                         <p><kbd data-key-of="flip">"F"</kbd>" flip the board"</p>
                         {open.then(|| view! {
                             <p><kbd data-key-of="request">"Q"</kbd>" request analysis"</p>
                             <p><kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed"</p>
+                            <p><kbd data-key-of="verify">"V"</kbd>" verify PV"</p>
+                            <p><kbd data-key-of="sweep">"S"</kbd>" open the line sweep"</p>
                         })}
                         <p><kbd>"Esc"</kbd>" stop the line"</p>
                         <p><button type="button" id="keysedit" data-keysedit>"change keys"</button></p>

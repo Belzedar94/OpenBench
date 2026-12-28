@@ -407,7 +407,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             })}
             // In sight (math_god, 28-Dec-2026); the settings can hide each button.
             {show_pv.then(|| view! {
-                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only"
+                <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only. Press V"
                     aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
             })}
             {sweep.then(|| view! {

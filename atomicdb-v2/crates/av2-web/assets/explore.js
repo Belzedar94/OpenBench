@@ -427,9 +427,14 @@ window.atomicdbExploreInit = function () {
         {id: 'best', name: 'Play the selected move (at first, the best)', key: 'l', run: step('l', 1)},
         {id: 'best2', name: 'Play two best moves', key: 'shift+l', run: step('l', 2)},
         // Not B by default: B plays the best move for those used to it.
-        {id: 'source', name: 'Go to the position the eval comes from (backed)', key: 'g',
+        // Of the move picked with K and I, else of the position; the eval of a
+        // move without a chip is its own (seaside_cliff, 28-Dec-2026).
+        {id: 'source', name: 'Go to the position the eval of the selected move comes from (backed)', key: 'g',
          run: function () {
-           const link = document.querySelector('.pos-eval a.backed-mark');
+           const row = document.querySelector('tr.keypick');
+           const link = row
+             ? row.querySelector('a.backed-mark') || (row.querySelector('a > strong[data-uci]') || {}).parentNode
+             : document.querySelector('.pos-eval a.backed-mark');
            if (!link) { return false; }
            stopLine();
            link.click();
@@ -445,6 +450,7 @@ window.atomicdbExploreInit = function () {
          run: function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); return true; }},
         {id: 'request', name: 'Request analysis', key: 'q', run: press('reqbtn')},
         {id: 'unanalysed', name: 'Request the unanalysed moves', key: 'u', run: press('allbtn')},
+        {id: 'verify', name: 'Verify PV', key: 'v', run: press('pvbtn')},
         {id: 'sweep', name: 'Open the line sweep', key: 's', run: press('sweepbtn')},
       ];
       const byId = id => ACTIONS.find(a => a.id === id);
