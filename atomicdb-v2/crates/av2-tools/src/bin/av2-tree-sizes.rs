@@ -30,6 +30,11 @@
 //! are quick mates?) open positions nobody searched, one in 64 of the windows
 //! looked at; the last line says how many there are.  With `--keys` the
 //! positions of the keys on standard input that are open, `key fen` a line.
+//!
+//! With `--endings` (jean_heibig and Max, 28-Dec-2026) the whole tree, once:
+//! a line for every White win of 7 men or more where White has only pawns and
+//! Black pawns and at most two minor pieces, and at the end how many open
+//! positions of 7 men there are by material and by the files of the pawns.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
@@ -146,6 +151,86 @@ fn choices(v: &View<'_>, id: PosId, cap: usize) -> Option<serde_json::Value> {
     (out.len() > 1).then(|| json!({"fen": v.fen(id), "moves": out}))
 }
 
+/// Men of a packed position by code (`.PNBRQK..pnbrqk.`) and the files of the
+/// pawns, White's first; `None`: kept as text.
+fn men(fen: &[u8]) -> Option<([u8; 16], [Vec<u8>; 2])> {
+    let (mut n, mut files) = ([0u8; 16], [Vec::new(), Vec::new()]);
+    if fen[0] != 1 {
+        return None;
+    }
+    for at in 0..64 {
+        let c = (fen[4 + at / 2] >> ((at % 2) * 4)) & 15;
+        n[usize::from(c)] += 1;
+        if c == 1 || c == 9 {
+            files[usize::from(c == 9)].push(b'a' + (at % 8) as u8);
+        }
+    }
+    files.iter_mut().for_each(|f| f.sort_unstable());
+    Some((n, files))
+}
+
+/// `KPPPvKBP`, as the tables are called.
+fn material(n: &[u8; 16]) -> String {
+    let side = |o: usize| {
+        [(6, "K"), (5, "Q"), (4, "R"), (3, "B"), (2, "N"), (1, "P")]
+            .iter()
+            .map(|(c, l)| l.repeat(usize::from(n[c + o])))
+            .collect::<String>()
+    };
+    format!("{}v{}", side(0), side(8))
+}
+
+fn endings(v: &View<'_>) {
+    let (mut by, mut shape, mut open, mut won, mut text) =
+        (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0u64, 0u64, 0u64);
+    for i in 0..v.len() {
+        let id = PosId(i);
+        let Some((n, files)) = men(&v.packed_fen(i).0) else {
+            text += 1;
+            continue;
+        };
+        let all: u8 = n[1..].iter().sum();
+        let minor = n[10] + n[11];
+        let ours = all >= 7 && n[1] > 0 && n[2] + n[3] + n[4] + n[5] == 0 && n[12] + n[13] == 0 && minor <= 2;
+        if !ours && all != 7 {
+            continue;
+        }
+        let c = v.core(id);
+        if all == 7 && c.is_open() {
+            let m = material(&n);
+            *shape.entry(format!("{m} {}/{}", String::from_utf8_lossy(&files[0]), String::from_utf8_lossy(&files[1]))).or_default() += 1;
+            *by.entry(m).or_default() += 1;
+        }
+        if ours && c.is_open() {
+            open += 1;
+        }
+        if ours && c.status() == Status::WhiteWin {
+            let Some(fen) = v.fen(id) else { continue };
+            let mut kids = Vec::new();
+            if !c.black_to_move() {
+                v.children(id, &mut kids);
+            }
+            let best = kids
+                .iter()
+                .filter(|e| e.child.0 < v.len() && v.core(e.child).status() == Status::WhiteWin)
+                .min_by_key(|e| v.core(e.child).mate().unwrap_or(u16::MAX));
+            won += 1;
+            println!("{fen};{};{}", best.map_or(String::new(), |e| e.mv.to_uci()), c.mate().map_or(String::new(), |m| m.to_string()));
+        }
+    }
+    let top = |m: BTreeMap<String, u64>, n: usize| {
+        let mut l: Vec<_> = m.into_iter().collect();
+        l.sort_by_key(|(k, c)| (std::cmp::Reverse(*c), k.clone()));
+        let (kinds, sum) = (l.len(), l.iter().map(|x| x.1).sum::<u64>());
+        l.truncate(n);
+        json!({"kinds": kinds, "positions": sum, "most": l})
+    };
+    eprintln!(
+        "{}",
+        json!({"won": won, "open_of_this_kind": open, "kept_as_text": text, "open_7_men": top(by, 60), "open_7_men_by_pawn_files": top(shape, 5_000)})
+    );
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -159,6 +244,9 @@ fn main() {
             }
         }
         return;
+    }
+    if a.flag("endings") {
+        return endings(&v);
     }
     let (want, per_band, cap) = (a.n("want", 20_000), a.n("per-band", 4_000), a.n("cap", 300_000) as usize);
     let open = a.flag("open");
@@ -256,6 +344,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn men_by_code_and_the_files_of_the_pawns() {
+        let p = av2_model::fen::PackedFen::pack("1nk2B2/pp5p/3p2p1/8/1PPP2b1/8/P4PPP/2K5 w - - 0 1").unwrap();
+        let (n, f) = men(&p.0).unwrap();
+        assert_eq!(material(&n), "KBPPPPPPPvKBNPPPPP");
+        assert_eq!(f, [b"abcdfgh".to_vec(), b"abdgh".to_vec()]);
+    }
     use av2_model::Proof;
     use av2_model::record::F_EXPANDED;
     use av2_rules::testkit::Fixture;
