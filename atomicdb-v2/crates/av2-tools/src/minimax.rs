@@ -413,7 +413,7 @@ pub fn last_line(v: &impl GraphRead, id: PosId, black: bool, own: i16) -> (i16, 
     let clamp = |x: i64| x.clamp(-10_000, 10_000) as i16;
     let Some(ext) = v.ext(id) else { return (own, 4) };
     if let Some(Some(b)) = av2_model::record::derived::bound_of(ext.showcase_word) {
-        return (clamp(b.into()), 0);
+        return (v.of_search(id, clamp(b.into())), 0);
     }
     let Some(text) = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten() else { return (own, 4) };
     let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&text) else { return (own, 4) };
@@ -421,7 +421,7 @@ pub fn last_line(v: &impl GraphRead, id: PosId, black: bool, own: i16) -> (i16, 
     match current.last() {
         None => (own, 4),
         Some(l) => match l["eval_cp"].as_i64() {
-            Some(x) if current.len() > 1 => (clamp(x), 1),
+            Some(x) if current.len() > 1 => (v.of_search(id, clamp(x)), 1),
             _ if current.len() == 1 => (own, 2),
             Some(_) | None => (if black { 10_000 } else { -10_000 }, 3),
         },
