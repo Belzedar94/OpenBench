@@ -203,9 +203,7 @@ fn the_bell_tells_mates_and_eval_moves() {
             row("alice", "mate", 1),
             row("dan", "mate", 1),
             row("alice", "eval", 2),
-            row("dan", "single", 2),
-            row("dan", "single", 3),
-            row("dan", "single", 4),
+            ("dan".to_string(), "single".to_string(), String::new(), 3),
             row("dan", "eval", 5),
         ]
     );
@@ -213,11 +211,44 @@ fn the_bell_tells_mates_and_eval_moves() {
     let unseen = |p: &Projector| -> i64 { p.conn().query_row("SELECT COUNT(*) FROM news WHERE seen = 0", [], |r| r.get(0)).unwrap() };
     let visit = |k: String| vec![meta(T0 + 9, MetaOp::NoticesSeen { username: "dan".into(), key: Some(k), up_to: None })];
     apply_all(&mut p, &[visit(key(99))]);
-    assert_eq!(unseen(&p), 7);
+    assert_eq!(unseen(&p), 5);
     apply_all(&mut p, &[visit(key(11))]);
-    assert_eq!(unseen(&p), 6);
+    assert_eq!(unseen(&p), 4);
     let created: i64 = p.conn().query_row("SELECT MIN(created) FROM news WHERE username = 'alice'", [], |r| r.get(0)).unwrap();
     assert_eq!(created, T0 + 1);
+}
+
+/// 28-Dec-2026: a list of 60 mates is one notice that counts them, not 60;
+/// the ones an older release left unread go into it too.
+#[test]
+fn many_mates_are_one_notice() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let ask = |id: u64, route: &str| {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, T0);
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        t.route = route.into();
+        vec![queue(T0, "request", vec![task_delta(&t)])]
+    };
+    let mate = |id: u64| vec![analysed(T0 + id as i64, id, Some(120), Some(10_000), "WHITE_WIN")];
+    apply_all(&mut p, &[ask(1, "g1f3,f7f6,e2e3"), ask(2, "g1f3,f7f6,e2e4"), ask(3, "g1f3,e7e5"), ask(4, "g1f3,f7f6,d2d4")]);
+    apply_all(&mut p, &[mate(1), mate(1)]);
+    let one = |k: String, n: i64| ("alice".to_string(), "mate".to_string(), k, n);
+    assert_eq!(news(&p), vec![one(key(11), 1)], "the same position twice is one");
+    apply_all(&mut p, &[mate(2)]);
+    let line = |p: &Projector| -> (String, String) {
+        p.conn().query_row("SELECT route, first FROM news WHERE seen = 0", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    };
+    assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 2)], ("g1f3,f7f6".into(), key(11))));
+    p.conn()
+        .execute("INSERT INTO news(username, kind, key, route, created) VALUES ('alice', 'mate', 'old', 'g1f3,f7f6,e2e3,d7d5', 1)", [])
+        .unwrap();
+    apply_all(&mut p, &[mate(4)]);
+    assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 4)], ("g1f3,f7f6".into(), key(11))));
+    // Read: the next one is a notice of its own again.
+    let read = MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None };
+    apply_all(&mut p, &[vec![meta(T0 + 9, read)], mate(3)]);
+    assert_eq!(news(&p)[1], one(key(13), 1));
 }
 
 /// A batch is one notice when its last request is done, and an unread one

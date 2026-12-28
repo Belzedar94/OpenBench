@@ -431,16 +431,16 @@ pub struct Notice {
     pub id: u64,
     /// `mate`, `eval`, `batch` or `single`.
     pub kind: String,
-    /// Empty for a batch.
+    /// Empty for a batch, and for more than one mate, eval or analysis.
     pub key: String,
-    /// A batch: the position of its first request, and in `route` the moves
-    /// all its requests start with (empty: none known).
+    /// Without `key`: the position of the first one, and in `route` the
+    /// moves they all start with (empty: none known).
     pub first: String,
     pub route: String,
     pub status: String,
     pub before: Option<i32>,
     pub after: Option<i32>,
-    /// Analyses of a batch.
+    /// How many analyses it tells of.
     pub count: u64,
     pub created: i64,
     pub seen: bool,
