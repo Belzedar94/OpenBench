@@ -304,9 +304,9 @@ mod tests {
         };
         let store = av2_store::Store::create(d.path(), cfg).unwrap();
         let mut rules = crate::pipeline::PipelineRules::with_defaults(av2_model::PosId(0));
-        let copy = Arc::new(Mutex::new(QueueState::default()));
+        let copy = Arc::new(Mutex::new((QueueState::default(), 0)));
         let to = copy.clone();
-        rules.publish = Some(Box::new(move |q, _| *to.lock().unwrap() = q.clone()));
+        rules.publish = Some(Box::new(move |q, seq| *to.lock().unwrap() = (q.clone(), seq)));
         let svc: Arc<Service<PipelineInput, PipelineOutput>> = Service::start(store, rules, crate::ServiceConfig::default()).unwrap();
         let new = av2_expand::NewPosition::from_fen(&av2_chess::start_fen()).unwrap();
         let create = crate::landing::Door::Create { now: 1, new, campaign: None, moves: Vec::new() };
@@ -316,9 +316,20 @@ mod tests {
             let req = Input::Request(RequestReq { now, account: account.into(), ip: account.into(), pos: 0, ..Default::default() });
             svc.submit_wait(PipelineInput::Queue(Box::new(req))).unwrap();
         }
+        // The writer answers first and publishes the copy right after: wait for
+        // the copy of the last answered batch.
+        let writer = svc.clone();
         let look: QueueLook = Arc::new(move |f| {
-            f(&copy.lock().unwrap());
-            true
+            for _ in 0..2_000 {
+                let copy = copy.lock().unwrap();
+                if copy.1 as f64 >= writer.metrics.last_seq.get() {
+                    f(&copy.0);
+                    return true;
+                }
+                drop(copy);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
         });
         let call = |q: &str| admin(&svc, &look, q).unwrap();
         assert_eq!(admin(&svc, &look, "apply=1").unwrap_err().0, 400);
