@@ -134,17 +134,18 @@ impl Shown {
         self.word(4).store(percent.max(100) as u64, Ordering::Release);
     }
 
-    /// What the own evals of `c` are divided by, if they are.
+    /// What the own eval of `c` (`flag` [`F_NEW_NET`]) or the lines it keeps
+    /// (`F_NEW_LINES`) are divided by, if they are.
     #[inline]
-    pub fn divided(&self, c: &Core) -> Option<i32> {
-        Some(self.old_counts()).filter(|&p| p > 100 && !c.flag(F_NEW_NET))
+    pub fn divided(&self, c: &Core, flag: u16) -> Option<i32> {
+        Some(self.old_counts()).filter(|&p| p > 100 && !c.flag(flag))
     }
 
     /// `c` as a reader of the shown evals sees it.
     #[inline]
     pub fn on(&self, id: u64, mut c: Core) -> Core {
         if c.is_open() {
-            if let Some(percent) = self.divided(&c) {
+            if let Some(percent) = self.divided(&c, F_NEW_NET) {
                 c.eval_cp = old_net::counts(percent, c.eval_cp);
             }
             let e = self.get(id).unwrap_or(Entry { eval: NO_CP, mv: Move::NONE, plies: 0 });

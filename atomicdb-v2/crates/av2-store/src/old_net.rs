@@ -11,12 +11,11 @@
 
 use av2_model::Core;
 pub use av2_model::nets::counts;
-use av2_model::record::F_NEW_NET;
 
 pub struct OldNet {
     percent: i32,
-    /// The positions the new net searched before the writer marked them
-    /// ([`F_NEW_NET`]), one bit each.
+    /// The positions the new net searched before the writer marked them, one
+    /// bit each.
     seen: Vec<u64>,
 }
 
@@ -33,9 +32,10 @@ impl OldNet {
         self.seen[at] |= 1 << (id % 64);
     }
 
+    /// `flag`: `F_NEW_NET` for its eval, `F_NEW_LINES` for the lines it keeps.
     #[inline]
-    pub fn is_old(&self, id: u64, stored: &Core) -> bool {
-        stored.flags & F_NEW_NET == 0 && self.seen.get((id / 64) as usize).is_none_or(|w| w >> (id % 64) & 1 == 0)
+    pub fn is_old(&self, id: u64, stored: &Core, flag: u16) -> bool {
+        stored.flags & flag == 0 && self.seen.get((id / 64) as usize).is_none_or(|w| w >> (id % 64) & 1 == 0)
     }
 
     pub fn percent(&self) -> i32 {
@@ -46,15 +46,16 @@ impl OldNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use av2_model::record::{F_NEW_LINES, F_NEW_NET};
 
     #[test]
     fn a_position_is_old_until_the_new_net_searches_it() {
         let mut o = OldNet::new(120);
         let mut c = Core::default();
-        assert!(o.is_old(700, &c));
+        assert!(o.is_old(700, &c, F_NEW_NET));
         o.mark(700);
-        assert!(!o.is_old(700, &c) && o.is_old(701, &c) && o.is_old(1 << 30, &c));
+        assert!(!o.is_old(700, &c, F_NEW_NET) && o.is_old(701, &c, F_NEW_NET) && o.is_old(1 << 30, &c, F_NEW_NET));
         c.flags |= F_NEW_NET;
-        assert!(!o.is_old(701, &c));
+        assert!(!o.is_old(701, &c, F_NEW_NET) && o.is_old(701, &c, F_NEW_LINES));
     }
 }

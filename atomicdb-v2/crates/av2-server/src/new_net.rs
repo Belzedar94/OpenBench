@@ -1,17 +1,19 @@
 //! Marks the evals the new net gave before the writer kept that by itself
-//! (`F_NEW_NET`, `av2_store::old_net`; 28-Dec-2026, one-off).
+//! (`F_NEW_NET`, `F_NEW_LINES`, `av2_store::old_net`; 28-Dec-2026, one-off).
 //!
-//! Input: a file in `<home>/ladder-backfill/` with `id budget` a line, the
-//! positions whose eval comes from a search by the new net, named in
+//! Input: a file in `<home>/ladder-backfill/` with `id budget nodes...` a
+//! line: what the new net searched, the largest budget of each position and
+//! the nodes of each search, named in
 //! `POST /admin/new-net?file=NAME[&dry=1][&chunk=N][&pause_ms=N]` on the
-//! service listener.  A position is marked, and so are its moves that nobody
-//! searched and that its last search named with the number they still have.
+//! service listener.  A position's eval is marked; its lines too when the
+//! search they come from is one of these, and then also its moves that nobody
+//! searched and that these lines name with the number they still have.
 //! What to mark is worked out on the committed graph; the writer marks a
 //! record only if nothing wrote it since.  A second pass marks nothing.
 
 use crate::ladder_backfill::parse_query;
 use crate::pipeline::{PipelineInput, PipelineOutput};
-use av2_model::record::F_NEW_NET;
+use av2_model::record::{F_NEW_LINES, F_NEW_NET};
 use av2_model::{GraphRead, GraphWrite, PosId};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -23,31 +25,44 @@ pub struct Counts {
     pub longer_old_search: u64,
     pub no_search: u64,
     pub marked_positions: u64,
+    pub marked_lines: u64,
     pub marked_moves: u64,
 }
 
-/// The records to mark: the position and the version it had.
+/// A record to mark: the position, the version it had, and the flags to add.
+pub type Mark = (PosId, u64, u16);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
-    pub of: Vec<(PosId, u64)>,
+    pub of: Vec<Mark>,
     pub counts: Counts,
 }
 
-pub fn parse(text: &str) -> Result<Vec<(PosId, u64)>, String> {
+/// A position, the largest budget, the nodes of each search.
+pub type Row = (PosId, u64, Vec<u64>);
+
+pub fn parse(text: &str) -> Result<Vec<Row>, String> {
     text.lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(n, l)| {
-            let f: Vec<u64> = l.split_whitespace().map_while(|x| x.parse().ok()).collect();
-            if let [id, budget] = f[..] { Ok((PosId(id), budget)) } else { Err(format!("line {}: {l:?}", n + 1)) }
+        .map(|(n, l)| match l.split_whitespace().map(|x| x.parse().ok()).collect::<Option<Vec<u64>>>().as_deref() {
+            Some([id, budget, nodes @ ..]) if !nodes.is_empty() => Ok((PosId(*id), *budget, nodes.to_vec())),
+            _ => Err(format!("line {}: {l:?}", n + 1)),
         })
         .collect()
 }
 
-pub fn find(g: &dyn GraphRead, rows: &[(PosId, u64)]) -> Marks {
+/// The nodes of the search the stored lines come from (EXP-2.3, EXP-2.4).
+fn nodes_of_lines(g: &dyn GraphRead, passes: av2_model::BlobRef) -> Option<u64> {
+    let all: Vec<Value> = serde_json::from_slice(&g.blob(passes)?).ok()?;
+    all.iter().find(|p| p["showcase"].as_bool().unwrap_or(false))?["budget"].as_u64()
+}
+
+pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
     let mut m = Marks::default();
     let mut kids = Vec::new();
-    for &(id, budget) in rows {
+    for (id, budget, nodes) in rows {
+        let (id, budget) = (*id, *budget);
         m.counts.positions += 1;
         let Some(ext) = (id.0 < g.len()).then(|| g.ext(id)).flatten() else {
             m.counts.no_search += 1;
@@ -58,9 +73,15 @@ pub fn find(g: &dyn GraphRead, rows: &[(PosId, u64)]) -> Marks {
             continue;
         }
         let c = g.core(id);
-        if !c.flag(F_NEW_NET) {
-            m.of.push((id, c.version));
-            m.counts.marked_positions += 1;
+        let lines_too = nodes_of_lines(g, ext.passes).is_some_and(|n| nodes.contains(&n));
+        let flags = (F_NEW_NET | if lines_too { F_NEW_LINES } else { 0 }) & !c.flags;
+        if flags != 0 {
+            m.of.push((id, c.version, flags));
+            m.counts.marked_positions += u64::from(flags & F_NEW_NET != 0);
+            m.counts.marked_lines += u64::from(flags & F_NEW_LINES != 0);
+        }
+        if !lines_too {
+            continue;
         }
         let lines: Vec<Value> = g.blob(ext.analysis).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         kids.clear();
@@ -74,7 +95,7 @@ pub fn find(g: &dyn GraphRead, rows: &[(PosId, u64)]) -> Marks {
                 && k.eval().map(i64::from) == Some(number)
                 && g.ext(e.child).is_none_or(|x| x.nodes_invested == 0)
             {
-                m.of.push((e.child, k.version));
+                m.of.push((e.child, k.version, F_NEW_NET));
                 m.counts.marked_moves += 1;
             }
         }
@@ -83,12 +104,12 @@ pub fn find(g: &dyn GraphRead, rows: &[(PosId, u64)]) -> Marks {
 }
 
 /// The writer's side: how many it marked.
-pub fn apply(g: &mut dyn GraphWrite, of: &[(PosId, u64)]) -> Result<u64, av2_rules::RulesError> {
+pub fn apply(g: &mut dyn GraphWrite, of: &[Mark]) -> Result<u64, av2_rules::RulesError> {
     let mut n = 0;
-    for &(id, version) in of {
+    for &(id, version, flags) in of {
         let mut c = g.core(id);
-        if c.version == version && !c.flag(F_NEW_NET) {
-            c.set_flag(F_NEW_NET, true);
+        if c.version == version && c.flags & flags != flags {
+            c.flags |= flags;
             g.put_core(id, c)?;
             n += 1;
         }
@@ -111,6 +132,7 @@ pub fn admin(svc: &crate::Service<PipelineInput, PipelineOutput>, dir: &Path, qu
         c.longer_old_search += m.counts.longer_old_search;
         c.no_search += m.counts.no_search;
         c.marked_positions += m.counts.marked_positions;
+        c.marked_lines += m.counts.marked_lines;
         c.marked_moves += m.counts.marked_moves;
         if q.dry || m.of.is_empty() {
             continue;
@@ -125,7 +147,7 @@ pub fn admin(svc: &crate::Service<PipelineInput, PipelineOutput>, dir: &Path, qu
         std::thread::sleep(std::time::Duration::from_millis(q.pause_ms));
     }
     Ok(json!({"dry": q.dry, "positions": c.positions, "longer_old_search": c.longer_old_search, "no_search": c.no_search,
-        "found_positions": c.marked_positions, "found_moves": c.marked_moves, "written": written, "secs": t.elapsed().as_secs_f64()}))
+        "found_positions": c.marked_positions, "found_lines": c.marked_lines, "found_moves": c.marked_moves, "written": written, "secs": t.elapsed().as_secs_f64()}))
 }
 
 #[cfg(test)]
@@ -149,27 +171,32 @@ mod tests {
         f.set_ext(d, |e| e.nodes_invested = 5);
         let lines = br#"[{"move":"e2e4","eval_cp":700},{"move":"d2d4","eval_cp":690},{"move":"b2b4","eval_cp":600},{"move":"c2c4","eval_cp":900,"prior_pass":true}]"#;
         let blob = f.g.put_blob(lines).unwrap();
+        let passes =
+            f.g.put_blob(br#"[{"budget":60,"showcase":false},{"budget":61,"showcase":true},{"budget":62,"showcase":true}]"#).unwrap();
         f.set_ext(p, |e| {
             e.searched_exact = 64;
             e.analysis = blob;
+            e.passes = passes;
         });
-        assert_eq!(find(&f.g, &[(p, 63)]).counts.longer_old_search, 1);
-        let m = find(&f.g, &[(p, 64), (PosId(99), 1)]);
+        assert_eq!(find(&f.g, &[(p, 63, vec![61])]).counts.longer_old_search, 1);
+        // The search it keeps the lines of is somebody else's: only the eval.
+        assert_eq!(find(&f.g, &[(p, 64, vec![60, 62])]).of, [(p, f.g.core(p).version, F_NEW_NET)]);
+        let m = find(&f.g, &[(p, 64, vec![60, 61]), (PosId(99), 1, vec![1])]);
         assert_eq!(m.of.iter().map(|x| x.0).collect::<Vec<_>>(), [p, a]);
-        assert_eq!((m.counts.marked_positions, m.counts.marked_moves, m.counts.no_search), (1, 1, 1));
+        assert_eq!((m.counts.marked_positions, m.counts.marked_lines, m.counts.marked_moves, m.counts.no_search), (1, 1, 1, 1));
 
         // One that changed meanwhile is left to the search that changed it.
-        let stale = [m.of[0], (a, m.of[1].1 + 1)];
+        let stale = [m.of[0], (a, m.of[1].1 + 1, F_NEW_NET)];
         assert_eq!(apply(&mut f.g, &stale).unwrap(), 1);
-        let left = find(&f.g, &[(p, 64)]).of;
+        let left = find(&f.g, &[(p, 64, vec![61])]).of;
         assert_eq!(apply(&mut f.g, &left).unwrap(), 1);
-        assert!(find(&f.g, &[(p, 64)]).of.is_empty(), "a second pass marks nothing");
+        assert!(find(&f.g, &[(p, 64, vec![61])]).of.is_empty() && f.g.core(p).flag(F_NEW_LINES), "a second pass marks nothing");
         assert!([p, a].iter().all(|&k| f.g.core(k).flag(F_NEW_NET)) && [b, c, d].iter().all(|&k| !f.g.core(k).flag(F_NEW_NET)));
     }
 
     #[test]
     fn the_file() {
-        assert_eq!(parse("7 64000000\n\n9 128000000\n").unwrap(), vec![(PosId(7), 64_000_000), (PosId(9), 128_000_000)]);
-        assert!(parse("7\n").is_err() && parse("x 1\n").is_err());
+        assert_eq!(parse("7 64 65\n\n9 128 5 129\n").unwrap(), vec![(PosId(7), 64, vec![65]), (PosId(9), 128, vec![5, 129])]);
+        assert!(["7\n", "7 64\n", "x 1 2\n", "7 64 y\n"].iter().all(|t| parse(t).is_err()));
     }
 }

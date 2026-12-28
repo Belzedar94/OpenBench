@@ -15,6 +15,7 @@
 //! when White plays moves at most W cp worse than the best and Black replies
 //! at most B cp worse, and what the new net has not searched there.
 
+use av2_model::record::F_NEW_NET;
 use av2_model::{Core, Fingerprint, GraphRead, Move, PosId};
 use av2_store::mapped::Maps;
 use av2_store::old_net::OldNet;
@@ -100,7 +101,7 @@ fn line(v: &View, mut id: PosId, plies: usize, old: &OldNet, entry: &dyn Fn(PosI
         }
         id = e.child;
     }
-    let who = if old.is_old(id.0, &v.stored(id)) { "old" } else { "new" };
+    let who = if old.is_old(id.0, &v.stored(id), F_NEW_NET) { "old" } else { "new" };
     let n = out.len();
     out.truncate(plies);
     format!("{} ({n} plies, {who} net)", out.join(" "))
@@ -125,7 +126,7 @@ fn window(v: &View, root: PosId, old: &OldNet, entry: &dyn Fn(PosId) -> Option<E
             met[b] += 1;
             if !searched(id) {
                 never[b] += 1;
-            } else if old.is_old(id.0, &c) {
+            } else if old.is_old(id.0, &c, F_NEW_NET) {
                 last_old[b] += 1;
             }
             kids.clear();

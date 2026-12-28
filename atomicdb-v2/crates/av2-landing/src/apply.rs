@@ -375,6 +375,9 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         }
         core.set_eval(b.to_cp()?, new_net);
     }
+    if arb.took_showcase {
+        core.set_flag(av2_model::record::F_NEW_LINES, new_net);
+    }
     g.put_core(p.pos, core)?;
     g.put_ext(p.pos, ext)?;
 

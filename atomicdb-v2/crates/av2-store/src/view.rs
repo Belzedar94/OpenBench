@@ -10,7 +10,7 @@ use crate::mapped::Maps;
 use crate::old_net;
 use av2_model::fen::FenSlot;
 use av2_model::id::get_u40;
-use av2_model::record::{CORE_SIZE, EXT_SIZE};
+use av2_model::record::{CORE_SIZE, EXT_SIZE, F_NEW_LINES, F_NEW_NET};
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
 
 /// A key-map shard as described by its directory entry.
@@ -107,12 +107,13 @@ impl<'a> View<'a> {
         self.core_bytes(id.0).map(Core::decode).unwrap_or_default()
     }
 
-    /// What the evals of the search of `id` are divided by, if they are.
+    /// What the eval of `id` (`flag` [`F_NEW_NET`]) or the lines of the search
+    /// it keeps ([`F_NEW_LINES`]) are divided by, if they are.
     #[inline]
-    fn old_percent(&self, id: PosId, stored: &Core) -> Option<i32> {
+    fn old_percent(&self, id: PosId, stored: &Core, flag: u16) -> Option<i32> {
         match self.old {
-            Some(o) => o.is_old(id.0, stored).then(|| o.percent()),
-            None => self.shown.and_then(|s| s.divided(stored)),
+            Some(o) => o.is_old(id.0, stored, flag).then(|| o.percent()),
+            None => self.shown.and_then(|s| s.divided(stored, flag)),
         }
     }
 
@@ -267,7 +268,7 @@ impl GraphRead for View<'_> {
         if let Some(s) = self.shown {
             return s.on(id.0, c);
         }
-        if let Some(percent) = self.old_percent(id, &c) {
+        if let Some(percent) = self.old_percent(id, &c, F_NEW_NET) {
             c.eval_cp = old_net::counts(percent, c.eval_cp);
         }
         c
@@ -317,7 +318,7 @@ impl GraphRead for View<'_> {
         if c.claims != 0
             && let Some((_, mut v)) = self.claim_block_at(c.claims - 1)
         {
-            if let Some(percent) = self.old_percent(parent, &c) {
+            if let Some(percent) = self.old_percent(parent, &c, F_NEW_NET) {
                 v.iter_mut().for_each(|x| x.eval_cp = old_net::counts(percent, x.eval_cp));
             }
             out.extend(v);
@@ -328,6 +329,6 @@ impl GraphRead for View<'_> {
         percent.map_or(eval_cp, |p| old_net::counts(p, eval_cp))
     }
     fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
-        self.old_percent(id, &self.stored(id)).map_or(eval_cp, |p| old_net::counts(p, eval_cp))
+        self.old_percent(id, &self.stored(id), F_NEW_LINES).map_or(eval_cp, |p| old_net::counts(p, eval_cp))
     }
 }

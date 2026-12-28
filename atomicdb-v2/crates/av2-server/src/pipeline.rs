@@ -139,7 +139,7 @@ pub enum PipelineInput {
     /// load left empty.
     Ladder(Box<crate::ladder_backfill::LadderInput>),
     /// Records whose eval the new net gave (`crate::new_net`).
-    NewNet(Vec<(PosId, u64)>),
+    NewNet(Vec<crate::new_net::Mark>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.

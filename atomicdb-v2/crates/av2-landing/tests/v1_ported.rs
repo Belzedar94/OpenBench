@@ -198,6 +198,7 @@ fn each_eval_says_whether_the_new_net_gave_it() {
     let r = root(&mut g);
     let e = edges_by_move(&g, r);
     let state = |g: &MemGraph| (eval(g, r), new(g, r), [0, 1, 2].map(|i: usize| (eval(g, e[i].1), new(g, e[i].1))));
+    let new_lines = |g: &MemGraph| g.core(r).flag(av2_model::record::F_NEW_LINES);
 
     let l = lines(&g, r, &[900, 800, 700]);
     ingest_with(&mut g, r, l, 1_000, by(OLD));
@@ -209,15 +210,21 @@ fn each_eval_says_whether_the_new_net_gave_it() {
     assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), false), (Some(700), false)]));
 
     // The new net gives the position and the moves it names, one with the
-    // same number as before; the third move keeps the old net's.
+    // same number as before; the third move keeps the old net's.  With fewer
+    // lines than the old net's search, that one keeps the place.
     let l = lines(&g, r, &[750, 800]);
     ingest_with(&mut g, r, l, 1_000, by(NEW));
     assert_eq!(state(&g), (Some(800), true, [(Some(750), true), (Some(800), true), (Some(700), false)]));
+    assert!(!new_lines(&g));
+    let l = lines(&g, r, &[750, 800, 700]);
+    ingest_with(&mut g, r, l, 1_000, by(NEW));
+    assert!(new_lines(&g) && new(&g, e[2].1));
 
     // An old engine somebody still runs takes it back.
     let l = lines(&g, r, &[900]);
     ingest_with(&mut g, r, l, 2_000, by(OLD));
-    assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), true), (Some(700), false)]));
+    assert_eq!(state(&g), (Some(900), false, [(Some(900), false), (Some(800), true), (Some(700), true)]));
+    assert!(!new_lines(&g));
 }
 
 // ------------------------------------------------ test_backed_eval.py::BackedIngestTests
