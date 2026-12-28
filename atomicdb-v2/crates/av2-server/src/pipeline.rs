@@ -138,6 +138,8 @@ pub enum PipelineInput {
     /// COMPLETED task rows folded into the ext ladder (Q-6.2) the pgdump
     /// load left empty.
     Ladder(Box<crate::ladder_backfill::LadderInput>),
+    /// Records whose eval the new net gave (`crate::new_net`).
+    NewNet(Vec<(PosId, u64)>),
     /// Benchmarks: a landing prepared inside the batch, on an unexpanded open
     /// position chosen from the seed, with 20 to 38 children of random FENs
     /// and evals (the store benchmark's write shape) and a real climb.
@@ -189,6 +191,7 @@ pub enum PipelineOutput {
     Reconciled(crate::reconcile::ReconcileOutput),
     /// What a v1 ladder backfill batch did.
     Laddered(crate::ladder_backfill::LadderOutput),
+    NewNet(u64),
 }
 
 /// A solver submission as the submit door hands it to the writer.
@@ -1390,6 +1393,7 @@ impl Rules for PipelineRules {
                     now = now.max(r.now);
                     PipelineOutput::Reconciled(self.reconcile(g, r, facts, &mut calls)?)
                 }
+                PipelineInput::NewNet(of) => PipelineOutput::NewNet(crate::new_net::apply(g, of)?),
                 PipelineInput::Ladder(l) => {
                     now = now.max(l.now);
                     PipelineOutput::Laddered(crate::ladder_backfill::apply(g, l, facts)?)

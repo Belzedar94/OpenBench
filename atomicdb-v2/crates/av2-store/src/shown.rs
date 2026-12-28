@@ -123,6 +123,16 @@ impl Shown {
         self.word(3).store(1, Ordering::Release);
     }
 
+    /// What an eval that only the old net gave counts as in this file
+    /// (`old_net`): 120, divided by 1.2; 100, as itself.  The readers of the
+    /// file read every other eval the same way.
+    pub fn old_counts(&self) -> i32 {
+        self.word(4).load(Ordering::Relaxed).clamp(100, 1_000) as i32
+    }
+    pub fn set_old_counts(&self, percent: i32) {
+        self.word(4).store(percent.max(100) as u64, Ordering::Release);
+    }
+
     /// `c` as a reader of the shown evals sees it.
     #[inline]
     pub fn on(&self, id: u64, mut c: Core) -> Core {

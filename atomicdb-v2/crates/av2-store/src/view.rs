@@ -7,9 +7,10 @@
 use crate::blobcodec::{self, PACKED};
 use crate::layout::*;
 use crate::mapped::Maps;
+use crate::old_net;
 use av2_model::fen::FenSlot;
 use av2_model::id::get_u40;
-use av2_model::record::{CORE_SIZE, EXT_SIZE, NO_CP};
+use av2_model::record::{CORE_SIZE, EXT_SIZE, F_NEW_NET};
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
 
 /// A key-map shard as described by its directory entry.
@@ -90,7 +91,8 @@ pub struct View<'a> {
     pub shard_bits: u32,
     /// The evals to show in place of the stored ones (`shown`).
     pub shown: Option<&'a crate::shown::Shown>,
-    /// What the old net's evals count as (`old_net`).
+    /// What the old net's evals count as (`old_net`).  Without it a reader of
+    /// the shown evals goes by what their file says.
     pub old: Option<&'a crate::old_net::OldNet>,
 }
 
@@ -103,6 +105,15 @@ impl<'a> View<'a> {
     #[inline]
     pub fn stored(&self, id: PosId) -> Core {
         self.core_bytes(id.0).map(Core::decode).unwrap_or_default()
+    }
+
+    /// What the evals of the search of `id` are divided by, if they are.
+    #[inline]
+    fn old_percent(&self, id: PosId, stored: &Core) -> Option<i32> {
+        match self.old {
+            Some(o) => o.is_old(id.0, stored).then(|| o.percent()),
+            None => self.shown.map(|s| s.old_counts()).filter(|&p| p > 100 && !stored.flag(F_NEW_NET)),
+        }
     }
 
     #[inline]
@@ -253,8 +264,8 @@ impl GraphRead for View<'_> {
     }
     fn core(&self, id: PosId) -> Core {
         let mut c = self.stored(id);
-        if let Some(old) = self.old.filter(|o| c.eval_cp != NO_CP && o.is_old(id.0, &c)) {
-            c.eval_cp = old.counts(c.eval_cp);
+        if let Some(percent) = self.old_percent(id, &c) {
+            c.eval_cp = old_net::counts(percent, c.eval_cp);
         }
         self.shown.map_or(c, |s| s.on(id.0, c))
     }
@@ -303,13 +314,13 @@ impl GraphRead for View<'_> {
         if c.claims != 0
             && let Some((_, mut v)) = self.claim_block_at(c.claims - 1)
         {
-            if let Some(old) = self.old.filter(|o| o.is_old(parent.0, &c)) {
-                v.iter_mut().for_each(|x| x.eval_cp = old.counts(x.eval_cp));
+            if let Some(percent) = self.old_percent(parent, &c) {
+                v.iter_mut().for_each(|x| x.eval_cp = old_net::counts(percent, x.eval_cp));
             }
             out.extend(v);
         }
     }
     fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
-        self.old.filter(|o| o.is_old(id.0, &self.stored(id))).map_or(eval_cp, |o| o.counts(eval_cp))
+        self.old_percent(id, &self.stored(id)).map_or(eval_cp, |p| old_net::counts(p, eval_cp))
     }
 }

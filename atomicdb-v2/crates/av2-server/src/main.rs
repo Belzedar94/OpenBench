@@ -367,6 +367,14 @@ fn main() {
                     av2_server::ladder_backfill::admin(&s, &d, q, now_ms() as _)
                 }),
             );
+            let (weak, d) = (Arc::downgrade(&svc), dir.clone());
+            svc.add_admin(
+                "/admin/new-net",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    av2_server::new_net::admin(&s, &d, q)
+                }),
+            );
             let weak = Arc::downgrade(&svc);
             svc.add_admin(
                 "/admin/absorb-covered",
