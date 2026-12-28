@@ -20,6 +20,11 @@
 //! so far of a proof for the side ahead, its best move and every reply known
 //! (`least`: the proof has at least this many).  Then only positions with one
 //! search of `--min-nodes` to `--max-nodes`, and only evals for the winner.
+//!
+//! With `--choices` (Max, 28-Dec-2026: does an entropy formula put the move
+//! with the smaller proof first?) a line for every position whose side to move
+//! has two or more moves that win and that kept an ordinary eval of their own
+//! search, with the size of each.
 
 use av2_model::{Closure, Edge, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
@@ -91,7 +96,8 @@ fn walk(g: &dyn GraphRead, root: PosId, win: Status, cap: usize, part: bool) -> 
                 return None;
             }
         } else {
-            let best = kids.iter().filter(|e| g.core(e.child).status() == win).min_by_key(|e| g.core(e.child).mate().unwrap_or(u16::MAX))?;
+            let best =
+                kids.iter().filter(|e| g.core(e.child).status() == win).min_by_key(|e| g.core(e.child).mate().unwrap_or(u16::MAX))?;
             kids = vec![*best];
         }
         for e in &kids {
@@ -104,6 +110,29 @@ fn walk(g: &dyn GraphRead, root: PosId, win: Status, cap: usize, part: bool) -> 
         }
     }
     Some(Size { positions: seen.len() as u64, least, ends })
+}
+
+/// The winning moves of `id` with an ordinary eval of their own search, each
+/// with its size; `None`: fewer than two.
+fn choices(v: &View<'_>, id: PosId, cap: usize) -> Option<serde_json::Value> {
+    let c = v.core(id);
+    if matches!(c.status(), Status::Draw) {
+        return None;
+    }
+    let win = if c.black_to_move() { Status::BlackWin } else { Status::WhiteWin };
+    let mut kids = Vec::new();
+    v.children(id, &mut kids);
+    let mut out = Vec::new();
+    for e in kids.iter().filter(|e| e.child.0 < v.len()) {
+        let k = v.core(e.child);
+        let Some(cp) = k.eval().map(|x| if win == Status::WhiteWin { i32::from(x) } else { -i32::from(x) }) else { continue };
+        if k.status() != win || !(100..9_000).contains(&cp) || v.ext(e.child).is_none_or(|x| x.nodes_invested == 0) {
+            continue;
+        }
+        let (Some(s), Some(fen)) = (size(v, e.child, cap), v.fen(e.child)) else { continue };
+        out.push(json!({"fen": fen, "eval": cp, "mate": k.mate(), "how": format!("{:?}", k.closure()), "positions": s.positions, "ends": s.ends}));
+    }
+    (out.len() > 1).then(|| json!({"fen": v.fen(id), "moves": out}))
 }
 
 fn main() {
@@ -125,6 +154,15 @@ fn main() {
         windows += 1;
         for i in from..(from + WINDOW).min(v.len()) {
             let id = PosId(i);
+            if a.flag("choices") {
+                if got < want
+                    && let Some(line) = choices(&v, id, cap)
+                {
+                    got += 1;
+                    println!("{line}");
+                }
+                continue;
+            }
             let c = v.core(id);
             let solved = c.closure() == Closure::Minimax && matches!(c.status(), Status::WhiteWin | Status::BlackWin);
             if !solved && !(open && c.is_open()) {
@@ -183,7 +221,13 @@ mod tests {
         let top = f.named("top", false);
         let (a, b) = (f.named("a", true), f.named("b", true));
         let (c, d) = (f.named("c", false), f.named("d", false));
-        for (id, how, mate) in [(top, Closure::Minimax, 7), (a, Closure::Minimax, 6), (b, Closure::Minimax, 8), (c, Closure::MatePv, 5), (d, Closure::MatePv, 3)] {
+        for (id, how, mate) in [
+            (top, Closure::Minimax, 7),
+            (a, Closure::Minimax, 6),
+            (b, Closure::Minimax, 8),
+            (c, Closure::MatePv, 5),
+            (d, Closure::MatePv, 3),
+        ] {
             f.closed(id, Status::WhiteWin, how, Proof::Engine, Some(mate), None, "");
         }
         for (p, m, k) in [(top, "a2a3", a), (top, "b2b3", b), (a, "a7a6", c), (a, "b7b6", d), (a, "c7c6", d), (b, "a7a6", c)] {
