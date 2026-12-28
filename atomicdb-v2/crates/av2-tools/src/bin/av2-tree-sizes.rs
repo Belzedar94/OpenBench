@@ -31,6 +31,10 @@
 //! looked at; the last line says how many there are.  With `--keys` the
 //! positions of the keys on standard input that are open, `key fen` a line.
 //!
+//! With `--sisters` (Max, 28-Dec-2026: stop a search early when another reply
+//! is clearly better?) for every key on standard input what became of it, and
+//! for each open position before it the best eval among the other moves.
+//!
 //! With `--endings` (jean_heibig and Max, 28-Dec-2026) the whole tree, once:
 //! a line for every White win of 7 men or more where White has only pawns and
 //! Black pawns and at most two minor pieces, and at the end how many open
@@ -180,6 +184,31 @@ fn material(n: &[u8; 16]) -> String {
     format!("{}v{}", side(0), side(8))
 }
 
+/// `--sisters`: a line for one position.  Evals from White's side; `best`: the
+/// best of the other moves for the side to move before it.
+fn sisters(v: &View<'_>, id: PosId) -> serde_json::Value {
+    let eval = |id: PosId| {
+        let c = v.core(id);
+        match c.status() {
+            Status::WhiteWin => Some(10_000),
+            Status::BlackWin => Some(-10_000),
+            Status::Draw => Some(0),
+            Status::Unknown => c.backed().or(c.eval()).map(i32::from),
+        }
+    };
+    let (mut up, mut before) = (Vec::new(), Vec::new());
+    v.parents(id, &mut up);
+    for p in up.iter().filter(|p| p.0 < v.len() && v.core(**p).is_open()) {
+        let black = v.core(*p).black_to_move();
+        let mut kids = Vec::new();
+        v.children(*p, &mut kids);
+        let others = kids.iter().filter(|e| e.child != id && e.child.0 < v.len()).filter_map(|e| eval(e.child));
+        before.push(json!({"black": black, "moves": kids.len(), "best": if black { others.min() } else { others.max() }}));
+    }
+    let c = v.core(id);
+    json!({"status": c.status().v1(), "how": c.closure().v1(), "own": c.eval(), "now": eval(id), "mate": c.mate(), "before": before})
+}
+
 fn endings(v: &View<'_>) {
     let (mut by, mut shape, mut open, mut won, mut text) =
         (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0u64, 0u64, 0u64);
@@ -241,6 +270,14 @@ fn main() {
             let id = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)).filter(|id| v.core(*id).is_open());
             if let Some(fen) = id.and_then(|id| v.fen(id)) {
                 println!("{} {fen}", key.trim());
+            }
+        }
+        return;
+    }
+    if a.flag("sisters") {
+        for key in std::io::stdin().lines().map_while(Result::ok) {
+            if let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) {
+                println!("{} {}", key.trim(), sisters(&v, id));
             }
         }
         return;
