@@ -1177,6 +1177,12 @@ pub struct HomeView {
     pub solved_openings: Vec<RootRow>,
     #[serde(default)]
     pub openings_count: (usize, usize),
+    /// The biggest change of today.
+    #[serde(default)]
+    pub today: Option<TodayNews>,
+    /// The accounts with the most nodes in the last 24 hours.
+    #[serde(default)]
+    pub top: Vec<ContributorRow>,
     /// `Y-m-d H:i` of the exact counters.
     pub counters_at: Option<String>,
     pub total: Option<u64>,
@@ -1205,8 +1211,50 @@ pub struct HomeView {
     pub campaign_trending: Option<(CampaignRow, u64)>,
 }
 
+/// The biggest thing that happened to an opening today (Max, 28-Dec-2026):
+/// how it stands, and its value when the day (UTC) began.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct TodayNews {
+    pub opening: MainOpening,
+    pub before: i32,
+    #[serde(default)]
+    pub mate: Option<u32>,
+}
+
+impl TodayNews {
+    /// An opening solved today, the shortest line first; else the one whose
+    /// chance of a win moved the most.  `None` when nothing moved.  The board
+    /// is left to the caller.
+    pub fn pick<'a>(rows: impl Iterator<Item = &'a RootRow>) -> Option<TodayNews> {
+        let news = |r: &'a RootRow| {
+            let (last, before) = (r.days.last()?, r.days.iter().rev().find(|d| d.0 > 0)?.1);
+            let (now, solved) = (r.value?, r.status.is_some_and(Status::is_closed));
+            // A verdict that was taken back is no eval to start from.
+            if last.0 != 0 || before.abs() >= 10_000 {
+                return None;
+            }
+            let moved = (crate::format::win_per_mille(f64::from(now)) - crate::format::win_per_mille(f64::from(before))).abs();
+            let rank = if solved { 1e6 - r.route.len() as f64 } else { moved };
+            (rank >= 1.0).then_some((rank, r, before))
+        };
+        let (_, r, before) = rows.filter_map(news).max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let opening = MainOpening {
+            key: r.key.clone(),
+            fen: r.fen.clone().unwrap_or_default(),
+            name: r.label.clone(),
+            play: r.route.join(","),
+            line: r.route_san.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| r.line_san.clone()),
+            value: r.value,
+            status: r.status.unwrap_or_default(),
+        };
+        Some(TodayNews { opening, before, mate: r.mate })
+    }
+}
+
 /// Solved openings on the home page: one row of cards.
 const HOME_SOLVED: usize = 4;
+/// Accounts on the home page.
+pub const HOME_TOP: usize = 5;
 
 impl HomeView {
     pub fn set_solved(&mut self, openings: &[RootRow]) {
@@ -1610,5 +1658,43 @@ mod tests {
         assert!(losses(&["mate 5", "cp 1200"])[1].1 > 1000, "an eval is never close to a mate");
         assert!(losses(&["cp -731", "mate -2"])[1].1 > 1000, "nor is a lost line to an eval");
         assert_eq!(line_losses(["no score here"].into_iter()), []);
+    }
+}
+
+#[cfg(test)]
+mod today_tests {
+    use super::*;
+
+    fn row(name: &str, value: i32, status: Status, days: &[(u32, i32)], moves: usize) -> RootRow {
+        RootRow {
+            label: name.into(),
+            value: Some(value),
+            status: Some(status),
+            days: days.to_vec(),
+            route: vec!["e2e4".into(); moves],
+            ..Default::default()
+        }
+    }
+
+    fn name(rows: &[RootRow]) -> Option<(String, i32)> {
+        TodayNews::pick(rows.iter()).map(|t| (t.opening.name, t.before))
+    }
+
+    #[test]
+    fn news_of_the_day() {
+        let quiet = row("quiet", 180, Status::Unknown, &[(9, 100), (3, 180)], 1);
+        assert_eq!(name(std::slice::from_ref(&quiet)), None, "nothing changed today");
+        // 2 pawns more between wins say less than half a pawn at the middle.
+        let far = row("far", 2400, Status::Unknown, &[(1, 2200), (0, 2400)], 2);
+        let near = row("near", 430, Status::Unknown, &[(4, 380), (0, 430)], 6);
+        assert_eq!(name(&[quiet.clone(), far.clone(), near.clone()]), Some(("near".into(), 380)));
+        // A new solve beats an eval; of two, the one closer to the start.
+        let deep = row("deep", 10_000, Status::WhiteWin, &[(2, 900), (0, 10_000)], 9);
+        let short = row("short", 10_000, Status::WhiteWin, &[(2, 1500), (0, 10_000)], 3);
+        assert_eq!(name(&[near.clone(), deep, short]), Some(("short".into(), 1500)));
+        // Its first value ever, and a verdict taken back, are not changes.
+        let first = row("first", 900, Status::Unknown, &[(0, 900)], 2);
+        let back = row("back", 900, Status::Unknown, &[(1, 10_000), (0, 900)], 2);
+        assert_eq!(name(&[first, back]), None);
     }
 }

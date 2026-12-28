@@ -1560,7 +1560,13 @@ impl SiteRead for StoreSite {
         let mut h = self.rest(|f| f.home());
         h.main_lines = self.main_openings();
         if self.meta.is_some() {
-            h.set_solved(&self.roots().openings);
+            let r = self.roots();
+            h.set_solved(&r.openings);
+            h.today = TodayNews::pick(r.positions.iter().chain(&r.openings));
+            if let Some(t) = &mut h.today {
+                t.opening.fen = self.reader.read(|v| Self::lookup(v, &t.opening.key).and_then(|id| v.fen(id))).unwrap_or_default();
+            }
+            h.top = self.leaderboard().last_24h.into_iter().take(HOME_TOP).collect();
         }
         // v1 `metrics.tree_totals`: the hourly capture while recent, else
         // the census of the graph, with the time it was taken.

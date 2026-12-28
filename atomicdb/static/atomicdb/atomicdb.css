@@ -1958,10 +1958,12 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-analyze:hover { background: var(--accent-hover); color: var(--accent-contrast); text-decoration: none; }
 
 .home-top h2,
-.home-solved h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
+.home-solved h2,
+.home-people h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
 
 .home-top h2 a,
-.home-solved h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
+.home-solved h2 a,
+.home-people h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
 
 .home-openings {
   display: grid;
@@ -1997,6 +1999,29 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-solved .mini-board { grid-area: board; margin: 0; }
 .home-solved .solved-name { align-self: end; }
 .home-solved .solved-day { display: none; }
+
+.home-best[hidden] { display: none; }
+.home-today {
+  display: block;
+  width: 100%;
+  margin: .6rem 0 0;
+  padding: .45rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font: inherit;
+  font-size: .92rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.home-today:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.home-today[aria-pressed="true"] { border-color: var(--accent); }
+.home-today strong { color: var(--ink-strong); }
+.home-people ol { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: 0; padding: 0; list-style: none; }
+.home-people li { display: flex; gap: .45rem; }
+.home-people li span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 
 .home-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0 0; }
 
