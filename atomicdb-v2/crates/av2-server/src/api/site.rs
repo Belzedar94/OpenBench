@@ -124,6 +124,12 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| line_sweep(st, req, &key))
         }
+        "worker-stop" => {
+            if !rest.is_empty() {
+                return None;
+            }
+            csrf_check(st, req).unwrap_or_else(|| worker_stop(st, req))
+        }
         "line-replies" => {
             let key = one()?;
             csrf_check(st, req).unwrap_or_else(|| line_replies(st, req, &key))
@@ -607,6 +613,27 @@ fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
         Ok(v) if v.is_finite() && v.abs() <= 99.0 => Ok(Some((v * 100.0).round() as i32)),
         _ => Err(()),
     }
+}
+
+/// `worker-stop/`, the visitor's own workers (Max, 28-Dec-2026).  GET: the
+/// ones told to stop; POST `machine` and `action=stop|go`.
+fn worker_stop(st: &ApiState, req: &Req) -> Resp {
+    let Some(user) = session_user(st, req) else { return status_only(403, "sign-in") };
+    if req.method == "POST" {
+        let f = req.form();
+        let machine = f.str("machine");
+        if machine.is_empty() || machine.chars().count() > 64 {
+            return status_only(400, "bad-machine");
+        }
+        match f.str("action") {
+            "stop" if !st.stops.ask(&user.username, machine, st.now()) => return status_only(409, "too-many"),
+            "stop" => {}
+            "go" => st.stops.undo(&user.username, machine),
+            _ => return status_only(400, "bad-action"),
+        }
+    }
+    let list = st.stops.of(&user.username, st.now()).into_iter().map(Json::Str).collect();
+    no_store(json(200, vec![("status", Json::str("ok")), ("account", Json::str(user.username)), ("stopping", Json::Arr(list))]))
 }
 
 /// `line-sweep/<key>/` (`line_sweep.rs`; seaside_cliff, 28-Dec-2026), for a

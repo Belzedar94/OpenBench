@@ -29,6 +29,7 @@ pub mod roots;
 pub mod site;
 pub mod time;
 pub mod worker;
+pub mod worker_stop;
 
 use crate::metrics::{Family, Histogram};
 use crate::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
@@ -269,6 +270,8 @@ pub struct ApiState {
     /// `my-queue`'s places in the visitor queue (`av2_queue::eta`): one merge
     /// of the service order per 20 s at most, shared by every call.
     pub places: Arc<av2_queue::eta::PlacesCache>,
+    /// Workers their owners stopped from the site (`worker_stop.rs`).
+    pub stops: worker_stop::Stops,
     /// The line sweeps (`line_sweep.rs`): `None` keeps their door closed.
     pub sweeps: Option<Arc<line_sweep::Sweeper>>,
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
@@ -332,6 +335,7 @@ impl ApiState {
             landings: Arc::new(landing::RecordOnly::new(1024)),
             drain: Default::default(),
             sweeps: None,
+            stops: Default::default(),
             queue,
             projection: Arc::new(NoProjection),
             map: None,

@@ -515,7 +515,7 @@ class SlotLostLeaseTests(SimpleTestCase):
                 'raw': 'info depth 30 multipv 1 score cp 10 nodes 1000 pv e2e4'}
 
         def heartbeat(server, auth, current_task, stop_event,
-                      on_lease_lost=None):
+                      on_lease_lost=None, leave=None):
             beats['state'] = current_task
             beats['on_lost'] = on_lease_lost
 

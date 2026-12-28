@@ -85,6 +85,12 @@ fn telemetry(f: &Form) -> Telemetry {
     }
 }
 
+/// Whether this worker's owner stopped it (`worker_stop.rs`).
+fn told_to_stop(st: &ApiState, f: &Form, user: &Account) -> bool {
+    let age = f.get("age").and_then(|a| a.parse::<u32>().ok()).map(|s| i64::from(s) * 1000);
+    st.stops.told(&user.username, &machine_of(f, user), age, st.now())
+}
+
 fn queue_input(st: &ApiState, input: Input) -> Result<(Output, u64), Resp> {
     let ack = st.write(PipelineInput::Queue(Box::new(input)))?;
     match ack.output {
@@ -131,6 +137,10 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         // D8: nothing leased, no WorkerPing written (contract section 10).
         return Resp::error(400, "upgrade-required");
     }
+    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
+    if told_to_stop(st, &f, &user) {
+        return empty();
+    }
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
@@ -146,7 +156,6 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         Ok((o, _)) => o,
         Err(r) => return r,
     };
-    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
     match out {
         Output::Lease(LeaseOut::Task { grant }) => {
             let (fen, searchmoves, multipv) = st.reader.read(|v| {
@@ -228,14 +237,18 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         nps,
     });
     match queue_input(st, input) {
-        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => Resp::json(
-            200,
-            &obj(vec![
+        Ok((Output::Heartbeat(HeartbeatOut::Ok { machine, current }), _)) => {
+            let mut out = vec![
                 ("ok", Json::Bool(true)),
                 ("machine", Json::str(machine)),
                 ("current_task_id", current.map(|c| Json::Int(c as i64)).unwrap_or(Json::Null)),
-            ]),
-        ),
+            ];
+            // Only when it is so: every other answer keeps v1's exact keys.
+            if told_to_stop(st, &f, &user) {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
         Ok((Output::Heartbeat(HeartbeatOut::StaleLease), _)) => Resp::error(409, "stale-lease"),
         Ok((other, _)) => unexpected(other),
         Err(r) => r,

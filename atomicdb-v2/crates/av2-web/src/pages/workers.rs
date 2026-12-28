@@ -306,7 +306,7 @@ fn rows_table(rows: &[&FleetWorker], quiet: &[Quiet]) -> AnyView {
                 None => view! { <td><span class="chip cold"></span><span class="dim">"between tasks"</span></td><td></td> }.into_any(),
             };
             view! {
-                <tr>
+                <tr data-machine=w.machine.clone() data-owner=w.owner.clone()>
                     <td><strong>{w.machine.clone()}</strong>
                         <div class="dim contrib-spec">{spec}{build}</div></td>
                     <td class="num">{rate}</td>
@@ -444,7 +444,12 @@ pub fn render(v: WorkersView) -> Page {
             {content}
         }
     });
-    Page { meta: Meta { title: "Active workers \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: "Active workers \u{b7} AtomicDB".into(), ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec!["worker-stop.js"],
+    }
 }
 
 #[cfg(test)]

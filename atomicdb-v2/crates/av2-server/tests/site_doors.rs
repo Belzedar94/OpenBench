@@ -1088,3 +1088,30 @@ fn a_withdrawn_request_stays_withdrawn() {
     assert_eq!((s.state.as_str(), s.asked()), ("finished", 1), "{s:?}");
     assert!(t.live_tasks(&key).is_empty());
 }
+
+/// "Stop after this search": the owner alone, his own workers alone; the
+/// other answers of the door.
+#[test]
+fn a_worker_is_stopped_by_its_owner() {
+    let t = server();
+    let path = "/atomicdb/worker-stop/";
+    let mine = |who| {
+        let mut r = get(path, &[]);
+        r.headers.push(("cookie".into(), cookies(Some(who))));
+        body(&t.send(&r))["stopping"].clone()
+    };
+    assert_eq!(t.send(&get(path, &[])).status, 403);
+    assert_eq!(t.send(&post(path, &[("machine", "pc"), ("action", "stop")], None)).status, 403);
+    for bad in [vec![("action", "stop")], vec![("machine", "pc")], vec![("machine", "pc"), ("action", "burn")]] {
+        assert_eq!(t.send(&post(path, &bad, Some("ana-session"))).status, 400, "{bad:?}");
+    }
+    let r = body(&t.send(&post(path, &[("machine", "pc#1"), ("action", "stop")], Some("ana-session"))));
+    assert_eq!((r["account"].as_str(), r["stopping"][0].as_str()), (Some("ana"), Some("pc#1")));
+    assert_eq!((mine("ana-session").as_array().unwrap().len(), mine("boss-session").as_array().unwrap().len()), (1, 0));
+    // Somebody else's click changes nothing.
+    t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("boss-session")));
+    let now = t.st.now();
+    assert!(t.st.stops.told("ana", "pc#1", None, now) && !t.st.stops.told("ana", "pc#2", None, now));
+    t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("ana-session")));
+    assert!(!t.st.stops.told("ana", "pc#1", None, now) && mine("ana-session").as_array().unwrap().is_empty());
+}

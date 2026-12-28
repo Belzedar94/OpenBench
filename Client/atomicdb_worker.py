@@ -77,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122801
+ATOMICDB_WORKER_BUILD = 2026122802
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -829,7 +829,27 @@ def _lost_lease_error(response):
     return error if error in HEARTBEAT_LOST_LEASE_ERRORS else None
 
 
-def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
+_STARTED = time.monotonic()
+
+
+def _age_seconds():
+    """How long this process has run: a stop asked for on the website before
+    it started was meant for the process before it."""
+    return int(time.monotonic() - _STARTED)
+
+
+def _asks_to_stop(response):
+    """The heartbeat's ``stop``: "Stop after this search" on the workers
+    page (Max, 28-Dec-2026)."""
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and body.get('stop') is True
+
+
+def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None,
+                    leave=None):
     """Keep capacity visible during long blocking engine searches.
 
     A 409 that says the lease of the task it named is gone flags that task
@@ -841,7 +861,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
         try:
             current = current_task.snapshot()
             payload = dict(auth, worker_build=ATOMICDB_WORKER_BUILD,
-                           nps=current['nps'] if current else 0)
+                           nps=current['nps'] if current else 0,
+                           age=_age_seconds())
             if current:
                 payload.update(task_id=current['id'],
                                lease_token=current['lease_token'])
@@ -858,6 +879,8 @@ def _heartbeat_loop(server, auth, current_task, stop, on_lease_lost=None):
                           'longer be submitted', flush=True)
             else:
                 response.raise_for_status()
+                if leave is not None:
+                    leave.asked(_asks_to_stop(response))
         except requests.RequestException as exc:
             print(f'heartbeat skipped: {exc}', flush=True)
         if SESSION.due():
@@ -874,7 +897,8 @@ def _request_tasks(server, auth, lease_session):
     try:
         response = _http_session().post(
             server + '/atomicdb/api/lease',
-            data=dict(auth, lease_session=lease_session),
+            data=dict(auth, lease_session=lease_session,
+                      age=_age_seconds()),
             timeout=(LEASE_CONNECT_TIMEOUT_SECONDS,
                      LEASE_READ_TIMEOUT_SECONDS))
     except requests.RequestException as exc:
@@ -1345,6 +1369,44 @@ class Drain:
                 return
             self._finished.add(name)
         _say(f'[{name}] has finished working')
+
+
+class SlotLeave:
+    """One job's way out: the worker's own drain, or "Stop after this search"
+    pressed for this job on the workers page.
+
+    The job finishes and sends its search and then ends; the worker exits
+    with its last job.  Until the job has ended, "Keep running" on the page
+    takes the stop back (``asked(False)``).
+    """
+
+    def __init__(self, drain, name):
+        self._drain = drain
+        self._name = name
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._over = False
+
+    def is_set(self):
+        return self._event.is_set() or self._drain.is_set()
+
+    def asked(self, stop):
+        with self._lock:
+            if self._over or stop == self._event.is_set():
+                return
+            (self._event.set if stop else self._event.clear)()
+        _say(f'[{self._name}] stop asked for on the website: finishing this '
+             'search first' if stop else
+             f'[{self._name}] keeps running (asked for on the website)')
+
+    def leaves(self):
+        """True when the job ends here, which can no longer be undone."""
+        with self._lock:
+            self._over = self._over or self.is_set()
+            return self._over
+
+    def finished(self, name):
+        self._drain.finished(name)
 
 
 def _idle_wait(stop, drain, seconds):
@@ -3588,6 +3650,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     current_task = CurrentTaskState()
     if drain is not None:
         drain.watch(current_task)   # its time left sizes the hard stop
+        drain = SlotLeave(drain, slot)
 
     def stop_lost_search():
         # Runs on this slot's heartbeat thread, under current_task's lock
@@ -3599,7 +3662,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
 
     threading.Thread(
         target=_heartbeat_loop,
-        args=(a.S, auth, current_task, stop, stop_lost_search),
+        args=(a.S, auth, current_task, stop, stop_lost_search, drain),
         name=f'atomicdb-heartbeat-{slot}', daemon=True).start()
 
     next_update_check = time.monotonic() + WORKER_UPDATE_INTERVAL_SECONDS
@@ -3610,7 +3673,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     lease_failures = 0
 
     while not stop.is_set():
-        if drain is not None and drain.is_set():
+        if drain is not None and drain.leaves():
             drain.finished(slot)
             break
         # Only one slot drives the self-update, and it does so between batches
