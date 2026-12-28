@@ -295,6 +295,28 @@ impl FixtureSite {
     }
 }
 
+/// A month of made-up values for the graphs, ending at each row's own.
+fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
+    let mut rows = rows.to_vec();
+    for (i, r) in rows.iter_mut().enumerate().filter(|(i, _)| i % 5 != 4) {
+        let Some(v) = r.value else { continue };
+        let v = if r.status.is_some_and(Status::is_closed) { 900 } else { v };
+        let i = i as i32;
+        r.days = [
+            (30, -60),
+            (24, -45 + 9 * (i % 7)),
+            (17, 25 - 12 * (i % 4)),
+            (11, 35 - 19 * (i % 6)),
+            (6, 30 - 14 * (i % 5)),
+            (2, 8 * (i % 3) - 6),
+        ]
+        .map(|(day, d)| (day, v + d))
+        .to_vec();
+        r.days.push((0, r.value.unwrap_or(v)));
+    }
+    rows
+}
+
 impl SiteRead for FixtureSite {
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
@@ -386,8 +408,8 @@ impl SiteRead for FixtureSite {
     fn roots(&self) -> RootsView {
         RootsView {
             since: self.roots.since.clone(),
-            positions: self.roots.positions.clone(),
-            openings: self.roots.openings.clone(),
+            positions: with_days(&self.roots.positions),
+            openings: with_days(&self.roots.openings),
             main_line: self.roots_extra.main_line.as_ref().map(|m| MainLine {
                 value: m.value,
                 status: Some(Status::Unknown),

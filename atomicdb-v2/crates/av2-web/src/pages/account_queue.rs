@@ -4,7 +4,7 @@
 //! page (`{% backlog_subscriptions %}`).
 
 use super::{Page, html};
-use crate::format::{last_moves, thousands, unbroken};
+use crate::format::{last_moves, moves, thousands, unbroken};
 use crate::pages::shell::Meta;
 use crate::read::{AccountQueue, QueueBatch, QueueItem};
 use leptos::prelude::*;
@@ -53,6 +53,23 @@ fn feed(rows: &[QueueItem], lead: &'static str, empty: &'static str) -> impl Int
     }
 }
 
+/// The rows of a batch from the first move where they differ: the part they
+/// share says nothing in a list (Max, 28-Dec-2026).  A row that ends where the
+/// others go on keeps its last move.
+fn from_the_difference(rows: &mut [QueueItem], batch: &QueueBatch) {
+    let lines: Vec<Vec<String>> = rows.iter().map(|r| moves(&r.full).iter().map(|m| m.to_string()).collect()).collect();
+    let head: Vec<String> = moves(&batch.full).iter().map(|m| m.to_string()).collect();
+    // One row alone differs from the batch's own position.
+    let first = if lines.len() > 1 { &lines[0] } else { &head };
+    let shared = lines.iter().map(|l| l.iter().zip(first).take_while(|(a, b)| a == b).count()).min().unwrap_or(0);
+    for (row, line) in rows.iter_mut().zip(&lines) {
+        row.san = unbroken(&last_moves(&row.full, line.len().saturating_sub(shared).max(1)));
+        if row.opening == batch.opening {
+            row.opening.clear();
+        }
+    }
+}
+
 /// One batch: what it is, how far it is, its two buttons and its waiting
 /// requests (Max, 27-Dec-2026).
 fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> impl IntoView + use<> {
@@ -66,7 +83,8 @@ fn batch(b: &QueueBatch, rows: &[QueueItem], back: &str) -> impl IntoView + use<
         thousands(b.running),
         thousands(b.waiting)
     );
-    let mine: Vec<QueueItem> = rows.iter().filter(|r| r.batch == b.id).cloned().collect();
+    let mut mine: Vec<QueueItem> = rows.iter().filter(|r| r.batch == b.id).cloned().collect();
+    from_the_difference(&mut mine, b);
     let more = b.waiting.saturating_sub(mine.len() as u64);
     let action = format!("/atomicdb/queue/batch/{}/", b.id);
     let hidden = |name: &'static str, value: String| view! { <input type="hidden" name=name value=value/> };
@@ -175,4 +193,30 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
         }
     });
     Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts: vec![] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Max, 28-Dec-2026: the rows of a batch start where they differ.
+    #[test]
+    fn batch_rows_start_where_they_differ() {
+        let row =
+            |full: &str, opening: &str| QueueItem { full: full.into(), san: full.into(), opening: opening.into(), ..Default::default() };
+        let batch = QueueBatch { full: "1. Nf3 f6 2. e3".into(), opening: "Zukertort".into(), ..Default::default() };
+        let said = |rows: &[QueueItem]| rows.iter().map(|r| r.san.replace('\u{a0}', " ")).collect::<Vec<_>>();
+        let mut rows = [
+            row("1. Nf3 f6 2. e3 d5 3. Bb5+ c6", "Zukertort"),
+            row("1. Nf3 f6 2. e3 d5 3. d4", "Other"),
+            row("1. Nf3 f6 2. e3 d5", "Zukertort"),
+        ];
+        from_the_difference(&mut rows, &batch);
+        assert_eq!(said(&rows), ["\u{2026} 3. Bb5+ c6", "\u{2026} 3. d4", "\u{2026} 2... d5"]);
+        assert_eq!(rows.iter().map(|r| r.opening.as_str()).collect::<Vec<_>>(), ["", "Other", ""]);
+        // Alone: from the batch's own position.
+        let mut one = [row("1. Nf3 f6 2. e3 d5 3. d4", "")];
+        from_the_difference(&mut one, &batch);
+        assert_eq!(said(&one), ["\u{2026} 2... d5 3. d4"]);
+    }
 }

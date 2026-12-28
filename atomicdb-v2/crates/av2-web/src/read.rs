@@ -402,6 +402,10 @@ pub struct RootRow {
     #[serde(default)]
     pub worst_mate: Option<u32>,
     pub changes: Option<u64>,
+    /// The value by day, oldest first: days before today (0 is today) and
+    /// the value.  A day without a change has no point.
+    #[serde(default)]
+    pub days: Vec<(u32, i32)>,
     #[serde(default)]
     pub route: Vec<String>,
     #[serde(default)]

@@ -466,6 +466,15 @@ CREATE TABLE IF NOT EXISTS root_extreme (
     changes      INTEGER NOT NULL DEFAULT 0,
     since        INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- The last value of each day a watched position's value changed (UTC days
+-- since 1970), for the openings page (Max, 28-Dec-2026).
+CREATE TABLE IF NOT EXISTS root_day (
+    key    TEXT NOT NULL,
+    day    INTEGER NOT NULL,
+    value  INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (key, day)
+) WITHOUT ROWID;
 -- The mate lengths (plies) of `root_extreme`'s solved positions: the
 -- shortest and longest recorded and the last seen.  A table of its own, so
 -- that a release without it can still read and write this file.

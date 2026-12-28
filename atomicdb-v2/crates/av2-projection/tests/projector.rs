@@ -280,9 +280,7 @@ fn the_bell_tells_mates_and_eval_moves() {
             row("alice", "mate", 1),
             row("dan", "mate", 1),
             row("alice", "eval", 2),
-            row("dan", "single", 2),
-            row("dan", "single", 3),
-            row("dan", "single", 4),
+            ("dan".to_string(), "single".to_string(), String::new(), 3),
             row("dan", "eval", 5),
         ]
     );
@@ -290,11 +288,54 @@ fn the_bell_tells_mates_and_eval_moves() {
     let unseen = |p: &Projector| -> i64 { p.conn().query_row("SELECT COUNT(*) FROM news WHERE seen = 0", [], |r| r.get(0)).unwrap() };
     let visit = |k: String| vec![meta(T0 + 9, MetaOp::NoticesSeen { username: "dan".into(), key: Some(k), up_to: None })];
     apply_all(&mut p, &[visit(key(99))]);
-    assert_eq!(unseen(&p), 7);
+    assert_eq!(unseen(&p), 5);
     apply_all(&mut p, &[visit(key(11))]);
-    assert_eq!(unseen(&p), 6);
+    assert_eq!(unseen(&p), 4);
     let created: i64 = p.conn().query_row("SELECT MIN(created) FROM news WHERE username = 'alice'", [], |r| r.get(0)).unwrap();
     assert_eq!(created, T0 + 1);
+}
+
+/// 28-Dec-2026: a list of 60 mates is one notice that counts them, not 60;
+/// the ones an older release left unread go into it too.
+#[test]
+fn many_mates_are_one_notice() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let ask = |id: u64, route: &str| {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, T0);
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        t.route = route.into();
+        vec![queue(T0, "request", vec![task_delta(&t)])]
+    };
+    let mate = |id: u64| vec![analysed(T0 + id as i64, id, Some(120), Some(10_000), "WHITE_WIN")];
+    apply_all(&mut p, &[ask(1, "g1f3,f7f6,e2e3"), ask(2, "g1f3,f7f6,e2e4"), ask(3, "g1f3,e7e5"), ask(4, "g1f3,f7f6,d2d4")]);
+    apply_all(&mut p, &[mate(1), mate(1)]);
+    let one = |k: String, n: i64| ("alice".to_string(), "mate".to_string(), k, n);
+    assert_eq!(news(&p), vec![one(key(11), 1)], "the same position twice is one");
+    apply_all(&mut p, &[mate(2)]);
+    let line = |p: &Projector| -> (String, String) {
+        p.conn().query_row("SELECT route, first FROM news WHERE seen = 0", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    };
+    assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 2)], ("g1f3,f7f6".into(), key(11))));
+    p.conn()
+        .execute("INSERT INTO news(username, kind, key, route, created) VALUES ('alice', 'mate', 'old', 'g1f3,f7f6,e2e3,d7d5', 1)", [])
+        .unwrap();
+    apply_all(&mut p, &[mate(4)]);
+    assert_eq!((news(&p), line(&p)), (vec![one(String::new(), 4)], ("g1f3,f7f6".into(), key(11))));
+    // The notice of a followed line is not counted in.
+    p.conn()
+        .execute_batch(
+            "INSERT INTO news(id, username, kind, key, created) VALUES (900, 'alice', 'mate', 'followed', 2);
+             INSERT INTO follow(account, key, route, notice, since) VALUES ('alice', 'followed', '', 900, 2);",
+        )
+        .unwrap();
+    apply_all(&mut p, &[mate(4)]);
+    assert_eq!(news(&p), vec![one(String::new(), 5), one("followed".into(), 1)]);
+    p.conn().execute("DELETE FROM news WHERE id = 900", []).unwrap();
+    // Read: the next one is a notice of its own again.
+    let read = MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None };
+    apply_all(&mut p, &[vec![meta(T0 + 9, read)], mate(3)]);
+    assert_eq!(news(&p)[1], one(key(13), 1));
 }
 
 /// A batch is one notice when its last request is done, and an unread one
@@ -613,6 +654,29 @@ fn the_records_carry_mate_lengths() {
     let new = serde_json::json!({"key": "k", "best_value": 10_000, "best_status": "WHITE_WIN", "short_mate": 53, "short_at": T0, "long_mate": 61, "long_at": T0, "last_mate": 59});
     apply_all(&mut p, &[vec![meta(T0 + 1, row(new))]]);
     assert_eq!(read(&p), (10_000, Some(53), Some(61), Some(59)));
+}
+
+/// Max, 27-Dec-2026: one value per day of the openings' graph, starting with
+/// the value from before the table.
+#[test]
+fn the_values_of_the_openings_are_kept_by_day() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let row = |at: i64, v: i64| {
+        let row = serde_json::json!({"key": "k", "last_value": v, "last_status": "UNKNOWN", "changed_at": at});
+        vec![meta(at, MetaOp::RootExtreme { row: row.as_object().unwrap().clone().into_iter().collect() })]
+    };
+    apply_all(&mut p, &[row(T0, 100)]);
+    p.conn().execute("DELETE FROM root_day", []).unwrap();
+    apply_all(&mut p, &[row(T0 + 20 * DAY, 120), row(T0 + 20 * DAY + 1, 130), row(T0 + 22 * DAY, 90)]);
+    p.commit().unwrap();
+    let m = MetaReader::open(&db).unwrap();
+    let d0 = T0 / DAY;
+    let days = |since: i64| m.root_days(since).unwrap()["k"].iter().map(|d| (d.0 - d0, d.1)).collect::<Vec<_>>();
+    assert_eq!(days(d0 + 5), [(0, 100), (20, 130), (22, 90)]);
+    assert_eq!(days(d0 + 21), [(20, 130), (22, 90)]);
 }
 
 #[test]

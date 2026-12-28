@@ -481,16 +481,16 @@ pub struct Notice {
     pub id: u64,
     /// `mate`, `eval`, `batch` or `single`.
     pub kind: String,
-    /// Empty for a batch.
+    /// Empty for a batch, and for more than one mate, eval or analysis.
     pub key: String,
-    /// A batch: the position of its first request, and in `route` the moves
-    /// all its requests start with (empty: none known).
+    /// Without `key`: the position of the first one, and in `route` the
+    /// moves they all start with (empty: none known).
     pub first: String,
     pub route: String,
     pub status: String,
     pub before: Option<i32>,
     pub after: Option<i32>,
-    /// Analyses of a batch.
+    /// How many analyses it tells of.
     pub count: u64,
     pub created: i64,
     pub seen: bool,
@@ -2063,6 +2063,25 @@ impl MetaReader {
             })?
             .map(|e| e.map(|e| (e.key.clone(), e)))
             .collect()
+        })
+    }
+
+    /// The days each watched position's value changed, from `since` (days
+    /// since 1970) on and the last one before it, oldest first: `(day,
+    /// value, status)`.
+    #[allow(clippy::type_complexity)]
+    pub fn root_days(&self, since: i64) -> Result<HashMap<String, Vec<(i64, i64, String)>>> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT key, day, value, status FROM root_day d
+                 WHERE day >= COALESCE((SELECT MAX(day) FROM root_day WHERE key = d.key AND day <= ?1), ?1) ORDER BY key, day",
+            )?;
+            let mut out: HashMap<String, Vec<(i64, i64, String)>> = HashMap::new();
+            for r in st.query_map([since], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))? {
+                let (key, day) = r?;
+                out.entry(key).or_default().push(day);
+            }
+            Ok(out)
         })
     }
 
