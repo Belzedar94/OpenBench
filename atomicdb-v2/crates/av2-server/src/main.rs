@@ -56,6 +56,7 @@
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
+//!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
@@ -303,6 +304,14 @@ fn main() {
         rules.improve_distance = flag("--improve-distance") || std::env::var("AV2_IMPROVE_DISTANCE").is_ok_and(|v| v == "1");
         if rules.improve_distance {
             eprintln!("av2-server: improve-distance requests on");
+        }
+        // Accounts on one connection share one account's turns (community
+        // vote, 28-Dec-2026).
+        if std::env::var("AV2_CONNECTION_PART").is_ok_and(|v| v == "1") {
+            let c = av2_server::connections::Connections::open(&db.join("connections.json"));
+            rules.queue.set_connections(c.shared());
+            rules.connections = Some(c);
+            eprintln!("av2-server: accounts on one connection share the turns of one account");
         }
         // The startup rebuild of the proof tables, in the background (`proof_rebuild`).
         let rebuild_slot = (!flag("--no-proof-rebuild")).then(|| {
@@ -1416,6 +1425,9 @@ mod web {
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
+        if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
+            site = site.with_looks(db.with_file_name("trails").join("look-today.json"));
+        }
         let site = Arc::new(site);
         let state = av2_web::server::state_with_writer(site, sessions, writer, &site_root, &origin);
         let _ = SHELL.set(state.clone());
@@ -1600,7 +1612,7 @@ mod api_main {
         st.reader = svc.reader().showing(super::shown_evals());
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
         st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
-    st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).

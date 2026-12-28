@@ -18,9 +18,18 @@ use std::sync::Mutex;
 const MAX_POINTS: usize = 12;
 const MAX_BYTES: usize = 1_000;
 
+/// What the quick look found today, for the queue page: `look-today.json`.
+pub const TODAY: &str = "look-today.json";
+
 pub struct Trails {
     dir: PathBuf,
-    one: Mutex<()>,
+    /// `(day, replies looked at, mates)`.
+    today: Mutex<(String, u64, u64)>,
+}
+
+fn today_of(raw: &str) -> Option<(String, u64, u64)> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    Some((v["day"].as_str()?.to_string(), v["replies"].as_u64()?, v["mates"].as_u64()?))
 }
 
 fn plain(mv: &str) -> bool {
@@ -77,7 +86,8 @@ fn clean_evals(raw: &str) -> Option<Vec<Value>> {
 impl Trails {
     pub fn open(dir: PathBuf) -> std::io::Result<Trails> {
         std::fs::create_dir_all(&dir)?;
-        Ok(Trails { dir, one: Mutex::new(()) })
+        let today = std::fs::read_to_string(dir.join(TODAY)).ok().and_then(|s| today_of(&s)).unwrap_or_default();
+        Ok(Trails { dir, today: Mutex::new(today) })
     }
 
     /// Keeps the trail of an accepted search, and its quick look.  `now`:
@@ -99,11 +109,23 @@ impl Trails {
             }
         }
         let line = format!("{row}\n");
-        let _one = self.one.lock().unwrap_or_else(|e| e.into_inner());
+        let mut today = self.today.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.dir.join(format!("{month}.jsonl"));
         let done = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
         if let Err(e) = done {
             eprintln!("av2-server: trails: {}: {e}", path.display());
+        }
+        if let (Some([_, replies, mates]), Some(day)) = (looked, now.get(..10)) {
+            if today.0 != day {
+                *today = (day.to_string(), 0, 0);
+            }
+            today.1 += replies;
+            today.2 += mates;
+            let (path, tmp) = (self.dir.join(TODAY), self.dir.join("look-today.tmp"));
+            let text = serde_json::json!({ "day": day, "replies": today.1, "mates": today.2 }).to_string();
+            if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+                eprintln!("av2-server: trails: {}: {e}", path.display());
+            }
         }
     }
 }
@@ -157,6 +179,14 @@ mod tests {
         for bad in ["", "[]", "{}", r#"[["e7e5","cp"]]"#, r#"[["e7e5","wdl",1]]"#, r#"[["e7e5","cp",20000]]"#, r#"[["E7 e5","cp",1]]"#] {
             assert!(clean_evals(bad).is_none(), "{bad}");
         }
+        // The day's count goes on after a restart, and starts again at midnight.
+        let count = || today_of(&std::fs::read_to_string(dir.join(TODAY)).unwrap()).unwrap();
+        assert_eq!(count(), ("2026-12-31".to_string(), 24, 7));
+        let t = Trails::open(dir.clone()).unwrap();
+        t.keep("2026-12-31T23:59:59Z", 10, "f", 1, "abc", "", "[10000,20,3]", "");
+        assert_eq!(count(), ("2026-12-31".to_string(), 44, 10));
+        t.keep("2027-01-01T00:00:01Z", 11, "f", 1, "abc", "", "[10000,5,1]", "");
+        assert_eq!(count(), ("2027-01-01".to_string(), 5, 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -146,6 +146,8 @@ pub struct StoreSite {
     /// The places in the visitor queue (`av2_queue::eta`): one merge of the
     /// service order per 20 s at most, shared by every page.
     places: av2_queue::eta::PlacesCache,
+    /// The count of the quick look (av2-server `api::trails::TODAY`).
+    looks: Option<std::path::PathBuf>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -335,6 +337,7 @@ impl StoreSite {
             background: true,
             labels: Default::default(),
             places: Default::default(),
+            looks: None,
         }
     }
 
@@ -349,6 +352,21 @@ impl StoreSite {
     pub fn with_min_votes(mut self, min_votes: u32) -> StoreSite {
         self.min_votes = min_votes.max(1);
         self
+    }
+
+    /// Where the server counts what the quick look found today.
+    pub fn with_looks(mut self, file: std::path::PathBuf) -> StoreSite {
+        self.looks = Some(file);
+        self
+    }
+
+    /// Mates the quick look found today (UTC).
+    fn looked_mates(&self) -> u64 {
+        let read = || -> Option<u64> {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(self.looks.as_ref()?).ok()?).ok()?;
+            (v["day"].as_str()? == &crate::time::iso_minutes(now_ms() / 1000)[..10]).then(|| v["mates"].as_u64()).flatten()
+        };
+        read().unwrap_or(0)
     }
 
     /// The opening catalogue's entries in order (`catalogue_entries` of
@@ -1489,6 +1507,7 @@ impl SiteRead for StoreSite {
         if let Some(Ok(n)) = self.meta.as_ref().map(|m| m.fleet_nodes_last_hour(now_ms())) {
             v.fleet_nodes_last_hour = n;
         }
+        v.looked_mates = self.looked_mates();
         // Two counter reads, no scan.
         let now = now_ms();
         v.pace = self.queue_read(|q| {
