@@ -156,6 +156,12 @@ fn bits_of(v: &dyn GraphRead, proofs: Option<&av2_proof::Proofs>, id: PosId, won
     }
 }
 
+/// How many running searches go through `path`, by the moves that lead to
+/// them from the start.
+fn through(routes: &[Vec<String>], path: &[String]) -> u32 {
+    routes.iter().filter(|r| r.starts_with(path)).count() as u32
+}
+
 impl StoreSite {
     /// The map below `key`, two plies.  `route` (moves from the start) names
     /// the line and finds the searches that run below each block.
@@ -186,14 +192,17 @@ impl StoreSite {
         let from_start = key == root;
         let line = line.filter(|l| l.last().map_or(from_start, |m| m.key == key));
         // The searches that run now, by the moves that lead to them; a
-        // discreet account's are not told.
+        // discreet account's are not told.  Without a line from the start the
+        // moves below cannot be compared with theirs: then only the searches
+        // of the position itself count.
+        let routed = line.is_some();
         let discreet = self.discreet_set();
         let mut routes: Vec<Vec<String>> = Vec::new();
         let mut on: HashMap<u64, u32> = HashMap::new();
         self.queue_read(|q| {
             for t in q.leased_tasks().filter(|t| !is_private(t, &discreet)) {
                 let r: Vec<String> = t.route.split([',', ' ']).filter(|m| !m.is_empty()).map(str::to_string).collect();
-                if r.is_empty() { *on.entry(t.pos).or_default() += 1 } else { routes.push(r) }
+                if r.is_empty() || !routed { *on.entry(t.pos).or_default() += 1 } else { routes.push(r) }
             }
         });
         let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
@@ -202,7 +211,6 @@ impl StoreSite {
             let node = |id: PosId, uci: String, before: &str, path: &[String]| -> Option<MapNode> {
                 let c = v.core(id);
                 let fen = v.fen(id)?;
-                let below = if path.is_empty() && !from_start { 0 } else { routes.iter().filter(|r| r.starts_with(path)).count() as u32 };
                 Some(MapNode {
                     san: if uci.is_empty() { String::new() } else { san(before, &uci) },
                     uci,
@@ -216,7 +224,7 @@ impl StoreSite {
                     cp: core_value(&c).filter(|_| c.is_open()),
                     bits: bits_of(v, proofs.as_deref(), id, c.status()),
                     mate: c.mate().filter(|_| !c.is_open()).map(|p| u32::from(p).div_ceil(2)),
-                    busy: below + on.get(&id.0).copied().unwrap_or(0),
+                    busy: through(&routes, path) + on.get(&id.0).copied().unwrap_or(0),
                     fen,
                     ..Default::default()
                 })
@@ -353,6 +361,15 @@ mod tests {
         drop(site);
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_search_counts_for_the_moves_it_goes_through() {
+        let line = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let routes = [line("e2e4 e7e5 g1f3"), line("e2e4 e7e5"), line("g1f3")];
+        assert_eq!(through(&routes, &line("e2e4 e7e5")), 2);
+        assert_eq!(through(&routes, &line("e7e5")), 0);
+        assert_eq!(through(&routes, &[]), 3);
     }
 
     #[test]

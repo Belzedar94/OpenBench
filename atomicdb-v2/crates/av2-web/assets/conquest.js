@@ -14,6 +14,10 @@
   const black = (n) => n.fen.split(" ")[1] === "b";
   // How full a block is: 36 bits left is empty, 10 is all but done.
   const share = (bits) => (bits == null ? 0 : bits <= 0 ? 1 : Math.min(1, Math.max(0, (36 - bits) / 26)));
+  // The other scale, for who asks for it: all dark is as much left as in the
+  // biggest block of the page, half dark is half of that.
+  const LINEAR = "atomicdb-map-linear";
+  const isLinear = () => { try { return localStorage.getItem(LINEAR) === "1"; } catch (_e) { return false; } };
   const evalText = (n) => {
     if (n.won === "white") return n.mate ? "M" + n.mate : "White wins";
     if (n.won) return n.won === "draw" ? "draw" : "Black wins";
@@ -113,7 +117,8 @@
   // One map.  `small` is the tab of a position page: only the blocks, and a
   // click opens the position instead of the map below it.
   function makeMap(host, small) {
-    let view = null, week = false, timer = 0, asked = 0, shown = "";
+    let view = null, week = false, timer = 0, asked = 0, shown = "", most_left = null;
+    const filled = (bits) => (bits == null || most_left == null ? share(bits) : 1 - 2 ** Math.min(0, bits - most_left));
     const tm = el("div", "cq-map");
     const side = small ? null : el("aside", "cq-side");
     host.replaceChildren(tm);
@@ -162,6 +167,15 @@
         l.append(c, " Done in the last 7 days");
         box.append(l);
       }
+      const l = el("label", "cq-week"), c = el("input");
+      c.type = "checkbox"; c.checked = isLinear();
+      c.addEventListener("change", () => {
+        try { if (c.checked) localStorage.setItem(LINEAR, "1"); else localStorage.removeItem(LINEAR); } catch (_e) { /* not kept */ }
+        draw();
+      });
+      l.title = "All dark: as much left as in the biggest block here. Half dark: half of that.";
+      l.append(c, " Linear scale");
+      box.append(l);
       const go = el("a", "reqbtn", "Open position");
       go.href = place(n, path);
       side.replaceChildren(box, go, key);
@@ -178,11 +192,11 @@
         b.setAttribute("aria-label", lineText(full) + " " + evalText(n));
         if (!n.won) {
           const f = el("u");
-          f.style.height = 100 * share(n.bits) + "%";
+          f.style.height = 100 * filled(n.bits) + "%";
           b.append(f);
         }
         if (week && view.since && n.bits != null && (!n.won || n.won === "white")) {
-          const was = share(n.bits_week == null ? n.bits : n.bits_week), now = share(n.bits);
+          const was = filled(n.bits_week == null ? n.bits : n.bits_week), now = n.won ? 1 : filled(n.bits);
           if (now > was) {
             const f = el("s");
             f.style.cssText = `bottom:${100 * was}%;height:${100 * (now - was)}%`;
@@ -190,9 +204,16 @@
           }
         }
       }
+      // Of the solved ones, the part that was still open a week ago.
+      const fresh = week && view.since && item.kind === "solved" ? item.nodes.filter((k) => k.bits_week > 0).length : 0;
+      if (fresh) {
+        const f = el("s");
+        f.style.cssText = `top:0;bottom:0;height:auto;left:0;right:auto;width:${(100 * fresh) / item.nodes.length}%`;
+        b.append(f);
+      }
       // Text only where it fits: a big move, its name, eval and what is
       // left; then only the move; then nothing.
-      const t = n ? n.san : item.group;
+      const t = n ? n.san : item.group + (fresh ? ", " + fresh + " this week" : "");
       const left = n && !n.won && n.bits != null ? about(n.bits) + " left" : "";
       const more = n ? [n.name && w > 150 ? n.name : "", evalText(n), left].filter(Boolean) : [];
       const text = (size, lines) => {
@@ -236,6 +257,10 @@
       if (W < 40) return;
       const out = [];
       const list = parts(view, small ? 4 : 6);
+      const leaves = isLinear()
+        ? list.flatMap((i) => (i.n ? ((i.n.kids || []).length ? parts(i.n, small ? 4 : 6).map((k) => k.n) : [i.n]) : [])).filter((n) => n && !n.won && n.bits != null)
+        : [];
+      most_left = leaves.length ? Math.max(...leaves.map((n) => n.bits)) : null;
       const strip = black(view) && list.length > 1 && list.find((i) => i.kind === "solved");
       const rest = strip ? list.filter((i) => i !== strip) : list;
       for (const r of squarify(rest, 0, 0, W, strip ? H - 30 : H)) {
