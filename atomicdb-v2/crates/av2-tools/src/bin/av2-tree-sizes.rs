@@ -235,7 +235,7 @@ fn last_line(v: &View<'_>, id: PosId) -> Option<i32> {
 /// What the tree holds below `root`, nearest first, up to `cap` positions:
 /// `[Black to move, 0 open 1 White wins 2 other, own eval, best known eval,
 /// pieces, searches, moves missing in the tree, eval of a reply nobody
-/// searched, [moves]]`.  A position at the edge of the cap has no moves here
+/// searched, [moves], material (P 1, N B 3, R 5, Q 9)]`.  A position at the edge of the cap has no moves here
 /// (`null`).  `None`: fewer than `least` searches.
 fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_json::Value> {
     let (mut ids, mut at) = (vec![root], std::collections::HashMap::from([(root, 0usize)]));
@@ -261,8 +261,18 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
         v.children(id, &mut kids);
         kids.retain(|e| e.child.0 < v.len());
         let pieces = v.fen(id).map(|f| f.bytes().take_while(|b| *b != b' ').filter(u8::is_ascii_alphabetic).count());
+        let material = v.fen(id).map(|f| {
+            let worth = |b: u8| match b.to_ascii_lowercase() {
+                b'p' => 1,
+                b'n' | b'b' => 3,
+                b'r' => 5,
+                b'q' => 9,
+                _ => 0,
+            };
+            f.bytes().take_while(|b| *b != b' ').map(worth).sum::<u32>()
+        });
         if ids.len() + kids.len() > cap && !kids.is_empty() {
-            out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, 0, null, null]));
+            out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, 0, null, null, material]));
             continue;
         }
         let mut moves = Vec::with_capacity(kids.len());
@@ -281,7 +291,7 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
         };
         let open = missing > 0 || kids.iter().any(|e| v.core(e.child).is_open() && v.ext(e.child).is_none_or(|x| x.visits == 0));
         let fallback = (c.black_to_move() && open).then(|| last_line(v, id)).flatten();
-        out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, missing, fallback, moves]));
+        out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, missing, fallback, moves, material]));
     }
     (searched >= least).then(|| json!({"fen": v.fen(root), "nodes": out}))
 }
