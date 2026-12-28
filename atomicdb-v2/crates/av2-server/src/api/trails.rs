@@ -2,7 +2,8 @@
 //! at 8M, 16M, 32M... nodes, sent by workers of build 2026122802 or later.
 //! It says how much a longer search would have changed.  With it, what the
 //! quick look after the search found (`AV2_LOOK_NODES`): how many replies it
-//! looked at and how many are mates.
+//! looked at, how many are mates, and the eval of each one (celierra,
+//! 28-Dec-2026: to test the entropy from the replies on new solves).
 //!
 //! For measurements only, so it stays out of the log and the database: one
 //! JSON line a search in `trails/<yyyy-mm>.jsonl`, next to the store.  A trail
@@ -22,6 +23,10 @@ pub struct Trails {
     one: Mutex<()>,
 }
 
+fn plain(mv: &str) -> bool {
+    (4..=5).contains(&mv.len()) && mv.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 /// `[[millions of nodes, "cp" | "mate", value from White's side, move], ...]`,
 /// written again from its parts; `None`: not a trail.
 fn clean(raw: &str) -> Option<Vec<Value>> {
@@ -37,8 +42,7 @@ fn clean(raw: &str) -> Option<Vec<Value>> {
     for p in &points {
         let [nodes, kind, value, mv] = p.as_array()?.as_slice() else { return None };
         let (nodes, kind, value, mv) = (nodes.as_u64()?, kind.as_str()?, value.as_i64()?, mv.as_str()?);
-        let plain = (4..=5).contains(&mv.len()) && mv.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if nodes <= last || nodes > 1_000_000 || !matches!(kind, "cp" | "mate") || value.abs() > 10_000 || !plain {
+        if nodes <= last || nodes > 1_000_000 || !matches!(kind, "cp" | "mate") || value.abs() > 10_000 || !plain(mv) {
             return None;
         }
         last = nodes;
@@ -53,6 +57,23 @@ fn clean_look(raw: &str) -> Option<[u64; 3]> {
     (v[0] <= 100_000_000 && v[1] <= 256 && v[2] <= v[1]).then_some(v)
 }
 
+/// `[[move, "cp" | "mate", value from White's side], ...]`, one a reply.
+fn clean_evals(raw: &str) -> Option<Vec<Value>> {
+    if raw.len() > 10_000 {
+        return None;
+    }
+    let Value::Array(all) = serde_json::from_str(raw).ok()? else { return None };
+    if all.is_empty() || all.len() > 256 {
+        return None;
+    }
+    let one = |r: &Value| {
+        let [mv, kind, value] = r.as_array()?.as_slice() else { return None };
+        let (mv, kind, value) = (mv.as_str()?, kind.as_str()?, value.as_i64()?);
+        (plain(mv) && matches!(kind, "cp" | "mate") && value.abs() <= 10_000).then(|| serde_json::json!([mv, kind, value]))
+    };
+    all.iter().map(one).collect()
+}
+
 impl Trails {
     pub fn open(dir: PathBuf) -> std::io::Result<Trails> {
         std::fs::create_dir_all(&dir)?;
@@ -62,7 +83,7 @@ impl Trails {
     /// Keeps the trail of an accepted search, and its quick look.  `now`:
     /// `yyyy-mm-dd...`.
     #[allow(clippy::too_many_arguments)]
-    pub fn keep(&self, now: &str, task: u64, fen: &str, nodes: u64, engine: &str, trail: &str, looked: &str) {
+    pub fn keep(&self, now: &str, task: u64, fen: &str, nodes: u64, engine: &str, trail: &str, looked: &str, evals: &str) {
         let (trail, looked, Some(month)) = (clean(trail), clean_look(looked), now.get(..7)) else { return };
         if trail.is_none() && looked.is_none() {
             return;
@@ -73,6 +94,9 @@ impl Trails {
         }
         if let Some(l) = looked {
             row["looked"] = serde_json::json!(l);
+            if let Some(e) = clean_evals(evals) {
+                row["evals"] = Value::Array(e);
+            }
         }
         let line = format!("{row}\n");
         let _one = self.one.lock().unwrap_or_else(|e| e.into_inner());
@@ -112,14 +136,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("av2-trails-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let t = Trails::open(dir.clone()).unwrap();
-        t.keep("2026-12-28T08:00:00Z", 7, "fen one", 64_000_100, "abc", r#"[[8,"cp",30,"g1f3"]]"#, "");
-        t.keep("2026-12-28T08:00:01Z", 8, "fen two", 0, "abc", "nonsense", "[1,2,3]");
-        t.keep("2026-12-31T23:59:59Z", 9, "fen three", 20_000_000, "abc", r#"[[8,"cp",31,"e2e4"],[16,"cp",35,"g1f3"]]"#, "[10000,24,7]");
+        t.keep("2026-12-28T08:00:00Z", 7, "fen one", 64_000_100, "abc", r#"[[8,"cp",30,"g1f3"]]"#, "", "");
+        t.keep("2026-12-28T08:00:01Z", 8, "fen two", 0, "abc", "nonsense", "[1,2,3]", "");
+        t.keep(
+            "2026-12-31T23:59:59Z",
+            9,
+            "fen three",
+            20_000_000,
+            "abc",
+            r#"[[8,"cp",31,"e2e4"],[16,"cp",35,"g1f3"]]"#,
+            "[10000,24,7]",
+            r#"[["e7e5","cp",812],["f7f6","mate",3]]"#,
+        );
         let rows: Vec<Value> =
             std::fs::read_to_string(dir.join("2026-12.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(rows.iter().map(|r| r["task"].as_u64().unwrap()).collect::<Vec<_>>(), [7, 9]);
         assert_eq!(rows[1]["trail"][1], serde_json::json!([16, "cp", 35, "g1f3"]));
         assert_eq!((rows[0].get("looked"), &rows[1]["looked"]), (None, &serde_json::json!([10000, 24, 7])));
+        assert_eq!((rows[0].get("evals"), &rows[1]["evals"]), (None, &serde_json::json!([["e7e5", "cp", 812], ["f7f6", "mate", 3]])));
+        for bad in ["", "[]", "{}", r#"[["e7e5","cp"]]"#, r#"[["e7e5","wdl",1]]"#, r#"[["e7e5","cp",20000]]"#, r#"[["E7 e5","cp",1]]"#] {
+            assert!(clean_evals(bad).is_none(), "{bad}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

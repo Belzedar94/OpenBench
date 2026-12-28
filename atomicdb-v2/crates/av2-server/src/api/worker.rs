@@ -354,7 +354,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
             let job = claim.task;
             let fen = st.reader.read(|v| v.fen(PosId(claim.pos)).unwrap_or_default());
             if let Some(t) = &st.trails {
-                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, f.str("trail"), f.str("looked"));
+                t.keep(&super::time::iso_ms(st.now()), job, &fen, nodes, &kept_sha, f.str("trail"), f.str("looked"), f.str("look_evals"));
             }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
