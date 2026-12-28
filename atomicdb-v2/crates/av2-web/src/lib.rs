@@ -26,6 +26,8 @@ pub mod auth;
 #[cfg(feature = "ssr")]
 pub mod fixture;
 #[cfg(feature = "ssr")]
+pub mod nets;
+#[cfg(feature = "ssr")]
 pub mod pages;
 #[cfg(feature = "ssr")]
 pub mod people_doors;

@@ -115,6 +115,7 @@ fn import_then_continue() {
     t2.machine = "box#1".into();
     t2.delivered_by = "bob".into();
     t2.nodes_searched = 8_000_000;
+    t2.engine_sha = "abc".into();
     t2.completed = Some(now - 1000);
     let rec = serde_json::json!({"input": {"op": "submit", "now": now - 1000}, "deltas": [Delta::Task { task: Box::new(t2) }]});
     assert!(!proj.apply_frame(41, &[Fact::Queue(av2_facts::RawJson(rec.to_string()))]).unwrap());
@@ -127,4 +128,6 @@ fn import_then_continue() {
     let r = MetaReader::open(&db).unwrap();
     assert_eq!(r.fleet(now).unwrap().users_all["bob"].nodes, 136_000_000);
     assert_eq!(r.activity(now).unwrap().analyses, 3);
+    assert_eq!(r.searches_of(77).unwrap(), vec![(8_000_000, "abc".to_string())]);
+    assert!(r.searches_of(78).unwrap().is_empty());
 }

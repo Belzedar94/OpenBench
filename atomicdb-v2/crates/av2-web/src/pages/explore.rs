@@ -248,6 +248,27 @@ fn mark_shallow(mut r: ChildRow, lines: &[crate::read::RawLine]) -> ChildRow {
     r
 }
 
+/// The raw engine output under the table, each pass under the net it ran
+/// with (math_god, 28-Dec-2026).
+fn raw_output(lines: &[crate::read::RawLine]) -> Option<impl IntoView + use<>> {
+    let mut divider_done = false;
+    let mut named = None;
+    let raw_lines = lines
+        .iter()
+        .map(|l| {
+            let divider = (l.prior && !std::mem::replace(&mut divider_done, true))
+                .then(|| view! { <div class="rawline rawdivider">"\u{b7} earlier wider pass \u{b7}"</div> });
+            let net = l.net.as_ref().filter(|_| named.replace(l.prior) != Some(l.prior));
+            let net = net.map(|n| view! { <div class="rawline rawnet">{crate::nets::heading(n)}</div> });
+            let class = if l.prior { "rawline rawprior" } else { "rawline" };
+            view! { {divider}{net}<div class=class>{l.raw.clone()}</div> }
+        })
+        .collect_view();
+    (!lines.is_empty()).then(|| {
+        view! { <details class="under-text"><summary>"raw engine output (last analysis)"</summary><div class="raw">{raw_lines}</div></details> }
+    })
+}
+
 /// What the "leftover" mark of a move says.
 fn leftover_title(h: crate::read::Held) -> String {
     let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
@@ -997,20 +1018,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let summary = (!p.moves_summary.is_empty()).then(|| {
         view! { " \u{b7} "<span class="moves-summary" title=stats_title>{format!("moves {}", p.moves_summary)}</span> }
     });
-    let mut divider_done = false;
-    let raw_lines = p
-        .analysis
-        .iter()
-        .map(|l| {
-            let divider = (l.prior && !std::mem::replace(&mut divider_done, true))
-                .then(|| view! { <div class="rawline rawdivider">"\u{b7} earlier wider pass \u{b7}"</div> });
-            let class = if l.prior { "rawline rawprior" } else { "rawline" };
-            view! { {divider}<div class=class>{l.raw.clone()}</div> }
-        })
-        .collect_view();
-    let raw = (!p.analysis.is_empty()).then(|| {
-        view! { <details class="under-text"><summary>"raw engine output (last analysis)"</summary><div class="raw">{raw_lines}</div></details> }
-    });
+    let raw = raw_output(&p.analysis);
 
     // bmanbj: "sort by entropy" from the side to move: the attacker wants
     // the cheapest proof first, the defender the hardest (no estimate first).
@@ -1156,6 +1164,7 @@ mod row_chip_tests {
         let raw = |nodes: u64| crate::read::RawLine {
             raw: format!("info depth 4 seldepth 6 multipv 2 score cp 872 nodes {nodes} nps 1 pv d6c6 c2c4"),
             prior: false,
+            net: None,
         };
         let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
         let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None).to_html().replace("<!>", "");
@@ -1165,6 +1174,21 @@ mod row_chip_tests {
         // Another search's number, or a move searched itself, stays as it was.
         assert!(!mark_shallow(ChildRow { score: Some(900), ..row.clone() }, &[raw(1853)]).shallow);
         assert!(!mark_shallow(ChildRow { claim: None, ..row }, &[raw(1853)]).shallow);
+    }
+
+    #[test]
+    fn the_raw_output_names_the_net_of_each_pass() {
+        let line = |raw: &str, prior: bool, net: Option<&str>| crate::read::RawLine { raw: raw.into(), prior, net: net.map(Into::into) };
+        let html = |l: &[crate::read::RawLine]| raw_output(l).map(|v| v.to_html().replace("<!>", "")).unwrap_or_default();
+        let (new, old) = (Some("atomic-a3e16ec61fc6.nnue"), Some("atomic-ft5-0p8B.nnue"));
+        let h = html(&[line("one", false, new), line("two", false, new), line("three", true, old), line("four", true, old)]);
+        let at = |w: &str| h.find(w).unwrap_or_else(|| panic!("{w} in {h}"));
+        assert!(at("# new net (Atomic-Stockfish + atomic-a3e16ec61fc6.nnue)") < at("one") && at("two") < at("earlier wider pass"));
+        assert!(at("earlier wider pass") < at("# old net (Atomic-Stockfish + atomic-ft5-0p8B.nnue)") && at("# old net") < at("three"));
+        assert_eq!(h.matches("rawnet").count(), 2);
+        // An engine we do not know: the lines alone.
+        assert!(!html(&[line("one", false, None)]).contains("rawnet"));
+        assert!(html(&[]).is_empty());
     }
 
     /// v1 `ReturningLineChipTests` / `_with_pending_marks` markup: the

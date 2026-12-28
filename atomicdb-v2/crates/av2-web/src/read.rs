@@ -98,6 +98,9 @@ pub struct RawLine {
     pub raw: String,
     /// From the earlier, wider pass (`prior_pass`).
     pub prior: bool,
+    /// The net the pass ran with, when it is known (`crate::nets`).
+    #[serde(default)]
+    pub net: Option<String>,
 }
 
 /// The position a page is about (v1 `explore` context, `pos` and the
