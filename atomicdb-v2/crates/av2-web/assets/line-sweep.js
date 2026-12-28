@@ -74,7 +74,7 @@ window.atomicdbLineSweep = function () {
     const running = s.ended === null;
     // Two buttons (Max and seaside_cliff, 28-Dec-2026): "Stop" leaves what it
     // asked for in the queue, "Clear" takes it out.
-    const act = (action, text, title) => el('button', {type: 'button', class: 'reqbtn', title: title, click: function (event) {
+    const act = (action, text, title) => el('button', {type: 'button', class: action === 'clear' ? 'reqbtn drop' : 'reqbtn', title: title, click: function (event) {
       event.target.parentNode.querySelectorAll('button').forEach(b => { b.disabled = true; });
       if (action === 'clear') { event.target.textContent = 'Clearing\u2026'; }
       ask(URL_OF(s.key), {action: action, sweep: s.id}).then(after, after);
@@ -182,7 +182,7 @@ window.atomicdbLineSweep = function () {
         [...picks.children].forEach(same);
       }).catch(() => {});
     }
-    const go = el('button', {type: 'button', class: 'reqbtn main', disabled: true, click: start}, 'Start sweep');
+    const go = el('button', {type: 'button', class: 'reqbtn main start', disabled: true, click: start}, 'Start sweep');
     function look() {
       const mine = ++looks;
       go.disabled = true;

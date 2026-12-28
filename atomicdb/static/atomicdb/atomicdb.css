@@ -39,6 +39,10 @@
   --sq-l: #f0d9b5;
   --sq-d: #b58863;
 
+  --btn: color-mix(in srgb, var(--surface-1), var(--ink) 11%);
+  --btn-hover: color-mix(in srgb, var(--surface-1), var(--ink) 20%);
+  --drop-ink: color-mix(in srgb, var(--lost), var(--ink-strong) 55%);
+
   /* Compatibility aliases while the older AtomicDB views are modernized. */
   --bg: var(--canvas);
   --panel: var(--surface-1);
@@ -610,22 +614,8 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 }
 
 /* Registrarse es lo unico que esta cabecera PIDE, asi que es lo unico que
-   lleva forma de boton.  Contorno y no relleno — por encima esta la marca y
-   al lado el menu, y un boton macizo se comeria a los dos — y el mismo radio
-   y el mismo borde que ``.reqbtn``, que es la forma que en esta casa
-   significa "esto se pulsa". */
-.identity-cta {
-  padding: .28rem .7rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  color: var(--ink);
-}
-
-.identity-cta:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  text-decoration: none;
-}
+   lleva forma de boton.  Se dibuja con ``.reqbtn``, mas pequeno. */
+.identity-cta.identity-cta { padding: .28rem .7rem; font-size: inherit; }
 
 .identity-out { display: flex; margin: 0; }
 
@@ -847,8 +837,7 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 /* The worker's commands, with one button for the block. */
 .worker-os { display: flex; align-items: center; justify-content: space-between; margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
 .worker-cmd .rawline { padding: .3rem 0; }
-.worker-copy { padding: .2rem .8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: .75rem; cursor: pointer; }
-.worker-copy:hover { border-color: var(--accent); }
+.worker-copy.worker-copy { padding: .2rem .6rem; font-size: .75rem; }
 
 /* The openings: the tiny graph of a row and its last 7 days. */
 .week-cell { white-space: nowrap; }
@@ -866,7 +855,7 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .name-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .6rem; }
 .follow { margin: 0 0 .35rem; }
 .follow .reqbtn { padding: .12rem .55rem; font-size: .8rem; }
-.follow .reqbtn.on { border-color: var(--accent); color: var(--accent); }
+.follow .reqbtn.on { color: var(--accent); }
 
 /* Settings: a cog at the end of the identity zone, just left of the theme
    switch, with a panel that hangs from it like the bell's. Hidden without
@@ -1258,7 +1247,7 @@ main {
   align-items: center;
 }
 .keys-rows button { min-width: 7rem; }
-.keys-rows button[aria-pressed="true"] { border-color: var(--focus-ring); }
+.keys-rows button[aria-pressed="true"] { outline: 2px solid var(--focus-ring); }
 .keys-note { min-height: 1.4em; }
 :root[data-under="buttons"] .under-text { display: none !important; }
 .settings-keys { display: none; }
@@ -1503,35 +1492,82 @@ details summary {
 .verdict.won { border-color: var(--won); }
 .verdict.lost { border-color: var(--lost); }
 
-.reqbtn {
+/* The buttons of the site come in three kinds (seaside_cliff and Max,
+   28-Dec-2026).  Normal: a fill a bit lighter than the page and no outline.
+   Quiet (`ghost`): only the text until the pointer is on it, for the small
+   things.  Colour, only on the text and the icon: `main` and `start` begin
+   something, `drop` takes something away. */
+.reqbtn,
+.backlog-adopt button,
+.identity-cta {
   display: inline-block;
   padding: .4rem .9rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--surface-1);
+  border: 0;
+  border-radius: 6px;
+  background: var(--btn);
   color: var(--ink);
+  font: inherit;
+  font-size: .85rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.reqbtn:hover:not(:disabled),
+.backlog-adopt button:hover,
+.identity-cta:hover {
+  background: var(--btn-hover);
+  color: var(--ink-strong);
+  text-decoration: none;
+}
+
+.reqbtn.ghost,
+.worker-copy,
+.settings-reset,
+.pos-tools > .pos-tab {
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-muted);
   font: inherit;
   font-size: .85rem;
   cursor: pointer;
 }
 
-.reqbtn:hover:not(:disabled) {
-  border-color: var(--won);
+.reqbtn.ghost:hover:not(:disabled),
+.worker-copy:hover,
+.settings-reset:hover,
+.pos-tools > .pos-tab:hover {
+  background: var(--btn);
+  color: var(--ink-strong);
 }
 
-/* The one action of a position; the others wait in "Advanced" (Max,
-   28-Dec-2026). */
+.reqbtn.main:not(:disabled),
+.reqbtn.start:not(:disabled),
+.reqbtn.go:not(:disabled) { color: var(--accent); font-weight: 600; }
+.reqbtn.main:hover:not(:disabled),
+.reqbtn.start:hover:not(:disabled),
+.reqbtn.go:hover:not(:disabled) { color: var(--accent-hover); }
+
+.reqbtn.drop,
+.queue-clear button { background: none; color: var(--drop-ink); }
+.reqbtn.drop:disabled { color: var(--ink-muted); }
+.reqbtn.drop:hover:not(:disabled),
+.queue-clear button:hover { background: var(--lost-surface); color: var(--drop-ink); }
+
+.reqbtn:active:not(:disabled),
+.backlog-adopt button:active,
+.queue-clear button:active { transform: translateY(1px); }
+
+.reqbtn[aria-pressed="true"],
+.pos-tools > .pos-tab[aria-pressed="true"] { background: var(--btn-hover); color: var(--ink-strong); }
+
+/* The one search of a position: the normal kind, only bigger, so that the
+   board stays the first thing one sees. */
 .reqbtn.main {
   padding: .6rem 1.4rem;
   font-size: 1rem;
   font-weight: 600;
 }
-.reqbtn.main:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-}
-.reqbtn.main:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .reqmore {
   margin: .2rem 0 .7rem;
   font-size: .85rem;
@@ -1577,9 +1613,9 @@ details summary {
 .sweep-says span { display: block; }
 .sweep-picks { display: flex; flex-wrap: wrap; gap: .4rem; }
 .sweep-picks[hidden] { display: none; }
-.sweep-picks .reqbtn { padding: .25rem .6rem; font-size: .85rem; color: var(--ink-muted); }
+.sweep-picks .reqbtn { padding: .25rem .6rem; color: var(--ink-muted); }
 .sweep-picks .reqbtn strong { color: var(--ink); }
-.sweep-picks .reqbtn[aria-pressed="true"] { border-color: var(--accent); }
+.sweep-picks .reqbtn[aria-pressed="true"] { color: var(--ink); }
 .sweep progress {
   display: block;
   width: 100%;
@@ -1608,14 +1644,40 @@ details summary {
 .reqbtn:disabled {
   color: var(--ink-muted);
   cursor: default;
+  opacity: .75;
 }
 
 /* A request that was sent: the button says how it goes, so it is read, not
    greyed out (seaside_cliff, 26-Dec-2026). */
 .reqbtn.sent:disabled {
   color: var(--ink);
-  border-color: var(--won);
+  opacity: 1;
 }
+/* The glass before the words of the search. */
+.reqrow > .reqbtn.main:not([aria-busy="true"])::before {
+  content: "";
+  display: inline-block;
+  width: .95em;
+  height: .95em;
+  margin-right: .5em;
+  vertical-align: -.12em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='6.8' cy='6.8' r='4.8'/%3E%3Cpath d='M10.5 10.5 14.5 14.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+/* While it is being sent: a small ring before the words. */
+.reqbtn[aria-busy="true"]::before {
+  content: "";
+  display: inline-block;
+  width: .7em;
+  height: .7em;
+  margin-right: .5em;
+  border: 2px solid var(--ink-muted);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: btn-turn .8s linear infinite;
+}
+@keyframes btn-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .reqbtn[aria-busy="true"]::before { animation: none; } }
 
 .reqrow {
   display: flex;
@@ -2362,25 +2424,7 @@ h2 {
 
 /* The tab buttons the row's script puts in place of the summaries: one
    pressed at a time, and its panel opens underneath. */
-.pos-tools > .pos-tab {
-  padding: .15rem .55rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-}
-
-.pos-tools > .pos-tab:hover {
-  color: var(--accent-hover);
-}
-
-.pos-tools > .pos-tab[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--opening-fill);
-  color: var(--ink);
-}
+.pos-tools > .pos-tab { padding: .15rem .55rem; font-size: inherit; }
 
 .pos-tools > .suggest-name.tabbed > summary {
   display: none;
@@ -2413,15 +2457,6 @@ h2 {
 .suggest-actions {
   display: flex;
   gap: .4rem;
-}
-
-.reqbtn.ghost {
-  color: var(--ink-muted);
-}
-
-.reqbtn.ghost:hover:not(:disabled) {
-  border-color: var(--lost);
-  color: var(--ink);
 }
 
 /* The one row of every list of lines: campaigns, followed lines
@@ -2554,15 +2589,11 @@ h2 {
 @media (max-width: 48rem) {
   .help > div { position: fixed; top: auto; left: 1rem; right: 1rem; bottom: 1rem; width: auto; }
 }
-.page-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.1rem; }
-.page-tabs a {
-  padding: .35rem .8rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  color: var(--ink);
-}
-.page-tabs a:hover { background: var(--surface-hover); }
-.page-tabs a[aria-current] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* Tabs are text with a line under the one that is open (Max, 28-Dec-2026). */
+.page-tabs { display: flex; flex-wrap: wrap; gap: 0 1.4rem; margin: 0 0 1.1rem; border-bottom: 1px solid var(--border); }
+.page-tabs a { margin-bottom: -1px; padding: .35rem 0 .45rem; border-bottom: 2px solid transparent; color: var(--ink-muted); }
+.page-tabs a:hover { color: var(--ink-strong); text-decoration: none; }
+.page-tabs a[aria-current] { border-bottom-color: var(--accent); color: var(--ink-strong); }
 .page-filter {
   width: 22rem;
   max-width: 100%;
@@ -3069,10 +3100,11 @@ a.contrib-badge:focus-visible {
 .queue-bump button,
 .queue-cancel button,
 .queue-receipt button {
-  padding: 0;
-  border: none;
+  padding: .15rem .45rem;
+  border: 0;
+  border-radius: 6px;
   background: none;
-  color: var(--accent);
+  color: var(--ink-muted);
   font: inherit;
   font-size: .8rem;
   cursor: pointer;
@@ -3081,7 +3113,8 @@ a.contrib-badge:focus-visible {
 .queue-bump button:hover,
 .queue-cancel button:hover,
 .queue-receipt button:hover {
-  text-decoration: underline;
+  background: var(--btn);
+  color: var(--ink-strong);
 }
 
 /* El recibo de lo que se acaba de hacer con la cola.  Lleva marca de color a
@@ -3117,19 +3150,12 @@ a.contrib-badge:focus-visible {
 }
 
 .queue-clear button {
-  padding: .25rem .7rem;
-  border: 1px solid var(--warm);
-  border-radius: 4px;
-  background: none;
-  color: var(--warm);
+  padding: .3rem .8rem;
+  border: 0;
+  border-radius: 6px;
   font: inherit;
   font-size: .85rem;
   cursor: pointer;
-}
-
-.queue-clear button:hover {
-  background: var(--warm);
-  color: var(--bg);
 }
 
 .contrib-spec {
@@ -4217,8 +4243,6 @@ tr.fleet-quiet-row td {
 .movecols tr { scroll-margin: .6rem 0 4rem; }
 
 /* "Request N selected" once a move is ticked (Max, 28-Dec-2026). */
-.reqbtn.go:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--accent-contrast); }
-.reqbtn.go:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
 
 /* The move table's first column: as narrow as its mark, circles and
    checkboxes on one centre line (seaside_cliff, 5-Nov-2026). */
@@ -4380,16 +4404,7 @@ html cg-board {
   cursor: pointer;
 }
 
-.settings-reset {
-  font: inherit;
-  font-size: .8rem;
-  color: var(--ink-muted);
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: .15rem .5rem;
-  cursor: pointer;
-}
+.settings-reset.settings-reset { padding: .15rem .5rem; font-size: .8rem; }
 
 /* The start position's best record over time (roots page).  The SVG stretches to
    the box and its strokes do not scale; the labels are HTML, so they keep
@@ -4566,20 +4581,17 @@ html cg-board {
   display: inline-flex; align-items: center; gap: .25rem;
   min-height: 2rem; padding: .15rem .5rem;
   font: inherit; font-size: .9rem; line-height: 1;
-  color: var(--ink); background: transparent;
-  border: 1px solid var(--border); border-radius: 999px;
+  color: var(--ink-muted); background: none;
+  border: 0; border-radius: 6px;
   cursor: pointer;
 }
-.namevote-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-hover); }
+.namevote-btn:hover:not(:disabled) { background: var(--btn); color: var(--ink-strong); }
 .namevote-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .namevote-btn:disabled { opacity: .6; cursor: wait; }
 .namevote-btn.is-mine, .namevote-btn[aria-pressed="true"] {
-  border-color: var(--accent); background: var(--opening-fill); color: var(--ink-strong);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--btn-hover); color: var(--accent);
 }
-.namevote-btn[value="down"].is-mine, .namevote-btn[value="down"][aria-pressed="true"] {
-  border-color: var(--lost); box-shadow: inset 0 0 0 1px var(--lost);
-}
+.namevote-btn[value="down"].is-mine, .namevote-btn[value="down"][aria-pressed="true"] { color: var(--drop-ink); }
 .namevote-n { font-variant-numeric: tabular-nums; min-width: 1ch; }
 .namevote-marks { display: flex; flex-wrap: wrap; gap: .25rem .5rem; margin-top: .2rem; font-size: .8rem; }
 .namevote-flag {
@@ -4604,18 +4616,13 @@ html cg-board {
 .backlog-about { max-width: 32rem; font-size: .8rem; }
 .backlog-adopt { white-space: nowrap; }
 .backlog-adopt form { display: inline; margin: 0 .3rem .3rem 0; }
-.backlog-adopt button {
-  padding: .2rem .6rem; border: 1px solid var(--accent); border-radius: 4px;
-  background: none; color: var(--accent); font: inherit; font-size: .85rem;
-  cursor: pointer;
-}
-.backlog-adopt button:hover { background: var(--accent); color: var(--bg); }
+.backlog-adopt button { padding: .25rem .7rem; }
 .backlog-sub { margin-top: .2rem; font-size: .85rem; }
 .backlog-sub select, .backlog-sub span { font: inherit; margin-right: .3rem; }
 /* The batch size picker next to Subscribe, drawn like the buttons beside it
    instead of the browser's own grey box (cz_eclipsia, 15-Dec-2026). */
 .backlog-sub select {
-  padding: .2rem .4rem; border: 1px solid var(--accent); border-radius: 4px;
+  padding: .2rem .4rem; border: 1px solid var(--border-strong); border-radius: 6px;
   background: var(--canvas); color: var(--ink); font-size: .85rem;
   cursor: pointer;
 }
