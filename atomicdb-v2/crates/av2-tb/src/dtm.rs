@@ -545,6 +545,51 @@ impl Dtm {
         }
     }
 
+    /// Every position of a class that White, to move and not in check, wins
+    /// (jean_heibig, 28-Dec-2026: is a pawn move better than a king move?):
+    /// `[only king moves win, only pawn moves, both and the pawn mates sooner,
+    /// both and the king does, both the same, neither]`.  Captures are left
+    /// out.  First with every white pawn below the 7th rank, then the rest.
+    pub fn king_or_pawn(&self, c: &Class) -> [[u64; 6]; 2] {
+        let mut r = [[0; 6]; 2];
+        for (i, &v) in self.tables[&slot(c)].iter().enumerate() {
+            // Even and not 0: the side to move wins.
+            if v == 0 || v % 2 == 1 {
+                continue;
+            }
+            let p = unplace(c, i);
+            if p.black || p.in_check(false) {
+                continue;
+            }
+            let (mut king, mut pawn, mut all) = (Best::default(), Best::default(), Best::default());
+            p.each(|n| {
+                let a = self.answer(&n, None);
+                all.add(a);
+                if let Next::To(q, _) = &n
+                    && q.n == p.n
+                {
+                    if q.men[0].at != p.men[0].at {
+                        king.add(a)
+                    } else if (2..p.n).any(|j| p.men[j].kind == P && q.men[j] != p.men[j]) {
+                        pawn.add(a)
+                    }
+                }
+            });
+            assert_eq!(all.win.map(|w| w + 2), Some(v), "{p:?}");
+            let what = match (king.win, pawn.win) {
+                (Some(_), None) => 0,
+                (None, Some(_)) => 1,
+                (Some(k), Some(w)) if w < k => 2,
+                (Some(k), Some(w)) if k < w => 3,
+                (Some(_), Some(_)) => 4,
+                (None, None) => 5,
+            };
+            let last = p.men().iter().any(|m| !m.black && m.kind == P && m.at >= 48);
+            r[usize::from(last)][what] += 1;
+        }
+        r
+    }
+
     /// Every position of a class against Syzygy, and one in `every` against
     /// its own answers with shakmaty's moves.
     pub fn check(&self, c: &Class, tb: &crate::Tablebases, every: usize, threads: usize) -> Checked {
