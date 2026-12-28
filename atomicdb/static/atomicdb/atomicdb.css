@@ -417,8 +417,8 @@ header nav .nav-search {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 0 1 17rem;
-  min-width: 9rem;
+  flex: 1 1 9rem;
+  max-width: 17rem;
   margin: 0;
 }
 header nav .nav-search input {
@@ -483,6 +483,14 @@ header nav a.nav-ext {
   display: inline-flex;
   align-items: center;
   gap: .3rem;
+}
+
+/* Between a phone and a wide window the bar keeps one row: the links out
+   show their icon only. */
+@media (min-width: 561px) and (max-width: 1020px) {
+  header nav a.nav-ext { font-size: 0; }
+  header nav .nav-search { flex-basis: 6rem; }
+  header nav { column-gap: .8rem; }
 }
 
 header nav a.nav-ext img,
@@ -2706,7 +2714,7 @@ html.theme-ready .tile {
 
   body.nav-open header nav .navgroup { width: 100%; }
   /* The menu scrolls sideways, so the list opens in the flow. */
-  header nav .nav-search { flex: none; flex-wrap: wrap; order: -1; width: 100%; }
+  header nav .nav-search { flex: none; flex-wrap: wrap; order: -1; width: 100%; max-width: none; }
   header nav .nav-search input { min-height: 2.75rem; font-size: 1rem; }
   header nav .nav-search kbd { display: none; }
   header .nav-search-list { position: static; width: 100%; margin-top: .4rem; box-shadow: none; }
