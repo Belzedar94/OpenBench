@@ -8,6 +8,7 @@
 window.atomicdbLineSweep = function () {
   const URL_OF = key => '/atomicdb/line-sweep/' + key + '/';
   const KEPT = 'atomicdb.linesweep';
+  const OPEN = 'atomicdb.linesweep.open';
   const list = document.getElementById('sweeps');
   const button = document.getElementById('sweepbtn');
   const gen = window.__av2Gen;
@@ -111,7 +112,7 @@ window.atomicdbLineSweep = function () {
           list.append(el('details', {class: 'sweep-old', open: open},
             [el('summary', {}, 'Earlier \u00b7 ' + old.length)].concat(old.map(s => card(s, show)))));
         }
-        if (now.length) { setTimeout(show, 15000); }
+        if (now.length) { setTimeout(show, 5000); }
       }).catch(() => setTimeout(show, 60000));
     };
     show();
@@ -124,6 +125,20 @@ window.atomicdbLineSweep = function () {
   const key = box.dataset.key;
   let timer = 0;
   let looks = 0;
+  // Once opened the panel stays open, here and further down the same line,
+  // until it is closed by hand (seaside_cliff, 28-Dec-2026).
+  const route = () => new URLSearchParams(location.search).get('play') || '';
+  function staysOpen() {
+    let at = null;
+    try { at = JSON.parse(localStorage.getItem(OPEN)); } catch (e) { return false; }
+    return !!at && (at.key === key || !at.route || (route() + ',').startsWith(at.route + ','));
+  }
+  function remember(open) {
+    try {
+      if (!open) { localStorage.removeItem(OPEN); return; }
+      localStorage.setItem(OPEN, JSON.stringify({key: key, route: route()}));
+    } catch (e) { /* a private window keeps nothing */ }
+  }
   function kept() {
     try { return JSON.parse(localStorage.getItem(KEPT)) || {}; } catch (e) { return {}; }
   }
@@ -197,8 +212,7 @@ window.atomicdbLineSweep = function () {
       try {
         localStorage.setItem(KEPT, JSON.stringify({limit: limit.value.trim(), cap: Number(cap.value)}));
       } catch (e) { /* a private window keeps nothing */ }
-      const route = new URLSearchParams(location.search).get('play') || '';
-      ask(URL_OF(key), {action: 'start', limit: limit.value, cap: cap.value, route: route})
+      ask(URL_OF(key), {action: 'start', limit: limit.value, cap: cap.value, route: route()})
         .then(r => { if (r.data.status === 'started') { fill(); } else { says.textContent = word(r); } })
         .catch(() => { says.textContent = 'Network error, try again'; });
     }
@@ -224,18 +238,34 @@ window.atomicdbLineSweep = function () {
       box.replaceChildren();
       if (running) {
         box.append(card(running, fill));
-        timer = setTimeout(fill, 10000);
+        timer = setTimeout(fill, 5000);
         return;
       }
       form(r.data.max_cap, r.data.sweeps[0]).forEach(x => box.append(x));
       if (last) { box.append(card(last, fill)); }
-    }).catch(() => box.replaceChildren(el('p', {}, 'Network error, try again')));
+    }).catch(function () {
+      if (!here() || box.hidden) { return; }
+      box.replaceChildren(el('p', {}, 'Network error, trying again'));
+      timer = setTimeout(fill, 15000);
+    });
+  }
+  function show(open) {
+    box.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    clearTimeout(timer);
+    looks++;
   }
   button.addEventListener('click', function () {
-    box.hidden = !box.hidden;
-    button.setAttribute('aria-expanded', String(!box.hidden));
-    if (box.hidden) { clearTimeout(timer); looks++; return; }
-    fill();
+    show(box.hidden);
+    remember(!box.hidden);
+    if (!box.hidden) { fill(); }
   });
+  // explore-nav.js sets the address of the new page after this has run.
+  setTimeout(function () {
+    if (!here() || !box.hidden || !staysOpen()) { return; }
+    show(true);
+    // Somebody stepping through moves asks for nothing on the way.
+    timer = setTimeout(fill, 500);
+  }, 0);
 };
 window.atomicdbLineSweep();
