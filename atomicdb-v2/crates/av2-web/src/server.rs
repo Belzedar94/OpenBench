@@ -2219,6 +2219,7 @@ mod tests {
             ("explore.js", include_str!("../assets/explore.js")),
             ("multiselect.js", include_str!("../assets/multiselect.js")),
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
+            ("line-sweep.js", include_str!("../assets/line-sweep.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =

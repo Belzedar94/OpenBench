@@ -25,9 +25,9 @@
 //! of the store, like `held`.  Values may move between two batches; the
 //! request door checks every position again.
 
-use av2_model::{GraphRead, PosId, Status};
+use av2_model::{GraphRead, Move, PosId, Status};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Positions per read.
 pub const SWEEP_BATCH: usize = 1_000;
@@ -61,6 +61,8 @@ pub struct Step {
     next: Vec<Node>,
     asks: Vec<(Node, Ask)>,
     under: Vec<u64>,
+    /// `(position, the one before it, the move)` of all the above.
+    from: Vec<(u64, u64, Move)>,
 }
 
 /// Has anybody searched it, or anything below it?  (`request::is_unexplored`,
@@ -85,7 +87,10 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
         if !c.black_to_move() {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             match edges.iter().find(|e| !mv.is_none() && e.mv == mv) {
-                Some(e) => out.next.push(below(at.side, at.lost, e.child)),
+                Some(e) => {
+                    out.from.push((e.child.0, at.pos, e.mv));
+                    out.next.push(below(at.side, at.lost, e.child));
+                }
                 None => out.asks.push((at, Ask::Position(at.pos))),
             }
             continue;
@@ -100,6 +105,7 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], limit: Option<i32>) -> Step {
             if g.core(e.child).status() != Status::Unknown {
                 continue;
             }
+            out.from.push((e.child.0, at.pos, e.mv));
             match av2_rules::conv::best_known_eval(&g.edge_core(id, e)) {
                 Some(v) if explored(g, e.child) => known.push((e.child, v)),
                 _ => out.asks.push((below(at.side, at.lost, e.child), Ask::Position(e.child.0))),
@@ -127,6 +133,8 @@ pub struct Walk {
     asks: Vec<(Node, Ask)>,
     asked: HashSet<Ask>,
     under: HashSet<u64>,
+    from: HashMap<u64, (u64, Move)>,
+    root: u64,
     max: usize,
 }
 
@@ -138,6 +146,8 @@ impl Walk {
             asks: Vec::new(),
             asked: HashSet::new(),
             under: HashSet::new(),
+            from: HashMap::new(),
+            root,
             max,
         }
     }
@@ -165,6 +175,25 @@ impl Walk {
         let asked = &mut self.asked;
         self.asks.extend(step.asks.into_iter().filter(|a| asked.insert(a.1)));
         self.under.extend(step.under);
+        for (pos, before, mv) in step.from {
+            if pos != self.root {
+                self.from.entry(pos).or_insert((before, mv));
+            }
+        }
+    }
+
+    /// The moves from the root to a position the walk met, as it met it
+    /// first.  A position gets its way when the one before it is read, so
+    /// the way back always ends at the root.
+    pub fn line(&self, pos: u64) -> Vec<Move> {
+        let mut out = Vec::new();
+        let mut at = pos;
+        while let Some(&(before, mv)) = self.from.get(&at) {
+            out.push(mv);
+            at = before;
+        }
+        out.reverse();
+        out
     }
 
     /// Did the walk see everything (and not stop at its budget)?
@@ -178,10 +207,18 @@ impl Walk {
     pub fn under(&self) -> usize {
         self.under.len()
     }
+    /// The missing searches as the walk met them, without their order.
+    pub fn found(&self) -> &[(Node, Ask)] {
+        &self.asks
+    }
     /// The missing searches, the main line first.
-    pub fn into_asks(mut self) -> Vec<Ask> {
-        self.asks.sort_by_key(|a| a.0);
-        self.asks.into_iter().map(|a| a.1).collect()
+    pub fn asks(&self) -> Vec<Ask> {
+        let mut asks = self.asks.clone();
+        asks.sort_by_key(|a| a.0);
+        asks.into_iter().map(|a| a.1).collect()
+    }
+    pub fn into_asks(self) -> Vec<Ask> {
+        self.asks()
     }
 }
 

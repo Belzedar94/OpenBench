@@ -136,6 +136,8 @@ fn batch(b: &QueueBatch, running: &[QueueItem], waiting: &[QueueItem], back: &st
 pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
     let anonymous = q.user.is_empty();
     let title = if anonymous { "Anonymous requests \u{b7} AtomicDB".to_string() } else { format!("{}'s queue \u{b7} AtomicDB", q.user) };
+    // `line-sweep.js` lists the account's sweeps.
+    let sweeps = own && !anonymous && super::explore::line_sweeps();
     let body = html(move || {
         if anonymous {
             view! {
@@ -204,6 +206,7 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
                     <span title=format!("{total} served in total")><strong>{q.served_hour.clone().unwrap_or_default()}</strong>" served in the last hour"</span>
                 </p>
                 {receipt}
+                {sweeps.then(|| view! { <input type="hidden" name="csrfmiddlewaretoken" value=""/><section class="contrib-section" id="sweeps"></section> })}
                 <section class="contrib-section">
                     {batches}
                     {lists}
@@ -212,7 +215,8 @@ pub fn render(q: AccountQueue, own: bool, receipt: Option<String>) -> Page {
             .into_any()
         }
     });
-    Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts: vec![] }
+    let scripts = if sweeps { vec!["line-sweep.js"] } else { vec![] };
+    Page { meta: Meta { title, ..Default::default() }, main_class: "", body, scripts }
 }
 
 #[cfg(test)]

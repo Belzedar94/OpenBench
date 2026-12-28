@@ -2895,7 +2895,7 @@ mod tests {
         // The proposed one: its line is its title, so no subtitle.
         assert_eq!(h.campaigns_proposed[0].line_shown, "");
         let page = crate::pages::home::render(h);
-        assert!(page.body.contains("<strong>1.0K</strong>") || page.body.contains("<strong>1000</strong>"), "{}", page.body);
+        assert!(page.body.contains("<strong>1,000</strong>") && page.body.contains("<strong>250</strong>"), "{}", page.body);
         assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
         assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
         // The census and the reach walk.

@@ -1678,6 +1678,24 @@ mod api_main {
             arg("--tb-paths").as_deref(),
             arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6),
         );
+        // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
+        // next to the store; off until AV2_LINE_SWEEP=1.
+        if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("line-sweeps");
+            let clock: api::line_sweep::Clock = Arc::new(api::time::now_ms);
+            match api::line_sweep::Sweeper::open(&dir, svc.clone(), st.reader.clone(), st.queue.clone(), st.people.clone(), clock) {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    match api::line_sweep::spawn(s.clone(), std::time::Duration::from_secs(5)) {
+                        Ok(_) => st.sweeps = Some(s),
+                        Err(e) => eprintln!("av2-server: no line sweep thread ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: line sweeps: {}: {e}", dir.display()),
+            }
+        }
         // The operator's own proof files: `proof-files/`, next to the store.
         if let (Some(door), Some(db)) = (st.provari.clone(), arg("--db").map(std::path::PathBuf::from)) {
             let (weak, dir) = (Arc::downgrade(&svc), db.with_file_name("proof-files"));
