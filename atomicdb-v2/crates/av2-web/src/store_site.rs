@@ -272,6 +272,7 @@ struct Raw {
     table: av2_view::explorer::ExplorerTable,
     /// What holds its value (BKD-4.4), and its moves', by UCI.
     held: Option<crate::read::Held>,
+    limit: Option<crate::read::Limit>,
     held_moves: std::collections::HashMap<String, crate::read::Held>,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
@@ -760,11 +761,13 @@ impl StoreSite {
                 }
                 Some(steps)
             });
+            let analysis = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten();
             Some(Raw {
                 id,
                 fen: v.fen(id)?,
                 core,
-                analysis: (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten(),
+                limit: limit_of(&core, analysis.as_deref()).map(|l| crate::read::Limit { cp: v.of_search(id, l.cp as i16).into(), ..l }),
+                analysis,
                 won_line: (!ext.won_line.is_none()).then(|| v.blob(ext.won_line)).flatten(),
                 ext,
                 table,
@@ -1301,7 +1304,10 @@ impl SiteRead for StoreSite {
                     let mut shown = 0u64;
                     if v.plain_evals() {
                         for c in edges.iter().map(|e| e.child).chain([id]).map(|x| v.core(x)) {
-                            shown = (shown.rotate_left(5) ^ u64::from(c.backed_eval as u16) ^ u64::from(c.backed_move.0) << 16)
+                            shown = (shown.rotate_left(5)
+                                ^ u64::from(c.backed_eval as u16)
+                                ^ u64::from(c.eval_cp as u16) << 32
+                                ^ u64::from(c.backed_move.0) << 16)
                                 .wrapping_mul(0x9e37_79b9_7f4a_7c15);
                         }
                     }
@@ -1470,7 +1476,7 @@ impl SiteRead for StoreSite {
                 score: if closed { None } else { for_mover(av2_rules::conv::best_known_eval(&core), mover_white) },
                 backed: backed(&core, &raw.ext),
                 held: raw.held,
-                limit: limit_of(&core, raw.analysis.as_deref()),
+                limit: raw.limit,
                 walked: walked && core.backed().is_some(),
                 mate_in: closed.then(|| core.mate().map(u32::from)).flatten(),
                 won_line_san: won_san.join(" "),

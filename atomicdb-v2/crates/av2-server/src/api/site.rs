@@ -1485,7 +1485,7 @@ fn borrowed_writer(g: &dyn GraphRead, parent: PosId, e: &av2_model::Edge) -> (Po
         let mut edges = Vec::new();
         g.children(p, &mut edges);
         let pp = av2_view::source::Pos::load(g, p);
-        let values = av2_view::moves::own_line_values(av2_view::moves::last_analysis(g, &pp).as_ref());
+        let values = av2_view::moves::own_line_values(g, av2_view::moves::last_analysis(g, &pp).as_ref());
         let hit =
             edges.iter().filter(|x| x.child == e.child).any(|x| values.get(&x.mv.to_uci()).is_some_and(|vs| vs.contains(&(value as f64))));
         if hit {

@@ -125,6 +125,10 @@ pub trait GraphRead {
         false
     }
 
+    /// What a number of the old net counts as (`av2_store::old_net`).
+    fn as_old(&self, eval_cp: i16) -> i16 {
+        eval_cp
+    }
     /// What a number in the lines of `id`'s own search counts as, for readers
     /// that take it from the text: `core` and `claims` have it done already
     /// (`av2_store::old_net`).

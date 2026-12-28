@@ -320,6 +320,10 @@ impl GraphRead for View<'_> {
             out.extend(v);
         }
     }
+    fn as_old(&self, eval_cp: i16) -> i16 {
+        let percent = self.old.map(|o| o.percent()).or_else(|| self.shown.map(|s| s.old_counts()));
+        percent.map_or(eval_cp, |p| old_net::counts(p, eval_cp))
+    }
     fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
         self.old_percent(id, &self.stored(id)).map_or(eval_cp, |p| old_net::counts(p, eval_cp))
     }
