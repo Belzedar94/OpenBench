@@ -204,8 +204,16 @@ fn the_bell_tells_that_workers_stopped() {
     let run = |p: &mut Projector, from: i64, to: i64, who: &[(&str, &str)]| {
         apply_all(p, &(from..to).map(|m| beat(m, who)).collect::<Vec<_>>());
     };
-    let off =
-        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: false };
+    let off = MetaOp::NoticePref {
+        account: "dan".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 100,
+        batch: true,
+        single: false,
+        workers: false,
+        mate_min: 0,
+    };
     apply_all(&mut p, &[vec![meta(T0, off)]]);
     let all = [("a#1", "alice"), ("a#2", "alice"), ("a#3", "alice"), ("d", "dan"), ("e", "eve")];
     run(&mut p, 0, 40, &all);
@@ -244,8 +252,16 @@ fn the_bell_tells_what_happens_to_a_followed_line() {
         on,
     };
     let now = |value: Option<i32>, status: &str| MetaOp::FollowNews { key: key(7), value, status: status.into() };
-    let prefs =
-        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: false, workers: true };
+    let prefs = MetaOp::NoticePref {
+        account: "dan".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 300,
+        batch: false,
+        single: false,
+        workers: true,
+        mate_min: 0,
+    };
     let rows = |p: &Projector| -> Vec<(String, String, Option<i32>, Option<i32>)> {
         let mut st = p.conn().prepare("SELECT username, kind, before, after FROM news ORDER BY id").unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
@@ -283,7 +299,7 @@ fn news(p: &Projector) -> Vec<(String, String, String, i64)> {
 }
 
 fn analysed(at: i64, task: u64, before: Option<i32>, after: Option<i32>, status: &str) -> Fact {
-    meta(at, MetaOp::AnalysisNews { task, before, after, status: status.into() })
+    meta(at, MetaOp::AnalysisNews { task, before, after, status: status.into(), mate: None })
 }
 
 /// Max, 27-Dec-2026: a mate, an eval that moved, and nothing for the rest
@@ -293,8 +309,16 @@ fn the_bell_tells_mates_and_eval_moves() {
     let mut p = Projector::in_memory(resolver()).unwrap();
     // carol had muted the old notices and chose nothing since: nothing.
     // dan wants every analysis, and evals only from 3 pawns.
-    let prefs =
-        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true, workers: true };
+    let prefs = MetaOp::NoticePref {
+        account: "dan".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 300,
+        batch: false,
+        single: true,
+        workers: true,
+        mate_min: 0,
+    };
     apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false }), meta(T0, prefs)]]);
     let mut frames = Vec::new();
     for id in 1..=5 {
@@ -443,8 +467,16 @@ fn a_batch_is_one_notice() {
         p.conn().query_row("SELECT (SELECT COUNT(*) FROM batch) + (SELECT COUNT(*) FROM batch_task)", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
     // Turned off: no notice.
-    let off =
-        MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false, workers: true };
+    let off = MetaOp::NoticePref {
+        account: "alice".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 100,
+        batch: false,
+        single: false,
+        workers: true,
+        mate_min: 0,
+    };
     apply_all(&mut p, &[vec![meta(T0 + 200 * min, off)]]);
     two(&mut p, 9, T0 + 240 * min);
     assert_eq!(news(&p).len(), 2);
@@ -1131,4 +1163,39 @@ fn discreet_accounts_follow_the_setting() {
     assert!(!r.discreet("bob").unwrap(), "turned off again");
     assert!(!r.discreet("nobody").unwrap());
     assert_eq!(r.discreet_accounts().unwrap(), std::collections::HashSet::from(["jean".to_string()]));
+}
+
+/// seaside_cliff, 28-Dec-2026: "M10 or more".  A short mate is no news (nor
+/// the plain notice of an account that did not ask for it); a draw, or a win
+/// whose length is not known, still is.
+#[test]
+fn the_bell_can_leave_short_mates_out() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let prefs = MetaOp::NoticePref {
+        account: "alice".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 100,
+        batch: false,
+        single: false,
+        workers: true,
+        mate_min: 10,
+    };
+    let mut frames = vec![vec![meta(T0, prefs)]];
+    for id in 1..=5 {
+        let mut t = Task::new(id, 10 + id, 0, 1_000, T0);
+        t.source = Source::User;
+        t.requested_by = "alice".into();
+        frames.push(vec![queue(T0, "request", vec![task_delta(&t)])]);
+    }
+    apply_all(&mut p, &frames);
+    let mut solved = |task: u64, status: &str, mate: Option<u16>| -> i64 {
+        apply_all(&mut p, &[vec![meta(T0 + 1, MetaOp::AnalysisNews { task, before: None, after: None, status: status.into(), mate })]]);
+        news(&p).iter().map(|n| n.3).sum()
+    };
+    assert_eq!(solved(1, "WHITE_WIN", Some(18)), 0, "M9");
+    assert_eq!(solved(2, "WHITE_WIN", Some(19)), 1, "M10");
+    assert_eq!(solved(3, "BLACK_WIN", Some(40)), 2);
+    assert_eq!(solved(4, "DRAW", None), 3);
+    assert_eq!(solved(5, "WHITE_WIN", None), 4);
 }

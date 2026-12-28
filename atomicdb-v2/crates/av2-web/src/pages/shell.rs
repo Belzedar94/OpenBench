@@ -190,6 +190,9 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
+    if (window.localStorage.getItem("atomicdb-bars") === "always") {
+      root.dataset.bars = "always";
+    }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
     }
@@ -356,6 +359,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
+            <label title="Without this, the bars go away when every move of the list has the same one"><input type="checkbox" id="settings-samebars"><span>Bars also when all alike</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
@@ -563,6 +567,18 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The tick boxes of a solved position.
+  var bars = document.getElementById("settings-samebars");
+  if (bars) {
+    bars.checked = root.dataset.bars === "always";
+    bars.addEventListener("change", function () {
+      try {
+        if (bars.checked) window.localStorage.setItem("atomicdb-bars", "always");
+        else window.localStorage.removeItem("atomicdb-bars");
+      } catch (_error) {}
+      if (bars.checked) root.dataset.bars = "always";
+      else delete root.dataset.bars;
+    });
+  }
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");

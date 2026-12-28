@@ -917,7 +917,10 @@ impl PipelineRules {
                 self.finished.push(f);
             } else {
                 let (after, status) = (crate::bell::value(&c), c.status().v1().to_string());
-                facts.push(Meta::new(now, MetaOp::AnalysisNews { task: f.task, before: f.before, after, status }).to_fact());
+                facts.push(
+                    Meta::new(now, MetaOp::AnalysisNews { task: f.task, before: f.before, after, status, mate: crate::bell::mate(&c) })
+                        .to_fact(),
+                );
             }
         }
         // The positions of the best line (`av2_landing::line`), below the

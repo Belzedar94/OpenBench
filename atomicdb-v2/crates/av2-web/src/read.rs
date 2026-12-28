@@ -964,11 +964,14 @@ pub struct NoticePrefs {
     pub single: bool,
     /// One of its workers stopped (Max, 28-Dec-2026).
     pub workers: bool,
+    /// The shortest mate worth a notice, in moves; 0 is every one.
+    #[serde(default)]
+    pub mate_min: u32,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true, mate_min: 0 }
     }
 }
 

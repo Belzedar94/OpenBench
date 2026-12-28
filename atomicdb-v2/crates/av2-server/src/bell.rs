@@ -86,10 +86,21 @@ impl Bell {
             .into_iter()
             .map(|f| {
                 let c = reader.read(|g| g.core(f.pos));
-                MetaOp::AnalysisNews { task: f.task, before: f.before, after: value(&c), status: c.status().v1().to_string() }
+                MetaOp::AnalysisNews {
+                    task: f.task,
+                    before: f.before,
+                    after: value(&c),
+                    status: c.status().v1().to_string(),
+                    mate: mate(&c),
+                }
             })
             .collect()
     }
+}
+
+/// A solved position's mate, in plies.
+pub fn mate(c: &Core) -> Option<u16> {
+    if c.is_open() { None } else { c.mate() }
 }
 
 /// The followed positions that changed enough for somebody who follows them.

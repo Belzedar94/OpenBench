@@ -853,7 +853,15 @@ impl StoreSite {
 }
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
-    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single, workers: p.workers }
+    NoticePrefs {
+        mate: p.mate,
+        eval: p.eval,
+        eval_cp: p.eval_cp,
+        batch: p.batch,
+        single: p.single,
+        workers: p.workers,
+        mate_min: p.mate_min,
+    }
 }
 
 /// The position a route (comma-separated UCI from the start) ends on.

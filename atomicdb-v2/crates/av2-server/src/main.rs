@@ -1290,6 +1290,7 @@ mod web {
                         batch: p.batch,
                         single: p.single,
                         workers: p.workers,
+                        mate_min: p.mate_min,
                     },
                 },
                 MetaWrite::RequestDefault { account, unanalysed } => {

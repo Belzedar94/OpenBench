@@ -1202,7 +1202,7 @@ main {
 /* Switched off from Settings > Explorer columns > "W/D/L bars". */
 :root[data-hidecols~="wdl"] .wdl,
 /* And when all of them are the same (Max, 28-Dec-2026). */
-.movecols.same-bars .wdl { display: none; }
+:root:not([data-bars="always"]) .movecols.same-bars .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-l { background: var(--won); }

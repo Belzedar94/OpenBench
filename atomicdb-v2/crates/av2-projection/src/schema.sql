@@ -359,7 +359,8 @@ CREATE TABLE IF NOT EXISTS notice_pref (
     eval_cp INTEGER NOT NULL,
     batch   INTEGER NOT NULL,
     single  INTEGER NOT NULL,
-    workers INTEGER NOT NULL DEFAULT 1
+    workers INTEGER NOT NULL DEFAULT 1,
+    mate_min INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 -- The positions an account follows (Max, 27-Dec-2026): what the page showed
 -- when it began, what the bell told last, and that notice's row of `news`.

@@ -401,11 +401,21 @@ pub struct NoticePrefs {
     pub single: bool,
     /// One of its workers stopped.
     pub workers: bool,
+    /// The shortest mate worth a notice, in moves; 0 is every one.
+    pub mate_min: u32,
+}
+
+impl NoticePrefs {
+    /// Is a solved position news for it?  `mate` is the length in plies; a
+    /// draw, or a win without a known length, has none and is told.
+    pub fn wants_mate(&self, mate: Option<u16>) -> bool {
+        self.mate && mate.is_none_or(|plies| u32::from(plies).div_ceil(2) >= self.mate_min)
+    }
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true, mate_min: 0 }
     }
 }
 
@@ -413,7 +423,7 @@ impl Default for NoticePrefs {
 /// an account that had turned the old "ready" notices off.
 pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePrefs> {
     let own = c
-        .prepare_cached("SELECT mate, eval, eval_cp, batch, single, workers FROM notice_pref WHERE account = ?1")?
+        .prepare_cached("SELECT mate, eval, eval_cp, batch, single, workers, mate_min FROM notice_pref WHERE account = ?1")?
         .query_row([account], |r| {
             Ok(NoticePrefs {
                 mate: r.get(0)?,
@@ -422,6 +432,7 @@ pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePre
                 batch: r.get(3)?,
                 single: r.get(4)?,
                 workers: r.get(5)?,
+                mate_min: r.get(6)?,
             })
         })
         .optional()?;

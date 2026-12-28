@@ -982,6 +982,7 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
             single: on("n_single"),
             // A page opened before the choice existed does not send it.
             workers: last("n_workers").is_none_or(|v| v == "1"),
+            mate_min: crate::pages::settings::parse_moves(&last("n_mate_min").unwrap_or_default()),
         };
         if let Err(e) = w.meta(MetaWrite::NoticePref { account: u.username.clone(), prefs }) {
             return busy(e);
@@ -2486,7 +2487,7 @@ mod tests {
         assert!(w.log.lock().unwrap().last().unwrap().contains("NoticesSeen { username: \"belzedar\", key: None }"));
         // Settings: the checkbox wins over its hidden twin; only known machines.
         let body = format!(
-            "csrfmiddlewaretoken={tok}&n_mate=0&n_mate=1&n_eval=0&n_eval=1&n_eval_by=0.8&n_batch=0&n_single=0&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
+            "csrfmiddlewaretoken={tok}&n_mate=0&n_mate=1&n_mate_min=10&n_eval=0&n_eval=1&n_eval_by=0.8&n_batch=0&n_single=0&lifo=0&serve_order=others&serve_for=Torom%2C+torom+anon&serve_campaign=9\
              &worker=belzedar-desk-atomicdb&mode%3Abelzedar-desk-atomicdb=personal&campaign%3Abelzedar-desk-atomicdb=0\
              &share%3Abelzedar-desk-atomicdb=Friend%2C+ally\
              &worker=someone-else&mode%3Asomeone-else=server"
@@ -2494,7 +2495,10 @@ mod tests {
         let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
         let log = w.log.lock().unwrap().join("\n");
-        assert!(log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false, workers: true }"), "{log}");
+        assert!(
+            log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false, workers: true, mate_min: 10 }"),
+            "{log}"
+        );
         assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");
