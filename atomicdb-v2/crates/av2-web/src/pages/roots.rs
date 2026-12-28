@@ -83,7 +83,7 @@ fn graph(r: &RootRow) -> Option<String> {
     Some(path)
 }
 
-/// The graph and the 7 days of a row.
+/// The graph and the 7 days of a row, a column each (Max, 28-Dec-2026).
 fn week_cell(r: &RootRow) -> impl IntoView + use<> {
     let line = graph(r).map(|d| {
         view! { <svg class="row-graph" viewBox=format!("0 0 {GRAPH_W} {GRAPH_H}") width=GRAPH_W height=GRAPH_H aria-hidden="true"><path d=d/></svg> }
@@ -93,7 +93,10 @@ fn week_cell(r: &RootRow) -> impl IntoView + use<> {
         Some(m) => (pawns_white(m), if m > 0 { "up" } else { "down" }),
         None => ("\u{2014}".to_string(), "dim"),
     };
-    view! { <td class="n week-cell" title=r.changes.map(|c| format!("The value has changed {c} times"))>{line}<span class=css>{words}</span></td> }
+    view! {
+        <td class="n">{line}</td>
+        <td class="n week-cell" title=r.changes.map(|c| format!("The value has changed {c} times"))><span class=css>{words}</span></td>
+    }
 }
 
 /// `Y-m-d H:i` of an ISO time (UTC).
@@ -376,12 +379,12 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                         None => "Best and worst start with the first values recorded.".to_string(),
                     }}</p>
                     <p>"For a solved position they are its shortest and longest mate."</p>
-                    <p>"The graph shows the value over the last 30 days. The number next to it is the change in the last 7 days."</p>
+                    <p>"The graph shows the value over the last 30 days. The last column is the change in the last 7 days."</p>
                 })}
             </div>
             <div class="contrib-scroll">
                 <table class="lb-table"><tbody>
-                    <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n">"7 days"</th></tr>
+                    <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n">"30 days"</th><th class="n">"7 days"</th></tr>
                     {rows}
                 </tbody></table>
             </div>
@@ -425,7 +428,8 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                         <th class="n">{th(2, "Now", None)}</th>
                         <th class="n">{th(3, "Best", None)}</th>
                         <th class="n">{th(4, "Worst", None)}</th>
-                        <th class="n">{th(5, "7 days", Some("The biggest moves first"))}</th>
+                        <th class="n">"30 days"</th>
+                    <th class="n">{th(5, "7 days", Some("The biggest moves first"))}</th>
                     </tr>
                     {open_rows}
                 </tbody></table>

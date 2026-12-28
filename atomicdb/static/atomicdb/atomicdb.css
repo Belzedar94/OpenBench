@@ -769,15 +769,15 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   font-size: .78rem;
 }
 
-/* The worker's commands, each with its button. */
-.worker-os { margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
-.worker-cmd .rawline { position: relative; padding: .3rem 4.5rem .3rem 0; }
-.worker-copy { position: absolute; top: .1rem; right: 0; padding: .15rem .6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: .75rem; cursor: pointer; }
+/* The worker's commands, with one button for the block. */
+.worker-os { display: flex; align-items: center; justify-content: space-between; margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
+.worker-cmd .rawline { padding: .3rem 0; }
+.worker-copy { padding: .2rem .8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--ink); font: inherit; font-size: .75rem; cursor: pointer; }
 .worker-copy:hover { border-color: var(--accent); }
 
 /* The openings: the tiny graph of a row and its last 7 days. */
 .week-cell { white-space: nowrap; }
-.row-graph { margin-right: .6rem; vertical-align: middle; }
+.row-graph { vertical-align: middle; }
 .row-graph path { fill: none; stroke: var(--ink-muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .week-cell .up { color: var(--accent); }
 

@@ -3,17 +3,17 @@
 <p class="docs-lead">A worker lets your computer analyze positions for
 AtomicDB. You need <a href="https://www.python.org/downloads/">Python 3</a> and
 <a class="worker-account" href="/register/">an account</a>. Open a terminal and
-run these three commands:</p>
-<div class="worker-cmd" data-os="windows">
+paste this:</p>
+<div class="worker-cmd">
 <p class="worker-os">Windows</p>
-<div class="raw"><div class="rawline">curl.exe -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python -m pip install requests chess</div><div class="rawline">python atomicdb_worker.py -U <span class="worker-user">your_user</span> -P your_pass -T 8</div></div>
+<div class="raw"><div class="rawline">curl.exe -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python -m pip install requests chess</div><div class="rawline">python atomicdb_worker.py -U <span class="worker-user">your_user</span> -T 8</div></div>
 </div>
-<div class="worker-cmd" data-os="other">
-<p class="worker-os">Linux</p>
-<div class="raw"><div class="rawline">curl -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python3 -m pip install requests chess</div><div class="rawline">python3 atomicdb_worker.py -U <span class="worker-user">your_user</span> -P your_pass -T 8</div></div>
+<div class="worker-cmd">
+<p class="worker-os">Mac and Linux</p>
+<div class="raw"><div class="rawline">curl -O https://belzedar.duckdns.org/atomicdb/engines/atomicdb_worker.py</div><div class="rawline">python3 -m pip install requests chess</div><div class="rawline">python3 atomicdb_worker.py -U <span class="worker-user">your_user</span> -T 8</div></div>
 </div>
-<p>Write your own password, and the number of CPU threads you want to give
-after <code>-T</code>. Stop it with Ctrl+C.
+<p>The worker asks for your password. The number after <code>-T</code> is how
+many CPU threads you give. Stop it with Ctrl+C.
 <a href="/atomicdb/docs/method/#worker">All the options</a>.</p>
 <script>
 (function () {
@@ -24,8 +24,9 @@ after <code>-T</code>. Stop it with Ctrl+C.
     if (account) account.replaceWith("your account");
   }
   if (!navigator.clipboard || !window.isSecureContext) return;
-  document.querySelectorAll(".worker-cmd .rawline").forEach(function (line) {
-    var text = line.textContent, b = document.createElement("button");
+  document.querySelectorAll(".worker-cmd").forEach(function (box) {
+    var b = document.createElement("button");
+    var text = Array.from(box.querySelectorAll(".rawline"), function (l) { return l.textContent; }).join("\n");
     b.type = "button"; b.className = "worker-copy"; b.textContent = "Copy";
     b.addEventListener("click", function () {
       navigator.clipboard.writeText(text).then(function () {
@@ -33,7 +34,7 @@ after <code>-T</code>. Stop it with Ctrl+C.
         setTimeout(function () { b.textContent = "Copy"; }, 1500);
       });
     });
-    line.append(b);
+    box.querySelector(".worker-os").append(b);
   });
 }());
 </script>

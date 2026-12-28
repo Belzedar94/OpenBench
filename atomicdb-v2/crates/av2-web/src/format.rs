@@ -34,6 +34,12 @@ pub fn eta(secs: Option<u64>) -> String {
     }
 }
 
+/// The moves of a numbered line, without the numbers.
+pub fn moves(line: &str) -> Vec<&str> {
+    let number = |w: &str| w.ends_with('.') && w.starts_with(|c: char| c.is_ascii_digit());
+    line.split_whitespace().filter(|w| !number(w) && *w != "\u{2026}").collect()
+}
+
 /// The last `n` moves of a numbered line: `1. Nf3 f6 2. e3 d5 3. Bb5+` with
 /// 2 gives `\u{2026} 2... d5 3. Bb5+`.  A line of `n` moves or fewer stays as
 /// it is.
