@@ -431,9 +431,13 @@ fn hidden(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], cut: usize
 /// level to the start, against the real size of the start (Max, 28-Dec-2026).
 /// Positions reached by two move orders count twice at every level; each
 /// exponent `a` takes `a * log2(real replies)` bits off where the losing side
-/// moves.  A real reply is one with 16 positions or more below it.
+/// moves.  A real reply is one with 16 positions or more below it.  Each `q`
+/// joins the replies as `(sum of size^q)^(1/q)` (celierra, 28-Dec-2026).
+/// `once`: the sizes of the positions `d` plies down, each position once.
 fn added_up(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], blob: u64, white: bool) {
-    const OFF: [f64; 9] = [0.0, 0.1, 0.17, 0.25, 0.35, 0.5, 0.7, 0.85, 1.0];
+    const OFF: [f64; 6] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3];
+    const NORM: [f64; 8] = [1.05, 1.1, 1.15, 1.2, 1.25, 1.35, 1.5, 2.0];
+    const N: usize = OFF.len() + NORM.len();
     struct Sizes<'a> {
         rows: &'a [av2_closure::proof_rows::ProofRow],
         stamp: Vec<u32>,
@@ -462,29 +466,45 @@ fn added_up(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], blob: u6
             self.known.insert(i, held);
             held
         }
-        fn up(&mut self, i: u32, left: usize, memo: &mut std::collections::HashMap<(u32, usize), [f64; 9]>) -> [f64; 9] {
+        fn up(&mut self, i: u32, left: usize, memo: &mut std::collections::HashMap<(u32, usize), [f64; N]>) -> [f64; N] {
             if left == 0 || self.rows[i as usize].next.is_empty() {
-                return [self.of(i) as f64; 9];
+                return [self.of(i) as f64; N];
             }
             if let Some(v) = memo.get(&(i, left)) {
                 return *v;
             }
             let next: Vec<u32> = self.rows[i as usize].next.iter().map(|(_, k)| *k).collect();
             let real = next.iter().filter(|k| self.of(**k) >= 16).count().max(1) as f64;
-            let mut v = [0.0; 9];
+            let mut v = [0.0; N];
             for k in next {
                 let below = self.up(k, left - 1, memo);
-                for (x, y) in v.iter_mut().zip(below) {
-                    *x += y;
+                for (j, (x, y)) in v.iter_mut().zip(below).enumerate() {
+                    *x += if j < OFF.len() { y } else { y.powf(NORM[j - OFF.len()]) };
                 }
             }
             for (x, a) in v.iter_mut().zip(OFF) {
                 *x = 1.0 + *x * real.powf(-a);
             }
+            for (x, q) in v[OFF.len()..].iter_mut().zip(NORM) {
+                *x = 1.0 + x.powf(1.0 / q);
+            }
             memo.insert((i, left), v);
             v
         }
     }
+    let once = |z: &mut Sizes, start: u32, d: usize| {
+        let mut at = std::collections::BTreeSet::from([start]);
+        for _ in 0..d {
+            at = at
+                .iter()
+                .flat_map(|i| {
+                    let next = &rows[*i as usize].next;
+                    if next.is_empty() { vec![*i] } else { next.iter().map(|(_, k)| *k).collect() }
+                })
+                .collect();
+        }
+        at.iter().map(|i| z.of(*i)).sum::<u64>()
+    };
     let mut z = Sizes { rows, stamp: vec![0; rows.len()], mark: 0, known: Default::default(), steps: 0 };
     let root = rows.len() as u32 - 1;
     let mut starts = vec![root];
@@ -502,12 +522,12 @@ fn added_up(rows: &[av2_closure::proof_rows::ProofRow], picked: &[u32], blob: u6
             .copied()
             .collect::<Vec<usize>>()
             .into_iter()
-            .map(|d| json!([d, z.up(start, d, &mut Default::default())]))
+            .map(|d| json!([d, z.up(start, d, &mut Default::default()).to_vec(), once(&mut z, start, d)]))
             .collect();
         println!(
             "{}",
             json!({"proof": blob, "winner": if white { "white" } else { "black" }, "root": start == root, "fen": rows[start as usize].new.fen,
-                "positions": size, "off": OFF, "sum": deep})
+                "positions": size, "off": OFF, "norm": NORM, "sum": deep})
         );
     }
 }
