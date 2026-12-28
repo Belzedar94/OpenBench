@@ -1535,6 +1535,54 @@ details summary {
 }
 .reqmore > .then-verify { margin: .2rem 0 .5rem; }
 
+/* The line sweep: its form and how far it is (line-sweep.js). */
+.sweepbox {
+  max-width: 34rem;
+  margin: .2rem 0 .8rem;
+  padding: .7rem .9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: .9rem;
+}
+.sweepbox p, .sweep p { margin: 0 0 .6rem; }
+.sweepbox > :last-child, .sweep > :last-child { margin-bottom: 0; }
+.sweep-lede { color: var(--ink-muted); }
+.sweep-form { display: flex; flex-wrap: wrap; gap: .6rem 1.4rem; margin-bottom: .6rem; }
+.sweep-form label { display: flex; align-items: center; gap: .5rem; }
+.sweep-form input {
+  width: 5.5rem;
+  padding: .3rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.sweep-says span { display: block; }
+.sweep progress {
+  display: block;
+  width: 100%;
+  height: .4rem;
+  margin-bottom: .6rem;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--border);
+  accent-color: var(--accent);
+}
+.sweep progress::-webkit-progress-bar { background: var(--border); }
+.sweep progress::-webkit-progress-value { background: var(--accent); }
+.sweep progress::-moz-progress-bar { background: var(--accent); }
+.sweep-nums { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; }
+.sweep-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.sweepbox > .sweep-foot + .sweep, #sweeps .sweep {
+  margin-top: .8rem;
+  padding-top: .8rem;
+  border-top: 1px solid var(--border);
+}
+#sweeps { max-width: 40rem; }
+.sweep-old > summary { color: var(--ink-muted); cursor: pointer; }
+
 .reqbtn:disabled {
   color: var(--ink-muted);
   cursor: default;

@@ -940,6 +940,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
             // every Black reply, so it is offered with Black to move.
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
             proof: proof_row,
+            sweep: open && viewer.is_some() && line_sweeps(),
         };
         view! { <RequestRow props=props/> }
     });
@@ -1105,13 +1106,21 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
         // multiselect.js for every signed-in visitor, not only on an open
         // position: the in-place navigation (explore-nav.js) can move from a
         // closed position to an open one, whose bar must then come to life.
-        // On a page without a bar it does nothing.  proof-upload.js the same.
+        // On a page without a bar it does nothing.  proof-upload.js and
+        // line-sweep.js the same.
         scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js"]
+            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js"]
         } else {
             vec!["explore.js", "explore-nav.js"]
         },
     }
+}
+
+/// Line sweeps are on: the server's own switch (`AV2_LINE_SWEEP=1`,
+/// av2-server's `api/line_sweep.rs`), read once.
+pub fn line_sweeps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1"))
 }
 
 #[cfg(test)]

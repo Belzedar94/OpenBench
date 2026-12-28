@@ -927,9 +927,10 @@ impl T {
         let (svc, reader, queue) = (self.st.svc.clone(), self.st.reader.clone(), self.st.queue.clone());
         Arc::new(api::line_sweep::Sweeper::open(&dir, svc, reader, queue, None, clock).unwrap())
     }
-    /// Wait until the queue copy shows what the writer did.
+    /// Wait until the queue copy shows what the writer did: two of its
+    /// windows at most (`start_flusher`).
     fn settle(&self) {
-        std::thread::sleep(std::time::Duration::from_millis(1_300));
+        std::thread::sleep(std::time::Duration::from_millis(2_600));
     }
     fn tasks_of(&self, account: &str) -> Vec<av2_queue::Task> {
         self.settle();

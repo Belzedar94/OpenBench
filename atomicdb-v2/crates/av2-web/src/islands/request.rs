@@ -94,6 +94,9 @@ pub struct RequestProps {
     pub add_missing: usize,
     /// "Upload a proof" is in "Advanced" too.
     pub proof: bool,
+    /// "Sweep line" (`line-sweep.js`).
+    #[serde(default)]
+    pub sweep: bool,
 }
 
 /// The N of "Request N unanalysed": every unanalysed reply, or the
@@ -377,6 +380,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     };
     let then = !exhausted && !only;
     let missing = props.add_missing;
+    let (sweep, sweep_key) = (props.sweep, props.key.clone());
     let has_more = then || show_pv || depth.is_some() || props.proof;
     view! {
         <p class="reqrow">
@@ -396,10 +400,15 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                 <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
                     disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
             })}
+            {sweep.then(|| view! {
+                <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
+                    title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
+            })}
             {only.then(|| view! { " "<span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
             " "
             <span class="reqnote" id="reqnote" role="status" class:spent=move || note_spent.get() class:went=move || note_went.get() hidden=move || note.get().is_empty()>{move || note.get()}</span>
         </p>
+        {sweep.then(|| view! { <div class="sweepbox" id="sweepbox" data-key=sweep_key hidden></div> })}
         <p class="livereq" id="livereq" hidden=move || !live_shown.get()>
             <span class=move || format!("chip {}", live_chip.get()) id="livereq-chip"></span>
             <span id="livereq-text">{move || live_text.get()}</span>
