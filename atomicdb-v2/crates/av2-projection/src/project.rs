@@ -813,7 +813,7 @@ impl Projector {
         Ok(())
     }
 
-    /// `MetaOp::AnalysisNews`: one notice per account that asked for the
+    /// `MetaOp::AnalysisNews`: tells each account that asked for the
     /// search (author and backers), of the first kind it wants: solved, the
     /// eval moved, or the plain "ready" one.  A low-priority request of the
     /// API tells its author nothing: a program can make thousands.
@@ -844,10 +844,40 @@ impl Projector {
             } else {
                 continue;
             };
-            c.prepare_cached(
-                "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?
-            .execute(params![name, kind, key, route, status, before, after, self.clock])?;
+            // One unread notice per kind: a list of positions that are all
+            // mates would fill the bell.  The second one makes it a count.
+            let mut unread: Vec<(i64, String, String, i64, String)> = c
+                .prepare_cached("SELECT id, key, route, count, first FROM news WHERE username = ?1 AND kind = ?2 AND seen = 0 ORDER BY id")?
+                .query_map(params![name, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            let again = matches!(unread.as_slice(), [(_, k, ..)] if *k == key);
+            if again {
+                // The same position once more: only its latest news.
+                c.prepare_cached("UPDATE news SET status = ?2, after = ?3, created = ?4 WHERE id = ?1")?.execute(params![
+                    unread[0].0,
+                    status,
+                    after,
+                    self.clock
+                ])?;
+            } else if let Some((id, k, shared, count, first)) = unread.pop() {
+                let (mut shared, mut count, mut first) = (shared, count + 1, if first.is_empty() { k } else { first });
+                shared = shared_moves(&shared, &route);
+                for (old, k, r, n, f) in unread.into_iter().rev() {
+                    (shared, count) = (shared_moves(&shared, &r), count + n);
+                    first = if f.is_empty() { k } else { f };
+                    c.prepare_cached("DELETE FROM news WHERE id = ?1")?.execute([old])?;
+                }
+                c.prepare_cached(
+                    "UPDATE news SET key = '', first = ?2, route = ?3, count = ?4, status = '', before = NULL, after = NULL, created = ?5
+                     WHERE id = ?1",
+                )?
+                .execute(params![id, first, shared, count, self.clock])?;
+            } else {
+                c.prepare_cached(
+                    "INSERT INTO news(username, kind, key, route, status, before, after, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(params![name, kind, key, route, status, before, after, self.clock])?;
+            }
             self.stats.notifications += 1;
         }
         Ok(())

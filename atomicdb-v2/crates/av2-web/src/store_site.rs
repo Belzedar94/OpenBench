@@ -837,12 +837,16 @@ fn core_value(c: &av2_model::Core) -> Option<i32> {
 /// A notice in words, without its line.
 fn notice_text(n: &av2_projection::query::Notice) -> String {
     let cp = |v: Option<i32>| av2_view::roots::value_text(v, av2_model::Status::Unknown);
+    let many = crate::format::thousands(n.count);
     match (n.kind.as_str(), n.status.as_str()) {
+        ("mate", _) if n.count > 1 => format!("{many} positions solved"),
+        ("eval", _) if n.count > 1 => format!("{many} evals moved"),
+        ("single", _) if n.count > 1 => format!("{many} analyses are ready"),
         ("mate", "WHITE_WIN") => "White wins".into(),
         ("mate", "BLACK_WIN") => "Black wins".into(),
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
-        ("batch", _) => format!("{} analyses are ready", crate::format::thousands(n.count)),
+        ("batch", _) => format!("{many} analyses are ready"),
         _ => "Ready".into(),
     }
 }
@@ -1680,7 +1684,10 @@ impl SiteRead for StoreSite {
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
-                    Notice { what, key: r.key.clone(), play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
+                    // A batch leads to the account's queue, solved positions to
+                    // the line they share.
+                    let key = if r.kind == "batch" { String::new() } else { at.to_string() };
+                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
                 })
                 .collect()
         });
