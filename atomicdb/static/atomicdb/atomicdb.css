@@ -1414,6 +1414,11 @@ tr:hover td {
   opacity: .7;
 }
 
+/* The net of the lines below it. */
+.raw .rawnet {
+  color: var(--ink);
+}
+
 details summary {
   margin: .6rem 0 .3rem;
   color: var(--ink-muted);

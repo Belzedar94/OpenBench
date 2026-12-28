@@ -1168,6 +1168,18 @@ impl MetaReader {
         })
     }
 
+    /// The nodes and the engine of a position's finished searches, newest
+    /// first, also those imported from v1, which have a key and no id.
+    pub fn searches_of(&self, key: &str) -> Result<Vec<(u64, String)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT nodes_searched, engine_sha FROM task WHERE key = ?1 AND state = 'COMPLETED' ORDER BY id DESC LIMIT 200",
+            )?
+            .query_map([key], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?)))?
+            .collect()
+        })
+    }
+
     pub fn task(&self, id: u64) -> Result<Option<TaskRow>> {
         self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
     }

@@ -1246,9 +1246,20 @@ fn analysis_lines(blob: &[u8]) -> Vec<RawLine> {
         .iter()
         .filter_map(|l| {
             let raw = l.get("raw").and_then(|r| r.as_str())?.to_string();
-            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false) })
+            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false), net: None })
         })
         .collect()
+}
+
+/// Names the net of each pass (the last one, the earlier wider one).
+fn name_nets(lines: &mut [RawLine], searches: &[(u64, String)]) {
+    for prior in [false, true] {
+        let nodes = lines.iter().filter(|l| l.prior == prior).filter_map(|l| crate::nets::nodes_of(&l.raw)).max();
+        let net = nodes.and_then(|n| crate::nets::net_of_pass(n, searches)).map(str::to_string);
+        for l in lines.iter_mut().filter(|l| l.prior == prior) {
+            l.net = net.clone();
+        }
+    }
 }
 
 impl SiteRead for StoreSite {
@@ -1387,7 +1398,12 @@ impl SiteRead for StoreSite {
         let searched_here =
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = LADDER.iter().find(|&&n| n > searched_here).copied();
-        let analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
+        let mut analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
+        if !analysis.is_empty()
+            && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(key).ok())
+        {
+            name_nets(&mut analysis, &searches);
+        }
         let pv_verify_lines = analysis
             .iter()
             .filter(|l| !l.prior)
