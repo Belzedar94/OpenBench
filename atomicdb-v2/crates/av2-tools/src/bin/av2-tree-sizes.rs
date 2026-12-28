@@ -28,9 +28,10 @@
 //!
 //! With `--unsearched` (Max, 28-Dec-2026: how many of all unsearched replies
 //! are quick mates?) open positions nobody searched, one in 64 of the windows
-//! looked at; the last line says how many there are.
+//! looked at; the last line says how many there are.  With `--keys` the
+//! positions of the keys on standard input that are open, `key fen` a line.
 
-use av2_model::{Closure, Edge, GraphRead, PosId, Status};
+use av2_model::{Closure, Edge, Fingerprint, GraphRead, PosId, Status};
 use av2_store::mapped::Maps;
 use av2_store::view::View;
 use av2_tools::{Args, die};
@@ -149,6 +150,16 @@ fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
     let v = View::new(&maps);
+    if a.flag("keys") {
+        // `key fen` for every open position of the keys on standard input.
+        for key in std::io::stdin().lines().map_while(Result::ok) {
+            let id = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)).filter(|id| v.core(*id).is_open());
+            if let Some(fen) = id.and_then(|id| v.fen(id)) {
+                println!("{} {fen}", key.trim());
+            }
+        }
+        return;
+    }
     let (want, per_band, cap) = (a.n("want", 20_000), a.n("per-band", 4_000), a.n("cap", 300_000) as usize);
     let open = a.flag("open");
     let nodes = a.n("min-nodes", 100_000_000)..=a.n("max-nodes", 160_000_000);
