@@ -122,6 +122,27 @@ impl ClaimBook {
         self
     }
 
+    /// Put a claim in under its own id (a replay), index included.
+    pub fn insert(&mut self, claim: PendingClaim) {
+        let (id, position, open) = (claim.id, claim.position, claim.is_open());
+        if let Some(old) = self.claims.insert(id, claim) {
+            self.unindex(old.position, id);
+        }
+        if open {
+            self.open.entry(position).or_default().insert(id);
+        }
+        self.next_id = self.next_id.max(id + 1);
+    }
+
+    fn unindex(&mut self, position: PosId, id: u64) {
+        if let Some(s) = self.open.get_mut(&position) {
+            s.remove(&id);
+            if s.is_empty() {
+                self.open.remove(&position);
+            }
+        }
+    }
+
     /// The open claims on a position, by id.
     pub fn open_on(&self, position: PosId) -> Vec<&PendingClaim> {
         self.open.get(&position).map(|s| s.iter().map(|id| &self.claims[id]).collect()).unwrap_or_default()
@@ -178,12 +199,7 @@ impl ClaimBook {
         c.resolved = Some(now);
         c.resolution = Some(resolution);
         let pos = c.position;
-        if let Some(s) = self.open.get_mut(&pos) {
-            s.remove(&id);
-            if s.is_empty() {
-                self.open.remove(&pos);
-            }
-        }
+        self.unindex(pos, id);
         self.changes.push(ClaimChange::Resolved { id, resolved: now, resolution });
     }
 
@@ -281,6 +297,27 @@ mod tests {
         assert_eq!(d.resolve(PosId(1), Status::Draw, 2), 1);
         assert_eq!(d.claims[&1].resolution, Some(Resolution::Contradicted));
         assert_eq!(b.take_changes().len(), 6);
+    }
+
+    /// A replay puts claims in one at a time: the index is what `restore`
+    /// would build from scratch.
+    #[test]
+    fn an_inserted_claim_is_indexed() {
+        let mut from = ClaimBook::new();
+        from.record(PosId(1), PosId(0), true, &["a"], false, None, 1);
+        from.record(PosId(1), PosId(0), true, &["b"], false, None, 1);
+        from.record(PosId(3), PosId(0), true, &["a"], false, None, 1);
+        from.resolve(PosId(3), Status::Draw, 2);
+        let mut b = ClaimBook::new();
+        for c in from.claims.values() {
+            b.insert(c.clone());
+            assert_eq!(b, b.clone().restore());
+        }
+        assert_eq!((b.open_on(PosId(1)).len(), b.open_on(PosId(3)).len(), b.next_id), (2, 0, 4));
+        // The same id again, on another position: the old place is forgotten.
+        b.insert(PendingClaim { position: PosId(9), ..from.claims[&1].clone() });
+        assert_eq!(b, b.clone().restore());
+        assert_eq!((b.open_on(PosId(1)).len(), b.open_on(PosId(9)).len()), (1, 1));
     }
 
     #[test]

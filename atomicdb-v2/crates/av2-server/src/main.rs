@@ -102,16 +102,15 @@ fn restored_rules(
     root: av2_model::PosId,
     projection: Option<&av2_server::projection::Projection>,
 ) -> (PipelineRules, av2_server::recovery::PendingLandings, std::thread::JoinHandle<()>) {
-    let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
+    fn empty_queue() -> av2_queue::QueueState {
+        av2_queue::QueueState::new(av2_queue::QueueConfig::default())
+    }
     let reader = store.reader();
     let lookup = av2_server::restart::key_lookup(&reader);
-    let load = || {
-        av2_server::restart::RestartState::load(db, empty_queue, &lookup).unwrap_or_else(|e| {
-            eprintln!("error: restart state: {e}");
-            std::process::exit(2)
-        })
-    };
-    let st = load();
+    let st = av2_server::restart::RestartState::load(db, empty_queue, &lookup).unwrap_or_else(|e| {
+        eprintln!("error: restart state: {e}");
+        std::process::exit(2)
+    });
     eprintln!("av2-server: restart state at frame {}", st.seq);
     let pending = st.pending.clone();
     let mut rules = PipelineRules::with_defaults(root);
@@ -138,7 +137,8 @@ fn restored_rules(
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
-        load(),
+        None,
+        empty_queue,
         every,
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         store.reader(),

@@ -607,7 +607,7 @@ fn main() {
     let mut sink = if mode_b {
         // The writer's state outside the graph: newest snapshot + the frames after it.
         let t = Instant::now();
-        let empty_queue = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
+        let empty_queue: fn() -> av2_queue::QueueState = || av2_queue::QueueState::new(av2_queue::QueueConfig::default());
         let sreader = store.reader();
         let lookup = av2_server::restart::key_lookup(&sreader);
         let st = av2_server::restart::RestartState::load(&db, empty_queue, &lookup).unwrap_or_else(|e| die(&format!("restart state: {e}")));
@@ -631,7 +631,8 @@ fn main() {
         let snap_every = Duration::from_secs(a.n("snapshot-secs", 600));
         let st2 =
             av2_server::restart::RestartState::load(&db, empty_queue, &lookup).unwrap_or_else(|e| die(&format!("restart state: {e}")));
-        snapshots = Some(av2_server::restart::spawn_snapshotter(db.clone(), st2, snap_every, stop.clone(), sreader.clone()));
+        snapshots =
+            Some(av2_server::restart::spawn_snapshotter(db.clone(), Some(st2), empty_queue, snap_every, stop.clone(), sreader.clone()));
         if !landed_after.is_empty() {
             eprintln!("{} jobs landed after the newest cursor: not landed again", landed_after.len());
         }

@@ -31,7 +31,7 @@
 //! `tests/restart_state.rs`).
 
 use crate::pipeline::PipelineRules;
-use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claim_book};
+use crate::recovery::{PendingLandings, for_each_fact_frame, replay_claims};
 use av2_closure::claims::ClaimBook;
 use av2_facts::Fact;
 use av2_queue::QueueState;
@@ -136,7 +136,7 @@ impl RestartState {
         self.pending.observe(seq, facts);
         // Claims are stored and refuted by meta facts, resolved by closures.
         if facts.iter().any(|f| matches!(f, Fact::Meta(_)) || matches!(f, Fact::Opaque(o) if o.kind == "NODE_CLOSED")) {
-            self.claim_book = replay_claim_book(std::mem::take(&mut self.claim_book), facts, lookup);
+            replay_claims(&mut self.claim_book, facts, lookup);
         }
         if let Some(q) = self.queue.as_mut() {
             av2_queue::fact::replay(q, facts).map_err(|e| format!("queue facts of frame {seq}: {e}"))?;
@@ -229,13 +229,22 @@ fn put_paced(path: &Path, bytes: &[u8], rate: u64, stop: &AtomicBool) -> std::io
     f.write_all(rest)?;
     f.sync_all()
 }
+/// The snapshot thread's own state; a failed reading is tried again when the
+/// next snapshot is due.
+fn load_own(store: &Path, empty_queue: fn() -> QueueState, reader: &av2_store::Reader) -> Option<RestartState> {
+    let lookup = key_lookup(reader);
+    RestartState::load(store, empty_queue, &lookup).map_err(|e| eprintln!("snapshots: restart state: {e}")).ok()
+}
+
 /// Keep `<store>/snapshots/` current: every `every`, replay the new frames
 /// onto the state and write it at `SNAPSHOT_RATE`; once more, at full speed,
 /// when `stop` is set.  `state` is
-/// what the writer started from (`RestartState::load`).
+/// what the writer started from (`RestartState::load`); without one the
+/// thread loads its own, so a start does not wait for a second reading.
 pub fn spawn_snapshotter(
     store: PathBuf,
-    mut state: RestartState,
+    mut state: Option<RestartState>,
+    empty_queue: fn() -> QueueState,
     every: Duration,
     stop: Arc<AtomicBool>,
     reader: av2_store::Reader,
@@ -244,20 +253,28 @@ pub fn spawn_snapshotter(
         .name("av2-snapshots".into())
         .spawn(move || {
             let mut last = Instant::now();
+            if state.is_none() {
+                state = load_own(&store, empty_queue, &reader);
+            }
             loop {
                 let stopping = stop.load(Ordering::Relaxed);
                 if stopping || last.elapsed() >= every {
                     last = Instant::now();
-                    let before = state.seq;
-                    let lookup = key_lookup(&reader);
-                    match state.advance(&store, &lookup) {
-                        Ok(_) if state.seq > before => {
-                            if let Err(e) = state.write_paced(&store, SNAPSHOT_RATE, &stop) {
-                                eprintln!("snapshots: {e}");
+                    if state.is_none() {
+                        state = load_own(&store, empty_queue, &reader);
+                    }
+                    if let Some(state) = state.as_mut() {
+                        let before = state.seq;
+                        let lookup = key_lookup(&reader);
+                        match state.advance(&store, &lookup) {
+                            Ok(_) if state.seq > before => {
+                                if let Err(e) = state.write_paced(&store, SNAPSHOT_RATE, &stop) {
+                                    eprintln!("snapshots: {e}");
+                                }
                             }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("snapshots: {e}"),
                         }
-                        Ok(_) => {}
-                        Err(e) => eprintln!("snapshots: {e}"),
                     }
                 }
                 if stopping {
