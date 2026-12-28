@@ -12,7 +12,7 @@
 
 use av2_model::record::{F_BLACK_TO_MOVE, F_EXPANDED};
 use av2_model::{BlobRef, Claim, Closure, Core, Edge, Ext, Fingerprint, GraphRead, Move, PosId, Proof, Status};
-use av2_queue::line_sweep::{Ask, SWEEP_BATCH, SWEEP_MAX_POSITIONS, Walk, next_asks, step, walk};
+use av2_queue::line_sweep::{Ask, Ladder, SWEEP_BATCH, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step, walk};
 use av2_store::mapped::Maps;
 use av2_store::view::View;
 use av2_tools::{Args, die};
@@ -209,6 +209,40 @@ fn main() {
     }
     let (max, show) = (a.n("max", SWEEP_MAX_POSITIONS as u64) as usize, a.n("show", 3) as usize);
     println!("position {} {} {:?}", at.0, v.fen(at).unwrap_or_default(), v.core(at).status());
+    if a.get("offer").is_some() {
+        // The door's own way: at most three seconds, short reads.
+        let begin = Instant::now();
+        let mut l = Ladder::new(at.0, max);
+        while begin.elapsed().as_secs() < 3 {
+            let batch = l.batch(200);
+            if batch.is_empty() {
+                break;
+            }
+            l.absorb(step(&v, &batch, Ladder::LIMIT));
+        }
+        let walked = begin.elapsed().as_secs_f64();
+        let mut asks: Vec<(i32, Ask)> = l.asks().map(|(a, n)| (n, a)).collect();
+        asks.sort_by_key(|a| a.0);
+        let (mut found, mut known, closed) = (Vec::new(), l.known_to(), asks.iter().filter(|a| matches!(a.1, Ask::RepliesOf(_))).count());
+        for (need, a) in asks {
+            match a {
+                Ask::Position(_) => found.push((need, 1)),
+                Ask::RepliesOf(_) if begin.elapsed().as_secs() >= 6 => {
+                    known = Some(known.map_or(need, |k| k.min(need)));
+                    break;
+                }
+                Ask::RepliesOf(p) => {
+                    found.push((need, av2_chess::legal_moves(&v.fen(PosId(p)).unwrap_or_default()).map_or(0, |m| m.len())));
+                }
+            }
+        }
+        println!(
+            "walk {walked:.2} s, all {:.2} s, {closed} positions of replies, known to {known:?}: {:?}",
+            begin.elapsed().as_secs_f64(),
+            limits_for(found, known, &[50, 500, 5_000, 50_000])
+        );
+        return;
+    }
     for l in a.get("limits").unwrap_or("none,300,550").split(',') {
         let limit = l.parse::<i32>().ok();
         let cap = a.n("simulate", 0) as usize;
