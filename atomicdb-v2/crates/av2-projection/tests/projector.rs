@@ -186,6 +186,50 @@ fn a_batch_counts_what_waits_runs_and_is_done() {
     assert_eq!((of.get(&1), of.get(&3), of.get(&5) == Some(&b.id)), (None, Some(&b.id), false));
 }
 
+/// Max, 28-Dec-2026: one notice for all the workers that stopped, none for
+/// a restart of the site or for an account that does not want it.
+#[test]
+fn the_bell_tells_that_workers_stopped() {
+    const MIN: i64 = 60_000;
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let beat = |at: i64, who: &[(&str, &str)]| -> Vec<Fact> {
+        let ping = Ping { threads: 1, last_seen: T0 + at * MIN, ..Default::default() };
+        let one = |(m, u): &(&str, &str)| Delta::Ping { machine: m.to_string(), user: u.to_string(), ping: ping.clone() };
+        vec![queue(T0 + at * MIN, "heartbeat", who.iter().map(one).collect())]
+    };
+    let rows = |p: &Projector| -> Vec<(String, String, i64, i64)> {
+        let mut st = p.conn().prepare("SELECT username, status, count, seen FROM news WHERE kind = 'workers' ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let run = |p: &mut Projector, from: i64, to: i64, who: &[(&str, &str)]| {
+        apply_all(p, &(from..to).map(|m| beat(m, who)).collect::<Vec<_>>());
+    };
+    let off =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: false };
+    apply_all(&mut p, &[vec![meta(T0, off)]]);
+    let all = [("a#1", "alice"), ("a#2", "alice"), ("a#3", "alice"), ("d", "dan"), ("e", "eve")];
+    run(&mut p, 0, 40, &all);
+    assert_eq!(rows(&p), [], "all alive");
+    // One of alice's stops, and dan's.
+    run(&mut p, 40, 69, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p), [], "not half an hour yet");
+    run(&mut p, 69, 80, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p), [("alice".into(), "a#3".into(), 1, 0)]);
+    // The other two: the same notice.
+    run(&mut p, 80, 120, &[all[4]]);
+    assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 0)]);
+    // Back, and the site is down for an hour: nobody stopped.
+    apply_all(&mut p, &[vec![meta(T0 + 120 * MIN, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None })]]);
+    run(&mut p, 120, 125, &all);
+    run(&mut p, 185, 186, &[all[4]]);
+    run(&mut p, 186, 240, &all);
+    assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 1)]);
+    // One that did not come back after it is told, half an hour later.
+    run(&mut p, 300, 301, &[all[4]]);
+    run(&mut p, 301, 335, &[all[0], all[1], all[4]]);
+    assert_eq!(rows(&p)[1..], [("alice".into(), "a#3".into(), 1, 0)]);
+}
+
 /// Max, 27-Dec-2026: a followed line has one unread notice, which follows
 /// the value; a read one is left alone; own news are not told twice.
 #[test]
@@ -200,7 +244,8 @@ fn the_bell_tells_what_happens_to_a_followed_line() {
         on,
     };
     let now = |value: Option<i32>, status: &str| MetaOp::FollowNews { key: key(7), value, status: status.into() };
-    let prefs = MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: false };
+    let prefs =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: false, workers: true };
     let rows = |p: &Projector| -> Vec<(String, String, Option<i32>, Option<i32>)> {
         let mut st = p.conn().prepare("SELECT username, kind, before, after FROM news ORDER BY id").unwrap();
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<Result<_, _>>().unwrap()
@@ -248,7 +293,8 @@ fn the_bell_tells_mates_and_eval_moves() {
     let mut p = Projector::in_memory(resolver()).unwrap();
     // carol had muted the old notices and chose nothing since: nothing.
     // dan wants every analysis, and evals only from 3 pawns.
-    let prefs = MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true };
+    let prefs =
+        MetaOp::NoticePref { account: "dan".into(), mate: true, eval: true, eval_cp: 300, batch: false, single: true, workers: true };
     apply_all(&mut p, &[vec![meta(T0, MetaOp::NotifyPref { account: "carol".into(), notify_ready: false }), meta(T0, prefs)]]);
     let mut frames = Vec::new();
     for id in 1..=5 {
@@ -397,7 +443,8 @@ fn a_batch_is_one_notice() {
         p.conn().query_row("SELECT (SELECT COUNT(*) FROM batch) + (SELECT COUNT(*) FROM batch_task)", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
     // Turned off: no notice.
-    let off = MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false };
+    let off =
+        MetaOp::NoticePref { account: "alice".into(), mate: true, eval: true, eval_cp: 100, batch: false, single: false, workers: true };
     apply_all(&mut p, &[vec![meta(T0 + 200 * min, off)]]);
     two(&mut p, 9, T0 + 240 * min);
     assert_eq!(news(&p).len(), 2);

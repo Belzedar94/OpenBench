@@ -918,6 +918,9 @@ pub struct Notice {
     /// Already worded (`3 hours ago`).
     pub ago: String,
     pub seen: bool,
+    /// It is about the account's workers.
+    #[serde(default)]
+    pub workers: bool,
 }
 
 impl Notice {
@@ -934,6 +937,9 @@ impl Notice {
 
     /// Where it leads: its position, or the account's own queue page.
     pub fn href(&self) -> String {
+        if self.workers {
+            return "/atomicdb/workers/".into();
+        }
         if self.key.is_empty() {
             return "/atomicdb/me/queue/".into();
         }
@@ -951,11 +957,13 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
+    /// One of its workers stopped (Max, 28-Dec-2026).
+    pub workers: bool,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
     }
 }
 

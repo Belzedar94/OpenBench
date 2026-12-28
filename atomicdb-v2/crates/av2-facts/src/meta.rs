@@ -31,6 +31,9 @@ pub type Row = serde_json::Map<String, serde_json::Value>;
 fn proposed() -> String {
     "PROPOSED".to_string()
 }
+fn yes() -> bool {
+    true
+}
 fn new_kind() -> String {
     "NEW".to_string()
 }
@@ -217,6 +220,9 @@ pub enum MetaOp {
         eval_cp: u32,
         batch: bool,
         single: bool,
+        /// One of the account's workers stopped (Max, 28-Dec-2026).
+        #[serde(default = "yes")]
+        workers: bool,
     },
     /// What a requested search changed on its position: the value before and
     /// after from White's side, and the status it left (`UNKNOWN` while

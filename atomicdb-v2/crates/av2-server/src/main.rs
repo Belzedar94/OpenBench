@@ -1272,7 +1272,15 @@ mod web {
                 }
                 MetaWrite::NoticePref { account, prefs: p } => PeopleInput::Meta {
                     now,
-                    op: MetaOp::NoticePref { account, mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single },
+                    op: MetaOp::NoticePref {
+                        account,
+                        mate: p.mate,
+                        eval: p.eval,
+                        eval_cp: p.eval_cp,
+                        batch: p.batch,
+                        single: p.single,
+                        workers: p.workers,
+                    },
                 },
                 MetaWrite::RequestDefault { account, unanalysed } => {
                     PeopleInput::Meta { now, op: MetaOp::RequestDefault { account, unanalysed } }

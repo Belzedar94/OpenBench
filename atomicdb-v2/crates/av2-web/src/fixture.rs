@@ -490,7 +490,7 @@ impl SiteRead for FixtureSite {
                     opening: "Zukertort Opening".into(),
                     what: "White wins".into(),
                     ago: "3\u{a0}minutes ago".into(),
-                    seen: false,
+                    ..Default::default()
                 },
                 Notice {
                     key: nf3,
@@ -500,7 +500,7 @@ impl SiteRead for FixtureSite {
                     opening: "Zukertort Opening".into(),
                     what: "+1.20 \u{2192} +3.45".into(),
                     ago: "20\u{a0}minutes ago".into(),
-                    seen: false,
+                    ..Default::default()
                 },
                 Notice {
                     what: "38 analyses are ready".into(),

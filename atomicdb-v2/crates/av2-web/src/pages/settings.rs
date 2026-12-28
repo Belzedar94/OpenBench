@@ -245,6 +245,9 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                     <input type="hidden" name="n_single" value="0"/>
                     <label class="acct-check"><input type="checkbox" name="n_single" value="1" checked=s.notices.single/>
                         " Any single analysis is done"</label>
+                    <input type="hidden" name="n_workers" value="0"/>
+                    <label class="acct-check" title="A worker of yours has sent nothing for 30 minutes. One notice for all of them"><input type="checkbox" name="n_workers" value="1" checked=s.notices.workers/>
+                        " One of my workers stops"</label>
                 </fieldset>
                 <fieldset class="acct-group">
                     <legend>"My requests"</legend>

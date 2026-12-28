@@ -979,6 +979,8 @@ async fn account_settings_post(State(s): State<Shared>, h: HeaderMap, body: Byte
             eval_cp: crate::pages::settings::parse_pawns(&last("n_eval_by").unwrap_or_default()),
             batch: on("n_batch"),
             single: on("n_single"),
+            // A page opened before the choice existed does not send it.
+            workers: last("n_workers").is_none_or(|v| v == "1"),
         };
         if let Err(e) = w.meta(MetaWrite::NoticePref { account: u.username.clone(), prefs }) {
             return busy(e);
@@ -2484,7 +2486,7 @@ mod tests {
         let r = post_form(&app, "/atomicdb/notifications/settings/", &body, &ok).await;
         assert_eq!(r.headers()[header::LOCATION], "/atomicdb/notifications/settings/?saved=1");
         let log = w.log.lock().unwrap().join("\n");
-        assert!(log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false }"), "{log}");
+        assert!(log.contains("NoticePrefs { mate: true, eval: true, eval_cp: 80, batch: false, single: false, workers: true }"), "{log}");
         assert!(log.contains("serve_order: Some(\"others\")") && log.contains("serve_for: Some([\"Torom\", \"anon\"])"), "{log}");
         assert!(log.contains("lifo: Some(false)") && log.contains("serve_campaign: Some(Some(9))"), "{log}");
         assert!(log.contains("Serving { machine: \"belzedar-desk-atomicdb\", mode: \"personal\", campaign: Some(0), serve_for: Some(Some([\"Friend\", \"ally\"])) }"), "{log}");

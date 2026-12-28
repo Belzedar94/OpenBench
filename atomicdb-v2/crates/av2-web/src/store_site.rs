@@ -807,7 +807,7 @@ impl StoreSite {
 }
 
 fn notice_prefs(p: av2_projection::query::NoticePrefs) -> NoticePrefs {
-    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single }
+    NoticePrefs { mate: p.mate, eval: p.eval, eval_cp: p.eval_cp, batch: p.batch, single: p.single, workers: p.workers }
 }
 
 /// The position a route (comma-separated UCI from the start) ends on.
@@ -847,6 +847,8 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
         ("batch", _) => format!("{many} analyses are ready"),
+        ("workers", name) if !name.is_empty() => format!("Your worker {name} stopped"),
+        ("workers", _) => format!("{many} of your workers stopped"),
         _ => "Ready".into(),
     }
 }
@@ -1680,14 +1682,14 @@ impl SiteRead for StoreSite {
                         None => (r.key.as_str(), r.route.as_str()),
                     };
                     if at.is_empty() {
-                        return Notice { what, ago, seen: r.seen, ..Default::default() };
+                        return Notice { what, ago, seen: r.seen, workers: r.kind == "workers", ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
                     // A batch leads to the account's queue, solved positions to
                     // the line they share.
                     let key = if r.kind == "batch" { String::new() } else { at.to_string() };
-                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen }
+                    Notice { what, key, play: l.play, san: l.san, full: l.full, opening: l.opening, ago, seen: r.seen, workers: false }
                 })
                 .collect()
         });

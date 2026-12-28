@@ -3132,6 +3132,20 @@ table.fleet-workers .qline {
   overflow-wrap: anywhere;
 }
 
+/* Numbers, one under the other (Max, 28-Dec-2026). */
+.fleet-owner-row > span:not(:first-child),
+table.fleet-workers .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The unit, once, in the header. */
+.fleet-unit {
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
 .fleet-owner-row .contrib-spec {
   display: block;
 }

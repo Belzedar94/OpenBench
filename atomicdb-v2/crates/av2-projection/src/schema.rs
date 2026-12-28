@@ -47,6 +47,15 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
             )));
         }
     }
+    let old: bool =
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('notice_pref') WHERE name = 'workers')", [], |r| r.get(0))?;
+    if old {
+        // An account that wants no notice at all gets none of the new ones.
+        c.execute_batch(
+            "ALTER TABLE notice_pref ADD COLUMN workers INTEGER NOT NULL DEFAULT 1;
+             UPDATE notice_pref SET workers = 0 WHERE NOT (mate OR eval OR batch OR single);",
+        )?;
+    }
     fill_request_totals(c)
 }
 

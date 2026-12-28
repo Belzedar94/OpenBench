@@ -333,8 +333,9 @@ CREATE INDEX IF NOT EXISTS notification_user ON notification(username, created);
 
 -- What the bell shows since 27-Dec-2026 (`notification` above is v1's, one
 -- row per analysis, kept as history): `mate` (the position was solved),
--- `eval` (it moved), `batch` (`count` analyses are done, no key) and
--- `single` (one analysis, for the accounts that want them).
+-- `eval` (it moved), `batch` (`count` analyses are done, no key),
+-- `single` (one analysis, for the accounts that want them) and `workers`
+-- (`count` of its workers stopped; `status` is the name of the only one).
 CREATE TABLE IF NOT EXISTS news (
     id       INTEGER PRIMARY KEY,
     username TEXT NOT NULL,
@@ -357,7 +358,8 @@ CREATE TABLE IF NOT EXISTS notice_pref (
     eval    INTEGER NOT NULL,
     eval_cp INTEGER NOT NULL,
     batch   INTEGER NOT NULL,
-    single  INTEGER NOT NULL
+    single  INTEGER NOT NULL,
+    workers INTEGER NOT NULL DEFAULT 1
 ) WITHOUT ROWID;
 -- The positions an account follows (Max, 27-Dec-2026): what the page showed
 -- when it began, what the bell told last, and that notice's row of `news`.

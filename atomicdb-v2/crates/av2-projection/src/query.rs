@@ -395,11 +395,13 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
+    /// One of its workers stopped.
+    pub workers: bool,
 }
 
 impl Default for NoticePrefs {
     fn default() -> NoticePrefs {
-        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false }
+        NoticePrefs { mate: true, eval: true, eval_cp: 100, batch: true, single: false, workers: true }
     }
 }
 
@@ -407,9 +409,16 @@ impl Default for NoticePrefs {
 /// an account that had turned the old "ready" notices off.
 pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePrefs> {
     let own = c
-        .prepare_cached("SELECT mate, eval, eval_cp, batch, single FROM notice_pref WHERE account = ?1")?
+        .prepare_cached("SELECT mate, eval, eval_cp, batch, single, workers FROM notice_pref WHERE account = ?1")?
         .query_row([account], |r| {
-            Ok(NoticePrefs { mate: r.get(0)?, eval: r.get(1)?, eval_cp: r.get(2)?, batch: r.get(3)?, single: r.get(4)? })
+            Ok(NoticePrefs {
+                mate: r.get(0)?,
+                eval: r.get(1)?,
+                eval_cp: r.get(2)?,
+                batch: r.get(3)?,
+                single: r.get(4)?,
+                workers: r.get(5)?,
+            })
         })
         .optional()?;
     if let Some(p) = own {
@@ -420,7 +429,7 @@ pub(crate) fn notice_prefs_of(c: &Connection, account: &str) -> Result<NoticePre
         .query_row([account], |r| r.get(0))
         .optional()?;
     Ok(match off {
-        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, ..Default::default() },
+        Some(true) => NoticePrefs { mate: false, eval: false, batch: false, workers: false, ..Default::default() },
         _ => NoticePrefs::default(),
     })
 }
