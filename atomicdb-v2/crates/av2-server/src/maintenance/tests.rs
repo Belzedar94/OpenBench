@@ -1472,7 +1472,9 @@ fn the_own_tables_close_their_open_positions() {
     let fen = f.g.fen(top).unwrap();
     f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
     let before = f.pos("7k/3p4/8/8/3R4/8/8/KQ6 w - - 0 1");
-    f.expand_with(before, &av2_chess::legal_moves(&f.g.fen(before).unwrap()).unwrap());
+    // The fixture's own moves do not explode.
+    assert_eq!(av2_chess::apply_move(&f.g.fen(before).unwrap(), "d4d7").unwrap(), fen);
+    f.edge(before, "d4d7", top);
     let other = f.pos("7k/8/8/8/8/8/8/KR6 w - - 0 1");
     let mut kids = Vec::new();
     f.g.children(top, &mut kids);
