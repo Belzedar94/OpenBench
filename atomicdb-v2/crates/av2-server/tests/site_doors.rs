@@ -1237,6 +1237,68 @@ fn a_line_sweep_waits_for_what_the_queue_already_has() {
     assert_eq!((s.elsewhere, s.asked()), (0, 8), "{s:?}");
 }
 
+/// White's best move becomes another one: what waits below the old one goes
+/// out of the queue, but the reply that its owner asked for by hand, and the
+/// requests are free for the new line (celierra, 29-Dec-2026).
+#[test]
+fn a_line_sweep_takes_back_what_the_line_does_not_need() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    let form = [("action", "start"), ("cap", "8"), ("route", "")];
+    assert_eq!(t.send(&post(&format!("/atomicdb/line-sweep/{key}/"), &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    t.work("g1f3");
+    hand.on(30);
+    sweeper.tick();
+    hand.on(30);
+    sweeper.tick();
+    let waits = |t: &T| {
+        let w = t.tasks_of("ana").into_iter().filter(|x| x.state == av2_queue::TState::Pending);
+        w.map(|x| (x.pos, x.route)).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = waits(&t);
+    assert_eq!((before.len(), before.values().filter(|r| r.starts_with("g1f3,")).count()), (7, 7), "{before:?}");
+    let (mine, route) = before.iter().next().unwrap();
+    let by_hand = t.walk(&route.split(',').collect::<Vec<_>>());
+    assert_eq!(t.send(&post(&format!("/atomicdb/request/{by_hand}/"), &[("route", route)], Some("ana-session"))).status, 200);
+    t.settle();
+    // A larger search finds 1. e4.  Its replies are not in the tree yet.
+    t.land_nodes(&key, "e2e4", 90, 4_000_000_000);
+    hand.on(400);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.dropped, s.asked(), s.done.len()), (6, 8, 1), "{s:?}");
+    let after = waits(&t);
+    assert_eq!((after.len(), after.get(mine)), (7, Some(route)), "{after:?}");
+    assert_eq!(after.values().filter(|r| r.starts_with("e2e4,")).count(), 6, "{after:?}");
+    // Back to 1. Nf3: it may ask again for what it took back.
+    t.land_nodes(&key, "g1f3", 95, 8_000_000_000);
+    hand.on(400);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.dropped, s.asked()), (12, 8), "{s:?}");
+    assert_eq!(waits(&t).values().filter(|r| r.starts_with("g1f3,")).count(), 7);
+}
+
+/// The thread does not wait for its next turn when a result comes in.
+#[test]
+fn a_result_wakes_the_line_sweep_up() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    api::line_sweep::spawn(sweeper.clone(), std::time::Duration::from_secs(3_600)).unwrap();
+    let form = [("action", "start"), ("cap", "8"), ("route", "")];
+    assert_eq!(t.send(&post(&format!("/atomicdb/line-sweep/{key}/"), &form, Some("ana-session"))).status, 200);
+    assert_eq!(t.tasks_of("ana").len(), 1, "a new sweep starts at once");
+    hand.on(30);
+    let (pos, _) = t.work("g1f3");
+    sweeper.result(pos + 1_000);
+    assert_eq!(t.tasks_of("ana").len(), 1, "not a position of a sweep");
+    sweeper.result(pos);
+    assert_eq!(t.tasks_of("ana").len(), 8);
+}
+
 /// Only the leaves (seaside_cliff and Max, 29-Dec-2026): it verifies the line
 /// one move at a time, until the eval is not below the number.
 #[test]

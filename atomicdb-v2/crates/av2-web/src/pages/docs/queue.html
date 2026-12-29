@@ -187,7 +187,10 @@ number in <strong>Most requests</strong>.</p>
   below your number counts.</li>
 </ul>
 <p>You can tick one of the two or both. The requests of a sweep wait behind the
-ones you make by hand, and each account can run one sweep at a time.
+ones you make by hand, and each account can run one sweep at a time. If the line
+does not need a request any more, because a position before it is solved or its
+eval is above your number now, the sweep takes it out of your queue and can use
+it for another position.
 <strong>Stop</strong> leaves its requests in your queue and
 <strong>Clear</strong> takes them out. <strong>Resume</strong> goes on with a
 sweep that you stopped: what it used of its requests stays used, and it asks
