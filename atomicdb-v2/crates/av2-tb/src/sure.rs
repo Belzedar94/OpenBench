@@ -14,6 +14,7 @@
 
 use crate::dtm::{B, K, Man, N, Next, P, Pos, Q, R, reach, squares};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
@@ -444,7 +445,7 @@ impl Sure {
         for (i, v) in v.iter().enumerate() {
             bits[i / 64] |= u64::from((1..=top).contains(v)) << (i % 64);
         }
-        if self.n() <= SYZYGY_MEN {
+        if self.n() <= SYZYGY_MEN && tb.is_open() {
             let differs = |i: &usize| {
                 if v[*i] == ILLEGAL {
                     return false;
@@ -498,5 +499,94 @@ impl Sure {
             }
         }
         Ok(())
+    }
+}
+
+/// The men that are no pawns and the pawns with their files, in one order.
+type Shape = (Vec<(bool, u8)>, Vec<(bool, u8)>);
+
+fn shape(whole: impl Iterator<Item = (bool, u8)>, pawns: impl Iterator<Item = (bool, u8)>) -> Shape {
+    let (mut w, mut p): Shape = (whole.collect(), pawns.collect());
+    w.sort_unstable();
+    p.sort_unstable();
+    (w, p)
+}
+
+/// The tables of a directory, one an ending: `KPPPvKBP_agh-b.sure`, as
+/// `av2-sure --dir` writes them.
+#[derive(Default)]
+pub struct SureSet {
+    tables: HashMap<Shape, Sure>,
+}
+
+impl SureSet {
+    /// Every `.sure` file of `dir`.  A name or a size that is not an
+    /// ending's is an error: half a set must not look like a whole one.
+    pub fn open(dir: &std::path::Path) -> std::io::Result<SureSet> {
+        let mut tables = HashMap::new();
+        for f in std::fs::read_dir(dir)? {
+            let path = f?.path();
+            if path.extension().is_none_or(|e| e != "sure") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let (ending, files) = stem.split_once('_').unwrap_or((stem, ""));
+            let t = Sure::open(ending, &files.replace('-', "/"), &path)?;
+            tables.insert(shape(t.whole.iter().copied(), t.pawns.iter().copied()), t);
+        }
+        Ok(SureSet { tables })
+    }
+
+    pub fn len(&self) -> usize {
+        self.tables.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty()
+    }
+
+    /// White wins this position for sure.  `false`: no table holds it, or its
+    /// table does not know.
+    pub fn white_wins(&self, fen: &str) -> bool {
+        let Some(p) = At::of_fen(fen) else { return false };
+        [0u8, 7].iter().any(|&mirror| {
+            let whole = p.men().iter().filter(|m| m.kind != P).map(|m| (m.black, m.kind));
+            let pawns = p.men().iter().filter(|m| m.kind == P).map(|m| (m.black, (m.at ^ mirror) % 8));
+            self.tables.get(&shape(whole, pawns)).is_some_and(|t| t.ask(fen) == Some(true))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// King and queen against king needs no other table: made, kept in a
+    /// directory, and found again by the men of a position.
+    #[test]
+    fn a_directory_of_tables_answers_by_the_men() {
+        let dir = std::env::temp_dir().join(format!("av2-sure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = Sure::new("KQvK", "/").unwrap();
+        let c = t.make(&crate::Tablebases::open::<&str>(&[]), 2);
+        assert!(c.won[0] > 100_000 && c.won[1] > 0, "{c:?}");
+        let mut out = std::fs::File::create(dir.join("KQvK_-.sure")).unwrap();
+        t.write(&mut out).unwrap();
+        drop(out);
+        let set = SureSet::open(&dir).unwrap();
+        assert_eq!(set.len(), 1);
+        let same = ["7k/8/8/8/8/8/8/KQ6 w - - 0 1", "7k/8/8/8/8/8/8/KQ6 b - - 0 1", "8/8/8/8/8/8/1k6/K6Q w - - 0 1"];
+        for fen in same {
+            assert_eq!(Some(set.white_wins(fen)), t.ask(fen), "{fen}");
+        }
+        assert!(set.white_wins(same[0]));
+        // Black's queen, another man, no position at all.
+        for fen in ["kq6/8/8/8/8/8/8/7K b - - 0 1", "7k/8/8/8/8/8/8/KR6 w - - 0 1", "7k/7p/8/8/8/8/8/KQ6 w - - 0 1", "junk"] {
+            assert!(!set.white_wins(fen), "{fen}");
+        }
+        drop(set);
+        std::fs::write(dir.join("KRvK_-.sure"), b"short").unwrap();
+        assert!(SureSet::open(&dir).is_err(), "a file of another size");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
