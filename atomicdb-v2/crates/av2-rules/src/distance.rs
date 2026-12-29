@@ -132,8 +132,13 @@ pub fn loser_distance(g: &dyn GraphRead, id: PosId, core: &Core, kids: &[Kid], o
         // The length of the proof stands, unless every move has a mate and
         // all are shorter.
         let all = core.expanded() && !kids.is_empty() && kids.iter().all(|k| k.core.status() == core.status() && k.core.mate().is_some());
-        let kids = all.then(|| kids.iter().filter_map(|k| mate_of(&k.core)).max()).flatten().map(|m| m + 1);
-        return (own_witness(g, id, core).plies.into_iter().chain(kids).min(), core.best_move);
+        // The move that holds out longest, the one it has if it does.
+        let last = kids.iter().filter(|_| all).max_by_key(|k| (mate_of(&k.core), k.mv == core.best_move, uci_order(k.mv)));
+        let own = own_witness(g, id, core).plies;
+        return match last.and_then(|k| Some((mate_of(&k.core)? + 1, k.mv))) {
+            Some((m, mv)) if own.is_none_or(|o| m < o) => (Some(m), mv),
+            _ => (own, core.best_move),
+        };
     }
     let DtmOpts { loop_check, overrides, hops, .. } = opts;
     let full = !kids.is_empty() && kids.iter().all(|k| k.core.mate().is_some());
