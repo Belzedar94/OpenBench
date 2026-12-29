@@ -1586,30 +1586,26 @@ fn quick_looks_begin_where_a_search_saw_a_mate() {
     let b = open();
     while b.step(&reader, 0) {}
     let mut got = read(&b).unwrap();
-    // The walk itself had come to the end of the first round.
-    assert_eq!(b.counts().first, u64::MAX);
+    // Every block is made, but the round is not over before its last one is
+    // given: a restart makes the others again.
+    assert_eq!(b.counts().first, t.id_of(&mate).0);
     b.save();
     drop(b);
-    // A state from the middle of the first round.
-    let path = dir.path().join("state.json");
-    let mut state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    state["first"] = t.id_of(&mate).0.into();
-    std::fs::write(&path, state.to_string()).unwrap();
     let b = open();
     while b.step(&reader, 0) {}
     while let Some(more) = read(&b) {
         got.extend(more);
     }
-    // Whole blocks only: at most one reply waits for the walk, and one for
-    // what comes after it.
-    let n = mates.len() / 2 * 2;
-    assert!(got[..n].iter().all(|id| mates.contains(id)), "{got:?}");
-    let set = |ids: &[u64]| ids.iter().copied().collect::<std::collections::HashSet<u64>>();
-    assert_eq!(set(&got[..n]).len(), n, "nothing twice in the first round");
-    assert!(set(&got).len() + 1 >= mates.union(&others).count());
+    assert_eq!(b.counts().first, u64::MAX);
+    assert!(got[..mates.len()].iter().all(|id| mates.contains(id)), "{got:?}");
+    let all: std::collections::HashSet<u64> = got.iter().copied().collect();
+    assert_eq!(all.len(), got.len(), "nothing twice");
+    // The walk gives whole blocks only, so one reply may wait for the next.
+    assert!(all.len() + 1 >= mates.union(&others).count());
     // Everything has its look now, so the walk asks for none of it again.
     b.save();
     drop(b);
+    let path = dir.path().join("state.json");
     let mut state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     (state["first"], state["cursor"]) = (0.into(), 0.into());
     std::fs::write(&path, state.to_string()).unwrap();

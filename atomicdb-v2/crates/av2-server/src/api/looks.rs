@@ -29,7 +29,7 @@ use av2_store::Reader;
 use av2_store::looks::{Look, Looks};
 use av2_view::json::Json;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -78,7 +78,7 @@ struct Out {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Counts {
-    /// The first round goes on here; [`u64::MAX`]: it is over.
+    /// The first round goes on here; [`u64::MAX`]: its last block is given.
     pub first: u64,
     /// The walk goes on here.
     pub cursor: u64,
@@ -102,6 +102,9 @@ struct State {
 
 struct Walk {
     first: u64,
+    /// What the first round took since the start: a position can be the reply
+    /// of several, and the walk meets all of them again.
+    firsts: HashSet<u64>,
     cursor: u64,
     ids: Vec<u64>,
     fens: Vec<String>,
@@ -188,7 +191,14 @@ impl LookBlocks {
             size: size.clamp(1, 1_024),
             nodes,
             state: Mutex::new(State { counts, saved: counts, next: first_number(), ..State::default() }),
-            walk: Mutex::new(Walk { first: counts.first, cursor: counts.cursor, ids: Vec::new(), fens: Vec::new(), tail: None }),
+            walk: Mutex::new(Walk {
+                first: counts.first,
+                firsts: HashSet::new(),
+                cursor: counts.cursor,
+                ids: Vec::new(),
+                fens: Vec::new(),
+                tail: None,
+            }),
             mates: Mutex::new(mates),
         })
     }
@@ -334,10 +344,21 @@ impl LookBlocks {
             return true;
         }
         if w.first != u64::MAX {
-            // What is left is no whole block: the walk finds it again.
+            // The round is over for `state.json` when its last block is given.
             w.first = u64::MAX;
-            (w.ids, w.fens) = Default::default();
-            locked(&self.state).counts.first = u64::MAX;
+            let mut st = locked(&self.state);
+            if !w.ids.is_empty() {
+                st.ready.push_back(Block {
+                    ids: std::mem::take(&mut w.ids),
+                    fens: std::mem::take(&mut w.fens),
+                    end: u64::MAX,
+                    first: true,
+                });
+            } else if let Some(b) = st.ready.back_mut() {
+                b.end = u64::MAX;
+            } else {
+                st.counts.first = u64::MAX;
+            }
         }
         if w.cursor >= limit {
             return false;
@@ -349,6 +370,7 @@ impl LookBlocks {
             let mut up = Vec::new();
             for id in from..to {
                 if self.looks.get(id).is_none()
+                    && !w.firsts.contains(&id)
                     && wanted(v, PosId(id), &mut up)
                     && let Some(fen) = v.fen(PosId(id))
                 {
@@ -376,6 +398,7 @@ impl LookBlocks {
                 v.children(PosId(id), &mut kids);
                 for e in &kids {
                     if self.looks.get(e.child.0).is_none()
+                        && !w.firsts.contains(&e.child.0)
                         && !found.iter().any(|f| f.0 == e.child.0)
                         && fresh(v, e.child)
                         && let Some(fen) = v.fen(e.child)
@@ -388,6 +411,7 @@ impl LookBlocks {
             }
         });
         w.first = to;
+        w.firsts.extend(found.iter().map(|f| f.0));
         self.pack(w, found.into_iter(), true);
     }
 
