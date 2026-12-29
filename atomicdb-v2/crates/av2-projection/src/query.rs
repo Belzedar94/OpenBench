@@ -1244,6 +1244,13 @@ impl MetaReader {
         })
     }
 
+    /// The positions with an accepted proof upload.
+    pub fn accepted_proof_keys(&self) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT DISTINCT key FROM db_event WHERE kind = 'PROVARI_ACCEPTED'")?.query_map([], |r| r.get(0))?.collect()
+        })
+    }
+
     /// How many proofs an account uploaded: `(accepted, all)`.
     pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
         self.with(|c| {

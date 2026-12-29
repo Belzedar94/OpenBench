@@ -360,6 +360,8 @@ pub struct ExplorerView {
     pub entropy_attacker: Option<bool>,
     /// The uploaded proof of the position (`api/proof?key=` serves it).
     pub proof_file: Option<ProofFile>,
+    /// Without one: the uploaded proof that this position is part of.
+    pub proof_above: Option<ProofAbove>,
 }
 
 /// An uploaded proof that the page offers for download.
@@ -368,6 +370,15 @@ pub struct ProofFile {
     pub bytes: u64,
     /// The positions it covers.
     pub positions: u64,
+}
+
+/// The nearest position above with an uploaded proof that goes through this
+/// one (math_god, 29-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ProofAbove {
+    pub key: String,
+    pub plies: u32,
+    pub file: ProofFile,
 }
 
 // ---------------------------------------------------------------- roots
