@@ -54,6 +54,10 @@
 //! to B cp worse, for a few W and B: how many there are and how many replies and moves
 //! nobody searched.  Standard input: `id key` of what the new net searched.
 //!
+//! With `--under` (Max, 29-Dec-2026) standard input has `fen;W` (White wins, by
+//! our own tables) or `fen;N` (White cannot win): what follows above them, and
+//! what the tree holds below them.
+//!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
@@ -516,6 +520,108 @@ fn reach(v: &View<'_>) {
     }
 }
 
+/// `--under`: from the open positions that the tables decide, up while the
+/// answer follows by the moves alone, then all that hangs below.
+fn under(v: &View<'_>) {
+    let (mut won, mut held, mut lines, mut found) = (HashSet::new(), HashSet::new(), 0u64, 0u64);
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        let Some((fen, who)) = l.rsplit_once(';') else { continue };
+        lines += 1;
+        let Some(id) = av2_chess::key_of(fen).ok().and_then(|k| v.lookup(&k.fingerprint())) else { continue };
+        found += 1;
+        if v.core(id).is_open() {
+            let set = if who == "W" { &mut won } else { &mut held };
+            set.insert(id);
+        }
+    }
+    let kids = |id: PosId| {
+        let mut k = Vec::new();
+        v.children(id, &mut k);
+        k.retain(|e| e.child.0 < v.len());
+        k
+    };
+    // All the legal moves are in the tree and each satisfies `good`.
+    let every = |id: PosId, good: &dyn Fn(PosId) -> bool| {
+        let k = kids(id);
+        !k.is_empty()
+            && k.iter().all(|e| good(e.child))
+            && v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).is_some_and(|m| m.len() == k.len())
+    };
+    let climb = |set: &mut HashSet<PosId>, white: bool| {
+        let (mut level, mut plies) = (set.iter().copied().collect::<Vec<_>>(), Vec::new());
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for id in level {
+                let mut up = Vec::new();
+                v.parents(id, &mut up);
+                for p in up {
+                    if p.0 >= v.len() || set.contains(&p) || !v.core(p).is_open() {
+                        continue;
+                    }
+                    let mover_wants = v.core(p).black_to_move() != white;
+                    let follows = mover_wants
+                        || every(p, &|c| {
+                            let s = v.core(c).status();
+                            set.contains(&c) || if white { s == Status::WhiteWin } else { matches!(s, Status::Draw | Status::BlackWin) }
+                        });
+                    if follows {
+                        set.insert(p);
+                        next.push(p);
+                    }
+                }
+            }
+            plies.push(next.len());
+            level = next;
+        }
+        plies
+    };
+    let sum = |set: &HashSet<PosId>| {
+        let searches: u64 = set.iter().map(|id| v.ext(*id).map_or(0, |x| x.visits.max(0) as u64)).sum();
+        let mut by = BTreeMap::new();
+        for id in set {
+            let n = men(&v.packed_fen(id.0).0).map_or(0, |(n, _)| n[1..].iter().map(|x| u32::from(*x)).sum::<u32>());
+            *by.entry(n).or_insert(0u64) += 1;
+        }
+        json!({"positions": set.len(), "searched": set.iter().filter(|id| v.ext(**id).is_some_and(|x| x.visits > 0)).count(), "searches": searches, "by_men": by})
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("read".into(), json!({"lines": lines, "found": found}));
+    for (name, mut set, white) in [("white_wins", won, true), ("white_cannot_win", held, false)] {
+        let from = sum(&set);
+        let plies = climb(&mut set, white);
+        let after = sum(&set);
+        // Open positions below, and those that no other open position leads to.
+        let (mut below, mut todo) = (HashSet::new(), set.iter().copied().collect::<Vec<_>>());
+        while let Some(id) = todo.pop() {
+            for e in kids(id) {
+                if v.core(e.child).is_open() && !set.contains(&e.child) && below.insert(e.child) {
+                    todo.push(e.child);
+                }
+            }
+        }
+        let mut other: Vec<PosId> = below
+            .iter()
+            .copied()
+            .filter(|id| {
+                let mut up = Vec::new();
+                v.parents(*id, &mut up);
+                up.iter().any(|p| p.0 < v.len() && v.core(*p).is_open() && !set.contains(p) && !below.contains(p))
+            })
+            .collect();
+        let mut only = below.clone();
+        while let Some(id) = other.pop() {
+            if only.remove(&id) {
+                other.extend(kids(id).iter().map(|e| e.child).filter(|c| only.contains(c)));
+            }
+        }
+        out.insert(
+            name.into(),
+            json!({"tables": from, "plies_up": plies, "with_what_follows": after, "open_below": sum(&below), "only_below": sum(&only)}),
+        );
+    }
+    println!("{}", serde_json::Value::Object(out));
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -540,6 +646,9 @@ fn main() {
     }
     if a.flag("endings") {
         return endings(&v);
+    }
+    if a.flag("under") {
+        return under(&v);
     }
     if a.flag("seven") {
         return seven(&v);
