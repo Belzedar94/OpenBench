@@ -41,6 +41,8 @@ pub fn people(svc: &Svc, state: Option<&SharedPeople>, w: PeopleWrite, now: Ms) 
         PeopleWrite::Moderate { approver, suggestion, action } => {
             with_line(state, PeopleInput::Moderate { now, approver, suggestion, action })
         }
+        PeopleWrite::Describe { key, text, link, account, ip } => PeopleInput::Describe { now, key, text, link, account, ip },
+        PeopleWrite::ModerateDescription { approver, id, action } => PeopleInput::ModerateDescription { now, approver, id, action },
         PeopleWrite::ReviewFlag { approver, ip, flag, action, name } => PeopleInput::ReviewFlag { now, approver, ip, flag, action, name },
         PeopleWrite::HideName { approver, ip, position, comment, action } => {
             PeopleInput::HideName { now, approver, ip, position, comment, action }

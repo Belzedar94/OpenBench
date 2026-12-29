@@ -182,6 +182,8 @@ pub struct FixtureSite {
     epoch: AtomicU64,
     /// Times the notices were read (tests).
     notices_read: AtomicU64,
+    /// `AV2_ENDGAMES_DIR`, to look at the page.
+    endings: Option<av2_tb::endings::Endings>,
 }
 
 impl FixtureSite {
@@ -212,6 +214,7 @@ impl FixtureSite {
             account: serde_json::from_str(ACCOUNT_JSON)?,
             epoch: AtomicU64::new(1),
             notices_read: AtomicU64::new(0),
+            endings: av2_tb::endings::Endings::from_env(),
         })
     }
 
@@ -320,6 +323,9 @@ fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
 }
 
 impl SiteRead for FixtureSite {
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        self.endings.as_ref()
+    }
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }
@@ -386,6 +392,8 @@ impl SiteRead for FixtureSite {
             .collect();
         Some(ExplorerView {
             proof_file: None,
+            proof_above: None,
+            description: None,
             opening: p.opening.as_ref().map(|name| Opening { name: name.clone(), position_key: Some(p.key.clone()), ..Default::default() }),
             parents: self.parents.get(key).cloned().unwrap_or_default(),
             legal: if p.closure.as_deref() == Some("TERMINAL") {
@@ -657,6 +665,7 @@ impl SiteRead for FixtureSite {
                 pace: Some((12, 38)),
             }),
             suggestion: mine.then(|| ("Starting position".to_string(), "the usual name".to_string(), String::new())),
+            description: None,
             unanalysed: None,
             following: false,
         }

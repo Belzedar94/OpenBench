@@ -76,6 +76,11 @@ impl PosInfo {
     }
 }
 
+/// How many positions the moves lead to.
+fn positions_after(children: &[(String, u64)]) -> usize {
+    children.iter().map(|c| c.1).collect::<std::collections::HashSet<u64>>().len()
+}
+
 pub trait QueueEnv {
     fn pos(&self, pos: u64) -> PosInfo;
     /// Cheap reads the lease makes for every candidate (defaults: `pos`).
@@ -164,8 +169,10 @@ pub trait QueueEnv {
     /// position with a stored search is expanded (`ingest_analysis` expands
     /// before it stores, `ingest.py:1036`), so the default counts the edges;
     /// `None` (unexpanded) reads as "not short", v1's unreadable-FEN answer.
+    /// Moves to one position count once: the engine gives them one line (the
+    /// four promotions with one capture; math_god, 29-Dec-2026).
     fn legal_move_count(&self, pos: u64) -> Option<usize> {
-        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
+        self.pos(pos).expanded.then(|| positions_after(&self.children(pos)))
     }
     /// The account's cap of pending requests (Q-5.10): `REQUEST_QUEUE_MAX`,
     /// or `TRUSTED_REQUEST_QUEUE_MAX` for an account on v1's
@@ -520,7 +527,7 @@ impl QueueEnv for MemEnv {
         if let Some(n) = self.legal_counts.get(&pos) {
             return Some(*n);
         }
-        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
+        self.pos(pos).expanded.then(|| positions_after(&self.children(pos)))
     }
     fn request_queue_cap(&self, account: &str) -> usize {
         queue_cap_for(&self.trusted, account)

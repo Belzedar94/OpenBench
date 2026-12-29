@@ -71,6 +71,12 @@ pub enum PeopleInput {
     Suggest { now: Ms, key: String, name: String, comment: String, line: String, account: String, ip: String },
     /// `views.suggestions` POST: `approve` / `reject` a PENDING suggestion.
     Moderate { now: Ms, approver: String, suggestion: Option<u64>, action: String },
+    /// `describe/<key>/`: a description of the opening (`descriptions.rs`),
+    /// the `described=` outcome; `missing` when the position is not in the
+    /// tree.
+    Describe { now: Ms, key: String, text: String, link: String, account: String, ip: String },
+    /// `suggestions/description/`: `approve`, `reject` or `remove` one.
+    ModerateDescription { now: Ms, approver: String, id: Option<u64>, action: String },
     /// `suggestions/flags/`: the `review=` outcome.
     ReviewFlag { now: Ms, approver: String, ip: String, flag: Option<u64>, action: String, name: String },
     /// `suggestions/hide/` (`hide`, `show`): the `hide=` outcome.
@@ -181,6 +187,8 @@ impl PeopleInput {
             | PeopleInput::RotateCampaigns { now }
             | PeopleInput::Suggest { now, .. }
             | PeopleInput::Moderate { now, .. }
+            | PeopleInput::Describe { now, .. }
+            | PeopleInput::ModerateDescription { now, .. }
             | PeopleInput::ReviewFlag { now, .. }
             | PeopleInput::HideName { now, .. }
             | PeopleInput::DeclareLine { now, .. }
@@ -354,6 +362,19 @@ impl PeopleState {
         for r in meta.routes()? {
             s.names.routes.insert(r.key, r.line);
         }
+        for (r, ip) in meta.all_descriptions()? {
+            let row = crate::descriptions::Description {
+                id: r.id,
+                key: r.key,
+                text: r.text,
+                link: r.link,
+                suggested_by: r.suggested_by,
+                ip,
+                created: r.created,
+                status: r.status,
+            };
+            s.names.descriptions.insert(row.id, row);
+        }
         s.trusted = meta.trusted()?.into_iter().collect();
         for (name, value) in meta.trust_settings()? {
             match name.as_str() {
@@ -471,6 +492,15 @@ impl PeopleState {
                 words(self.names.suggest(*now, key, name, comment, line, account, ip))
             }
             PeopleInput::Moderate { now, approver, suggestion, action } => words(self.names.moderate(*now, approver, *suggestion, action)),
+            PeopleInput::Describe { now, key, text, link, account, ip } => {
+                if !exists(key) {
+                    return (PeopleOutput::no("missing"), Vec::new());
+                }
+                words(self.names.describe(*now, key, text, link, account, ip))
+            }
+            PeopleInput::ModerateDescription { now, approver, id, action } => {
+                words(self.names.moderate_description(*now, approver, *id, action))
+            }
             PeopleInput::ReviewFlag { now, approver, ip, flag, action, name } => {
                 words(self.names.review_flag(*now, approver, ip, *flag, action, name, &exists))
             }

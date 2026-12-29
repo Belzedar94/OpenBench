@@ -63,6 +63,9 @@
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
+//!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
+//!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
+//!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 men that `av2-sure` made: White's wins there close as TB; off by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
@@ -657,6 +660,20 @@ fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
         .clone()
 }
 
+/// Our own tables of endings (`AV2_OWN_TABLES_DIR`), opened once, and their
+/// directory.
+fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
+    static TABLES: std::sync::OnceLock<Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let dir = std::path::PathBuf::from(std::env::var("AV2_OWN_TABLES_DIR").ok().filter(|d| !d.trim().is_empty())?.trim());
+            let t = av2_tb::sure::SureSet::open(&dir).map_err(|e| eprintln!("av2-server: {}: {e}", dir.display())).ok()?;
+            eprintln!("av2-server: our own tables of endings: {}", t.len());
+            (!t.is_empty()).then(|| (Arc::new(t), dir))
+        })
+        .clone()
+}
+
 /// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
 /// on its own thread, on v1's schedule.  On by default: the stale-backed
 /// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
@@ -817,6 +834,15 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
+    }
+    if let Some((own, dir)) = own_tables() {
+        // Beyond Syzygy's 6 men only our own tables answer.
+        let tables = av2_prepare::tb::ServerTables::new(|_: &str, _: usize| None, 6).with_own(Some(own));
+        let job = Arc::new(m::own_tables::OwnTables::new(Arc::new(tables), dir.join(m::own_tables::LIST)));
+        let metrics = Arc::new(m::JobMetrics::default());
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/own-tables", Box::new(move |q: &str| m::own_tables::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("own_tables", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
@@ -1432,6 +1458,10 @@ mod web {
         if let Some(meta) = meta {
             site = site.with_meta(meta);
         }
+        if let Some(endings) = av2_tb::endings::Endings::from_env() {
+            println!("av2-server: {} tables of endings on the site", endings.list.len());
+            site = site.with_endings(endings);
+        }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
         if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
@@ -1772,7 +1802,7 @@ mod api_main {
                 if tb.is_open() {
                     let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
                     let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
-                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths())));
+                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths()).with_own(super::own_tables().map(|t| t.0))));
                 }
             }
             // A search writes the positions of its best line (MoKy's idea,

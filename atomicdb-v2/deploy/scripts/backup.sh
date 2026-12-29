@@ -26,6 +26,15 @@
 # most the larger of the two at a time.  backup.json stays as the record.
 # If a ship fails the script stops with the local copy still there.
 #
+# With AV2_BACKUP_LIVE=1 (needs restic) nothing is copied locally: restic reads
+# the live files.  The graph goes in two snapshots with the same graph-<stamp>
+# tag: av2-graph, the files of graph/ read while the writer runs, and
+# av2-graph-log, the checkpoint they are at least as new as and the log since
+# then, taken after them; the service holds the log in between.  The first one
+# is called av2-graph-part until the second is safe.  meta.sqlite goes with its
+# WAL under a read transaction (sqlite-held.py).  restore-drill.sh puts the
+# pieces together.
+#
 # Retention: the graph and meta snapshots live under a new path every day
 # (graph-<stamp>/), and offsite_backup.sh's `forget` groups by host and paths,
 # so it would keep each of them for ever.  backup.sh therefore forgets its
@@ -80,12 +89,26 @@ fi
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 name="graph-$stamp"
-log "graph copy $name"
-AV2_ADMIN_TIMEOUT=7200 admin POST "/admin/backup?name=$name" > "/tmp/av2-backup-$stamp.json"
-dest=$(json_get dest < "/tmp/av2-backup-$stamp.json")
-[ -d "$dest" ] || die "the service answered but $dest is not there"
-mv "/tmp/av2-backup-$stamp.json" "$dest/backup.json"
-log "graph copy done: $(tr -d '\n' < "$dest/backup.json")"
+live=${AV2_BACKUP_LIVE:-0}
+if [ "$live" = 1 ]; then
+  [ "$restic" = 1 ] || die "AV2_BACKUP_LIVE=1 needs restic"
+  log "graph $name: read where it lies"
+  dest="$AV2_BACKUP_ROOT/$name"
+  trap 'admin POST "/admin/backup/release?name=$name" >/dev/null 2>&1 || true' EXIT
+  AV2_ADMIN_TIMEOUT=600 admin POST "/admin/backup?name=$name&hold=1" > "/tmp/av2-backup-$stamp.json"
+  graph=$(json_get graph < "/tmp/av2-backup-$stamp.json")
+  except=()
+  for f in $(json_get except < "/tmp/av2-backup-$stamp.json" | tr -d '[]",'); do except+=(--exclude "$graph/$f*"); done
+  [ ${#except[@]} -ge 6 ] || die "the service did not say which files to leave out"
+  rm -f "/tmp/av2-backup-$stamp.json"
+else
+  log "graph copy $name"
+  AV2_ADMIN_TIMEOUT=7200 admin POST "/admin/backup?name=$name" > "/tmp/av2-backup-$stamp.json"
+  dest=$(json_get dest < "/tmp/av2-backup-$stamp.json")
+  [ -d "$dest" ] || die "the service answered but $dest is not there"
+  mv "/tmp/av2-backup-$stamp.json" "$dest/backup.json"
+  log "graph copy done: $(tr -d '\n' < "$dest/backup.json")"
+fi
 
 # restic with the same sftp command as R() in restic_env.sh: R() is a shell
 # function, so nice/ionice cannot exec it (first nightly run on production, 1-Dec).
@@ -95,14 +118,29 @@ ship() {  # ship TAG... -- PATH
   nice -n 10 ionice -c2 -n7 restic -o sftp.command="$SFTP_CMD" backup --quiet "${tags[@]}" \
     --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$@"
 }
-# Retention of one tag, grouped by tag (each day's path is new, see the top).
+# Retention of one tag, whatever the paths (each day's is new, see the top).
 # Not fatal: offsite_backup.sh may hold the lock; the next night forgets.
 forget_tag() {  # forget_tag TAG POLICY
   # shellcheck disable=SC2086
-  nice -n 10 restic -o sftp.command="$SFTP_CMD" forget --quiet --tag "$1" --group-by host,tags $2 \
+  nice -n 10 restic -o sftp.command="$SFTP_CMD" forget --quiet --tag "$1" --group-by host $2 \
     || log "restic forget --tag $1 failed (left for the next night)"
 }
 
+if [ "$live" = 1 ]; then
+  # shellcheck disable=SC1090
+  . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
+  # --force: read every file; writes through a memory map need not show in its times.
+  ship av2-graph-part "$name" -- --force "${except[@]}" "$graph"
+  AV2_ADMIN_TIMEOUT=1200 admin POST "/admin/backup/finish?name=$name" > "$dest/backup.json"
+  trap - EXIT
+  log "graph read, log copied: $(tr -d '\n' < "$dest/backup.json")"
+  ship av2-graph-log "$name" -- "$dest"
+  restic -o sftp.command="$SFTP_CMD" tag --quiet --tag "av2-graph-part,$name" --set "av2-graph,$name"
+  rm -rf --one-file-system "$dest/graph" "$dest/log"
+  forget_tag av2-graph "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
+  forget_tag av2-graph-log "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
+  forget_tag av2-graph-part "--keep-within 2d"
+fi
 if [ "$restic" = 1 ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
@@ -119,7 +157,8 @@ if [ "$restic" = 1 ]; then
   last_ship="$AV2_BACKUP_ROOT/.last-graph-ship"
   due=$ship_graph
   [ "$offsite" = 1 ] && due=1
-  if [ "$due" = 0 ]; then
+  [ "$live" = 1 ] && due=0
+  if [ "$due" = 0 ] && [ "$live" = 0 ]; then
     if [ ! -f "$last_ship" ] || [ $(( ($(date +%s) - $(stat -c %Y "$last_ship")) / 86400 )) -ge "${AV2_RESTIC_GRAPH_EVERY_DAYS:-7}" ]; then
       due=1
     fi
@@ -130,7 +169,7 @@ if [ "$restic" = 1 ]; then
     touch "$last_ship"
     forget_tag av2-graph "${AV2_RESTIC_GRAPH_KEEP:---keep-daily 3 --keep-weekly 2}"
   fi
-  if [ "$offsite" = 1 ]; then
+  if [ "$offsite" = 1 ] && [ "$live" = 0 ]; then
     log "the graph copy is on the Storage Box: deleting its local graph/ and log/"
     rm -rf --one-file-system "$dest/graph" "$dest/log"
   fi
@@ -141,7 +180,13 @@ fi
 # (projection.md 6), but that takes hours: the copy is the fast path.
 # Copied after the graph is shipped, so with offsite=1 the two copies never
 # share the disk.
-if [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
+if [ "$live" = 1 ] && [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
+  log "restic: meta.sqlite and its WAL, read where they lie"
+  nice -n 10 ionice -c2 -n7 python3 "$(dirname "$0")/sqlite-held.py" "$AV2_META" \
+    restic -o sftp.command="$SFTP_CMD" backup --quiet --force --tag av2-meta \
+    --limit-upload "${AV2_RESTIC_LIMIT_UPLOAD:-60000}" "$AV2_META" "$AV2_META-wal"
+  forget_tag av2-meta "${AV2_RESTIC_META_KEEP:---keep-daily 7 --keep-weekly 4}"
+elif [ -n "${AV2_META:-}" ] && [ -f "$AV2_META" ]; then
   python3 - "$AV2_META" "$dest/meta.sqlite" <<'EOF'
 import sqlite3, sys
 src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)

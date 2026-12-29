@@ -71,6 +71,8 @@ const ROOTS_FRESH: Duration = Duration::from_secs(30);
 const ROOTS_OLDEST: Duration = crate::server::ROOTS_STALE_MAX;
 /// v1 `roots.MAIN_LINE_MAX_PLIES`, `PLAY_LINK_MAX_PLIES`, `HISTORY_DAYS`.
 const MAIN_LINE_MAX_PLIES: u32 = 120;
+/// The workers got aiorla's net, whose evals are lower: 27-Dec-2026 20:52 UTC.
+const NEW_NET_AT: i64 = 1_798_404_720;
 const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
 const _: () = assert!(PLAY_LINK_MAX_PLIES == crate::pages::roots::PLAY_LINK_MAX_PLIES);
 const HISTORY_DAYS: u32 = 30;
@@ -998,7 +1000,8 @@ impl RootsInputs {
             .iter()
             .filter_map(|row| Some((row.get("bucket_start")?.as_i64()?.div_euclid(1000), row.get("engine_nodes_total")?.as_u64()?)))
             .collect();
-        Some(RootChartData { records, nodes, end: now / 1000 })
+        let marks = vec![(NEW_NET_AT, "new net".to_string())];
+        Some(RootChartData { records, nodes, end: now / 1000, marks })
     }
 
     /// v1 `roots._daily_history`: the last recording of each UTC day of the

@@ -1,5 +1,10 @@
 # Full-scale load and the v1 follower (phase 6 foundations)
 
+v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
+
 How the shadow on the tower (owner decision D9) gets v1's graph without
 touching the live database, and how it then keeps up with v1.
 

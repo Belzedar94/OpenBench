@@ -48,6 +48,14 @@ struct Tick {
     top: String,
 }
 
+/// A line across the chart; its words stand on the side with more room.
+struct Mark {
+    x: String,
+    side: String,
+    words: String,
+    title: String,
+}
+
 struct Column {
     x: String,
     w: String,
@@ -61,6 +69,7 @@ pub struct Chart {
     nodes_last_h: String,
     node_ticks: Vec<Tick>,
     columns: Vec<Column>,
+    marks: Vec<Mark>,
     ticks: Vec<Tick>,
     gridlines: Vec<String>,
     first_at: i64,
@@ -100,6 +109,20 @@ pub fn measure(d: &RootChartData) -> Option<Chart> {
                 x: fmt(xs[i]),
                 w: fmt((right - xs[i]).max(0.1)),
                 title: format!("{} UTC \u{b7} record {}", crate::time::ymd_hm(r.0), value_h(Some(r.1), Some(r.2))),
+            }
+        })
+        .collect();
+    let marks = d
+        .marks
+        .iter()
+        .filter(|(at, _)| *at > first && *at < end)
+        .map(|(at, words)| {
+            let left = x_of(*at) / WIDTH * 100.0;
+            Mark {
+                x: fmt(x_of(*at)),
+                side: if left < 70.0 { format!("left:{}%", fmt(left)) } else { format!("right:{}%", fmt(100.0 - left)) },
+                words: words.clone(),
+                title: format!("{} UTC \u{b7} {words}", crate::time::ymd_hm(*at)),
             }
         })
         .collect();
@@ -145,6 +168,7 @@ pub fn measure(d: &RootChartData) -> Option<Chart> {
         nodes_last_h,
         node_ticks,
         columns,
+        marks,
         ticks: tick_values.iter().map(|&v| Tick { label: value_h(Some(v as i32), None), top: fmt(y_of(v) / HEIGHT * 100.0) }).collect(),
         gridlines: tick_values.iter().map(|&v| fmt(y_of(v))).collect(),
         first_at: first,
@@ -165,6 +189,7 @@ pub fn view(c: Chart) -> impl IntoView {
         c.record_h
     );
     let has_nodes = !c.node_ticks.is_empty();
+    let no_marks = c.marks.is_empty();
     let plot_class = if has_nodes { "root-chart-plot has-node-axis" } else { "root-chart-plot" };
     let ticks = c.ticks.into_iter().map(|t| view! { <span style=format!("top:{}%", t.top)>{t.label}</span> }).collect_view();
     let node_ticks = has_nodes.then(|| {
@@ -182,6 +207,13 @@ pub fn view(c: Chart) -> impl IntoView {
         .into_iter()
         .map(|col| view! { <rect class="rc-hit" x=col.x y="0" width=col.w height="160"><title>{col.title}</title></rect> })
         .collect_view();
+    let mark_lines = c
+        .marks
+        .iter()
+        .map(|m| view! { <line class="rc-mark" x1=m.x.clone() x2=m.x.clone() y1="0" y2="160" vector-effect="non-scaling-stroke"></line> })
+        .collect_view();
+    let mark_words =
+        c.marks.into_iter().map(|m| view! { <span class="rc-mark-words" style=m.side title=m.title>{m.words}</span> }).collect_view();
     let legend = (!c.node_area.is_empty()).then(|| {
         view! { <span class="root-chart-legend"><span class="rc-key"><i class="rc-swatch-nodes"></i>{format!("engine nodes, {} now", c.nodes_last_h)}</span></span>" " }
     });
@@ -198,8 +230,10 @@ pub fn view(c: Chart) -> impl IntoView {
                     {grid}
                     {area}
                     <path class="rc-best" d=c.line vector-effect="non-scaling-stroke"></path>
+                    {mark_lines}
                     {cols}
                 </svg>
+                {(!no_marks).then(|| view! { <div class="rc-marks">{mark_words}</div> })}
             </div>
             <div class="root-chart-foot dim">
                 <span>{jm(c.first_at, false, false)}</span>" "
@@ -213,6 +247,24 @@ pub fn view(c: Chart) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line where the net changed, with its words inside the chart; none
+    /// for a day the chart does not show.
+    #[test]
+    fn a_mark_across_the_chart() {
+        let day = 86_400;
+        let data = |at| RootChartData {
+            records: vec![(0, 1200, Status::Unknown), (5 * day, 1300, Status::Unknown)],
+            nodes: vec![],
+            end: 10 * day,
+            marks: vec![(at, "new net".into())],
+        };
+        let html = |at| view(measure(&data(at)).unwrap()).to_html();
+        let (left, right) = (html(3 * day), html(9 * day));
+        assert!(left.contains("x1=\"180\"") && left.contains("left:30%") && left.contains("new net"), "{left}");
+        assert!(right.contains("x1=\"540\"") && right.contains("right:10%"), "{right}");
+        assert!(!html(11 * day).contains("rc-mark"));
+    }
 
     #[test]
     fn axis_like_v1() {

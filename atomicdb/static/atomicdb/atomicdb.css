@@ -361,6 +361,16 @@ header .nav-menu summary::after {
 }
 header .nav-menu summary:hover,
 header .nav-menu[open] summary { color: var(--ink); }
+/* Something new that this browser has not seen. */
+header .nav-menu.has-new summary::before,
+header .nav-menu.has-new .nav-new::after {
+  content: "";
+  width: .45em;
+  height: .45em;
+  border-radius: 50%;
+  background: var(--accent);
+}
+header .nav-menu.has-new .nav-new::after { display: inline-block; margin-left: .45em; vertical-align: .1em; }
 header .nav-menu-list { display: flex; flex-direction: column; }
 @media (min-width: 561px) {
   header .nav-menu-list {
@@ -1200,13 +1210,16 @@ main {
   background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(0, 0, 0, .45) 3px 5px);
 }
 :root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
-/* Switched off from Settings > Explorer columns > "W/D/L bars". */
-:root[data-hidecols~="wdl"] .wdl,
-/* And when all of them are the same (Max, 28-Dec-2026). */
-:root:not([data-bars="always"]) .movecols.same-bars .wdl { display: none; }
+/* Switched off from Settings > Explorer columns > "Bars under evals". */
+:root[data-hidecols~="wdl"] .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-l { background: var(--won); }
+/* Settings > "Bars show" > "Against best move" (Max, 29-Dec-2026). */
+:root[data-bars="best"] .wdl > span { display: none; }
+:root[data-bars="best"] .wdl::before { content: ""; height: 100%; width: var(--bar); background: var(--ink-muted); }
+:root[data-bars="best"] .wdl.wdl-est { opacity: 1; }
+:root[data-bars="best"] .wdl[data-stm] { flex-direction: row; }
 
 /* The explorer's "Play best / random line" row and its keys hint. */
 .playrow .keys-hint kbd {
@@ -1532,8 +1545,8 @@ details summary {
 .pos-tools > .pos-tab {
   border: 0;
   border-radius: 6px;
-  background: var(--btn-quiet);
-  color: var(--ink-muted);
+  background: none;
+  color: var(--ink);
   font: inherit;
   font-size: .85rem;
   cursor: pointer;
@@ -1620,7 +1633,8 @@ details summary {
 }
 .sweep-says span { display: block; }
 .sweep-picks { display: flex; flex-wrap: wrap; gap: .4rem; }
-.sweep-picks[hidden], .sweep-picks.bare span { display: none; }
+.sweep-below { display: grid; gap: .5rem; padding-left: 1.6rem; }
+.sweep-below[hidden], .sweep-picks[hidden] { display: none; }
 .sweep-picks .reqbtn { padding: .25rem .6rem; color: var(--ink-muted); }
 .sweep-picks .reqbtn strong { color: var(--ink); }
 .sweep-picks .reqbtn[aria-pressed="true"] { color: var(--ink); }
@@ -2002,6 +2016,22 @@ table[aria-labelledby="moves-heading"] td strong {
   font-size: .8rem;
 }
 
+/* What's new (Max, 29-Dec-2026): a line per change. */
+.news-title { margin: 0 0 .4rem; font-size: 1.35rem; }
+.news { margin: 0; padding: 0; list-style: none; }
+.news li > * {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  padding: .4rem;
+  border-radius: 8px;
+  color: var(--ink);
+}
+.news a:hover { background: var(--surface-hover); text-decoration: none; }
+.news img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
+@media (max-width: 560px) { .news li > * { grid-template-columns: 6.5rem minmax(0, 1fr); gap: .7rem; } }
+
 /* Home page (Max and seaside_cliff, 27-Dec-2026): one screen, the best
    opening, the next ones, the solved ones and a tile per page. */
 .home-top { display: grid; grid-template-columns: 21.5rem minmax(0, 1fr); gap: 1.8rem; }
@@ -2073,10 +2103,69 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-solved .solved-day { display: none; }
 
 .home-best[hidden] { display: none; }
+.home-number a { color: inherit; }
+/* The line under the big board: today's opening and the steps of the board
+   to play on (Max, 29-Dec-2026). */
+.home-under { display: flex; align-items: center; gap: .4rem; margin: .6rem 0 0; }
+.home-steps { display: flex; gap: .2rem; margin-left: auto; }
+.home-steps[hidden],
+.home-moves[hidden],
+.home-others[hidden] { display: none; }
+
+.home-steps button,
+.home-moves h2 button {
+  display: grid;
+  place-items: center;
+  min-width: 1.75rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.home-steps button:hover:not(:disabled),
+.home-moves h2 button:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.home-steps button:disabled { opacity: .35; cursor: default; }
+.home-steps svg { width: 1.1rem; height: 1.1rem; }
+
+/* The whole list, without a box that scrolls (Max, 29-Dec-2026): a list
+   shorter than the board leaves the page as tall as the board. */
+.home-moves { min-height: 14rem; }
+.home-moves h2 { display: flex; align-items: center; }
+.home-moves h2 button { margin-left: auto; }
+.home-list > div { columns: 2 16rem; column-gap: 1.5rem; }
+
+.home-move {
+  display: grid;
+  grid-template-columns: 3.4rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: .5rem;
+  width: 100%;
+  padding: .13rem .5rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  break-inside: avoid;
+}
+
+.home-move:hover { background: var(--surface-hover); }
+.home-move strong { color: var(--ink-strong); font-weight: 600; }
+.home-move span { overflow: hidden; color: var(--ink-muted); font-size: .85rem; text-overflow: ellipsis; white-space: nowrap; }
+.home-move b { font-weight: 400; font-variant-numeric: tabular-nums; }
+.home-list p { margin: .4rem .5rem 0; font-size: .85rem; }
+
 .home-today {
   display: block;
-  width: 100%;
-  margin: .6rem 0 0;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: .45rem .6rem;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2372,7 +2461,8 @@ h2 {
   font-size: .78rem;
 }
 
-.suggest-name input {
+.suggest-name input,
+.suggest-name textarea {
   padding: .4rem .6rem;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -2382,12 +2472,18 @@ h2 {
   font-size: .85rem;
 }
 
-.suggest-name input:focus {
+.suggest-name textarea { resize: vertical; line-height: 1.45; }
+.suggest-name .about-text { flex-basis: 100%; }
+.suggest-name .about-text > span { display: flex; justify-content: space-between; gap: .6rem; }
+
+.suggest-name input:focus,
+.suggest-name textarea:focus {
   border-color: var(--won);
   outline: none;
 }
 
-.suggest-name input:focus-visible {
+.suggest-name input:focus-visible,
+.suggest-name textarea:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -2429,6 +2525,12 @@ h2 {
 .pos-tools > .suggest-name > summary:hover {
   color: var(--accent-hover);
 }
+
+.pos-tools > .suggest-status { flex-basis: 100%; order: 1; margin: .2rem 0 0; }
+
+/* The description of an opening, under its name; and in the approvers' list. */
+.opening-about { max-width: 42rem; margin: .1rem 0 .45rem; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.description-cell { min-width: 16rem; max-width: 34rem; overflow-wrap: anywhere; }
 
 /* The tab buttons the row's script puts in place of the summaries: one
    pressed at a time, and its panel opens underneath. */
@@ -4514,6 +4616,11 @@ html cg-board {
   fill: transparent;
 }
 
+.rc-mark { stroke: var(--ink-muted); stroke-width: 1px; stroke-dasharray: 3 3; }
+.lb-foot + .root-chart { margin-top: .9rem; }
+.rc-marks { position: absolute; inset: 0 0 0 3.4rem; pointer-events: none; }
+.has-node-axis .rc-marks { right: 3.4rem; }
+.rc-mark-words { position: absolute; bottom: 4px; padding: 0 6px; color: var(--ink); font-size: .75rem; white-space: nowrap; }
 .rc-hit:hover {
   fill: var(--ink);
   fill-opacity: .06;
@@ -4572,10 +4679,7 @@ html cg-board {
 
 /* Explorer columns a visitor switched off in the settings panel (BManBJ,
    11-Nov-2026).  The hook class sits on the table's wrapper. */
-:root[data-hidecols~="state"] .movecols table tr > :nth-child(3),
-.movecols.no-state table tr > :nth-child(3),
-:root[data-hidecols~="pn"] .movecols table tr > :nth-child(5),
-:root[data-hidecols~="depth"] .movecols table tr > :nth-child(6) { display: none; }
+:root[data-hidecols~="pn"] .movecols table tr > :nth-child(4) { display: none; }
 .settings-cp { display: inline-flex; align-items: center; gap: .3rem; }
 .settings-cp input { width: 3.6rem; }
 .settings-cols { display: flex; flex-wrap: wrap; gap: .2rem .9rem; }
@@ -4690,10 +4794,61 @@ a.cq-head:hover b { color: var(--accent); }
 .cq-board .mv { box-shadow: inset 0 0 0 99px color-mix(in srgb, var(--accent) 38%, transparent); }
 .cq-board img { width: 92%; }
 @media (max-width: 900px) { .cq { grid-template-columns: minmax(0, 1fr); } .cq-map { height: 68vh; } .cq-board { max-width: 300px; } }
+/* The solved endings (Max, 29-Dec-2026): endgames/ and endgame.js. */
+.eg { display: grid; grid-template-columns: min(656px, 100vh - 180px) minmax(0, 1fr); gap: 2rem; align-items: start; }
+.eg h1 { margin-top: 0; }
+.eg h2 { margin: 1.4rem 0 .3rem; font-size: .92rem; }
+.eg-all { grid-template-columns: min(520px, 100vh - 130px) minmax(0, 1fr); margin-top: 1rem; }
+.eg-still { position: sticky; top: 1rem; }
+.eg-all .eg-board span { cursor: pointer; }
+.eg-all .eg-pick { box-shadow: inset 0 0 0 2px var(--accent); }
+.eg-all .eg-maybe { opacity: .4; }
+.eg-list { columns: 2; column-gap: 2.4rem; margin: 0; padding: 0; list-style: none; }
+.eg-list li { break-inside: avoid; border-top: 1px solid var(--border); }
+.eg-list a { display: flex; justify-content: space-between; margin: 0 -.5rem; padding: .32rem .5rem; color: var(--ink); text-decoration: none; }
+.eg-list a:hover, .eg-list a:focus-visible { background: var(--surface-2); color: var(--ink-strong); }
+.eg-list a span:last-child { font-variant-numeric: tabular-nums; }
+.eg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem 1rem; margin: .2rem 0 .8rem; }
+.eg-head h1 { margin: 0; font-size: 1.15rem; }
+.eg-head a { font-size: .9rem; }
+.eg-board { position: relative; display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr); aspect-ratio: 1; border-radius: 6px; overflow: hidden; touch-action: none; user-select: none; }
+.eg-board span { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--sq-l); }
+.eg-board .d { background: var(--sq-d); }
+.eg-board .eg-goes { cursor: grab; }
+.eg-board img { position: relative; z-index: 1; width: 94%; }
+.eg-board .eg-held { z-index: 3; pointer-events: none; }
+.eg-board .eg-from { box-shadow: inset 0 0 0 2px var(--accent); }
+/* The board keeps its colours: a small dot in the middle of a square says what
+   becomes of the man there, a ring round a man that it takes. */
+.eg .eg-w { --dot: #4d9a3c; }
+.eg .eg-n { --dot: #c23b30; }
+.eg .eg-u { --dot: #e2b11f; }
+.eg-board .eg-lit { box-shadow: inset 0 0 0 3px var(--accent); }
+.eg-board .eg-w::after, .eg-board .eg-n::after, .eg-board .eg-u::after { content: ""; position: absolute; z-index: 2; width: 24%; aspect-ratio: 1; border-radius: 50%; background: var(--dot); box-shadow: 0 0 0 1px rgb(0 0 0 / .28); pointer-events: none; }
+.eg-board .eg-takes::after { width: 84%; background: none; box-shadow: inset 0 0 0 4px var(--dot); }
+.eg-under { display: flex; align-items: center; gap: .6rem; min-height: 2.2rem; margin: .3rem 0 0; }
+.eg-under span { flex: 1; color: var(--ink-muted); font-size: .88rem; }
+.eg-under input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink-muted); font: 12px/1.4 ui-monospace, Consolas, monospace; }
+.eg-under [hidden] { display: none; }
+.eg-say { min-height: 1.15em; margin: 0; color: var(--ink-strong); font-size: 2.1rem; font-weight: 600; line-height: 1.15; }
+.eg-turn { margin: .2rem 0 1.3rem; padding: 0; border: 0; background: none; color: var(--ink-muted); font: inherit; font-size: .95rem; cursor: pointer; }
+.eg-turn::after { content: " \21C4"; }
+.eg-turn:hover { color: var(--ink-strong); }
+.eg-how { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .7rem; }
+.eg-how .moves-tabs { margin: 0; }
+.eg-moves { columns: 2; column-gap: 1.6rem; margin: 0; padding: 0; list-style: none; }
+.eg-moves li { break-inside: avoid; border-top: 1px solid var(--border); }
+.eg-moves button { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .34rem .3rem; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.eg-moves button:hover, .eg-moves button:focus-visible { background: var(--surface-2); color: var(--ink-strong); }
+.eg-moves i { flex: none; width: .62rem; aspect-ratio: 1; border-radius: 50%; background: var(--dot); }
+@media (max-width: 900px) { .eg, .eg-all { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; } .eg-still { position: static; max-width: 340px; } }
 /* Its tab next to the moves of a position. */
-.moves-tabs { display: flex; gap: .3rem; margin-bottom: .45rem; }
-.moves-tabs button { font: inherit; font-size: .85rem; padding: .2rem .7rem; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--ink-muted); cursor: pointer; }
-.moves-tabs button[aria-pressed="true"] { background: var(--surface-2); color: var(--ink-strong); }
+.moves-tabs { display: flex; gap: 1.2rem; margin-bottom: .45rem; }
+.moves-tabs button { font: inherit; font-size: .9rem; padding: .2rem 0 .3rem; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-muted); cursor: pointer; }
+.moves-tabs button:hover { color: var(--ink); }
+.moves-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--ink-strong); }
+/* The text of the first quiet button of a row starts at the edge. */
+.playrow > .ghost:first-child { margin-left: -.9rem; }
 :root:not([data-movestab="map"]) [data-conquest] { display: none; }
 :root[data-movestab="map"] [data-conquest] ~ .movecols, :root[data-movestab="map"] #msbar { display: none; }
 [data-conquest].cq { display: block; }

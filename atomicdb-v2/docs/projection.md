@@ -90,6 +90,7 @@ An op this build does not know parses as `Unknown`: it is skipped, counted in
 
 - campaigns: `campaign_propose`, `campaign_state`, `campaign_vote`, `campaign_unvote`
 - names: `name_suggest`, `name_resolve`, `route_set`, `route_clear`, `name_vote`, `name_unvote`, `name_flag`, `name_flag_update`
+- descriptions of openings: `description_suggest`, `description_resolve` (table `opening_description`)
 - notifications: `analysis_news`, `notice_pref`, `notices_seen`, `notify_pref`, `request_default`, `discreet`
 - trust and claims: `trust_add`, `trust_remove`, `trust_gate`, `tb_trusted`, `staff_flag`, `claim_stored`, `claim_refuted`
 - snapshots: `progress`, `main_line`, `root_extreme`, `root_record`, `watch_key`
@@ -187,6 +188,8 @@ outcome word (and v1's JSON where the door has one):
 |---|---|---|
 | `Suggest` | `suggest/<key>/` | `ok`, `hide-ok`, `updated`, `duplicate`, `rate-limited`, `invalid`, `unchanged`, `hide-why`, `hide-unnamed`, `line-invalid`, `missing` (404); words in `moderation::suggestion_message` |
 | `Moderate` | `suggestions/` POST | `APPROVED` / `REJECTED` (a NEW over a visible catalogue name is rejected; over a hidden one it becomes an EDIT), `ignored` |
+| `Describe` | `describe/<key>/` | `ok`, `updated`, `invalid`, `bad-link`, `unnamed`, `unchanged`, `duplicate`, `rate-limited`, `missing` (404) (`descriptions.rs`) |
+| `ModerateDescription` | `suggestions/description/` | `APPROVED` (the one shown before becomes `REPLACED`), `REJECTED`, `REMOVED`, `ignored` |
 | `ReviewFlag` | `suggestions/flags/` | `kept`, `restored`, `removed`, `renamed`, `hidden`, `invalid`, `moved`, `done` |
 | `HideName` | `suggestions/hide/` | `hidden`, `shown`, `unnamed`, `not-hidden`, `invalid` |
 | `DeclareLine` | `suggestions/line/` | `set`, `cleared`, `unchanged`, `invalid`, `elsewhere`, `unnamed`, `missing` |
@@ -307,6 +310,7 @@ supplies:
 | `community_names()` | `community_names._load` (names in force, hidden; latest approval wins) |
 | `name_tally(key, name)`, `name_tallies()`, `name_vote_of(key, voter)`, `open_flags()` | name votes and review flags |
 | `suggestions(status, limit, oldest_first)`, `pending_suggestions_count()`, `routes()` | moderation page |
+| `description(key)`, `waiting_description(key, account)`, `all_descriptions()`, `pending_descriptions_count()` | the description an opening shows, the account's own that waits, the approvers' lists |
 | `moderation_suggestions(pending, history)`, `open_flag_rows()`, `name_votes_of(voter)`, `names_epoch()` | the moderation page's rows (`views.suggestions`, `flags_context`): suggestions with their address, open flags with their poll and post fields, one voter's votes (`names/votes/`), the epoch of the names in force (the page versions, v1 `invalidate_names`) |
 | `backlogs()`, `backlog_open(backlog, n)`, `subscriptions(user)` | backlog box (the top-up itself is queue state) |
 | `alice_games()` | every `AliceGame` row, for `PeopleState::load` |

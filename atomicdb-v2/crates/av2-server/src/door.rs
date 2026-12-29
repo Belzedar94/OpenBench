@@ -45,8 +45,6 @@ pub enum DoorInput {
     SiteUnexplored(Box<crate::site_door::SiteUnexplored>),
     /// `POST /atomicdb/request-moves/<key>/`.
     SiteMoves(Box<crate::site_door::SiteMoves>),
-    /// A line sweep puts an engine line in the tree.
-    SiteLine(Box<crate::site_door::SiteLine>),
     /// `POST /atomicdb/pv-verify/<key>/`.
     SiteVerify(Box<crate::site_door::SiteVerify>),
     /// `GET /atomicdb/proven-line-end/<key>/` when the walk has a chain to build.
@@ -83,7 +81,6 @@ impl DoorInput {
             DoorInput::SiteRequest(s) => s.req.now,
             DoorInput::SiteUnexplored(s) => s.now,
             DoorInput::SiteMoves(s) => s.now,
-            DoorInput::SiteLine(s) => s.now,
             DoorInput::SiteVerify(s) => s.now,
             DoorInput::SiteProvenLine(s) => s.now,
             DoorInput::SiteSeed(s) => s.now,
@@ -134,7 +131,7 @@ pub struct DoorRequestOut {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DoorOutput {
-    /// `DoorInput::Asker`, `DoorInput::SiteLine`.
+    /// `DoorInput::Asker`.
     Noted,
     Request(DoorRequestOut),
     /// The queue's answer, and the tree half's summary for a COMPLETED one.
@@ -248,7 +245,6 @@ impl PipelineRules {
             DoorInput::SiteRequest(s) => self.site_request(g, s, facts).map(DoorOutput::SiteRequest),
             DoorInput::SiteUnexplored(s) => self.site_unexplored(g, s, facts, calls).map(DoorOutput::SiteUnexplored),
             DoorInput::SiteMoves(s) => self.site_moves(g, s, facts, calls).map(DoorOutput::SiteMoves),
-            DoorInput::SiteLine(s) => self.site_line(g, s, facts, calls).map(|()| DoorOutput::Noted),
             DoorInput::SiteVerify(s) => self.site_verify(g, s, facts, calls).map(DoorOutput::SiteVerify),
             DoorInput::SiteProvenLine(s) => Ok(DoorOutput::SiteProvenLine(self.site_proven_line(g, s, facts, calls))),
             DoorInput::SiteSeed(s) => self.site_seed(g, s, facts, calls).map(DoorOutput::SiteSeed),

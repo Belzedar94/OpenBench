@@ -1353,7 +1353,57 @@ impl BackupHandle {
     pub fn backup(&self, dest: &Path) -> Result<BackupReport> {
         backup(&self.sh, dest)
     }
+
+    /// First half of a backup that copies no graph file: checkpoint, hold the
+    /// log from there on, and write to `dest` the small files that must be of
+    /// this moment.  The caller then reads the files of `graph/` where they
+    /// lie, all but [`HELD_FILES`], in any order and at any speed, and only
+    /// after the last of them calls [`finish_held`](Self::finish_held).  What
+    /// it read is ahead of the checkpoint by some frames, more in one file
+    /// than in another: replaying the log over it gives the store (docs/store.md 1.3).
+    pub fn begin_held(&self, dest: &Path) -> Result<BackupReport> {
+        let t0 = Instant::now();
+        let sh = &self.sh;
+        let (s, gen_s) = pin_and_checkpoint(sh)?;
+        let res = (|| -> Result<BackupReport> {
+            let gd = graph_dir(dest);
+            std::fs::create_dir_all(&gd)?;
+            let maps = sh.maps.load_full();
+            let live = live_lens(&View::new(&maps));
+            let ctl = &maps.m[F_CTL as usize];
+            copy_prefix(&ctl.path, &gd.join(ctl.path.file_name().unwrap()), live[F_CTL as usize].min(ctl.len()))?;
+            checkpoint::write(&gd.join("ckpt"), Ckpt { generation: 1, seq: s, km_gen: gen_s })?;
+            log::sync_dir(&gd)?;
+            let graph_bytes = live.iter().zip(&maps.m).map(|(l, m)| (*l).min(m.len())).sum();
+            Ok(BackupReport { checkpoint_seq: s, graph_bytes, micros: t0.elapsed().as_micros() as u64, ..Default::default() })
+        })();
+        if res.is_err() {
+            self.release_held();
+        }
+        res
+    }
+
+    /// Second half: copy the log from the checkpoint `s` of
+    /// [`begin_held`](Self::begin_held) on, and let go of it.
+    pub fn finish_held(&self, dest: &Path, s: u64) -> Result<BackupReport> {
+        let t0 = Instant::now();
+        let mut rep = BackupReport { checkpoint_seq: s, ..Default::default() };
+        let res = copy_log(&self.sh, dest, s, &mut rep);
+        self.release_held();
+        rep.micros = t0.elapsed().as_micros() as u64;
+        res.map(|()| rep)
+    }
+
+    /// Give up a held backup: the log is free again.
+    pub fn release_held(&self) {
+        *self.sh.pin.lock().unwrap() = None;
+    }
 }
+
+/// The files of `graph/` that a held backup takes from its own directory and
+/// not from the live one: the counters and the checkpoint must not be newer
+/// than the files read after them, and the checksums are of no use to a copy.
+pub const HELD_FILES: [&str; 3] = ["ctl", "ckpt", "manifest"];
 
 fn copy_prefix(src: &Path, dst: &Path, len: u64) -> Result<u64> {
     let mut i = std::fs::File::open(src)?;
@@ -1370,8 +1420,9 @@ fn copy_prefix(src: &Path, dst: &Path, len: u64) -> Result<u64> {
     Ok(len)
 }
 
-fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
-    let t0 = Instant::now();
+/// Hold the log from now on and take a checkpoint: its sequence number and
+/// key-map generation.
+fn pin_and_checkpoint(sh: &Shared) -> Result<(u64, u64)> {
     // Pin the log before the checkpoint: a later checkpoint of the background
     // thread must not release the frames this copy will need (s >= now).
     {
@@ -1379,18 +1430,37 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
         let mut p = sh.pin.lock().unwrap();
         *p = Some(p.map_or(now + 1, |q| q.min(now + 1)));
     }
-    let (s, gen_s) = match sh.checkpoint_covering_now_gen() {
-        Ok(x) => x,
-        Err(e) => {
-            *sh.pin.lock().unwrap() = None;
-            return Err(e);
+    sh.checkpoint_covering_now_gen().inspect_err(|_| *sh.pin.lock().unwrap() = None)
+}
+
+/// Copy to `dest` every log segment that may hold frames after `s`, oldest
+/// first; the segment being written last (a torn tail there is cut on open).
+fn copy_log(sh: &Shared, dest: &Path, s: u64, rep: &mut BackupReport) -> Result<()> {
+    let ld = log_dir(dest);
+    std::fs::create_dir_all(&ld)?;
+    let segs = sh.segs.lock().unwrap().clone();
+    if segs.first().is_none_or(|g| g.first > s + 1) {
+        return Err(StoreError::Corrupt(format!("the log no longer goes back to the checkpoint at {s}")));
+    }
+    for (i, sg) in segs.iter().enumerate() {
+        let next_first = segs.get(i + 1).map(|n| n.first);
+        if next_first.is_some_and(|n| n <= s + 1) {
+            continue;
         }
-    };
+        let len = std::fs::metadata(&sg.path)?.len();
+        rep.log_bytes += copy_prefix(&sg.path, &ld.join(sg.path.file_name().unwrap()), len)?;
+        rep.segments += 1;
+    }
+    log::sync_dir(&ld)?;
+    Ok(())
+}
+
+fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
+    let t0 = Instant::now();
+    let (s, gen_s) = pin_and_checkpoint(sh)?;
     let res = (|| -> Result<BackupReport> {
         let gd = graph_dir(dest);
-        let ld = log_dir(dest);
         std::fs::create_dir_all(&gd)?;
-        std::fs::create_dir_all(&ld)?;
         let mut rep = BackupReport { checkpoint_seq: s, ..Default::default() };
         // Graph files: the live prefix at copy time (what frames after `s`
         // add beyond it is replayed from the log).
@@ -1418,20 +1488,8 @@ fn backup(sh: &Shared, dest: &Path) -> Result<BackupReport> {
             rep.graph_bytes += copy_prefix(&p, &gd.join(arena_name(gen_s)), len)?;
         }
         checkpoint::write(&gd.join("ckpt"), Ckpt { generation: 1, seq: s, km_gen: gen_s })?;
-        // Log: every segment that may hold frames after `s`, oldest first; the
-        // segment being written last (a torn tail there is cut on open).
-        let segs = sh.segs.lock().unwrap().clone();
-        for (i, sg) in segs.iter().enumerate() {
-            let next_first = segs.get(i + 1).map(|n| n.first);
-            if next_first.is_some_and(|n| n <= s + 1) {
-                continue;
-            }
-            let len = std::fs::metadata(&sg.path)?.len();
-            rep.log_bytes += copy_prefix(&sg.path, &ld.join(sg.path.file_name().unwrap()), len)?;
-            rep.segments += 1;
-        }
+        copy_log(sh, dest, s, &mut rep)?;
         log::sync_dir(&gd)?;
-        log::sync_dir(&ld)?;
         rep.micros = t0.elapsed().as_micros() as u64;
         Ok(rep)
     })();

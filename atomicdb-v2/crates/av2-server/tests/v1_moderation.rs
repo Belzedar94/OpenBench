@@ -779,6 +779,85 @@ fn the_owner_activates_and_the_subtree_is_tagged() {
 
 // ------------------------------------------------------------ replay
 
+// ------------------------------------------------------------ descriptions of openings (29-Dec-2026)
+
+impl Fx {
+    fn describe(&mut self, key: &str, text: &str, link: &str, account: &str, ip: &str) -> &'static str {
+        let now = self.now + 1000;
+        self.run(PeopleInput::Describe {
+            now,
+            key: key.into(),
+            text: text.into(),
+            link: link.into(),
+            account: account.into(),
+            ip: ip.into(),
+        })
+        .status
+    }
+
+    fn decide(&mut self, id: u64, action: &str) -> &'static str {
+        let now = self.now + 1000;
+        self.run(PeopleInput::ModerateDescription { now, approver: "boss".into(), id: Some(id), action: action.into() }).status
+    }
+
+    fn shown(&self, key: &str) -> Option<&str> {
+        self.s.names.description(key).map(|d| d.text.as_str())
+    }
+}
+
+/// Only an opening has one, and only what an approver let in shows.
+#[test]
+fn a_description_shows_once_it_is_approved() {
+    let mut f = Fx::new();
+    let (pos, unnamed) = (f.pos.clone(), f.unnamed.clone());
+    assert_eq!(f.describe(&unnamed, "A position nobody named.", "", "", "1.1.1.1"), "unnamed");
+    assert_eq!(f.describe(&"f".repeat(64), "A position not in the tree.", "", "", "1.1.1.1"), "missing");
+    assert_eq!(f.describe(&pos, "too short", "", "", "1.1.1.1"), "invalid");
+    assert_eq!(f.describe(&pos, &"a".repeat(401), "", "", "1.1.1.1"), "invalid");
+    assert_eq!(f.describe(&pos, "The rook lift nobody expects.", "lichess.org/abcd1234", "", "1.1.1.1"), "bad-link");
+    assert!(f.s.names.descriptions.is_empty());
+    // The spaces and line ends are made one space each.
+    assert_eq!(f.describe(&pos, "  The rook lift\n\n nobody expects. ", "https://lichess.org/abcd1234", "", "1.1.1.1"), "ok");
+    assert_eq!(f.s.names.descriptions[&1].text, "The rook lift nobody expects.");
+    assert_eq!(f.shown(&pos), None, "it waits for an approver");
+    assert_eq!(f.decide(1, "remove"), "ignored", "it is not shown yet");
+    assert_eq!(f.decide(1, "approve"), "APPROVED");
+    assert_eq!(f.decide(1, "reject"), "ignored", "already decided");
+    assert_eq!(f.shown(&pos), Some("The rook lift nobody expects."));
+    assert_eq!(f.describe(&pos, "The rook lift nobody expects.", "https://lichess.org/abcd1234", "", "2.2.2.2"), "unchanged");
+
+    // A better one takes its place; taking that one off brings nothing back.
+    assert_eq!(f.describe(&pos, "The rook lift Lesha found.", "", "eve", "3.3.3.3"), "ok");
+    assert_eq!(f.decide(2, "approve"), "APPROVED");
+    assert_eq!(f.shown(&pos), Some("The rook lift Lesha found."));
+    assert_eq!(f.s.names.descriptions[&1].status, "REPLACED");
+    assert_eq!(f.decide(2, "remove"), "REMOVED");
+    assert_eq!(f.shown(&pos), None);
+}
+
+/// The author's own waiting text is replaced; one address cannot fill the
+/// list.
+#[test]
+fn a_waiting_description_is_rewritten_by_its_author_only() {
+    let mut f = Fx::new();
+    let (pos, nf3) = (f.pos.clone(), f.nf3.clone());
+    assert_eq!(f.describe(&pos, "First words of eve.", "", "eve", "1.1.1.1"), "ok");
+    assert_eq!(f.describe(&pos, "Second words of eve.", "", "eve", "9.9.9.9"), "updated", "from another address too");
+    assert_eq!(f.describe(&pos, "Words without an account.", "", "", "9.9.9.9"), "duplicate");
+    assert_eq!(f.describe(&pos, "Words of someone else.", "", "", "2.2.2.2"), "ok");
+    assert_eq!(f.describe(&pos, "Better words of someone else.", "", "", "2.2.2.2"), "updated");
+    let texts: Vec<&str> = f.s.names.descriptions.values().map(|d| d.text.as_str()).collect();
+    assert_eq!(texts, ["Second words of eve.", "Better words of someone else."]);
+    for i in 0..10 {
+        let id = f.s.names.descriptions.keys().next_back().unwrap() + 1;
+        assert_eq!(f.describe(&nf3, &format!("The King Knight Opening, take {i}."), "", "", "4.4.4.4"), "ok");
+        assert_eq!(f.decide(id, "reject"), "REJECTED");
+    }
+    assert_eq!(f.describe(&nf3, "The King Knight Opening, one more.", "", "", "4.4.4.4"), "rate-limited");
+    f.now += 86_400_000;
+    assert_eq!(f.describe(&nf3, "The King Knight Opening, one more.", "", "", "4.4.4.4"), "ok");
+}
+
 /// Every decision above is logged as `Meta` facts: replaying them rebuilds
 /// the writer's state.
 #[test]
@@ -826,6 +905,15 @@ fn the_logged_facts_rebuild_the_state() {
             ip: String::new(),
         },
         PeopleInput::VoteCampaign { now: 15, campaign: 1, token: "v".into(), name: String::new() },
+        PeopleInput::Describe {
+            now: 16,
+            key: pos.clone(),
+            text: "Where the name comes from.".into(),
+            link: String::new(),
+            account: "eve".into(),
+            ip: "1.1.1.1".into(),
+        },
+        PeopleInput::ModerateDescription { now: 17, approver: "boss".into(), id: Some(1), action: "approve".into() },
     ];
     let start = f.s.clone();
     for i in &inputs {
@@ -838,4 +926,5 @@ fn the_logged_facts_rebuild_the_state() {
     }
     assert_eq!(r, f.s);
     assert_eq!(f.s.names.routes[&unnamed], "h2h3");
+    assert_eq!(f.shown(&pos), Some("Where the name comes from."));
 }
