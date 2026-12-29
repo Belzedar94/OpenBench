@@ -1048,9 +1048,14 @@ pub struct Milestone {
     pub key: Option<String>,
 }
 
+/// How many uploaded proofs a page of the list has.
+pub const PROOFS_A_PAGE: usize = 100;
+
 /// One row of the uploaded proofs (seaside_cliff, 23-Dec-2026).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ProofUpload {
+    /// Its event, where the next page of the list goes on.
+    pub id: u64,
     pub ts: i64,
     /// Who sent it; empty for an account with "Discreet requests" on (its
     /// own page has the name).
@@ -1618,8 +1623,9 @@ pub trait SiteRead: Send + Sync {
     fn keeps_requests_private(&self, _user: &str) -> bool {
         false
     }
-    /// The latest proof uploads, newest first: of `user`, or of everybody.
-    fn proofs(&self, _user: Option<&str>) -> Vec<ProofUpload> {
+    /// A page of the proof uploads, newest first: of `user`, or of everybody;
+    /// the latest, or those before the upload `before`.
+    fn proofs(&self, _user: Option<&str>, _before: Option<u64>) -> Vec<ProofUpload> {
         Vec::new()
     }
     /// Every proposed campaign, most voted first.

@@ -1014,8 +1014,6 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
 
 /// v1 `views.MILESTONES_SHOWN`.
 const MILESTONES_SHOWN: usize = 50;
-/// Rows of `proofs/` and `proofs/<user>/`.
-const PROOFS_SHOWN: usize = 50;
 /// v1 `views.HOME_PROPOSED_CAMPAIGNS`.
 const HOME_PROPOSED_CAMPAIGNS: usize = 6;
 
@@ -1040,6 +1038,7 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
         text("reason").to_string()
     };
     ProofUpload {
+        id: e.id,
         ts: e.ts / 1000,
         user: text("account").to_string(),
         key: e.key.clone().or_else(|| Some(text("key").to_string())).filter(|k| !k.is_empty()),
@@ -1822,9 +1821,9 @@ impl SiteRead for StoreSite {
 
     /// Projection (`MetaReader::proof_uploads`), each position labelled from
     /// the graph; a discreet account's name is left out of the shared list.
-    fn proofs(&self, user: Option<&str>) -> Vec<ProofUpload> {
-        let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user)) };
-        let events = m.proof_uploads(user, PROOFS_SHOWN).unwrap_or_default();
+    fn proofs(&self, user: Option<&str>, before: Option<u64>) -> Vec<ProofUpload> {
+        let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user, before)) };
+        let events = m.proof_uploads(user, before, crate::read::PROOFS_A_PAGE).unwrap_or_default();
         let discreet = self.discreet_set();
         self.reader.read(|v| {
             events
@@ -2663,7 +2662,7 @@ pub(crate) mod tests {
         c.execute("INSERT INTO discreet_account (account, since) VALUES ('Bob', 1)", []).unwrap();
         drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
-        let all = site.proofs(None);
+        let all = site.proofs(None, None);
         assert_eq!(
             all.iter().map(|p| (p.ts, p.user.as_str(), p.accepted)).collect::<Vec<_>>(),
             [(3, "eve", false), (2, "", true), (1, "eve", true)]
@@ -2672,13 +2671,17 @@ pub(crate) mod tests {
         assert_eq!(all[1].text, "Correct (White wins, with the tablebases), but the position already had a result that is as good.");
         assert_eq!((all[2].key.as_deref(), all[2].san.as_str()), (Some(nf3.as_str()), "1. Nf3"));
         assert_eq!(all[2].text, "The position closed: White wins, mate in at most 16 moves.");
-        assert_eq!(site.proofs(Some("eve")).len(), 2);
-        assert_eq!(site.proofs(Some("Bob"))[0].user, "Bob");
-        assert!(site.proofs(Some("amy")).is_empty());
+        assert_eq!(site.proofs(Some("eve"), None).len(), 2);
+        assert_eq!(site.proofs(Some("Bob"), None)[0].user, "Bob");
+        assert!(site.proofs(Some("amy"), None).is_empty());
+        // The pages after the first (Moky, 29-Dec-2026).
+        assert_eq!(site.proofs(None, Some(all[0].id)), all[1..]);
+        assert_eq!(site.proofs(Some("eve"), Some(all[0].id)), all[2..]);
+        assert!(site.proofs(None, Some(all[2].id)).is_empty());
         let meta = site.meta.as_ref().unwrap();
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
         assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
-        let page = crate::pages::feeds::proofs(all, None).body;
+        let page = crate::pages::feeds::proofs(all, None, None).body;
         assert!(page.contains("a private account") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
         assert!(page.contains(&format!("href=\"/atomicdb/explore/{nf3}/\"")) && page.contains("not in the tree"), "{page}");
         done((site, reader), s, dir);
@@ -2705,7 +2708,7 @@ pub(crate) mod tests {
         assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
         assert_eq!(file(&open), None);
         assert_eq!(file(&site.root_key()), None);
-        let page = crate::pages::feeds::proofs(site.proofs(None), None).body;
+        let page = crate::pages::feeds::proofs(site.proofs(None, None), None, None).body;
         assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
         done((site, reader), s, dir);
     }

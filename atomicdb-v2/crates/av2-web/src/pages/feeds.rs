@@ -134,8 +134,9 @@ pub fn notifications(n: Notices) -> Page {
 }
 
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
-/// 23-Dec-2026), newest first.
-pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
+/// 23-Dec-2026), newest first; `before`: a page after the first.
+pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>, before: Option<u64>) -> Page {
+    let older = rows.last().filter(|_| rows.len() == crate::read::PROOFS_A_PAGE).map(|p| p.id);
     let user = user.map(str::to_string);
     let title = match &user {
         Some(u) => format!("Proofs from {u}"),
@@ -144,7 +145,7 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
     let heading = title.clone();
     let body = html(move || {
         let list = if rows.is_empty() {
-            view! { <p class="dim">"No proofs yet."</p> }.into_any()
+            view! { <p class="dim">{if before.is_some() { "No older proofs." } else { "No proofs yet." }}</p> }.into_any()
         } else {
             let one = user.is_some();
             let items = rows
@@ -193,9 +194,13 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>) -> Page {
         let all = user.is_some().then(|| view! { " "<a href="/atomicdb/proofs/">"Proofs from everybody"</a> });
         view! {
             <h2 style="margin-top:0">{heading}</h2>
-            <p class="dim">"The latest proof files that people uploaded, and what the server's check said. "
+            <p class="dim">"The proof files that people uploaded, and what the server's check said. "
                 <a href="/atomicdb/docs/method/#upload-proof">"How to upload a proof"</a>{all}</p>
             {list}
+            <p class="proofs-pages">
+                {before.is_some().then(|| view! { <a href="?">"Latest proofs"</a>" " })}
+                {older.map(|id| view! { <a href=format!("?before={id}") rel="next">"Older proofs"</a> })}
+            </p>
         }
     });
     Page { meta: Meta { title: format!("{title} \u{b7} AtomicDB"), ..Default::default() }, main_class: "", body, scripts: vec![] }
