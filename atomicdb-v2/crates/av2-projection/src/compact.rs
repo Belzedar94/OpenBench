@@ -283,6 +283,7 @@ fn compare(c: &Connection, sample: u64) -> Result<u64> {
         return Ok(0);
     };
     let mut st = c.prepare("SELECT id, ts, key, payload FROM src.db_event WHERE id >= ?1 AND +kind = 'NODE_CLOSED' ORDER BY id LIMIT 1")?;
+    let mut as_text = c.prepare("SELECT 1 FROM src.db_event WHERE id = ?1")?;
     let (mut n, mut last) = (0, 0i64);
     for i in 0..sample.max(1) {
         let at = (max as u128 * i as u128 / sample.max(1) as u128) as i64;
@@ -302,8 +303,12 @@ fn compare(c: &Connection, sample: u64) -> Result<u64> {
             None => c.query_row("SELECT 1 FROM main.db_event WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some(),
         };
         // The last closing of the position still says who made it, unless the
-        // position closed again since the projector writes `closing`.
-        let again = new.iter().any(|e| e.id > max as u64);
+        // position closed again since the projector writes `closing`: such a
+        // closing never was a row of text.
+        let mut again = false;
+        for e in new.iter().filter(|e| e.id > id as u64) {
+            again |= !as_text.exists([e.id as i64])?;
+        }
         let old = c
             .query_row("SELECT account, engine_sha, proof, task_id FROM src.closure_provenance WHERE key = ?1", [&key], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?))
