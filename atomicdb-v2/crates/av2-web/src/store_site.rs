@@ -281,6 +281,14 @@ struct Raw {
     line_top: Option<String>,
 }
 
+/// Closed by a provari proof, its own or one above it.
+fn in_provari(c: &av2_model::Core) -> bool {
+    c.closure() == av2_model::Closure::Solve && c.proof() == av2_model::record::Proof::Provari
+}
+
+/// Positions looked at above one for the proof it is part of.
+const PROOF_CLIMB: usize = 4_000;
+
 impl StoreSite {
     /// The open campaign with the most votes in the last seven days.  One
     /// vote is its author's own; the list is most voted first, so a tie goes
@@ -685,6 +693,59 @@ impl StoreSite {
         let id = v.lookup(&k.fingerprint())?;
         // The fingerprint is 96 bits: confirm the hit on the full key.
         (Key::of_canonical_fen(&v.fen(id)?) == k).then_some(id)
+    }
+
+    /// The uploaded proof of a position.
+    fn proof_of(&self, key: &str) -> Option<ProofFile> {
+        let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
+        let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        Some(ProofFile { bytes: number("bytes"), positions: number("positions") })
+    }
+
+    /// The nearest uploaded proof above `id` that goes through it: a proof has
+    /// every reply of the loser and one move of the winner, the best one.
+    fn proof_above(&self, id: PosId) -> Option<ProofAbove> {
+        let keys = self.meta.as_ref()?.accepted_proof_keys().ok()?;
+        let (key, plies) = self.reader.read(|v| {
+            let proved: std::collections::HashSet<PosId> = keys.iter().filter_map(|k| Self::lookup(v, k)).collect();
+            let win = v.core(id).status();
+            let (mut seen, mut level) = (std::collections::HashSet::from([id]), vec![id]);
+            let (mut ps, mut es) = (Vec::new(), Vec::new());
+            let (mut plies, mut looked) = (0, 0);
+            while !level.is_empty() {
+                plies += 1;
+                let mut next = Vec::new();
+                for at in level {
+                    ps.clear();
+                    v.parents(at, &mut ps);
+                    for &p in &ps {
+                        looked += 1;
+                        if looked > PROOF_CLIMB {
+                            return None;
+                        }
+                        let c = v.core(p);
+                        if c.status() != win || !in_provari(&c) || seen.contains(&p) {
+                            continue;
+                        }
+                        if (win == av2_model::Status::BlackWin) == c.black_to_move() {
+                            es.clear();
+                            v.children(p, &mut es);
+                            if !es.iter().any(|e| e.child == at && e.mv == c.best_move) {
+                                continue;
+                            }
+                        }
+                        if proved.contains(&p) {
+                            return Some((Key::of_canonical_fen(&v.fen(p)?).to_hex(), plies));
+                        }
+                        seen.insert(p);
+                        next.push(p);
+                    }
+                }
+                level = next;
+            }
+            None
+        })?;
+        Some(ProofAbove { file: self.proof_of(&key)?, key, plies })
     }
 
     fn read_raw(&self, key: &str, route: &[String]) -> Option<Raw> {
@@ -1454,13 +1515,12 @@ impl SiteRead for StoreSite {
             .and_then(|p| p.read().ok())
             .and_then(|p| av2_proof::campaign::headline_campaign(&p.campaigns).map(|c| c.goal.is_or_node(core.black_to_move())));
         // An accepted proof always leaves its position closed.
-        let proof_file = self.meta.as_ref().filter(|_| closed).and_then(|m| m.accepted_proof(key).ok().flatten()).map(|e| {
-            let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-            ProofFile { bytes: number("bytes"), positions: number("positions") }
-        });
+        let proof_file = if closed { self.proof_of(key) } else { None };
+        let proof_above = if proof_file.is_none() && in_provari(&core) { self.proof_above(raw.id) } else { None };
         Some(ExplorerView {
             entropy_attacker,
             proof_file,
+            proof_above,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),
@@ -2594,6 +2654,36 @@ pub(crate) mod tests {
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None), None).body;
         assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
+        done((site, reader), s, dir);
+    }
+
+    /// math_god, 29-Dec-2026: a position inside a proof finds the one it was
+    /// uploaded for, through the winner's best moves only.
+    #[test]
+    fn a_position_inside_a_proof_finds_it() {
+        use av2_model::{Closure, Status, record::Proof};
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let (nf3, e3) = (kid(&k, "g1f3"), kid(&k, "e2e3"));
+        let mut b = s.batch();
+        for id in [root, nf3, e3] {
+            let mut c = b.core(id);
+            c.set_status(Status::WhiteWin, Closure::Solve, Proof::Provari);
+            b.put_core(id, c).unwrap();
+        }
+        s.commit(b, &[]).unwrap();
+        let (db, c) = meta_db(&dir);
+        let start = key_hex(&reader, root);
+        let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 1_240, "positions": 9});
+        c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (&start, payload.to_string()))
+            .unwrap();
+        drop(c);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let above = |id: PosId| site.explorer(&key_hex(&reader, id), &[]).unwrap().proof_above;
+        assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
+        assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
+        assert_eq!(above(root), None, "it has its own");
         done((site, reader), s, dir);
     }
 
