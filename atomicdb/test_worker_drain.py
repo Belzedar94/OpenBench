@@ -316,7 +316,8 @@ class SlotDrainTests(SimpleTestCase):
     """``_analysis_slot`` with a drain."""
 
     def run_slot(self, leases, search=lambda drain: LINES, begun=False,
-                 adaptive=False, beat=lambda *args: None):
+                 adaptive=False, beat=lambda *args: None, answers=(),
+                 asked=None):
         """``leases``: what each api/lease answers, as functions of the drain
         (the slot then stops after the script runs out)."""
         stop = threading.Event()
@@ -324,6 +325,7 @@ class SlotDrainTests(SimpleTestCase):
         held = worker.HeldLeases()
         log = []
         script = list(leases)
+        answers, asked = list(answers), [] if asked is None else asked
 
         def request_tasks(server, auth, lease_session):
             log.append('lease')
@@ -334,7 +336,11 @@ class SlotDrainTests(SimpleTestCase):
 
         def submit(server, payload, task_id):
             log.append(('submit', task_id))
-            return _Response(200, {'ok': True, 'summary': 'stored'})
+            asked.append(payload.get('next'))
+            body = {'ok': True, 'summary': 'stored'}
+            if answers:
+                body.update(answers.pop(0)(drain))
+            return _Response(200, body)
 
         def release(server, auth, leases):
             log.append(('release', [lease['task_id'] for lease in leases]))
@@ -406,6 +412,47 @@ class SlotDrainTests(SimpleTestCase):
 
         self.assertEqual(log[:4], ['lease', 'search', ('submit', 9), 'lease'])
         self.assertIn('[0] keeps running', out)
+
+    def test_the_next_task_comes_with_the_answer_to_a_submit(self):
+        asked = []
+        log, held, _, _ = self.run_slot(
+            [lambda drain: [_task()]], asked=asked,
+            answers=[lambda drain: {'tasks': [_task(10)]},
+                     lambda drain: {'tasks': []}])
+
+        # The second search starts without a lease request; "no work" and an
+        # answer without tasks both go back to asking.
+        self.assertEqual(log, ['lease', 'search', ('submit', 9), 'search',
+                               ('submit', 10), 'lease', 'close'])
+        self.assertEqual(asked, ['1', '1'])
+        self.assertEqual(held.snapshot(), [])
+
+    def test_a_task_that_came_as_the_job_ends_goes_back(self):
+        beats = []
+
+        def answer(drain):
+            beats[0][5].asked(True)      # stopped while the submit ran
+            return {'tasks': [_task(10)]}
+
+        log, held, _, _ = self.run_slot(
+            [lambda drain: [_task()]], answers=[answer],
+            beat=lambda *args: beats.append(args))
+
+        self.assertEqual(log, ['lease', 'search', ('submit', 9),
+                               ('release', [10]), 'close'])
+        self.assertEqual(held.snapshot(), [])
+
+    def test_a_job_told_to_stop_asks_for_nothing_more(self):
+        beats, asked = [], []
+
+        def search(drain):
+            beats[0][5].asked(True)
+            return LINES
+
+        self.run_slot([lambda drain: [_task()]], search=search, asked=asked,
+                      beat=lambda *args: beats.append(args))
+
+        self.assertEqual(asked, [None])
 
     def test_a_drained_slot_takes_no_task(self):
         log, held, stop, out = self.run_slot([lambda drain: [_task()]],

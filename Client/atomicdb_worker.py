@@ -77,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122901
+ATOMICDB_WORKER_BUILD = 2026122902
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1601,6 +1601,12 @@ def _exit_now(code, exit_process=os._exit):
 # against 128M spent, audit of 11-Nov-2026, section 2.7).
 MATE_STOP_MOVES = 250
 
+# After the quick look, more nodes for Black's replies that look lost (Max,
+# 29-Dec-2026): so many nodes when the look before it gave White at least so
+# many centipawns, or a mate without all its moves.  On 226 searches of that day
+# this closed 1.25 replies more a search, for 3.8M nodes a search.
+SECOND_LOOKS = ((100_000, 400), (1_000_000, 500))
+
 
 def improve_search(task):
     """The extra ``analyse`` arguments of a leased task.
@@ -1743,6 +1749,27 @@ def check_engine_identity(path, timeout=60):
     return engine_identity_problem(output)
 
 
+def sister_positions(a, b):
+    """True for two replies of one position: the same side to move, and boards
+    that differ in at most four squares, all of them with pieces of one side,
+    as two moves of that side without a capture leave them.  False for the same
+    position twice, and for a position two plies further down the same line:
+    there the old table saves nothing (29-Dec-2026, 171 steps of sweeps)."""
+    def squares(board):
+        return ''.join('.' * int(c) if c.isdigit() else c
+                       for c in board if c != '/')
+    a, b = a.split(), b.split()
+    if a[1:2] != b[1:2]:
+        return False
+    x, y = squares(a[0]), squares(b[0])
+    if len(x) != len(y):
+        return False
+    changed = [p + q for p, q in zip(x, y) if p != q]
+    pieces = ''.join(changed).replace('.', '')
+    return (0 < len(changed) <= 4
+            and (pieces.isupper() or pieces.islower()))
+
+
 def _engine_alive(engine):
     """False once ``engine``'s process has exited; True while it runs, and
     for an engine without a process to ask (a stand-in)."""
@@ -1764,6 +1791,7 @@ class Engine:
     _stop_requested = False
     _searching = False
     _budget = 0
+    _last_fen = None
     trail = ()
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
@@ -1819,10 +1847,12 @@ class Engine:
                 mate=MATE_STOP_MOVES):
         """Devuelve lines=[{'move','eval_cp','mate','pv','raw'}] White-POV.
 
-        Every task starts from a cleared engine (``ucinewgame``, then
-        ``isready`` so the clearing is over before the search starts): a hash
-        table still warm from another position changes scores and move order,
-        and a result nobody can reproduce cannot be audited.
+        A task starts from a cleared engine (``ucinewgame``, then ``isready``
+        so the clearing is over before the search starts): a hash table still
+        warm from another position changes scores and move order.  The one
+        exception is a reply of the same position as the task before
+        (``sister_positions``): it keeps the table, which saves about 12% of
+        the time and lost no mate in the tests (jean_heibig, 28-Dec-2026).
 
         The search stops at the first mate (``mate``; 0 or None searches the
         whole budget) and only the exact lines of the last group the engine
@@ -1835,7 +1865,9 @@ class Engine:
         self.last_nodes = 0
         self.trail = []
         self._budget = nodes
-        self._send('ucinewgame')
+        if self._last_fen is None or not sister_positions(self._last_fen, fen):
+            self._send('ucinewgame')
+        self._last_fen = fen
         self._send(f'setoption name MultiPV value {multipv}')
         self._send('isready')
         if not self._wait('readyok'):
@@ -1882,10 +1914,12 @@ class Engine:
         line for each reply that is a mate and whose moves run to the end of
         the game, so that the server can check it.  The table stays warm: a
         line that does not check is worth nothing, so nothing depends on it.
+        Black's replies that look lost get more nodes (``SECOND_LOOKS``).
 
         What ``analyse`` left (``last_nodes``, ``trail``) stays as it is.
         ``look_evals`` keeps ``[move, 'cp' or 'mate', value]`` of every reply
-        looked at, from White's side: for measurements, never a result."""
+        looked at with ``nodes``, from White's side: for measurements, never
+        a result."""
         kept = self.last_nodes, self.trail, self._budget
         looked, found = 0, []
         self.look_evals = []
@@ -1895,25 +1929,34 @@ class Engine:
             for move in moves or self.legal_moves(fen):
                 if move in skip:
                     continue
-                self._send(f'position fen {fen} moves {move}')
-                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
-                                 fen.split()[1] != 'w')
+                white = fen.split()[1] == 'w'
+                line, whole = None, False
+                for budget, least in ((nodes, None), *SECOND_LOOKS):
+                    if least is not None and (
+                            whole or white or line is None
+                            or line['eval_cp'] < least):
+                        break
+                    self._send(f'position fen {fen} moves {move}')
+                    lines = self._go(
+                        f'go nodes {budget} mate {MATE_STOP_MOVES}', not white)
+                    if self._stop_requested:
+                        break
+                    line = lines[0] if lines else None
+                    if line is not None and least is None:
+                        self.look_evals.append(
+                            [move, 'mate', line['mate']] if line['mate']
+                            else [move, 'cp', line['eval_cp']])
+                    # Moves to the mate of the side that wins, counted from
+                    # ``fen``; the last ply is the winner's.
+                    whole = bool(line and line['mate']) and (
+                        1 + len(line['pv']) == 2 * abs(line['mate'])
+                        + ((line['mate'] > 0) == white))
                 if self._stop_requested:
                     break
                 looked += 1
-                line = lines[0] if lines else None
-                if line is not None:
-                    self.look_evals.append(
-                        [move, 'mate', line['mate']] if line['mate']
-                        else [move, 'cp', line['eval_cp']])
-                if line is None or not line['mate']:
+                if not whole:
                     continue
                 pv = [move] + line['pv']
-                # Moves to the mate of the side that wins, counted from
-                # ``fen``; the last ply is the winner's.
-                wins = (line['mate'] > 0) == (fen.split()[1] == 'w')
-                if len(pv) != 2 * abs(line['mate']) + (1 if wins else 0):
-                    continue
                 mate = (len(pv) + 1) // 2
                 sign = 1 if line['mate'] > 0 else -1
                 found.append({'move': move, 'pv': pv, 'mate': sign * mate,
@@ -3607,6 +3650,16 @@ class SessionStats:
 SESSION = SessionStats()
 
 
+def _next_tasks(body):
+    """The next lease, when the answer to a submit brings it (``next=1``):
+    a list, empty when the server has no work; None when it says nothing."""
+    tasks = body.get('tasks') if isinstance(body, dict) else None
+    if not isinstance(tasks, list) or not all(
+            isinstance(task, dict) and 'id' in task for task in tasks):
+        return None
+    return tasks
+
+
 def _reply_body(response):
     """The JSON body of a server reply, or None when it has none."""
     try:
@@ -3754,9 +3807,14 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     # rotate only after a valid 2xx payload or a definitive 4xx rejection.
     lease_session = secrets.token_urlsafe(24)
     lease_failures = 0
+    # The lease that came with the answer to the last submit (celierra,
+    # 29-Dec-2026): one trip to the server between two searches, not two.
+    upcoming = []
 
     while not stop.is_set():
         if drain is not None and drain.leaves():
+            for unstarted in upcoming:
+                _hand_back(a.S, auth, machine, unstarted, held, slot)
             drain.finished(slot)
             break
         # Only one slot drives the self-update, and it does so between batches
@@ -3769,6 +3827,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             if _install_worker_update(a.S):
                 eng.close()
                 _hand_over_for_restart(a.S, auth, held, slot)
+                upcoming = []
                 if not _restart_updated_worker():
                     if held is not None:
                         held.handing_over.clear()
@@ -3798,11 +3857,13 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 continue            # stopped or draining: the loop says which
         if held is not None and held.handing_over.is_set():
             # An update is restarting the worker: a lease taken now would be
-            # left behind (Â§ _hand_over_for_restart).
+            # left behind (Â§ _hand_over_for_restart), and what came with the
+            # last submit went back with the rest.
+            upcoming = []
             _idle_wait(stop, drain, 1)
             continue
         try:
-            tasks = _request_tasks(a.S, auth, lease_session)
+            tasks, upcoming = (upcoming or _request_tasks(a.S, auth, lease_session)), []
         except LeaseRequestError as e:
             if not e.ambiguous:
                 lease_session = secrets.token_urlsafe(24)
@@ -3992,6 +4053,15 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 except Exception as e:
                     print(f'{prefix}quick look not finished: '
                           f'{ascii_text(e)}', flush=True)
+            # The next task may come with the answer, unless something else
+            # is due between two searches.
+            ask_next = (index == len(tasks) - 1 and not a.once
+                        and not stop.is_set()
+                        and (drain is None or not drain.is_set())
+                        and (held is None or not held.handing_over.is_set())
+                        and pending_offer() is None
+                        and not (owns_updates and not a.no_auto_update
+                                 and time.monotonic() >= next_update_check))
             try:
                 rr = _submit_until_definitive(a.S, {
                     **auth, **provenance,
@@ -4011,10 +4081,20 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                         'look_evals': json.dumps(eng.look_evals,
                                                  separators=(',', ':'))}
                        if looked else {}),
+                    **({'next': '1', 'lease_session': lease_session,
+                        'age': _age_seconds()} if ask_next else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])
                 body = _reply_body(rr)
+                came = _next_tasks(body) if ask_next else None
+                if came is not None:
+                    # That lease request was answered; without an answer the
+                    # next one goes with the same nonce.
+                    upcoming = came
+                    lease_session = secrets.token_urlsafe(24)
+                    if held is not None and came:
+                        held.hold('analysis', machine, came)
                 s = (body.get('summary', body) if isinstance(body, dict)
                      else f'HTTP {rr.status_code}: {rr.text[:200]}')
                 outcome = describe_submit_reply(rr.status_code, body)
