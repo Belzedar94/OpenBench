@@ -1975,7 +1975,7 @@ mod tests {
         let site = Arc::new(FixtureSite::load().unwrap());
         let st = state(site, Arc::new(NoSessions), FsPath::new("does-not-exist"), "https://example.org");
         let body =
-            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the map</a></p>".to_string();
+            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the home page</a></p>".to_string();
         let html = shell_page(&st, "AtomicDB", body.clone(), None, "/atomicdb/fen/");
         assert!(html.starts_with("<!DOCTYPE html>") || html.starts_with("<!doctype html>"), "{}", &html[..80.min(html.len())]);
         assert!(html.contains(&body) && html.contains("<title>AtomicDB"));
