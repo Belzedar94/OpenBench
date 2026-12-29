@@ -56,14 +56,16 @@ impl Default for DtmOpts<'_> {
     }
 }
 
-/// The distance is the one of the mate length tables (`config::table_lengths`).
+/// The distance is the one of the mate length tables
+/// (`config::table_length_men`).
 fn from_table(g: &dyn GraphRead, id: PosId, core: &Core) -> bool {
-    crate::config::table_lengths()
+    let most = crate::config::table_length_men();
+    most > 0
         && core.closure() == Closure::Tb
         && core.mate().is_some()
         && g.fen(id).is_some_and(|f| {
             let men = f.bytes().take_while(|c| *c != b' ').filter(u8::is_ascii_alphabetic).count();
-            men <= crate::config::TABLE_LENGTH_MEN
+            men <= most
         })
 }
 

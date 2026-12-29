@@ -13,7 +13,7 @@
 //! The 50-move rule counts as in Syzygy: a win reaches its next capture or
 //! pawn move within 100 plies.
 
-use crate::dtm::{B, K, Man, N, Next, P, Pos, Q, R, reach, squares};
+use crate::men::{B, K, Man, N, Next, P, Pos, Q, R, reach, squares};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

@@ -21,9 +21,10 @@
 //! Probing is thread-safe: a `Tablebases` is `Sync` and every probe builds its
 //! own position.
 
-pub mod dtm;
 pub mod endings;
+pub mod men;
 pub mod sure;
+pub mod varibases;
 
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;
