@@ -75,6 +75,10 @@
 //! when one of them, or all, fall (`gain`, `all`: the reply and all that
 //! follows from it by the moves alone).
 //!
+//! With `--never` (Max, 29-Dec-2026) the whole tree, once: the last open reply
+//! of such a position, where the page shows it at `--least` cp or more and
+//! nobody searched it, `key eval gain` a line, each position once.
+//!
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
 //!
@@ -680,6 +684,46 @@ fn last(v: &View<'_>, a: &Args) {
     );
 }
 
+/// The only reply of `id` that is still open, when no other one saves Black.
+fn last_open(v: &dyn GraphRead, id: PosId) -> Option<PosId> {
+    let c = v.core(id);
+    if !c.is_open() || !c.black_to_move() || !c.expanded() {
+        return None;
+    }
+    let mut kids = Vec::new();
+    v.children(id, &mut kids);
+    let mut left = None;
+    for k in kids.iter().map(|e| e.child).filter(|k| k.0 < v.len()) {
+        match v.core(k).status() {
+            Status::WhiteWin => {}
+            Status::Unknown if left.is_none_or(|l| l == k) => left = Some(k),
+            _ => return None,
+        }
+    }
+    left
+}
+
+/// `--never`.
+fn never(v: &View<'_>, least: i32) {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let (mut one, mut high, mut seen) = (0u64, 0u64, HashSet::new());
+    for i in 0..v.len() {
+        let Some(k) = last_open(v, PosId(i)) else { continue };
+        one += 1;
+        let Some(e) = shown(v, k).filter(|e| *e >= least) else { continue };
+        high += 1;
+        if v.ext(k).is_some_and(|x| x.visits > 0) || !seen.insert(k) {
+            continue;
+        }
+        if let Some(fen) = v.fen(k) {
+            let _ = writeln!(out, "{} {e} {}", Key::of_canonical_fen(&fen).to_hex(), gain(v, &[k]));
+        }
+    }
+    let _ = out.flush();
+    eprintln!("{}", json!({"tree": v.len(), "one_left": one, "one_left_high": high, "never_searched": seen.len()}));
+}
+
 /// `--under`: from the open positions that the tables decide, up while the
 /// answer follows by the moves alone, then all that hangs below.
 fn under(v: &View<'_>, list: Option<&str>) {
@@ -869,6 +913,9 @@ fn main() {
     }
     if a.flag("pawns") {
         return pawns(&v);
+    }
+    if a.flag("never") {
+        return never(&v, a.get("least").and_then(|n| n.parse().ok()).unwrap_or(700));
     }
     if a.flag("last") {
         return last(&v, &a);
@@ -1090,6 +1137,24 @@ mod tests {
         let open = f.named("open", false);
         f.edge(a, "d7d6", open);
         assert!(size(&f.g, top, 100).is_none(), "a reply that is not won");
+    }
+
+    #[test]
+    fn the_last_reply_that_is_open() {
+        let mut f = Fixture::new();
+        let top = f.named("top", true);
+        let (a, b, c) = (f.named("a", false), f.named("b", false), f.named("c", false));
+        f.closed(a, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(3), None, "");
+        for (m, k) in [("a7a6", a), ("b7b6", b), ("c7c6", b)] {
+            f.edge(top, m, k);
+        }
+        assert_eq!(last_open(&f.g, top), None, "not expanded yet");
+        f.set(top, |r| r.set_flag(F_EXPANDED, true));
+        assert_eq!(last_open(&f.g, top), Some(b), "two moves to the same position are one reply");
+        f.edge(top, "d7d6", c);
+        assert_eq!(last_open(&f.g, top), None, "two are open");
+        f.closed(c, Status::Draw, Closure::Terminal, Proof::None, None, None, "");
+        assert_eq!(last_open(&f.g, top), None, "a draw saves Black");
     }
 
     #[test]
