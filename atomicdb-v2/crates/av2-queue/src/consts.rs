@@ -82,6 +82,11 @@ pub const SOLVE_LEASE_MINUTES: Ms = 20 * MINUTE;
 pub const STARVED_AFTER: Ms = 24 * HOUR;
 /// `live_request.SERVED_WINDOW` (Q-2.19).
 pub const SERVED_WINDOW: Ms = HOUR;
+/// A withdrawn request can be put back this long (Q-6.21), then it leaves
+/// memory.
+pub const KEEP_CANCELLED: Ms = 7 * DAY;
+/// Old rows that one `Input::Tick` asks the graph about, and drops, at most.
+pub const PRUNE_STEP: usize = 5_000;
 /// `lanes.CONTRIBUTOR_WINDOW_DAYS` (Q-5.1).
 pub const CONTRIBUTOR_WINDOW: Ms = 7 * DAY;
 /// `views.REQUEST_QUEUE_MAX` (Q-5.10).

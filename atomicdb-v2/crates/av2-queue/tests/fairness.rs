@@ -105,6 +105,23 @@ fn a_search_on_an_own_machine_takes_no_turn_on_the_others() {
     assert_eq!(who, ["a", "b", "a", "b", "a", "b"]);
     assert_eq!(served, waiting);
 }
+
+/// The account that holds the search decides, not the name of the machine:
+/// two accounts may give their machines the same name.
+#[test]
+fn a_search_on_a_machine_of_the_same_name_takes_a_turn() {
+    let mut h = H::new();
+    h.ping("a", "pc");
+    let first = h.user("a", B128);
+    assert_eq!(h.lease("w", "pc"), Some(first));
+    let (a, b) = (h.user("a", B128), h.user("b", B128));
+    assert_eq!(h.serve("w", 2), [b, a], "`a` has one running on the machine of `w`");
+    // Delivered by `w`: still the search that `a` got last.
+    h.complete(first);
+    let (a, b) = (h.user("a", B128), h.user("b", B128));
+    assert_eq!(h.serve("w", 2).len(), 2);
+    assert!(h.t(a).state == TState::Leased && h.t(b).state == TState::Leased);
+}
 /// test_lanes.py::AccountShareTests::test_equal_accounts_alternate / test_every_account_advances_at_the_same_rate
 #[test]
 fn equal_accounts_alternate() {
