@@ -100,7 +100,7 @@ fn main() {
     }
     let sure = make(false);
     let list = arg("--positions");
-    if arg("--only").as_deref() == Some("sure") || list.is_none() && !sure.blind {
+    if arg("--only").as_deref() == Some("sure") || list.is_none() && !sure.blind && dir.is_none() {
         return;
     }
     let could = make(true);

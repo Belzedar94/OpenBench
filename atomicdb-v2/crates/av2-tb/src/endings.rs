@@ -321,9 +321,16 @@ impl Endings {
     /// `None`: no position.
     pub fn look(&self, fen: &str) -> Option<Look> {
         let (men, rest) = fen.split_once(' ')?;
-        // A king is gone: the game is over.
-        if men.contains('k') != men.contains('K') {
-            return Some(Look { now: if men.contains('K') { Say::Wins } else { Say::No }, men: Vec::new(), play: Vec::new() });
+        // A king is gone, or everything but the kings: the game is over.
+        let left: Vec<char> = men.chars().filter(char::is_ascii_alphabetic).collect();
+        let over = match (left.contains(&'K'), left.contains(&'k')) {
+            (true, true) if left.len() == 2 => Some(Say::No),
+            (true, false) => Some(Say::Wins),
+            (false, true) => Some(Say::No),
+            _ => None,
+        };
+        if let Some(now) = over {
+            return Some(Look { now, men: Vec::new(), play: Vec::new() });
         }
         let side = rest.split(' ').next()?;
         let mut look = self.around(&Pos::read(&format!("{men} {side} - -"))?);
@@ -444,6 +451,12 @@ mod tests {
         let takes = end.play.iter().find(|m| (m.from, m.to) == (3, 59)).unwrap();
         assert_eq!((takes.say, takes.san.as_str()), (Say::Wins, "Qxd8#"), "{}", takes.fen);
         assert_eq!(all.look(&takes.fen).unwrap(), Look { now: Say::Wins, men: vec![], play: vec![] });
+
+        // The last two men explode: only the kings are left.
+        let end = all.look("k2q4/8/8/8/8/8/8/3Q2K1 w - - 0 1").unwrap();
+        let takes = end.play.iter().find(|m| (m.from, m.to) == (3, 59)).unwrap();
+        assert_eq!(takes.say, Say::No, "{}", takes.fen);
+        assert_eq!(all.look(&takes.fen).unwrap(), Look { now: Say::No, men: vec![], play: vec![] });
 
         let first = all.example(e).unwrap();
         assert_eq!(all.look(&first).unwrap().now, Say::Wins, "{first}");
