@@ -460,6 +460,24 @@ fn withdraw_and_undo() {
     assert_eq!(h.status(Input::Withdraw { now: h.now, account: "a".into(), task: r }), "not-yours");
 }
 
+/// A line sweep takes back only what is still in the background when the
+/// queue applies it: a request made by hand since then stays.
+#[test]
+fn a_sweep_takes_back_only_the_background() {
+    let mut h = H::new();
+    let (p, q) = (h.pos(), h.pos());
+    for pos in [p, q] {
+        h.request("a", pos, |r| r.background = true);
+    }
+    let (mine, by_hand) = (live(&h, p).id, live(&h, q).id);
+    assert!(h.t(mine).background && h.t(by_hand).background);
+    h.request("a", q, |_| {});
+    let take = |h: &mut H, account: &str, task| h.status(Input::TakeBack { now: h.now, account: account.into(), task });
+    assert_eq!(take(&mut h, "b", mine), "not-yours");
+    assert_eq!((take(&mut h, "a", mine).as_str(), h.t(mine).state), ("cancelled", TState::Cancelled));
+    assert_eq!((take(&mut h, "a", by_hand).as_str(), h.t(by_hand).state), ("by-hand", TState::Pending));
+}
+
 /// test_queue_control.py::WithdrawCostsNothingTests::test_asking_again_does_not_inherit_the_withdrawn_rung
 /// ::test_a_deeper_rung_can_still_be_picked_on_the_way_back
 /// Move to front clicked on the website lifts a script request above the

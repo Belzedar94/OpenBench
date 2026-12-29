@@ -596,13 +596,12 @@ impl Sweeper {
         let _turn = hold(&self.turn);
         let s = hold(&self.sweeps).all.get(&id).filter(|x| x.account == account).cloned()?;
         let waits = self.waiting(&s);
-        let r = match self.withdraw(account, waits.iter().map(|w| w.1).collect()) {
-            Ok(r) => r,
+        let gone = match self.withdraw(&waits, |now, task| Input::Withdraw { now, account: account.to_string(), task }) {
+            Ok(g) => g,
             Err(e) => return Some(Err(e)),
         };
-        // Cut short: the rest still waits, and the button is still there.
-        if r.error.is_none() {
-            let gone: HashSet<u64> = waits.iter().map(|w| w.0).collect();
+        // The rest still waits, and the button is still there; or it runs.
+        if !gone.is_empty() {
             let mut all = hold(&self.sweeps);
             if let Some(x) = all.all.get_mut(&id) {
                 x.open.retain(|p| !gone.contains(p));
@@ -611,26 +610,39 @@ impl Sweeper {
                 }
             }
         }
-        Some(Ok(r.withdrawn + r.handed))
+        Some(Ok(gone.len() as u64))
     }
 
-    /// Takes these requests of the account out of the queue.
-    fn withdraw(&self, account: &str, tasks: Vec<u64>) -> Result<crate::queue_clear::ClearReport, String> {
-        crate::queue_clear::batch(
-            account,
-            &tasks,
-            false,
-            || self.now(),
-            |inputs| {
-                let sent: Vec<_> = inputs.into_iter().map(|i| self.svc.submit(PipelineInput::Queue(Box::new(i)))).collect();
-                sent.into_iter()
-                    .map(|rx| match rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?.output {
-                        PipelineOutput::Queue(o) => Ok(o),
-                        other => Err(format!("unexpected writer output {other:?}")),
-                    })
-                    .collect()
-            },
-        )
+    /// Takes requests (position, task) out of the queue with `input`: the
+    /// positions that went.  One that a worker took since the copy was made
+    /// stays the sweep's.  `Err` only when nothing went.
+    fn withdraw(&self, tasks: &[(u64, u64)], input: impl Fn(Ms, u64) -> Input) -> Result<HashSet<u64>, String> {
+        let mut gone = HashSet::new();
+        for some in tasks.chunks(crate::queue_clear::BATCH_CHUNK) {
+            let now = self.now();
+            let sent: Vec<_> = some.iter().map(|w| (w.0, self.svc.submit(PipelineInput::Queue(Box::new(input(now, w.1)))))).collect();
+            let mut failed = None;
+            for (pos, rx) in sent {
+                match rx.recv().map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())).map(|r| r.output) {
+                    Ok(PipelineOutput::Queue(Output::Status { status })) => {
+                        if matches!(status.as_str(), "cancelled" | "handed-over") {
+                            gone.insert(pos);
+                        }
+                    }
+                    Ok(other) => failed = Some(format!("unexpected writer output {other:?}")),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            match failed {
+                Some(e) if gone.is_empty() => return Err(e),
+                Some(e) => {
+                    eprintln!("av2-server: line sweep: {e}");
+                    break;
+                }
+                None => {}
+            }
+        }
+        Ok(gone)
     }
 
     /// Takes back what the sweep has in the queue and would not ask for now:
@@ -648,14 +660,12 @@ impl Sweeper {
         if gone.is_empty() {
             return Ok(0);
         }
-        let r = self.withdraw(&s.account, gone.iter().map(|g| g.1).collect())?;
-        if let Some(e) = r.error {
-            return Err(e);
+        let gone = self.withdraw(&gone, |now, task| Input::TakeBack { now, account: s.account.clone(), task })?;
+        if !gone.is_empty() {
+            s.open.retain(|p| !gone.contains(p));
+            s.dropped += gone.len();
+            s.moved = now;
         }
-        let gone: HashSet<u64> = gone.into_iter().map(|g| g.0).collect();
-        s.open.retain(|p| !gone.contains(p));
-        s.dropped += gone.len();
-        s.moved = now;
         Ok(gone.len())
     }
 
