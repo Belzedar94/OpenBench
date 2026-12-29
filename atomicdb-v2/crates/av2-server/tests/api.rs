@@ -929,8 +929,8 @@ fn fens_that_crashed_the_library_are_refused_at_every_door() {
 /// runs the newest net, and comes back with that search's result.
 #[test]
 fn a_big_search_brings_a_block_of_quick_looks() {
-    const NEW: &str = "c59c0bebe8a2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const OLD: &str = "e273e31ff99daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // The first letters say which engine it is (`av2_model::nets`).
+    let [newest, older] = ["c59c0bebe8a2", "e273e31ff99d"].map(|s| format!("{s:0<64}"));
     let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     let mut blocks = None;
     let s = server_with(false, |st, dir| {
@@ -971,9 +971,9 @@ fn a_big_search_brings_a_block_of_quick_looks() {
         assert_eq!(r.status, 200, "{}", r.text());
         serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()["tasks"][0].clone()
     };
-    let old = lease(&mut t, "old-net", OLD);
+    let old = lease(&mut t, "old-net", &older);
     assert!(old["id"].is_u64() && old.get("looks").is_none(), "an old net's evals are of no use: {old}");
-    let task = lease(&mut t, "new-net", NEW);
+    let task = lease(&mut t, "new-net", &newest);
     assert_eq!(task["looks"], serde_json::json!({ "block": 1, "nodes": 10_000, "fens": [e5] }), "{task}");
     let line = serde_json::json!([{ "move": "e7e6", "eval_cp": 20, "mate": null, "pv": ["e7e6"], "raw": "info depth 20" }]);
     let line = if task["fen"] == start { line.to_string().replace("e7e6", "e2e4") } else { line.to_string() };
@@ -986,7 +986,7 @@ fn a_big_search_brings_a_block_of_quick_looks() {
         ("lease_token".into(), task["lease_token"].as_str().unwrap().into()),
         ("lines".into(), line),
         ("nodes".into(), "64000000".into()),
-        ("engine_sha".into(), NEW.into()),
+        ("engine_sha".into(), newest),
         ("looks".into(), r#"{"block": 1, "seen": [77]}"#.into()),
     ];
     let r = t.send(&Request::post("/atomicdb/api/submit", form)).unwrap();
