@@ -1011,6 +1011,12 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
         ("batch", _) => format!("{many} analyses are ready"),
+        ("sweep", "solved") => "Sweep done, the position is solved".into(),
+        ("sweep", state) => {
+            let solved = crate::format::thousands(n.after.unwrap_or(0).max(0) as u64);
+            let head = if state == "cap" { "Sweep used all its requests" } else { "Sweep done" };
+            format!("{head}: {many} search{}, {solved} solved", if n.count == 1 { "" } else { "es" })
+        }
         ("workers", name) if !name.is_empty() => format!("Your workers on {name} stopped"),
         ("workers", _) => format!("Your workers on {many} computers stopped"),
         _ => "Ready".into(),
@@ -3391,6 +3397,17 @@ pub(crate) mod tests {
 
     /// A name decision moves the version of the pages that show names (v1
     /// `invalidate_names`): explorer, home, roots; not the workers page.
+    #[test]
+    fn a_sweep_notice_says_how_it_ended() {
+        let of = |state: &str, count, solved| {
+            let (kind, status) = ("sweep".into(), state.into());
+            notice_text(&av2_projection::query::Notice { kind, status, count, after: Some(solved), ..Default::default() })
+        };
+        assert_eq!(of("finished", 1480, 163), "Sweep done: 1,480 searches, 163 solved");
+        assert_eq!(of("cap", 1, 0), "Sweep used all its requests: 1 search, 0 solved");
+        assert_eq!(of("solved", 12, 3), "Sweep done, the position is solved");
+    }
+
     #[test]
     fn the_names_epoch_moves_the_name_pages() {
         use std::sync::atomic::{AtomicU64, Ordering};

@@ -959,6 +959,31 @@ impl Projector {
         Ok(())
     }
 
+    /// `MetaOp::SweepEnded`: a sweep is a batch of requests, so it follows
+    /// that setting.  A sweep that goes on and ends again keeps one unread
+    /// notice.  `count` holds the searches and `after` the solved ones.
+    fn sweep_ended(&mut self, account: &str, (key, route, state): (&str, &str, &str), searches: u32, solved: u32) -> Result<()> {
+        let c = &self.conn;
+        if !crate::query::notice_prefs_of(c, account)?.batch {
+            return Ok(());
+        }
+        let row = params![account, key, route, state, searches, solved, self.clock];
+        let again = c
+            .prepare_cached(
+                "UPDATE news SET route = ?3, status = ?4, count = ?5, after = ?6, created = ?7
+                 WHERE username = ?1 AND kind = 'sweep' AND key = ?2 AND seen = 0",
+            )?
+            .execute(row)?;
+        if again == 0 {
+            c.prepare_cached(
+                "INSERT INTO news(username, kind, key, route, status, count, after, created) VALUES (?1, 'sweep', ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?
+            .execute(row)?;
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
     /// `MetaOp::FollowNews`: tells each account that follows the position, if
     /// it changed enough for it.  A line has one unread notice, which follows
     /// the value (and goes away if the value comes back); an account whose
@@ -1319,6 +1344,9 @@ impl Projector {
                 c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
             }
             MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
+            MetaOp::SweepEnded { account, key, route, state, searches, solved } => {
+                self.sweep_ended(&account, (&key, &route, &state), searches, solved)?
+            }
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",

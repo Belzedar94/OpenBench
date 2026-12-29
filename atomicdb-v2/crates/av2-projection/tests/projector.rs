@@ -294,6 +294,48 @@ fn the_bell_tells_what_happens_to_a_followed_line() {
     assert_eq!(rows(&p).len(), 3);
 }
 
+/// Max, 28-Dec-2026: the bell says when a sweep ended.  One that goes on and
+/// ends again keeps its unread notice.
+#[test]
+fn the_bell_tells_that_a_sweep_ended() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let ended = |who: &str, k: u64, state: &str, searches: u32, solved: u32| MetaOp::SweepEnded {
+        account: who.into(),
+        key: key(k),
+        route: "g1f3".into(),
+        state: state.into(),
+        searches,
+        solved,
+    };
+    let off = MetaOp::NoticePref {
+        account: "dan".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 100,
+        batch: false,
+        single: false,
+        workers: true,
+        mate_min: 0,
+    };
+    type Row = (String, String, String, i64, i64);
+    let rows = |p: &Projector| -> Vec<Row> {
+        let mut st = p.conn().prepare("SELECT username, key, status, count, after FROM news WHERE kind = 'sweep' ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let row = |k: u64, state: &str, n: i64, solved: i64| ("alice".to_string(), key(k), state.to_string(), n, solved);
+    let one = |p: &mut Projector, at: i64, op: MetaOp| apply_all(p, &[vec![meta(T0 + at, op)]]);
+    for (at, op) in [off, ended("alice", 7, "cap", 500, 14), ended("dan", 7, "cap", 500, 14)].into_iter().enumerate() {
+        one(&mut p, at as i64, op);
+    }
+    assert_eq!(rows(&p), [row(7, "cap", 500, 14)], "not for dan, who wants no batches");
+    one(&mut p, 5, ended("alice", 7, "finished", 620, 20));
+    one(&mut p, 6, ended("alice", 8, "solved", 3, 1));
+    assert_eq!(rows(&p), [row(7, "finished", 620, 20), row(8, "solved", 3, 1)]);
+    one(&mut p, 7, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None });
+    one(&mut p, 8, ended("alice", 7, "finished", 700, 21));
+    assert_eq!(rows(&p).len(), 3, "a read one stays as it was");
+}
+
 /// The rows of `news`: who, kind, key, count.
 fn news(p: &Projector) -> Vec<(String, String, String, i64)> {
     let mut st = p.conn().prepare("SELECT username, kind, key, count FROM news ORDER BY id").unwrap();

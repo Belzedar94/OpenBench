@@ -552,8 +552,18 @@ impl SiteRead for FixtureSite {
         let root = self.root.clone();
         let nf3 = self.positions.get(&root).and_then(|p| p.moves.first()).map(|m| m.key.clone()).unwrap_or_default();
         Notices {
-            unseen: 3,
+            unseen: 4,
             rows: vec![
+                Notice {
+                    key: nf3.clone(),
+                    play: "g1f3".into(),
+                    san: "1. Nf3 f6 2. e3 d5".into(),
+                    full: "1. Nf3 f6 2. e3 d5".into(),
+                    opening: "Zukertort Opening".into(),
+                    what: "Sweep done: 480 searches, 163 solved".into(),
+                    ago: "1\u{a0}minute ago".into(),
+                    ..Default::default()
+                },
                 Notice {
                     key: nf3.clone(),
                     play: "g1f3".into(),

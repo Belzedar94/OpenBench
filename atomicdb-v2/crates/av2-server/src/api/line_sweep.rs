@@ -696,6 +696,9 @@ impl Sweeper {
             {
                 eprintln!("av2-server: line sweep: {e}");
             }
+            if !s.running() {
+                self.tell(&s);
+            }
             let count = s.running() && s.more && self.now() - pace.counted >= COUNT_EVERY.max(pace.count_took * REST);
             {
                 let mut all = hold(&self.sweeps);
@@ -714,6 +717,23 @@ impl Sweeper {
                 }
             }
         }
+    }
+
+    /// The bell of its owner, when it ended by itself.
+    fn tell(&self, s: &Sweep) {
+        if s.state == "stopped" || (s.done.is_empty() && s.state != "solved") {
+            return;
+        }
+        let op = av2_facts::meta::MetaOp::SweepEnded {
+            account: s.account.clone(),
+            key: s.key.clone(),
+            route: s.route.clone(),
+            state: s.state.clone(),
+            searches: s.done.len() as u32,
+            solved: s.solved as u32,
+        };
+        let input = crate::people::PeopleInput::Meta { now: self.now(), op };
+        drop(self.svc.submit(PipelineInput::People(Box::new(input))));
     }
 
     /// All that a running sweep has still to ask for; with everything seen,
@@ -786,6 +806,8 @@ impl Sweeper {
         let now = self.now();
         pace.news |= self.collect(s, now);
         if self.reader.read(|g| g.core(PosId(s.root)).status() != Status::Unknown) {
+            // All it still has in the queue is below a solved position now.
+            while self.take_back(s, &HashSet::new(), now)? > 0 {}
             s.end("solved", now);
             return Ok(());
         }
