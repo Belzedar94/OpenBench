@@ -82,6 +82,11 @@
 //! shows lower (-32000: without a value).  `--from N` goes on where a cut
 //! pass said `at N`.
 //!
+//! With `--any` (Max, 29-Dec-2026) open positions at random, whatever they
+//! are, until there are `--want` of each number of men up to `--max-men`,
+//! from `--min-men` on: a line each, and how many open positions of each
+//! number of men the ids looked at had.
+//!
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
 //!
@@ -687,6 +692,34 @@ fn last(v: &View<'_>, a: &Args) {
     );
 }
 
+/// `--any`.
+fn any(v: &View<'_>, a: &Args) {
+    let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 3));
+    let (lo, hi, want) = (a.n("min-men", 9) as u8, a.n("max-men", 12) as u8, a.n("want", 250));
+    let (mut x, mut looked, mut by, mut got) = (a.n("seed", 1), 0u64, BTreeMap::<u8, u64>::new(), BTreeMap::<u8, u64>::new());
+    while Instant::now() < end && (lo..=hi).any(|n| got.get(&n).is_none_or(|&g| g < want)) {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let id = PosId((z ^ (z >> 31)) % v.len());
+        looked += 1;
+        let c = v.core(id);
+        let Some(all) = men(&v.packed_fen(id.0).0).filter(|_| c.is_open()).map(|(n, _)| n[1..].iter().sum::<u8>()) else { continue };
+        *by.entry(all).or_default() += 1;
+        if !(lo..=hi).contains(&all) || got.get(&all).is_some_and(|&g| g >= want) {
+            continue;
+        }
+        *got.entry(all).or_default() += 1;
+        let x = v.ext(id);
+        println!(
+            "{}",
+            json!({"fen": v.fen(id), "men": all, "eval": shown(v, id), "own": c.eval(), "black": c.black_to_move(),
+                "visits": x.as_ref().map_or(0, |x| x.visits), "nodes": x.as_ref().map_or(0, |x| x.nodes_invested)})
+        );
+    }
+    eprintln!("{}", json!({"tree": v.len(), "looked": looked, "open_by_men": by}));
+}
+
 /// The only reply of `id` that is still open, when no other one saves Black.
 fn last_open(v: &dyn GraphRead, id: PosId) -> Option<PosId> {
     let c = v.core(id);
@@ -923,6 +956,9 @@ fn main() {
     }
     if a.flag("pawns") {
         return pawns(&v);
+    }
+    if a.flag("any") {
+        return any(&v, &a);
     }
     if a.flag("never") {
         let num = |k: &str| a.get(k).and_then(|n| n.parse::<u64>().ok());
