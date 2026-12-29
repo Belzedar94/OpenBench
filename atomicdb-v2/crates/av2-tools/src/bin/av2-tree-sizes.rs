@@ -87,6 +87,12 @@
 //! from `--min-men` on: a line each, and how many open positions of each
 //! number of men the ids looked at had.
 //!
+//! With `--leaves KEY` (jean_heibig, 29-Dec-2026: what would it take to go on
+//! with one opening at home?) the open positions reached from KEY through open
+//! ones, by every move and again with only White's best move: how many there
+//! are, how many nobody opened yet, how many solved ones hang right below
+//! them, and up to `--want` of the unopened ones at random.
+//!
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
 //!
@@ -176,6 +182,82 @@ fn walk(g: &dyn GraphRead, root: PosId, win: Status, cap: usize, part: bool) -> 
         }
     }
     Some(Size { positions: seen.len() as u64, least, ends })
+}
+
+/// `--leaves`: what is open below `root`; `best`: of White's moves only the one
+/// with the best eval.  The walk stops at `end`.
+fn leaves(v: &View<'_>, root: PosId, best: bool, want: usize, seed: u64, end: Instant) -> serde_json::Value {
+    let n = v.len();
+    let mut seen = vec![0u64; (n / 64 + 1) as usize];
+    let fresh = |id: PosId, seen: &mut Vec<u64>| {
+        let (w, bit) = ((id.0 / 64) as usize, 1u64 << (id.0 % 64));
+        let new = seen[w] & bit == 0;
+        seen[w] |= bit;
+        new
+    };
+    fresh(root, &mut seen);
+    let (mut level, mut plies, mut whole) = (vec![root], 0u32, true);
+    // By side to move, White's first: open, never opened, never opened and never searched.
+    let (mut open, mut ends, mut raw, mut solved) = ([0u64; 2], [0u64; 2], [0u64; 2], 0u64);
+    let mut by_ply: Vec<[u64; 2]> = Vec::new();
+    let mut kept: [Vec<(PosId, u32)>; 2] = [Vec::new(), Vec::new()];
+    let mut rng = seed | 1;
+    let mut kids: Vec<Edge> = Vec::new();
+    while !level.is_empty() && whole {
+        let mut next = Vec::new();
+        by_ply.push([0; 2]);
+        for (i, id) in level.iter().enumerate() {
+            if i % 1_024 == 0 && Instant::now() >= end {
+                whole = false;
+                break;
+            }
+            let b = usize::from(v.core(*id).black_to_move());
+            open[b] += 1;
+            by_ply[plies as usize][0] += 1;
+            kids.clear();
+            v.children(*id, &mut kids);
+            kids.retain(|e| e.child.0 < n);
+            let value = |k: PosId| {
+                let c = v.core(k);
+                c.backed().or(c.eval())
+            };
+            let mut go: Vec<PosId> = Vec::new();
+            for e in &kids {
+                if v.core(e.child).is_open() {
+                    go.push(e.child);
+                } else if fresh(e.child, &mut seen) {
+                    solved += 1;
+                }
+            }
+            if best && b == 0 {
+                go = go.iter().filter_map(|k| Some((value(*k)?, *k))).max_by_key(|x| x.0).map(|x| x.1).into_iter().collect();
+            }
+            if go.is_empty() {
+                ends[b] += 1;
+                by_ply[plies as usize][1] += 1;
+                raw[b] += u64::from(unsearched(v, *id));
+                // Each of them is kept with the same chance.
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                if kept[b].len() < want {
+                    kept[b].push((*id, plies));
+                } else if let Some(slot) = kept[b].get_mut((rng % ends[b]) as usize) {
+                    *slot = (*id, plies);
+                }
+            }
+            for k in go {
+                if fresh(k, &mut seen) {
+                    next.push(k);
+                }
+            }
+        }
+        plies += 1;
+        level = next;
+    }
+    let sample = kept.map(|k| k.iter().map(|(id, ply)| json!([v.fen(*id), ply])).collect::<Vec<_>>());
+    json!({"best_only": best, "whole": whole, "open_white_black": open, "ends_white_black": ends, "never_searched_white_black": raw,
+        "solved_below": solved, "by_ply_open_and_ends": by_ply, "sample_white": sample[0], "sample_black": sample[1]})
 }
 
 /// `--unsearched`: open, no eval and no search of its own.
@@ -979,6 +1061,14 @@ fn main() {
     if let Some(key) = a.get("reached") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
         return reached(&v, root, a.get("list"));
+    }
+    if let Some(key) = a.get("leaves") {
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        for best in [true, false] {
+            let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 5));
+            println!("{}", leaves(&v, root, best, a.n("want", 300) as usize, a.n("seed", 1), end));
+        }
+        return;
     }
     if a.flag("seven") {
         return seven(&v, a.get("men").and_then(|n| n.parse().ok()).unwrap_or(7));
