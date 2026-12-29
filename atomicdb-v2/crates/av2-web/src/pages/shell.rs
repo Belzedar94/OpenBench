@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!(
             menus,
             [
-                vec!["/atomicdb/roots/", "/atomicdb/milestones/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
+                vec!["/atomicdb/roots/", "/atomicdb/milestones/", "/atomicdb/endgames/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
                 vec!["/atomicdb/new/", "/atomicdb/docs/", "/atomicdb/docs/contributing/", "/atomicdb/fun/", "/index/"],
             ]
         );
