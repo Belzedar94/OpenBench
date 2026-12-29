@@ -330,9 +330,8 @@ impl Sweeper {
             new += found
                 .iter()
                 .filter(|(_, a)| match a {
-                    Ask::Position(p) => !sent.contains(p) && !waited_for(&q.state, *p),
+                    Ask::Position(p) | Ask::Leaf(p) => !sent.contains(p) && !waited_for(&q.state, *p),
                     Ask::RepliesOf(p) => !s.grown.contains(p),
-                    Ask::Leaf(p) => !sent.contains(p) && !waited_for(&q.state, *p),
                 })
                 .count();
             new > SEND_TURN
