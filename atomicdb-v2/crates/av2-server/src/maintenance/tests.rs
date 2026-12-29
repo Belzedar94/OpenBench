@@ -1515,6 +1515,58 @@ fn the_own_tables_close_their_open_positions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// ------------------------------------------------- the quick looks' mates
+
+/// jean_heibig, 29-Dec-2026: a mate that a quick look saw closes its position
+/// once it is proven, without a position for each move of the line, and the
+/// position before it closes when all its replies are done.
+#[test]
+fn the_mates_of_the_quick_looks_close_their_positions() {
+    let mut f = Fixture::new();
+    // Every reply loses to Qxh7, which explodes next to the king.
+    let top = f.pos("7k/p6p/7P/8/8/8/8/KQ6 b - - 0 1");
+    f.expand_with(top, &av2_chess::legal_moves(&f.g.fen(top).unwrap()).unwrap());
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    assert_eq!(kids.len(), 3, "a6, a5 and Kg8");
+    // The same the other way round, with White to move: a mate in 2 plies.
+    let lost = f.pos("kq6/8/8/8/8/7p/P6P/7K w - - 0 1");
+    let dir = std::env::temp_dir().join(format!("av2-look-mates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mates.txt");
+    let host = TestHost::new(f.g, true);
+    let before = host.g().len();
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    let step = |job: &mut look_mates::LookMates| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.step(&Ctx { host: &host, stop: &stop, metrics: &metrics }, Duration::ZERO).unwrap()
+    };
+    assert_eq!(step(&mut job), None, "no file yet");
+    let [a, b, c] = [kids[0].child.0, kids[1].child.0, kids[2].child.0];
+    // A mate, a move that is none, a position that does not exist, and a line
+    // that is still being written.
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h")).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 3, closed: 1, not_open: 1, not_proven: 1 }));
+    assert_eq!(step(&mut job), None, "the last line has no end yet");
+    let g = host.g();
+    let won = g.core(PosId(a));
+    assert_eq!((won.status(), won.closure(), won.proof(), won.mate()), (Status::WhiteWin, Closure::MatePv, Proof::AndOr, Some(1)));
+    assert_eq!((won.best_move, av2_closure::won_line_text(&g, PosId(a))), (Move::parse("b1h7").unwrap(), "b1h7".to_string()));
+    assert!([PosId(b), PosId(c), top].iter().all(|p| g.core(*p).is_open()));
+    drop(g);
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h7\n{a} b1h7\n{b} b1h7\n{} a2a3 b8h2\n", lost.0)).unwrap();
+    // It goes on where it was, also after a restart.
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 4, closed: 3, not_open: 1, not_proven: 0 }));
+    assert_eq!(step(&mut job), None);
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure(), g.core(top).mate()), (Status::WhiteWin, Closure::Minimax, Some(2)));
+    assert_eq!((g.core(lost).status(), g.core(lost).proof(), g.core(lost).mate()), (Status::BlackWin, Proof::AndOr, Some(2)));
+    assert_eq!(g.len(), before, "no position for the moves of a line");
+    drop(g);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// seaside_cliff, 29-Dec-2026: a provari proof gave this position M52 and an
 /// engine later found a mate in 9 below it.  The pass shortens it, and the
 /// position before it, whose replies had come in one by one.  Also when the

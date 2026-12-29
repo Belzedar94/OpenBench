@@ -11,6 +11,7 @@
 //! | (v2 only) the positions of the accepted provari proofs (jean, 23-Dec-2026) | every minute | [`proof_positions`], off with `AV2_PROOF_POSITIONS=0` |
 //! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
 //! | (v2 only) the mate lengths of the positions the tables closed before the length tables (jean, 27-Dec-2026) | once, by hand | [`table_lengths`], `POST /admin/table-lengths` |
+//! | (v2 only) the mates that the quick looks saw (jean, 29-Dec-2026) | always, `AV2_LOOK_MATES` a second | [`look_mates`] |
 //! | (v2 only) the open positions of our own tables of endings (Max, 29-Dec-2026) | by hand | [`own_tables`], `POST /admin/own-tables` |
 //! | (v2 only) the mate lengths of the positions provari proofs closed, where a shorter mate is known (seaside_cliff, 29-Dec-2026) | once, by hand | [`proof_lengths`], `POST /admin/proof-lengths` |
 //!
@@ -33,6 +34,7 @@
 //! what it committed.
 
 pub mod backlog;
+pub mod look_mates;
 pub mod own_mate;
 pub mod own_tables;
 pub mod proof_lengths;
@@ -97,6 +99,8 @@ pub enum MaintInput {
     TableLengths { now: Ms, rows: Vec<(PosId, u16)> },
     /// Open positions that our own tables decide ([`own_tables`]).
     OwnTables { now: Ms, rows: Vec<(PosId, av2_prepare::tb::PreparedTb)> },
+    /// Positions with a mate that a quick look saw, proven ([`look_mates`]).
+    LookMates { now: Ms, rows: Vec<look_mates::Proven> },
     /// Positions of provari proofs with a shorter mate below them, and
     /// whether they have all their moves unsaid ([`proof_lengths`]).
     ProofLengths { now: Ms, rows: Vec<(PosId, bool)> },
@@ -117,6 +121,7 @@ impl MaintInput {
             | MaintInput::ProofRows { now, .. }
             | MaintInput::TableLengths { now, .. }
             | MaintInput::OwnTables { now, .. }
+            | MaintInput::LookMates { now, .. }
             | MaintInput::ProofLengths { now, .. } => *now,
         }
     }
@@ -146,6 +151,8 @@ pub enum MaintOutput {
     Lengths(u64),
     /// How many positions our own tables closed.
     OwnTables(u64),
+    /// How many positions the quick looks' mates closed.
+    LookMates(u64),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -322,6 +329,22 @@ impl PipelineRules {
                     Ok(k)
                 })?;
                 Ok(MaintOutput::OwnTables(k))
+            }
+            MaintInput::LookMates { now, rows } => {
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| {
+                    let mut closed = Vec::new();
+                    for p in rows.iter().filter(|p| p.pos.0 < n) {
+                        if av2_closure::mate::close_by_proven_line(g, env, p.pos, &p.line, p.winner_white, p.worst_run)? {
+                            closed.push(p.pos);
+                        }
+                    }
+                    if !closed.is_empty() {
+                        av2_rules::climb::climb(g, &closed, &closed, env)?;
+                    }
+                    Ok(closed.len() as u64)
+                })?;
+                Ok(MaintOutput::LookMates(k))
             }
         }
     }

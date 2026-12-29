@@ -185,6 +185,31 @@ fn lost_limit(cp: i32, stm: &str) -> Option<(String, String)> {
     Some((own, white))
 }
 
+/// What only a quick look saw (jean_heibig and Max, 29-Dec-2026): its eval,
+/// darker than the others, or its mate with the "?" of a mate that is not
+/// proven yet.  The depth column says how short the look was.
+fn look_eval(cp: i32, stm: &'static str) -> AnyView {
+    if cp.abs() <= TB_TOP {
+        let own = cp.to_string();
+        return view! {
+            <span class="dim eval-look" title="a quick look of a few thousand nodes; nobody has searched this move yet">
+                <span class="ev" data-cp=own.clone() data-stm=stm data-orig=own.clone()>{own.clone()}</span>
+            </span>
+        }
+        .into_any();
+    }
+    let sign = |wins: bool| if wins { "" } else { "-" };
+    let mate = format!("M{}?", MATE_BASE - cp.abs());
+    let own = format!("{}{mate}", sign(cp > 0));
+    let white = format!("{}{mate}", sign((cp > 0) == (stm == "w")));
+    view! {
+        <span class="dim eval-look" title="a quick look saw this mate; it is not proven yet">
+            <span class="ev" data-cp=cp.to_string() data-stm=stm data-orig=own.clone() data-limit="" data-white=white>{own.clone()}</span>
+        </span>
+    }
+    .into_any()
+}
+
 /// The tooltip of a [`lost_limit`].
 const LOST_LIMIT_TITLE: &str = "no eval yet. In the last search of this position the last of the best lines already loses for the side to move, and every other move is not better than that line. This comes from the engine and is not proven";
 
@@ -216,7 +241,10 @@ fn eval_cell(
                 None => ev.into_any(),
             }
         }
-        (false, None) => no_eval(&r.uci, limit, stm, "not analysed"),
+        (false, None) => match r.look {
+            Some(cp) => look_eval(cp, stm),
+            None => no_eval(&r.uci, limit, stm, "not analysed"),
+        },
     };
     let has_value = r.status.is_closed() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
@@ -391,8 +419,12 @@ fn tree_row(
     });
     let proof = r.proof.map(|(pn, dn)| format!("{} / {}", proof_number(Some(pn)), proof_number(Some(dn)))).unwrap_or_default();
     // An estimate (solver PLAN section 3): it orders and closes nothing.
-    let est = r.est_bits.map(est_proof_log10).unwrap_or_else(|| "-".to_string());
-    let est_title = r.est_bits.map(|h| {
+    // No entropy next to a quick look: the number would not come from it, and
+    // twenty of those rows would show the same one (Max, 29-Dec-2026).
+    let looked = r.look.is_some() && r.score.is_none() && !r.status.is_closed();
+    let est_bits = r.est_bits.filter(|_| !looked);
+    let est = est_bits.map(est_proof_log10).unwrap_or_else(|| "-".to_string());
+    let est_title = est_bits.map(|h| {
         if h.is_finite() {
             format!("{EST_PROOF_TITLE} \u{b7} precisely: log10 nodes {:.3}, entropy {h:.3} bits", est_proof_log10_exact(h))
         } else {
@@ -401,7 +433,7 @@ fn tree_row(
     });
     // jean / bmanbj, 3-Dec: a value from an eval rather than from the moves
     // below shows apart ("~", muted italic); it counts like any other.
-    let guess = if r.est_estimate { r.est_bits.filter(|h| h.is_finite()) } else { None };
+    let guess = if r.est_estimate { est_bits.filter(|h| h.is_finite()) } else { None };
     let (est, est_title, est_class, est_style) = match guess {
         Some(h) => (
             format!("~{}", est_proof_log10(h)),
@@ -415,11 +447,12 @@ fn tree_row(
     // The client-side sort compares the true entropy (the bits), ties by
     // the score; the cell's title gives the precise value (jean, 2-Dec).
     // An estimate sorts with the finite values, by its number.
-    let est_attr = r.est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
+    let est_attr = est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
     let guess_attr = guess.map(|_| "1");
     let score_attr = r.score.map(|s| s.to_string());
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
+        None if looked => ("10k".to_string(), Some("only a quick look of 10,000 nodes".to_string())),
         None => ("-".to_string(), r.unexplored.then(|| "no engine has searched this position itself yet".to_string())),
     };
     let enters = r.enters_opening.clone();
@@ -1280,6 +1313,24 @@ mod row_chip_tests {
         // The table shows an old net's +8.72 as +7.27.
         let old = [crate::read::RawLine { divided: Some(120), ..raw(1853) }];
         assert!(mark_shallow(ChildRow { score: Some(727), ..row.clone() }, &old).shallow && !mark_shallow(row, &old).shallow);
+    }
+
+    #[test]
+    fn a_quick_look_says_how_short_it_was_and_its_mate_wears_a_question_mark() {
+        let html = |look: i32, stm: &'static str| {
+            let r = ChildRow { uci: "d6c6".into(), look: Some(look), est_bits: Some(20.0), est_estimate: true, ..Default::default() };
+            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None).to_html().replace("<!>", "")
+        };
+        let h = html(-544, "b");
+        assert!(h.contains("><span data-cp=\"-544\" data-stm=\"b\"") && !h.contains("data-fold"), "{h}");
+        assert!(!h.contains('~') && h.contains(">10k</td>") && !h.contains("data-est="), "no entropy that does not know the look: {h}");
+        // White mates in 5, seen from Black's side to move and from White's.
+        let h = html(-9_995, "b");
+        assert!(!h.contains('~') && h.contains("data-orig=\"-M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "w");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "b");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"-M5?\""), "{h}");
     }
 
     #[test]

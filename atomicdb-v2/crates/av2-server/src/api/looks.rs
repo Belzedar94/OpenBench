@@ -11,8 +11,8 @@
 //!
 //! What a look sees is kept beside the store ([`av2_store::looks`]), never in
 //! it: no rule reads it.  The moves of every mate go to `mates.txt`
-//! (`<position id> <move> <move>...`), checked to the end of the game, so that
-//! closing those positions later needs no new search.
+//! (`<position id> <move> <move>...`), checked to the end of the game, and
+//! `crate::maintenance::look_mates` closes those positions from there.
 //!
 //! The walk goes once through the tree by id and then follows its end.  A
 //! block nobody answers is not given again until somebody starts a new round

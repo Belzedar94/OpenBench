@@ -33,7 +33,8 @@ pub enum Look {
 }
 
 impl Look {
-    fn word(self) -> u16 {
+    /// The two bytes of the file; never 0.
+    pub fn word(self) -> u16 {
         let v = match self {
             Look::Eval(cp) => i32::from(cp).clamp(-MOST, MOST),
             Look::Mate(m) => i32::from(m).signum() * (MATE + i32::from(m).abs().min(MOST_MOVES)),

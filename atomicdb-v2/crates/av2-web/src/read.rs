@@ -253,6 +253,11 @@ pub struct ChildRow {
     /// The number comes from a very short last search here; the page sets it.
     #[serde(default)]
     pub shallow: bool,
+    /// Only a quick look of a few thousand nodes saw this move (jean_heibig
+    /// and Max, 29-Dec-2026): its eval or its mate, from the parent's side to
+    /// move.  Never next to a `score`.
+    #[serde(default)]
+    pub look: Option<i32>,
     pub repetition: bool,
     /// v1 `blocked`: the move repeats a position of the route.
     pub blocked: bool,
