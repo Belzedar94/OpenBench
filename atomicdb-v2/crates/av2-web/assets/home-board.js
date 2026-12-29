@@ -76,6 +76,9 @@
 
   // The name and eval of the position on the board, its moves below.
   function heading(v, line) {
+    line.forEach((m, i) => {
+      if (m.name) names.set(line.slice(0, i + 1).map((x) => x.uci).join(","), m.name);
+    });
     const link = el("a", "", nameOf(at)), big = el("strong"), moves = el("span", "dim");
     if (v.key) link.href = page(v.key);
     big.append(link, " ", evalText(v));
