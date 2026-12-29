@@ -939,9 +939,12 @@ fn main() {
             let c = v.core(id);
             let open: Vec<u64> = replies(&v, id).iter().filter(|e| v.core(e.child).is_open()).map(|e| e.child.0).collect();
             let gain = if c.is_open() { gain(&v, &[id]) } else { 0 };
+            let mut up = Vec::new();
+            v.parents(id, &mut up);
+            let up = up.iter().filter(|p| p.0 < v.len() && v.core(**p).is_open()).count();
             println!(
                 "{}",
-                json!({"key": key.trim(), "id": id.0, "black": c.black_to_move(), "status": c.status().v1(), "gain": gain, "open": open})
+                json!({"key": key.trim(), "id": id.0, "black": c.black_to_move(), "status": c.status().v1(), "gain": gain, "up": up, "open": open})
             );
         }
         return;
