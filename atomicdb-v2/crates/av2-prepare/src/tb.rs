@@ -32,7 +32,14 @@ pub struct ServerTables {
     /// The mate lengths of the endings of 3 and 4 men (jean, 27-Dec-2026;
     /// `AV2_DTM_DIR`), written with a TB closure.  `None`: it has no length.
     pub lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>,
+    /// Our own tables of endings with 7 men (`av2_tb::sure`; Max's idea,
+    /// 29-Dec-2026; `AV2_OWN_TABLES_DIR`): which positions White wins for
+    /// sure.  `None`: only Syzygy closes a position.
+    pub own: Option<std::sync::Arc<av2_tb::sure::SureSet>>,
 }
+
+/// The most men of our own tables.
+pub const OWN_MEN: usize = 7;
 
 /// How far the server's DTZ tables reach on production
 /// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
@@ -67,7 +74,14 @@ impl<F: Fn(&str, usize) -> Option<i32> + Send + Sync> WdlProbe for F {
 
 impl ServerTables {
     pub fn new(tables: impl WdlProbe + 'static, server_max_men: usize) -> ServerTables {
-        ServerTables { tables: Box::new(tables), server_max_men, server_dtz_men: Some(SERVER_DTZ_MEN), tb_line_entry: false, lengths: None }
+        ServerTables {
+            tables: Box::new(tables),
+            server_max_men,
+            server_dtz_men: Some(SERVER_DTZ_MEN),
+            tb_line_entry: false,
+            lengths: None,
+            own: None,
+        }
     }
 
     /// v1's rule: the clock margin comes from the worker's DTZ as sent.
@@ -86,6 +100,27 @@ impl ServerTables {
     pub fn with_lengths(mut self, lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>) -> ServerTables {
         self.lengths = lengths;
         self
+    }
+
+    /// [`ServerTables::own`].
+    pub fn with_own(mut self, own: Option<std::sync::Arc<av2_tb::sure::SureSet>>) -> ServerTables {
+        self.own = own;
+        self
+    }
+
+    /// White's win of our own tables, as a WDL: beyond Syzygy's men, without
+    /// castling or en passant, the clock at zero as there.
+    fn own_wdl(&self, fen: &str) -> Option<i32> {
+        let own = self.own.as_ref()?;
+        if chess::piece_count(fen) <= self.server_max_men || !chess::tb_applicable(fen, OWN_MEN) || !own.white_wins(fen) {
+            return None;
+        }
+        Some(if fen.split_whitespace().nth(1) == Some("w") { 2 } else { -2 })
+    }
+
+    /// The server's tables can answer for this position.
+    pub fn covers(&self, fen: &str) -> bool {
+        chess::tb_applicable(fen, self.server_max_men) || self.own_wdl(fen).is_some()
     }
 
     /// The plies to mate of a position the tables decide (`wdl` ±2), if the
@@ -119,6 +154,8 @@ pub struct PreparedTb {
     pub dtz_verified: bool,
     /// The plies to mate ([`ServerTables::mate`]).
     pub mate: Option<u16>,
+    /// Our own tables say so ([`ServerTables::own`]), not Syzygy.
+    pub own: bool,
 }
 
 /// Who delivered a worker WDL (`user` in v1): its name and whether it may be
@@ -153,10 +190,10 @@ fn tb_rejected(key: &Key, reason: &str, extra: Value, events: &mut Vec<Event>) {
 impl ServerTables {
     /// `server_tables_wdl` (TB-2.3): the WDL of the server's own tables, or
     /// `None` beyond `server_max_men`, with castling or en passant, or when
-    /// the probe fails.
+    /// the probe fails.  With 7 men: a win of our own tables.
     pub fn server_tables_wdl(&self, fen: &str) -> Option<i32> {
         if !chess::tb_applicable(fen, self.server_max_men) {
-            return None;
+            return self.own_wdl(fen);
         }
         self.tables.probe_wdl(fen, self.server_max_men)
     }
@@ -175,7 +212,11 @@ impl ServerTables {
         dtz: Option<&Value>,
         events: &mut Vec<Event>,
     ) -> Option<PreparedTb> {
-        if !open || !chess::tb_applicable(fen, 6) {
+        if !open {
+            return None;
+        }
+        let own = self.own_wdl(fen);
+        if own.is_none() && !chess::tb_applicable(fen, 6) {
             return None;
         }
         let key = Key::of_canonical_fen(fen);
@@ -185,8 +226,8 @@ impl ServerTables {
             return None;
         }
         let men = chess::piece_count(fen);
-        if men <= self.server_max_men {
-            let server = self.tables.probe_wdl(fen, self.server_max_men);
+        if men <= self.server_max_men || own.is_some() {
+            let server = own.or_else(|| self.tables.probe_wdl(fen, self.server_max_men));
             match server {
                 None => {
                     tb_rejected(&key, "server-probe-unavailable", json!({"worker_wdl": wdl, "server_wdl": null}), events);
@@ -210,7 +251,7 @@ impl ServerTables {
             Some(men) => (self.server_dtz(fen, wdl, men), true),
             None => (worker_dtz, false),
         };
-        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified, mate: self.mate(fen, wdl) })
+        Some(PreparedTb { key, fen: fen.to_string(), wdl: wdl as i32, dtz, dtz_verified, mate: self.mate(fen, wdl), own: own.is_some() })
     }
 
     /// `prepare_server_tb_closure` (TB-2.3).

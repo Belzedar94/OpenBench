@@ -1167,6 +1167,34 @@ async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Qu
     r
 }
 
+/// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
+async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let all = s.site.endings();
+        if r.param(0).is_empty() {
+            return (pages::endgames::list(all), StatusCode::OK);
+        }
+        match all.and_then(|a| Some((a, a.by_slug(r.param(0))?))) {
+            Some((a, e)) => (pages::endgames::one(a, e, r.query.contains_key("mirror")), StatusCode::OK),
+            None => (pages::missing(Some("There is no table of this ending yet.")), StatusCode::NOT_FOUND),
+        }
+    }
+    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![ending.map(|Path(e)| e).unwrap_or_default()]))
+}
+
+/// What the tables say of `?fen=`.
+async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let look = || {
+        let fen = q.get("fen")?;
+        Some(pages::endgames::look_json(fen, &s.site.endings()?.look(fen)?))
+    };
+    match look() {
+        Some(v) => json_response(StatusCode::OK, v),
+        None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "no table for this position"})),
+    }
+}
+
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
 /// flight, else the sentence and chip.
 async fn live_request(State(s): State<Shared>, Path(key): Path<String>) -> impl IntoResponse {
@@ -1676,6 +1704,9 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/endgames/", get(endgames))
+        .route("/atomicdb/endgames/look/", get(endgames_look))
+        .route("/atomicdb/endgames/{ending}/", get(endgames))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
@@ -2075,6 +2106,7 @@ mod tests {
             ("/atomicdb/contributors/", "lb-medal first"),
             ("/atomicdb/contributors/?since=all", "lb-medal first"),
             ("/atomicdb/map/", "id=\"conquest\""),
+            ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
             ("/atomicdb/", "Other openings"),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {

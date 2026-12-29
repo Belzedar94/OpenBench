@@ -471,6 +471,10 @@ pub struct RootChartData {
     pub nodes: Vec<(i64, u64)>,
     /// When the chart was measured (its right edge).
     pub end: i64,
+    /// `(unix seconds, words)` of what makes the values before and after hard
+    /// to compare: a line across the chart (celierra, 29-Dec-2026).
+    #[serde(default)]
+    pub marks: Vec<(i64, String)>,
 }
 
 /// One day of `Main line by day` (v1 `MainLineSnapshot`, last of each day).
@@ -1592,6 +1596,10 @@ pub trait SiteRead: Send + Sync {
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
     /// The conquest map below a position (`conquest::MapView`).
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
+        None
+    }
+    /// The finished tables of endings.
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         None
     }
     fn roots(&self) -> RootsView;

@@ -251,6 +251,7 @@ const HEADER_START: &str = r##"<header>
     <details class="nav-menu" name="nav-menu"><summary>Browse</summary><div class="nav-menu-list">
     <a href="/atomicdb/roots/">Openings</a>
     <a href="/atomicdb/milestones/">Milestones</a>
+    <a href="/atomicdb/endgames/">Endgames</a>
     <a href="/atomicdb/campaigns/">Campaigns</a>
     <a href="/atomicdb/contributors/">Contributors</a>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
