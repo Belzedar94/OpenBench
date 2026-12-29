@@ -976,7 +976,7 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
-    /// One of its workers stopped (Max, 28-Dec-2026).
+    /// All the workers of one of its computers stopped (Max, 28-Dec-2026).
     pub workers: bool,
     /// The shortest mate worth a notice, in moves; 0 is every one.
     #[serde(default)]
