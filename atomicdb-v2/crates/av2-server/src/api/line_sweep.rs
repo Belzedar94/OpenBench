@@ -121,6 +121,10 @@ pub struct Sweep {
     /// The last walk ended early: more than `missing`.
     #[serde(default)]
     pub more: bool,
+    /// What it needs that the queue holds already, asked for by somebody else
+    /// or by a sweep before it: it goes on when they are back.
+    #[serde(default)]
+    pub elsewhere: usize,
     /// The account's queue has no room for more.
     pub full: bool,
     /// The last change: a request sent or a result seen.
@@ -167,6 +171,7 @@ impl Sweep {
             (self.missing, self.more) = (0, false);
         }
         self.full = false;
+        self.elsewhere = 0;
         self.grown = Vec::new();
         self.passed = Vec::new();
         self.lined = BTreeMap::new();
@@ -746,6 +751,7 @@ impl Sweeper {
         let cap = s.cap + s.passed.len();
         let new = {
             let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            s.elsewhere = asks.iter().filter(|&p| !sent.contains(p) && waited_for(&q.state, *p)).count();
             next_asks(&asks, &sent, |&p| waited_for(&q.state, p), cap)
         };
         (s.missing, s.under, s.positions) = (new.len(), w.under(), w.positions());

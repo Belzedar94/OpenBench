@@ -57,6 +57,7 @@ window.atomicdbLineSweep = function () {
     if (s.queue_full) { return 'Your queue is full. It goes on when there is room'; }
     if (s.asked >= s.cap) { return 'Every request is out. Waiting for the last results'; }
     if (s.open) { return 'Running. It asks for more as results come in'; }
+    if (s.elsewhere) { return 'Waiting for ' + many(s.elsewhere, 'search that was', 'searches that were') + ' in the queue already'; }
     return 'Running';
   }
   // What it did: the eval before and after, and the new main line.

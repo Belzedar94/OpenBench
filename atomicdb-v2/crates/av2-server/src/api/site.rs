@@ -802,6 +802,8 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Jso
         // Not asked for yet; `more`: at least that many.
         ("missing", int(s.missing)),
         ("more", Json::Bool(s.more)),
+        // Asked for by somebody else, or by a sweep before this one.
+        ("elsewhere", int(s.elsewhere)),
         ("under", int(s.under)),
         ("queue_full", Json::Bool(s.full)),
         ("started", Json::Int(s.started)),
