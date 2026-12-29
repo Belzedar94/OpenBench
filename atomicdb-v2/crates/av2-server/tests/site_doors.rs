@@ -796,7 +796,9 @@ fn verify_pv_one_move_at_a_time() {
     t.settle();
     steps.tick();
     assert_eq!(steps.of("ana").len(), 1, "the queue it reads may be a little behind");
-    hand.on(61);
+    // The click counts from the real clock, some twenty seconds ahead of this
+    // one by now.
+    hand.on(180);
     steps.tick();
     assert_eq!(steps.of("ana").len(), 0);
     // So does one that somebody else wants too, at once: it is theirs now.
