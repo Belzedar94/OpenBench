@@ -5,7 +5,8 @@ Status: draft for discussion (jean_heibig's proposal, #jean-atomicdb, 15-Dec-202
 ## Goal
 
 [provari](https://github.com/aiorla/provari) finds forced wins that the engine
-misses and writes them as a compact proof (`.pvr`, format version 2,
+misses and writes them as a compact proof (`.pvr`, format version 3 from
+provari 0.10.0 on and version 2 before it,
 [docs/FORMAT.md](https://github.com/aiorla/provari/blob/main/docs/FORMAT.md)).
 A volunteer runs provari locally for as long as it takes, then uploads the
 proof. The server checks it and, if it holds, closes the position as a proven
@@ -73,10 +74,12 @@ The walk follows FORMAT.md exactly:
 - the move order (checking moves first, then by square number);
 - the implicit moves (an immediate win, a check that wins in two, a single
   legal move);
-- the no-repetition rule along a line;
+- the no-repetition rule along a line (version 2; version 3 has none);
 - the 50-move counter;
-- the transposition reuse (a position proven before at a counter at least
-  as high).
+- the transposition reuse. In version 2: a position proven before at a counter
+  at least as high. In version 3: a win proven before that holds at least at
+  this counter, for the position or for one of its images (mirrored left to
+  right; without pawns and castling rights all eight ways to turn the board).
 
 Because of that reuse, the proof is a graph, not a tree. We do not expand it
 into an `atomicdb-proof/1` tree, which could explode past `MAX_NODES`. We
@@ -87,7 +90,7 @@ Atomic Syzygy WDL verdict. The server has the 6-piece WDL tables. A proof
 whose header asks for more pieces than we hold is refused with a clear
 reason.
 
-**Limits.** Compressed size up to 4 MiB, `positions` up to 20M, check time
+**Limits.** Compressed size up to 4 MiB, `positions` up to 50M, check time
 up to 270 s. The check runs on the preparers, like SOLVE certificates, never
 on a land thread.
 
