@@ -1473,7 +1473,7 @@ fn the_own_tables_close_their_open_positions() {
     let mut kids = Vec::new();
     f.g.children(top, &mut kids);
     let fens: Vec<String> = kids.iter().map(|k| f.g.fen(k.child).unwrap()).collect();
-    assert!(fens.len() == 3 && fens.iter().all(|x| own.white_wins(x)), "{fens:?}");
+    assert!(fens.len() == 2 && fens.iter().all(|x| own.white_wins(x)), "the queen guards h7: {fens:?}");
     let list = dir.join(own_tables::LIST);
     let absent = "7k/8/8/8/8/8/Q7/K7 w - - 0 1";
     std::fs::write(&list, format!("{};+3\n{}\n{absent}\n", fens.join("\n"), f.g.fen(other).unwrap())).unwrap();
@@ -1484,9 +1484,9 @@ fn the_own_tables_close_their_open_positions() {
         job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry, std::time::Duration::ZERO).unwrap()
     };
     let r = run(true);
-    assert_eq!((&r["to_close"], &r["closed_now"], &r["tables_do_not_know"], &r["not_in_the_tree"]), (&json!(3), &json!(0), &json!(1), &json!(1)), "{r}");
+    assert_eq!((&r["to_close"], &r["closed_now"], &r["tables_do_not_know"], &r["not_in_the_tree"]), (&json!(2), &json!(0), &json!(1), &json!(1)), "{r}");
     assert!(host.g().core(top).is_open(), "a dry run writes nothing");
-    assert_eq!(run(false)["closed_now"], json!(3));
+    assert_eq!(run(false)["closed_now"], json!(2));
     let g = host.g();
     for k in &kids {
         assert_eq!((g.core(k.child).status(), g.core(k.child).closure(), g.core(k.child).mate()), (Status::WhiteWin, Closure::Tb, None));
@@ -1495,7 +1495,7 @@ fn the_own_tables_close_their_open_positions() {
     assert!(g.core(other).is_open());
     drop(g);
     let r = run(false);
-    assert_eq!((&r["closed_before"], &r["closed_now"]), (&json!(3), &json!(0)), "{r}");
+    assert_eq!((&r["closed_before"], &r["closed_now"]), (&json!(2), &json!(0)), "{r}");
     drop((job, own));
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -2180,7 +2180,7 @@ pub fn page_content(p: &SitePage) -> (String, String) {
                 (None, Some(n)) => escape(n),
                 (None, None) => "Position not in the tree (yet).".into(),
             };
-            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the map</a></p>"))
+            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the home page</a></p>"))
         }
         SitePage::OpeningSearch { query, results, more, close } => {
             let q = escape(query);

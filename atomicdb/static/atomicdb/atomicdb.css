@@ -4829,7 +4829,7 @@ a.cq-head:hover b { color: var(--accent); }
 .eg .eg-w { --dot: #4d9a3c; }
 .eg .eg-n { --dot: #c23b30; }
 .eg .eg-u { --dot: #e2b11f; }
-.eg-board .eg-lit { box-shadow: inset 0 0 0 3px var(--accent); }
+.eg-board .eg-lit { box-shadow: inset 0 0 0 6px var(--accent), inset 0 0 0 7px rgb(0 0 0 / .4); }
 .eg-board .eg-w::after, .eg-board .eg-n::after, .eg-board .eg-u::after { content: ""; position: absolute; z-index: 2; width: 24%; aspect-ratio: 1; border-radius: 50%; background: var(--dot); box-shadow: 0 0 0 1px rgb(0 0 0 / .28); pointer-events: none; }
 .eg-board .eg-takes::after { width: 84%; background: none; box-shadow: inset 0 0 0 4px var(--dot); }
 .eg-under { display: flex; align-items: center; gap: .6rem; min-height: 2.2rem; margin: .3rem 0 0; }
