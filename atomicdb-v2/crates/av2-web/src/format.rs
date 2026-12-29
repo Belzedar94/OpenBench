@@ -225,6 +225,7 @@ pub fn result_words(status: &str) -> &str {
 /// A solved result in the place of an eval, from White's side as the evals
 /// are: "+M5" when White mates in 5, "−M5" when Black does (cz_eclipsia and
 /// Max, 29-Dec-2026); in words while no length is known.  `plies` to the end.
+#[cfg(feature = "ssr")]
 pub fn solved_text(status: crate::read::Status, plies: Option<u32>) -> String {
     use crate::read::Status;
     match (status, plies) {
