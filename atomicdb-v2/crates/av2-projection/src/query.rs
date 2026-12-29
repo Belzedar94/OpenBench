@@ -1248,17 +1248,25 @@ impl MetaReader {
         })
     }
 
-    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`),
-    /// newest first; of one account, or of everybody; those before the event
-    /// `before`.
-    pub fn proof_uploads(&self, account: Option<&str>, before: Option<u64>, limit: usize) -> Result<Vec<Event>> {
+    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
+    /// one account, or of everybody, `limit` of them after the first `skip`.
+    /// `sort`: `size` (positions in the proof) or `mate` (its length), the
+    /// largest first, or with a `-` before it the smallest; else the newest
+    /// first.  Those without the number come last.
+    pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<Event>> {
+        let number = match sort.trim_start_matches('-') {
+            "size" => "NULLIF(json_extract(payload, '$.positions'), 0)",
+            "mate" => "NULLIF(json_extract(payload, '$.moves'), 0)",
+            _ => "NULL",
+        };
+        let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
         self.with(|c| {
-            c.prepare_cached(
+            c.prepare_cached(&format!(
                 "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
                  AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
-                 AND (?3 IS NULL OR (ts, id) < (SELECT ts, id FROM db_event WHERE id = ?3)) ORDER BY ts DESC, id DESC LIMIT ?2",
-            )?
-            .query_map(params![account, limit as i64, before.map(|b| b as i64)], event_row)?
+                 ORDER BY {number} IS NULL, {number} {way}, ts DESC, id DESC LIMIT ?2 OFFSET ?3"
+            ))?
+            .query_map(params![account, limit as i64, skip as i64], event_row)?
             .collect()
         })
     }

@@ -4794,6 +4794,30 @@ a.cq-head:hover b { color: var(--accent); }
 .cq-board .mv { box-shadow: inset 0 0 0 99px color-mix(in srgb, var(--accent) 38%, transparent); }
 .cq-board img { width: 92%; }
 @media (max-width: 900px) { .cq { grid-template-columns: minmax(0, 1fr); } .cq-map { height: 68vh; } .cq-board { max-width: 300px; } }
+/* The uploaded proofs (Max, 29-Dec-2026): proofs/ and proofs.js. */
+.proofs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem 1.2rem; margin-bottom: .9rem; }
+.proofs-head h1 { flex: 1 0 auto; margin: 0; font-size: 1.15rem; }
+.proofs-head a { font-size: .9rem; }
+.proofs { display: grid; grid-template-columns: min(440px, 100vh - 210px) minmax(0, 1fr); gap: 2rem; align-items: start; }
+.proofs-still { position: sticky; top: 1rem; }
+.proofs-still .mini-board { width: round(down, 100%, 8px); margin: 0; border-radius: 6px; }
+.proofs-still p { margin: .6rem 0 0; font-size: .86rem; line-height: 1.45; }
+#proof-line { display: -webkit-box; max-height: 5.8em; overflow: hidden; color: var(--ink-muted); -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.proofs-list th { padding-top: 0; text-align: left; letter-spacing: 0; }
+.proofs-list th a { color: inherit; }
+.proofs-list th a:hover, .proofs-list [aria-sort] a { color: var(--ink-strong); }
+.proofs-list .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proofs-list td { padding: .42rem .6rem; }
+.proofs-list td > .dim { font-size: .82rem; }
+.proofs-list tr { position: relative; }
+.proofs-list td a { position: relative; z-index: 1; }
+.proofs-list .proof-open { position: static; color: var(--ink-strong); font-weight: 600; }
+.proofs-list .proof-open::after { content: ""; position: absolute; inset: 0; }
+.proofs-list .proof-on td { background: var(--surface-2); }
+.lost-ink { color: var(--lost); }
+@media (max-width: 900px) { .proofs { grid-template-columns: minmax(0, 1fr); gap: 1rem; } .proofs-still { position: static; max-width: 340px; } .proofs-list td, .proofs-list th { padding-inline: .3rem; } }
+@media (max-width: 600px) { .proofs-list tr > :last-child { display: none; } }
+
 /* The solved endings (Max, 29-Dec-2026): endgames/ and endgame.js. */
 .eg { display: grid; grid-template-columns: min(656px, 100vh - 180px) minmax(0, 1fr); gap: 2rem; align-items: start; }
 .eg h1 { margin-top: 0; }
