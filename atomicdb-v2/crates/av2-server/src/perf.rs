@@ -1,32 +1,20 @@
-//! The perf sample sink: the v1 baseline's event files, written by v2.
-//!
-//! v1 measures itself with `atomicdb/perf_events.py` (one JSON line per
-//! applied job and per drainer batch, in `events-YYYYMMDD.jsonl` under
-//! `ATOMICDB_PERF_DIR`) and `Scripts/atomicdb_perf_sample.py` /
-//! `atomicdb_perf_report.py` (docs/atomicdb/v2-baseline.md, section 1).
-//! With `--perf-dir` the service appends the same two kinds to the same
-//! files, so the before/after reports use the same numbers:
+//! The perf sample sink: with `--perf-dir` the service appends one JSON line
+//! per event to `events-YYYYMMDD.jsonl` in that directory.  Three kinds:
 //!
 //! - `job`, one per search submit (the inputs the service's classifier
 //!   counts, `Service::start_classified`): `ms` from submit to visible,
-//!   plus `created_t` and `visible_t` (epoch seconds), which v1 reads from
-//!   `IngestJob.created`/`updated` by primary key instead.  The `job` id is
-//!   negative (`-(seq * 65536 + index)`) so it can never collide with a v1
-//!   `IngestJob` id in the same window.
+//!   plus `created_t` and `visible_t` (epoch seconds).  The `job` id is
+//!   `-(seq * 65536 + index)`.
 //! - `drain`, one per committed batch: `ms` (start of the batch to its
-//!   acknowledgement), `climb_ms` (the rules' compute: in v2 the landing and
-//!   the climb are the same batch), `settled` (search inputs in it),
-//!   `commit_t`, `jobs`, and v2's own stages (`inputs`, `fsync_ms`,
-//!   `apply_ms`, `seq`).  In v2 "own result visible" and "climbed" are the
-//!   same instant; the report shows both rows and they agree.
+//!   acknowledgement), `climb_ms` (the rules' compute), `settled` (search
+//!   inputs in it), `commit_t`, `jobs`, `inputs`, `fsync_ms`, `apply_ms`,
+//!   `seq`.
 //! - `av2_sample`, once a minute: positions, graph/log/archive bytes, the
-//!   queue depth and the last sequence number (v1's minute sample reads the
-//!   same from Postgres catalogues).
+//!   queue depth and the last sequence number.
 //!
-//! `atomicdb-v2/deploy/perf/av2_perf_report.py` runs v1's report over these
-//! files.  Every line is `"src":"v2"`.  Writing is one `write` of a short
-//! line to a file opened with O_APPEND (v1's processes share the files the
-//! same way); any error is swallowed: a measurement never fails a batch.
+//! Writing is one `write` of a short line to a file opened with O_APPEND;
+//! any error is swallowed: a measurement never fails a batch.  `backup.sh`
+//! compresses the files of past days.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
