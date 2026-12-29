@@ -49,6 +49,9 @@ pub struct Line {
     pub next: u64,
     pub nodes: u64,
     pub asked: Ms,
+    /// The queue has shown the request there as the account's own.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 /// What a look at one line says.
@@ -130,20 +133,17 @@ impl Steps {
 
     /// The click's answer: the line goes on when what it asked for is in.
     pub fn follow(&self, s: &SiteVerify, o: &VerifyOutcome) {
-        let Some(next) = o.next else { return };
-        let Some((first, nodes)) = self.reader.read(|g| Some((av2_landing::verify::first_of(g, s.pos, s.line)?, nodes_of(g, next.0))))
-        else {
-            return;
-        };
+        let Some((next, nodes)) = o.next else { return };
         let new = Line {
             account: s.account.clone(),
             pos: s.pos.0,
             route: s.route.clone(),
             line: s.line,
-            first,
+            first: o.first.clone(),
             next: next.0,
             nodes,
             asked: s.now,
+            mine: false,
         };
         let mut lines = hold(&self.lines);
         lines.retain(|l| (&l.account, l.pos, &l.first) != (&new.account, new.pos, &new.first));
@@ -151,7 +151,13 @@ impl Steps {
         self.save(&lines);
     }
 
-    fn look(&self, l: &Line, now: Ms) -> Look {
+    /// `live`, `asked`: a request waits at the next position, one of the
+    /// account's own.
+    fn look(&self, l: &Line, live: bool, asked: bool, now: Ms) -> Look {
+        // Its owner took it back; it goes on for somebody else.
+        if l.mine && live && !asked {
+            return Look::Over;
+        }
         let (open, result, line) = self.reader.read(|g| {
             let pos = PosId(l.pos);
             let open = g.core(pos).status() == Status::Unknown;
@@ -160,15 +166,17 @@ impl Steps {
         });
         match (open, result, line) {
             (true, true, Some(line)) => Look::On(line),
-            (true, false, _) if now - l.asked < GRACE || (now - l.asked < TOO_LONG && self.waits(l.next)) => Look::Wait,
+            (true, false, _) if now - l.asked < GRACE || (now - l.asked < TOO_LONG && live) => Look::Wait,
             // Its result says stop, or its owner took the request back.
             _ => Look::Over,
         }
     }
 
-    fn waits(&self, pos: u64) -> bool {
+    /// Does a request wait at the next position, and one of the account's?
+    fn waits(&self, l: &Line) -> (bool, bool) {
         let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
-        !q.state.live_tasks_of(pos).is_empty()
+        let live = q.state.live_tasks_of(l.next);
+        (!live.is_empty(), live.iter().any(|t| t.asked_by(&l.account)))
     }
 
     /// Asks for the next position of a line; `Ok(None)`: the queue is full.
@@ -192,7 +200,9 @@ impl Steps {
         let all = hold(&self.lines).clone();
         let mut changed = false;
         for l in &all {
-            let after = match self.look(l, now) {
+            let (live, asked) = self.waits(l);
+            let after = match self.look(l, live, asked, now) {
+                Look::Wait if asked && !l.mine => Some(Line { mine: true, ..l.clone() }),
                 Look::Wait => continue,
                 Look::Over => None,
                 Look::On(line) => match self.ask(l, line, now) {
@@ -202,10 +212,7 @@ impl Steps {
                         eprintln!("av2-server: verify steps: {e}");
                         continue;
                     }
-                    Ok(Some(o)) => o.next.map(|next| {
-                        let nodes = self.reader.read(|g| nodes_of(g, next.0));
-                        Line { line, next: next.0, nodes, asked: now, ..l.clone() }
-                    }),
+                    Ok(Some(o)) => o.next.map(|(next, nodes)| Line { line, next: next.0, nodes, asked: now, mine: false, ..l.clone() }),
                 },
             };
             let mut lines = hold(&self.lines);

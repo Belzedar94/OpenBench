@@ -799,6 +799,21 @@ fn verify_pv_one_move_at_a_time() {
     hand.on(61);
     steps.tick();
     assert_eq!(steps.of("ana").len(), 0);
+    // So does one that somebody else wants too, at once: it is theirs now.
+    click(&t, best.unwrap());
+    t.settle();
+    steps.tick();
+    let next = t.st.reader.read(|g| av2_model::GraphRead::fen(g, av2_model::PosId(steps.of("ana")[0].next))).unwrap();
+    t.send(&post(&format!("/atomicdb/request/{}/", T::key_of(&next)), &[], Some("boss-session")));
+    for task in t.tasks_of("ana") {
+        let now = hand.0.load(std::sync::atomic::Ordering::SeqCst);
+        let input = av2_queue::Input::Withdraw { now, account: "ana".into(), task: task.id };
+        t.st.write(av2_server::pipeline::PipelineInput::Queue(Box::new(input))).map_err(|_| "busy").unwrap();
+    }
+    t.settle();
+    assert_eq!(t.tasks_of("boss").len(), 1);
+    steps.tick();
+    assert_eq!(steps.of("ana").len(), 0);
     // White to move: the whole line.
     let start = t.start();
     t.land_pv(&start, &["d2d4", "d7d5", "c2c3"], 20, 128_000_000);

@@ -160,12 +160,13 @@ pub fn first_of(g: &dyn GraphRead, pos: PosId, line: usize) -> Option<String> {
 }
 
 /// The number the line that starts with `first` has now: `was`, or another
-/// one after a new search of `pos`; `None` when it is gone.
+/// one after a new search of `pos`, any the page offers; `None` when it is
+/// gone.
 pub fn line_of(g: &dyn GraphRead, pos: PosId, first: &str, was: usize) -> Option<usize> {
     if first_of(g, pos, was).as_deref() == Some(first) {
         return Some(was);
     }
-    verify_candidates(g, pos).iter().find(|c| c.pv.first().and_then(Value::as_str) == Some(first)).map(|c| c.number)
+    (1..=verify_lines(g, pos).len().max(PV_VERIFY_MAX_LINES)).find(|&n| first_of(g, pos, n).as_deref() == Some(first))
 }
 
 /// Has no other open move of `pos` a better eval for the side to move?  A
@@ -304,8 +305,9 @@ pub struct WalkCounts {
     pub budget: Option<u64>,
     pub mv: String,
     pub move_fen: String,
-    /// The first position whose result is on its way.
-    pub next: Option<PosId>,
+    /// The first position whose result is on its way, and the nodes it had
+    /// when the walk reached it.
+    pub next: Option<(PosId, u64)>,
 }
 
 /// MPV-6.5 `_mark_verified`: the covered prefix grows only while nothing
@@ -385,7 +387,7 @@ pub fn walk_pv_frontier(
             }
         }
         if state != Buy::Covered {
-            counts.next = counts.next.or(Some(child));
+            counts.next = counts.next.or_else(|| Some((child, g.ext(child).map_or(0, |x| x.nodes_invested))));
             if env.one_at_a_time() {
                 break;
             }
@@ -410,7 +412,9 @@ pub struct VerifyOutcome {
     pub move_fen: String,
     pub unknown_line: bool,
     /// [`WalkCounts::next`].
-    pub next: Option<PosId>,
+    pub next: Option<(PosId, u64)>,
+    /// The first move of the line it is on.
+    pub first: String,
 }
 
 /// MPV-6.6 `enqueue_pv_verification(pos, requested_by, route, line)`.
@@ -449,6 +453,7 @@ pub fn enqueue_pv_verification(
                 move_fen: w.move_fen,
                 unknown_line: false,
                 next: w.next,
+                first: c.pv.first().and_then(Value::as_str).unwrap_or_default().to_string(),
             });
         }
     }
