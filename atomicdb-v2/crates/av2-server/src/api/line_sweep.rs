@@ -786,6 +786,8 @@ impl Sweeper {
         let now = self.now();
         pace.news |= self.collect(s, now);
         if self.reader.read(|g| g.core(PosId(s.root)).status() != Status::Unknown) {
+            // All it still has in the queue is below a solved position now.
+            while self.take_back(s, &HashSet::new(), now)? > 0 {}
             s.end("solved", now);
             return Ok(());
         }

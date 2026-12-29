@@ -1281,6 +1281,38 @@ fn a_line_sweep_takes_back_what_the_line_does_not_need() {
     assert_eq!(waits(&t).values().filter(|r| r.starts_with("g1f3,")).count(), 7);
 }
 
+/// The sweep's own position is solved: nothing it asked for stays in the
+/// queue, but what its owner asked for by hand.
+#[test]
+fn a_solved_line_sweep_leaves_nothing_in_the_queue() {
+    let mut t = server();
+    let fen = "7k/6p1/8/8/8/8/8/Q3K3 w - - 0 1";
+    assert_eq!(t.send(&post("/atomicdb/fen/", &[("fen", fen)], None)).status, 302);
+    let key = T::key_of(fen);
+    let (sweeper, hand) = t.with_sweeps();
+    let form = [("action", "start"), ("cap", "8"), ("route", "")];
+    assert_eq!(t.send(&post(&format!("/atomicdb/line-sweep/{key}/"), &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    t.work("a1a7");
+    hand.on(30);
+    sweeper.tick();
+    let waits = |t: &T| t.tasks_of("ana").into_iter().filter(|x| x.state == av2_queue::TState::Pending).map(|x| x.pos).collect::<Vec<_>>();
+    // The four replies to Qa7.
+    assert_eq!(waits(&t).len(), 4);
+    let a7 = t.edge(&key, "a1a7").unwrap();
+    let by_hand = t.edge(&a7, "h8h7").unwrap();
+    assert_eq!(t.send(&post(&format!("/atomicdb/request/{by_hand}/"), &[("route", "")], Some("ana-session"))).status, 200);
+    // Qxg7 wins at once.
+    let r = t.send(&post(&format!("/atomicdb/request-moves/{key}/"), &[("moves", "a1g7"), ("search", "0")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"added": 1}), "{}", text(&r));
+    t.settle();
+    hand.on(30);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.running(), s.dropped), (false, 3), "{s:?}");
+    assert_eq!(waits(&t), [t.id_of(&by_hand).0]);
+}
+
 /// The thread does not wait for its next turn when a result comes in.
 #[test]
 fn a_result_wakes_the_line_sweep_up() {
