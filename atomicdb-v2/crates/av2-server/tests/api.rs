@@ -210,6 +210,38 @@ fn my_queue_reports_the_account_cap() {
     assert_eq!(cap_of(&mut t, TRUSTED_USER), serde_json::json!(av2_queue::consts::REQUEST_QUEUE_MAX));
 }
 
+/// Your own waiting request asked again: a script's is low, so it can be the
+/// first of the low ones and still wait behind the normal ones.  The answer
+/// says so, and `priority=normal` moves it (math_god, 29-Dec-2026).
+#[test]
+fn asking_again_says_why_a_low_request_stays() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let mut ask = |fen: &str, normal: bool| -> serde_json::Value {
+        let mut form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        if normal {
+            form.push(("priority".into(), "normal".into()));
+        }
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        serde_json::from_str(&r.text()).unwrap()
+    };
+    let (other, low) =
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    assert_eq!(ask(other, true)["status"], "queued");
+    assert_eq!(ask(low, false)["status"], "queued");
+    let again = ask(low, false);
+    assert_eq!((&again["status"], &again["priority"]), (&"already-requested".into(), &"low".into()));
+    assert!(again["reason"].as_str().unwrap().contains("send priority=normal"), "{again}");
+    let lifted = ask(low, true);
+    assert_eq!((&lifted["status"], &lifted["priority"], lifted.get("reason")), (&"moved-to-front".into(), &"normal".into(), None));
+    let first = ask(low, true);
+    assert_eq!(
+        (&first["status"], &first["reason"]),
+        (&"already-requested".into(), &"it is already the first of your waiting requests".into())
+    );
+}
+
 /// `my-queue`'s places come from a shared merge kept `PLACES_TTL` (v1's 20 s
 /// cache): a request made after that merge has no place (`ahead` null) until
 /// the next one, instead of a merge of the service order on every call.

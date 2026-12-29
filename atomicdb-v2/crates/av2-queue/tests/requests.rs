@@ -847,11 +847,35 @@ fn asking_again_for_your_own_waiting_request_moves_it_to_the_front() {
     // Again from the same address within the hour (Q-6.25): still moved.
     assert_eq!(h.request("a", ps[2], |_| {}).status, "moved-to-front");
     assert_eq!(h.t(ids[2]).queue_seq, -3);
-    // Already first: stays where it is, with the answers of before.
-    assert_eq!(h.request("a", ps[2], |_| {}).status, "already-requested");
+    // Already first: stays where it is, and the answer says why.
+    let again = h.request("a", ps[2], |_| {});
+    assert_eq!(
+        (again.status.as_str(), &again.detail["reason"]),
+        ("already-requested", &serde_json::json!("it is already the first of your waiting requests"))
+    );
     assert_eq!(h.request("a", ps[2], |r| r.ip = "3.3.3.3".into()).status, "already-queued");
     assert_eq!(h.t(ids[2]).queue_seq, -3);
     assert_eq!(h.serve("w", 3), vec![ids[2], ids[1], ids[0]]);
+}
+
+/// A script asks at the low level, where its request can be the first while
+/// all the normal ones go before it: the answer says so, and asking at the
+/// normal level moves it in front of them (math_god, 29-Dec-2026).
+#[test]
+fn a_low_request_that_is_first_says_how_to_go_before_the_normal_ones() {
+    let mut h = H::new();
+    let ps: Vec<u64> = (0..3).map(|_| h.pos()).collect();
+    for p in &ps[..2] {
+        h.request("a", *p, |_| {});
+    }
+    assert_eq!(h.request("a", ps[2], |r| r.background = true).status, "queued");
+    let again = h.request("a", ps[2], |r| r.background = true);
+    assert_eq!(again.status, "already-requested");
+    let why = again.detail["reason"].as_str().unwrap();
+    assert!(why.contains("low-priority") && why.contains("priority=normal"), "{why}");
+    assert_eq!(h.request("a", ps[2], |_| {}).status, "moved-to-front");
+    let ids: Vec<u64> = ps.iter().map(|p| live(&h, *p).id).collect();
+    assert_eq!(h.serve("w", 3), vec![ids[2], ids[0], ids[1]]);
 }
 
 /// Someone else's waiting request: you join it as before (`already-queued`).
