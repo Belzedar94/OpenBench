@@ -3,10 +3,9 @@ name: AtomicDB v2 release (static Linux binaries, site, ops checks)
 # atomicdb-v2/docs/ops.md, "Release build".  The artifact
 # atomicdb-v2-<sha>-x86_64-linux-musl.tar.gz holds:
 #   bin/    static x86_64-unknown-linux-musl binaries (no glibc, no DLLs):
-#           av2-server (with --web) av2-follow av2-web av2-ops av2-compat
+#           av2-server (with --web) av2-web av2-ops av2-compat
 #           av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
 #           av2-impact (read-only estimate of a rule change beside the writer)
-#           av2-queue-import av2-v1prio (cut-over queue import, docs/queue.md 15)
 #           av2-shown (the evals of AV2_SHOWN_EVALS, atomicdb-v2-shown.service)
 #           av2-projection (the cut-over import of v1's tables: projection.md 7.1)
 #   site/   the assembled site (v1's static files + v2's islands)
@@ -83,7 +82,7 @@ jobs:
       - name: Collect, check static, smoke
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out/bin"
-          for b in av2-server av2-follow av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb av2-impact av2-queue-import av2-v1prio av2-shown av2-projection; do
+          for b in av2-server av2-web av2-ops av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb av2-impact av2-v1prio av2-shown av2-projection; do
             cp "target/$TARGET/release/$b" "$GITHUB_WORKSPACE/out/bin/"
           done
           cd "$GITHUB_WORKSPACE/out/bin"
@@ -94,7 +93,7 @@ jobs:
           ls -l
           # The preparers need mimalloc for the whole binary (docs/ops.md 11.2).
           # av2-projection: the cut-over import (tens of millions of rows) runs on the box too.
-          for b in av2-server av2-follow av2-projection; do grep -q mi_malloc "$b" || { echo "$b is not built with mimalloc"; exit 1; }; done
+          for b in av2-server av2-projection; do grep -q mi_malloc "$b" || { echo "$b is not built with mimalloc"; exit 1; }; done
           ./av2-ops create --db /tmp/smoke --rehearsal
           ./av2-server --db /tmp/smoke --listen 127.0.0.1:0 --bench-secs 2 --clients 4
           ./av2-ops restore-verify --db /tmp/smoke --structure --digest

@@ -57,6 +57,10 @@ fn is_zero(n: &u32) -> bool {
 pub struct MapView {
     #[serde(flatten)]
     pub at: MapNode,
+    /// The legal moves that are not in the tree yet (the board of the home
+    /// page lets the reader play them too).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     /// The moves that lead here from the start, when the page gave them.
     pub line: Vec<LineMove>,
     /// The day the week is counted from, once one was kept.
@@ -252,7 +256,12 @@ impl StoreSite {
                     kids(&mut at.kids[i], kid, &p, false);
                 }
             }
-            Some(MapView { at, line: Vec::new(), since: None })
+            let mut more = Vec::new();
+            if at.missing > 0 {
+                more = av2_chess::legal_moves(&at.fen).unwrap_or_default();
+                more.retain(|m| at.kids.iter().all(|k| k.uci != *m));
+            }
+            Some(MapView { at, more, line: Vec::new(), since: None })
         })?;
         drop(proofs);
         // Names and the week do not need the tree.
@@ -353,6 +362,9 @@ mod tests {
         // Below a move: its line, by name; a line that leads elsewhere is not shown.
         let below = site.map_below(&nf3.key, &["g1f3".into()]).unwrap();
         assert_eq!(below.line.iter().map(|l| l.san.as_str()).collect::<Vec<_>>(), ["Nf3"]);
+        // Moves that nobody searched can be played on the home page's board.
+        assert_eq!((m.more.len(), below.at.kids.len(), below.more.len()), (0, 0, 20));
+        assert!(below.more.contains(&"f7f6".to_string()));
         assert!(site.map_below(&nf3.key, &["e2e3".into()]).unwrap().line.is_empty());
         assert!(site.map_below(&"0".repeat(64), &[]).is_none());
         assert_eq!(site.map_below("line", &["g1f3".into()]).unwrap().at.key, nf3.key);

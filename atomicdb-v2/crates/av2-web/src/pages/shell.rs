@@ -190,8 +190,8 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
-    if (window.localStorage.getItem("atomicdb-bars") === "always") {
-      root.dataset.bars = "always";
+    if (window.localStorage.getItem("atomicdb-bars") === "best") {
+      root.dataset.bars = "best";
     }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
@@ -250,12 +250,15 @@ const HEADER_START: &str = r##"<header>
     <a href="/atomicdb/queue/">Queue</a>
     <details class="nav-menu" name="nav-menu"><summary>Browse</summary><div class="nav-menu-list">
     <a href="/atomicdb/roots/">Openings</a>
+    <a href="/atomicdb/map/">Map</a>
     <a href="/atomicdb/milestones/">Milestones</a>
+    <a href="/atomicdb/endgames/">Endgames</a>
     <a href="/atomicdb/campaigns/">Campaigns</a>
     <a href="/atomicdb/contributors/">Contributors</a>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
     </div></details>
-    <details class="nav-menu" name="nav-menu"><summary>More</summary><div class="nav-menu-list">
+    <details class="nav-menu" id="nav-more" name="nav-menu" data-newest="{{newest}}"><summary>More</summary><div class="nav-menu-list">
+    <a class="nav-new" href="/atomicdb/new/">What's new</a>
     <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
     <a href="/atomicdb/docs/contributing/" title="Help solve atomic chess: what you need and how to start">Run a worker</a>
     <a href="/atomicdb/fun/" title="Atomic chess games to play in the browser">Fun</a>
@@ -360,11 +363,16 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="state" checked><span>State</span></label>
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
-            <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
-            <label title="Without this, the bars go away when every move of the list has the same one"><input type="checkbox" id="settings-samebars"><span>Bars also when all alike</span></label>
+            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
+          <legend>Bars show</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-bars" value="wdl" checked><span>W/D/L</span></label>
+            <label><input type="radio" name="settings-bars" value="best"><span>Against best move</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
@@ -486,6 +494,15 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") closeMenus(null);
   });
+  // A dot next to "More" until this browser has opened "What's new" (Max,
+  // 29-Dec-2026).
+  var more = document.getElementById("nav-more");
+  if (more) {
+    try {
+      if (location.pathname === "/atomicdb/new/") window.localStorage.setItem("atomicdb-new-seen", more.dataset.newest);
+      more.classList.toggle("has-new", window.localStorage.getItem("atomicdb-new-seen") !== more.dataset.newest);
+    } catch (e) { /* no storage: no dot */ }
+  }
   window.atomicdbEval = function (mode) {
     var white = mode === "white";
     var nodes = document.querySelectorAll(".ev[data-cp]");
@@ -596,18 +613,18 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The tick boxes of a solved position.
-  var bars = document.getElementById("settings-samebars");
-  if (bars) {
-    bars.checked = root.dataset.bars === "always";
-    bars.addEventListener("change", function () {
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="settings-bars"]'), function (input) {
+    input.checked = input.value === (root.dataset.bars === "best" ? "best" : "wdl");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
       try {
-        if (bars.checked) window.localStorage.setItem("atomicdb-bars", "always");
+        if (input.value === "best") window.localStorage.setItem("atomicdb-bars", "best");
         else window.localStorage.removeItem("atomicdb-bars");
       } catch (_error) {}
-      if (bars.checked) root.dataset.bars = "always";
+      if (input.value === "best") root.dataset.bars = "best";
       else delete root.dataset.bars;
     });
-  }
+  });
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");
@@ -933,7 +950,7 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
         head.push_str(&assets.hydration);
     }
     head.push_str("</head>\n<body>\n");
-    head.push_str(HEADER_START);
+    head.push_str(&HEADER_START.replace("{{newest}}", &super::whats_new::newest()));
     // v1 base.html: the moderation link's line, filled per visitor
     // (`Rendered::with_identity`) on the pages whose view passes
     // `_suggestions_badge`.
@@ -1050,11 +1067,12 @@ mod tests {
         assert_eq!(
             menus,
             [
-                vec!["/atomicdb/roots/", "/atomicdb/milestones/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
-                vec!["/atomicdb/docs/", "/atomicdb/docs/contributing/", "/atomicdb/fun/", "/index/"],
+                vec!["/atomicdb/roots/", "/atomicdb/map/", "/atomicdb/milestones/", "/atomicdb/endgames/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
+                vec!["/atomicdb/new/", "/atomicdb/docs/", "/atomicdb/docs/contributing/", "/atomicdb/fun/", "/index/"],
             ]
         );
         assert!(nav.contains(">Docs</a>") && nav.contains("name=\"q\""), "{nav}");
+        assert!(nav.contains(&format!("data-newest=\"{}\"", super::super::whats_new::newest())), "{nav}");
     }
 
     #[test]

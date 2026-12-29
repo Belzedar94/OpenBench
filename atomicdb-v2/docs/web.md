@@ -41,6 +41,7 @@ Abbreviations in the cache column:
 | `explore/<key>/` | `explore` l.9586 | explore.html, _board, missing | anon; signed in also marks notifications seen | none | Position (all fields); up to 8 parents; `?play=` route and lineage; `_child_moves` with search depth and pending marks; off-tree legal moves and SAN; opening (catalogue or community); won line / witness; raw analysis lines; provenance; request ladder; PV-verify lines; depth rungs (signed in); live request; queue bump and withdraw (own task); name suggestion; campaign credit | **ported** for anonymous visitors, with in-place navigation (section 2.8); signed-in parts todo |
 | `lite/` | `lite.lite` lite.py:161 | lite.html | anon | cache_page(15) | position by key or FEN; `_child_moves`; arrow move; won line SAN; first engine line | **ported** (step 3) |
 | `map/` | `conquest_map` l.10128 | map.html | anon | cache_page(30) + VC | root key and FEN; `conquest-map.js` fetches `api/map/v1` | **ported** (static shell, v1 JS) |
+| `endgames/`, `endgames/<ending>/`, `endgames/look/` | new (Max, 29-Dec-2026) | `pages/endgames.rs`, `assets/endgame.js` | anon | fresh | the finished tables of `AV2_ENDGAMES_DIR` (`av2-tb/src/endings.rs`); `look/?fen=` answers `{now, men, play}`: every man on every square, and the legal moves (captures need `AV2_ENDGAMES_SYZYGY`) | new |
 | `roots/` | `roots.roots_page` roots.py:932 | roots.html, _root_chart | anon | SWR + VC (30 s) | `WatchedKey`, `RootExtreme`, first-move table, named openings, `MainLineSnapshot` and daily history, `root_chart`, vote minimum, `?sort` | **ported** (step 2: chart, main line by day) |
 | `queue/` | `queue_page` l.7908 | queue.html, backlog box | anon | LFM | `lanes.queue_table` (per account: waiting, running, nodes, served, oldest, share); ingest backlog; propagation lag; nodes in the last hour; backlog box | **ported** (step 2: backlog box, adopt buttons for accounts; receipts todo) |
 | `queue/anonymous/` | `queue_anonymous` l.7963 | queue_anonymous.html | anon | LFM | `contributors.present_anonymous` | **ported** (step 3) |
@@ -544,6 +545,7 @@ computation:
 | `notifications/settings/` | `account_settings(u)` | `pages::settings` (`_worker_label`, the serve-order names) | never cached (`private, no-store`) | none |
 | `suggestions/` | `suggestions()` | `pages::suggestions` (outcome sentences) | never cached | none |
 | `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` | none | `pages::fun` | `Static` (version 0) | `cache_page(30)` |
+| `new/` | new: what changed, a line per change (`CHANGES`; each release adds its lines and pictures) | `pages::whats_new` | `Static` (version 0) | none |
 
 **v1 rules kept.**
 
@@ -959,10 +961,12 @@ av2-server turns that into a `PeopleInput` in `av2_server::web_people`.
 | URL | v1 view | Writer input | Answer |
 |---|---|---|---|
 | `suggest/<key>/` | `suggest_opening_name` | `Suggest` (account, last `X-Forwarded-For` entry) | the explorer, its `play` route revalidated (`SiteRead::validated_play`), `?suggested=<outcome>`; `missing` is v1's 404; a GET goes to the explorer |
+| `describe/<key>/` | new (seaside_cliff, 29-Dec-2026) | `Describe`: a text of 10 to 400 characters and an optional `https` link about an opening | the explorer, `?described=<outcome>`; `missing` is a 404; a GET goes to the explorer |
 | `suggestions/` (POST) | `suggestions` | `Moderate`, only for `approve`/`reject` with a readable id | `/atomicdb/suggestions/` |
 | `suggestions/flags/` | `flag_action` | `ReviewFlag` when `flag` reads | `?review=<outcome>#review` |
 | `suggestions/hide/` | `hide_action` | `HideName` for `hide`/`show` | `?hide=<outcome>#hidden` |
 | `suggestions/line/` | `line_action` | `DeclareLine` (`clear` = `action == 'clear'`) | `?line=<outcome>#lines` |
+| `suggestions/description/` | new | `ModerateDescription` for `approve`/`reject`/`remove` with a readable id | `/atomicdb/suggestions/#descriptions` |
 | `names/vote/<key>/` | `name_vote_views.vote` | `NameVote` (voter `u:<account>` or `t:<cookie>`, the cookie merged into a signed-in account) | v1's JSON (404 `unnamed`, 400 `invalid`, 429 `rate-limited`) when the request asks for it (`X-Requested-With: fetch` or `Accept: application/json`), else `/atomicdb/roots/?voted=<status>[&sort=]#op-<key>` |
 | `names/votes/` (GET, mounted without a writer too) | `name_vote_views.votes` | none: `SiteRead::name_votes`, from the projection (`name_tallies`, the new `name_votes_of`, `open_flag_rows`) | `{votes: {key: [up, down]}, mine, under_review, min_votes}` for the names shown now, `no-store`; the visitor is the account, else a well-formed voter cookie (none minted) |
 | `campaign/propose/` | `campaign_propose` | `ProposeCampaign` (`_campaign_credit`) | JSON `{status, id}` (404, 429, 409 as v1), or with `back` the home page (`back=campaigns`: the campaigns page) `?campaign=<status>#campaigns` |
@@ -1004,6 +1008,11 @@ catalogue name.
 
 - **The explorer** shows the suggestion box's answer (`?suggested=`, v1
   `SUGGESTION_MESSAGES`). The box opens on a refusal.
+  A thank-you stands in the row of tools, its box closed.
+- **The description of an opening** stands under the name, only on the
+  position the name belongs to (`ExplorerView::description`). "Suggest a
+  description" is offered there only; the account's own waiting text comes
+  back in the form.
 - **The Openings page** shows the answer of a vote sent without the script
   (`?voted=`, v1 `roots.VOTE_MESSAGES`).
 - **Campaign buttons.** The campaign owner's buttons are on the home page

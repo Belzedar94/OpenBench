@@ -342,6 +342,9 @@ from that sequence number, copy the live prefix of every graph file, write a
 checkpoint record for the copy, copy the log segments that may hold later
 frames, unpin. Opening the copy replays that log: restore is recovery.
 Tested while a writer commits (`backup_while_running_restores_to_a_committed_state`).
+`begin_held` / `finish_held` do the same without the copy: another program
+reads the graph files where they lie between the two calls, all but
+`HELD_FILES` (`a_held_backup_reads_the_live_files_and_restores`).
 `av2-perf` copies the 1.56M-position slice this way in 0.2 s.
 
 ## 7. Crash and power-cut tests

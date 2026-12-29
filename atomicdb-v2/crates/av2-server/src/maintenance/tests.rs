@@ -1450,3 +1450,63 @@ fn the_length_pass_measures_what_the_tables_closed() {
     drop(g);
     assert_eq!(run(false)["to_write"], json!(0), "nothing left");
 }
+
+// ------------------------------------------------- our own tables of endings
+
+/// The pass closes the positions on the list that the tables decide, and what
+/// follows from them through a capture.  The tables give no margin for the
+/// fifty moves, so a quiet move does not carry the win up, as with Syzygy's
+/// 6 men: the position before it has as many men and its own line on the list.
+#[test]
+fn the_own_tables_close_their_open_positions() {
+    let t = av2_tb::sure::Sure::new("KQvK", "/").unwrap();
+    t.make(&av2_tb::Tablebases::open::<&str>(&[]), 2);
+    let dir = std::env::temp_dir().join(format!("av2-own-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    t.write(&mut std::fs::File::create(dir.join("KQvK_-.sure")).unwrap()).unwrap();
+    let own = std::sync::Arc::new(av2_tb::sure::SureSet::open(&dir).unwrap());
+    // Syzygy "holds" 2 men here, so that 3 are ours.
+    let tables = av2_prepare::tb::ServerTables::new(|_: &str, _: usize| None, 2).with_own(Some(own.clone()));
+    let mut f = Fixture::new();
+    let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let before = f.pos("7k/3p4/8/8/3R4/8/8/KQ6 w - - 0 1");
+    // The fixture's own moves do not explode.
+    assert_eq!(av2_chess::apply_move(&f.g.fen(before).unwrap(), "d4d7").unwrap(), fen);
+    f.edge(before, "d4d7", top);
+    let other = f.pos("7k/8/8/8/8/8/8/KR6 w - - 0 1");
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    let fens: Vec<String> = kids.iter().map(|k| f.g.fen(k.child).unwrap()).collect();
+    assert!(fens.len() == 2 && fens.iter().all(|x| own.white_wins(x)), "the queen guards h7: {fens:?}");
+    let list = dir.join(own_tables::LIST);
+    let absent = "7k/8/8/8/8/8/Q7/K7 w - - 0 1";
+    std::fs::write(&list, format!("{};+3\n{}\n{absent}\n", fens.join("\n"), f.g.fen(other).unwrap())).unwrap();
+    let host = TestHost::new(f.g, true);
+    let job = own_tables::OwnTables::new(std::sync::Arc::new(tables), list.clone());
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry, std::time::Duration::ZERO).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["to_close"], &r["closed_now"], &r["tables_do_not_know"], &r["not_in_the_tree"]), (&json!(2), &json!(0), &json!(1), &json!(1)), "{r}");
+    assert!(host.g().core(top).is_open(), "a dry run writes nothing");
+    assert_eq!(run(false)["closed_now"], json!(2));
+    let g = host.g();
+    for k in &kids {
+        assert_eq!((g.core(k.child).status(), g.core(k.child).closure(), g.core(k.child).mate()), (Status::WhiteWin, Closure::Tb, None));
+    }
+    assert!(g.core(top).is_open() && g.core(other).is_open());
+    drop(g);
+    // With its own line it closes, and Rxd7, which leads to it, wins too.
+    std::fs::write(&list, format!("{}\n{fen}\n", fens.join("\n"))).unwrap();
+    let r = run(false);
+    assert_eq!((&r["closed_before"], &r["closed_now"]), (&json!(2), &json!(1)), "{r}");
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure()), (Status::WhiteWin, Closure::Tb));
+    assert_eq!((g.core(before).status(), g.core(before).closure()), (Status::WhiteWin, Closure::Minimax));
+    drop(g);
+    drop((job, own));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

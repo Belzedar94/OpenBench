@@ -450,6 +450,61 @@ fn backup_while_running_restores_to_a_committed_state() {
     assert_eq!(store_digest(&r), model_digest(&model_at(got)));
 }
 
+/// The same without a copy of the graph: its files are read where they lie,
+/// one by one while the writer goes on, checkpoints and moves the key map to
+/// its next generation, and the log comes last.
+#[test]
+fn a_held_backup_reads_the_live_files_and_restores() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = small_cfg(false);
+    cfg.ckpt_bytes = u64::MAX;
+    let mut s = Store::create(d.path(), cfg.clone()).unwrap();
+    let mut seq = 0;
+    let mut go = |s: &mut Store, n: u64| {
+        for _ in 0..n {
+            seq += 1;
+            step(s, seq);
+            if seq.is_multiple_of(40) {
+                s.checkpoint().unwrap();
+            }
+        }
+        seq
+    };
+    go(&mut s, 100);
+    for round in 0..12 {
+        let b = tempfile::tempdir().unwrap();
+        let copy = b.path().join("copy");
+        let h = s.backup_handle();
+        let begun = h.begin_held(&copy).unwrap();
+        let mut names: Vec<_> =
+            std::fs::read_dir(d.path().join("graph")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        if round % 2 == 1 {
+            names.reverse();
+        }
+        for n in names.iter().filter(|n| !av2_store::store::HELD_FILES.contains(&n.as_str())) {
+            std::fs::copy(d.path().join("graph").join(n), copy.join("graph").join(n)).unwrap();
+            go(&mut s, 9);
+        }
+        let done = h.finish_held(&copy, begun.checkpoint_seq).unwrap();
+        assert!(done.segments > 0);
+        let last = go(&mut s, 60);
+        let r = Store::open(&copy, cfg.clone()).unwrap();
+        let got = r.last_seq();
+        assert!(got > begun.checkpoint_seq && got < last, "round {round}: {got} vs {begun:?}");
+        assert_eq!(store_digest(&r), model_digest(&model_at(got)), "round {round}");
+    }
+    assert!(s.stats().compactions >= 1, "the key map never moved: {:?}", s.stats());
+    // Given up, or never begun: the log is free, and a late end is refused.
+    let b = tempfile::tempdir().unwrap();
+    let h = s.backup_handle();
+    let begun = h.begin_held(&b.path().join("copy")).unwrap();
+    h.release_held();
+    go(&mut s, 400);
+    s.checkpoint().unwrap();
+    assert!(h.finish_held(&b.path().join("copy"), begun.checkpoint_seq).is_err(), "the log was let go");
+}
+
 /// After a compaction the next key-map generation's slot is empty and still
 /// maps the arena two generations old, whose file a checkpoint deletes.  A
 /// backup must not open that file (18-Dec-2026: every production backup

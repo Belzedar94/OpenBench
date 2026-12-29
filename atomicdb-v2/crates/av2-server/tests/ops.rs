@@ -55,7 +55,34 @@ fn status_explain_backup_and_perf_events() {
     assert_eq!(code, 400);
     let (code, _) = http::call(addr, "GET", "/admin/backup").unwrap();
     assert_eq!(code, 405);
+    // The same without a copy of the graph: hold, read the files, finish.
+    let (code, body) = http::call(addr, "POST", "/admin/backup?name=b2&hold=1").unwrap();
+    assert_eq!(code, 200, "{body}");
+    let held: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let except: Vec<&str> = held["except"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let (code, _) = http::call(addr, "POST", "/admin/backup?name=b3").unwrap();
+    assert_eq!(code, 409, "one at a time");
+    let (code, _) = http::call(addr, "POST", "/admin/backup/finish?name=b3").unwrap();
+    assert_eq!(code, 409, "another name");
+    for f in std::fs::read_dir(held["graph"].as_str().unwrap()).unwrap().map(|f| f.unwrap()) {
+        if !except.contains(&f.file_name().to_str().unwrap()) {
+            std::fs::copy(f.path(), backups.join("b2/graph").join(f.file_name())).unwrap();
+        }
+    }
+    let (code, body) = http::call(addr, "POST", "/admin/backup/finish?name=b2").unwrap();
+    assert_eq!(code, 200, "{body}");
+    let f: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(f["checkpoint_seq"], held["checkpoint_seq"]);
+    let (code, _) = http::call(addr, "POST", "/admin/backup/finish?name=b2").unwrap();
+    assert_eq!(code, 409, "it is over");
+    let (code, _) = http::call(addr, "POST", "/admin/backup?name=b4&hold=1").unwrap();
+    assert_eq!(code, 200);
+    let (code, _) = http::call(addr, "POST", "/admin/backup/release?name=b4").unwrap();
+    assert_eq!(code, 200);
     let last = writer.join().unwrap();
+    let copy = Store::open(&backups.join("b2"), small()).unwrap();
+    assert!(copy.last_seq() >= f["checkpoint_seq"].as_u64().unwrap() && copy.last_seq() <= last);
+    drop(copy);
 
     // /status
     let st: serde_json::Value = serde_json::from_str(&http::get(addr, "/status").unwrap()).unwrap();

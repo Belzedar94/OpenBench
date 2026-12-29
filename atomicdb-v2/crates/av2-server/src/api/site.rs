@@ -616,14 +616,12 @@ fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
     }
 }
 
-/// What the form asks for: the replies (`replies=0`: not them) below `limit`,
-/// and the line ends below `weak`.
+/// What the form asks for: the replies (`replies=0`: not them) on the lines
+/// below `limit`, and the PV of the leaves below `weak`.
 fn sweep_goal(limit: Option<&str>, replies: Option<&str>, weak: Option<&str>) -> Result<Goal, &'static str> {
-    let goal = Goal {
-        limit: sweep_limit(limit).map_err(|()| "bad-limit")?,
-        replies: replies != Some("0"),
-        weak: sweep_limit(weak).map_err(|()| "bad-limit")?,
-    };
+    let replies = replies != Some("0");
+    let limit = sweep_limit(limit).map_err(|()| "bad-limit")?;
+    let goal = Goal { limit: limit.filter(|_| replies), replies, weak: sweep_limit(weak).map_err(|()| "bad-limit")? };
     if goal.replies || goal.weak.is_some() { Ok(goal) } else { Err("nothing-chosen") }
 }
 
@@ -657,9 +655,11 @@ fn worker_stop(st: &ApiState, req: &Req) -> Resp {
 /// - `GET` with `limit`, `replies`, `weak` ([`sweep_goal`]): what a sweep
 ///   from here would ask for now;
 /// - `GET` with `limits`: a few limits with what each would ask for;
+///   `limits=leaves`: with the leaves below each;
 /// - `POST action=start` with the same, `cap` and `route`;
 /// - `POST action=stop` with `sweep`; `action=clear` also takes what it
-///   left waiting out of the queue.
+///   left waiting out of the queue; `action=resume` goes on with a stopped
+///   one.
 fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
@@ -690,14 +690,40 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
             None => status_only(404, "unknown-sweep"),
         };
     }
+    // Who asks and from where: a sweep's own requests carry no address.
+    let known = || {
+        let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
+        st.write(PipelineInput::Api(Box::new(asker))).is_ok()
+    };
+    let refused = |word: &str| {
+        let code = match word {
+            "already-running" => 409,
+            "not-stopped" => 404,
+            _ => 503,
+        };
+        status_only(code, word)
+    };
+    if post && f.get("action") == Some("resume") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if !known() {
+            return status_only(503, "busy").with_header("Retry-After", "2");
+        }
+        return match sweeps.resume(&account, id) {
+            Ok(_) => status_only(200, "resumed"),
+            Err(word) => refused(word),
+        };
+    }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
     if status != Status::Unknown {
         return status_only(200, "already-solved");
     }
-    if !post && req.query_get("limits").is_some() {
-        let Some(l) = sweeps.limits(pos.0) else { return status_only(503, "busy").with_header("Retry-After", "2") };
-        let one = |&(cp, n): &(i32, usize)| obj(vec![("limit_cp", Json::Int(cp.into())), ("requests", Json::Int(n as i64))]);
-        return no_store(json(200, vec![("status", Json::str("ok")), ("limits", Json::Arr(l.iter().map(one).collect()))]));
+    if !post && let Some(kind) = req.query_get("limits") {
+        let leaves = kind == "leaves";
+        let Some((l, all)) = sweeps.limits(pos.0, leaves) else { return status_only(503, "busy").with_header("Retry-After", "2") };
+        let what = if leaves { "leaves" } else { "requests" };
+        let one = |&(cp, n): &(i32, usize)| obj(vec![("limit_cp", Json::Int(cp.into())), (what, Json::Int(n as i64))]);
+        let said = vec![("status", Json::str("ok")), ("limits", Json::Arr(l.iter().map(one).collect())), ("complete", Json::Bool(all))];
+        return no_store(json(200, said));
     }
     let field = |name| if post { f.get(name) } else { req.query_get(name) };
     let goal = match sweep_goal(field("limit"), field("replies"), field("weak")) {
@@ -728,13 +754,12 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
         return status_only(400, "bad-cap");
     };
     let route = validated_route_for(st, f.get("route"), key);
-    let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
-    if st.write(PipelineInput::Api(Box::new(asker))).is_err() {
+    if !known() {
         return status_only(503, "busy").with_header("Retry-After", "2");
     }
     match sweeps.start(&account, key, pos.0, &route, goal, cap) {
         Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
-        Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
+        Err(word) => refused(word),
     }
 }
 
@@ -783,6 +808,7 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Jso
     let int = |n: usize| Json::Int(n as i64);
     let eval = |x: &Option<super::line_sweep::Stand>| x.as_ref().and_then(|x| x.eval).map_or(Json::Null, |v| Json::Int(v.into()));
     let new = sweep_new_line(s);
+    let (missing, more) = s.left();
     obj(vec![
         ("id", Json::Int(s.id as i64)),
         ("key", Json::str(s.key.clone())),
@@ -800,8 +826,10 @@ fn sweep_json(s: &super::line_sweep::Sweep, line: String, waiting: usize) -> Jso
         // Of `open`, in the account's queue and not started.
         ("waiting", int(waiting)),
         // Not asked for yet; `more`: at least that many.
-        ("missing", int(s.missing)),
-        ("more", Json::Bool(s.more)),
+        ("missing", int(missing)),
+        ("more", Json::Bool(more)),
+        // Asked for by somebody else, or by a sweep before this one.
+        ("elsewhere", int(s.elsewhere)),
         ("under", int(s.under)),
         ("queue_full", Json::Bool(s.full)),
         ("started", Json::Int(s.started)),
@@ -2152,7 +2180,7 @@ pub fn page_content(p: &SitePage) -> (String, String) {
                 (None, Some(n)) => escape(n),
                 (None, None) => "Position not in the tree (yet).".into(),
             };
-            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the map</a></p>"))
+            ("AtomicDB".into(), format!("<p class=\"dim\">{inner}\n<a href=\"/atomicdb/\">Back to the home page</a></p>"))
         }
         SitePage::OpeningSearch { query, results, more, close } => {
             let q = escape(query);

@@ -8,14 +8,13 @@ locally; nothing in this document has been applied to production.
 | What | Where |
 |---|---|
 | Release build (CI) | `.github/workflows/atomicdb-v2-release.yml` |
-| systemd units (writer, follower, site, backup, drill), env file, users, directories | `atomicdb-v2/deploy/{systemd,etc,sysusers,tmpfiles}/` |
+| systemd units (writer, site, backup, drill), env file, users, directories | `atomicdb-v2/deploy/{systemd,etc,sysusers,tmpfiles}/` |
 | nginx: upstreams, modes, proposed site file, test | `atomicdb-v2/deploy/nginx/` |
-| Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `cutover`, `rollback`) |
+| Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `rollback`) |
 | Operator's tools | `crates/av2-ops` (`rollback-export`, `restore-verify`, `explain`, `follow-cursor`, `inject`, `create`) |
 | Service listener: `/status`, `/explain`, `/admin/backup`, perf sink | `crates/av2-server` (`lib.rs`, `explain.rs`, `perf.rs`, `http.rs`) |
 | v1's side of the rollback | `atomicdb/management/commands/atomicdb_v2_replay.py`, test `atomicdb/test_v2_rollback_replay.py` |
 | Perf report over v1 and v2 events | `atomicdb-v2/deploy/perf/av2_perf_report.py` |
-| Local rehearsal | `atomicdb-v2/deploy/rehearsal/` (`rehearse.ps1`, `v1_side.py`) |
 
 ## 1. Release build
 
@@ -24,9 +23,9 @@ tags `av2-*`), the artifact `atomicdb-v2-<sha12>-x86_64-linux-musl.tar.gz`:
 
 ```
 bin/            static x86_64-unknown-linux-musl binaries (no interpreter, no NEEDED):
-                av2-server (built with --features web) av2-follow av2-web av2-ops
+                av2-server (built with --features web) av2-web av2-ops
                 av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
-                av2-projection (mimalloc, like av2-server and av2-follow: the cut-over import)
+                av2-projection (mimalloc, like av2-server)
 site/           the assembled site (av2-web assemble: v1's static files + v2's islands)
 deploy/         this directory's units, nginx files, env file and scripts
 sql/            the v1 export queries (projection-import.sh: projection_*.sql)
@@ -81,7 +80,6 @@ Units (`deploy/systemd/`), installed stopped and disabled:
 | `atomicdb-v2.service` | the writer and its listener (`av2-server --db --listen --max-batch --rules --backup-root --perf-dir --meta --measure`); `--measure` takes over v1's hourly capture and root extremes (projection.md 6.1), whose v1 timer the cut-over stops | `MemoryHigh=24G`, `MemoryMax=32G` (the graph is mmapped: its pages are page cache charged to the unit, reclaimed under `MemoryHigh`), `CPUWeight=500`, `IOWeight=500`, `LimitNOFILE=65536`; writes only `/var/lib/atomicdb-v2` and the perf directory (`ProtectSystem=strict`) |
 | `atomicdb-v2-web.service` | the site and public API (`av2-web serve`) as its own process; the release's `av2-server` is built with `--features web` (the site over the store, docs/web.md); when that site is complete the same flags go on `atomicdb-v2.service` (`--web 127.0.0.1:8090 ...`) and this unit goes (plan 3.1); reads Django's SQLite and secret key for sessions (ACLs set by `install.sh`) | `MemoryMax=6G`, `CPUWeight=500` |
 | `atomicdb-v2.service.d/20-site-api.conf` | the drop-in that makes the writer the site, the public API and the worker protocol on `AV2_WEB_LISTEN` (`--web` = `--api`, `--web-writes`, site root, origin, Django's SQLite and key, opening catalogue, server tablebases and trusted accounts as v1's `ATOMICDB_TB_*`, 6 landing threads, engine gate files, `api/map/v1` snapshot rebuilt at 05:30); installed by `install.sh`. `cutover.sh` stops `atomicdb-v2-web` (same address) just before the writer starts and seeds the map snapshot from v1's; `rollback.sh` sends reads to v1 (`maint-v1`) as soon as the writer stops | as the writer |
-| `atomicdb-v2-follow.service` | the v1 follower (`av2-follow`, plan 7.4) before the cut-over: it owns the store then (`Conflicts=atomicdb-v2.service`: one writer per store), with the writer's listener address and `--backup-root`, so `/metrics`, `/status` and backups work in both phases; its status lines go to `AV2_FOLLOW_JSON`; its connection flags (`AV2_FOLLOW_ARGS`, ssh + psql today) are its owner's | `MemoryHigh=24G`, `MemoryMax=32G`, nice 5 |
 | `atomicdb-v2-backup.service` + `.timer` | section 6, daily 03:30 UTC | idle I/O, nice 10 |
 | `atomicdb-v2-restore-drill.service` + `.timer` | section 7, first Sunday of the month, 09:00 UTC | idle I/O, nice 15, `MemoryMax=8G` |
 
@@ -104,6 +102,7 @@ connection, at most 16 at once):
 | `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is `null` (the follower's cursor is read from the log: `av2-ops follow-cursor`) |
 | `GET /explain?key=HEX` or `?id=N` [`&history=1&limit=200&edges=64`] | section 9 |
 | `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
+| `POST /admin/backup?name=NAME&hold=1`, then `/admin/backup/finish?name=NAME` or `/admin/backup/release?name=NAME` | section 6, "Nothing copied locally"; a held backup is given up after 6 h |
 | `POST /admin/trust-add?username=NAME[&note=TEXT]` | adds NAME to the trusted accounts (REV-2.1, the closure trust gate); loopback peers only; see below |
 | `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
 | `POST /admin/clear-queue?username=NAME[&apply=1]` | counts (without `apply=1`) or withdraws the waiting requests of one account, as its own "Clear my queue" does: a request that others asked for too goes to them, running searches go on. For an account the owner blocks (`auth_user.is_active = 0` in Django's database, which stops new requests only) |
@@ -323,10 +322,31 @@ and nothing during the day. The newest `graph-<stamp>/` keeps only
 copy still in place. `KEEP=0` with `--no-restic` is refused. Restore then
 always goes through `restic restore` (section 7).
 
+**Nothing copied locally (`AV2_BACKUP_LIVE=1`).** On 29-Dec-2026 the graph
+copy was 185 GB and the disk 94% full at its peak. In this mode restic reads
+the live files:
+
+1. `POST /admin/backup?name=graph-<stamp>&hold=1` checkpoints, holds the log
+   and writes `graph/ckpt` and `graph/ctl` of that moment to
+   `backup/graph-<stamp>/`.
+2. restic reads `$AV2_DB/graph` except `ctl`, `ckpt` and `manifest` (tag
+   `av2-graph-part`). The writer goes on, so what it reads is ahead of the
+   checkpoint, more in one file than in another; replaying the log over any
+   newer state gives the same store (store.md 1.3).
+3. `POST /admin/backup/finish?name=graph-<stamp>` copies the log since the
+   checkpoint (about 1 GB an hour) next to them and lets go of it. That
+   directory is shipped with the tag `av2-graph-log`, and only then is the
+   first snapshot renamed `av2-graph`. Both carry the tag `graph-<stamp>`.
+4. `meta.sqlite` and `meta.sqlite-wal` are read while `sqlite-held.py` keeps a
+   read transaction open, then `quick_check`ed on the live database.
+
+`restore-drill.sh --from restic` puts the pieces together, in this mode or the
+other.
+
 **Retention of the graph and meta snapshots.** Their path is new every day
 (`graph-<stamp>/`), and `offsite_backup.sh`'s `forget` groups by host and
 paths, so on its own it would keep every one of them. `backup.sh` therefore
-runs `forget --tag av2-graph|av2-meta --group-by host,tags` after each ship
+runs `forget --tag av2-graph|av2-graph-log|av2-meta --group-by host` after each ship
 with `AV2_RESTIC_GRAPH_KEEP` (`--keep-daily 3 --keep-weekly 2`) and
 `AV2_RESTIC_META_KEEP` (`--keep-daily 7 --keep-weekly 4`), without
 `--prune`; the daily `offsite_backup.sh` prune frees the data. A failed
@@ -398,63 +418,10 @@ has the original's digest).
 
 ## 8. Cut-over
 
-Plan 8.5. Preconditions (all checked by `cutover.sh`'s preflight, which is
-also its dry run):
-
-- the store loaded from a restored backup and checked (plan 8.1-8.3);
-- v2 following v1 and seconds behind: `atomicdb-v2-follow` active (plan 7.4,`av2-follow`), its cursor in the store's log (`av2-ops follow-cursor --store`); the script refuses without a cursor unless `--no-follow-check` (rehearsals only);
-- `atomicdb-v2` NOT running (the follower owns the store), `atomicdb-v2-web` active, the listener answering, av2-web answering `/atomicdb/`;
-- nginx mode `v1`, `nginx -t` clean, a graph copy younger than 26 h;
-- **disk**: free space of at least twice the graph plus 10 GB. A checkpoint
-  keeps every log segment written since the previous one (up to
-  `ckpt_bytes`, 256 MB) and writes the archive; a key-map compaction writes a
-  new arena beside the old one; graph files grow in 1 GiB steps; a backup
-  copies the whole graph (`/status.graph_bytes`);
-- **memory**: the writer's budget is `MemoryHigh=24G` (`AV2_MEM_CAP_GB`),
-  with ~14 GB taken from the start and ~0.5 GB more a day as measured on the
-  box; the preflight reads the follower's `MemoryCurrent` and refuses with
-  less than `AV2_MEM_MIN_DAYS` (30) days of headroom at that rate (raise the
-  cap, or plan the next box, first);
-- not in the pg_dump window (04:30-07:15 UTC) nor in minutes :02-:08;
-- the owner's go (plan 9, phase 6), and the API changes announced on
-  Discord (decisions listed in api-contract.md 10);
-- **the projection's bulk** (`projection-import.sh status`): v1's task
-  history, events, provenance, notifications, names, campaigns and Alice
-  games exported from the live v1 and imported into the staged
-  `meta.import.sqlite`, at most 12 h old (projection.md 7.1). Run it hours
-  before, outside 04:30-07:15:
-  `deploy/scripts/projection-import.sh bulk` (asks "yes"). Without it the
-  writer starts with empty leaderboards, history and notices; `--no-projection`
-  accepts that explicitly.
-
-```
-deploy/scripts/projection-import.sh bulk  # hours before: the live v1, read-only snapshot
-deploy/scripts/cutover.sh                 # preflight only
-deploy/scripts/cutover.sh --execute       # asks "yes"; --yes for unattended
-```
-
-| Step | What | Expected time |
-|---|---|---|
-| 0 | projection, **before the pause**: `projection-import.sh refresh-until` (the delta of step 5b on the live v1, committed; repeated until one takes under a minute) | one refresh: ~N x 3.5 min after a bulk N hours old, then under a minute (projection.md 7.1); before the pause |
-| 1 | nginx -> `maint-v1`: reads on v1, writes 503 | seconds |
-| 2 | v1's other writers stop (`V1_OTHER_WRITERS`: selector, planner, the timers that write), then v1 drains: open `IngestJob`s and `PropagationSeed`s to 0, its ingest units and drainer still running | the queue's tail: the baseline's p99 is ~30 s |
-| 3 | the ingest units and the drainer stop (`V1_INGEST_UNITS`); which units were active is recorded | seconds |
-| 4 | v1's marks: max ids of `ingestjob`, `analysistask`, `edge`, `dbevent` (primary-key reads) | ms |
-| 5 | the follower's cursor (`av2-ops follow-cursor`: `edge`, `job`, `event`) reaches the marks | seconds (it polls every 2 s) |
-| 5b | projection, **in the pause**: `projection-import.sh delta --seq <follower's last_seq>` (rows changed since step 0, v1's exact counts) into the staged file in one transaction, then `install` as `AV2_META` (the old file to `cutover/meta-before-*`), before the writer starts; a failure aborts like steps 2-6 | ~30-60 s: delta export ~11 s measured on production for a 5-minute window, import ~20-40 s |
-| 6 | the follower stops, `atomicdb-v2` starts on the same store (recovery: well under a second), then the record `cutover/cutover-<stamp>.json` (+ `latest.json`): v2's `last_seq` (the rollback's starting point: the follower's frames, whose `SearchLanded` facts carry v1's job payloads, are all before it), the marks, the units | seconds |
-| 6a | v1's queue (docs/queue.md 15): `v1-queue-export.sh` (read-only; one sequential scan of `atomicdb_analysistask`, ~3.5 GB), `av2-queue-import --dry-run` then the import into the stopped store (`Delta::Reset` + v1's rows, verified through the restart load), v1's live PENDING/LEASED counts compared with the imported ones (abort if different); files in `cutover/queue-<stamp>/`. Needs `<store>/v1prio.col` (preflight) | the export's scan (tens of seconds) + a few seconds
-| 7 | nginx -> `v2`, checked through nginx | seconds |
-| 8 | `av2-compat replay --mode live --rate 2 --limit 60` against the public host; first worker inputs on v2 within 10 min; then `projection-import.sh check` (v1 frozen: its event, provenance and first-request counts against the import; a difference is a warning, pages only) | minutes |
-
-A failure in steps 2-6 aborts by itself: nginx back to `v1`, the stopped
-units started again (and, if the writer had started, the writer stopped and
-the follower started again). After step 7 the way back is the rollback. Gunicorn
-keeps running throughout: it serves OpenBench and accounts.
-
-Known gap of the follower (retired at the 30-Nov cut-over, not fixed): `mirror.rs` copies v1's new edges into a parent v2 already holds but never re-reads that parent's row, so v1's `expanded = t` set without a search landing on the parent (a request that expands an unsearched node) never reached v2; 11 positions were left unexpanded (partial coverage kept their own eval) and were repaired on 30-Nov through `request-children` (`Door::Complete`, EXP-1.2), record in `/root/repair-expanded-1130/` on the box. A follower run again must re-read `expanded` of the parents of each poll's edges.
-
-The same blind spot left other v1 writes to held positions out of v2 (child closures from a parent's mate line, shorter mate distances, and the searches that landed between the dump's snapshot and the follower's first job, 04:38-04:44 on 30-Nov). The one-off repair is `POST /admin/reconcile?file=NAME&mark=SEQ[&dry=1][&chunk=N]` on the service listener (loopback only, `crates/av2-server/src/reconcile.rs`): files of v1 rows (`COPY` text in `reconcile::COLS` order) under `<home>/reconcile/`; each row goes onto its position only if v2 has not written it since `mark` (the cut-over's seq) and it differs, never as a downgrade (v2 closed and v1 open, or the other way round, is left alone), `expanded` only with an edge for every legal move; then the climb from every position written. `dry=1` classifies without writing. Scripts and logs of the 30-Nov run: `/root/reconcile-1130/` on the box.
+Done on 30-Nov-2026.  v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
 
 ## 9. Observability
 
@@ -568,63 +535,7 @@ replays them; v1 applies such a job as it applies a submit on a closed
 position (task COMPLETED, job DONE, credit; test
 `test_a_search_on_an_already_closed_position_is_replayed`).
 
-## 11. Rehearsal
-
-Local, on the tower (`deploy/rehearsal/rehearse.ps1 -Work <scratch>
--V1Report <spell-runner Scripts/atomicdb_perf_report.py>`): a local v1
-(fresh SQLite, `manage.py runserver`, v1's `process_ingest_queue`) and a
-small v2 store, ten steps, a JSON report. What is real and what is
-simulated is in the script's header: the worker submits v2 accepted after
-the cut-over are written into the store with `av2-ops inject` because v2's
-worker protocol does not exist yet; nginx is tested by `check.sh` in CI.
-Results of the run of 28-Nov are in section 12.
-
-On production, before the real cut-over (owner's go for each):
-
-1. `install.sh` (no `--site`), then `install.sh --site` at a quiet hour:
-   mode `v1` must change nothing but the `X-AtomicDB-Backend` header
-   (check: `av2-compat replay --mode live --rate 2` against the public host
-   before and after, identical verdicts).
-2. Load a store from a restored backup into a scratch directory, start the
-   writer on it with another `--listen` port, run `backup.sh --no-restic`
-   and `restore-drill.sh --from <copy>`.
-3. `switch-nginx.sh maint-v1` for a minute and back to `v1` (workers see
-   503 and retry; measure their recovery in the perf events).
-4. `cutover.sh` dry run until clean (needs the follower).
-5. The rollback drill: after a real cut-over, `rollback.sh --execute` in
-   the first hours, while v1 is warm; or on a staging copy.
-
-### 11.1 Rehearsal on the box (`deploy/rehearsal/onbox.sh`)
-
-On production itself, without touching v1 or nginx; it also prepares the
-cut-over's store for real (the store it loads and follows is the store the
-writer opens on the day):
-
-| Step | What | Safety |
-|---|---|---|
-| `fetch` | newest `pgdump` snapshot -> `$AV2_HOME/rehearsal/atomicdb-pg.dump` (`restic --no-lock dump`, size and `PGDMP` checked) | 1 GB cap, nice 19, idle I/O; needs the dump + 60 GB free |
-| `load` | `av2-load --pgdump` into `$AV2_DB` (refuses a non-empty store), `av2-check --pgdump --sample-ppm 1000` | 20 GB / 8 GB caps, idle I/O |
-| `perf` | `av2-perf` on an online copy: backup time at full scale, explorer read latency (1 and 8 readers, with a writer at full speed), recovery; copy deleted | 16 GB cap |
-| `follow` | `atomicdb-v2-follow` (hybrid, `--host local`: psql through sudo, no ssh) from the dump's ids, until fewer than 100 ids behind | the unit's own caps (MemoryHigh 24 GB) |
-| `backup` | `backup.sh --no-restic` (the follower's listener takes the copy), `restore-drill.sh --from` it | as in production |
-| `cutover` | `cutover.sh --rehearsal`: v1's marks (read-only), follower to the marks, follower stops, store handed to the writer's user, writer starts on it, record `cutover-rehearsal-*.json`, `/status`, writer stops, follower starts again | v1 and nginx untouched |
-| `rollback` | `rollback.sh --dry-run` from a seq before the rehearsal: export from the log files only (`--no-graph`, safe beside the follower), v1's replay `--dry-run` (lookups only); the follower's own landings, already in v1, must all be `duplicate` | read-only |
-
-**v1 comes first.** `onbox.sh guard` (first step of `all`) starts
-`v1_guard.py` as a transient unit (10 h, single instance): every minute it
-compares the median request time of v1's explorer pages and worker lease
-(nginx's timing log, v1's own route classes) with the median of the hour
-before; if either stays above 2x for 5 minutes (at least 20 requests a
-minute) it stops the rehearsal's units (the follower, the load, check and perf
-scopes), writes `PAUSED` with the reason and exits; every step then refuses
-to run until a person removes `PAUSED`.  The heavy steps run in named scopes
-with `IOWeight=10` and a CPU quota; the follower gets a rehearsal drop-in
-(`MemoryHigh=12G`, `MemoryMax=16G`, `IOWeight=10`, `CPUQuota=400%`,
-nice 10) removed by `onbox.sh cleanup`.
-
-Every step refuses 04:30-07:15 UTC; `onbox.sh status` shows where things are;
-`onbox.sh cleanup` deletes the dump file.  The follower then keeps running as
-the on-box shadow until the cut-over.
+## 11. Measured on the box
 
 ### 11.2 Preparers on Linux
 

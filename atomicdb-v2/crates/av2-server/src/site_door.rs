@@ -109,16 +109,6 @@ pub struct MovesOut {
     pub outcomes: Vec<(String, String)>,
 }
 
-/// A line put in the tree move by move, as clicking through it would: each
-/// move with the whole legal list of the position before it.  Nothing is
-/// requested (a line sweep asks for its positions itself, `line_sweep.rs`).
-#[derive(Clone, Debug)]
-pub struct SiteLine {
-    pub now: av2_queue::Ms,
-    pub pos: PosId,
-    pub steps: Vec<(PreparedMove, av2_landing::link::Moves)>,
-}
-
 /// `pv-verify/<key>/` (`views.api_pv_verify` from the queue cap on).
 #[derive(Clone, Debug)]
 pub struct SiteVerify {
@@ -576,20 +566,6 @@ impl PipelineRules {
         };
         id.or_else(|| av2_expand::find(&*g, &m.child.key).ok().flatten())
             .ok_or_else(|| RulesError::Rejected(format!("click: {} was not made", m.uci)))
-    }
-
-    pub(crate) fn site_line(
-        &mut self,
-        g: &mut dyn GraphWrite,
-        s: &SiteLine,
-        facts: &mut Vec<Fact>,
-        calls: &mut Vec<Vec<PosId>>,
-    ) -> Result<(), RulesError> {
-        let mut at = s.pos;
-        for (m, moves) in &s.steps {
-            at = self.click_child(g, s.now, at, m, Some(moves.clone()), facts, calls)?;
-        }
-        Ok(())
     }
 
     /// `pv-verify/<key>/` from the account's cap on: `None` when the cap
