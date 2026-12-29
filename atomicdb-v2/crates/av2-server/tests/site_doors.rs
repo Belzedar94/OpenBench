@@ -1521,13 +1521,16 @@ fn quick_looks_at_the_replies_nobody_searched() {
 
     // After a restart the walk goes on behind the last block given, and what
     // has a look is not asked again.
+    // An answer that comes only now belongs to no block of this server.
     b.save();
     drop(b);
+    std::thread::sleep(std::time::Duration::from_millis(5));
     let b = open();
     assert_eq!(b.counts().looked, 3);
     while b.step(&reader, 0) {}
     let mut rest = Vec::new();
     while let Some(block) = read(&b) {
+        assert!(block["block"].as_u64() > second["block"].as_u64());
         rest.extend(block["fens"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()));
     }
     assert!(!rest.is_empty() && rest.iter().all(|f| !fens.contains(f)));

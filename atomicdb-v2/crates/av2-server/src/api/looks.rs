@@ -145,6 +145,12 @@ fn seen(fen: &str, said: &Value, steps: &mut Steps) -> Option<(Look, Option<Stri
     Some((Look::Mate(if white { moves } else { -moves }), Some(line.join(" "))))
 }
 
+/// Blocks are numbered from here: a search goes on over a restart, and its
+/// answer must not be taken for that of a block given after it.
+fn first_number() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) << 12
+}
+
 impl LookBlocks {
     /// `size` positions a block, `nodes` each.
     pub fn open(dir: &Path, size: usize, nodes: u32) -> std::io::Result<LookBlocks> {
@@ -161,7 +167,7 @@ impl LookBlocks {
             looks,
             size: size.clamp(1, 1_024),
             nodes,
-            state: Mutex::new(State { counts, saved: counts, ..State::default() }),
+            state: Mutex::new(State { counts, saved: counts, next: first_number(), ..State::default() }),
             walk: Mutex::new(Walk { cursor: counts.cursor, ids: Vec::new(), fens: Vec::new(), tail: None }),
             mates: Mutex::new(mates),
         })

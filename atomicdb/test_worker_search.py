@@ -274,9 +274,52 @@ class LookBlockTests(SimpleTestCase):
             'go nodes 10000 mate 250'])
         self.assertNotIn('ucinewgame', engine.p.sent())
 
-    def test_out_of_time_or_stopped_the_rest_is_empty(self):
-        _, seen = self.look('', [START_FEN] * 3, seconds=0)
-        self.assertEqual(seen, [None] * 3)
+    def slow(self, answers):
+        """An engine whose second search ends when ``answers`` is written or
+        called: until then its output stands still."""
+        engine = _engine('')
+        first = iter((_info(9, 1, ('cp', 35), 10_000, 'e2e4')
+                      + 'bestmove e2e4\n').splitlines(True))
+        woken, sent = threading.Event(), []
+
+        def readline():
+            line = next(first, None)
+            if line is None:
+                woken.wait(20)
+                line = 'bestmove d2d4\n' if answers == 'stop' else ''
+            return line
+
+        def did(what):
+            sent.append(what)
+            if what.strip() == answers:
+                woken.set()
+
+        engine.p = SimpleNamespace(
+            stdin=SimpleNamespace(write=did, flush=lambda: None),
+            stdout=SimpleNamespace(readline=readline),
+            poll=lambda: None, wait=lambda timeout=None: 1,
+            kill=lambda: did('kill'))
+        engine._stop_requested = False
+        engine.last_nodes, engine.trail, engine._budget = 5, [], 7
+        return engine, sent
+
+    def test_a_look_that_does_not_end_is_stopped(self):
+        engine, sent = self.slow('stop')
+        self.assertEqual(
+            engine.look_block([START_FEN] * 4, 10_000, seconds=0.2),
+            [35, None, None, None])
+        self.assertEqual([s.strip() for s in sent].count('stop'), 1)
+        self.assertNotIn('kill', sent)
+
+    def test_an_engine_that_does_not_stop_is_ended(self):
+        engine, sent = self.slow('kill')
+        with mock.patch.object(worker, 'LOOK_BLOCK_GRACE', 0.2):
+            with self.assertRaises(Exception):
+                engine.look_block([START_FEN] * 4, 10_000, seconds=0.1)
+        self.assertIn('kill', sent)
+        self.assertEqual(engine.last_nodes, 5)
+
+    def test_stopped_the_rest_is_empty(self):
         engine = _engine('')
         engine._stop_requested = True
         engine.trail, engine._budget = [], 0

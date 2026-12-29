@@ -1613,8 +1613,11 @@ SECOND_LOOKS = ((100_000, 400), (1_000_000, 500))
 
 # The longest a block of quick looks may take (Max and jean_heibig,
 # 29-Dec-2026): 256 positions of 10,000 nodes are 2 to 5 seconds on one modern
-# thread.  A slow machine sends what it has by then.
+# thread.  A slow machine sends what it has by then, and an engine that does
+# not even answer ``stop`` this much later is ended: the search that is over
+# must not wait for them.
 LOOK_BLOCK_SECONDS = 30
+LOOK_BLOCK_GRACE = 10
 
 
 def improve_search(task):
@@ -1982,18 +1985,35 @@ class Engine:
         the end of the game (a string), or None for one it did not reach.
         What ``analyse`` left stays as it is."""
         kept = self.last_nodes, self.trail, self._budget
-        seen, until = [], time.monotonic() + seconds
+        seen, late = [], threading.Event()
+
+        def out_of_time(end):
+            late.set()
+            with self._io_lock:
+                if self._searching:
+                    try:
+                        end()
+                    except (OSError, ValueError):
+                        pass            # it is gone already
+
+        timers = [threading.Timer(after, out_of_time, (end,))
+                  for after, end in (
+                      (seconds, lambda: self._send('stop')),
+                      (seconds + LOOK_BLOCK_GRACE, lambda: self.p.kill()))]
+        for timer in timers:
+            timer.daemon = True
+            timer.start()
         try:
             self._budget = 0            # no trail of a look
             self._send('setoption name MultiPV value 1')
             for fen in fens:
-                if self._stop_requested or time.monotonic() >= until:
+                if self._stop_requested or late.is_set():
                     break
                 white = fen.split()[1] == 'w'
                 self._send(f'position fen {fen}')
                 lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
                                  white)
-                if self._stop_requested:
+                if self._stop_requested or late.is_set():
                     break
                 line = lines[0] if lines else None
                 if line is None:
@@ -2005,6 +2025,8 @@ class Engine:
                 else:
                     seen.append(line['eval_cp'])
         finally:
+            for timer in timers:
+                timer.cancel()
             self.last_nodes, self.trail, self._budget = kept
         return seen + [None] * (len(fens) - len(seen))
 
