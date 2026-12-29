@@ -28,61 +28,110 @@ pub fn ago_text(seconds: u64) -> String {
     "just now".into()
 }
 
-/// v1 `served_minutes` (`lanes.SERVED_WINDOW`).
-const SERVED_MINUTES: u32 = 60;
+/// The queue page of an account.
+fn page_of(user: &str) -> String {
+    if user.is_empty() { "/atomicdb/queue/anonymous/".into() } else { format!("/atomicdb/queue/{}/", crate::format::query_value(user)) }
+}
+
+fn name_of(user: &str) -> &str {
+    if user.is_empty() { "Anonymous" } else { user }
+}
+
+/// When the last request of a row is done if its searches keep starting as in
+/// the last hour (Max, 29-Dec-2026); `None` when none started.
+fn done_in(r: &QueueRow) -> Option<String> {
+    (r.started > 0).then(|| ago_text(((r.waiting + r.running) * 3_600 / r.started).max(60)))
+}
+
+/// The reader's own requests, over the page's numbers.
+fn own_line(r: &QueueRow) -> impl IntoView + use<> {
+    let last = match done_in(r) {
+        Some(t) => view! { " \u{b7} the last one done in about "<strong>{t}</strong> }.into_any(),
+        None => " \u{b7} none started in the last hour".into_any(),
+    };
+    view! {
+        <p class="queue-mine" title="If workers keep starting your requests as in the last hour">
+            "Your requests: "<strong>{thousands(r.waiting)}</strong>" waiting \u{b7} "<strong>{thousands(r.running)}</strong>" running"{last}
+        </p>
+    }
+}
+
+/// Who the nodes of the last hour went to, as one bar: the widest first, the
+/// name in the ones with room for it.
+fn hour_bar(rows: &[QueueRow], own: Option<&str>) -> AnyView {
+    let mut got: Vec<&QueueRow> = rows.iter().filter(|r| r.served > 0).collect();
+    if got.is_empty() {
+        return ().into_any();
+    }
+    got.sort_by(|a, b| b.served.cmp(&a.served).then_with(|| a.user.cmp(&b.user)));
+    let all: u64 = got.iter().map(|r| r.served).sum();
+    let parts = got
+        .into_iter()
+        .map(|r| {
+            let share = 100.0 * r.served as f64 / all as f64;
+            let title = format!("{}: {} nodes, {share:.1}%", name_of(&r.user), human(r.served));
+            let own = own == Some(r.user.as_str());
+            view! {
+                <a href=page_of(&r.user) class=own.then_some("own") style=format!("flex-grow:{share:.3}") title=title.clone() aria-label=title>
+                    {(share >= 7.0).then(|| name_of(&r.user).to_string())}
+                </a>
+            }
+        })
+        .collect_view();
+    view! {
+        <p class="dim queue-bar-title">"Who the workers searched for in the last hour"</p>
+        <div class="queue-bar">{parts}</div>
+    }
+    .into_any()
+}
+
+/// One account: what matters in the row, the rest when it is opened.
+fn account(r: &QueueRow, mine: bool) -> impl IntoView + use<> {
+    let more = format!(
+        "{} started in the last hour \u{b7} {} running \u{b7} {} nodes asked for \u{b7} {} nodes searched in the last hour",
+        thousands(r.started),
+        thousands(r.running),
+        human(r.nodes),
+        human(r.served)
+    );
+    let share = if r.served == 0 { "\u{2013}".to_string() } else { format!("{:.1}%", r.share) };
+    view! {
+        <details class=if mine { "queue-account mine" } else { "queue-account" }>
+            <summary class="queue-row">
+                <span><a class="qline" href=page_of(&r.user)>{name_of(&r.user).to_string()}</a></span>
+                <span>{thousands(r.waiting)}</span>
+                <span>{share}</span>
+                <span class="dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</span>
+            </summary>
+            <p class="dim">{more}</p>
+        </details>
+    }
+}
 
 pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: std::collections::HashMap<String, String>) -> Page {
     let user = user.cloned();
-    let has_served = q.rows.iter().any(|r| r.served > 0);
     let body = html(move || {
-        let served_title = format!(
-            "Nodes the fleet actually spent in the last {SERVED_MINUTES} minutes, not what was asked for. An account with nothing waiting still appears while it has recent deliveries."
-        );
         // The account's own row first (Max, 27-Dec-2026).
-        let mine = |r: &&QueueRow| user.as_ref().is_some_and(|u| u.username == r.user);
-        let rows = q
-            .rows
-            .iter()
-            .filter(mine)
-            .chain(q.rows.iter().filter(|r| !mine(r)))
-            .map(|r| {
-                let name = if r.user.is_empty() {
-                    view! { <a class="qline" href="/atomicdb/queue/anonymous/"><strong>"Anonymous"</strong></a> }.into_any()
-                } else {
-                    view! { <a class="qline" href=format!("/atomicdb/queue/{}/", crate::format::query_value(&r.user))>{r.user.clone()}</a> }
-                        .into_any()
-                };
-                let served = if has_served {
-                    view! { {human(r.served)}" "<span class="dim">{format!("({:.1}%)", r.share)}</span> }.into_any()
-                } else {
-                    view! { <span class="dim">"nothing yet"</span> }.into_any()
-                };
-                view! {
-                    <tr class=mine(&r).then_some("mine")>
-                        <td>{name}</td>
-                        <td class="num">{thousands(r.waiting)}</td>
-                        <td class="num">{thousands(r.started)}</td>
-                        <td class="num dim">{thousands(r.running)}</td>
-                        <td class="num dim">{human(r.nodes)}</td>
-                        <td class="num">{served}</td>
-                        <td class="num dim">{r.oldest_seconds.map(ago_text).unwrap_or_default()}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
+        let own = user.as_ref().and_then(|u| q.rows.iter().find(|r| r.user == u.username)).filter(|r| r.waiting + r.running > 0);
+        let is_own = |r: &QueueRow| own.is_some_and(|o| o.user == r.user);
+        let (busy, idle): (Vec<&QueueRow>, Vec<&QueueRow>) = q.rows.iter().filter(|r| !is_own(r)).partition(|r| r.waiting > 0);
         let table = if q.rows.is_empty() {
             view! { <p class="dim">"Nothing is queued right now."</p> }.into_any()
         } else {
+            let folded = (!idle.is_empty()).then(|| {
+                view! {
+                    <details class="queue-idle">
+                        <summary>{format!("{} more with nothing waiting", idle.len())}</summary>
+                        {idle.iter().map(|r| account(r, false)).collect_view()}
+                    </details>
+                }
+            });
             view! {
-                <div class="contrib-scroll">
-                    <table class="queue-accounts"><tbody>
-                        <tr>
-                            <th>"Account"</th><th>"Waiting"</th>
-                            <th title="Its requests that workers started in the last hour">"Started (60 min)"</th><th>"Running"</th><th>"Queued nodes"</th>
-                            <th title=served_title>{format!("Served ({SERVED_MINUTES} min)")}</th><th>"Oldest wait"</th>
-                        </tr>
-                        {rows}
-                    </tbody></table>
+                <div class="queue-accounts">
+                    <div class="queue-row queue-head"><span>"Account"</span><span>"Waiting"</span><span>"Last hour"</span><span>"Oldest wait"</span></div>
+                    {own.map(|r| account(r, true))}
+                    {busy.iter().map(|r| account(r, false)).collect_view()}
+                    {folded}
                 </div>
             }
             .into_any()
@@ -103,9 +152,11 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
                 <a href="/atomicdb/docs/queue/" title="How the queue works" aria-label="How the queue works" style="font-size:.8em;text-decoration:none">"\u{24d8}"</a>" "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"workers"</a>
             </h2>
+            {own.map(own_line)}
             <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span>{looked}</p>
             {pace}
             {writes}
+            {hour_bar(&q.rows, user.as_ref().map(|u| u.username.as_str()))}
             {table}
             {super::backlog::view(&q.backlog, user.as_ref(), &viewer, &query)}
         }
@@ -148,9 +199,35 @@ mod tests {
         let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
         let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
         let (own, other) = (page(Some(&bob)), page(None));
-        assert!(own.find(">bob<") < own.find(">ana<") && own.contains("class=\"mine\""), "{own}");
-        assert!(other.find(">ana<") < other.find(">bob<") && !other.contains("class=\"mine\""), "{other}");
+        assert!(own.find(">bob<") < own.find(">ana<") && own.contains("queue-account mine"), "{own}");
+        assert!(other.find(">ana<") < other.find(">bob<") && !other.contains("queue-account mine"), "{other}");
         assert!(other.contains(">9,868<"), "{other}");
+    }
+
+    /// Max, 29-Dec-2026: when the reader's last request is done, one bar of
+    /// the last hour, and the accounts with nothing waiting folded.
+    #[test]
+    fn the_page_says_when_mine_is_done() {
+        let row = |user: &str, waiting, started, served| QueueRow {
+            user: user.into(),
+            waiting,
+            started,
+            served,
+            share: served as f64 / 10.0,
+            running: 6,
+            ..Default::default()
+        };
+        let q = QueueView { rows: vec![row("ana", 900, 300, 920), row("bob", 194, 100, 70), row("eve", 0, 9, 10)], ..Default::default() };
+        let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
+        let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
+        let (own, other) = (page(Some(&bob)), page(None));
+        assert!(own.contains("Your requests: ") && own.contains("<strong>2\u{a0}hours</strong>"), "{own}");
+        assert!(!other.contains("Your requests"), "{other}");
+        assert!(own.contains("title=\"ana: 920 nodes, 92.0%\"") && own.contains("class=\"own\""), "{own}");
+        assert!(!other.contains("class=\"own\""), "{other}");
+        assert!(other.contains("1 more with nothing waiting") && other.find("1 more") < other.find(">eve<"), "{other}");
+        assert_eq!(done_in(&row("x", 5, 0, 0)), None);
+        assert_eq!(done_in(&row("x", 0, 900, 0)).as_deref(), Some("1\u{a0}minute"));
     }
 
     #[test]
