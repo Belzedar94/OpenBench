@@ -554,7 +554,9 @@ fn request(st: &ApiState, req: &Req) -> Resp {
         let subtree = out.out.detail.get("subtree").is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false));
         pairs.push(moves_outcome(subtree, out.task.as_ref(), &route, &moves_reason));
     }
-    if let Some(reason) = refusal_sentence(&status).filter(|_| !pairs.iter().any(|(k, _)| k == "reason")) {
+    // Your own waiting request that does not move: the queue knows why.
+    let own = out.out.detail.get("reason").and_then(|v| v.as_str()).filter(|_| status == "already-requested");
+    if let Some(reason) = own.or(refusal_sentence(&status)) {
         pairs.push(("reason".into(), Json::str(reason)));
     }
     let code = if status == "queue-full-account" { 429 } else { 200 };
