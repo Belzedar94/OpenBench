@@ -405,7 +405,7 @@ pub fn jump_landing_url(key: &str, ucis: Option<&[String]>, outcome: &str) -> St
 fn expected_budget(raw: Option<&str>) -> Option<u64> {
     let v = av2_queue::protocol::py_int(raw?.trim())?;
     let v = u64::try_from(v).ok()?;
-    av2_queue::consts::REQUEST_BUDGET_LADDER.contains(&v).then_some(v)
+    av2_queue::budget::request_sizes().contains(&v).then_some(v)
 }
 
 /// `depth.SUBTREE_SEARCH_LABEL` (`short_nodes(SUBTREE_SEARCH_NODES)`).

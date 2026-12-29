@@ -4,7 +4,7 @@
 //! per open position it reaches and reads the answer before its next step.
 
 use crate::budget::{budget_for, multipv_for, short_mate_clamp};
-use crate::consts::{Ms, REQUEST_BUDGET_LADDER};
+use crate::consts::Ms;
 use crate::env::QueueEnv;
 use crate::model::{Source, TState, Task};
 use crate::state::QueueState;
@@ -38,7 +38,7 @@ impl QueueState {
         let clamp = short_mate_clamp(&p);
         // The line at request grade, not budget_for's ladder; the short-mate
         // clamp asks for even less, and what is COMPLETED wins over both.
-        let budget = if clamp.is_none() { REQUEST_BUDGET_LADDER[0] } else { budget_for(&p) };
+        let budget = if clamp.is_none() { self.first_size(pos, env) } else { budget_for(&p) };
         if self.completed_max_budget(pos, env).is_some_and(|done| done >= budget) {
             return (VerifyState::Covered, budget);
         }

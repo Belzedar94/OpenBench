@@ -102,6 +102,11 @@ pub type SharedQueue = Arc<RwLock<QueueCopy>>;
 /// as the rest of the page, so no second read of the store is needed.
 struct ExtLadder<'a>(&'a av2_model::Ext);
 
+/// The size of the first search of this position.
+fn first_search_of(fen: &str) -> u64 {
+    av2_queue::budget::first_search(|| Some(av2_queue::env::men_of(fen)))
+}
+
 impl av2_queue::QueueEnv for ExtLadder<'_> {
     fn pos(&self, _pos: u64) -> av2_queue::PosInfo {
         av2_queue::PosInfo::default()
@@ -1495,7 +1500,7 @@ impl SiteRead for StoreSite {
         let legal: Vec<LegalMove> = t.playable.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect();
         let searched_here =
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
-        let next = LADDER.iter().find(|&&n| n > searched_here).copied();
+        let next = if searched_here == 0 { Some(first_search_of(&raw.fen)) } else { LADDER.iter().find(|&&n| n > searched_here).copied() };
         let mut analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
         if !analysis.is_empty()
             && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(key).ok())
@@ -2258,7 +2263,10 @@ impl SiteRead for StoreSite {
                 let completed_max = q.completed_max_budget(id.0, &ExtLadder(&ext));
                 // v1 `request_ladder_state`: the first rung above what this
                 // position completed.
-                let due = LADDER[..4].iter().copied().find(|&r| completed_max.is_none_or(|c| r > c)).unwrap_or(LADDER[3]);
+                let due = match completed_max {
+                    None => v.fen(id).map_or(LADDER[0], |f| first_search_of(&f)),
+                    Some(c) => LADDER[..4].iter().copied().find(|&r| r > c).unwrap_or(LADDER[3]),
+                };
                 // The cheap lookup first (the position's live rows, an index
                 // read): the place is only looked up when the visitor has a
                 // waiting request here, and then from the shared cache (one

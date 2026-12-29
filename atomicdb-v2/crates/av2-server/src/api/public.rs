@@ -15,7 +15,7 @@ use crate::door::{DoorInput, DoorOutput, DoorRequest, LiveTask};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::key::Key;
 use av2_model::{GraphRead, PosId, Status};
-use av2_queue::consts::{REQUEST_BUDGET_LADDER, SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES, SUBTREE_TASK_CAP};
+use av2_queue::consts::{SUBTREE_REQUEST_NODES, SUBTREE_SEARCH_NODES, SUBTREE_TASK_CAP};
 use av2_queue::{GraphEnv, Input, Output, QueueState, RequestReq, Source, TState};
 use av2_view::json::Json;
 use av2_view::source::ViewSource;
@@ -360,7 +360,7 @@ pub(super) fn may_choose(st: &ApiState, user: Option<&Account>, now: i64) -> boo
 }
 
 fn ladder_reason(with_subtree: bool) -> String {
-    let rungs = REQUEST_BUDGET_LADDER.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ");
+    let rungs = av2_queue::budget::request_sizes().iter().map(|r| r.to_string()).collect::<Vec<_>>().join(", ");
     if with_subtree {
         format!(
             "budget must be one of the ladder rungs ({rungs}) or {SUBTREE_REQUEST_NODES}, which queues up to {SUBTREE_TASK_CAP} searches of {SUBTREE_SEARCH_NODES} below the position"

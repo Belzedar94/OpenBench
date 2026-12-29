@@ -54,6 +54,7 @@
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
+//!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
@@ -170,6 +171,13 @@ fn main() {
     let rebuy = std::env::var("AV2_AUTO_REBUY_GUARD").map(|v| v.trim() != "0").unwrap_or(true);
     av2_queue::budget::set_rebuy_guard(rebuy);
     eprintln!("av2-server: automatic searches step past the budget already searched: {rebuy}");
+    // jean, 28-Dec-2026: a smaller first search, by number of pieces.
+    let small = av2_queue::budget::parse_small_first(&std::env::var("AV2_SMALL_FIRST").unwrap_or_default()).unwrap_or_else(|e| {
+        eprintln!("av2-server: {e}; off");
+        None
+    });
+    av2_queue::budget::set_small_first(small);
+    eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
