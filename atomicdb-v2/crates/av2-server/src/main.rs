@@ -63,6 +63,7 @@
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
+//!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
 //!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 men that `av2-sure` made: White's wins there close as TB; off by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
@@ -1447,6 +1448,10 @@ mod web {
         // leaderboards, clubs, milestones and campaigns.
         if let Some(meta) = meta {
             site = site.with_meta(meta);
+        }
+        if let Some(endings) = av2_tb::endings::Endings::from_env() {
+            println!("av2-server: {} tables of endings on the site", endings.list.len());
+            site = site.with_endings(endings);
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));

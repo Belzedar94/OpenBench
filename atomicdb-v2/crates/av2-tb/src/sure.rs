@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 const MEN: usize = 8;
-type At = Pos<MEN>;
+pub(crate) type At = Pos<MEN>;
 const ILLEGAL: u8 = 255;
 /// Black to move has a capture or a pawn move that does not lose for sure.
 const NEVER: u8 = 254;
@@ -55,8 +55,8 @@ struct Link {
 
 pub struct Sure {
     /// The kings and the men that are no pawns; then the pawns, with files.
-    whole: Vec<(bool, u8)>,
-    pawns: Vec<(bool, u8)>,
+    pub(crate) whole: Vec<(bool, u8)>,
+    pub(crate) pawns: Vec<(bool, u8)>,
     /// What an ending that nobody has counts as.
     pub unknown: bool,
     /// Plies looked at after a promotion.
@@ -155,7 +155,7 @@ impl Sure {
     }
 
     /// Whether White wins for sure, for a position of this ending.
-    fn has(&self, p: &At) -> bool {
+    pub(crate) fn has(&self, p: &At) -> bool {
         let (s, i) = self.place(p);
         self.won[s].get().expect("a slice nearer to the end").has(i)
     }
@@ -223,7 +223,12 @@ impl Sure {
 
     /// The answer for a FEN of this ending or of its mirror image.
     pub fn ask(&self, fen: &str) -> Option<bool> {
-        let p = At::of_fen(fen)?;
+        self.fit(&At::of_fen(fen)?).map(|q| self.has(&q))
+    }
+
+    /// A position of this ending or of its mirror image, with its men in
+    /// this table's order.
+    pub(crate) fn fit(&self, p: &At) -> Option<At> {
         [0u8, 7].iter().find_map(|&mirror| {
             let mut left: Vec<Man> = p.men().iter().map(|m| Man { at: m.at ^ mirror, ..*m }).collect();
             let mut q = Pos { men: [Man::default(); MEN], n: p.n, black: p.black };
@@ -232,7 +237,7 @@ impl Sure {
                 let fits = |m: &Man| m.black == black && if pawn { m.kind == P && m.at % 8 == x } else { m.kind == x };
                 q.men[j] = left.swap_remove(left.iter().position(fits)?);
             }
-            left.is_empty().then(|| self.has(&q))
+            left.is_empty().then_some(q)
         })
     }
 
@@ -288,11 +293,16 @@ impl Sure {
         Some((self.ask(fen)?, self.by_moves(&At::of_fen(fen)?.shakmaty()?, tb)))
     }
 
+    /// Position `i` of the table, legal or not; past the end it begins again.
+    pub(crate) fn nth(&self, i: u64) -> At {
+        let size = 2u64 << (6 * self.whole.len());
+        self.at((i / size % self.won.len() as u64) as usize, (i % size) as usize)
+    }
+
     /// Position `i` of the table as a FEN, if it is one.
     pub fn fen(&self, i: u64) -> Option<String> {
         use shakmaty::{EnPassantMode, fen::Fen};
-        let size = 2u64 << (6 * self.whole.len());
-        let p = self.at((i / size % self.won.len() as u64) as usize, (i % size) as usize);
+        let p = self.nth(i);
         p.legal().then(|| p.shakmaty().map(|q| Fen::from_position(&q, EnPassantMode::Legal).to_string())).flatten()
     }
 
@@ -503,9 +513,9 @@ impl Sure {
 }
 
 /// The men that are no pawns and the pawns with their files, in one order.
-type Shape = (Vec<(bool, u8)>, Vec<(bool, u8)>);
+pub(crate) type Shape = (Vec<(bool, u8)>, Vec<(bool, u8)>);
 
-fn shape(whole: impl Iterator<Item = (bool, u8)>, pawns: impl Iterator<Item = (bool, u8)>) -> Shape {
+pub(crate) fn shape(whole: impl Iterator<Item = (bool, u8)>, pawns: impl Iterator<Item = (bool, u8)>) -> Shape {
     let (mut w, mut p): Shape = (whole.collect(), pawns.collect());
     w.sort_unstable();
     p.sort_unstable();

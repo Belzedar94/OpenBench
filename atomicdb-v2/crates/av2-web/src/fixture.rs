@@ -182,6 +182,8 @@ pub struct FixtureSite {
     epoch: AtomicU64,
     /// Times the notices were read (tests).
     notices_read: AtomicU64,
+    /// `AV2_ENDGAMES_DIR`, to look at the page.
+    endings: Option<av2_tb::endings::Endings>,
 }
 
 impl FixtureSite {
@@ -212,6 +214,7 @@ impl FixtureSite {
             account: serde_json::from_str(ACCOUNT_JSON)?,
             epoch: AtomicU64::new(1),
             notices_read: AtomicU64::new(0),
+            endings: av2_tb::endings::Endings::from_env(),
         })
     }
 
@@ -320,6 +323,9 @@ fn with_days(rows: &[RootRow]) -> Vec<RootRow> {
 }
 
 impl SiteRead for FixtureSite {
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        self.endings.as_ref()
+    }
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }

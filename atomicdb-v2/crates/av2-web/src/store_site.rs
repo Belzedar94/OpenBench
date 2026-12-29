@@ -150,6 +150,8 @@ pub struct StoreSite {
     looks: Option<std::path::PathBuf>,
     /// The bits kept each day for the conquest map.
     pub(crate) map_days: Option<crate::conquest::Days>,
+    /// The finished tables of endings.
+    endings: Option<av2_tb::endings::Endings>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -349,6 +351,7 @@ impl StoreSite {
             places: Default::default(),
             looks: None,
             map_days: None,
+            endings: None,
         }
     }
 
@@ -368,6 +371,12 @@ impl StoreSite {
     /// Where the server counts what the quick look found today.
     pub fn with_looks(mut self, file: std::path::PathBuf) -> StoreSite {
         self.looks = Some(file);
+        self
+    }
+
+    /// The finished tables of endings, for `endgames/`.
+    pub fn with_endings(mut self, endings: av2_tb::endings::Endings) -> StoreSite {
+        self.endings = Some(endings);
         self
     }
 
@@ -1402,6 +1411,9 @@ impl SiteRead for StoreSite {
         }
     }
 
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        self.endings.as_ref()
+    }
     fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
         serde_json::to_value(self.map_below(key, route)?).ok()
     }

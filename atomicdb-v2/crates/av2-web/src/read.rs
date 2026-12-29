@@ -1594,6 +1594,10 @@ pub trait SiteRead: Send + Sync {
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
         None
     }
+    /// The finished tables of endings.
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        None
+    }
     fn roots(&self) -> RootsView;
     fn queue(&self) -> QueueView;
     /// The signed-in account's part of the backlog box.  Default: nothing.

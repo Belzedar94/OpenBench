@@ -11,6 +11,7 @@ pub mod clubs;
 pub mod contributor;
 pub mod contributors;
 pub mod docs;
+pub mod endgames;
 pub mod explore;
 pub mod feeds;
 pub mod fun;

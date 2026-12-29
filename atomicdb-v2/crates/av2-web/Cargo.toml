@@ -29,6 +29,7 @@ ssr = [
     "leptos/ssr",
     "dep:av2-alice",
     "dep:av2-model",
+    "dep:av2-tb",
     "dep:axum",
     "dep:base64",
     "dep:brotli",
@@ -70,6 +71,8 @@ serde = { workspace = true }
 # The Alice Atomic game API (`server/alice.rs`): decisions and v1's JSON.
 av2-alice = { path = "../av2-alice", optional = true }
 av2-model = { workspace = true, optional = true }
+# The finished tables of endings (`pages/endgames.rs`).
+av2-tb = { path = "../av2-tb", optional = true }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "http2", "tokio", "query", "json"] }
 base64 = { version = "0.22", optional = true }
 brotli = { version = "8", optional = true }

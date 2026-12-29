@@ -4789,6 +4789,39 @@ a.cq-head:hover b { color: var(--accent); }
 .cq-board .mv { box-shadow: inset 0 0 0 99px color-mix(in srgb, var(--accent) 38%, transparent); }
 .cq-board img { width: 92%; }
 @media (max-width: 900px) { .cq { grid-template-columns: minmax(0, 1fr); } .cq-map { height: 68vh; } .cq-board { max-width: 300px; } }
+/* The solved endings (Max, 29-Dec-2026): endgames/ and endgame.js. */
+.eg-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 1.1rem 1rem; margin: .7rem 0 1.8rem; padding: 0; list-style: none; }
+.eg-tile { display: grid; gap: .35rem; font-size: .92rem; text-decoration: none; }
+.eg-tile b { color: var(--ink-strong); font-weight: 600; }
+.eg-small { position: relative; overflow: hidden; border-radius: 4px; }
+.eg-small .mini-board { margin: 0; }
+.eg-small i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--cq-done); opacity: .72; }
+.eg-small .mini-board img { position: relative; z-index: 1; }
+.eg-small .mini-board { overflow: visible; }
+.eg-tile:hover .eg-small { outline: 2px solid var(--accent); }
+.eg-back { margin: 0 0 .3rem; font-size: .88rem; }
+.eg { display: grid; grid-template-columns: minmax(0, 560px) minmax(220px, 1fr); gap: 1.6rem; margin-top: 1rem; }
+.eg-board { display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr); aspect-ratio: 1; border-radius: 4px; touch-action: none; user-select: none; }
+.eg-board span { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--sq-l); }
+.eg-board .d { background: var(--sq-d); }
+.eg-board span[data-man]:not([data-man=""]) { cursor: grab; }
+.eg-board img { position: relative; z-index: 1; width: 94%; }
+.eg-board .eg-held { z-index: 3; pointer-events: none; }
+.eg-board .eg-w::before, .eg-board .eg-n::before, .eg-board .eg-u::before { content: ""; position: absolute; inset: 0; }
+.eg-board .eg-w::before { background: var(--cq-done); opacity: .85; }
+.eg-board .eg-n::before { background: #4a4f55; opacity: .8; }
+.eg-board .eg-u::before { background: repeating-linear-gradient(135deg, #4a4f55 0 6px, var(--cq-done) 6px 12px); opacity: .8; }
+.eg-board .d.eg-w::before, .eg-board .d.eg-n::before { filter: brightness(.86); }
+.eg-board .eg-from { box-shadow: inset 0 0 0 3px var(--accent); z-index: 2; }
+.eg-side p { margin: 0 0 .8rem; }
+.eg-side .moves-tabs { margin-bottom: 1rem; }
+.eg-say { min-height: 1.3em; color: var(--ink-strong); font-size: 1.5rem; font-weight: 600; }
+.eg-side .fenbox { margin-bottom: .5rem; }
+.eg-side > .ghost { margin-left: -.9rem; }
+.cq-key i.eg-w { background: var(--cq-done); }
+.cq-key i.eg-n { background: #4a4f55; }
+.cq-key i.eg-u { background: repeating-linear-gradient(135deg, #4a4f55 0 3px, var(--cq-done) 3px 6px); }
+@media (max-width: 760px) { .eg { grid-template-columns: minmax(0, 1fr); } }
 /* Its tab next to the moves of a position. */
 .moves-tabs { display: flex; gap: 1.2rem; margin-bottom: .45rem; }
 .moves-tabs button { font: inherit; font-size: .9rem; padding: .2rem 0 .3rem; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-muted); cursor: pointer; }

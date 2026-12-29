@@ -243,6 +243,10 @@ impl<const M: usize> Pos<M> {
     }
     /// The position of a FEN of 3 to `M` men without castling or en passant.
     pub fn of_fen(fen: &str) -> Option<Pos<M>> {
+        Pos::read(fen).filter(Pos::legal)
+    }
+    /// The same, legal or not.
+    pub(crate) fn read(fen: &str) -> Option<Pos<M>> {
         let part: Vec<&str> = fen.split_whitespace().collect();
         if part.len() < 4 || part[2] != "-" || part[3] != "-" {
             return None;
@@ -266,7 +270,7 @@ impl<const M: usize> Pos<M> {
         }
         let mut p = Pos { men: [Man::default(); M], n: men.len(), black: part[1] == "b" };
         p.men[..men.len()].copy_from_slice(&men);
-        p.legal().then_some(p)
+        Some(p)
     }
 }
 
