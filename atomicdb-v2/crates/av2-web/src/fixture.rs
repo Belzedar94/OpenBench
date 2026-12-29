@@ -508,7 +508,7 @@ impl SiteRead for FixtureSite {
         .enumerate()
         .map(|(i, r)| ProofUpload {
             id: i as u64 + 1,
-            now: Some(13).filter(|_| r.2 == 377),
+            now: Some(13).filter(|_| r.2 == 377 && i != 7),
             more: (0..if i % 6 == 1 { 3 } else { 0 })
                 .map(|n| ProofUpload {
                     id: 100 + n,
