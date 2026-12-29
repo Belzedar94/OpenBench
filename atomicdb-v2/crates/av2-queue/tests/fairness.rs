@@ -87,6 +87,24 @@ fn the_first_request_of_each_account_precedes_every_second_one() {
     assert_eq!(h.serve("w", 4), vec![a1, b1, a2, b2]);
 }
 
+/// cz_eclipsia, 29-Dec-2026: many small workers of one's own, each with one
+/// search, took the turns that the account gets on the workers of others.
+#[test]
+fn a_search_on_an_own_machine_takes_no_turn_on_the_others() {
+    let mut h = H::new();
+    // Five searches of `a` on five machines of `a`, one after the other.
+    let mine: Vec<u64> = (0..5).map(|_| h.user("a", B128)).collect();
+    for (i, id) in mine.iter().enumerate() {
+        assert_eq!(h.serve("a", 1).len(), 1, "machine {i}");
+        assert_eq!(h.t(*id).state, TState::Leased);
+    }
+    let waiting: Vec<u64> = (0..6).map(|i| h.user(["a", "b"][i % 2], B128)).collect();
+    let served = h.serve("w", 6);
+    let who = owner(&h, &served);
+    // Turn about, and `a` first: nobody else's machine served it yet.
+    assert_eq!(who, ["a", "b", "a", "b", "a", "b"]);
+    assert_eq!(served, waiting);
+}
 /// test_lanes.py::AccountShareTests::test_equal_accounts_alternate / test_every_account_advances_at_the_same_rate
 #[test]
 fn equal_accounts_alternate() {

@@ -16,7 +16,7 @@ use crate::selector::Refill;
 use crate::state::QueueState;
 use av2_model::Status;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 /// What one worker sees of the preferences (Q-2.14).
 #[derive(Clone, Debug)]
@@ -280,8 +280,13 @@ impl QueueState {
     /// Q-2.19 `served_rank`: account -> rank (0 = no stamp in the window).
     pub(crate) fn served_ranks(&self, now: Ms) -> BTreeMap<String, u32> {
         let cutoff = now - SERVED_WINDOW;
+        let own = self.own_machines();
         let mut last: BTreeMap<&str, Ms> = BTreeMap::new();
-        for &(at, id) in self.idx.served.range((cutoff, 0)..) {
+        // The newest first: one stamp of each account is enough.
+        for &(at, id) in self.idx.served.range((cutoff, 0)..).rev() {
+            if last.len() == self.idx.user_by_eff.len() {
+                break;
+            }
             let t = &self.tasks[&id];
             if t.source != Source::User {
                 continue;
@@ -291,17 +296,25 @@ impl QueueState {
                 continue;
             }
             let acct = t.effective_account();
-            if !self.idx.user_by_eff.contains_key(acct) {
+            if last.contains_key(acct) || !self.idx.user_by_eff.contains_key(acct) || own.runs(acct, t) {
                 continue;
             }
-            let e = last.entry(acct).or_insert(at);
-            if at > *e {
-                *e = at;
-            }
+            last.insert(acct, at);
         }
         let stamps: BTreeSet<Ms> = last.values().copied().collect();
         let rank: BTreeMap<Ms, u32> = stamps.iter().enumerate().map(|(i, s)| (*s, i as u32 + 1)).collect();
         last.into_iter().map(|(a, s)| (a.to_string(), rank[&s])).collect()
+    }
+
+    /// The machines of every account with requests.
+    fn own_machines(&self) -> OwnMachines<'_> {
+        let mut m: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (machine, account) in self.pings.keys() {
+            if self.idx.user_by_eff.contains_key(account) {
+                m.entry(account).or_default().insert(machine);
+            }
+        }
+        OwnMachines(m)
     }
 
     /// Whether a row passes this worker's row filter (house, personal,
@@ -360,6 +373,7 @@ impl QueueState {
             }
         };
         let parts = self.shared_parts(&ranks);
+        let own = self.own_machines();
         for (acct, rows) in &self.idx.user_by_eff {
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
             let (part, served) = parts.get(acct.as_str()).copied().unwrap_or(((1, 0), served));
@@ -370,7 +384,9 @@ impl QueueState {
                     continue;
                 }
                 let ahead = lane_ahead(cum, part);
-                cum = cum.saturating_add(t.budget);
+                if !own.runs(acct, t) {
+                    cum = cum.saturating_add(t.budget);
+                }
                 if t.state != TState::Pending {
                     continue;
                 }
@@ -422,8 +438,17 @@ impl QueueState {
     /// the short `other_charged` scan.  `lazy_order_equals_full_order`
     /// (tests/properties.rs) checks the equivalence.
     pub(crate) fn merge<'a>(&'a self, ctx: &'a ServeCtx, now: Ms, env: &'a dyn QueueEnv) -> Merge<'a> {
-        let mut m =
-            Merge { q: self, ctx, env, now, starved: now - STARVED_AFTER, heap: BinaryHeap::new(), walkers: Vec::new(), deferred: false };
+        let mut m = Merge {
+            q: self,
+            ctx,
+            env,
+            now,
+            starved: now - STARVED_AFTER,
+            heap: BinaryHeap::new(),
+            walkers: Vec::new(),
+            own: OwnMachines(HashMap::new()),
+            deferred: false,
+        };
         if ctx.personal || ctx.campaign.is_some() {
             m.heap.extend(self.lease_order(ctx, now, env).into_iter().map(|(k, id)| Reverse((k, id, usize::MAX, (0, 0)))));
             return m;
@@ -707,6 +732,19 @@ impl QueueState {
     }
 }
 
+/// The machines of each account.  A search that an account runs on its own
+/// machine takes nothing from the others, so it does not count in the turns
+/// that the account gets on theirs (cz_eclipsia, 29-Dec-2026: with one
+/// search on each of many small workers the account got almost none).
+struct OwnMachines<'a>(HashMap<&'a str, HashSet<&'a str>>);
+
+impl OwnMachines<'_> {
+    /// Does (or did) `account` run `t` on a machine of its own?
+    fn runs(&self, account: &str, t: &Task) -> bool {
+        t.state != TState::Pending && self.0.get(account).is_some_and(|m| m.contains(t.machine.as_str()))
+    }
+}
+
 /// (own first, named) of a USER row: the keys before `lane_ahead` that can
 /// differ inside one partition (band and source do not, in the lazy path).
 type Class = (i8, i8);
@@ -726,6 +764,7 @@ fn class_of(ctx: &ServeCtx, t: &Task, starved: Ms) -> Class {
 /// One partition walked once in window order, handing its rows out by class.
 pub(crate) struct Walker<'a> {
     iter: std::collections::btree_set::Iter<'a, (u8, bool, i64, u64)>,
+    account: &'a str,
     cum: u64,
     /// Its part of the connection's turns (`shared_parts`).
     part: (u64, u64),
@@ -745,6 +784,7 @@ pub(crate) struct Merge<'a> {
     starved: Ms,
     heap: BinaryHeap<Reverse<(OrderKey, u64, usize, Class)>>,
     walkers: Vec<Walker<'a>>,
+    own: OwnMachines<'a>,
     /// A House machine's USER partitions, not opened yet: the heap holds
     /// only AUTO/FILL rows, all ahead of them.
     deferred: bool,
@@ -755,6 +795,7 @@ impl Merge<'_> {
     /// each of its classes goes in the heap.
     fn open_partitions(&mut self) {
         let (q, ctx) = (self.q, self.ctx);
+        self.own = q.own_machines();
         let ranks = q.served_ranks(self.now);
         let parts = q.shared_parts(&ranks);
         for (acct, rows) in &q.idx.user_by_eff {
@@ -778,7 +819,7 @@ impl Merge<'_> {
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
             let (part, served) = parts.get(acct.as_str()).copied().unwrap_or(((1, 0), served));
             let w = self.walkers.len();
-            self.walkers.push(Walker { iter: rows.iter(), cum: 0, part, served, remaining, queues: BTreeMap::new() });
+            self.walkers.push(Walker { iter: rows.iter(), account: acct, cum: 0, part, served, remaining, queues: BTreeMap::new() });
             let classes: Vec<Class> = self.walkers[w].remaining.keys().copied().collect();
             for c in classes {
                 self.refill(w, c);
@@ -810,7 +851,9 @@ impl Merge<'_> {
                 continue;
             }
             let ahead = lane_ahead(walker.cum, walker.part);
-            walker.cum = walker.cum.saturating_add(t.budget);
+            if !self.own.runs(walker.account, t) {
+                walker.cum = walker.cum.saturating_add(t.budget);
+            }
             if let Some(k) = class {
                 let key: OrderKey = (
                     ctx.tier(t),
