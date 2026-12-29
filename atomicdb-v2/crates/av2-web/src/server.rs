@@ -1551,11 +1551,13 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`: static per deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` and `new/`: static per
+/// deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
+            "/atomicdb/new/" => pages::whats_new::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1668,6 +1670,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/notifications/settings/", get(account_settings))
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
+        .route("/atomicdb/new/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
@@ -2181,6 +2184,7 @@ mod tests {
         }
         for (uri, needle) in [
             ("/atomicdb/fun/", "href=\"/atomicdb/fun/tictactoedb/\""),
+            ("/atomicdb/new/", "class=\"news\""),
             ("/atomicdb/fun/alice-atomic/", "data-csrf=\"\""),
             ("/atomicdb/fun/alice-atomic/", "/static/atomicdb/funquests/alice_atomic_ui.js"),
             ("/atomicdb/fun/tictactoedb/", "/static/atomicdb/funquests/tictactoedb.js"),

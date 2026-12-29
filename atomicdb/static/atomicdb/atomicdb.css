@@ -361,6 +361,16 @@ header .nav-menu summary::after {
 }
 header .nav-menu summary:hover,
 header .nav-menu[open] summary { color: var(--ink); }
+/* Something new that this browser has not seen. */
+header .nav-menu.has-new summary::before,
+header .nav-menu.has-new .nav-new::after {
+  content: "";
+  width: .45em;
+  height: .45em;
+  border-radius: 50%;
+  background: var(--accent);
+}
+header .nav-menu.has-new .nav-new::after { display: inline-block; margin-left: .45em; vertical-align: .1em; }
 header .nav-menu-list { display: flex; flex-direction: column; }
 @media (min-width: 561px) {
   header .nav-menu-list {
@@ -2005,6 +2015,22 @@ table[aria-labelledby="moves-heading"] td strong {
   color: var(--ink-muted);
   font-size: .8rem;
 }
+
+/* What's new (Max, 29-Dec-2026): a line per change. */
+.news-title { margin: 0 0 .4rem; font-size: 1.35rem; }
+.news { margin: 0; padding: 0; list-style: none; }
+.news li > * {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  padding: .4rem;
+  border-radius: 8px;
+  color: var(--ink);
+}
+.news a:hover { background: var(--surface-hover); text-decoration: none; }
+.news img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
+@media (max-width: 560px) { .news li > * { grid-template-columns: 6.5rem minmax(0, 1fr); gap: .7rem; } }
 
 /* Home page (Max and seaside_cliff, 27-Dec-2026): one screen, the best
    opening, the next ones, the solved ones and a tile per page. */

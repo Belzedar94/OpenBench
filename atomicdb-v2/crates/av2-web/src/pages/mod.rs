@@ -26,6 +26,7 @@ pub mod settings;
 pub mod shell;
 pub mod suggestions;
 pub mod viewer;
+pub mod whats_new;
 pub mod workers;
 
 use leptos::prelude::*;
