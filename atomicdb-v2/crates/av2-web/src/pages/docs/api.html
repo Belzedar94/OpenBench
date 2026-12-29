@@ -29,6 +29,9 @@ reading and requesting work without an account.</p>
   uploaded a proof for.</td></tr>
 <tr><td><code>POST /atomicdb/api/my-queue/</code></td><td>List your own
   waiting and running requests (credentials needed).</td></tr>
+<tr><td><code>POST /atomicdb/api/my-results/</code></td><td>List your own
+  <a href="#my-results">requests that finished</a> since a time (credentials
+  needed).</td></tr>
 <tr><td><code>POST /atomicdb/api/my-workers/</code></td><td>List your own
   workers, as the "Your workers" table of your page shows them (credentials
   needed).</td></tr>
@@ -823,6 +826,30 @@ one that closed it or made its mate shorter. When there is none, the reply is
   search is already running. Withdrawing a request somebody else also asked
   for only takes your name off: the request stays in the queue under
   them.</li>
+</ul>
+
+<h3 id="my-results">Your finished requests</h3>
+<p><code>POST /atomicdb/api/my-results/</code> with <code>username</code>,
+<code>password</code> and <code>since</code> lists your requests that finished
+after that time, oldest first. One call a minute is enough, however many
+requests you have waiting.</p>
+<div class="raw"><div class="rawline">curl -d username=YOU -d password=SECRET -d since=1798531200000 https://belzedar.duckdns.org/atomicdb/api/my-results/</div></div>
+<ul>
+<li><code>since</code> is a Unix time in <strong>milliseconds</strong>. Without
+  it you get the last hour. Send the <code>until</code> of the last answer as
+  the next <code>since</code> and you miss none.</li>
+<li><code>more</code> is true when there is more to list: call again without
+  waiting. <code>limit</code> (200 by default, up to 1000) sets how many come
+  in one answer.</li>
+<li><code>task_id</code> is the number that <code>api/request</code> gave you as
+  <code>task</code>, so a script can pick its own.</li>
+<li>Each one also has <code>completed</code>, <code>budget_nodes</code>,
+  <code>nodes_searched</code> and what <code>api/query</code> says of the
+  position now: <code>fen</code>, <code>key</code>, <code>status</code>,
+  <code>score</code>, <code>point</code>, <code>best_move</code>,
+  <code>visits</code>.</li>
+<li><code>nodes_searched</code> is 0 when your request did not need its own
+  search: the position was solved, or somebody else's search was enough.</li>
 </ul>
 
 <h3 id="my-workers">Your workers</h3>

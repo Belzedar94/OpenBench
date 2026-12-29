@@ -155,6 +155,40 @@ fn totals_follow_the_completed_rows_including_revival() {
 }
 
 /// Max, 27-Dec-2026: the account's queue by batch.
+/// math_god, 29-Dec-2026: a script asks which of its requests ended since
+/// the last time, and misses none.
+#[test]
+fn an_account_asks_what_ended_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&path, resolver()).unwrap();
+    // Alice's 1, 2 and 3 (the last two in the same millisecond), bob's 4, and
+    // carol's 5, which alice shares.
+    let mut frames = Vec::new();
+    for (id, who, at) in [(1, "alice", T0), (2, "alice", T0 + 1_000), (3, "alice", T0 + 1_000), (4, "bob", T0 + 2_000)] {
+        frames.extend(lifecycle(id, 10 + id, who, "m", "w", 64_000_000, at));
+    }
+    let mut shared = Task::new(5, 15, 0, 64_000_000, T0);
+    (shared.source, shared.requested_by, shared.also) = (Source::User, "carol".into(), vec!["alice".into()]);
+    (shared.state, shared.completed) = (TState::Completed, Some(T0 + 3_000));
+    frames.push(vec![queue(T0 + 3_000, "submit", vec![task_delta(&shared)])]);
+    apply_all(&mut p, &frames);
+    let r = av2_projection::MetaReader::open(&path).unwrap();
+    let ask = |who: &str, since: i64, until: i64, limit: usize| {
+        let (rows, end) = r.finished_of(who, since, until, limit).unwrap();
+        (rows.iter().map(|t| t.id).collect::<Vec<_>>(), end - T0)
+    };
+    assert_eq!(ask("alice", T0 - 1, T0 + 9_000, 10), (vec![1, 2, 3, 5], 9_000));
+    assert_eq!(ask("alice", T0, T0 + 2_999, 10), (vec![2, 3], 2_999), "after since, up to until");
+    // The second place would split the two of the same millisecond: they come
+    // together in the next answer.
+    assert_eq!(ask("alice", T0 - 1, T0 + 9_000, 2), (vec![1], 999));
+    assert_eq!(ask("alice", T0 + 999, T0 + 9_000, 2), (vec![2, 3], 2_999));
+    assert_eq!(ask("alice", T0 + 2_999, T0 + 9_000, 2), (vec![5], 9_000));
+    assert_eq!(ask("bob", T0 - 1, T0 + 9_000, 10), (vec![4], 9_000));
+    assert_eq!(ask("nobody", T0 - 1, T0 + 9_000, 10), (vec![], 9_000));
+}
+
 #[test]
 fn a_batch_counts_what_waits_runs_and_is_done() {
     let dir = tempfile::tempdir().unwrap();

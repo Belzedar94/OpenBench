@@ -891,6 +891,65 @@ fn roots_from_the_projection() {
     assert_eq!(r.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
 }
 
+/// math_god, 29-Dec-2026: a script asks which of its requests finished since
+/// the last time, with what the site says of them, and keeps its own.
+#[test]
+fn a_script_asks_which_requests_finished() {
+    const T: i64 = 1_798_500_000_000;
+    let start = av2_chess::start_fen();
+    let key = av2_model::Key::of_canonical_fen(&start).to_hex();
+    let k = key.clone();
+    let s = server_with(false, move |st, dir| {
+        let path = dir.join("meta.sqlite");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        av2_projection::schema::migrate(&c).unwrap();
+        for (id, who, at) in [(7, USER, T), (8, USER, T + 5_000), (9, "somebody", T + 5_000), (10, USER, T + 59_500)] {
+            c.execute(
+                "INSERT INTO task (id, key, state, source, budget_nodes, nodes_searched, route, requested_by, completed)
+                 VALUES (?1, ?2, 'COMPLETED', 'USER', 64000000, 64000123, 'e2e4', ?3, ?4)",
+                rusqlite::params![id, k, who, at],
+            )
+            .unwrap();
+        }
+        av2_projection::schema::set(&c, "clock_ms", &(T + 60_000).to_string()).unwrap();
+        drop(c);
+        st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
+        st.clock = Arc::new(|| T + 90_000);
+    });
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    // The request puts the position in the tree.
+    let form = vec![("fen".into(), start.clone()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+    assert_eq!(t.send(&Request::post("/atomicdb/api/request", form)).unwrap().status, 200);
+    let mut ask = |more: &[(&str, String)]| {
+        let mut form = vec![("username".to_string(), USER.to_string()), ("password".into(), PASSWORD.into())];
+        form.extend(more.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        let r = t.send(&Request::post("/atomicdb/api/my-results", form)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    let ids = |v: &serde_json::Value| v["results"].as_array().unwrap().iter().map(|r| r["task_id"].as_i64().unwrap()).collect::<Vec<_>>();
+    let (status, all) = ask(&[]);
+    assert_eq!((status, ids(&all)), (200, vec![7, 8]), "the last hour, up to two seconds before the projection's clock: {all}");
+    assert_eq!((&all["until"], &all["more"]), (&serde_json::json!(T + 58_000), &serde_json::json!(false)));
+    let row = &all["results"][0];
+    assert_eq!((&row["completed"], &row["nodes_searched"], &row["backed"]), (&T.into(), &64_000_123.into(), &false.into()));
+    // The same values as the query door.
+    let q = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30))
+        .send(&Request { query: vec![("fen".into(), start.clone())], ..Request::get("/atomicdb/api/query") })
+        .unwrap();
+    let q: serde_json::Value = serde_json::from_str(&q.text()).unwrap();
+    for name in ["fen", "key", "status", "closure", "score", "point", "visits", "nodes", "best_move"] {
+        assert_eq!(row[name], q[name], "{name}");
+    }
+    assert_eq!(row["key"], key.as_str());
+    let (_, next) = ask(&[("since", all["until"].to_string())]);
+    assert_eq!((ids(&next), &next["until"]), (vec![], &all["until"]), "nothing new yet");
+    let (_, one) = ask(&[("since", (T - 1).to_string()), ("limit", "1".into())]);
+    assert_eq!((ids(&one), &one["more"]), (vec![7], &serde_json::json!(true)));
+    assert_eq!(ids(&ask(&[("since", one["until"].to_string())]).1), [8]);
+    let (status, no) = ask(&[("since", "1798500000".into())]);
+    assert!(status == 400 && no["error"].as_str().unwrap().contains("milliseconds"), "{no}");
+}
+
 /// Every FEN from the public goes through `av2_chess::checked_fen` first
 /// (#417): inputs that crashed Fairy-Stockfish's own validator (the fuzz
 /// corpus of `av2-chess/tests/public_fen.rs`) are refused with v1's answers

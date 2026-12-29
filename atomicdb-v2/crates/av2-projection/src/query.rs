@@ -875,6 +875,10 @@ pub struct Extreme {
 
 // -------------------------------------------------------------- reader
 
+/// The searches of anybody that [`MetaReader::finished_of`] looks through at
+/// most: about two hours of them.
+const FINISHED_SCAN: i64 = 50_000;
+
 /// Shared read access to `meta.sqlite`.
 pub struct MetaReader {
     path: PathBuf,
@@ -1231,6 +1235,41 @@ impl MetaReader {
 
     pub fn task(&self, id: u64) -> Result<Option<TaskRow>> {
         self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
+    }
+
+    /// The requests of an account that ended after `since`, up to `until`,
+    /// oldest first: its own and the ones it shares with others.  Also the
+    /// time up to which the list is complete, before `until` when there are
+    /// more than `limit`, or more than [`FINISHED_SCAN`] searches of anybody
+    /// to look through.
+    pub fn finished_of(&self, account: &str, since: i64, until: i64, limit: usize) -> Result<(Vec<TaskRow>, i64)> {
+        self.with(|c| {
+            let until = c
+                .prepare_cached(
+                    "SELECT completed FROM task WHERE state = 'COMPLETED' AND completed > ?1 AND completed <= ?2
+                     ORDER BY completed LIMIT 1 OFFSET ?3",
+                )?
+                .query_row(params![since, until, FINISHED_SCAN], |r| r.get::<_, i64>(0))
+                .optional()?
+                .map_or(until, |more| more - 1);
+            let mut rows: Vec<TaskRow> = c
+                .prepare_cached(&format!(
+                    "SELECT {TASK_COLS} FROM task WHERE state = 'COMPLETED' AND completed > ?2 AND completed <= ?3 AND source = 'USER'
+                       AND (requested_by = ?1 OR (backers > 0 AND EXISTS (SELECT 1 FROM json_each(also_requested_by) WHERE value = ?1)))
+                     ORDER BY completed, id LIMIT ?4"
+                ))?
+                .query_map(params![account, since, until, limit as i64 + 1], task_row)?
+                .collect::<Result<_>>()?;
+            // A cut list ends before the time of the first row left out, so
+            // the next call misses none.
+            match rows.get(limit).map(|r| r.completed.unwrap_or(until) - 1) {
+                Some(end) => {
+                    rows.retain(|r| r.completed.is_some_and(|t| t <= end));
+                    Ok((rows, end))
+                }
+                None => Ok((rows, until)),
+            }
+        })
     }
 
     /// The events that name a position, newest first.

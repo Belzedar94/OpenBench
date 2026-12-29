@@ -32,6 +32,7 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "request-children" | "request-children/" => request_children(st, req),
         "my-queue" | "my-queue/" => my_queue(st, req),
         "my-workers" | "my-workers/" => my_workers(st, req),
+        "my-results" | "my-results/" => my_results(st, req),
         "proof" | "proof/" if matches!(req.method.as_str(), "GET" | "HEAD") => super::proof::download(st, req),
         "proof" | "proof/" => super::proof::upload(st, req),
         _ => {
@@ -1043,12 +1044,15 @@ fn my_queue_pages(offset: usize, limit: usize, total: usize) -> (usize, usize) {
 /// A my-queue paging parameter: the query string, else (POST) the form.
 /// Anything but a non-negative integer reads as absent (the default).
 fn page_param(req: &Req, name: &str) -> Option<usize> {
-    let raw = match req.query_get(name) {
+    form_or_query(req, name)?.trim().parse::<usize>().ok()
+}
+
+fn form_or_query(req: &Req, name: &str) -> Option<String> {
+    match req.query_get(name) {
         Some(v) => Some(v.to_string()),
         None if req.method == "POST" => req.form().get(name).map(str::to_string),
         None => None,
-    }?;
-    raw.trim().parse::<usize>().ok()
+    }
 }
 
 /// The cap of PENDING requests `account` may hold right now (Q-5.10), as the
@@ -1060,6 +1064,74 @@ fn account_queue_cap(st: &ApiState, account: &str) -> usize {
         Some(p) => av2_queue::env::queue_cap_for(&p.read().unwrap_or_else(|e| e.into_inner()).trusted, account),
         None => av2_queue::consts::REQUEST_QUEUE_MAX,
     }
+}
+
+/// my-results: rows of an answer by default and at most (each row reads the
+/// graph), and the time before now that the first call of a script covers.
+const RESULTS_DEFAULT_LIMIT: usize = 200;
+const RESULTS_MAX_LIMIT: usize = 1_000;
+const RESULTS_FIRST: i64 = 3_600_000;
+/// Two searches that end together can reach the projection in either order.
+const RESULTS_SETTLE: i64 = 2_000;
+
+/// `GET|POST /atomicdb/api/my-results` (4.5; math_god, 29-Dec-2026): the
+/// account's requests that finished after `since`, oldest first, each with
+/// what `api/query` says of its position now.  The answer's `until` is the
+/// next call's `since`: everything finished up to then is in the tree.
+fn my_results(st: &ApiState, req: &Req) -> Resp {
+    let account = match account_of(st, req) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(meta) = &st.meta else { return Resp::error(503, "the finished requests are not available now") };
+    let now = st.now();
+    let since = match form_or_query(req, "since").map(|s| s.trim().parse::<i64>()) {
+        None => now - RESULTS_FIRST,
+        // Seconds would read as January 1970.
+        Some(Ok(ms)) if ms >= 100_000_000_000 => ms,
+        Some(_) => return Resp::error(400, "since must be a Unix time in milliseconds, like the until of the last answer"),
+    };
+    let limit = page_param(req, "limit").unwrap_or(RESULTS_DEFAULT_LIMIT).clamp(1, RESULTS_MAX_LIMIT);
+    // The projection may be behind, and a search may still wait to be written.
+    let known = meta.clock_ms().unwrap_or(0).min(now);
+    let landed = st.landings.oldest().map_or(known, |t| t.min(known)) - RESULTS_SETTLE;
+    if since >= landed {
+        return results_answer(account, Vec::new(), since, false);
+    }
+    let (tasks, until) = match meta.finished_of(&account, since, landed, limit) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("av2-api: my-results: {e}");
+            return Resp::error(503, "the finished requests are not available now");
+        }
+    };
+    let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
+    let rows = st.reader.read(|g| {
+        let src = StoreSource { g, q: &guard.state, names: None, proofs: None };
+        let mut budget = av2_view::lines::LineBudget::default();
+        let row = |t: &av2_projection::query::TaskRow| {
+            let id = by_key(g, t.key.as_deref()?)?;
+            let mut row: Vec<(String, Json)> = vec![
+                ("task_id".into(), Json::Int(t.id as i64)),
+                ("completed".into(), Json::Int(t.completed?)),
+                ("budget_nodes".into(), Json::Int(t.budget_nodes as i64)),
+                ("nodes_searched".into(), Json::Int(t.nodes_searched as i64)),
+                ("backed".into(), Json::Bool(t.requested_by != account)),
+                ("moves".into(), Json::str(t.route.clone())),
+            ];
+            row.extend(av2_view::query::result_block(&src, id, &mut budget));
+            Some(Json::Obj(row))
+        };
+        tasks.iter().filter_map(row).collect()
+    });
+    results_answer(account, rows, until, until < landed)
+}
+
+fn results_answer(account: String, rows: Vec<Json>, until: i64, more: bool) -> Resp {
+    Resp::json(
+        200,
+        &obj(vec![("account", Json::str(account)), ("results", Json::Arr(rows)), ("until", Json::Int(until)), ("more", Json::Bool(more))]),
+    )
 }
 
 /// `contributors.ONLINE_SECONDS`.

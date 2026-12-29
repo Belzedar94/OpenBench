@@ -55,6 +55,12 @@ pub trait Landings: Send + Sync {
     fn outstanding(&self) -> u64 {
         0
     }
+
+    /// When the oldest of them was received: every search before that time
+    /// is in the tree.
+    fn oldest(&self) -> Option<Ms> {
+        None
+    }
 }
 
 /// The placeholder until stage (a)'s landing pipeline plugs in: keeps the
@@ -206,8 +212,18 @@ pub struct LanderLandings {
     tx: Mutex<std::sync::mpsc::Sender<AcceptedSearch>>,
     pub landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// Handed over and not settled (queued in the channel or being landed).
-    outstanding: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Handed over and not settled (queued in the channel or being landed),
+    /// by the time received and the task.
+    outstanding: std::sync::Arc<Outstanding>,
+}
+
+#[derive(Default)]
+struct Outstanding(Mutex<std::collections::BTreeSet<(Ms, u64)>>);
+
+impl Outstanding {
+    fn set(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(Ms, u64)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Told the position of every search that landed; must not block.
@@ -231,7 +247,7 @@ impl LanderLandings {
         drop(svc);
         let landed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let outstanding = std::sync::Arc::new(Outstanding::default());
         for i in 0..threads.max(1) {
             let (rx, weak, lander, landed, failed, outstanding, tell) =
                 (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone(), tell.clone());
@@ -252,7 +268,7 @@ impl LanderLandings {
                             eprintln!("av2-api: landing of task {} failed: {e}", s.job);
                         }
                     }
-                    outstanding.fetch_sub(1, Ordering::SeqCst);
+                    outstanding.set().remove(&(s.received, s.job));
                 }
             });
         }
@@ -265,15 +281,20 @@ impl Landings for LanderLandings {
         if let Ok(tx) = self.tx.lock() {
             // Counted before the send, so a drain never sees 0 while a
             // search sits in the channel.
-            self.outstanding.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mark = (search.received, search.job);
+            self.outstanding.set().insert(mark);
             if tx.send(search).is_err() {
-                self.outstanding.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                self.outstanding.set().remove(&mark);
             }
         }
     }
 
     fn outstanding(&self) -> u64 {
-        self.outstanding.load(std::sync::atomic::Ordering::SeqCst)
+        self.outstanding.set().len() as u64
+    }
+
+    fn oldest(&self) -> Option<Ms> {
+        self.outstanding.set().first().map(|m| m.0)
     }
 }
 
