@@ -14,18 +14,22 @@
 //! (`<position id> <move> <move>...`), checked to the end of the game, and
 //! `crate::maintenance::look_mates` closes those positions from there.
 //!
-//! The walk goes once through the tree by id and then follows its end.  A
-//! block nobody answers is not given again until somebody starts a new round
-//! (`cursor` 0 in `state.json`).
+//! The first round takes the replies below positions whose own search already
+//! shows a mate: more than half of those positions are solved by it, and
+//! almost none of the others (Max, 29-Dec-2026).  Then the walk goes once
+//! through the whole tree by id and follows its end.  A block nobody answers
+//! is not given again until somebody starts a new round (`first` or `cursor` 0
+//! in `state.json`).
 
 use super::http::obj;
 use av2_chess::mate::{Steps, verify_mate_pv};
-use av2_model::{GraphRead, Move, PosId};
+use av2_model::{Edge, GraphRead, Move, PosId};
+use av2_rules::bands;
 use av2_store::Reader;
 use av2_store::looks::{Look, Looks};
 use av2_view::json::Json;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,8 +39,10 @@ use std::time::Duration;
 const CAPACITY: u64 = 1 << 32;
 /// Blocks made before somebody asks for them.
 const READY: usize = 64;
-/// Positions read at once.
+/// Positions read at once, and in the first round, which looks at the
+/// parents and passes over nearly all of them.
 const STEP: u64 = 4_096;
+const FIRST_STEP: u64 = 16_384;
 /// How long an answer may take, and how many may be missing.
 const OUT_MS: i64 = 60 * 60_000;
 const OUT_MOST: usize = 8_192;
@@ -56,8 +62,9 @@ pub const LEAST_BUDGET: u64 = 64_000_000;
 struct Block {
     ids: Vec<u64>,
     fens: Vec<String>,
-    /// Where the walk goes on after it.
+    /// Where its round goes on after it.
     end: u64,
+    first: bool,
 }
 
 struct Out {
@@ -71,6 +78,8 @@ struct Out {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Counts {
+    /// The first round goes on here; [`u64::MAX`]: its last block is given.
+    pub first: u64,
     /// The walk goes on here.
     pub cursor: u64,
     /// Blocks given and answered.
@@ -92,6 +101,10 @@ struct State {
 }
 
 struct Walk {
+    first: u64,
+    /// What the first round took since the start: a position can be the reply
+    /// of several, and the walk meets all of them again.
+    firsts: HashSet<u64>,
     cursor: u64,
     ids: Vec<u64>,
     fens: Vec<String>,
@@ -114,11 +127,21 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A position a look is for: open, White to move, never searched, and below a
-/// position that is still open.
-fn wanted(v: &dyn GraphRead, id: PosId, up: &mut Vec<PosId>) -> bool {
+/// Open, White to move and never searched.
+fn fresh(v: &dyn GraphRead, id: PosId) -> bool {
     let c = v.core(id);
-    if !c.is_open() || c.black_to_move() || c.eval().is_some() || v.ext(id).is_some_and(|x| x.visits > 0 || x.nodes_invested > 0) {
+    c.is_open() && !c.black_to_move() && c.eval().is_none() && !v.ext(id).is_some_and(|x| x.visits > 0 || x.nodes_invested > 0)
+}
+
+/// Black to move, open, and its own search shows that White mates.
+fn nearly_won(v: &dyn GraphRead, id: PosId) -> bool {
+    let c = v.core(id);
+    c.black_to_move() && c.is_open() && c.eval().is_some_and(|e| i32::from(e) > bands::TB_TOP)
+}
+
+/// A position a look is for: below a position that is still open.
+fn wanted(v: &dyn GraphRead, id: PosId, up: &mut Vec<PosId>) -> bool {
+    if !fresh(v, id) {
         return false;
     }
     up.clear();
@@ -168,7 +191,14 @@ impl LookBlocks {
             size: size.clamp(1, 1_024),
             nodes,
             state: Mutex::new(State { counts, saved: counts, next: first_number(), ..State::default() }),
-            walk: Mutex::new(Walk { cursor: counts.cursor, ids: Vec::new(), fens: Vec::new(), tail: None }),
+            walk: Mutex::new(Walk {
+                first: counts.first,
+                firsts: HashSet::new(),
+                cursor: counts.cursor,
+                ids: Vec::new(),
+                fens: Vec::new(),
+                tail: None,
+            }),
             mates: Mutex::new(mates),
         })
     }
@@ -194,7 +224,8 @@ impl LookBlocks {
         st.next += 1;
         let id = st.next;
         st.counts.given += 1;
-        st.counts.cursor = st.counts.cursor.max(b.end);
+        let at = if b.first { &mut st.counts.first } else { &mut st.counts.cursor };
+        *at = (*at).max(b.end);
         let said = obj(vec![
             ("block", Json::Int(id as i64)),
             ("nodes", Json::Int(i64::from(self.nodes))),
@@ -308,6 +339,27 @@ impl LookBlocks {
                 len
             }
         };
+        if w.first < limit {
+            self.first_step(reader, &mut w, limit);
+            return true;
+        }
+        if w.first != u64::MAX {
+            // The round is over for `state.json` when its last block is given.
+            w.first = u64::MAX;
+            let mut st = locked(&self.state);
+            if !w.ids.is_empty() {
+                st.ready.push_back(Block {
+                    ids: std::mem::take(&mut w.ids),
+                    fens: std::mem::take(&mut w.fens),
+                    end: u64::MAX,
+                    first: true,
+                });
+            } else if let Some(b) = st.ready.back_mut() {
+                b.end = u64::MAX;
+            } else {
+                st.counts.first = u64::MAX;
+            }
+        }
         if w.cursor >= limit {
             return false;
         }
@@ -318,6 +370,7 @@ impl LookBlocks {
             let mut up = Vec::new();
             for id in from..to {
                 if self.looks.get(id).is_none()
+                    && !w.firsts.contains(&id)
                     && wanted(v, PosId(id), &mut up)
                     && let Some(fen) = v.fen(PosId(id))
                 {
@@ -326,16 +379,53 @@ impl LookBlocks {
             }
         });
         w.cursor = to;
+        self.pack(&mut w, found.into_iter().map(|(id, fen)| (id, fen, id + 1)), false);
+        true
+    }
+
+    /// One step of the first round.
+    fn first_step(&self, reader: &Reader, w: &mut Walk, limit: u64) {
+        let (from, to) = (w.first, (w.first + FIRST_STEP).min(limit));
+        let mut found: Vec<(u64, String, u64)> = Vec::new();
+        reader.read(|v| {
+            found.clear();
+            let mut kids: Vec<Edge> = Vec::new();
+            for id in from..to {
+                if !nearly_won(v, PosId(id)) {
+                    continue;
+                }
+                kids.clear();
+                v.children(PosId(id), &mut kids);
+                for e in &kids {
+                    if self.looks.get(e.child.0).is_none()
+                        && !w.firsts.contains(&e.child.0)
+                        && !found.iter().any(|f| f.0 == e.child.0)
+                        && fresh(v, e.child)
+                        && let Some(fen) = v.fen(e.child)
+                    {
+                        // A block may end between two of its replies, so the
+                        // round goes on at the position itself.
+                        found.push((e.child.0, fen, id));
+                    }
+                }
+            }
+        });
+        w.first = to;
+        w.firsts.extend(found.iter().map(|f| f.0));
+        self.pack(w, found.into_iter(), true);
+    }
+
+    /// Makes whole blocks of `found`: position, FEN, where its round goes on.
+    fn pack(&self, w: &mut Walk, found: impl Iterator<Item = (u64, String, u64)>, first: bool) {
         let mut made = Vec::new();
-        for (id, fen) in found {
+        for (id, fen, end) in found {
             w.ids.push(id);
             w.fens.push(fen);
             if w.ids.len() == self.size {
-                made.push(Block { ids: std::mem::take(&mut w.ids), fens: std::mem::take(&mut w.fens), end: id + 1 });
+                made.push(Block { ids: std::mem::take(&mut w.ids), fens: std::mem::take(&mut w.fens), end, first });
             }
         }
         locked(&self.state).ready.extend(made);
-        true
     }
 
     /// Writes `state.json` when something changed.
