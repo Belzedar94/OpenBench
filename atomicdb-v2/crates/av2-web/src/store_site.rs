@@ -279,6 +279,9 @@ struct Raw {
     table: av2_view::explorer::ExplorerTable,
     /// What holds its value (BKD-4.4), and its moves', by UCI.
     held: Option<crate::read::Held>,
+    limit: Option<crate::read::Limit>,
+    /// Its own search is the old net's, and its evals count divided.
+    divided: Option<i32>,
     held_moves: std::collections::HashMap<String, crate::read::Held>,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
@@ -869,11 +872,14 @@ impl StoreSite {
                 }
                 Some(steps)
             });
+            let analysis = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten();
             Some(Raw {
                 id,
                 fen: v.fen(id)?,
                 core,
-                analysis: (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten(),
+                limit: limit_of(&core, analysis.as_deref()).map(|l| crate::read::Limit { cp: v.of_search(id, l.cp as i16).into(), ..l }),
+                divided: (v.of_search(id, 6_000) != 6_000).then(|| self.reader.old_counts()),
+                analysis,
                 won_line: (!ext.won_line.is_none()).then(|| v.blob(ext.won_line)).flatten(),
                 ext,
                 table,
@@ -1363,7 +1369,7 @@ fn analysis_lines(blob: &[u8]) -> Vec<RawLine> {
         .iter()
         .filter_map(|l| {
             let raw = l.get("raw").and_then(|r| r.as_str())?.to_string();
-            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false), net: None })
+            Some(RawLine { raw, prior: l.get("prior_pass").and_then(|p| p.as_bool()).unwrap_or(false), net: None, divided: None })
         })
         .collect()
 }
@@ -1418,7 +1424,10 @@ impl SiteRead for StoreSite {
                     let mut shown = 0u64;
                     if v.plain_evals() {
                         for c in edges.iter().map(|e| e.child).chain([id]).map(|x| v.core(x)) {
-                            shown = (shown.rotate_left(5) ^ u64::from(c.backed_eval as u16) ^ u64::from(c.backed_move.0) << 16)
+                            shown = (shown.rotate_left(5)
+                                ^ u64::from(c.backed_eval as u16)
+                                ^ u64::from(c.eval_cp as u16) << 32
+                                ^ u64::from(c.backed_move.0) << 16)
                                 .wrapping_mul(0x9e37_79b9_7f4a_7c15);
                         }
                     }
@@ -1519,6 +1528,7 @@ impl SiteRead for StoreSite {
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
         let next = if searched_here == 0 { Some(first_search_of(&raw.fen)) } else { LADDER.iter().find(|&&n| n > searched_here).copied() };
         let mut analysis = raw.analysis.as_deref().map(analysis_lines).unwrap_or_default();
+        analysis.iter_mut().filter(|l| !l.prior).for_each(|l| l.divided = raw.divided);
         if !analysis.is_empty()
             && let Some(searches) = self.meta.as_ref().and_then(|m| m.searches_of(key).ok())
         {
@@ -1598,7 +1608,7 @@ impl SiteRead for StoreSite {
                 score: if closed { None } else { for_mover(av2_rules::conv::best_known_eval(&core), mover_white) },
                 backed: backed(&core, &raw.ext),
                 held: raw.held,
-                limit: limit_of(&core, raw.analysis.as_deref()),
+                limit: raw.limit,
                 walked: walked && core.backed().is_some(),
                 mate_in: closed.then(|| core.mate().map(u32::from)).flatten(),
                 won_line_san: won_san.join(" "),

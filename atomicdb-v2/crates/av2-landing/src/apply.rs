@@ -250,6 +250,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         Some(_) => return Err(RulesError::Rejected("last_analysis is not a list".into())),
     };
     let arbiter = p.arbiter.max(p.nodes);
+    let new_net = p.attribution.by_new_net();
     // CLM-2.1
     let seed_arbitrates =
         showcase::seed_arbitrates(&stored, arbiter).ok_or_else(|| RulesError::Rejected("a stored _budget is not a number".into()))?;
@@ -289,7 +290,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         if let Some(e) = ev
             && !shallow
         {
-            match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates)? {
+            match seed_claim(g, env.claims, p.pos, mv, child, e.to_cp()?, seed_arbitrates, new_net)? {
                 // CLM-3.1: the other parents of a re-seeded child read the new
                 // claim (v1).  With D4 no other parent reads it: no audience.
                 ClaimOutcome::Reseeded if env.claims == ClaimMode::Child => out.reseeded.push(child),
@@ -367,12 +368,15 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
     }
     let mut core = g.core(p.pos);
     core.best_move = snapshot.best_move;
-    core.eval_cp = snapshot.eval_cp;
+    core.set_eval(snapshot.eval_cp, snapshot.flag(av2_model::record::F_NEW_NET));
     if let Some((b, _, mv)) = &best {
         if !mv.is_empty() {
             core.best_move = Move::parse(mv).map_err(|e| RulesError::Rejected(e.to_string()))?;
         }
-        core.eval_cp = b.to_cp()?;
+        core.set_eval(b.to_cp()?, new_net);
+    }
+    if arb.took_showcase {
+        core.set_flag(av2_model::record::F_NEW_LINES, new_net);
     }
     g.put_core(p.pos, core)?;
     g.put_ext(p.pos, ext)?;

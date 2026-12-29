@@ -22,6 +22,7 @@ pub mod explain;
 pub mod follow;
 pub mod http;
 pub mod ladder_backfill;
+pub mod new_net;
 pub mod landing;
 pub mod line_trial;
 pub mod maintenance;

@@ -35,6 +35,9 @@ pub const LINE_MAX_PLIES: usize = 7;
 pub struct PreparedSpine {
     /// The line's eval on the stored scale (White's point of view).
     pub eval_cp: i16,
+    /// Whether the new net gave it (`F_NEW_NET`): not always whose eval the
+    /// position keeps, as a shorter search may name the same best move.
+    pub new_net: bool,
     /// Its moves, already cut to what [`write_line`] may write.
     pub moves: Vec<String>,
     pub walk: PreparedWalk,
@@ -61,7 +64,7 @@ pub fn prepare_line(p: &PreparedLanding) -> Result<Option<PreparedSpine>, RulesE
     if pv.len() < 2 || line.get("move").and_then(Value::as_str) != Some(pv[0]) {
         return Ok(None);
     }
-    let mut out = PreparedSpine { eval_cp, ..Default::default() };
+    let mut out = PreparedSpine { eval_cp, new_net: p.attribution.by_new_net(), ..Default::default() };
     let mut fen = p.fen.clone();
     for uci in pv {
         if !out.walk.legal(&fen)?.iter().any(|m| m == uci) {
@@ -96,7 +99,7 @@ pub fn write_line(
     after_step: &mut dyn FnMut(&mut dyn GraphWrite, &DoorOutcome) -> Result<(), RulesError>,
 ) -> Result<LineWritten, RulesError> {
     let mut out = LineWritten::default();
-    let PreparedSpine { eval_cp, moves, walk } = line;
+    let PreparedSpine { eval_cp, new_net, moves, walk } = line;
     if !g.core(pos).is_open() || moves.first() != Some(&g.core(pos).best_move.to_uci()) {
         return Ok(out);
     }
@@ -114,7 +117,7 @@ pub fn write_line(
         let ext = g.ext(child).unwrap_or_default();
         let searched = ext.nodes_invested > 0;
         if core.is_open() && !searched && core.eval().is_none() && core.backed().is_none() {
-            core.eval_cp = *eval_cp;
+            core.set_eval(*eval_cp, *new_net);
             g.put_core(child, core)?;
             out.valued += 1;
             // The parents that were there before read the new value (CLM-3).

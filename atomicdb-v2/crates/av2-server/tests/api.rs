@@ -753,6 +753,16 @@ fn shown_evals_change_the_answers_and_not_the_store() {
     assert_eq!(score(), (Some(777), Some("e2e4".into())));
     let after = of_root();
     assert_eq!((after.backed_eval, after.backed_move, after.backed_plies), (kept.backed_eval, kept.backed_move, kept.backed_plies));
+
+    // This search names no engine, so it counts as the old net's.  The file
+    // says what such an eval counts as, and its readers divide by the same.
+    let shown = stored.clone().showing(Some(Arc::new(Shown::open(&s._dir.path().join("evals")).unwrap())));
+    let own = || shown.read(|v| v.core(PosId(root)).eval_cp);
+    assert_eq!((file.old_counts(), own()), (100, 60));
+    file.set_old_counts(120);
+    assert_eq!((own(), of_root().eval_cp), (50, 60));
+    file.set_old_counts(100);
+    assert_eq!(own(), 60);
 }
 
 /// The trial takes half of the positions, by the key's 23rd character.

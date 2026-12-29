@@ -379,6 +379,14 @@ fn main() {
                     av2_server::ladder_backfill::admin(&s, &d, q, now_ms() as _)
                 }),
             );
+            let (weak, d) = (Arc::downgrade(&svc), dir.clone());
+            svc.add_admin(
+                "/admin/new-net",
+                Box::new(move |q: &str| {
+                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
+                    av2_server::new_net::admin(&s, &d, q)
+                }),
+            );
             let weak = Arc::downgrade(&svc);
             svc.add_admin(
                 "/admin/absorb-covered",
@@ -525,7 +533,15 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
                     s.stamped().0,
                     s.stamped().1
                 );
-                Some(Arc::new(s))
+                let s = Arc::new(s);
+                // `av2-shown` puts another file there when its rule changes.
+                let told = |s: &av2_store::shown::Shown| {
+                    eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", s.old_counts());
+                };
+                if let Err(e) = s.follow(file.as_ref(), std::time::Duration::from_secs(5), told) {
+                    eprintln!("av2-server: nobody looks for another file of shown evals: {e}");
+                }
+                Some(s)
             }
             Err(e) => {
                 eprintln!("av2-server: AV2_SHOWN_EVALS {file}: {e}; pages and answers show the stored evals");
@@ -541,7 +557,7 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
 #[cfg(any(feature = "web", feature = "api"))]
 fn shown_metrics(s: &av2_store::shown::Shown) -> String {
     use av2_server::metrics::{Family, render};
-    let (frame, unix) = s.stamped();
+    let (frame, unix) = s.now().stamped();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     render(&[
         Family::Gauge {

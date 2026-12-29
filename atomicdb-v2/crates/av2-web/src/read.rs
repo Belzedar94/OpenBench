@@ -101,6 +101,17 @@ pub struct RawLine {
     /// The net the pass ran with, when it is known (`crate::nets`).
     #[serde(default)]
     pub net: Option<String>,
+    /// 120: its evals count divided by 1.2 here (`av2_store::old_net`).
+    #[serde(default)]
+    pub divided: Option<i32>,
+}
+
+impl RawLine {
+    /// What a number of this line counts as.
+    pub fn counts(&self, v: i64) -> i64 {
+        let v16 = i16::try_from(v).ok().zip(self.divided);
+        v16.map_or(v, |(v, p)| av2_model::nets::counts(p, v).into())
+    }
 }
 
 /// The position a page is about (v1 `explore` context, `pos` and the
@@ -475,6 +486,18 @@ pub struct RootChartData {
     /// to compare: a line across the chart (celierra, 29-Dec-2026).
     #[serde(default)]
     pub marks: Vec<(i64, String)>,
+    #[serde(default)]
+    pub second: Option<SecondRecord>,
+}
+
+/// The record since the new net with the old evals divided by 1.2, each point
+/// `(unix seconds, value)`: `before` was worked out afterwards from the saved
+/// main lines, `after` is what the site showed (celierra, 29-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SecondRecord {
+    pub before: Vec<(i64, i32)>,
+    pub since: i64,
+    pub after: Vec<(i64, i32)>,
 }
 
 /// One day of `Main line by day` (v1 `MainLineSnapshot`, last of each day).

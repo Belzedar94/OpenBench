@@ -245,11 +245,11 @@ const SHALLOW_NODES: u64 = 1_000_000;
 fn mark_shallow(mut r: ChildRow, lines: &[crate::read::RawLine]) -> ChildRow {
     let Some(claim) = r.claim.clone() else { return r };
     let number = |raw: &str, word: &str| raw.split(' ').skip_while(|w| *w != word).nth(1).and_then(|n| n.parse::<u64>().ok());
-    let line = lines.iter().filter(|l| !l.prior).map(|l| l.raw.as_str()).find(|raw| {
-        raw.split(" pv ").nth(1).and_then(|pv| pv.split(' ').next()) == Some(r.uci.as_str())
-            && crate::read::line_score(raw) == r.score.map(i64::from)
+    let line = lines.iter().filter(|l| !l.prior).find(|l| {
+        l.raw.split(" pv ").nth(1).and_then(|pv| pv.split(' ').next()) == Some(r.uci.as_str())
+            && crate::read::line_score(&l.raw).map(|v| l.counts(v)) == r.score.map(i64::from)
     });
-    if let Some(raw) = line
+    if let Some(raw) = line.map(|l| l.raw.as_str())
         && let (Some(nodes), Some(depth)) = (number(raw, "nodes"), number(raw, "depth"))
         && nodes < SHALLOW_NODES
     {
@@ -269,8 +269,8 @@ fn raw_output(lines: &[crate::read::RawLine]) -> Option<impl IntoView + use<>> {
         .map(|l| {
             let divider = (l.prior && !std::mem::replace(&mut divider_done, true))
                 .then(|| view! { <div class="rawline rawdivider">"\u{b7} earlier wider pass \u{b7}"</div> });
-            let net = l.net.as_ref().filter(|_| named.replace(l.prior) != Some(l.prior));
-            let net = net.map(|n| view! { <div class="rawline rawnet">{crate::nets::heading(n)}</div> });
+            let net = crate::nets::heading(l.net.as_deref(), l.divided).filter(|_| named.replace(l.prior) != Some(l.prior));
+            let net = net.map(|n| view! { <div class="rawline rawnet">{n}</div> });
             let class = if l.prior { "rawline rawprior" } else { "rawline" };
             view! { {divider}{net}<div class=class>{l.raw.clone()}</div> }
         })
@@ -1267,6 +1267,7 @@ mod row_chip_tests {
             raw: format!("info depth 4 seldepth 6 multipv 2 score cp 872 nodes {nodes} nps 1 pv d6c6 c2c4"),
             prior: false,
             net: None,
+            divided: None,
         };
         let row = ChildRow { uci: "d6c6".into(), score: Some(872), claim: Some("from engine line 2".into()), ..Default::default() };
         let html = |r: ChildRow| tree_row(r, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html().replace("<!>", "");
@@ -1275,12 +1276,20 @@ mod row_chip_tests {
         assert!(!html(mark_shallow(row.clone(), &[raw(128_000_000)])).contains('~'));
         // Another search's number, or a move searched itself, stays as it was.
         assert!(!mark_shallow(ChildRow { score: Some(900), ..row.clone() }, &[raw(1853)]).shallow);
-        assert!(!mark_shallow(ChildRow { claim: None, ..row }, &[raw(1853)]).shallow);
+        assert!(!mark_shallow(ChildRow { claim: None, ..row.clone() }, &[raw(1853)]).shallow);
+        // The table shows an old net's +8.72 as +7.27.
+        let old = [crate::read::RawLine { divided: Some(120), ..raw(1853) }];
+        assert!(mark_shallow(ChildRow { score: Some(727), ..row.clone() }, &old).shallow && !mark_shallow(row, &old).shallow);
     }
 
     #[test]
     fn the_raw_output_names_the_net_of_each_pass() {
-        let line = |raw: &str, prior: bool, net: Option<&str>| crate::read::RawLine { raw: raw.into(), prior, net: net.map(Into::into) };
+        let line = |raw: &str, prior: bool, net: Option<&str>| crate::read::RawLine {
+            raw: raw.into(),
+            prior,
+            net: net.map(Into::into),
+            divided: None,
+        };
         let html = |l: &[crate::read::RawLine]| raw_output(l).map(|v| v.to_html().replace("<!>", "")).unwrap_or_default();
         let (new, old) = (Some("atomic-a3e16ec61fc6.nnue"), Some("atomic-ft5-0p8B.nnue"));
         let h = html(&[line("one", false, new), line("two", false, new), line("three", true, old), line("four", true, old)]);

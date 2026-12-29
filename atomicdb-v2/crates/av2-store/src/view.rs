@@ -7,9 +7,10 @@
 use crate::blobcodec::{self, PACKED};
 use crate::layout::*;
 use crate::mapped::Maps;
+use crate::old_net;
 use av2_model::fen::FenSlot;
 use av2_model::id::get_u40;
-use av2_model::record::{CORE_SIZE, EXT_SIZE};
+use av2_model::record::{CORE_SIZE, EXT_SIZE, F_NEW_LINES, F_NEW_NET};
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Move, PackedFen, PosId};
 
 /// A key-map shard as described by its directory entry.
@@ -90,17 +91,30 @@ pub struct View<'a> {
     pub shard_bits: u32,
     /// The evals to show in place of the stored ones (`shown`).
     pub shown: Option<&'a crate::shown::Shown>,
+    /// What the old net's evals count as (`old_net`), for whoever works out
+    /// the shown evals; a reader of these goes by what their file says.
+    pub old: Option<&'a crate::old_net::OldNet>,
 }
 
 impl<'a> View<'a> {
     pub fn new(maps: &'a Maps) -> View<'a> {
-        View { maps, shard_bits: maps.ctl(C_SHARD_BITS) as u32, shown: None }
+        View { maps, shard_bits: maps.ctl(C_SHARD_BITS) as u32, shown: None, old: None }
     }
 
     /// The record as it is stored.
     #[inline]
     pub fn stored(&self, id: PosId) -> Core {
         self.core_bytes(id.0).map(Core::decode).unwrap_or_default()
+    }
+
+    /// What the eval of `id` (`flag` [`F_NEW_NET`]) or the lines of the search
+    /// it keeps ([`F_NEW_LINES`]) are divided by, if they are.
+    #[inline]
+    fn old_percent(&self, id: PosId, stored: &Core, flag: u16) -> Option<i32> {
+        match self.old {
+            Some(o) => o.is_old(id.0, stored, flag).then(|| o.percent()),
+            None => self.shown.and_then(|s| s.divided(stored, flag)),
+        }
     }
 
     #[inline]
@@ -250,8 +264,14 @@ impl GraphRead for View<'_> {
         self.counter(C_POSITIONS)
     }
     fn core(&self, id: PosId) -> Core {
-        let c = self.stored(id);
-        self.shown.map_or(c, |s| s.on(id.0, c))
+        let mut c = self.stored(id);
+        if let Some(s) = self.shown {
+            return s.on(id.0, c);
+        }
+        if let Some(percent) = self.old_percent(id, &c, F_NEW_NET) {
+            c.eval_cp = old_net::counts(percent, c.eval_cp);
+        }
+        c
     }
     fn ext(&self, id: PosId) -> Option<Ext> {
         self.stored(id).ext_index().and_then(|i| self.ext_at(i))
@@ -294,11 +314,21 @@ impl GraphRead for View<'_> {
         self.counter(C_CLAIM_MODE) == 1
     }
     fn claims(&self, parent: PosId, out: &mut Vec<Claim>) {
-        let p = self.stored(parent).claims;
-        if p != 0
-            && let Some((_, v)) = self.claim_block_at(p - 1)
+        let c = self.stored(parent);
+        if c.claims != 0
+            && let Some((_, mut v)) = self.claim_block_at(c.claims - 1)
         {
+            if let Some(percent) = self.old_percent(parent, &c, F_NEW_NET) {
+                v.iter_mut().for_each(|x| x.eval_cp = old_net::counts(percent, x.eval_cp));
+            }
             out.extend(v);
         }
+    }
+    fn as_old(&self, eval_cp: i16) -> i16 {
+        let percent = self.old.map(|o| o.percent()).or_else(|| self.shown.map(|s| s.old_counts()));
+        percent.map_or(eval_cp, |p| old_net::counts(p, eval_cp))
+    }
+    fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
+        self.old_percent(id, &self.stored(id), F_NEW_LINES).map_or(eval_cp, |p| old_net::counts(p, eval_cp))
     }
 }

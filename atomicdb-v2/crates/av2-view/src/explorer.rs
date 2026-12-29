@@ -331,7 +331,8 @@ pub fn explorer_table(
         let claim = if r.floor {
             Some(text::FLOOR_NOTE.to_string())
         } else if r.walked && r.backed_plies == 0 {
-            Some(text::claim_note(line_no, line_value(analysis.as_ref(), line_no, white), r.score, r.foreign))
+            let said = line_value(analysis.as_ref(), line_no, white).map(|v| i32::from(g.of_search(id, v as i16)));
+            Some(text::claim_note(line_no, said, r.score, r.foreign))
         } else {
             None
         };

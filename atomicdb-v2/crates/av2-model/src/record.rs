@@ -184,14 +184,20 @@ const F_PROOF_SHIFT: u16 = 5; // bits 5-7
 pub const F_EXPANDED: u16 = 1 << 8;
 pub const F_REACHABLE: u16 = 1 << 9;
 pub const F_BLACK_TO_MOVE: u16 = 1 << 10;
-/// Bits 11-15 are reserved for the rules port (TODO(rules)).
-pub const F_RESERVED: u16 = 0b11111 << 11;
+/// `eval_cp` comes from the net of 27-Dec-2026 or a later one (`av2_store::old_net`).
+pub const F_NEW_NET: u16 = 1 << 11;
+/// The lines of `analysis` come from such a net.  Apart from [`F_NEW_NET`]: a
+/// search as long as the one before, with fewer lines, gives the eval and
+/// leaves the lines (EXP-2.3), and one of some moves only does the opposite.
+pub const F_NEW_LINES: u16 = 1 << 12;
+/// Bits 13-15 are reserved for the rules port (TODO(rules)).
+pub const F_RESERVED: u16 = 0b111 << 13;
 
 /// The record every position has.  Byte layout (offset: field):
 ///
 /// | off | size | field | v1 column |
 /// |---:|---:|---|---|
-/// | 0 | 2 | `flags` | `status` (bits 0-1), `closure` (2-4), `proof` (5-7), `expanded` (8), `reachable` (9), side to move from `fen` (10) |
+/// | 0 | 2 | `flags` | `status` (bits 0-1), `closure` (2-4), `proof` (5-7), `expanded` (8), `reachable` (9), side to move from `fen` (10), new net (11), new net's lines (12) |
 /// | 2 | 2 | `eval_cp` | `eval_cp` (white POV, NULL = `NO_CP`) |
 /// | 4 | 2 | `backed_eval` | `backed_eval` (white POV, NULL = `NO_CP`) |
 /// | 6 | 2 | `backed_move` | `backed_move` (UCI, NULL = `Move::NONE`) |
@@ -321,6 +327,12 @@ impl Core {
     #[inline]
     pub fn black_to_move(&self) -> bool {
         self.flag(F_BLACK_TO_MOVE)
+    }
+    #[inline]
+    /// Its eval, and whether the new net gave it ([`F_NEW_NET`]).
+    pub fn set_eval(&mut self, eval_cp: i16, new_net: bool) {
+        self.eval_cp = eval_cp;
+        self.set_flag(F_NEW_NET, new_net);
     }
     #[inline]
     pub fn eval(&self) -> Option<i16> {

@@ -2,7 +2,7 @@
 //! exact on the live tree's real changes, beside the writer.
 //!
 //! ```text
-//! av2-shown --db DIR [--values FILE] [--hours 24] [--check-hours 6] [--json OUT]
+//! av2-shown --db DIR [--values FILE] [--hours 24] [--check-hours 6] [--json OUT] [--old-counts 100]
 //! ```
 //!
 //! It reads the tree once, then follows the log: every frame names the
@@ -10,6 +10,8 @@
 //! `--values` it keeps every eval in that file (`av2_store::shown`), which the
 //! pages can show in place of the stored ones.  Every `--check-hours` it reads
 //! the whole tree from nothing and compares every eval, those of the file too.
+//! `--old-counts 120`: an eval that only the old net gave counts divided by 1.2
+//! (`av2_store::old_net`); the file says so to its readers.
 //! It never writes the database, and ends after `--hours` (0: never).
 
 use av2_model::{BlobRef, Claim, Core, Edge, Ext, Fingerprint, GraphRead, Key, PosId};
@@ -17,6 +19,7 @@ use av2_projection::LogTail;
 use av2_projection::tail::TailError;
 use av2_store::layout::F_CORE;
 use av2_store::mapped::Maps;
+use av2_store::old_net::OldNet;
 use av2_store::shown::Shown;
 use av2_store::view::View;
 use av2_tools::minimax::{Live, NONE, around, load_ready};
@@ -25,6 +28,7 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -151,9 +155,9 @@ struct Still<'a> {
 }
 
 impl<'a> Still<'a> {
-    fn new(maps: &'a Maps) -> Still<'a> {
+    fn new(v: View<'a>) -> Still<'a> {
         Still {
-            v: View::new(maps),
+            v,
             cores: Default::default(),
             exts: Default::default(),
             children: Default::default(),
@@ -203,6 +207,9 @@ impl GraphRead for Still<'_> {
     fn blob(&self, r: BlobRef) -> Option<Vec<u8>> {
         self.v.blob(r)
     }
+    fn of_search(&self, id: PosId, eval_cp: i16) -> i16 {
+        self.v.of_search(id, eval_cp)
+    }
 }
 
 /// What the frames since the last report cost.
@@ -245,6 +252,11 @@ fn take(live: &mut Live, g: &impl GraphRead, frames: &[Frame], file: Option<&Sho
     }
 }
 
+/// The tree as the shown evals count it.
+fn view<'a>(maps: &'a Maps, old: &'a OldNet) -> View<'a> {
+    View { old: (old.percent() > 100).then_some(old), ..View::new(maps) }
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -258,23 +270,42 @@ fn main() {
     let hours = |k: &str, d: f64| Duration::from_secs_f64(a.f(k, d) * 3600.0);
     let (life, every, hour) = (hours("hours", 24.0), hours("check-hours", 6.0), hours("report-hours", 1.0));
     // Room for 2^30 positions (the tree has 0.7 of that); the file is sparse.
-    let values = a.get("values").map(|p| Shown::create(Path::new(p), 1 << 30).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
-    let file = values.as_ref();
+    let percent = a.n("old-counts", 100) as i32;
+    let create = |p: &Path| Shown::create(p, 1 << 30).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
+    // With another rule than the file's, a new one: the readers keep the old
+    // evals, all of one rule, until every new one is there.
+    let place = a.get("values").map(PathBuf::from);
+    let beside = place.as_ref().map(|p| p.with_extension("next"));
+    let values = place.as_ref().map(|p| {
+        let s = create(p);
+        if !s.is_complete() || s.old_counts() == percent.max(100) {
+            return (s, false);
+        }
+        let next = beside.as_ref().unwrap_or_else(|| unreachable!());
+        if let Err(e) = std::fs::remove_file(next)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            die(&format!("{}: {e}", next.display()));
+        }
+        (create(next), true)
+    });
+    let file = values.as_ref().map(|v| &v.0);
 
     let rx = follow(db.clone());
     // Whatever is written while it reads the tree is read again afterwards.
-    let from_nothing = |graph: &Path| {
+    let old = Arc::new(OldNet::new(percent));
+    let from_nothing = |graph: &Path, old: &OldNet| {
         let maps = Maps::open_read_only(graph).unwrap_or_else(|e| die(&e.to_string()));
-        Live::new(load_ready(&View::new(&maps)))
+        Live::new(load_ready(&view(&maps, old)))
     };
     let mut held = Held::default();
     let step = |live: &mut Live, held: &mut Held, cost: &mut Cost| -> Vec<Frame> {
         let Some((frames, newest)) = held.ready() else { return Vec::new() };
         let maps = applied(&graph, &newest);
-        take(live, &View::new(&maps), &frames, file.filter(|f| f.stamped().0 > 0), cost);
+        take(live, &view(&maps, &old), &frames, file.filter(|f| f.stamped().0 > 0), cost);
         frames
     };
-    let mut live = from_nothing(&graph);
+    let mut live = from_nothing(&graph, &old);
     std::thread::sleep(Duration::from_secs(5));
     held.add(arrived(&rx));
     let mut cost = Cost::default();
@@ -301,13 +332,17 @@ fn main() {
         let t = Instant::now();
         let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
         let (mut entries, mut changed, mut endless) = (0u64, 0u64, 0u64);
-        live.place_all(&View::new(&maps), |id, e| {
+        file.set_old_counts(old.percent());
+        live.place_all(&view(&maps, &old), |id, e| {
             entries += u64::from(e.is_some());
             endless += u64::from(e.is_some_and(|e| e.plies == 999));
             changed += u64::from(file.put(id, e));
         });
         file.stamp(frames.last().map_or(1, |f| f.0), now());
         file.complete();
+        if let (Some((_, true)), Some(from), Some(to)) = (&values, &beside, &place) {
+            std::fs::rename(from, to).unwrap_or_else(|e| die(&format!("{}: {e}", to.display())));
+        }
         emit(&out, &json!({"stage": "file", "entries": entries, "changed": changed, "on_no_search": endless, "secs": t.elapsed().as_secs(), "wrong": live.wrong_in(|id| file.get(id))}).to_string());
     }
     cost = Cost::default();
@@ -341,8 +376,8 @@ fn main() {
             cost = Cost::default();
         }
         if second.is_none() && checked.elapsed() >= wait {
-            let graph = graph.clone();
-            second = Some((std::thread::spawn(move || from_nothing(&graph)), Vec::new()));
+            let (graph, old) = (graph.clone(), old.clone());
+            second = Some((std::thread::spawn(move || from_nothing(&graph, &old)), Vec::new()));
             checked = Instant::now();
         }
         if second.as_ref().is_some_and(|s| s.0.is_finished()) {
@@ -365,7 +400,7 @@ fn main() {
             if let Some(last) = since.iter().map(|f| f.0).max() {
                 // Both read the same state of whatever was written meanwhile.
                 let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
-                let still = Still::new(&maps);
+                let still = Still::new(view(&maps, &old));
                 take(&mut live, &still, &since, file, &mut Cost::default());
                 take(&mut new, &still, &since, None, &mut Cost::default());
                 // The writer goes on, so some positions around these hold a

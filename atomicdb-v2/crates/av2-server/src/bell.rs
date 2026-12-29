@@ -56,7 +56,7 @@ impl Bell {
 
     /// The value shown now for the position whose stored row is `c`.
     pub fn shown(&self, pos: PosId, c: Core) -> Option<i32> {
-        value(&self.shown.on(pos.0, c))
+        value(&self.shown.now().on(pos.0, c))
     }
 
     /// Frame `seq`, now committed, had these searches.
@@ -73,7 +73,7 @@ impl Bell {
 
     /// The searches whose frame the shown evals already hold.
     pub fn ready(&self) -> Vec<Finished> {
-        let (upto, _) = self.shown.stamped();
+        let (upto, _) = self.shown.now().stamped();
         let Ok(mut w) = self.waiting.lock() else { return Vec::new() };
         let n = w.iter().take_while(|(seq, _)| *seq <= upto).count();
         w.drain(..n).map(|(_, f)| f).collect()

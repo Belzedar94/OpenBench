@@ -4710,6 +4710,10 @@ html cg-board {
   stroke-linecap: round;
 }
 
+/* The record with the old evals divided (celierra, 29-Dec-2026). */
+.rc-second { fill: none; stroke: var(--hot); stroke-width: 2; stroke-linejoin: round; }
+.rc-dots { stroke-dasharray: 2 4; }
+
 .rc-hit {
   fill: transparent;
 }
@@ -4754,6 +4758,8 @@ html cg-board {
   height: .5rem;
   border-radius: 2px;
 }
+
+.rc-swatch-second { background: var(--hot); }
 
 .rc-swatch-nodes {
   background: var(--draw);

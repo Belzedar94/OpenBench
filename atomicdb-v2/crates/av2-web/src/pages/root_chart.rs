@@ -65,6 +65,8 @@ struct Column {
 /// The chart, measured (v1 `measure`); `None` with no record.
 pub struct Chart {
     line: String,
+    /// The second record: its dotted part and the rest.
+    second: Option<(String, String)>,
     node_area: String,
     nodes_last_h: String,
     node_ticks: Vec<Tick>,
@@ -86,20 +88,26 @@ pub fn measure(d: &RootChartData) -> Option<Chart> {
     let span = (end - first) as f64;
     let scaled: Vec<i64> = records.iter().filter(|r| r.2 == Status::Unknown).map(|r| i64::from(r.1)).collect();
     let all: Vec<i64> = records.iter().map(|r| i64::from(r.1)).collect();
-    let (lo, hi, step) = axis(if scaled.is_empty() { &all } else { &scaled });
+    let mut shown = if scaled.is_empty() { all } else { scaled };
+    shown.extend(d.second.iter().flat_map(|s| s.before.iter().chain(&s.after)).map(|p| i64::from(p.1)));
+    let (lo, hi, step) = axis(&shown);
     let usable = HEIGHT - 2.0 * INSET;
     let x_of = |at: i64| if span > 0.0 { (at - first) as f64 / span * WIDTH } else { 0.0 };
     let y_of = |v: i64| (INSET + (hi - v) as f64 / (hi - lo) as f64 * usable).clamp(INSET, HEIGHT - INSET);
     let xs: Vec<f64> = records.iter().map(|r| x_of(r.0)).collect();
-    let mut line = String::new();
-    for (x, r) in xs.iter().zip(records) {
-        if line.is_empty() {
-            line = format!("M{} {}", fmt(*x), fmt(y_of(i64::from(r.1))));
-        } else {
-            line.push_str(&format!(" H{} V{}", fmt(*x), fmt(y_of(i64::from(r.1)))));
+    let steps = |points: &[(i64, i32)], until: f64| {
+        let mut line = String::new();
+        for &(at, v) in points {
+            let (x, y) = (fmt(x_of(at.max(first))), fmt(y_of(i64::from(v))));
+            line.push_str(&if line.is_empty() { format!("M{x} {y}") } else { format!(" H{x} V{y}") });
         }
-    }
-    line.push_str(&format!(" H{WIDTH}"));
+        if !line.is_empty() {
+            line.push_str(&format!(" H{}", fmt(until)));
+        }
+        line
+    };
+    let line = steps(&records.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), WIDTH);
+    let second = d.second.as_ref().map(|s| (steps(&s.before, x_of(s.since.min(end))), steps(&s.after, WIDTH)));
     let columns = records
         .iter()
         .enumerate()
@@ -164,6 +172,7 @@ pub fn measure(d: &RootChartData) -> Option<Chart> {
     let last = records.last()?;
     Some(Chart {
         line,
+        second,
         node_area,
         nodes_last_h,
         node_ticks,
@@ -214,8 +223,19 @@ pub fn view(c: Chart) -> impl IntoView {
         .collect_view();
     let mark_words =
         c.marks.into_iter().map(|m| view! { <span class="rc-mark-words" style=m.side title=m.title>{m.words}</span> }).collect_view();
-    let legend = (!c.node_area.is_empty()).then(|| {
-        view! { <span class="root-chart-legend"><span class="rc-key"><i class="rc-swatch-nodes"></i>{format!("engine nodes, {} now", c.nodes_last_h)}</span></span>" " }
+    let nodes_key = (!c.node_area.is_empty()).then(|| {
+        view! { <span class="rc-key"><i class="rc-swatch-nodes"></i>{format!("engine nodes, {} now", c.nodes_last_h)}</span> }
+    });
+    let second_key = c.second.is_some().then(|| {
+        view! { <span class="rc-key" title="The dots are worked out from the saved main lines"><i class="rc-swatch-second"></i>"old evals divided by 1.2"</span> }
+    });
+    let legend =
+        (nodes_key.is_some() || second_key.is_some()).then(|| view! { <span class="root-chart-legend">{second_key}{nodes_key}</span>" " });
+    let second = c.second.map(|(before, after)| {
+        view! {
+            <path class="rc-second rc-dots" d=before vector-effect="non-scaling-stroke"></path>
+            <path class="rc-second" d=after vector-effect="non-scaling-stroke"></path>
+        }
     });
     view! {
         <section class="root-chart" aria-labelledby="root-chart-title">
@@ -230,6 +250,7 @@ pub fn view(c: Chart) -> impl IntoView {
                     {grid}
                     {area}
                     <path class="rc-best" d=c.line vector-effect="non-scaling-stroke"></path>
+                    {second}
                     {mark_lines}
                     {cols}
                 </svg>
@@ -258,12 +279,35 @@ mod tests {
             nodes: vec![],
             end: 10 * day,
             marks: vec![(at, "new net".into())],
+            second: None,
         };
         let html = |at| view(measure(&data(at)).unwrap()).to_html();
         let (left, right) = (html(3 * day), html(9 * day));
         assert!(left.contains("x1=\"180\"") && left.contains("left:30%") && left.contains("new net"), "{left}");
         assert!(right.contains("x1=\"540\"") && right.contains("right:10%"), "{right}");
         assert!(!html(11 * day).contains("rc-mark"));
+    }
+
+    /// The second record: dots up to the day the old evals were divided, a
+    /// line after it, and an axis that reaches down to both.
+    #[test]
+    fn a_second_record_below_the_first() {
+        let day = 86_400;
+        let mut data = RootChartData {
+            records: vec![(0, 1200, Status::Unknown), (5 * day, 1300, Status::Unknown)],
+            end: 10 * day,
+            second: Some(crate::read::SecondRecord {
+                before: vec![(6 * day, 900), (7 * day, 950)],
+                since: 8 * day,
+                after: vec![(8 * day, 960)],
+            }),
+            ..Default::default()
+        };
+        let html = view(measure(&data).unwrap()).to_html();
+        assert!(html.contains("d=\"M360 152 H420 V134 H480\""), "{html}");
+        assert!(html.contains("d=\"M480 130.4 H600\"") && html.contains("old evals divided by 1.2"), "{html}");
+        data.second = None;
+        assert!(!view(measure(&data).unwrap()).to_html().contains("rc-second"));
     }
 
     #[test]
