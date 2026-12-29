@@ -632,27 +632,19 @@ fn closures_events_provenance_and_claims() {
         .map(|(i, s)| (i, s.to_string()))
         .collect();
     assert_eq!(res, want);
-    let ev: (i64, String, String, String) = c
-        .query_row("SELECT ts, key, source, payload FROM db_event WHERE kind = 'NODE_CLOSED'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .unwrap();
-    assert_eq!((ev.0, ev.1.as_str(), ev.2.as_str()), (T0 + 20, key(5).as_str(), "USER"));
-    let payload: serde_json::Value = serde_json::from_str(&ev.3).unwrap();
-    assert_eq!(payload["dtz"], 12);
-    assert_eq!(payload["closure"], "TB");
-    let prov: (String, i64, String) = c
-        .query_row("SELECT engine_sha, task_id, closure FROM closure_provenance WHERE key = ?1", [key(5)], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .unwrap();
-    assert_eq!(prov, ("abc".into(), 9, "TB".into()));
+    // One row for the closing and who made it, its number in db_event's count.
+    let ev = av2_projection::closing::of_key(c, &key(5), 9).unwrap();
+    assert_eq!((ev.len(), ev[0].id, ev[0].ts, ev[0].key.clone()), (1, 1, T0 + 20, Some(key(5))));
+    assert_eq!(ev[0].payload, serde_json::json!({"key": key(5), "status": "WHITE_WIN", "closure": "TB", "source": "USER", "dtz": 12}));
+    let p = av2_projection::closing::provenance(c, &key(5)).unwrap().unwrap();
+    assert_eq!((p.engine_sha.as_str(), p.account.as_str(), p.task_id, p.closure.as_str()), ("abc", "x", Some(9), "TB"));
     // The queue's event named the position by id: the projection names it by key.
     let vc: String = c.query_row("SELECT payload FROM db_event WHERE kind = 'VALUE_CASCADE'", [], |r| r.get(0)).unwrap();
     assert_eq!(serde_json::from_str::<serde_json::Value>(&vc).unwrap(), serde_json::json!({"key": key(7), "queued": 2}));
     let skipped: i64 = c.query_row("SELECT count FROM skipped WHERE name = 'opaque:lowercase-not-an-event'", [], |r| r.get(0)).unwrap();
     assert_eq!(skipped, 1);
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM db_event", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    let ids: (i64, i64) = c.query_row("SELECT COUNT(*), MAX(id) FROM db_event", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(ids, (2, 3));
 }
 
 fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {

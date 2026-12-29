@@ -395,7 +395,8 @@ readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
 `restore-drill.sh --from restic` (monthly timer) or `--from DIR`:
 
 1. restores the newest `av2-graph` and `av2-archive` snapshots into a
-   scratch directory (refuses without 1.2x the restore size free);
+   scratch directory (each one only with 1.1x its size free, at
+   `AV2_RESTIC_LIMIT_DOWNLOAD`, 40000 KiB/s);
 2. `av2-ops restore-verify --db COPY --expect-seq <backup.json
    checkpoint_seq> --structure [--digest]`: opens the copy (recovery
    replays its log), scrubs the page checksums against the manifest, walks
@@ -406,7 +407,8 @@ readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
    would rebuild everything;
 4. checks the live service is not behind the copy (`/status`);
 5. checks the `meta.sqlite` copy (restored with the graph copy, or the newest
-   `av2-meta` snapshot) with SQLite's `quick_check`;
+   `av2-meta` snapshot, once the graph and the archive are deleted) with
+   SQLite's `quick_check`; a piece restic does not have is a failure;
 6. appends one JSON verdict to `drills/drills.jsonl`, deletes the scratch.
 
 `av2-ops restore-verify` exits 1 on any problem; its report gives the
