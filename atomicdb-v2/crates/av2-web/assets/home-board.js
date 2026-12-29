@@ -15,10 +15,10 @@
   const today = document.querySelector(".home-today");
   const split = (play) => (play ? play.split(",") : []);
   const views = new Map();
-  const start = analyze && analyze.getAttribute("href");
-  // `play`: the moves of the board's position; `longest`: as far as the
-  // reader went, for the forward button; `view`: its data, once here.
-  let ground = null, play = [], longest = [], view = null, shown = "";
+  // `play`: the moves asked for; `at`: those of the position on the board,
+  // the same but while an answer is on its way; `longest`: as far as the
+  // reader went, for the forward button; `view`: the board's data, once here.
+  let ground = null, play = [], at = [], longest = [], view = null, shown = "";
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -32,7 +32,7 @@
   };
   // From White's side, to put the best move of the player first.
   const worth = (n) => (n.won === "white" ? 1e6 - (n.mate || 999) : n.won === "black" ? -1e6 + (n.mate || 999) : n.won ? 0 : n.cp);
-  const query = () => (play.length ? "?play=" + play.join(",") : "");
+  const query = () => (at.length ? "?play=" + at.join(",") : "");
   const page = (key) => "/atomicdb/explore/" + key + "/" + query();
   const black = (fen) => fen.split(" ")[1] === "b";
   const legal = (v) => (v.kids || []).map((k) => k.uci).concat(v.more || []);
@@ -85,7 +85,7 @@
       const move = el("strong", "", k.san);
       move.dataset.uci = k.uci;
       row.append(move, el("span", "", k.name || ""), el("b", "", evalText(k) || "\u2014"));
-      row.addEventListener("click", () => go(play.concat(k.uci), k));
+      row.addEventListener("click", () => go(at.concat(k.uci), k));
       row.addEventListener("pointerenter", () => arrow(k.uci));
       row.addEventListener("pointerleave", () => arrow(""));
       box.append(row);
@@ -106,24 +106,25 @@
   }
 
   function read(line) {
-    const at = line.join(",");
-    if (!views.has(at)) {
-      const asked = fetch("/atomicdb/map/line/?play=" + at).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))));
-      views.set(at, asked);
-      asked.catch(() => views.delete(at));
+    const name = line.join(",");
+    if (!views.has(name)) {
+      const asked = fetch("/atomicdb/map/line/?play=" + name).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))));
+      views.set(name, asked);
+      asked.catch(() => views.delete(name));
     }
-    return views.get(at);
+    return views.get(name);
   }
 
   // Show the position after `line`.  `kid` is what is known of it already:
   // the board and the evals change at once, and the rest follows.
   async function go(line, kid) {
-    const before = view, from = play;
+    const before = view;
     play = line;
     if (line.some((m, i) => longest[i] !== m)) longest = line;
-    const at = (shown = line.join(","));
+    const name = (shown = line.join(","));
     buttons();
     if (kid) {
+      at = line;
       view = null;
       board({ fen: kid.fen });
       if (analyze) analyze.href = page(kid.key);
@@ -133,12 +134,13 @@
     try {
       v = await read(line);
     } catch (_e) {
-      if (shown !== at) return;
+      if (shown !== name) return;
       if (kid) return location.assign(page(kid.key));
-      play = from;
+      play = at;
       return buttons();
     }
-    if (shown !== at) return;
+    if (shown !== name) return;
+    at = line;
     view = v;
     board(v);
     list(v, v.line);
@@ -148,11 +150,11 @@
   // An opening on the board, before anybody plays: the best one, or today's.
   function rest() {
     const on = today && pictures[1] && today.getAttribute("aria-pressed") === "true" ? pictures[1] : pictures[0];
-    play = longest = split(on.dataset.play);
+    play = at = longest = split(on.dataset.play);
     shown = view = null;
     panel.hidden = true;
     if (others) others.hidden = false;
-    if (analyze) analyze.href = start;
+    if (analyze) analyze.href = on.getAttribute("href");
     board({ fen: on.dataset.fen });
     buttons();
     if (near) ready();
@@ -163,14 +165,14 @@
   let near = false;
   async function ready() {
     near = true;
-    const at = play.join(",");
+    const line = play;
     let v;
     try {
       v = await read(play);
     } catch (_e) {
       return;
     }
-    if (shown !== null || play.join(",") !== at) return;
+    if (shown !== null || play !== line) return;
     view = v;
     board(v);
   }
@@ -178,7 +180,7 @@
   function played(from, to) {
     const uci = ["", "q", "r", "b", "n"].map((p) => from + to + p).find((m) => legal(view).includes(m));
     const kid = (view.kids || []).find((k) => k.uci === uci);
-    if (kid) go(play.concat(uci), kid);
+    if (kid) go(at.concat(uci), kid);
     // A move that the tree does not have: its page adds it.
     else if (uci) location.assign("/atomicdb/goto/" + view.key + "/" + uci + "/" + query());
   }
