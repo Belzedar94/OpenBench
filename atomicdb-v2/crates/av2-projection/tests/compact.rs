@@ -214,13 +214,17 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
     };
     live.apply_frame(12, &[Fact::Clock(Clock { ms: t0 - 5 }), Fact::Closure(proof)]).unwrap();
     live.commit().unwrap();
+    // And an event of another kind after all of them.
+    let last: i64 = live.conn().query_row("SELECT MAX(id) FROM closing", [], |r| r.get(0)).unwrap();
+    let after = (last + 1, t0 + 95_000, key(2));
+    live.conn().execute("INSERT INTO db_event(id, ts, kind, key, payload) VALUES (?1, ?2, 'SEEDED', ?3, '{}')", after).unwrap();
 
     let now = T0 + 200_000;
     let before = answers(&db, now);
     let rep = compact(&db, &out, &|id| Some(key(id)), 50, 1_000_000_000, |_, _| {}).unwrap();
     assert_eq!((rep.packed, rep.with_provenance, rep.compared), (6, 4, 7));
     let c = Connection::open(&out).unwrap();
-    assert_eq!((count(&c, "db_event"), count(&c, "closure_provenance"), count(&c, "closing")), (2, 4, 6 + 9));
+    assert_eq!((count(&c, "db_event"), count(&c, "closure_provenance"), count(&c, "closing")), (3, 4, 6 + 9));
     // v1's provenance takes the time of its event, a millisecond before.
     let (late, on_time) = (format!("closed_at: {}", t0 + 1), format!("closed_at: {t0}"));
     let same = |was: &[String], is: Vec<String>| {
