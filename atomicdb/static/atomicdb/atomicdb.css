@@ -31,6 +31,7 @@
   --nav-guide: #8fb3d9;
   --nav-openbench: #94e196;
   --nav-discord: #8c95f8;
+  --nav-worker: #f2c94c;
   --nav-donate: #ef8aa0;
   --shadow-board: 0 4px 18px rgba(0, 0, 0, .5);
   --scroll-thumb: #4b463f;
@@ -83,6 +84,7 @@ html[data-theme="light"] {
   --nav-guide: #2f5f8f;
   --nav-openbench: #118c40;
   --nav-discord: #4752c4;
+  --nav-worker: #7d5a00;
   --nav-donate: #b3264a;
   --shadow-board: 0 5px 20px rgba(67, 55, 38, .22);
   --scroll-thumb: #b7ada0;
@@ -120,6 +122,7 @@ html[data-theme="light"] {
   --nav-guide: #2f5f8f;
   --nav-openbench: #118c40;
   --nav-discord: #4752c4;
+  --nav-worker: #7d5a00;
   --nav-donate: #b3264a;
     --shadow-board: 0 5px 20px rgba(67, 55, 38, .22);
     --scroll-thumb: #b7ada0;
@@ -491,6 +494,13 @@ header nav a.nav-ext {
 
 /* Between a phone and a wide window the bar keeps one row: the links out
    show their icon only. */
+@media (min-width: 561px) and (max-width: 1360px) {
+  header nav a.nav-ext:not(.nav-worker) { font-size: 0; }
+}
+@media (min-width: 561px) and (max-width: 1160px) {
+  header nav a.nav-worker { font-size: 0; }
+  header nav .nav-search { flex-basis: 6rem; }
+}
 @media (min-width: 561px) and (max-width: 1020px) {
   header nav a.nav-ext { font-size: 0; }
   header nav .nav-search { flex-basis: 6rem; }
@@ -502,6 +512,18 @@ header nav a.nav-ext svg {
   flex: none;
   width: 14px;
   height: 14px;
+}
+
+/* In yellow, so that people notice it (math_god and cz_eclipsia,
+   27-Dec-2026). */
+header nav a.nav-worker {
+  color: var(--nav-worker);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+header nav a.nav-worker:hover {
+  color: var(--ink);
 }
 
 /* The fundraiser: the one nav link in the accent colour, so it can be found
