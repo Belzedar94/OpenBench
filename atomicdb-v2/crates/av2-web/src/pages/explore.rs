@@ -980,10 +980,11 @@ pub const IMPROVE_TITLE: &str = "Queues one more engine search of this solved po
 /// proven win, not terminal, not a tablebase closure (the tables' own answer,
 /// with nothing to search), with a mate distance a search could shorten or
 /// with none yet (Eclipsia, 3-Dec-2026: a MINIMAX win standing on tablebase
-/// children, which a proven mate line can give a distance).
+/// children, which a proven mate line can give a distance).  Not on a mate on
+/// the next move, which nothing can shorten (celierra, 29-Dec-2026).
 pub fn improvable(p: &PositionView) -> bool {
     matches!(p.status, Status::WhiteWin | Status::BlackWin)
-        && p.mate_in.is_none_or(|m| m > 0)
+        && p.mate_in.is_none_or(|m| m > 2)
         && !matches!(p.closure.as_deref(), Some("TERMINAL") | Some("TB"))
 }
 
@@ -1094,14 +1095,17 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     // ([`improvable`]).  The writer honours it only
     // with its switch on (`--improve-distance`); off, the answer is
     // "already solved".
-    let improve = (improvable(&p) && viewer.is_some()).then(|| {
+    let improve = viewer.filter(|_| improvable(&p)).map(|v| {
+        // The size: a search here does not stop at a mate (celierra,
+        // 29-Dec-2026, got 512M without knowing it).
+        let size = if v.v.due > 0 { format!("{} nodes", human(v.v.due)) } else { "uses fleet time".into() };
         view! {
             <form class="reqrow improve-distance" method="post" action=format!("/atomicdb/request/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                 <input type="hidden" name="improve" value="1"/>
                 <input type="hidden" name="back" value=back.clone()/>
                 <button type="submit" class="reqbtn" title=IMPROVE_TITLE>"Improve mate distance"</button>
-                " "<span class="dim">"uses fleet time"</span>
+                " "<span class="dim">{size}</span>
             </form>
         }
     });
@@ -1744,6 +1748,11 @@ mod lost_to_move_tests {
         assert!(improvable(&e.pos));
         let html = render_for(e, &[], Some(&signed_in())).body;
         assert!(html.contains(IMPROVE_BUTTON) && html.contains("name=\"improve\" value=\"1\""), "{html}");
+        assert!(html.contains("uses fleet time"), "{html}");
+        let mut v = signed_in();
+        v.v.due = 512_000_000;
+        let html = render_for(won("MATE_PV", Some(9)), &[], Some(&v)).body;
+        assert!(html.contains("512.0M nodes"), "{html}");
         // Signed out: no button.
         let html = render(won("MATE_PV", Some(9)), &[]).body;
         assert!(!html.contains(IMPROVE_BUTTON), "{html}");
@@ -1809,7 +1818,14 @@ mod lost_to_move_tests {
 
     #[test]
     fn no_improve_button_on_a_tablebase_closure_a_terminal_win_or_an_open_position() {
-        for e in [won("TB", None), won("TB", Some(7)), won("TERMINAL", Some(0)), won("TERMINAL", None)] {
+        for e in [
+            won("TB", None),
+            won("TB", Some(7)),
+            won("TERMINAL", Some(0)),
+            won("TERMINAL", None),
+            won("MINIMAX", Some(1)),
+            won("MINIMAX", Some(2)),
+        ] {
             assert!(!improvable(&e.pos), "{:?}", e.pos.closure);
             let html = render_for(e, &[], Some(&signed_in())).body;
             assert!(!html.contains(IMPROVE_BUTTON), "{html}");

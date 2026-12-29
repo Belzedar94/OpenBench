@@ -286,10 +286,11 @@ impl Core {
     /// What the "improve distance" request may search: a measured win (a
     /// shorter line may replace its distance) or an unmeasured one (a proven
     /// line may give it one; Eclipsia, 3-Dec-2026).  Never a terminal
-    /// position or a TB closure.
+    /// position or a TB closure, nor a mate on the next move (1 ply, or 2
+    /// with the loser to move): nothing is shorter (celierra, 29-Dec-2026).
     #[inline]
     pub fn improvable(&self) -> bool {
-        self.measured_win() || self.unmeasured()
+        self.measured_win() && self.mate_in > 2 || self.unmeasured()
     }
     /// What a user's request may be served on: open, or an unmeasured win.
     #[inline]

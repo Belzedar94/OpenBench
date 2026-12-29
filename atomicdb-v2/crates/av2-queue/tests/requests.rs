@@ -126,12 +126,15 @@ fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
     r.max_budget = None;
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("the lease serves it") };
     assert_eq!((grant.id, grant.improve), (t.id, true));
-    // A terminal win (distance 0) or a draw has nothing to improve.
+    // A terminal win (distance 0), a mate on the next move (1, or 2 with the
+    // loser to move) or a draw has nothing to improve.
     let mut h = H::new();
     let p = h.pos();
     h.env.close(p, Status::WhiteWin);
-    h.env.info(p).mate_in = Some(0);
-    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+    for plies in 0..=2 {
+        h.env.info(p).mate_in = Some(plies);
+        assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved", "{plies}");
+    }
     h.env.close(p, Status::Draw);
     assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
 }
