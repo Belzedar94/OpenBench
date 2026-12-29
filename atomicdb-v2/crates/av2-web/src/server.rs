@@ -1222,22 +1222,29 @@ async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, Str
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs, everybody's or one
 /// account's.  The page of an account with "Discreet requests" on is for the
 /// account itself.
-async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn proofs(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let user = Some(r.param(0)).filter(|u| !u.is_empty());
-        let rows = s.site.proofs(user);
+        let before = r.query.get("before").and_then(|b| b.parse().ok());
+        let rows = s.site.proofs(user, before);
         let is_self = r.user.is_some();
         if let Some(u) = user.filter(|_| !is_self)
-            && (rows.is_empty() || s.site.keeps_requests_private(u))
+            && (rows.is_empty() && before.is_none() || s.site.keeps_requests_private(u))
         {
             return (pages::missing(Some("No proofs from this account to show.")), StatusCode::NOT_FOUND);
         }
-        (pages::feeds::proofs(rows, user), StatusCode::OK)
+        (pages::feeds::proofs(rows, user, before), StatusCode::OK)
     }
     let user = user.map(|Path(u)| username_param(&u)).unwrap_or_default();
     let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, q, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, Route { kind: PageKind::Proofs, render, output: Output::Html, policy }, r)
 }
