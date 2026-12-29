@@ -1,0 +1,138 @@
+//! `new/`: what changed, one line per change with a small picture and the
+//! date (Max, 29-Dec-2026), so that nobody has to scroll Discord.  Every
+//! release adds its lines at the top of [`CHANGES`]; the pictures are in
+//! `static/atomicdb/new/`, 320 by 180.
+
+use super::{Page, html};
+use crate::pages::shell::Meta;
+use leptos::prelude::*;
+
+/// One change: a day, a line, the page to see it on and its picture.
+struct Change {
+    /// `2026-12-29`.
+    day: &'static str,
+    text: &'static str,
+    /// Nothing to open: `""`.
+    href: &'static str,
+    /// The name of the picture, without `.webp`.
+    picture: &'static str,
+}
+
+const fn change(day: &'static str, picture: &'static str, href: &'static str, text: &'static str) -> Change {
+    Change { day, text, href, picture }
+}
+
+const START: &str = crate::pages::shell::START_EXPLORE_URL;
+const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
+
+/// Newest first.
+const CHANGES: [Change; 16] = [
+    change("2026-12-29", "home-board", "/atomicdb/", "Play moves on the big board of the home page and see the eval of every reply."),
+    change("2026-12-29", "description", NF3, "Openings can have a short description. Anyone can suggest one."),
+    change("2026-12-29", "bars", START, "The bars under the evals always show. Settings can compare them with the best move."),
+    change(
+        "2026-12-29",
+        "sweep-ends",
+        NF3,
+        "Sweep line finds every end of a line below the eval you choose, and goes on only while it stays below.",
+    ),
+    change("2026-12-29", "proof", "/atomicdb/proofs/", "A position inside an uploaded proof has the download button too."),
+    change("2026-12-28", "map", "/atomicdb/map/", "The conquest map: every opening as blocks, green for what is done."),
+    change("2026-12-28", "sweep", START, "Sweep line asks for every Black reply that nobody searched, all the way down the best line."),
+    change("2026-12-28", "home", "/atomicdb/", "A new home page with bigger boards and the biggest change of the day."),
+    change("2026-12-28", "stop", "/atomicdb/workers/", "Stop a worker, or a whole computer, after its current search."),
+    change(
+        "2026-12-28",
+        "quick-mates",
+        "/atomicdb/queue/",
+        "After a search, workers also look briefly at the other Black replies and save the mates they find.",
+    ),
+    change(
+        "2026-12-27",
+        "net",
+        "/atomicdb/docs/contributing/",
+        "The workers search with aiorla's new net. The first search of a position is 64M nodes.",
+    ),
+    change("2026-12-27", "top-bar", "", "A shorter top bar. Everything else is under Browse and More."),
+    change("2026-12-27", "milestones", "/atomicdb/milestones/", "Milestones can be sorted by newest or by longest mate."),
+    change("2026-12-26", "evals", START, "An eval is the best move's eval, followed down to the last searched position of the line."),
+    change("2026-12-26", "upload", "/atomicdb/proofs/", "Upload a proof from provari. A correct one solves the position."),
+    change("2026-12-26", "keys", START, "Keys: J goes one move back, L plays the best move."),
+];
+
+/// Names the newest change: a browser that has not opened the page since
+/// shows a dot next to "More" (`shell.rs`).
+pub fn newest() -> String {
+    format!("{}-{}", CHANGES[0].day, CHANGES[0].picture)
+}
+
+/// `2026-12-29` as "29 December".
+fn day_name(day: &str) -> String {
+    const MONTHS: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut parts = day.split('-').skip(1).filter_map(|p| p.parse::<usize>().ok());
+    let (month, date) = (parts.next().unwrap_or(1), parts.next().unwrap_or(1));
+    format!("{date} {}", MONTHS[(month - 1) % 12])
+}
+
+/// `v` is the `?v=<static version>` suffix.
+pub fn render(v: &str) -> Page {
+    let body = html(|| {
+        let days = CHANGES
+            .chunk_by(|a, b| a.day == b.day)
+            .map(|day| {
+                let rows = day
+                    .iter()
+                    .map(|c| {
+                        let src = format!("/static/atomicdb/new/{}.webp{v}", c.picture);
+                        let row = view! {
+                            <img src=src width="160" height="90" alt="" loading="lazy"/>
+                            <span>{c.text}</span>
+                        };
+                        match c.href {
+                            "" => view! { <li><div>{row}</div></li> }.into_any(),
+                            href => view! { <li><a href=href>{row}</a></li> }.into_any(),
+                        }
+                    })
+                    .collect_view();
+                view! { <h2>{day_name(day[0].day)}</h2><ul class="news">{rows}</ul> }
+            })
+            .collect_view();
+        view! { <h1 class="news-title">"What's new"</h1>{days} }
+    });
+    Page {
+        meta: Meta {
+            title: "What's new \u{b7} AtomicDB".into(),
+            description: Some("The latest changes on AtomicDB, one line each.".into()),
+            ..Default::default()
+        },
+        main_class: "",
+        body,
+        scripts: vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_changes_stand_by_day_with_their_pictures() {
+        let page = render("?v=1");
+        assert!(page.body.contains("<h2>29 December</h2>") && page.body.contains("<h2>26 December</h2>"));
+        assert_eq!(page.body.matches("<li>").count(), CHANGES.len());
+        assert!(page.body.contains("src=\"/static/atomicdb/new/home-board.webp?v=1\""));
+        assert!(CHANGES.windows(2).all(|w| w[0].day >= w[1].day), "newest first");
+        let pictures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/static/atomicdb/new/");
+        for c in &CHANGES {
+            assert!(std::path::Path::new(&format!("{pictures}{}.webp", c.picture)).exists(), "{}", c.picture);
+            assert!(c.text.len() <= 110, "one line: {}", c.text);
+        }
+    }
+
+    #[test]
+    fn a_day_has_its_name() {
+        assert_eq!(day_name("2026-12-09"), "9 December");
+        assert_eq!(day_name("2027-01-31"), "31 January");
+    }
+}

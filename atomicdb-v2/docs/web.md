@@ -544,6 +544,7 @@ computation:
 | `notifications/settings/` | `account_settings(u)` | `pages::settings` (`_worker_label`, the serve-order names) | never cached (`private, no-store`) | none |
 | `suggestions/` | `suggestions()` | `pages::suggestions` (outcome sentences) | never cached | none |
 | `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` | none | `pages::fun` | `Static` (version 0) | `cache_page(30)` |
+| `new/` | new: what changed, a line per change (`CHANGES`; each release adds its lines and pictures) | `pages::whats_new` | `Static` (version 0) | none |
 
 **v1 rules kept.**
 
