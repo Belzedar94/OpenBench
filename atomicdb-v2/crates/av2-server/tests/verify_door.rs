@@ -28,7 +28,7 @@ fn the_verify_door_walks_the_line_and_buys_through_the_queue() {
 
     let prepared = Box::new(av2_landing::verify::prepare_walk(&g, root, 0).unwrap());
     facts.clear();
-    let door = Door::VerifyPv { now: 2, pos: root, account: "ana".into(), route: String::new(), line: 0, prepared };
+    let door = Door::VerifyPv { now: 2, pos: root, account: "ana".into(), route: String::new(), line: 0, one: false, prepared };
     let out = rules.apply(&mut g, &[PipelineInput::Door(Box::new(door))], &mut facts).unwrap();
     let PipelineOutput::Verified(v) = &out[0] else { panic!("{out:?}") };
     assert_eq!((v.queued, v.line, v.plies), (4, 1, 4));

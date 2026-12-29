@@ -117,6 +117,8 @@ pub struct SiteVerify {
     pub pos: PosId,
     pub route: String,
     pub line: usize,
+    /// Only the first position that is missing (`api/verify_steps.rs`).
+    pub one: bool,
     pub prepared: Box<av2_landing::verify::PreparedWalk>,
 }
 
@@ -586,6 +588,7 @@ impl PipelineRules {
             account: s.account.clone(),
             route: s.route.clone(),
             line: s.line,
+            one: s.one,
             prepared: s.prepared.clone(),
         };
         match self.door(g, &door, facts, calls)? {

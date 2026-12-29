@@ -151,6 +151,45 @@ fn chosen_candidates(g: &dyn GraphRead, pos: PosId, line: usize) -> Vec<Candidat
     out
 }
 
+/// The first move of the line with this number.
+pub fn first_of(g: &dyn GraphRead, pos: PosId, line: usize) -> Option<String> {
+    if line == 0 {
+        return None;
+    }
+    chosen_candidates(g, pos, line).first()?.pv.first()?.as_str().map(str::to_string)
+}
+
+/// The number the line that starts with `first` has now: `was`, or another
+/// one after a new search of `pos`; `None` when it is gone.
+pub fn line_of(g: &dyn GraphRead, pos: PosId, first: &str, was: usize) -> Option<usize> {
+    if first_of(g, pos, was).as_deref() == Some(first) {
+        return Some(was);
+    }
+    verify_candidates(g, pos).iter().find(|c| c.pv.first().and_then(Value::as_str) == Some(first)).map(|c| c.number)
+}
+
+/// Has no other open move of `pos` a better eval for the side to move?  A
+/// move without an eval, solved or not in the tree is not the best one.
+pub fn still_best(g: &dyn GraphRead, pos: PosId, first: &str) -> bool {
+    let black = g.core(pos).black_to_move();
+    let mut edges: Vec<Edge> = Vec::new();
+    g.children(pos, &mut edges);
+    let (mut own, mut best) = (None, None);
+    for e in &edges {
+        let c = g.edge_core(pos, e);
+        if c.status() != Status::Unknown {
+            continue;
+        }
+        let Some(eval) = av2_rules::conv::best_known_eval(&c) else { continue };
+        let good = if black { -i64::from(eval) } else { i64::from(eval) };
+        if e.mv.to_uci() == first {
+            own = Some(good);
+        }
+        best = best.max(Some(good));
+    }
+    own.is_some() && own == best
+}
+
 /// MPV-6.2 `_verify_step(node, spine, trust_own)`: the move from `node` and
 /// the line left below it.  `own` is the node's current line (read only
 /// when `trust_own`).
@@ -248,6 +287,11 @@ pub trait WalkEnv {
     fn after_step(&mut self, g: &mut dyn GraphWrite, out: &DoorOutcome) -> Result<(), RulesError>;
     /// MPV-6.3: buy the verification of `child` (`Input::VerifyBuy`).
     fn buy(&mut self, g: &dyn GraphRead, child: PosId, route: &str) -> (Buy, u64);
+    /// Only the first position that is missing: the rest of the line is asked
+    /// for when its result is in, by another walk (Max, 29-Dec-2026).
+    fn one_at_a_time(&self) -> bool {
+        false
+    }
 }
 
 /// The counts of one walk (v1's dict).
@@ -260,6 +304,8 @@ pub struct WalkCounts {
     pub budget: Option<u64>,
     pub mv: String,
     pub move_fen: String,
+    /// The first position whose result is on its way.
+    pub next: Option<PosId>,
 }
 
 /// MPV-6.5 `_mark_verified`: the covered prefix grows only while nothing
@@ -338,6 +384,12 @@ pub fn walk_pv_frontier(
                 counts.queued += 1;
             }
         }
+        if state != Buy::Covered {
+            counts.next = counts.next.or(Some(child));
+            if env.one_at_a_time() {
+                break;
+            }
+        }
     }
     counts.plies = plies;
     Ok(counts)
@@ -357,6 +409,8 @@ pub struct VerifyOutcome {
     pub mv: String,
     pub move_fen: String,
     pub unknown_line: bool,
+    /// [`WalkCounts::next`].
+    pub next: Option<PosId>,
 }
 
 /// MPV-6.6 `enqueue_pv_verification(pos, requested_by, route, line)`.
@@ -394,6 +448,7 @@ pub fn enqueue_pv_verification(
                 mv: w.mv,
                 move_fen: w.move_fen,
                 unknown_line: false,
+                next: w.next,
             });
         }
     }

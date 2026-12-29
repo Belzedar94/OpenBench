@@ -1112,6 +1112,10 @@ pub fn pv_verify_message(o: &av2_landing::verify::VerifyOutcome) -> String {
 
 /// `_pv_verify_payload(outcome)` and its status code.
 pub fn pv_verify_payload(o: &av2_landing::verify::VerifyOutcome) -> Resp {
+    pv_verify_answer(o, pv_verify_message(o))
+}
+
+fn pv_verify_answer(o: &av2_landing::verify::VerifyOutcome, message: String) -> Resp {
     let status = if o.unknown_line {
         "unknown-line"
     } else if o.queued > 0 {
@@ -1128,7 +1132,7 @@ pub fn pv_verify_payload(o: &av2_landing::verify::VerifyOutcome) -> Resp {
             ("from_tree", Json::Bool(o.from_tree)),
             ("plies", Json::Int(o.plies as i64)),
             ("covered_plies", Json::Int(o.covered_plies as i64)),
-            ("message", Json::str(pv_verify_message(o))),
+            ("message", Json::str(message)),
         ],
     )
 }
@@ -1170,18 +1174,41 @@ fn pv_verify(st: &ApiState, req: &Req, key: &str) -> Resp {
         return pv_verify_payload(&o);
     }
     let line = usize::try_from(line).unwrap_or(usize::MAX);
-    let prepared = match st.reader.read(|g| av2_landing::verify::prepare_walk(g, pos, line)) {
-        Ok(p) => Box::new(p),
-        Err(e) => {
-            eprintln!("av2-api: pv-verify prepare: {e}");
-            return busy();
+    let ask = |line: usize, one: bool| {
+        let prepared = match st.reader.read(|g| av2_landing::verify::prepare_walk(g, pos, line)) {
+            Ok(p) => Box::new(p),
+            Err(e) => {
+                eprintln!("av2-api: pv-verify prepare: {e}");
+                return Err(busy());
+            }
+        };
+        let site = SiteVerify { now, account: account.clone(), pos, route: route.clone(), line, one, prepared };
+        match door(st, DoorInput::SiteVerify(Box::new(site.clone())))? {
+            DoorOutput::SiteVerify(None) => Err(queue_full()),
+            DoorOutput::SiteVerify(Some(o)) => Ok((site, o)),
+            _ => Err(Resp::error(500, "unexpected writer output")),
         }
     };
-    let site = SiteVerify { now, account, pos, route, line, prepared };
-    match door(st, DoorInput::SiteVerify(Box::new(site))) {
-        Ok(DoorOutput::SiteVerify(None)) => queue_full(),
-        Ok(DoorOutput::SiteVerify(Some(o))) => pv_verify_payload(&o),
-        Ok(_) => Resp::error(500, "unexpected writer output"),
+    if let Some(steps) = &st.steps
+        && let Some(best) = steps.takes(&account, pos, line)
+    {
+        match ask(best, true) {
+            // A click without a line goes on to the next one when this one
+            // has nothing left to ask for.
+            Ok((_, o)) if line == 0 && o.next.is_none() => {}
+            Ok((site, o)) => {
+                steps.follow(&site, &o);
+                let mut message = pv_verify_message(&o);
+                if o.next.is_some() {
+                    message.push_str(" The next one follows with its result, while this stays Black's best reply.");
+                }
+                return pv_verify_answer(&o, message);
+            }
+            Err(r) => return r,
+        }
+    }
+    match ask(line, false) {
+        Ok((_, o)) => pv_verify_payload(&o),
         Err(r) => r,
     }
 }
