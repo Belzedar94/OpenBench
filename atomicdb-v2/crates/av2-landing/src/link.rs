@@ -60,10 +60,13 @@ pub struct Linked {
 /// EXP-1.1's side effects on the children of those edges (revival: they are
 /// returned for the queue's `Revive`; the reachability mark when the node is
 /// reachable).  No edge is written, no position created.  Returns the
-/// children when it marked.
+/// children when it marked.  A position a provari proof closed is marked too
+/// (a proof has one of its replies, or some): the length of its mate is the
+/// replies' once all are there.  Nothing else happens to those children.
 pub fn mark_expanded_if_complete(g: &mut dyn GraphWrite, pos: PosId, legal: &Moves) -> Result<Option<Vec<PosId>>, RulesError> {
     let core = g.core(pos);
-    if !core.is_open() || core.expanded() || legal.is_empty() {
+    let proved = av2_rules::read::by_provari(&core);
+    if !(core.is_open() || proved) || core.expanded() || legal.is_empty() {
         return Ok(None);
     }
     let mut edges = Vec::new();
@@ -78,6 +81,9 @@ pub fn mark_expanded_if_complete(g: &mut dyn GraphWrite, pos: PosId, legal: &Mov
     let mut c = core;
     c.set_flag(av2_model::record::F_EXPANDED, true);
     g.put_core(pos, c)?;
+    if proved {
+        return Ok(Some(Vec::new()));
+    }
     kids.sort();
     kids.dedup();
     if core.flag(av2_model::record::F_REACHABLE) {
