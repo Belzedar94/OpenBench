@@ -76,7 +76,7 @@ impl Pace {
         }
         self.file.sync_data()?;
         let due = Duration::from_secs_f64(self.file.metadata()?.len() as f64 / self.per_sec as f64);
-        std::thread::sleep(due.saturating_sub(self.start.elapsed()).min(Duration::from_secs(5)));
+        std::thread::sleep(due.saturating_sub(self.start.elapsed()));
         Ok(())
     }
 }
