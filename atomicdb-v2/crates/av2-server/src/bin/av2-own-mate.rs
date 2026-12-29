@@ -10,7 +10,7 @@
 //! plies, microseconds of the proof.  The counts go to stderr, with where it
 //! got to when the minutes ran out.
 
-use av2_model::PosId;
+use av2_model::{GraphRead, PosId};
 use av2_server::maintenance::own_mate;
 use av2_store::mapped::Maps;
 use av2_store::view::View;
