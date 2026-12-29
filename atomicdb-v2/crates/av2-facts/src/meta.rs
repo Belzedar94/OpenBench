@@ -300,6 +300,18 @@ pub enum MetaOp {
         value: Option<i32>,
         status: String,
     },
+    /// A line sweep of the account ended by itself, for its bell (Max,
+    /// 28-Dec-2026): `state` is `finished`, `cap` or `solved`.
+    SweepEnded {
+        account: String,
+        key: String,
+        #[serde(default)]
+        route: String,
+        state: String,
+        /// Its searches that came back, and how many solved their position.
+        searches: u32,
+        solved: u32,
+    },
 
     // --------------------------------------------------------- trust, claims
     /// `TrustedAccount` added (writer state: the trust gate reads it).

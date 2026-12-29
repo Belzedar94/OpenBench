@@ -1011,6 +1011,12 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
         ("batch", _) => format!("{many} analyses are ready"),
+        ("sweep", "solved") => "Sweep done, the position is solved".into(),
+        ("sweep", state) => {
+            let solved = crate::format::thousands(n.after.unwrap_or(0).max(0) as u64);
+            let head = if state == "cap" { "Sweep used all its requests" } else { "Sweep done" };
+            format!("{head}: {many} search{}, {solved} solved", if n.count == 1 { "" } else { "es" })
+        }
         ("workers", name) if !name.is_empty() => format!("Your workers on {name} stopped"),
         ("workers", _) => format!("Your workers on {many} computers stopped"),
         _ => "Ready".into(),

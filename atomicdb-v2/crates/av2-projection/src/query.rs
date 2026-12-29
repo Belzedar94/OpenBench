@@ -534,7 +534,8 @@ pub struct Told {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notice {
     pub id: u64,
-    /// `mate`, `eval`, `batch` or `single`.
+    /// `mate`, `eval`, `batch`, `single`, `workers` or `sweep` (its state in
+    /// `status`, its solved positions in `after`).
     pub kind: String,
     /// Empty for a batch, and for more than one mate, eval or analysis.
     pub key: String,
