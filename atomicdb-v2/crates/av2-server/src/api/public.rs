@@ -1067,46 +1067,60 @@ fn account_queue_cap(st: &ApiState, account: &str) -> usize {
 }
 
 /// my-results: rows of an answer by default and at most (each row reads the
-/// graph), and the time before now that the first call of a script covers.
+/// graph).
 const RESULTS_DEFAULT_LIMIT: usize = 200;
 const RESULTS_MAX_LIMIT: usize = 1_000;
+/// How far back the first call of a script reaches, by default and at most.
 const RESULTS_FIRST: i64 = 3_600_000;
-/// Two searches that end together can reach the projection in either order.
-const RESULTS_SETTLE: i64 = 2_000;
+const RESULTS_FURTHEST: i64 = 6 * 3_600_000;
+/// A request can reach the log this long after the time it ended with: a
+/// landing ends the ones it covers with the time its search came in.
+const RESULTS_LATE: i64 = 30 * 60_000;
 
 /// `GET|POST /atomicdb/api/my-results` (4.5; math_god, 29-Dec-2026): the
-/// account's requests that finished after `since`, oldest first, each with
-/// what `api/query` says of its position now.  The answer's `until` is the
-/// next call's `since`: everything finished up to then is in the tree.
+/// account's requests that finished after `since`, in the order of the log,
+/// each with what `api/query` says of its position now.
+///
+/// The answer's `until` is the next call's `since`: `<Unix ms>-<frame>`.  The
+/// frame decides, so nothing is missed or told twice, and it stays before the
+/// first search that still waits to be written into the tree; the time only
+/// says how far back to look, and never passes the frame's.
 fn my_results(st: &ApiState, req: &Req) -> Resp {
     let account = match account_of(st, req) {
         Ok(a) => a,
         Err(r) => return r,
     };
-    let Some(meta) = &st.meta else { return Resp::error(503, "the finished requests are not available now") };
     let now = st.now();
-    let since = match form_or_query(req, "since").map(|s| s.trim().parse::<i64>()) {
-        None => now - RESULTS_FIRST,
-        // Seconds would read as January 1970.
-        Some(Ok(ms)) if ms >= 100_000_000_000 => ms,
-        Some(_) => return Resp::error(400, "since must be a Unix time in milliseconds, like the until of the last answer"),
+    let since = form_or_query(req, "since").map(|s| match s.trim().split_once('-') {
+        Some((ms, frame)) => Some((ms.parse::<i64>().ok()?.saturating_sub(RESULTS_LATE), frame.parse::<u64>().ok()?)),
+        None => Some((s.trim().parse::<i64>().ok()?.saturating_add(1), 0)),
+    });
+    let (from, after) = match since {
+        None => (now - RESULTS_FIRST, 0),
+        Some(Some((from, after))) if (now - RESULTS_FURTHEST - RESULTS_LATE..=now + RESULTS_LATE).contains(&from) => (from, after),
+        Some(_) => {
+            return Resp::error(400, "since must be the until of the last answer, or a Unix time in milliseconds of the last 6 hours");
+        }
     };
     let limit = page_param(req, "limit").unwrap_or(RESULTS_DEFAULT_LIMIT).clamp(1, RESULTS_MAX_LIMIT);
-    // The projection may be behind, and a search may still wait to be written.
-    let known = meta.clock_ms().unwrap_or(0).min(now);
-    let landed = st.landings.oldest().map_or(known, |t| t.min(known)) - RESULTS_SETTLE;
-    if since >= landed {
-        return results_answer(account, Vec::new(), since, false);
-    }
-    let (tasks, until) = match meta.finished_of(&account, since, landed, limit) {
+    let none = || Resp::error(503, "the finished requests are not available now");
+    let Some(meta) = &st.meta else { return none() };
+    // In this order: what the projection has, then what still waits.
+    let (Ok(clock), Ok(applied)) = (meta.clock_ms(), meta.applied_seq()) else { return none() };
+    let (upto, at) = match st.landings.oldest() {
+        Some((first, received)) if first <= applied => (first.saturating_sub(1), clock.min(received)),
+        _ => (applied, clock),
+    };
+    let upto = upto.max(after);
+    let (tasks, end) = match meta.finished_of(&account, from, after, upto, limit) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("av2-api: my-results: {e}");
-            return Resp::error(503, "the finished requests are not available now");
+            return none();
         }
     };
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
-    let rows = st.reader.read(|g| {
+    let rows: Vec<Json> = st.reader.read(|g| {
         let src = StoreSource { g, q: &guard.state, names: None, proofs: None };
         let mut budget = av2_view::lines::LineBudget::default();
         let row = |t: &av2_projection::query::TaskRow| {
@@ -1124,13 +1138,19 @@ fn my_results(st: &ApiState, req: &Req) -> Resp {
         };
         tasks.iter().filter_map(row).collect()
     });
-    results_answer(account, rows, until, until < landed)
-}
-
-fn results_answer(account: String, rows: Vec<Json>, until: i64, more: bool) -> Resp {
+    drop(guard);
+    // While there is more, or nothing new was covered, the rest can be as old
+    // as what was asked for.
+    let more = end < upto;
+    let until = if more || end == after { from + RESULTS_LATE } else { at.max(from) };
     Resp::json(
         200,
-        &obj(vec![("account", Json::str(account)), ("results", Json::Arr(rows)), ("until", Json::Int(until)), ("more", Json::Bool(more))]),
+        &obj(vec![
+            ("account", Json::str(account)),
+            ("results", Json::Arr(rows)),
+            ("until", Json::str(format!("{until}-{end}"))),
+            ("more", Json::Bool(more)),
+        ]),
     )
 }
 

@@ -174,19 +174,38 @@ fn an_account_asks_what_ended_since() {
     frames.push(vec![queue(T0 + 3_000, "submit", vec![task_delta(&shared)])]);
     apply_all(&mut p, &frames);
     let r = av2_projection::MetaReader::open(&path).unwrap();
-    let ask = |who: &str, since: i64, until: i64, limit: usize| {
-        let (rows, end) = r.finished_of(who, since, until, limit).unwrap();
-        (rows.iter().map(|t| t.id).collect::<Vec<_>>(), end - T0)
+    let all = r.applied_seq().unwrap();
+    let ask = |who: &str, from: i64, after: u64, upto: u64, limit: usize| {
+        let (rows, end) = r.finished_of(who, from, after, upto, limit).unwrap();
+        (rows.iter().map(|t| t.id).collect::<Vec<_>>(), end)
     };
-    assert_eq!(ask("alice", T0 - 1, T0 + 9_000, 10), (vec![1, 2, 3, 5], 9_000));
-    assert_eq!(ask("alice", T0, T0 + 2_999, 10), (vec![2, 3], 2_999), "after since, up to until");
-    // The second place would split the two of the same millisecond: they come
-    // together in the next answer.
-    assert_eq!(ask("alice", T0 - 1, T0 + 9_000, 2), (vec![1], 999));
-    assert_eq!(ask("alice", T0 + 999, T0 + 9_000, 2), (vec![2, 3], 2_999));
-    assert_eq!(ask("alice", T0 + 2_999, T0 + 9_000, 2), (vec![5], 9_000));
-    assert_eq!(ask("bob", T0 - 1, T0 + 9_000, 10), (vec![4], 9_000));
-    assert_eq!(ask("nobody", T0 - 1, T0 + 9_000, 10), (vec![], 9_000));
+    assert_eq!(ask("alice", T0, 0, all, 10), (vec![1, 2, 3, 5], all));
+    assert_eq!(ask("alice", T0 + 1, 0, all, 10), (vec![2, 3, 5], all), "from a time");
+    // One at a time, also the two of the same millisecond; the last covered
+    // frame is where the next answer starts.
+    let mut seen = Vec::new();
+    let mut after = 0;
+    while after < all {
+        let (ids, end) = ask("alice", T0, after, all, 1);
+        assert!(ids.len() == 1 && end > after, "{ids:?} {after} {end}");
+        seen.extend(ids);
+        after = end;
+    }
+    assert_eq!(seen, [1, 2, 3, 5]);
+    // What the log has later waits, whatever its time says.
+    assert_eq!(ask("alice", T0, 0, all - 1, 10), (vec![1, 2, 3], all - 1));
+    assert_eq!(ask("alice", T0, all - 1, all, 10), (vec![5], all));
+    // Requests that end in one frame come together, also past the limit.
+    let one = |id| {
+        let mut t = Task::new(id, 20 + id, 0, 64_000_000, T0);
+        (t.source, t.requested_by, t.state, t.completed) = (Source::User, "dan".into(), TState::Completed, Some(T0 + 500));
+        task_delta(&t)
+    };
+    p.apply_frame(all + 1, &[queue(T0 + 4_000, "land", vec![one(6), one(7), one(8)])]).unwrap();
+    p.commit().unwrap();
+    assert_eq!(ask("dan", T0, all, all + 1, 2), (vec![6, 7, 8], all + 1));
+    assert_eq!(ask("bob", T0, 0, all, 10), (vec![4], all));
+    assert_eq!(ask("nobody", T0, 0, all, 10), (vec![], all));
 }
 
 #[test]

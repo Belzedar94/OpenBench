@@ -891,6 +891,17 @@ fn roots_from_the_projection() {
     assert_eq!(r.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
 }
 
+/// Landings where the test says what still waits.
+#[derive(Default)]
+struct Waits(std::sync::Mutex<Option<(u64, i64)>>);
+
+impl av2_server::api::landing::Landings for Waits {
+    fn accepted(&self, _: av2_server::api::landing::AcceptedSearch) {}
+    fn oldest(&self) -> Option<(u64, i64)> {
+        *self.0.lock().unwrap()
+    }
+}
+
 /// math_god, 29-Dec-2026: a script asks which of its requests finished since
 /// the last time, with what the site says of them, and keeps its own.
 #[test]
@@ -898,56 +909,93 @@ fn a_script_asks_which_requests_finished() {
     const T: i64 = 1_798_500_000_000;
     let start = av2_chess::start_fen();
     let key = av2_model::Key::of_canonical_fen(&start).to_hex();
-    let k = key.clone();
+    let (k, k2) = (key.clone(), key.clone());
+    let waits = Arc::new(Waits::default());
+    let landings = waits.clone();
+    let meta = Arc::new(std::sync::Mutex::new(None));
+    let kept = meta.clone();
+    let row = |c: &rusqlite::Connection, id: i64, key: &str, who: &str, at: i64, seq: i64| {
+        c.execute(
+            "INSERT INTO task (id, key, state, source, budget_nodes, nodes_searched, route, requested_by, completed, seq)
+             VALUES (?1, ?2, 'COMPLETED', 'USER', 64000000, 64000123, 'e2e4', ?3, ?4, ?5)",
+            rusqlite::params![id, key, who, at, seq],
+        )
+        .unwrap();
+    };
+    let reach = |c: &rusqlite::Connection, clock: i64, seq: i64| {
+        av2_projection::schema::set(c, "clock_ms", &clock.to_string()).unwrap();
+        av2_projection::schema::set(c, "applied_seq", &seq.to_string()).unwrap();
+    };
     let s = server_with(false, move |st, dir| {
         let path = dir.join("meta.sqlite");
         let c = rusqlite::Connection::open(&path).unwrap();
         av2_projection::schema::migrate(&c).unwrap();
-        for (id, who, at) in [(7, USER, T), (8, USER, T + 5_000), (9, "somebody", T + 5_000), (10, USER, T + 59_500)] {
-            c.execute(
-                "INSERT INTO task (id, key, state, source, budget_nodes, nodes_searched, route, requested_by, completed)
-                 VALUES (?1, ?2, 'COMPLETED', 'USER', 64000000, 64000123, 'e2e4', ?3, ?4)",
-                rusqlite::params![id, k, who, at],
-            )
-            .unwrap();
+        for (id, who, at, seq) in
+            [(7, USER, T, 107), (8, USER, T + 5_000, 108), (9, "somebody", T + 5_000, 109), (10, USER, T + 59_500, 110)]
+        {
+            row(&c, id, &k, who, at, seq);
         }
-        av2_projection::schema::set(&c, "clock_ms", &(T + 60_000).to_string()).unwrap();
-        drop(c);
+        reach(&c, T + 60_000, 112);
+        *kept.lock().unwrap() = Some(c);
         st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
         st.clock = Arc::new(|| T + 90_000);
+        st.landings = landings;
     });
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
     // The request puts the position in the tree.
     let form = vec![("fen".into(), start.clone()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
     assert_eq!(t.send(&Request::post("/atomicdb/api/request", form)).unwrap().status, 200);
-    let mut ask = |more: &[(&str, String)]| {
+    let mut ask = |more: &[(&str, &str)]| {
         let mut form = vec![("username".to_string(), USER.to_string()), ("password".into(), PASSWORD.into())];
-        form.extend(more.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        form.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let r = t.send(&Request::post("/atomicdb/api/my-results", form)).unwrap();
-        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+        let v = serde_json::from_str::<serde_json::Value>(&r.text()).unwrap();
+        let ids: Vec<i64> = v["results"].as_array().into_iter().flatten().map(|r| r["task_id"].as_i64().unwrap()).collect();
+        (r.status, ids, v["until"].as_str().unwrap_or_default().to_string(), v)
     };
-    let ids = |v: &serde_json::Value| v["results"].as_array().unwrap().iter().map(|r| r["task_id"].as_i64().unwrap()).collect::<Vec<_>>();
-    let (status, all) = ask(&[]);
-    assert_eq!((status, ids(&all)), (200, vec![7, 8]), "the last hour, up to two seconds before the projection's clock: {all}");
-    assert_eq!((&all["until"], &all["more"]), (&serde_json::json!(T + 58_000), &serde_json::json!(false)));
-    let row = &all["results"][0];
-    assert_eq!((&row["completed"], &row["nodes_searched"], &row["backed"]), (&T.into(), &64_000_123.into(), &false.into()));
+    // The search of frame 110 still waits to be written.
+    *waits.0.lock().unwrap() = Some((110, T + 59_600));
+    let (status, ids, until, all) = ask(&[]);
+    assert_eq!((status, ids, &all["more"]), (200, vec![7, 8], &serde_json::json!(false)), "the last hour: {all}");
+    assert_eq!(until, format!("{}-109", T + 59_600));
+    let row7 = &all["results"][0];
+    assert_eq!((&row7["completed"], &row7["nodes_searched"], &row7["backed"]), (&T.into(), &64_000_123.into(), &false.into()));
     // The same values as the query door.
     let q = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30))
         .send(&Request { query: vec![("fen".into(), start.clone())], ..Request::get("/atomicdb/api/query") })
         .unwrap();
     let q: serde_json::Value = serde_json::from_str(&q.text()).unwrap();
     for name in ["fen", "key", "status", "closure", "score", "point", "visits", "nodes", "best_move"] {
-        assert_eq!(row[name], q[name], "{name}");
+        assert_eq!(row7[name], q[name], "{name}");
     }
-    assert_eq!(row["key"], key.as_str());
-    let (_, next) = ask(&[("since", all["until"].to_string())]);
-    assert_eq!((ids(&next), &next["until"]), (vec![], &all["until"]), "nothing new yet");
-    let (_, one) = ask(&[("since", (T - 1).to_string()), ("limit", "1".into())]);
-    assert_eq!((ids(&one), &one["more"]), (vec![7], &serde_json::json!(true)));
-    assert_eq!(ids(&ask(&[("since", one["until"].to_string())]).1), [8]);
-    let (status, no) = ask(&[("since", "1798500000".into())]);
-    assert!(status == 400 && no["error"].as_str().unwrap().contains("milliseconds"), "{no}");
+    assert_eq!(row7["key"], key.as_str());
+    let (_, ids, same, _) = ask(&[("since", &until)]);
+    assert_eq!((ids, &same), (vec![], &until), "nothing new yet, and the same place");
+    // It lands, and ends a request of the same position with the time the
+    // search came in: earlier than what the last answer covered.
+    {
+        let c = meta.lock().unwrap();
+        let c = c.as_ref().unwrap();
+        row(c, 11, &k2, USER, T + 59_000, 113);
+        reach(c, T + 70_000, 114);
+    }
+    *waits.0.lock().unwrap() = None;
+    let (_, ids, until, _) = ask(&[("since", &until)]);
+    assert_eq!((ids, until), (vec![10, 11], format!("{}-114", T + 70_000)));
+    // One at a time.
+    let mut since = (T - 1).to_string();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let (_, ids, until, v) = ask(&[("since", &since), ("limit", "1")]);
+        assert_eq!(v["more"], seen.len() < 3, "{v}");
+        seen.extend(ids);
+        since = until;
+    }
+    assert_eq!(seen, [7, 8, 10, 11]);
+    for bad in ["1798500000", "yesterday", "-5", "1798500000000-x", "1798500000000000"] {
+        let (status, _, _, no) = ask(&[("since", bad)]);
+        assert!(status == 400 && no["error"].as_str().unwrap().contains("milliseconds"), "{bad}: {no}");
+    }
 }
 
 /// Every FEN from the public goes through `av2_chess::checked_fen` first

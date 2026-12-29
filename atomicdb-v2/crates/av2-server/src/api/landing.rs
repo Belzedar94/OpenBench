@@ -56,9 +56,10 @@ pub trait Landings: Send + Sync {
         0
     }
 
-    /// When the oldest of them was received: every search before that time
-    /// is in the tree.
-    fn oldest(&self) -> Option<Ms> {
+    /// The frame ([`AcceptedSearch::seq`]) of the first of them in the log
+    /// and when it was received: every search before that frame is in the
+    /// tree.  0 for one from before a restart.
+    fn oldest(&self) -> Option<(u64, Ms)> {
         None
     }
 }
@@ -213,15 +214,15 @@ pub struct LanderLandings {
     pub landed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Handed over and not settled (queued in the channel or being landed),
-    /// by the time received and the task.
+    /// by the frame, the task and the time received.
     outstanding: std::sync::Arc<Outstanding>,
 }
 
 #[derive(Default)]
-struct Outstanding(Mutex<std::collections::BTreeSet<(Ms, u64)>>);
+struct Outstanding(Mutex<std::collections::BTreeSet<(u64, u64, Ms)>>);
 
 impl Outstanding {
-    fn set(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(Ms, u64)>> {
+    fn set(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(u64, u64, Ms)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -268,7 +269,7 @@ impl LanderLandings {
                             eprintln!("av2-api: landing of task {} failed: {e}", s.job);
                         }
                     }
-                    outstanding.set().remove(&(s.received, s.job));
+                    outstanding.set().remove(&(s.seq, s.job, s.received));
                 }
             });
         }
@@ -281,7 +282,7 @@ impl Landings for LanderLandings {
         if let Ok(tx) = self.tx.lock() {
             // Counted before the send, so a drain never sees 0 while a
             // search sits in the channel.
-            let mark = (search.received, search.job);
+            let mark = (search.seq, search.job, search.received);
             self.outstanding.set().insert(mark);
             if tx.send(search).is_err() {
                 self.outstanding.set().remove(&mark);
@@ -293,8 +294,8 @@ impl Landings for LanderLandings {
         self.outstanding.set().len() as u64
     }
 
-    fn oldest(&self) -> Option<Ms> {
-        self.outstanding.set().first().map(|m| m.0)
+    fn oldest(&self) -> Option<(u64, Ms)> {
+        self.outstanding.set().first().map(|m| (m.0, m.2))
     }
 }
 

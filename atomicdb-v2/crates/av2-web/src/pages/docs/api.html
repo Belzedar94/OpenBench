@@ -835,9 +835,12 @@ after that time, oldest first. One call a minute is enough, however many
 requests you have waiting.</p>
 <div class="raw"><div class="rawline">curl -d username=YOU -d password=SECRET -d since=1798531200000 https://belzedar.duckdns.org/atomicdb/api/my-results/</div></div>
 <ul>
-<li><code>since</code> is a Unix time in <strong>milliseconds</strong>. Without
-  it you get the last hour. Send the <code>until</code> of the last answer as
-  the next <code>since</code> and you miss none.</li>
+<li>The first time, <code>since</code> is a Unix time in
+  <strong>milliseconds</strong>, at most 6 hours ago. Without it you get the
+  last hour.</li>
+<li>After that, send the <code>until</code> of the last answer as
+  <code>since</code>, exactly as it came. You miss none and get none
+  twice.</li>
 <li><code>more</code> is true when there is more to list: call again without
   waiting. <code>limit</code> (200 by default, up to 1000) sets how many come
   in one answer.</li>
