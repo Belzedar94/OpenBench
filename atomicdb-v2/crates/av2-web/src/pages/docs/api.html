@@ -15,7 +15,8 @@ reading and requesting work without an account.</p>
   position's value comes from: the position whose analysis it is, and the
   moves leading there.</td></tr>
 <tr><td><code>POST /atomicdb/api/request</code></td><td>Ask for analysis of a
-  position, exactly like the explorer button.</td></tr>
+  position. It waits behind what you ask for on the website, unless you send
+  <code>priority=normal</code>.</td></tr>
 <tr><td><code>POST /atomicdb/api/request-children</code></td><td>Ask for
   analysis of every move of a position that has not been analysed yet, like
   the explorer's "Analyse the unanalysed moves" button. With
@@ -341,9 +342,10 @@ interface Pass {
 </details>
 
 <h3 id="request">Request analysis</h3>
-<p><code>POST /atomicdb/api/request</code> takes exactly the path the explorer
-button takes: the same budget ladder, the same deduplication, the same queue
-cap and the same joining rule. If the position is already queued, you are
+<p><code>POST /atomicdb/api/request</code> works like the explorer button: the
+same budget ladder, the same deduplication, the same queue cap and the same
+joining rule. Only its <a href="#priority">priority</a> is lower, unless you
+send <code>priority=normal</code>. If the position is already queued, you are
 recorded as another requester instead of queueing a duplicate. A FEN the tree
 does not have is seeded (added) rather than refused.</p>
 <div class="docs-table-wrap"><table>
@@ -386,6 +388,10 @@ the clicks do not wait behind the crawl.</p>
 <li>A normal request for a position that is already waiting as a low one lifts
   it to normal: clicking it in the explorer, or a <code>priority=normal</code>
   call. A low request never lowers a request that is already normal.</li>
+<li>Asking again for your own waiting request moves it to the front
+  (<code>moved-to-front</code>), but a low one only in front of your other low
+  ones. When it cannot move, the answer is <code>already-requested</code> and
+  its <code>reason</code> says why.</li>
 <li>The replies say which level the live request is at, in
   <code>priority</code>, and the queue pages tag low requests as
   <em>background</em>.</li>

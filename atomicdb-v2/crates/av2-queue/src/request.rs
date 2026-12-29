@@ -869,6 +869,16 @@ impl QueueState {
                 {
                     return Ok(self.with_then_verify(r, "moved-to-front", detail));
                 }
+                // Why it stays (math_god, 29-Dec-2026): a script asks at the
+                // low level, and there it can be first already.
+                if let Some(id) = own {
+                    let why = if self.tasks[&id].background {
+                        "it is already the first of your low-priority requests, which wait behind your normal ones; send priority=normal to put it in front of all of them"
+                    } else {
+                        "it is already the first of your waiting requests"
+                    };
+                    detail.insert("reason".into(), json!(why));
+                }
                 return Ok(self.with_then_verify(r, "already-requested", detail));
             }
         }

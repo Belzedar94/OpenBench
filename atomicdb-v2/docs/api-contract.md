@@ -629,7 +629,9 @@ descent or subtree counters below; `saturated` has a `reason`),
 `subtree_plies`, `subtree_stop`, `positions_scanned`, `searches_queued`,
 `searches_waiting`, `positions_searched`, `positions_others`, and `message`.
 Reasons: `already-requested` "this address already has a live request on
-this position; wait for it to land"; `queue-full-account` "you already have
+this position; wait for it to land", or, for the caller's own waiting request
+that is already the first at its level, a sentence that says so (and names
+`priority=normal` for a low one); `queue-full-account` "you already have
 the maximum number of requests waiting; let some land or clear your queue";
 `saturated` "nothing left to buy here or below it". `moves_ignored`
 sentences: `the line is longer than 150 plies` (64 until 23-Dec-2026), `ply N (<uci>) is not a UCI move`,
