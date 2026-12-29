@@ -116,6 +116,12 @@ fn own_search(g: &dyn GraphRead, id: PosId) -> bool {
     g.ext(id).is_some_and(|x| x.nodes_invested != 0)
 }
 
+/// The way to a leaf with this eval after `at`: only a sweep whose number is
+/// above the eval too takes it.
+fn leaf(at: Node, eval: Option<i32>) -> Node {
+    Node { need: at.need.max(eval.unwrap_or(ALWAYS)), ..at }
+}
+
 /// Read one batch; no side effects.
 pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
     let mut out = Step::default();
@@ -134,12 +140,9 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             match edges.iter().find(|e| !mv.is_none() && e.mv == mv) {
                 Some(e) => {
-                    if weak(av2_rules::conv::best_known_eval(&c))
-                        && own_search(g, id)
-                        && g.core(e.child).status() == Status::Unknown
-                        && !explored(g, e.child)
-                    {
-                        out.asks.push((at, Ask::LineOf(at.pos, mv)));
+                    let eval = av2_rules::conv::best_known_eval(&c);
+                    if weak(eval) && own_search(g, id) && g.core(e.child).status() == Status::Unknown && !explored(g, e.child) {
+                        out.asks.push((leaf(at, eval), Ask::LineOf(at.pos, mv)));
                     }
                     out.from.push((e.child.0, at.pos, e.mv));
                     out.next.push(below(at.far, at.side, at.lost, e.child, at.need));
@@ -167,7 +170,7 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
                 continue;
             }
             if own && weak(eval) {
-                out.asks.push((at, Ask::LineOf(at.pos, e.mv)));
+                out.asks.push((leaf(at, eval), Ask::LineOf(at.pos, e.mv)));
             }
             if replies {
                 out.asks.push((below(at.far, at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
@@ -323,8 +326,8 @@ impl Ladder {
     }
 
     /// The next positions to read; read them with [`step`] and
-    /// [`Ladder::GOAL`].  A position may come twice, when a batch finds an
-    /// easier way to it.
+    /// [`Ladder::GOAL`] or [`Ladder::LEAVES`], the same all the way.  A
+    /// position may come twice, when a batch finds an easier way to it.
     pub fn batch(&mut self, size: usize) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::new();
         while out.len() < size && self.reads < self.max {
@@ -343,6 +346,8 @@ impl Ladder {
     }
 
     pub const GOAL: Goal = Goal { limit: Some(i32::MAX), replies: true, weak: None };
+    /// The leaves alone (Max, 29-Dec-2026).
+    pub const LEAVES: Goal = Goal { limit: None, replies: false, weak: Some(i32::MAX) };
 
     pub fn absorb(&mut self, step: Step) {
         for n in step.next {

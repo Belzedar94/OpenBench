@@ -65,6 +65,10 @@ const LINE_GUESS: usize = 7;
 const STAND_PLIES: usize = 60;
 /// The sizes of the limits offered ([`Sweeper::limits`]).
 const LIMIT_SIZES: [usize; 4] = [50, 500, 5_000, 50_000];
+/// A running sweep whose walks end early counts all that is left this often
+/// (or [`REST`] times what that took), for at most this long.
+const COUNT_EVERY: Ms = 300_000;
+const COUNT_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How the first position stands: its eval from White's side, and the main
 /// line below it with the position at its end.
@@ -122,6 +126,11 @@ pub struct Sweep {
     /// The last walk ended early: more than `missing`.
     #[serde(default)]
     pub more: bool,
+    /// All that was missing at the last count ([`COUNT_EVERY`]), if that count
+    /// saw everything, and the requests used by then (seaside_cliff,
+    /// 29-Dec-2026: how many more are out there).
+    #[serde(default)]
+    pub counted: Option<(usize, bool, usize)>,
     /// What it needs that the queue holds already, asked for by somebody else
     /// or by a sweep before it: it goes on when they are back.
     #[serde(default)]
@@ -144,6 +153,15 @@ impl Sweep {
     }
     pub fn running(&self) -> bool {
         self.ended.is_none()
+    }
+    /// The searches missing that it has not asked for, and whether there are
+    /// more than that.
+    pub fn left(&self) -> (usize, bool) {
+        let counted = self.counted.map(|(n, all, asked)| (n.saturating_sub(self.asked().saturating_sub(asked)), !all));
+        match counted {
+            Some(c) if self.more && c.0 > self.missing => c,
+            _ => (self.missing, self.more),
+        }
     }
     pub fn goal(&self) -> Goal {
         Goal { limit: self.limit, replies: !self.ends_only, weak: self.weak }
@@ -178,7 +196,7 @@ impl Sweep {
         self.state = state.into();
         self.ended = Some(now);
         if matches!(state, "finished" | "solved") {
-            (self.missing, self.more) = (0, false);
+            (self.missing, self.more, self.counted) = (0, false, None);
         }
         self.full = false;
         self.elsewhere = 0;
@@ -265,6 +283,9 @@ fn end_line(g: &dyn GraphRead, end: u64, first: Move) -> Vec<OnLine> {
 struct Pace {
     walked: Ms,
     took: Ms,
+    /// The same for the last count of all that is left.
+    counted: Ms,
+    count_took: Ms,
     /// A result came in, or the last turn did not send everything.
     news: bool,
 }
@@ -419,10 +440,17 @@ impl Sweeper {
     /// `None`: another preview is running.
     pub fn preview(&self, root: u64, goal: Goal) -> Option<Preview> {
         let _one = self.looking.try_lock().ok()?;
+        Some(self.count(root, goal, PREVIEW_TIME, |_| false))
+    }
+
+    /// What is missing from `root` down, but what is `had` already; it walks
+    /// for `time` and reads what it met for as long again.
+    fn count(&self, root: u64, goal: Goal, time: std::time::Duration, had: impl Fn(&Ask) -> bool) -> Preview {
         let clock = std::time::Instant::now();
-        let w = self.walk(root, goal, |_| clock.elapsed() > PREVIEW_TIME);
+        let w = self.walk(root, goal, |_| clock.elapsed() > time);
         let mut p = Preview { under: w.under(), positions: w.positions(), complete: w.complete(), ..Default::default() };
-        let asks = w.into_asks();
+        let mut asks = w.into_asks();
+        asks.retain(|a| !had(a));
         let mut counted: HashSet<u64> = asks.iter().filter_map(|a| if let Ask::Position(p) = a { Some(*p) } else { None }).collect();
         let (mut replies_of, mut ends) = (Vec::new(), Vec::new());
         {
@@ -437,7 +465,7 @@ impl Sweeper {
             }
         }
         for pos in replies_of {
-            if clock.elapsed() > PREVIEW_TIME * 2 {
+            if clock.elapsed() > time * 2 {
                 p.complete = false;
                 break;
             }
@@ -447,7 +475,7 @@ impl Sweeper {
         p.ends = ends.len();
         let mut read = 0;
         for some in ends.chunks(READ / 10) {
-            if clock.elapsed() > PREVIEW_TIME * 2 {
+            if clock.elapsed() > time * 2 {
                 break;
             }
             let lines: Vec<OnLine> = self.reader.read(|g| some.iter().flat_map(|&(end, first)| end_line(g, end, first)).collect());
@@ -458,14 +486,17 @@ impl Sweeper {
         }
         // No time for the rest: as many each as the ones read.
         p.checks = if read == 0 { p.ends * LINE_GUESS } else { p.checks * p.ends / read };
-        Some(p)
+        p
     }
 
     /// A few limits with the number of searches each would ask for now, so a
-    /// person need not guess one (Max, 28-Dec-2026).  `None`: another preview
-    /// is running.
-    pub fn limits(&self, root: u64) -> Option<Vec<(i32, usize)>> {
+    /// person need not guess one (Max, 28-Dec-2026); with `leaves` the number
+    /// of leaves below each.  And whether it saw everything: when not, asking
+    /// again gets further, on what this one read.  `None`: another preview is
+    /// running.
+    pub fn limits(&self, root: u64, leaves: bool) -> Option<(Vec<(i32, usize)>, bool)> {
         let _one = self.looking.try_lock().ok()?;
+        let goal = if leaves { Ladder::LEAVES } else { Ladder::GOAL };
         let clock = std::time::Instant::now();
         let mut l = Ladder::new(root, SWEEP_MAX_POSITIONS);
         while clock.elapsed() < PREVIEW_TIME {
@@ -473,7 +504,7 @@ impl Sweeper {
             if batch.is_empty() {
                 break;
             }
-            l.absorb(self.reader.read(|g| step(g, &batch, Ladder::GOAL)));
+            l.absorb(self.reader.read(|g| step(g, &batch, goal)));
         }
         let mut found = Vec::new();
         let mut closed = Vec::new();
@@ -481,10 +512,11 @@ impl Sweeper {
             let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
             for (a, need) in l.asks() {
                 match a {
+                    Ask::LineOf(..) => found.push((need, 1)),
+                    _ if leaves => {}
                     Ask::Position(p) if waited_for(&q.state, p) => {}
                     Ask::Position(_) => found.push((need, 1)),
                     Ask::RepliesOf(p) => closed.push((need, p)),
-                    Ask::LineOf(..) => {}
                 }
             }
         }
@@ -498,7 +530,7 @@ impl Sweeper {
             let fen = self.reader.read(|g| g.fen(PosId(p))).unwrap_or_default();
             found.push((need, av2_chess::legal_moves(&fen).map_or(0, |m| m.len())));
         }
-        Some(limits_for(found, known_to, &LIMIT_SIZES))
+        Some((limits_for(found, known_to, &LIMIT_SIZES), known_to.is_none()))
     }
 
     /// Starts one; `Err` with the word for the page: `already-running`,
@@ -645,13 +677,38 @@ impl Sweeper {
             {
                 eprintln!("av2-server: line sweep: {e}");
             }
-            let mut all = hold(&self.sweeps);
-            if s.running() {
-                all.pace.insert(id, pace);
-            } else {
-                all.pace.remove(&id);
+            let count = s.running() && s.more && self.now() - pace.counted >= COUNT_EVERY.max(pace.count_took * REST);
+            {
+                let mut all = hold(&self.sweeps);
+                if s.running() {
+                    all.pace.insert(id, pace);
+                } else {
+                    all.pace.remove(&id);
+                }
+                all.all.insert(id, s.clone());
             }
-            all.all.insert(id, s);
+            if count {
+                // A click on "Stop" does not wait for this one.
+                drop(_turn);
+                self.count_left(&s);
+            }
+        }
+    }
+
+    /// All that a running sweep has still to ask for.
+    fn count_left(&self, s: &Sweep) {
+        let clock = std::time::Instant::now();
+        let known = s.known();
+        let p = self.count(s.root, s.goal(), COUNT_TIME, |a| match a {
+            Ask::Position(p) => known.contains(p),
+            Ask::RepliesOf(p) => s.grown.contains(p),
+            Ask::LineOf(p, first) => s.is_lined(*p, *first),
+        });
+        let mut all = hold(&self.sweeps);
+        let all = &mut *all;
+        if let (Some(x), Some(pace)) = (all.all.get_mut(&s.id).filter(|x| x.running()), all.pace.get_mut(&s.id)) {
+            x.counted = Some((p.requests + p.checks, p.complete, s.asked()));
+            (pace.counted, pace.count_took) = (self.now(), clock.elapsed().as_millis() as Ms);
         }
     }
 
@@ -787,7 +844,7 @@ impl Sweeper {
         let out: HashSet<u64> = s.open.iter().chain(&s.passed).copied().collect();
         s.missing = new.iter().filter(|p| !out.contains(p)).count();
         s.more = more || !w.complete();
-        *pace = Pace { walked: now, took: clock.elapsed().as_millis() as Ms, news: left };
+        *pace = Pace { walked: now, took: clock.elapsed().as_millis() as Ms, news: left, ..*pace };
         if new.is_empty() && !more && grew == 0 && w.complete() && (s.open.is_empty() || (now - s.moved >= QUIET && !self.any_waits(s))) {
             // What others wait for may still open new lines.
             let others = {
@@ -1011,6 +1068,19 @@ mod tests {
         let many: Vec<Ask> = (100..100 + GROW_TURN as u64 + 1).map(R).collect();
         let (opened, (grew, more)) = run(&many, &[], usize::MAX);
         assert_eq!((opened.len(), grew, more), (GROW_TURN, 20 * GROW_TURN, true));
+    }
+
+    #[test]
+    fn what_is_left_comes_from_the_last_count() {
+        let s = |missing, more, counted| Sweep { missing, more, counted, done: (0..30).collect(), ..Default::default() };
+        assert_eq!(s(12, false, None).left(), (12, false));
+        assert_eq!(s(1_001, true, None).left(), (1_001, true));
+        // 10 of the 5,000 have been asked for since the count.
+        assert_eq!(s(1_001, true, Some((5_000, true, 20))).left(), (4_990, false));
+        assert_eq!(s(1_001, true, Some((5_000, false, 20))).left(), (4_990, true));
+        // An old count does not hide what the last walk saw.
+        assert_eq!(s(1_001, true, Some((900, true, 0))).left(), (1_001, true));
+        assert_eq!(s(12, false, Some((5_000, true, 20))).left(), (12, false));
     }
 
     #[test]

@@ -225,11 +225,14 @@ fn it_finds_exactly_what_the_slow_version_finds() {
 #[test]
 fn one_walk_counts_for_every_limit() {
     let mut r = Rng(0x1add);
-    let (mut early, mut different) = (0, 0);
-    for case in 0..3_000 {
+    let (mut early, mut different, mut weak) = (0, 0, 0);
+    for case in 0..6_000 {
         let n = 5 + r.below(90) as usize;
         let t = random_tree(&mut r, n);
         let g = graph(&t);
+        // Every other tree is walked for the leaves.
+        let leaves = case % 2 == 1;
+        let goal = if leaves { Ladder::LEAVES } else { Ladder::GOAL };
         let max = if r.chance(50) { SWEEP_MAX_POSITIONS } else { 1 + r.below(40) as usize };
         let size = 1 + r.below(12) as usize;
         let mut l = Ladder::new(0, max);
@@ -238,12 +241,21 @@ fn one_walk_counts_for_every_limit() {
             if batch.is_empty() {
                 break;
             }
-            l.absorb(step(&g, &batch, Ladder::GOAL));
+            l.absorb(step(&g, &batch, goal));
         }
         early += usize::from(l.known_to().is_some());
         let at = |limit: Option<i32>| {
             l.asks().filter(|a| a.1 == ALWAYS || limit.is_some_and(|l| a.1 < l)).map(|a| a.0).collect::<HashSet<Ask>>()
         };
+        if leaves {
+            let only = |all: HashSet<Ask>| all.into_iter().filter(|a| matches!(a, Ask::LineOf(..))).collect::<HashSet<Ask>>();
+            for limit in (0..=1_500).step_by(50).filter(|&v| l.known_to().is_none_or(|k| v <= k)) {
+                let want = only(slow(&t, 0, Goal { limit: None, replies: false, weak: Some(limit) }));
+                assert_eq!(only(at(Some(limit))), want, "case {case}, leaves below {limit}");
+                weak += want.len();
+            }
+            continue;
+        }
         if l.known_to().is_none_or(|k| k != ALWAYS) {
             assert_eq!(at(None), slow(&t, 0, Goal::replies(None)), "case {case}: the main line");
         }
@@ -254,7 +266,7 @@ fn one_walk_counts_for_every_limit() {
             }
         }
     }
-    assert!(early > 300 && different > 5_000, "{early} stopped early, {different} limits with side lines");
+    assert!(early > 300 && different > 5_000 && weak > 5_000, "{early} stopped early, {different} limits with side lines, {weak} leaves");
 }
 
 #[test]
@@ -433,7 +445,8 @@ fn weak_leaves_are_found_on_every_line() {
     let mut t = t;
     t[4] = P { black: true, searched: true, expanded: true, eval: Some(520), kids: vec![6, 7, 8, 9], ..P::default() };
     t.extend([hope(false, 560), P { solved: true, ..hope(false, 500) }, hope(false, 520), hope(false, 640)]);
-    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(4, mv(0)), Ask::LineOf(4, mv(2))]);
+    // The one furthest below first.
+    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(4, mv(2)), Ask::LineOf(4, mv(0))]);
     t[8] = s(false, 700, &[]);
     assert!(asks(&t, ends(600)).contains(&Ask::LineOf(4, mv(0))));
 }
