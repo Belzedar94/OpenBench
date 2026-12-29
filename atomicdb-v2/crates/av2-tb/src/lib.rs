@@ -22,6 +22,7 @@
 //! own position.
 
 pub mod dtm;
+pub mod sure;
 
 use shakmaty::fen::Fen;
 use shakmaty::variant::Atomic;

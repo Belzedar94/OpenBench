@@ -31,10 +31,10 @@ pub struct Man {
     pub at: u8,
 }
 
-/// A position of at most four men: the white king, the black king, the rest.
+/// A position of at most `M` men: the white king, the black king, the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pos {
-    pub men: [Man; 4],
+pub struct Pos<const M: usize = 4> {
+    pub men: [Man; M],
     pub n: usize,
     pub black: bool,
 }
@@ -93,7 +93,7 @@ fn bit(s: u8) -> u64 {
 }
 
 /// The squares a man of `kind` reaches from `at` (a pawn: what it attacks).
-fn reach(kind: u8, black: bool, at: u8, occ: u64) -> u64 {
+pub(crate) fn reach(kind: u8, black: bool, at: u8, occ: u64) -> u64 {
     let lines = match kind {
         P => return PAWN[black as usize][at as usize],
         N => return JUMP[at as usize],
@@ -117,7 +117,7 @@ fn reach(kind: u8, black: bool, at: u8, occ: u64) -> u64 {
     out
 }
 
-fn squares(mut b: u64) -> impl Iterator<Item = u8> {
+pub(crate) fn squares(mut b: u64) -> impl Iterator<Item = u8> {
     std::iter::from_fn(move || {
         let s = (b != 0).then(|| b.trailing_zeros() as u8)?;
         b &= b - 1;
@@ -126,22 +126,22 @@ fn squares(mut b: u64) -> impl Iterator<Item = u8> {
 }
 
 /// What a move leads to.
-enum Next {
+pub(crate) enum Next<const M: usize = 4> {
     /// The other king is gone.
     Won,
     /// A position, and the square a pawn has just passed over.
-    To(Pos, Option<u8>),
+    To(Pos<M>, Option<u8>),
 }
 
-impl Pos {
-    fn men(&self) -> &[Man] {
+impl<const M: usize> Pos<M> {
+    pub(crate) fn men(&self) -> &[Man] {
         &self.men[..self.n]
     }
-    fn occ(&self) -> u64 {
+    pub(crate) fn occ(&self) -> u64 {
         self.men().iter().fold(0, |o, m| o | bit(m.at))
     }
     /// Kings side by side give no check: the capture would take both.
-    fn in_check(&self, black: bool) -> bool {
+    pub(crate) fn in_check(&self, black: bool) -> bool {
         let (k, other) = (self.men[black as usize].at, self.men[!black as usize].at);
         NEAR[k as usize] & bit(other) == 0
             && self.men()[2..].iter().any(|m| m.black != black && reach(m.kind, m.black, m.at, self.occ()) & bit(k) != 0)
@@ -154,7 +154,7 @@ impl Pos {
             && !self.in_check(!self.black)
     }
     /// Man `i` takes man `j` (which may stand beside `to`: en passant).
-    fn take(&self, i: usize, j: usize, to: u8) -> Option<Next> {
+    fn take(&self, i: usize, j: usize, to: u8) -> Option<Next<M>> {
         let gone = |k: usize| k == i || k == j || (self.men[k].kind != P && NEAR[to as usize] & bit(self.men[k].at) != 0);
         if gone(self.black as usize) {
             return None;
@@ -162,7 +162,7 @@ impl Pos {
         if gone(!self.black as usize) {
             return Some(Next::Won);
         }
-        let mut p = Pos { men: [Man::default(); 4], n: 0, black: !self.black };
+        let mut p = Pos { men: [Man::default(); M], n: 0, black: !self.black };
         for k in (0..self.n).filter(|k| !gone(*k)) {
             p.men[p.n] = self.men[k];
             p.n += 1;
@@ -170,15 +170,24 @@ impl Pos {
         (!p.in_check(self.black)).then_some(Next::To(p, None))
     }
     /// Every legal move.
-    fn each(&self, mut f: impl FnMut(Next)) {
+    pub(crate) fn each(&self, mut f: impl FnMut(Next<M>)) {
+        self.each_while(true, |n| {
+            f(n);
+            true
+        });
+    }
+    /// The legal moves until `f` says `false`; without `quiet` only the
+    /// captures and the pawn moves.
+    pub(crate) fn each_while(&self, quiet: bool, mut f: impl FnMut(Next<M>) -> bool) {
         let occ = self.occ();
         for (i, m) in self.men().iter().enumerate().filter(|(_, m)| m.black == self.black) {
-            let mut quiet = |to: u8, kind: u8, over: Option<u8>| {
+            if m.kind == K && !quiet {
+                continue;
+            }
+            let mut go = |to: u8, kind: u8, over: Option<u8>| {
                 let mut p = Pos { black: !self.black, ..*self };
                 p.men[i] = Man { at: to, kind, ..*m };
-                if !p.in_check(self.black) {
-                    f(Next::To(p, over));
-                }
+                p.in_check(self.black) || f(Next::To(p, over))
             };
             let to = reach(m.kind, m.black, m.at, occ);
             if m.kind == P {
@@ -186,29 +195,29 @@ impl Pos {
                 let one = on(m.at);
                 if occ & bit(one) == 0 {
                     if (8..56).contains(&one) {
-                        quiet(one, P, None);
-                        if m.at / 8 == if m.black { 6 } else { 1 } && occ & bit(on(one)) == 0 {
-                            quiet(on(one), P, Some(one));
+                        let two = m.at / 8 == if m.black { 6 } else { 1 } && occ & bit(on(one)) == 0;
+                        if !go(one, P, None) || two && !go(on(one), P, Some(one)) {
+                            return;
                         }
-                    } else {
-                        (N..K).for_each(|k| quiet(one, k, None));
+                    } else if !(N..K).rev().all(|k| go(one, k, None)) {
+                        return;
                     }
                 }
-            } else {
-                squares(to & !occ).for_each(|s| quiet(s, m.kind, None));
+            } else if quiet && !squares(to & !occ).all(|s| go(s, m.kind, None)) {
+                return;
             }
             if m.kind != K {
                 for s in squares(to & occ) {
                     let j = self.men().iter().position(|o| o.at == s).unwrap_or(i);
-                    if self.men[j].black != self.black {
-                        self.take(i, j, s).into_iter().for_each(&mut f);
+                    if self.men[j].black != self.black && !self.take(i, j, s).is_none_or(&mut f) {
+                        return;
                     }
                 }
             }
         }
     }
     /// The en passant captures over `over`.
-    fn each_passing(&self, over: u8, mut f: impl FnMut(Next)) {
+    pub(crate) fn each_passing(&self, over: u8, mut f: impl FnMut(Next<M>)) {
         let taken = if self.black { over + 8 } else { over - 8 };
         let Some(j) = self.men().iter().position(|m| m.at == taken) else { return };
         for (i, m) in self.men().iter().enumerate() {
@@ -217,8 +226,23 @@ impl Pos {
             }
         }
     }
-    /// The position of a FEN of 3 or 4 men without castling or en passant.
-    pub fn of_fen(fen: &str) -> Option<Pos> {
+    /// The position for shakmaty, if it takes it.
+    pub(crate) fn shakmaty(&self) -> Option<shakmaty::variant::Atomic> {
+        use shakmaty::{Bitboard, ByColor, Color, Piece, PositionError, Role, Setup, Square, variant::Atomic};
+        let role = |k: u8| [Role::Pawn, Role::Knight, Role::Bishop, Role::Rook, Role::Queen, Role::King][k as usize];
+        let mut s = Setup::empty();
+        s.board = shakmaty::Board::empty();
+        for m in self.men() {
+            s.board.set_piece_at(Square::new(m.at.into()), Piece { color: Color::from_black(m.black), role: role(m.kind) });
+        }
+        s.turn = Color::from_black(self.black);
+        s.promoted = Bitboard::EMPTY;
+        s.remaining_checks = None::<ByColor<_>>;
+        let pos: Result<Atomic, PositionError<Atomic>> = s.position(shakmaty::CastlingMode::Standard);
+        pos.or_else(PositionError::ignore_impossible_check).or_else(PositionError::ignore_too_much_material).ok()
+    }
+    /// The position of a FEN of 3 to `M` men without castling or en passant.
+    pub fn of_fen(fen: &str) -> Option<Pos<M>> {
         let part: Vec<&str> = fen.split_whitespace().collect();
         if part.len() < 4 || part[2] != "-" || part[3] != "-" {
             return None;
@@ -237,10 +261,10 @@ impl Pos {
         }
         men.sort_by_key(|m| (m.kind != K, m.black));
         let kings = men.iter().filter(|m| m.kind == K).count() == 2;
-        if !kings || !(3..=4).contains(&men.len()) || men[0].black || !men[1].black {
+        if !kings || !(3..=M).contains(&men.len()) || men[0].black || !men[1].black {
             return None;
         }
-        let mut p = Pos { men: [Man::default(); 4], n: men.len(), black: part[1] == "b" };
+        let mut p = Pos { men: [Man::default(); M], n: men.len(), black: part[1] == "b" };
         p.men[..men.len()].copy_from_slice(&men);
         p.legal().then_some(p)
     }
@@ -593,8 +617,7 @@ impl Dtm {
     /// Every position of a class against Syzygy, and one in `every` against
     /// its own answers with shakmaty's moves.
     pub fn check(&self, c: &Class, tb: &crate::Tablebases, every: usize, threads: usize) -> Checked {
-        use shakmaty::{Bitboard, ByColor, Color, EnPassantMode, Piece, Position, PositionError, Role, Setup, Square, variant::Atomic};
-        let role = |k: u8| [Role::Pawn, Role::Knight, Role::Bishop, Role::Rook, Role::Queen, Role::King][k as usize];
+        use shakmaty::{EnPassantMode, Position};
         let table = &self.tables[&slot(c)][..];
         let syzygy = tb.tables.as_ref();
         let next = AtomicUsize::new(0);
@@ -610,23 +633,14 @@ impl Dtm {
                     if p.occ().count_ones() as usize != p.n {
                         continue;
                     }
-                    let mut s = Setup::empty();
-                    s.board = shakmaty::Board::empty();
-                    for m in p.men() {
-                        s.board.set_piece_at(Square::new(m.at.into()), Piece { color: Color::from_black(m.black), role: role(m.kind) });
-                    }
-                    s.turn = Color::from_black(p.black);
-                    s.promoted = Bitboard::EMPTY;
-                    s.remaining_checks = None::<ByColor<_>>;
-                    let pos: Result<Atomic, PositionError<Atomic>> = s.position(shakmaty::CastlingMode::Standard);
-                    let pos = pos.or_else(PositionError::ignore_impossible_check).or_else(PositionError::ignore_too_much_material);
+                    let pos = p.shakmaty();
                     let bad = |r: &mut Checked, why: &str| {
                         r.wrong += 1;
                         if r.first.len() < 3 {
                             r.first.push(format!("{why}: value {v}, {p:?}"));
                         }
                     };
-                    let Ok(pos) = pos else {
+                    let Some(pos) = pos else {
                         if v != ILLEGAL {
                             bad(&mut r, "not a position for shakmaty");
                         }
