@@ -2077,10 +2077,70 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-solved .solved-day { display: none; }
 
 .home-best[hidden] { display: none; }
+.home-number a { color: inherit; }
+/* The line under the big board: today's opening and the steps of the board
+   to play on (Max, 29-Dec-2026). */
+.home-under { display: flex; align-items: center; gap: .4rem; margin: .6rem 0 0; }
+.home-steps { display: flex; gap: .2rem; margin-left: auto; }
+.home-steps[hidden],
+.home-moves[hidden],
+.home-others[hidden] { display: none; }
+
+.home-steps button,
+.home-moves h2 button {
+  display: grid;
+  place-items: center;
+  min-width: 1.75rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.home-steps button:hover:not(:disabled),
+.home-moves h2 button:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.home-steps button:disabled { opacity: .35; cursor: default; }
+.home-steps svg { width: 1.1rem; height: 1.1rem; }
+
+.home-moves h2 { display: flex; align-items: center; gap: 0 .3rem; flex-wrap: wrap; color: var(--ink); font-weight: 400; }
+.home-moves h2 strong { color: var(--ink-strong); font-weight: 600; }
+.home-moves h2 b { margin-left: .5rem; color: var(--ink-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-moves h2 button { margin-left: auto; }
+/* As high as the board leaves room for, so that the page does not jump. */
+.home-list { max-height: 14.6rem; overflow-y: auto; }
+.home-list > div { columns: 13rem; column-gap: 1rem; }
+
+.home-move {
+  display: grid;
+  grid-template-columns: 3.4rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: .5rem;
+  width: 100%;
+  padding: .13rem .5rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  break-inside: avoid;
+}
+
+.home-move:hover { background: var(--surface-hover); }
+.home-move strong { color: var(--ink-strong); font-weight: 600; }
+.home-move span { overflow: hidden; color: var(--ink-muted); font-size: .85rem; text-overflow: ellipsis; white-space: nowrap; }
+.home-move b { font-weight: 400; font-variant-numeric: tabular-nums; }
+.home-list p { margin: .4rem .5rem 0; font-size: .85rem; }
+
 .home-today {
   display: block;
-  width: 100%;
-  margin: .6rem 0 0;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: .45rem .6rem;
   border: 1px solid var(--border);
   border-radius: 8px;
