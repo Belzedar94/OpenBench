@@ -1450,3 +1450,62 @@ fn the_length_pass_measures_what_the_tables_closed() {
     drop(g);
     assert_eq!(run(false)["to_write"], json!(0), "nothing left");
 }
+
+/// seaside_cliff, 29-Dec-2026: a provari proof gave this position M52 and an
+/// engine later found a mate in 9 below it.  The pass shortens it, and the
+/// position before it, whose replies had come in one by one.
+#[test]
+fn the_proof_length_pass_shows_the_shorter_mates() {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let replies = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap();
+    f.expand_with(above, &replies);
+    let mut kids = Vec::new();
+    f.g.children(above, &mut kids);
+    let (m52, others) = (kids[0].child, &kids[1..]);
+    for k in others {
+        f.closed(k.child, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    }
+    let first = av2_chess::legal_moves(&f.g.fen(m52).unwrap()).unwrap()[0].clone();
+    let m9 = f.child(m52, &first);
+    f.closed(m9, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(16), Some(90), "");
+    f.closed(m52, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(103), Some(20), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let mut c = f.g.core(above);
+    c.set_flag(F_EXPANDED, false);
+    f.g.put_core(above, c).unwrap();
+    let host = TestHost::new(f.g, true);
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["proofs"], &r["to_shorten"], &r["all_moves_there"]), (&json!(2), &json!(2), &json!(1)), "{r}");
+    assert_eq!(host.g().core(m52).mate(), Some(103), "a dry run writes nothing");
+    run(false);
+    let g = host.g();
+    assert_eq!((g.core(m52).mate(), g.core(above).mate(), g.core(above).expanded()), (Some(17), Some(18), true));
+    for p in [m52, above] {
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof()), (Status::WhiteWin, Closure::Solve, Proof::Provari));
+    }
+    assert_eq!(av2_rules::read::proof_length(&g, m52, &g.core(m52)), Some(103), "the proof keeps its own");
+    drop(g);
+    assert_eq!(run(false)["to_shorten"], json!(0), "nothing left");
+}
+
+/// Without all its replies in the tree the loser keeps the proof's length.
+#[test]
+fn the_proof_length_pass_waits_for_every_reply() {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let first = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap()[0].clone();
+    let kid = f.child(above, &first);
+    f.closed(kid, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let host = TestHost::new(f.g, true);
+    let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+    let r = proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, false).unwrap();
+    assert_eq!((&r["proofs"], &r["to_shorten"]), (&json!(1), &json!(0)), "{r}");
+    assert_eq!(host.g().core(above).mate(), Some(104));
+}
