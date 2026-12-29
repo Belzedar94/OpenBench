@@ -23,7 +23,7 @@ use crate::pipeline::{PipelineInput, PipelineOutput};
 use crate::site_door::SiteMoves;
 use av2_model::{GraphRead, PosId, Status};
 use av2_queue::line_sweep::{Ask, Goal, Ladder, Node, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step};
-use av2_queue::{Input, Ms, Output, QueueState, RequestReq, Source, TState};
+use av2_queue::{GraphEnv, Input, Ms, Output, QueueEnv, QueueState, RequestReq, Source, TState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -53,8 +53,6 @@ const QUIET: Ms = 600_000;
 const KEEP_ENDED: usize = 20;
 /// Moves put in the tree per turn, for positions without all their replies.
 const GROW_TURN: usize = 50;
-/// A leaf is searched like this at least.
-const LEAF_NODES: u64 = av2_queue::consts::REQUEST_BUDGET_LADDER[0];
 /// The main line of a [`Stand`], in moves of one side.
 const STAND_PLIES: usize = 60;
 /// The sizes of the limits offered ([`Sweeper::limits`]).
@@ -780,8 +778,8 @@ impl Sweeper {
                     pos,
                     ip: String::new(),
                     route,
-                    // At a leaf a shallow search is not enough.
-                    budget_floor: leaf.then_some(LEAF_NODES),
+                    // A leaf has at least the first search of today.
+                    budget_floor: leaf.then(|| self.reader.read(|g| av2_queue::budget::first_search(|| GraphEnv::new(g).men(pos)))),
                     only_if_missing: leaf,
                     one_search: true,
                     only_unexplored: !leaf,

@@ -404,6 +404,25 @@ impl QueueState {
         l.bought
     }
 
+    /// The size of the first search of `pos`.
+    pub fn first_size(&self, pos: u64, env: &dyn crate::env::QueueEnv) -> u64 {
+        crate::budget::first_search(|| env.men(pos))
+    }
+
+    /// `server_picked_budget`, where a first search has the size it has for
+    /// this position.
+    pub(crate) fn server_budget(
+        &self,
+        pos: u64,
+        budget: u64,
+        clamp: Option<crate::budget::Clamp>,
+        p: &crate::env::PosInfo,
+        env: &dyn crate::env::QueueEnv,
+    ) -> u64 {
+        let b = crate::budget::server_picked_budget(budget, clamp, Some(p), self.config.interior_deep_rungs);
+        if b == crate::consts::FIRST_SEARCH_NODES && p.visits == 0 { self.first_size(pos, env) } else { b }
+    }
+
     /// `searched_budget(pos)`: the deepest search that ran.
     pub fn searched_budget(&self, pos: u64, env: &dyn crate::env::QueueEnv) -> Option<u64> {
         let mut l = env.ladder(pos);

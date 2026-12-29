@@ -179,6 +179,7 @@ impl QueueState {
             if self.slot(child, visits).is_some() {
                 continue;
             }
+            let budget = if visits == 0 { self.first_size(child, env) } else { budget };
             let id = self.alloc_task_id();
             let mut t = Task::new(id, child, visits, budget, now);
             t.multipv = multipv_for(visits, Some(budget), false, None);
@@ -258,7 +259,7 @@ impl Refill for RegretSelector {
                 None => {}
             }
             let clamp = short_mate_clamp(&p);
-            let budget = server_picked_budget(budget_for(&p), clamp, Some(&p), q.config.interior_deep_rungs);
+            let budget = q.server_budget(pos, budget_for(&p), clamp, &p, env);
             let Some(budget) = past_searched(budget, q.searched_budget(pos, env), clamp, Some(&p), q.config.interior_deep_rungs) else {
                 continue;
             };
@@ -386,7 +387,7 @@ impl<D: Descent + ?Sized> Refill for PnSelector<'_, D> {
                 budget = budget.min(oc.0);
                 clamp = Some(oc);
             }
-            let budget = server_picked_budget(budget, clamp, Some(&p), q.config.interior_deep_rungs);
+            let budget = q.server_budget(pos, budget, clamp, &p, env);
             let Some(budget) = past_searched(budget, q.searched_budget(pos, env), clamp, Some(&p), q.config.interior_deep_rungs) else {
                 continue;
             };

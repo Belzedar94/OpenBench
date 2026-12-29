@@ -145,8 +145,7 @@ impl QueueState {
                 if !cp.exists || cp.status != Status::Unknown {
                     continue;
                 }
-                let budget =
-                    server_picked_budget(COVERAGE_SEED_NODES.max(budget_for(&cp)), None, Some(&cp), self.config.interior_deep_rungs);
+                let budget = self.server_budget(child, COVERAGE_SEED_NODES.max(budget_for(&cp)), None, &cp, env);
                 if self.fill_child(child, budget, DEPTH_MULTIPV, ARM_COVERAGE, now, env) {
                     made += 1;
                 }
@@ -189,8 +188,7 @@ impl QueueState {
                         break;
                     }
                     let cp = env.pos(child);
-                    let budget =
-                        server_picked_budget(DN_REPAIR_SEED_NODES.max(budget_for(&cp)), None, Some(&cp), self.config.interior_deep_rungs);
+                    let budget = self.server_budget(child, DN_REPAIR_SEED_NODES.max(budget_for(&cp)), None, &cp, env);
                     let mpv = multipv_for(cp.visits, Some(budget), false, None);
                     if self.fill_child(child, budget, mpv, ARM_DN, now, env) {
                         made += 1;
