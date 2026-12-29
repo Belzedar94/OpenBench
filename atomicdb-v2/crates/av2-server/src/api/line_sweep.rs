@@ -500,6 +500,26 @@ impl Sweeper {
         true
     }
 
+    /// Goes on with a stopped sweep (celierra, 29-Dec-2026): the same numbers,
+    /// and what it used of its requests stays used.  What "Clear" took out of
+    /// the queue it may ask for again.  `Err` as in [`Sweeper::start`], or
+    /// `not-stopped`.
+    pub fn resume(&self, account: &str, id: u64) -> Result<Sweep, &'static str> {
+        let _turn = hold(&self.turn);
+        let mut s = hold(&self.sweeps);
+        let Some(x) = s.all.get(&id).filter(|x| x.account == account && x.state == "stopped") else { return Err("not-stopped") };
+        if s.all.values().any(|x| x.running() && x.account == account) {
+            return Err("already-running");
+        }
+        let x = Sweep { state: "running".into(), ended: None, after: None, moved: self.now(), ..x.clone() };
+        if let Err(e) = self.save(&x) {
+            eprintln!("av2-server: line sweep: {e}");
+            return Err("not-saved");
+        }
+        s.all.insert(id, x.clone());
+        Ok(x)
+    }
+
     /// The account's requests of this sweep that wait in its queue: each
     /// position with its task.
     fn waiting(&self, s: &Sweep) -> Vec<(u64, u64)> {

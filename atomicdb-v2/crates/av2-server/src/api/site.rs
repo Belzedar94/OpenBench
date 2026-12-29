@@ -658,7 +658,8 @@ fn worker_stop(st: &ApiState, req: &Req) -> Resp {
 ///   `limits=leaves`: with the leaves below each;
 /// - `POST action=start` with the same, `cap` and `route`;
 /// - `POST action=stop` with `sweep`; `action=clear` also takes what it
-///   left waiting out of the queue.
+///   left waiting out of the queue; `action=resume` goes on with a stopped
+///   one.
 fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
     let Some(sweeps) = &st.sweeps else { return status_only(404, "off") };
     let Some(user) = session_user(st, req) else { return status_only(403, "login-required") };
@@ -687,6 +688,29 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
                 status_only(503, "busy")
             }
             None => status_only(404, "unknown-sweep"),
+        };
+    }
+    // Who asks and from where: a sweep's own requests carry no address.
+    let known = || {
+        let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
+        st.write(PipelineInput::Api(Box::new(asker))).is_ok()
+    };
+    let refused = |word: &str| {
+        let code = match word {
+            "already-running" => 409,
+            "not-stopped" => 404,
+            _ => 503,
+        };
+        status_only(code, word)
+    };
+    if post && f.get("action") == Some("resume") {
+        let id = f.get("sweep").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if !known() {
+            return status_only(503, "busy").with_header("Retry-After", "2");
+        }
+        return match sweeps.resume(&account, id) {
+            Ok(_) => status_only(200, "resumed"),
+            Err(word) => refused(word),
         };
     }
     let Some((pos, _, status)) = position(st, key) else { return status_only(404, "unknown-position") };
@@ -730,13 +754,12 @@ fn line_sweep(st: &ApiState, req: &Req, key: &str) -> Resp {
         return status_only(400, "bad-cap");
     };
     let route = validated_route_for(st, f.get("route"), key);
-    let asker = DoorInput::Asker { account: account.clone(), ip: req.client_ip(), now: st.now() };
-    if st.write(PipelineInput::Api(Box::new(asker))).is_err() {
+    if !known() {
         return status_only(503, "busy").with_header("Retry-After", "2");
     }
     match sweeps.start(&account, key, pos.0, &route, goal, cap) {
         Ok(s) => json(200, vec![("status", Json::str("started")), ("sweep", sweep_json(&s, sweep_line(st, &s), 0))]),
-        Err(word) => status_only(if word == "already-running" { 409 } else { 503 }, word),
+        Err(word) => refused(word),
     }
 }
 

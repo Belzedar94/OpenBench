@@ -72,7 +72,8 @@ window.atomicdbLineSweep = function () {
     }
     return said.length ? el('p', {class: 'sweep-nums'}, said) : null;
   }
-  function card(s, after) {
+  // `busy`: another sweep of the account runs, so this one cannot go on.
+  function card(s, after, busy) {
     const running = s.ended === null;
     // Two buttons (Max and seaside_cliff, 28-Dec-2026): "Stop" leaves what it
     // asked for in the queue, "Clear" takes it out.
@@ -83,6 +84,7 @@ window.atomicdbLineSweep = function () {
     }}, text);
     const buttons = el('span', {class: 'sweep-buttons'}, [
       running ? act('stop', 'Stop', 'Ask for nothing more. What waits in your queue stays there') : null,
+      s.state === 'stopped' && !busy ? act('resume', 'Resume', 'Go on where it stopped, with the requests it has left') : null,
       s.waiting ? act('clear', (running ? 'Stop and clear ' : 'Clear ') + number(s.waiting),
         'Take the ' + many(s.waiting, 'request', 'requests') + ' of this sweep that nobody has started out of your queue') : null]);
     const at = document.getElementById('sweepbox');
@@ -114,18 +116,20 @@ window.atomicdbLineSweep = function () {
     const show = function () {
       ask(URL_OF('mine')).then(function (r) {
         const sweeps = r.data.sweeps || [];
-        const now = sweeps.filter(s => s.ended === null);
-        const old = sweeps.filter(s => s.ended !== null);
+        // In sight: the one that runs, or the last one if it was stopped.
+        const now = sweeps.filter((s, i) => s.ended === null || (!i && s.state === 'stopped'));
+        const old = sweeps.filter(s => !now.includes(s));
+        const busy = sweeps.some(s => s.ended === null);
         const kept = list.querySelector('details');
         const open = !!kept && kept.open;
         list.replaceChildren();
         if (sweeps.length) { list.append(el('h3', {class: 'contrib-sub'}, 'Line sweeps')); }
-        now.forEach(s => list.append(card(s, show)));
+        now.forEach(s => list.append(card(s, show, busy)));
         if (old.length) {
           list.append(el('details', {class: 'sweep-old', open: open},
-            [el('summary', {}, 'Earlier \u00b7 ' + old.length)].concat(old.map(s => card(s, show)))));
+            [el('summary', {}, 'Earlier \u00b7 ' + old.length)].concat(old.map(s => card(s, show, busy)))));
         }
-        if (now.length) { setTimeout(show, 5000); }
+        if (busy) { setTimeout(show, 5000); }
       }).catch(() => setTimeout(show, 60000));
     };
     show();

@@ -189,7 +189,30 @@ number in <strong>Most requests</strong>.</p>
 <p>You can tick one of the two or both. The requests of a sweep wait behind the
 ones you make by hand, and each account can run one sweep at a time.
 <strong>Stop</strong> leaves its requests in your queue and
-<strong>Clear</strong> takes them out.</p>
+<strong>Clear</strong> takes them out. <strong>Resume</strong> goes on with a
+sweep that you stopped: what it used of its requests stays used, and it asks
+again for what you cleared. You find your sweeps on your queue page and on the
+position where each one started.</p>
+
+<h4 id="line-sweep-when">When to use it</h4>
+<p>A sweep is for a line that you think is winning for White, when you want the
+site to look for the holes. For example, a position is at +9.20:</p>
+<ol>
+<li><strong>Is the main line safe?</strong> Tick only the Black replies and
+  leave the box empty. The sweep searches every Black reply on the main line that
+  nobody has searched. If one is better for Black than the reply on the line, the main line
+  changes and the sweep follows the new one. This is the cheap one, so start
+  here, with about 200 requests.</li>
+<li><strong>Is there another good reply for Black?</strong> Type a number a
+  little above the eval, here 10. Now the sweep also does this after every Black
+  reply below +10.00. The buttons under the box show how many searches each
+  number needs, so you can choose one that your workers can do.</li>
+<li><strong>Is a low eval real?</strong> Tick <strong>Verify PV at leaves
+  below</strong> with the same number. It searches the ends of the weak lines,
+  where the evals are the least sure, and goes deeper while they stay low.</li>
+</ol>
+<p>For one single position, <strong>Search</strong> or <strong>Verify PV</strong>
+is enough.</p>
 
 <h3 id="add-replies">Adding every reply without a search</h3>
 <p>To prove a win, every reply of the other side must have an answer. On a
