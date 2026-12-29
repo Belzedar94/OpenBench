@@ -361,7 +361,6 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="state" checked><span>State</span></label>
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>

@@ -26,7 +26,7 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 16] = [
+const CHANGES: [Change; 19] = [
     change("2026-12-29", "home-board", "/atomicdb/", "Play moves on the big board of the home page and see the eval of every reply."),
     change("2026-12-29", "description", NF3, "Openings can have a short description. Anyone can suggest one."),
     change("2026-12-29", "bars", START, "The bars under the evals always show. Settings can compare them with the best move."),
@@ -36,6 +36,9 @@ const CHANGES: [Change; 16] = [
         NF3,
         "Sweep line finds every end of a line below the eval you choose, and goes on only while it stays below.",
     ),
+    change("2026-12-29", "who-wins", NF3, "A solved move says who wins, and in how many moves, in the place of the eval."),
+    change("2026-12-29", "quiet-buttons", START, "The small buttons are only text until the pointer is on them."),
+    change("2026-12-29", "map-strip", "/atomicdb/map/", "On the map the moves that matter get the room, the others are a thin strip."),
     change("2026-12-29", "proof", "/atomicdb/proofs/", "A position inside an uploaded proof has the download button too."),
     change("2026-12-28", "map", "/atomicdb/map/", "The conquest map: every opening as blocks, green for what is done."),
     change("2026-12-28", "sweep", START, "Sweep line asks for every Black reply that nobody searched, all the way down the best line."),

@@ -31,11 +31,9 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
 /// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
-/// two is shown.  `atomicdb.css` hides the columns by position (state 3,
-/// pn / dn 5, depth 6); depth is now the 7th, so it is hidden by class here
-/// (`.depthcol`), and atomicdb.css's 6th-column rule only ever hits the
-/// entropy cell, which these rules show again when it is chosen.
-pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(5){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
+/// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
+/// hidden by class here (`.depthcol`).
+pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
 
 /// The entropy column header's note (as the other columns' notes).
 pub const EST_PROOF_NOTE: &str = "Entropy, shown as log10 of the estimated number of positions in the finished proof of the win from here (6.00 = a million positions): the minimum over every White move that has a value, summed over Black's replies (every legal one); \u{221e} when there is no winning estimate. A move nobody has explored yet counts at the estimate from its own eval (40 - 3.6 ln e + 0.25 n bits at +e cp with n pieces, 0 from +9900; \u{221e} at or below 0); a Black reply nobody has searched yet uses the last line of its parent's MultiPV analysis (else its parent's eval). A position whose moves have no value yet is priced from its own eval. A value in italics with a ~ comes from an eval rather than from the moves below. Queued moves don't change it.";
@@ -90,12 +88,19 @@ pub fn row_wdl(r: &ChildRow, win: Status) -> Option<Wdl> {
     }
 }
 
-/// The classes of the move table: the state column goes when no row has a
-/// state (Max, 28-Dec-2026).
-fn table_class(rows: &[ChildRow], off_tree: bool) -> &'static str {
-    let no_state =
-        !off_tree && rows.iter().all(|r| r.status == Status::Unknown && !r.unexplored && r.pending.is_none() && r.claim_mark.is_none());
-    if no_state { "table-scroll movecols no-state" } else { "table-scroll movecols" }
+/// What a solved move says in the place of an eval, "White wins M12" (Max,
+/// 28-Dec-2026), and how it was solved for the tooltip.
+fn solved_words(r: &ChildRow) -> (String, String) {
+    let length = r.mate_plies.filter(|_| r.status != Status::Draw).map(|p| format!(" {}", mate_str(p, true)));
+    let closure = r.closure.as_deref();
+    let mut title = format!("solved: {}", closure_words(closure.unwrap_or_default()));
+    if length.is_none() && r.status != Status::Draw {
+        title = format!("{title}; {}", undistanced_str(closure == Some("TB"), true).1);
+    }
+    if let Some(tip) = trust_tip(closure, r.trust.as_deref()) {
+        title = format!("{title}. {tip}");
+    }
+    (format!("{}{}", result_words(r.status.v1()), length.unwrap_or_default()), title)
 }
 
 /// The eval of the best open move of the table, for the side to move.
@@ -194,29 +199,15 @@ fn eval_cell(
     child_play: &str,
     limit: Option<&crate::read::Limit>,
     best: Option<i32>,
+    marks: AnyView,
 ) -> impl IntoView + use<> {
-    let win_here = r.status == win;
-    // midbored, 16-Dec-2026: a proven result carries its label from White's
-    // side too (`data-white`), so the Pawns setting turns it like the cp.
-    let white_wins = r.status == Status::WhiteWin;
-    let mate_plies = r.mate_plies.filter(|_| r.status.is_closed() && r.status != Status::Draw);
-    let mate = mate_plies.map(|p| mate_str(p, win_here));
-    let mate_white = mate_plies.map(|p| mate_str(p, white_wins));
     let wdl = row_wdl(r, win).map(|w| wdl_view(w, stm, best_bar(r, win, best)));
-    let tb = r.closure.as_deref() == Some("TB");
-    let undistanced = (mate.is_none() && r.status.is_closed() && r.status != Status::Draw).then(|| undistanced_str(tb, win_here));
-    let value = match (&mate, r.score) {
-        (Some(m), _) => {
-            let w = mate_white.clone().unwrap_or_default();
-            view! { <strong class="ev-proven" data-orig=m.clone() data-white=w>{m.clone()}</strong> }.into_any()
+    let value = match (r.status.is_closed(), r.score) {
+        (true, _) => {
+            let (words, title) = solved_words(r);
+            view! { <strong class="ev-proven" title=title>{words}</strong> }.into_any()
         }
-        (None, _) if undistanced.is_some() => {
-            let (label, title) = undistanced.clone().unwrap_or_default();
-            let w = undistanced_str(tb, white_wins).0;
-            let orig = label.clone();
-            view! { <strong class="ev-proven" title=title data-orig=orig data-white=w>{label}</strong> }.into_any()
-        }
-        (None, Some(s)) => {
+        (false, Some(s)) => {
             let ev = view! { <span class="ev" data-cp=s.to_string() data-stm=stm data-orig=s.to_string()>{s.to_string()}</span> };
             match &r.claim {
                 Some(c) => {
@@ -226,9 +217,9 @@ fn eval_cell(
                 None => ev.into_any(),
             }
         }
-        (None, None) => no_eval(&r.uci, limit, stm, "not analysed"),
+        (false, None) => no_eval(&r.uci, limit, stm, "not analysed"),
     };
-    let has_value = mate.is_some() || undistanced.is_some() || r.score.is_some();
+    let has_value = r.status.is_closed() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
         let class = if b.light { "backed-mark light" } else { "backed-mark" };
         let label = format!("{} {}", if b.light { "walked" } else { "backed" }, b.plies);
@@ -244,7 +235,7 @@ fn eval_cell(
         view! { <span class="backed-mark light leftover-mark" title=leftover_title(h)>"leftover"</span> }
     });
     let line_chip = has_value.then(|| line_chip(r)).flatten();
-    view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{wdl}</td> }
+    view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{marks}{wdl}</td> }
 }
 
 /// A search that ended below this many nodes says little of the moves it did
@@ -390,16 +381,6 @@ fn tree_row(
     child_route.push(r.uci.clone());
     let child_play = play_param(&child_route);
     let url = format!("/atomicdb/explore/{}/?play={}", r.key, child_play);
-    let state = match (r.status, r.closure.clone()) {
-        // An open move says nothing here (Max, 28-Dec-2026), unless no
-        // engine has looked at it.
-        (Status::Unknown, _) => r.unexplored.then(|| view! { <span class="dim">"unexplored"</span> }).into_any(),
-        (s, c) => {
-            let tip = trust_tip(c.as_deref(), r.trust.as_deref());
-            let shown = closure_text(c.as_deref(), r.trust.as_deref());
-            view! { {s.v1()}" "<span class="dim" title=tip>{shown}</span> }.into_any()
-        }
-    };
     let pending = r.pending.clone().map(|p| {
         let style = (p.label == "queued").then_some("border-style:dashed");
         view! { " "<span class="backed-mark pending-mark" data-pending=p.label.clone() title=p.tip style=style>{p.label.clone()}</span> }
@@ -438,12 +419,13 @@ fn tree_row(
     let score_attr = r.score.map(|s| s.to_string());
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
-        None => ("-".to_string(), None),
+        None => ("-".to_string(), r.unexplored.then(|| "no engine has searched this position itself yet".to_string())),
     };
     let enters = r.enters_opening.clone();
     let link_title = enters.as_ref().map(|o| format!("Enters {o}"));
     let san_title = (r.san != r.uci).then(|| r.uci.clone());
-    let eval = eval_cell(&r, win, stm, &child_play, limit, best);
+    let marks = view! { {pending}{claim_mark} }.into_any();
+    let eval = eval_cell(&r, win, stm, &child_play, limit, best, marks);
     // v1: a move back onto the route keeps its row but no link (`blocked`).
     let move_link = if r.blocked {
         view! { <strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong> }.into_any()
@@ -457,7 +439,6 @@ fn tree_row(
                 {move_link}
                 {enters.map(|o| view! { " "<span class="opening-enters">{o}</span> })}
             </td>
-            <td>{state}{pending}{claim_mark}</td>
             {eval}
             <td class="dim proofnums">{proof}</td>
             <td class=est_class style=est_style title=est_title>{est}</td>
@@ -478,12 +459,11 @@ fn offtree_row(
     let san_title = (m.san != m.uci).then(|| m.uci.clone());
     // A reply not in the tree counts as unanalysed (v1 `data-unanalysed`).
     let chip = chip_cell("cold", ticks, Some((m.uci.as_str(), m.san.as_str(), true)));
-    let eval = no_eval(&m.uci, limit, stm, "-");
+    let eval = no_eval(&m.uci, limit, stm, "not in tree");
     view! {
         <tr>
             {chip}
             <td><a href=url><strong data-uci=m.uci.clone() title=san_title>{m.san}</strong></a></td>
-            <td><span class="dim">"not in tree"</span></td>
             <td>{eval}</td>
             <td class="dim proofnums"></td>
             <td class="dim estproof estcol"></td>
@@ -1143,10 +1123,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     // bmanbj: "sort by entropy" from the side to move: the attacker wants
     // the cheapest proof first, the defender the hardest (no estimate first).
     let entropy_sort = if e.entropy_attacker == Some(false) { "desc" } else { "asc" };
-    let table_class = table_class(&e.rows, !offtree.is_empty());
     let best = best_open(&e.rows);
     let rows_view = if terminal {
-        view! { <tr><td colspan="7" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
+        view! { <tr><td colspan="6" class="dim">"Terminal position: the game ended here."</td></tr> }.into_any()
     } else {
         let tree = e
             .rows
@@ -1228,13 +1207,12 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     <div class="cq" data-conquest=p.key.clone() data-play=map_play></div>
                 })}
-                <div class=table_class>
+                <div class="table-scroll movecols">
                     <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
                         <tbody>
                             <tr>
                                 <th style=(ticks == Ticks::Open).then_some("min-width:3rem;box-sizing:content-box")></th>
                                 <th>"move"</th>
-                                {col_head("state", "state", None)}
                                 {col_head("eval", "eval", None)}
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
                                 {col_head_class("entropy", "estproof", Some(EST_PROOF_NOTE), Some("estcol"))}
@@ -1366,16 +1344,15 @@ mod row_chip_tests {
             closure: Some("MATE_PV".into()),
             ..Default::default()
         };
-        // Black to move and Black wins: M3 for the side to move, -M3 for White.
-        let html = tree_row(r.clone(), Status::BlackWin, "b", &[], Ticks::None, None, None).to_html();
-        assert!(html.contains("data-orig=\"M3\" data-white=\"-M3\" class=\"ev-proven\">M3</strong>"), "{html}");
-        // White to move and Black wins: both read -M3.
-        let html = tree_row(r.clone(), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html();
-        assert!(html.contains("data-orig=\"-M3\" data-white=\"-M3\" class=\"ev-proven\">-M3</strong>"), "{html}");
-        // Black to move, a tablebase win for White without a distance.
+        // The same words with either side to move.
+        for (win, stm) in [(Status::BlackWin, "b"), (Status::WhiteWin, "w")] {
+            let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None).to_html();
+            assert!(html.contains("class=\"ev-proven\">Black wins M3</strong>"), "{html}");
+        }
+        // A tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
         let html = tree_row(tb, Status::BlackWin, "b", &[], Ticks::None, None, None).to_html();
-        assert!(html.contains("data-orig=\"-TB win\" data-white=\"TB win\"") && html.contains(">-TB win</strong>"), "{html}");
+        assert!(html.contains("class=\"ev-proven\">White wins</strong>"), "{html}");
     }
 }
 
@@ -1571,16 +1548,16 @@ mod lost_to_move_tests {
         assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
     }
 
-    /// Max, 28-Dec-2026: no empty state column.
+    /// Max, 28-Dec-2026: no state column, "White wins M12" in the place of
+    /// the eval.
     #[test]
-    fn the_move_table_drops_what_says_nothing() {
-        let row = |cp: i32| ChildRow { score: Some(cp), ..Default::default() };
-        let open = [row(1900), row(1500), row(1100)];
-        assert_eq!(table_class(&open, false), "table-scroll movecols no-state");
-        assert_eq!(table_class(&open, true), "table-scroll movecols", "a move out of the tree has a state");
-        let solved = ChildRow { status: Status::WhiteWin, ..row(1900) };
-        assert_eq!(table_class(&[solved, row(300)], false), "table-scroll movecols");
-        assert_eq!(table_class(&[ChildRow { unexplored: true, ..row(700) }, row(300)], false), "table-scroll movecols");
+    fn a_solved_move_says_who_wins_where_the_eval_is() {
+        let row = |status, mate_plies, closure: &str| ChildRow { status, mate_plies, closure: Some(closure.into()), ..Default::default() };
+        assert_eq!(solved_words(&row(Status::WhiteWin, Some(23), "MATE_PV")), ("White wins M12".into(), "solved: mate found".into()));
+        let (words, title) = solved_words(&row(Status::BlackWin, None, "TB"));
+        assert_eq!(words, "Black wins");
+        assert!(title.starts_with("solved: tablebase; proven by the 6-piece tablebases"), "{title}");
+        assert_eq!(solved_words(&row(Status::Draw, Some(4), "MINIMAX")), ("Draw".into(), "solved: from its moves".into()));
     }
 
     /// Max, 29-Dec-2026: +11 and +19 have full win bars both; against the
@@ -1806,30 +1783,23 @@ mod lost_to_move_tests {
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
         assert!(html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} MATE_PV</span>"), "{html}");
-        // The move row's state cell.
-        let row = |closure: &str, trust: &str| ChildRow {
-            uci: "a1a8".into(),
-            san: "Ra8".into(),
-            key: "k".into(),
-            status: Status::WhiteWin,
-            closure: Some(closure.into()),
-            trust: Some(trust.into()),
-            ..Default::default()
+        // The move row says it in the tooltip of the result.
+        let title = |closure: &str, trust: Option<&str>| {
+            let row = ChildRow {
+                status: Status::WhiteWin,
+                mate_plies: Some(3),
+                closure: Some(closure.into()),
+                trust: trust.map(Into::into),
+                ..Default::default()
+            };
+            solved_words(&row).1
         };
-        for (t, word, tip) in [("ENGINE", "MINIMAX", ENGINE_TIP), ("ANDOR", "ANDOR", ANDOR_TIP)] {
-            let html = tree_row(row("MINIMAX", t), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html().replace("<!>", "");
-            let want = format!("WHITE_WIN <span title=\"{tip}\" class=\"dim\">{word}</span>");
-            assert!(html.contains(&want), "{want} in {html}");
-        }
-        for c in ["MATE_PV", "TB", "TERMINAL"] {
-            let html = tree_row(row(c, "ENGINE"), Status::WhiteWin, "w", &[], Ticks::None, None, None).to_html().replace("<!>", "");
-            assert!(html.contains(&format!("<span class=\"dim\">{c}</span>")), "{html}");
-        }
-        // No label known (an older record): the closure alone, no tooltip.
-        let html = tree_row(ChildRow { trust: None, ..row("MINIMAX", "") }, Status::WhiteWin, "w", &[], Ticks::None, None, None)
-            .to_html()
-            .replace("<!>", "");
-        assert!(html.contains("<span class=\"dim\">MINIMAX</span>"), "{html}");
+        assert_eq!(title("MINIMAX", Some("ENGINE")), format!("solved: from its moves. {ENGINE_TIP}"));
+        assert_eq!(title("MINIMAX", Some("ANDOR")), format!("solved: from its moves. {ANDOR_TIP}"));
+        assert_eq!(title("MATE_PV", Some("ENGINE")), "solved: mate found");
+        assert_eq!(title("SOLVE", Some("ENGINE")), "solved: proof");
+        // No label known (an older record).
+        assert_eq!(title("MINIMAX", None), "solved: from its moves");
         // The page without JavaScript names it the same way.
         assert_eq!(closure_text(Some("MINIMAX"), Some("ENGINE")), "MINIMAX");
         assert_eq!(closure_text(Some("MINIMAX"), Some("ANDOR")), "ANDOR");
