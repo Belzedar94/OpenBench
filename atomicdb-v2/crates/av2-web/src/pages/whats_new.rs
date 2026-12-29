@@ -97,7 +97,7 @@ const CHANGES: [Change; 27] = [
 ];
 
 /// Names the newest change: a browser that has not opened the page since
-/// shows a dot next to "Browse" (`shell.rs`).
+/// shows a dot next to "More" (`shell.rs`).
 pub fn newest() -> String {
     format!("{}-{}", CHANGES[0].day, CHANGES[0].picture)
 }

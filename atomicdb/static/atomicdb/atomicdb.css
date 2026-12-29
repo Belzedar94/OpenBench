@@ -424,7 +424,7 @@ header nav .nav-search {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 9rem;
+  flex: 1 1 7rem;
   max-width: 17rem;
   margin: 0;
 }
@@ -494,16 +494,16 @@ header nav a.nav-ext {
 
 /* Between a phone and a wide window the bar keeps one row: the links out
    show their icon only. */
-@media (min-width: 561px) and (max-width: 1360px) {
+@media (min-width: 561px) and (max-width: 1260px) {
   header nav a.nav-ext:not(.nav-worker) { font-size: 0; }
 }
-@media (min-width: 561px) and (max-width: 1160px) {
+@media (min-width: 561px) and (max-width: 1100px) {
   header nav a.nav-worker { font-size: 0; }
   header nav .nav-search { flex-basis: 6rem; }
 }
 @media (min-width: 561px) and (max-width: 1020px) {
   header nav a.nav-ext { font-size: 0; }
-  header nav .nav-search { flex-basis: 6rem; }
+  header nav .nav-search { flex-basis: 4rem; }
   header nav { column-gap: .8rem; }
 }
 

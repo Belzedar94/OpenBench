@@ -248,8 +248,7 @@ const HEADER_START: &str = r##"<header>
     <span class="navgroup">
     <a href="/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/">Analyze</a>
     <a href="/atomicdb/queue/">Queue</a>
-    <details class="nav-menu" id="nav-browse" name="nav-menu" data-newest="{{newest}}"><summary>Browse</summary><div class="nav-menu-list">
-    <a class="nav-new" href="/atomicdb/new/">What's new</a>
+    <details class="nav-menu" name="nav-menu"><summary>Browse</summary><div class="nav-menu-list">
     <a href="/atomicdb/roots/">Openings</a>
     <a href="/atomicdb/map/">Map</a>
     <a href="/atomicdb/milestones/">Milestones</a>
@@ -259,8 +258,11 @@ const HEADER_START: &str = r##"<header>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
     </div></details>
     <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
+    <details class="nav-menu" id="nav-more" name="nav-menu" data-newest="{{newest}}"><summary>More</summary><div class="nav-menu-list">
+    <a class="nav-new" href="/atomicdb/new/">What's new</a>
     <a href="/atomicdb/fun/" title="Atomic chess games to play in the browser">Fun</a>
     <a href="/index/">OpenBench</a>
+    </div></details>
 "##;
 
 /// The rest of the header after the approvers' moderation link's line.
@@ -492,13 +494,13 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") closeMenus(null);
   });
-  // A dot next to "Browse" until this browser has opened "What's new" (Max,
+  // A dot next to "More" until this browser has opened "What's new" (Max,
   // 29-Dec-2026).
-  var browse = document.getElementById("nav-browse");
-  if (browse) {
+  var more = document.getElementById("nav-more");
+  if (more) {
     try {
-      if (location.pathname === "/atomicdb/new/") window.localStorage.setItem("atomicdb-new-seen", browse.dataset.newest);
-      browse.classList.toggle("has-new", window.localStorage.getItem("atomicdb-new-seen") !== browse.dataset.newest);
+      if (location.pathname === "/atomicdb/new/") window.localStorage.setItem("atomicdb-new-seen", more.dataset.newest);
+      more.classList.toggle("has-new", window.localStorage.getItem("atomicdb-new-seen") !== more.dataset.newest);
     } catch (e) { /* no storage: no dot */ }
   }
   window.atomicdbEval = function (mode) {
@@ -1012,11 +1014,13 @@ mod tests {
         let r = document(&meta, &Assets::default(), "", "");
         let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
         assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
-        assert!(anon.contains(">OpenBench</a>\n    \n    </span>"), "nothing after the links");
+        assert!(anon.contains(">OpenBench</a>\n    </div></details>\n    \n    </span>"), "nothing after the menu");
         let approver = Identity { suggestions_pending: Some(3), ..Identity::anonymous("/atomicdb/") };
         let page = r.with_identity(&approver);
         assert!(
-            page.contains(">OpenBench</a>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    </span>"),
+            page.contains(
+                ">OpenBench</a>\n    </div></details>\n    <a href=\"/atomicdb/suggestions/\"\n      >Suggestions (3)</a>\n    </span>"
+            ),
             "in sight, not in a menu"
         );
         let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
@@ -1035,11 +1039,11 @@ mod tests {
         assert!(page.ends_with("</html>\n"));
     }
 
-    /// The top bar (math_god, 27-Dec-2026): one menu, everything else in
-    /// sight.  Analyze is the explorer on the start position (torom,
-    /// 1-Dec-2026).
+    /// The top bar (math_god, 29-Dec-2026): the docs and "Run a worker" in
+    /// sight, two menus.  Analyze is the explorer on the start position
+    /// (torom, 1-Dec-2026).
     #[test]
-    fn the_top_bar_has_one_menu_and_the_rest_in_sight() {
+    fn the_top_bar_shows_the_worker_link_and_two_menus() {
         let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
         let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
         let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
@@ -1057,8 +1061,6 @@ mod tests {
                 START_EXPLORE_URL,
                 "/atomicdb/queue/",
                 "/atomicdb/docs/",
-                "/atomicdb/fun/",
-                "/index/",
                 "/atomicdb/docs/contributing/",
                 "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
                 "https://discord.gg/YK4wZ3Xtpv",
@@ -1066,15 +1068,17 @@ mod tests {
         );
         assert_eq!(
             menus,
-            [[
-                "/atomicdb/new/",
-                "/atomicdb/roots/",
-                "/atomicdb/map/",
-                "/atomicdb/milestones/",
-                "/atomicdb/endgames/",
-                "/atomicdb/campaigns/",
-                "/atomicdb/contributors/"
-            ]]
+            [
+                vec![
+                    "/atomicdb/roots/",
+                    "/atomicdb/map/",
+                    "/atomicdb/milestones/",
+                    "/atomicdb/endgames/",
+                    "/atomicdb/campaigns/",
+                    "/atomicdb/contributors/"
+                ],
+                vec!["/atomicdb/new/", "/atomicdb/fun/", "/index/"],
+            ]
         );
         assert!(nav.contains(">Docs</a>") && nav.contains("name=\"q\""), "{nav}");
         assert!(nav.contains(&format!("data-newest=\"{}\"", super::super::whats_new::newest())), "{nav}");
