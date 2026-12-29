@@ -162,7 +162,7 @@ class QuickLookTests(SimpleTestCase):
     PERFT = 'a7a6: 1\nb7b6: 1\nc7c6: 1\nd7d6: 1\n\nNodes searched: 4\n\n'
 
     def look(self, body, **kwargs):
-        engine = _engine(kwargs.pop('known', '') + 'readyok\n' + body)
+        engine = _engine(body)
         engine._stop_requested = False
         engine.last_nodes, engine.trail, engine._budget = 5, ['kept'], 7
         out = engine.look(self.FEN, 10_000, **kwargs)
@@ -175,16 +175,19 @@ class QuickLookTests(SimpleTestCase):
             self.PERFT
             + _info(5, 1, ('mate', 2), 900, 'e2e4 e7e5 d1h5') + 'bestmove e2e4\n'
             + _info(5, 1, ('mate', 3), 900, 'e2e4') + 'bestmove e2e4\n'
-            + _info(9, 1, ('cp', 700), 10_000, 'e2e4') + 'bestmove e2e4\n',
+            + _info(9, 1, ('mate', 3), 90_000, 'e2e4') + 'bestmove e2e4\n'
+            + _info(9, 1, ('mate', 3), 90_000, 'e2e4') + 'bestmove e2e4\n'
+            + _info(9, 1, ('cp', 300), 10_000, 'e2e4') + 'bestmove e2e4\n',
             skip={'d7d6'})
         self.assertEqual(looked, 3)
-        # The second mate is cut short: nobody could check it.
+        # The second mate stays cut short, also with more nodes: nobody
+        # could check it.
         self.assertEqual(found, [{
             'move': 'a7a6', 'pv': ['a7a6', 'e2e4', 'e7e5', 'd1h5'],
             'mate': 2, 'eval_cp': 9_998, 'raw': '', 'look': True}])
         # The evals of all three are kept, for measurements.
         self.assertEqual(engine.look_evals, [
-            ['a7a6', 'mate', 2], ['b7b6', 'mate', 3], ['c7c6', 'cp', 700]])
+            ['a7a6', 'mate', 2], ['b7b6', 'mate', 3], ['c7c6', 'cp', 300]])
         self.assertIn(f'position fen {self.FEN} moves c7c6', engine.p.sent())
         self.assertNotIn(f'position fen {self.FEN} moves d7d6',
                          engine.p.sent())
@@ -197,32 +200,40 @@ class QuickLookTests(SimpleTestCase):
         self.assertEqual((looked, found[0]['mate'], found[0]['eval_cp']),
                          (1, -2, -9_998))
 
-    def test_a_mate_the_hash_knows_gets_a_longer_look(self):
-        cp = _info(9, 1, ('cp', 3_000), 10_000, 'e2e4') + 'bestmove e2e4\n'
+    def test_a_reply_that_looks_lost_gets_more_nodes(self):
+        def cp(value):
+            return (_info(9, 1, ('cp', value), 10_000, 'e2e4')
+                    + 'bestmove e2e4\n')
         mate = (_info(9, 1, ('mate', 2), 90_000, 'e2e4 e7e5 d1h5')
                 + 'bestmove e2e4\n')
         engine, (looked, found) = self.look(
-            cp + mate + cp + cp + cp, moves=['a7a6', 'b7b6', 'c7c6'],
-            known='hashmates a7a6:3 c7c6:9\n')
-        # b7b6 is not known: one look.  c7c6 shows no mate the second time.
-        self.assertEqual((looked, [f['move'] for f in found]), (3, ['a7a6']))
+            cp(400) + mate              # a mate in the second look
+            + cp(399)                   # not lost enough for one
+            + cp(400) + cp(499)         # nor for the third
+            + cp(900) + cp(500) + mate,
+            moves=['a7a6', 'b7b6', 'c7c6', 'd7d6'])
+        self.assertEqual((looked, [f['move'] for f in found]),
+                         (4, ['a7a6', 'd7d6']))
+        # The evals are those of the quick look.
         self.assertEqual(engine.look_evals, [
-            ['a7a6', 'mate', 2], ['b7b6', 'cp', 3_000], ['c7c6', 'cp', 3_000]])
-        long = f'go nodes {worker.KNOWN_MATE_NODES} mate 250'
-        self.assertEqual([line for line in engine.p.sent()
-                          if line.startswith('go ')],
-                         ['go nodes 10000 mate 250', long,
-                          'go nodes 10000 mate 250',
-                          'go nodes 10000 mate 250', long])
+            ['a7a6', 'cp', 400], ['b7b6', 'cp', 399], ['c7c6', 'cp', 400],
+            ['d7d6', 'cp', 900]])
+        self.assertEqual(
+            [int(line.split()[2]) for line in engine.p.sent()
+             if line.startswith('go nodes')],
+            [10_000, 100_000, 10_000, 10_000, 100_000,
+             10_000, 100_000, 1_000_000])
 
-    def test_an_engine_without_the_command_changes_nothing(self):
-        _, (looked, found) = self.look(
-            _info(9, 1, ('cp', 3_000), 10_000, 'e2e4') + 'bestmove e2e4\n',
-            moves=['a7a6'], known="Unknown command: 'hashmates'.\n")
-        self.assertEqual((looked, found), (1, []))
+    def test_a_reply_of_white_gets_the_quick_look_only(self):
+        engine = _engine(_info(9, 1, ('cp', -900), 10_000, 'e7e5')
+                         + 'bestmove e7e5\n')
+        engine._stop_requested = False
+        engine.last_nodes, engine.trail, engine._budget = 5, [], 0
+        self.assertEqual(engine.look(START_FEN, 10_000, moves=['a2a3']),
+                         (1, []))
 
     def test_a_stop_ends_it(self):
-        engine = _engine('readyok\n')
+        engine = _engine('')
         engine._stop_requested = True
         engine.trail, engine._budget = [], 0
         self.assertEqual(engine.look(self.FEN, 10_000, moves=['a7a6']),

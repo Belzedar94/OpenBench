@@ -77,7 +77,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122901
+ATOMICDB_WORKER_BUILD = 2026122902
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1601,10 +1601,11 @@ def _exit_now(code, exit_process=os._exit):
 # against 128M spent, audit of 11-Nov-2026, section 2.7).
 MATE_STOP_MOVES = 250
 
-# Nodes, at most, for a reply that the hash knows to be a mate and whose moves
-# the quick look did not find (Max, 29-Dec-2026): the server closes it only with
-# the moves.  About 0.2M on average, and one such reply in every five searches.
-KNOWN_MATE_NODES = 1_000_000
+# After the quick look, more nodes for Black's replies that look lost (Max,
+# 29-Dec-2026): so many nodes when the look before it gave White at least so
+# many centipawns, or a mate without all its moves.  On 226 searches of that day
+# this closed 1.25 replies more a search, for 3.8M nodes a search.
+SECOND_LOOKS = ((100_000, 400), (1_000_000, 500))
 
 
 def improve_search(task):
@@ -1907,69 +1908,55 @@ class Engine:
             elif line.startswith('Nodes searched'):
                 return moves
 
-    def hash_mates(self, fen):
-        """The replies to ``fen`` that the table knows to be a mate for the
-        side to move after them.  None from an engine without the command."""
-        self._send(f'position fen {fen}')
-        self._send('hashmates')
-        self._send('isready')
-        known = set()
-        while True:
-            line = self.p.stdout.readline()
-            if not line:
-                raise self._died('while listing the mates of the hash')
-            if line.startswith('hashmates'):
-                known = {word.partition(':')[0] for word in line.split()[1:]}
-            elif line.startswith('readyok'):
-                return known
-
     def look(self, fen, nodes, skip=(), moves=None):
         """A quick look at the replies the search did not list: ``nodes``
         each, after a search of ``fen``.  Returns ``(looked, lines)``, one
         line for each reply that is a mate and whose moves run to the end of
         the game, so that the server can check it.  The table stays warm: a
         line that does not check is worth nothing, so nothing depends on it.
-        A reply that the table knows to be a mate gets up to
-        ``KNOWN_MATE_NODES`` when the quick look does not show its moves.
+        Black's replies that look lost get more nodes (``SECOND_LOOKS``).
 
         What ``analyse`` left (``last_nodes``, ``trail``) stays as it is.
         ``look_evals`` keeps ``[move, 'cp' or 'mate', value]`` of every reply
-        looked at, from White's side: for measurements, never a result."""
+        looked at with ``nodes``, from White's side: for measurements, never
+        a result."""
         kept = self.last_nodes, self.trail, self._budget
         looked, found = 0, []
         self.look_evals = []
         try:
             self._budget = 0            # no trail of a look
-            known = self.hash_mates(fen)
             self._send('setoption name MultiPV value 1')
             for move in moves or self.legal_moves(fen):
                 if move in skip:
                     continue
-                line = None
-                for budget in (nodes, KNOWN_MATE_NODES):
+                white = fen.split()[1] == 'w'
+                line, whole = None, False
+                for budget, least in ((nodes, None), *SECOND_LOOKS):
+                    if least is not None and (
+                            whole or white or line is None
+                            or line['eval_cp'] < least):
+                        break
                     self._send(f'position fen {fen} moves {move}')
                     lines = self._go(
-                        f'go nodes {budget} mate {MATE_STOP_MOVES}',
-                        fen.split()[1] != 'w')
-                    line = lines[0] if lines else None
-                    if (self._stop_requested or move not in known
-                            or line is not None and line['mate']):
+                        f'go nodes {budget} mate {MATE_STOP_MOVES}', not white)
+                    if self._stop_requested:
                         break
+                    line = lines[0] if lines else None
+                    if line is not None and least is None:
+                        self.look_evals.append(
+                            [move, 'mate', line['mate']] if line['mate']
+                            else [move, 'cp', line['eval_cp']])
+                    # Moves to the mate of the side that wins, counted from
+                    # ``fen``; the last ply is the winner's.
+                    whole = bool(line and line['mate']) and (
+                        1 + len(line['pv']) == 2 * abs(line['mate'])
+                        + ((line['mate'] > 0) == white))
                 if self._stop_requested:
                     break
                 looked += 1
-                if line is not None:
-                    self.look_evals.append(
-                        [move, 'mate', line['mate']] if line['mate']
-                        else [move, 'cp', line['eval_cp']])
-                if line is None or not line['mate']:
+                if not whole:
                     continue
                 pv = [move] + line['pv']
-                # Moves to the mate of the side that wins, counted from
-                # ``fen``; the last ply is the winner's.
-                wins = (line['mate'] > 0) == (fen.split()[1] == 'w')
-                if len(pv) != 2 * abs(line['mate']) + (1 if wins else 0):
-                    continue
                 mate = (len(pv) + 1) // 2
                 sign = 1 if line['mate'] > 0 else -1
                 found.append({'move': move, 'pv': pv, 'mate': sign * mate,
