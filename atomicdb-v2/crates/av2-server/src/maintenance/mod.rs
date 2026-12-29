@@ -11,6 +11,7 @@
 //! | (v2 only) the positions of the accepted provari proofs (jean, 23-Dec-2026) | every minute | [`proof_positions`], off with `AV2_PROOF_POSITIONS=0` |
 //! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
 //! | (v2 only) the mate lengths of the positions the tables closed before the length tables (jean, 27-Dec-2026) | once, by hand | [`table_lengths`], `POST /admin/table-lengths` |
+//! | (v2 only) the open positions of our own tables of endings (Max, 29-Dec-2026) | by hand | [`own_tables`], `POST /admin/own-tables` |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
 //! expensive reading (checks, candidate scans, the mate prover) happens on
@@ -32,6 +33,7 @@
 
 pub mod backlog;
 pub mod own_mate;
+pub mod own_tables;
 pub mod proof_positions;
 pub mod reachable;
 pub mod recascade;
@@ -91,6 +93,8 @@ pub enum MaintInput {
     ProofRows { now: Ms, part: proof_positions::Part },
     /// The mate lengths of positions the tables closed ([`table_lengths`]).
     TableLengths { now: Ms, rows: Vec<(PosId, u16)> },
+    /// Open positions that our own tables decide ([`own_tables`]).
+    OwnTables { now: Ms, rows: Vec<(PosId, av2_prepare::tb::PreparedTb)> },
 }
 
 impl MaintInput {
@@ -106,7 +110,8 @@ impl MaintInput {
             | MaintInput::Record { now, .. }
             | MaintInput::OwnMate { now, .. }
             | MaintInput::ProofRows { now, .. }
-            | MaintInput::TableLengths { now, .. } => *now,
+            | MaintInput::TableLengths { now, .. }
+            | MaintInput::OwnTables { now, .. } => *now,
         }
     }
 }
@@ -133,6 +138,8 @@ pub enum MaintOutput {
     ProofRows(av2_closure::proof_rows::RowsOut),
     /// How many positions got a new length.
     TableLengths(u64),
+    /// How many positions our own tables closed.
+    OwnTables(u64),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -292,6 +299,17 @@ impl PipelineRules {
                 let mut out = av2_closure::Out::default();
                 let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| av2_closure::tb::write_lengths(g, env, &rows))?;
                 Ok(MaintOutput::TableLengths(k))
+            }
+            MaintInput::OwnTables { now, rows } => {
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    let mut k = 0;
+                    for (pos, p) in rows.iter().filter(|r| r.0.0 < n) {
+                        k += u64::from(av2_closure::tb::apply_prepared_tb(g, env, out, *pos, p)?.is_some());
+                    }
+                    Ok(k)
+                })?;
+                Ok(MaintOutput::OwnTables(k))
             }
         }
     }

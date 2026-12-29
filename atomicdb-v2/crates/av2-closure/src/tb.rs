@@ -6,7 +6,7 @@
 use crate::{Out, Result, emit_closure};
 use av2_model::record::NO_SLACK;
 use av2_model::{Closure, GraphRead, GraphWrite, Key, PosId, Status};
-use av2_prepare::tb::{PreparedTb, ServerTables};
+use av2_prepare::tb::{OWN_MEN, PreparedTb, ServerTables};
 use av2_rules::climb::{ClimbEnv, ClimbReport, climb};
 use av2_rules::effects::ClosureSource;
 use av2_rules::exact::slack_from_dtz;
@@ -31,7 +31,7 @@ pub fn apply_prepared_tb(
         return Ok(None);
     }
     let mut c = g.core(pos);
-    if !c.is_open() || fen != prepared.fen || !av2_chess::tb_applicable(&fen, 6) {
+    if !c.is_open() || fen != prepared.fen || !av2_chess::tb_applicable(&fen, if prepared.own { OWN_MEN } else { 6 }) {
         return Ok(None);
     }
     let stm_white = fen.split_whitespace().nth(1) == Some("w");
@@ -43,16 +43,15 @@ pub fn apply_prepared_tb(
     }
     g.put_core(pos, c)?;
     let slack = if c.clock_slack == NO_SLACK { Value::Null } else { Value::from(c.clock_slack) };
-    emit_closure(
-        g,
-        env,
-        pos,
-        vec![
-            ("dtz".into(), prepared.dtz.map(Value::from).unwrap_or(Value::Null)),
-            ("dtz_verified".into(), Value::Bool(prepared.dtz_verified)),
-            ("clock_slack".into(), slack),
-        ],
-    );
+    let mut extra = vec![
+        ("dtz".into(), prepared.dtz.map(Value::from).unwrap_or(Value::Null)),
+        ("dtz_verified".into(), Value::Bool(prepared.dtz_verified)),
+        ("clock_slack".into(), slack),
+    ];
+    if prepared.own {
+        extra.push(("own_tables".into(), Value::Bool(true)));
+    }
+    emit_closure(g, env, pos, extra);
     Ok(Some(climb(g, &[pos], &[pos], env)?))
 }
 
@@ -123,7 +122,7 @@ pub fn plan_tb_sweep(
             continue;
         }
         let Some(fen) = g.fen(t.pos) else { continue };
-        if !av2_chess::tb_applicable(&fen, tables.server_max_men) {
+        if !tables.covers(&fen) {
             continue;
         }
         order.push(t.pos);
