@@ -718,6 +718,10 @@ impl StoreSite {
             let held_moves = edges.iter().filter_map(|e| Some((e.mv.to_uci(), held_at(v, e.child)?))).collect();
             let mut ps = Vec::new();
             v.parents(id, &mut ps);
+            // One entry a move: a pawn that captures on the last row leads
+            // here by four moves of one position (celierra, 29-Dec-2026).
+            let mut seen = std::collections::BTreeSet::new();
+            ps.retain(|p| seen.insert(*p));
             let mut parents = Vec::new();
             for p in ps.into_iter().take(MAX_PARENTS) {
                 let mut pe = Vec::new();
@@ -2594,6 +2598,32 @@ pub(crate) mod tests {
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None), None).body;
         assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
+        done((site, reader), s, dir);
+    }
+
+    /// celierra, 29-Dec-2026: two moves of one position that end in the same
+    /// one are one way to get there.
+    #[test]
+    fn two_moves_to_one_position_are_one_transposition() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let nf3 = kid(&k, "g1f3");
+        let mut b = s.batch();
+        let mut edges = Vec::new();
+        b.children(root, &mut edges);
+        let other = Move::parse("h2h4").unwrap();
+        edges.iter_mut().find(|e| e.mv == other).unwrap().child = nf3;
+        b.set_children(root, &edges).unwrap();
+        s.commit(b, &[]).unwrap();
+        let ways = reader.read(|v| {
+            let mut ps = Vec::new();
+            v.parents(nf3, &mut ps);
+            ps
+        });
+        assert_eq!(ways, [root, root], "the store keeps one a move");
+        let site = StoreSite::new(s.reader(), None, None);
+        assert_eq!(site.explorer(&key_hex(&reader, nf3), &[]).unwrap().parents.len(), 1);
         done((site, reader), s, dir);
     }
 
