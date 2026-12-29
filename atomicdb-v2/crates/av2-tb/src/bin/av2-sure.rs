@@ -13,6 +13,10 @@
 //!
 //! `av2-sure --shares DIR`: the `.share` files that the site's list of
 //! endings reads.
+//!
+//! With 9 or 10 men (only pawns) the smaller endings a capture leads to are
+//! made first, in `--dir`.  `--ask FILE`: how many positions of a list the
+//! `sure` table wins, without the other table.
 use av2_tb::sure::Sure;
 use av2_tb::{Access, Tablebases};
 use std::collections::BTreeMap;
@@ -39,6 +43,27 @@ fn main() {
     let read = |k: &str| arg(k).map(|f| av2_tb::sure::promotions::known(&std::fs::read_to_string(f).unwrap_or_default()));
     let (known, banned) = (read("--known"), read("--banned"));
     let keep = arg("--keep").map(std::path::PathBuf::from);
+    // What a capture leads to from 9 or 10 men: made and kept like the rest.
+    fn lower(s: &mut Sure, dir: Option<&std::path::Path>, tb: &Tablebases, threads: usize) {
+        for (name, files) in s.after_captures() {
+            let dir = dir.expect("9 men need --dir");
+            let path = dir.join(format!("{name}_{}.{}", files.replace('/', "-"), if s.unknown { "could" } else { "sure" }));
+            if !path.exists() {
+                let t = Instant::now();
+                let mut o = Sure::new(&name, &files).expect("an ending with fewer pawns");
+                (o.unknown, o.any_length, o.depth) = (s.unknown, s.any_length, s.depth);
+                lower(&mut o, Some(dir), tb, threads);
+                o.make(tb, threads);
+                let part = path.with_extension("part");
+                let mut out = std::io::BufWriter::new(std::fs::File::create(&part).expect("the file"));
+                o.write(&mut out).and_then(|()| out.flush()).expect("the table");
+                drop(out);
+                std::fs::rename(part, &path).expect("the table");
+                println!("{} made in {:.0} s", path.display(), t.elapsed().as_secs_f32());
+            }
+            s.lower.push(Sure::open(&name, &files, &path).expect("the table"));
+        }
+    }
     let make = |unknown: bool| {
         let t = Instant::now();
         let again = known.is_some();
@@ -59,6 +84,7 @@ fn main() {
                 println!("{} is not there", path.display());
             }
         }
+        lower(&mut s, dir.as_deref(), &tb, num("--threads", 4));
         s.blind = args.iter().any(|a| a == "--blind");
         if again {
             s.known = known.clone().unwrap_or_default();
@@ -83,6 +109,7 @@ fn main() {
         for (name, files) in with.iter().filter_map(|w| w.split_once(':')) {
             s.read_from(Sure::open(name, files, &file(name, files, false).expect("--dir")).expect("the table"));
         }
+        lower(&mut s, dir.as_deref(), &tb, num("--threads", 4));
         let mut said = BTreeMap::<(&str, bool, &str), u64>::new();
         let mut one = |from: &'static str, fen: &str| {
             let Some((ours, moves)) = s.check(fen, &tb) else { return };
@@ -113,6 +140,11 @@ fn main() {
         return;
     }
     let sure = make(false);
+    if let Some(list) = arg("--ask") {
+        let list = std::fs::read_to_string(list).expect("the positions");
+        let said: Vec<bool> = list.lines().filter_map(|l| sure.ask(l.split(';').next()?)).collect();
+        println!("asked {} won {}", said.len(), said.iter().filter(|x| **x).count());
+    }
     let list = arg("--positions");
     if arg("--only").as_deref() == Some("sure") || list.is_none() && !sure.blind && dir.is_none() {
         return;

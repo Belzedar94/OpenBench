@@ -3,7 +3,8 @@
 //!
 //! An ending is its men and the files of its pawns.  A capture takes at least
 //! two men, so from 7 men it lands in the Syzygy tables of 5, and from 8 in
-//! those of 6, where a table that is not there counts as unknown; a pawn move
+//! those of 6, where a table that is not there counts as unknown; from 9 and
+//! 10 (only pawns) in our own tables of 7 and 8 ([`Sure::lower`]); a pawn move
 //! stays in the ending, nearer to the end; a promotion leaves for an ending
 //! that nobody has.  What a promotion leads to is looked at for a few plies,
 //! and a position that stays unknown counts as [`Sure::unknown`] says: `false`
@@ -21,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 
 pub mod promotions;
 
-const MEN: usize = 8;
+const MEN: usize = 10;
 pub(crate) type At = Pos<MEN>;
 const ILLEGAL: u8 = 255;
 /// Black to move has a capture or a pawn move that does not lose for sure.
@@ -79,6 +80,9 @@ pub struct Sure {
     /// Those where a search found no win: they count as none.
     pub banned: std::collections::HashSet<u128>,
     links: Vec<[Option<Link>; 6]>,
+    /// The endings of 7 and 8 men that a capture leads to, with the pawns in
+    /// the order they have here.
+    pub lower: Vec<Sure>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -136,11 +140,38 @@ impl Sure {
             known: Default::default(),
             banned: Default::default(),
             links,
+            lower: Vec::new(),
         })
     }
 
     fn n(&self) -> usize {
         self.whole.len() + self.pawns.len()
+    }
+
+    /// The endings with only pawns, too big for Syzygy, that a pawn taking a
+    /// pawn leads to: both go.
+    pub fn after_captures(&self) -> Vec<(String, String)> {
+        let mut all = std::collections::BTreeSet::new();
+        if self.whole.len() == 2 && self.n() > SYZYGY_MEN + 3 {
+            for (i, a) in self.pawns.iter().enumerate().filter(|(_, p)| !p.0) {
+                for (j, _) in self.pawns.iter().enumerate().filter(|(_, p)| p.0 && p.1.abs_diff(a.1) == 1) {
+                    let files = |black: bool| -> String {
+                        let left = self.pawns.iter().enumerate().filter(|(k, p)| *k != i && *k != j && p.0 == black);
+                        left.map(|(_, p)| (b'a' + p.1) as char).collect()
+                    };
+                    let (w, b) = (files(false), files(true));
+                    all.insert((format!("K{}vK{}", "P".repeat(w.len()), "P".repeat(b.len())), format!("{w}/{b}")));
+                }
+            }
+        }
+        all.into_iter().collect()
+    }
+
+    /// The answer of one of [`Sure::lower`].
+    fn lower(&self, p: &At) -> Option<bool> {
+        let w = self.whole.len();
+        let same = |t: &&Sure| t.n() == p.n && t.pawns.iter().zip(&p.men[w..p.n]).all(|(a, m)| m.kind == P && (m.black, m.at % 8) == *a);
+        self.lower.iter().find(same).map(|t| t.has(p))
     }
 
     /// The men of the Syzygy endings that a capture leads to.
@@ -286,7 +317,7 @@ impl Sure {
             return Some(wdl == if q.turn() == Color::Black { -2 } else { 2 });
         }
         let fen = Fen::from_position(q, EnPassantMode::Legal).to_string();
-        std::iter::once(self).chain(&self.others).find_map(|t| t.ask(&fen))
+        std::iter::once(self).chain(&self.others).chain(&self.lower).find_map(|t| t.ask(&fen))
     }
 
     /// The same from the moves that shakmaty finds in the position.
@@ -335,7 +366,7 @@ impl Sure {
             return false;
         }
         if p.n > self.syzygy() {
-            return self.unknown;
+            return self.lower(p).unwrap_or(self.unknown);
         }
         let key =
             p.men().iter().fold(1u64 << 1 | p.black as u64, |k, m| k << 10 | (m.black as u64) << 9 | (m.kind as u64) << 6 | m.at as u64);
