@@ -77,7 +77,8 @@
 //!
 //! With `--never` (Max, 29-Dec-2026) the whole tree, once: the last open reply
 //! of such a position, where the page shows it at `--least` cp or more and
-//! nobody searched it, `key eval gain` a line, each position once.
+//! nobody searched it, `key eval gain` a line, each position once.  `--from N`
+//! goes on where a cut pass said `at N`.
 //!
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
@@ -704,11 +705,16 @@ fn last_open(v: &dyn GraphRead, id: PosId) -> Option<PosId> {
 }
 
 /// `--never`.
-fn never(v: &View<'_>, least: i32) {
+fn never(v: &View<'_>, least: i32, from: u64) {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let (mut one, mut high, mut seen) = (0u64, 0u64, HashSet::new());
-    for i in 0..v.len() {
+    for i in from..v.len() {
+        if i % (1 << 24) == 0 {
+            // Where to go on (`--from`) if it is cut.
+            let _ = out.flush();
+            eprintln!("at {i}");
+        }
         let Some(k) = last_open(v, PosId(i)) else { continue };
         one += 1;
         let Some(e) = shown(v, k).filter(|e| *e >= least) else { continue };
@@ -915,7 +921,8 @@ fn main() {
         return pawns(&v);
     }
     if a.flag("never") {
-        return never(&v, a.get("least").and_then(|n| n.parse().ok()).unwrap_or(700));
+        let num = |k: &str| a.get(k).and_then(|n| n.parse::<u64>().ok());
+        return never(&v, num("least").map_or(700, |n| n as i32), num("from").unwrap_or(0));
     }
     if a.flag("last") {
         return last(&v, &a);
