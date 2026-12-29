@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 pub mod promotions;
+pub mod trades;
 
 const MEN: usize = 10;
 pub(crate) type At = Pos<MEN>;

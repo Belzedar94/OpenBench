@@ -17,6 +17,9 @@
 //! With 9 or 10 men (only pawns) the smaller endings a capture leads to are
 //! made first, in `--dir`.  `--ask FILE`: how many positions of a list the
 //! `sure` table wins, without the other table.
+//!
+//! `--trades FILE --tables DIR,DIR --out FILE [--plies 6] [--nodes N]`: the
+//! positions of a list where White reaches a table's win in so many plies.
 use av2_tb::sure::Sure;
 use av2_tb::{Access, Tablebases};
 use std::collections::BTreeMap;
@@ -31,6 +34,39 @@ fn main() {
     }
     let num = |k: &str, d: usize| arg(k).map_or(d, |v| v.parse().expect("a number"));
     let tb = Tablebases::open_list_with(&arg("--tb").expect("--tb PATHS"), Access::Mmap);
+    if let Some(list) = arg("--trades") {
+        let folders = arg("--tables").expect("--tables DIR,DIR");
+        let folders: Vec<&std::path::Path> = folders.split(',').map(std::path::Path::new).collect();
+        let t = av2_tb::sure::trades::Trades::open(&folders, &tb).expect("the tables");
+        let (most, nodes, start) = (num("--plies", 6) as u8, num("--nodes", 100_000) as u32, Instant::now());
+        let list = std::fs::read_to_string(list).expect("the positions");
+        let fens: Vec<&str> = list.lines().filter_map(|l| l.split(';').next()).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let found = std::sync::Mutex::new(vec![None; fens.len()]);
+        std::thread::scope(|s| {
+            for _ in 0..num("--threads", 4) {
+                s.spawn(|| {
+                    while let i @ 0.. = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                        let Some(fen) = fens.get(i) else { break };
+                        let won = t.won(fen, most, nodes);
+                        found.lock().expect("no panic")[i] = won;
+                    }
+                });
+            }
+        });
+        let found = found.into_inner().expect("no panic");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(arg("--out").expect("--out FILE")).expect("the file"));
+        let mut n = BTreeMap::<Option<u8>, usize>::new();
+        for (fen, plies) in fens.iter().zip(&found) {
+            *n.entry(*plies).or_default() += 1;
+            if let Some(p) = plies {
+                writeln!(f, "{fen};{p}").expect("the file");
+            }
+        }
+        let won = found.iter().flatten().count();
+        println!("{} tables, asked {} won {won} in {:.1} s, by plies {n:?}", t.len(), fens.len(), start.elapsed().as_secs_f32());
+        return;
+    }
     let (ending, files) = (arg("--ending").expect("--ending"), arg("--files").expect("--files"));
     let dir = arg("--dir").map(std::path::PathBuf::from);
     let with: Vec<String> = arg("--with").map_or(Vec::new(), |w| w.split(',').map(str::to_string).collect());
