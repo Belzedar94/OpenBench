@@ -60,6 +60,11 @@
 //! a line: `w key` follows from the tables, `o key` hangs only below such a
 //! position, `b key` hangs below one and is reached another way too.
 //!
+//! With `--reached KEY` (Max, 29-Dec-2026) standard input has `key tag`, a
+//! waiting search a line: for each tag, how many positions are solved, how
+//! many an open way leads to from KEY, and how many hang only below solved
+//! ones.  `--list FILE` gets the keys of the last, with the tag.
+//!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
@@ -637,6 +642,76 @@ fn under(v: &View<'_>, list: Option<&str>) {
     println!("{}", serde_json::Value::Object(out));
 }
 
+/// `--reached`: up from each position through the open ones to `root`.
+fn reached(v: &View<'_>, root: PosId, list: Option<&str>) {
+    use std::io::Write;
+    let mut list = list.map(|f| std::io::BufWriter::new(std::fs::File::create(f).unwrap_or_else(|e| die(&e.to_string()))));
+    let mut known = std::collections::HashMap::from([(root, "reached")]);
+    let mut by: BTreeMap<String, BTreeMap<&str, u64>> = BTreeMap::new();
+    let mut looked = 0u64;
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        let (key, tag) = l.split_once(' ').unwrap_or((&l, "all"));
+        let count = by.entry(tag.to_string()).or_default();
+        *count.entry("all").or_default() += 1;
+        let Some(id) = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)) else {
+            *count.entry("not there").or_default() += 1;
+            continue;
+        };
+        let what = if !v.core(id).is_open() {
+            "solved"
+        } else if let Some(w) = known.get(&id) {
+            w
+        } else {
+            // Depth first, so that a way up is found soon; `from` keeps it.
+            let (mut from, mut todo, mut hit, mut solved) = (std::collections::HashMap::from([(id, id)]), vec![id], None, false);
+            'up: while let Some(p) = todo.pop() {
+                let mut up = Vec::new();
+                v.parents(p, &mut up);
+                looked += 1;
+                for q in up {
+                    if q.0 >= v.len() || from.contains_key(&q) {
+                        continue;
+                    }
+                    if !v.core(q).is_open() {
+                        solved = true;
+                        continue;
+                    }
+                    from.insert(q, p);
+                    match known.get(&q) {
+                        Some(&"reached") => {
+                            hit = Some(q);
+                            break 'up;
+                        }
+                        Some(w) => solved |= *w == "below a solved one",
+                        None => todo.push(q),
+                    }
+                }
+            }
+            if let Some(mut q) = hit {
+                while q != id {
+                    known.insert(q, "reached");
+                    q = from[&q];
+                }
+                known.insert(id, "reached");
+                "reached"
+            } else {
+                let w = if solved { "below a solved one" } else { "not from there" };
+                from.keys().for_each(|q| {
+                    known.insert(*q, w);
+                });
+                w
+            }
+        };
+        *count.entry(what).or_default() += 1;
+        if what == "below a solved one"
+            && let Some(f) = list.as_mut()
+        {
+            let _ = writeln!(f, "{key} {tag}");
+        }
+    }
+    println!("{}", json!({"by": by, "looked": looked}));
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -664,6 +739,10 @@ fn main() {
     }
     if a.flag("under") {
         return under(&v, a.get("list"));
+    }
+    if let Some(key) = a.get("reached") {
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        return reached(&v, root, a.get("list"));
     }
     if a.flag("seven") {
         return seven(&v, a.get("men").and_then(|n| n.parse().ok()).unwrap_or(7));
