@@ -1601,6 +1601,11 @@ def _exit_now(code, exit_process=os._exit):
 # against 128M spent, audit of 11-Nov-2026, section 2.7).
 MATE_STOP_MOVES = 250
 
+# Nodes, at most, for a reply that the hash knows to be a mate and whose moves
+# the quick look did not find (Max, 29-Dec-2026): the server closes it only with
+# the moves.  About 0.2M on average, and one such reply in every five searches.
+KNOWN_MATE_NODES = 1_000_000
+
 
 def improve_search(task):
     """The extra ``analyse`` arguments of a leased task.
@@ -1745,9 +1750,10 @@ def check_engine_identity(path, timeout=60):
 
 def sister_positions(a, b):
     """True for two replies of one position: the same side to move, and boards
-    that differ in at most four squares, as two moves without a capture leave
-    them.  Two captures may change more: then the answer is False, as it is
-    for the same position twice."""
+    that differ in at most four squares, all of them with pieces of one side,
+    as two moves of that side without a capture leave them.  False for the same
+    position twice, and for a position two plies further down the same line:
+    there the old table saves nothing (29-Dec-2026, 171 steps of sweeps)."""
     def squares(board):
         return ''.join('.' * int(c) if c.isdigit() else c
                        for c in board if c != '/')
@@ -1755,8 +1761,12 @@ def sister_positions(a, b):
     if a[1:2] != b[1:2]:
         return False
     x, y = squares(a[0]), squares(b[0])
-    return (len(x) == len(y)
-            and 0 < sum(p != q for p, q in zip(x, y)) <= 4)
+    if len(x) != len(y):
+        return False
+    changed = [p + q for p, q in zip(x, y) if p != q]
+    pieces = ''.join(changed).replace('.', '')
+    return (0 < len(changed) <= 4
+            and (pieces.isupper() or pieces.islower()))
 
 
 def _engine_alive(engine):
@@ -1897,12 +1907,30 @@ class Engine:
             elif line.startswith('Nodes searched'):
                 return moves
 
+    def hash_mates(self, fen):
+        """The replies to ``fen`` that the table knows to be a mate for the
+        side to move after them.  None from an engine without the command."""
+        self._send(f'position fen {fen}')
+        self._send('hashmates')
+        self._send('isready')
+        known = set()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise self._died('while listing the mates of the hash')
+            if line.startswith('hashmates'):
+                known = {word.partition(':')[0] for word in line.split()[1:]}
+            elif line.startswith('readyok'):
+                return known
+
     def look(self, fen, nodes, skip=(), moves=None):
         """A quick look at the replies the search did not list: ``nodes``
         each, after a search of ``fen``.  Returns ``(looked, lines)``, one
         line for each reply that is a mate and whose moves run to the end of
         the game, so that the server can check it.  The table stays warm: a
         line that does not check is worth nothing, so nothing depends on it.
+        A reply that the table knows to be a mate gets up to
+        ``KNOWN_MATE_NODES`` when the quick look does not show its moves.
 
         What ``analyse`` left (``last_nodes``, ``trail``) stays as it is.
         ``look_evals`` keeps ``[move, 'cp' or 'mate', value]`` of every reply
@@ -1912,17 +1940,24 @@ class Engine:
         self.look_evals = []
         try:
             self._budget = 0            # no trail of a look
+            known = self.hash_mates(fen)
             self._send('setoption name MultiPV value 1')
             for move in moves or self.legal_moves(fen):
                 if move in skip:
                     continue
-                self._send(f'position fen {fen} moves {move}')
-                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
-                                 fen.split()[1] != 'w')
+                line = None
+                for budget in (nodes, KNOWN_MATE_NODES):
+                    self._send(f'position fen {fen} moves {move}')
+                    lines = self._go(
+                        f'go nodes {budget} mate {MATE_STOP_MOVES}',
+                        fen.split()[1] != 'w')
+                    line = lines[0] if lines else None
+                    if (self._stop_requested or move not in known
+                            or line is not None and line['mate']):
+                        break
                 if self._stop_requested:
                     break
                 looked += 1
-                line = lines[0] if lines else None
                 if line is not None:
                     self.look_evals.append(
                         [move, 'mate', line['mate']] if line['mate']
