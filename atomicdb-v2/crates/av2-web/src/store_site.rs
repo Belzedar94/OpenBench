@@ -711,14 +711,18 @@ impl StoreSite {
             let win = v.core(id).status();
             let (mut seen, mut level) = (std::collections::HashSet::from([id]), vec![id]);
             let (mut ps, mut es) = (Vec::new(), Vec::new());
-            let mut plies = 0;
-            while !level.is_empty() && seen.len() < PROOF_CLIMB {
+            let (mut plies, mut looked) = (0, 0);
+            while !level.is_empty() {
                 plies += 1;
                 let mut next = Vec::new();
                 for at in level {
                     ps.clear();
                     v.parents(at, &mut ps);
                     for &p in &ps {
+                        looked += 1;
+                        if looked > PROOF_CLIMB {
+                            return None;
+                        }
                         let c = v.core(p);
                         if c.status() != win || !in_provari(&c) || seen.contains(&p) {
                             continue;
