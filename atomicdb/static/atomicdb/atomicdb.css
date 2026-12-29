@@ -829,18 +829,84 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   overflow-wrap: anywhere;
 }
 
-.queue-accounts th:not(:first-child),
-.queue-accounts .num {
-  text-align: right;
+/* The queue by account (Max, 29-Dec-2026): what is mine, one bar of the last
+   hour in shades of one colour, and four columns; the rest opens in the row. */
+.queue-mine { margin: 0 0 1.6rem; color: var(--ink-muted); }
+
+.queue-mine strong {
+  display: block;
+  margin-bottom: .2rem;
+  color: var(--ink-strong);
+  font-size: 2.5rem;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
-.queue-accounts .mine td {
-  background: var(--surface-hover);
+.queue-bar-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem 1.1rem;
+  margin: 0 0 .45rem;
+  font-size: .85rem;
 }
 
-.queue-accounts .mine td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
+.queue-bar-title > :first-child { margin-right: auto; }
+
+.queue-bar {
+  display: flex;
+  gap: 2px;
+  height: 2.75rem;
+  margin-bottom: 1.6rem;
+  overflow: hidden;
+  border-radius: .45rem;
+}
+
+.queue-bar a {
+  flex: 1 1 0;
+  min-width: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink-muted) 22%, var(--surface-1));
+  color: var(--ink);
+  font-size: .88rem;
+  line-height: 2.75rem;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-bar a:nth-child(1) { background: color-mix(in srgb, var(--ink-muted) 52%, var(--surface-1)); color: var(--ink-strong); }
+.queue-bar a:nth-child(2) { background: color-mix(in srgb, var(--ink-muted) 42%, var(--surface-1)); }
+.queue-bar a:nth-child(3) { background: color-mix(in srgb, var(--ink-muted) 32%, var(--surface-1)); }
+.queue-bar a.own { background: var(--accent); color: var(--accent-contrast); }
+.queue-bar a:hover { filter: brightness(1.15); text-decoration: none; }
+
+.queue-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem 7rem 8rem;
+  gap: .75rem;
+  align-items: center;
+  min-height: 2.6rem;
+  padding: 0 .75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.queue-row > :not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.queue-head { min-height: 2.1rem; color: var(--ink-muted); font-size: .85rem; }
+.queue-account,
+.queue-idle { margin: 0; }
+.queue-account > summary { margin: 0; cursor: pointer; list-style: none; }
+.queue-row > :nth-child(2),
+.queue-row > :nth-child(3) { color: var(--ink); }
+.queue-head > :nth-child(n) { color: var(--ink-muted); }
+.queue-account > summary::-webkit-details-marker { display: none; }
+.queue-account > summary:hover { background: var(--surface-hover); }
+.queue-account > p { margin: 0; padding: .6rem .75rem .8rem; border-bottom: 1px solid var(--border); font-size: .9rem; }
+.queue-account.mine > summary { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+.queue-idle > summary { margin: 0; padding: .7rem .75rem; color: var(--ink-muted); cursor: pointer; }
+.queue-idle > summary:hover { color: var(--ink); }
+
+@media (max-width: 600px) {
+  .queue-row { grid-template-columns: minmax(0, 1fr) 4rem 4.2rem 5.2rem; gap: .5rem; padding: 0 .4rem; }
 }
 
 .bell-line b {
