@@ -10,7 +10,7 @@
 //! no table.
 
 use crate::Tablebases;
-use crate::dtm::{Man, P, Pos};
+use crate::men::{Man, P, Pos};
 use crate::sure::{At, SYZYGY_MEN, Shape, Sure, shape};
 use shakmaty::variant::Atomic;
 use shakmaty::{Color, EnPassantMode, Position, fen::Fen, san::SanPlus};

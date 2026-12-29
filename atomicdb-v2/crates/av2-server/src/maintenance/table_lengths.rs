@@ -1,12 +1,12 @@
 //! The mate lengths of the positions that the tables closed before the server
-//! had the length tables (`av2_tb::dtm`; jean, 27-Dec-2026).  Once, by hand:
+//! had the length tables (`av2_tb::varibases`; jean, 27-Dec-2026).  Once, by hand:
 //! `POST /admin/table-lengths[?dry_run=1]`.  Every position is read, so not at
 //! a busy hour.  The writer sets a length only while the position is still
 //! closed by the tables, then climbs, so the positions before it get theirs.
 
 use super::{Ctx, JobMetrics, MaintInput, MaintOutput};
 use av2_model::{Closure, GraphRead, Status};
-use av2_tb::dtm::Dtm;
+use av2_tb::varibases::Lengths;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,20 +16,20 @@ use std::time::Instant;
 const BATCH: usize = 64;
 
 pub struct TableLengths {
-    tables: Arc<Dtm>,
+    tables: Arc<Lengths>,
     running: Arc<AtomicBool>,
 }
 
 /// The length the tables give a position they closed; `Err` when they do not
 /// agree on who wins.
-fn length(t: &Dtm, fen: &str, status: Status) -> Option<Result<u16, ()>> {
+fn length(t: &Lengths, fen: &str, status: Status) -> Option<Result<u16, ()>> {
     let n = t.mate(fen)?;
     let mover = if fen.split_whitespace().nth(1) == Some("w") { Status::WhiteWin } else { Status::BlackWin };
-    Some(if (n % 2 == 1) == (status == mover) { Ok(u16::from(n)) } else { Err(()) })
+    Some(if (n % 2 == 1) == (status == mover) { Ok(n) } else { Err(()) })
 }
 
 impl TableLengths {
-    pub fn new(tables: Arc<Dtm>) -> TableLengths {
+    pub fn new(tables: Arc<Lengths>) -> TableLengths {
         TableLengths { tables, running: Arc::default() }
     }
 
