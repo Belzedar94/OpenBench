@@ -247,6 +247,15 @@ impl QueueState {
         live.iter().map(|t| t.id).collect()
     }
 
+    /// The searches a slot still holds of one lease, in the order it does
+    /// them.
+    pub(crate) fn batch_of(&self, machine: &str, token: &str) -> Vec<u64> {
+        let mut rows: Vec<&Task> =
+            self.idx.leased.iter().map(|id| &self.tasks[id]).filter(|t| t.machine == machine && t.token == token).collect();
+        rows.sort_by_key(|t| (t.leased_at, t.id));
+        rows.iter().map(|t| t.id).collect()
+    }
+
     /// Q-2.13 `_machine_at_lease_cap`: slots with a lease, a batch counts
     /// as one.
     pub(crate) fn machine_at_lease_cap(&self, machine: &str) -> bool {
@@ -536,8 +545,8 @@ impl QueueState {
         first
     }
 
-    /// The rows that come with `first`, a small search: the next ones of the
-    /// order this worker may run, up to the first that is not small, so a
+    /// The rows that come with `first`, a small search: what the next leases
+    /// of this worker would get, up to the first that is not small, so a
     /// batch never passes over a row (Max, 29-Dec-2026).
     fn choose_with(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, first: u64) -> Vec<u64> {
         let small = |t: &Task| t.budget <= LEASE_BATCH_NODES && !t.improve;
@@ -546,21 +555,28 @@ impl QueueState {
             return Vec::new();
         }
         let trusted = env.account_trusted(&r.account);
-        let mut out = Vec::new();
+        let mut taken = vec![first];
         let mut order = self.merge(ctx, r.now, env);
-        while out.len() < more
-            && let Some(id) = order.pop()
-        {
-            let t = &self.tasks[&id];
-            if id == first || !self.may_run(r, t, trusted, env) || !(r.tb || !env.tb_applicable(t.pos)) {
-                continue;
+        let mut normal = None;
+        while taken.len() <= more {
+            while normal.is_none()
+                && let Some(id) = order.pop()
+            {
+                let t = &self.tasks[&id];
+                if !taken.contains(&id) && self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos)) {
+                    normal = Some(id);
+                }
             }
-            if !small(t) {
+            let Some(id) = self.own_extra_before(r, ctx, env, normal, &taken).or(normal) else { break };
+            if !small(&self.tasks[&id]) {
                 break;
             }
-            out.push(id);
+            if normal == Some(id) {
+                normal = None;
+            }
+            taken.push(id);
         }
-        out
+        taken.split_off(1)
     }
 
     /// Whether this worker may run this row at all.
@@ -577,7 +593,8 @@ impl QueueState {
     /// account's own workers (`Task::own_extra`).  They come after the rows
     /// the account put first and before all else; a machine that follows the
     /// shared queue, or helps others first, takes them when no request waits.
-    fn own_extra_before(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, normal: Option<u64>) -> Option<u64> {
+    /// `taken`: the rows this lease has already.
+    fn own_extra_before(&self, r: &LeaseReq, ctx: &ServeCtx, env: &dyn QueueEnv, normal: Option<u64>, taken: &[u64]) -> Option<u64> {
         let rows = self.idx.own_extra.get(&ctx.user)?;
         if let Some(n) = normal.map(|id| &self.tasks[&id]) {
             let first = match n.source {
@@ -591,7 +608,7 @@ impl QueueState {
         let trusted = env.account_trusted(&r.account);
         rows.iter().map(|&(_, _, _, id)| id).find(|id| {
             let t = &self.tasks[id];
-            self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
+            !taken.contains(id) && self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(t.pos))
         })
     }
 
@@ -680,7 +697,7 @@ impl QueueState {
             // skipped, and its counter does not move, so the share is a
             // fraction of the leases that had no user request to serve.
             let normal = self.choose_pending(r, &ctx, env, true, false);
-            let normal = self.own_extra_before(r, &ctx, env, normal).or(normal);
+            let normal = self.own_extra_before(r, &ctx, env, normal, &[]).or(normal);
             let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
             if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
                 chosen = self.choose_pending(r, &ctx, env, true, true);
@@ -706,11 +723,13 @@ impl QueueState {
         let again = !replayed.is_empty();
         let ids: Vec<u64> = if again { replayed } else { chosen.into_iter().chain(with).collect() };
         if let Some(&first) = ids.first() {
-            for &id in ids.iter().filter(|_| !again) {
+            for (i, &id) in ids.iter().enumerate().filter(|_| !again) {
                 self.update_task(id, |t| {
                     t.state = TState::Leased;
                     t.machine = r.machine.clone();
-                    t.leased_at = Some(now);
+                    // A millisecond apart: the order the worker searches a
+                    // batch in, for `batch_of`.
+                    t.leased_at = Some(now + i as Ms);
                     t.heartbeat_at = Some(now);
                     t.token = r.token.clone();
                     t.session = r.session.clone();
@@ -742,7 +761,7 @@ impl QueueState {
     pub fn peek_lease(&self, r: &LeaseReq, env: &dyn QueueEnv) -> Option<u64> {
         let ctx = ServeCtx::new(self, &r.account, &r.machine);
         let normal = self.choose_pending(r, &ctx, env, true, false);
-        self.own_extra_before(r, &ctx, env, normal).or(normal).or_else(|| self.choose_pending(r, &ctx, env, false, false))
+        self.own_extra_before(r, &ctx, env, normal, &[]).or(normal).or_else(|| self.choose_pending(r, &ctx, env, false, false))
     }
 }
 

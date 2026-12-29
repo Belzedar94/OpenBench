@@ -74,6 +74,61 @@ fn small_searches_come_together() {
     assert_eq!(batch(&mut h, "box", "s", 1000).len(), LEASE_BATCH_MAX);
 }
 
+/// The rows kept for the workers of their author keep their place in a
+/// batch, and a large one of them ends it as any other.
+#[test]
+fn a_batch_keeps_the_place_of_the_own_searches() {
+    for large in [false, true] {
+        let mut hs = [H::new(), H::new()];
+        let mut kept = Vec::new();
+        for h in &mut hs {
+            let mine = h.user("alice", B8);
+            for account in ["bob", "bob", "carol"] {
+                h.user(account, B8);
+            }
+            kept = [B8, if large { B128 } else { B8 }, B8]
+                .iter()
+                .map(|&b| {
+                    h.row(b, |t| {
+                        t.source = Source::User;
+                        t.requested_by = "alice".into();
+                        t.own_only = true;
+                    })
+                })
+                .collect();
+            kept.insert(0, mine);
+        }
+        let [mut h, mut one] = hs;
+        let order: Vec<u64> = (0..7).map(|i| batch(&mut one, &format!("m{i}"), "s", 1)[0]).collect();
+        assert_eq!(order[..4], kept, "own requests, the kept ones, then the others");
+        let first = batch(&mut h, "box#0", "s", 6);
+        assert_eq!(first, order[..if large { 2 } else { 6 }]);
+        if large {
+            assert_eq!(batch(&mut h, "box#1", "s", 6), order[2..3]);
+        }
+    }
+}
+
+/// The site says what a worker is at: the next search of its batch once a
+/// result is in.
+#[test]
+fn a_batch_shows_the_search_it_is_at() {
+    let mut h = H::new();
+    (0..4).for_each(|_| {
+        h.user("bob", B8);
+    });
+    let mine = batch(&mut h, "box", "s", 4);
+    assert_eq!(mine.len(), 4);
+    let at = |h: &H| h.q.ping("box", "alice").unwrap().current_task;
+    assert_eq!(at(&h), Some(mine[0]));
+    for i in 0..4 {
+        h.advance(SECOND);
+        let done = SubmitReq { account: "alice".into(), ..h.submit_req(mine[i]) };
+        assert!(matches!(h.submit(done), SubmitOut::Accepted { .. }));
+        assert_eq!(at(&h), mine.get(i + 1).copied());
+    }
+}
+
 /// A batch is one lease: a lost answer brings all of it again, a beat for
 /// one of its searches keeps the others, and a silent worker loses all.
 #[test]
