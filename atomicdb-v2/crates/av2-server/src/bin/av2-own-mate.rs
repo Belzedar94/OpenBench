@@ -8,7 +8,8 @@
 //! through the pass's own two steps, [`own_mate::look`] and
 //! [`own_mate::prove`].  A line per candidate: key, id, verdict, the line's
 //! plies, microseconds of the proof.  The counts go to stderr, with where it
-//! got to when the minutes ran out.
+//! got to when the minutes ran out.  With `--ids` the positions are the ids on
+//! standard input instead.
 
 use av2_model::{GraphRead, PosId};
 use av2_server::maintenance::own_mate;
@@ -30,7 +31,10 @@ fn main() {
     let len = View::new(&maps).len();
     let (every, seed, depth) = (a.n("every", 1).max(1), a.n("seed", 0), a.n("min-line-depth", 0) as u32);
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 5));
+    let ids: Option<Vec<u64>> =
+        a.flag("ids").then(|| std::io::stdin().lines().map_while(Result::ok).filter_map(|l| l.trim().parse().ok()).collect());
     let blocks = len.div_ceil(BLOCK).saturating_sub(seed % every).div_ceil(every);
+    let blocks = ids.as_ref().map_or(blocks, |i| i.len() as u64);
     let (next, done, out) = (AtomicU64::new(0), AtomicU64::new(0), Mutex::new(std::io::stdout()));
     let sums: Mutex<BTreeMap<String, u64>> = Mutex::default();
     std::thread::scope(|s| {
@@ -44,7 +48,11 @@ fn main() {
                         break;
                     }
                     let from = (seed % every + b * every) * BLOCK;
-                    for id in from..(from + BLOCK).min(len) {
+                    let some = match &ids {
+                        Some(i) => i[b as usize]..i[b as usize] + 1,
+                        None => from..(from + BLOCK).min(len),
+                    };
+                    for id in some {
                         let c = match own_mate::look(&v, PosId(id), depth, &mut buf) {
                             None => continue,
                             Some(Err(why)) => {
