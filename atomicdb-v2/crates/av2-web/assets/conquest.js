@@ -235,12 +235,16 @@
       return b;
     }
 
-    // The blocks of one position.  In a big one, the solved replies are a
-    // thin strip at the bottom.
+    // The solved replies, or White's far moves, are a thin strip at the
+    // bottom, so that the others get the room.
+    const thin = (node, list) =>
+      list.length > 1 ? list.find((i) => i.kind === "solved" || (i.kind === "rest" && !black(node))) : undefined;
+
+    // The blocks of one position.
     function fill(node, x, y, w, h, gap, path, most) {
       const out = [];
       const list = parts(node, most);
-      const strip = w > 260 && h > 170 && list.length > 1 && list.find((i) => i.kind === "solved");
+      const strip = w > 260 && h > 170 && thin(node, list);
       const rest = strip ? list.filter((i) => i !== strip) : list;
       for (const r of (black(node) ? tiles : squarify)(rest, x, y, w, strip ? h - 28 : h)) out.push(block(r[0], r, gap, path));
       if (strip) {
@@ -261,7 +265,7 @@
         ? list.flatMap((i) => (i.n ? ((i.n.kids || []).length ? parts(i.n, small ? 4 : 6).map((k) => k.n) : [i.n]) : [])).filter((n) => n && !n.won && n.bits != null)
         : [];
       most_left = leaves.length ? Math.max(...leaves.map((n) => n.bits)) : null;
-      const strip = black(view) && list.length > 1 && list.find((i) => i.kind === "solved");
+      const strip = thin(view, list);
       const rest = strip ? list.filter((i) => i !== strip) : list;
       for (const r of squarify(rest, 0, 0, W, strip ? H - 30 : H)) {
         const n = r[0].n;
