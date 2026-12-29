@@ -244,6 +244,12 @@ Success, **200**:
   ones of the queue while they are searches of 8M nodes or less. They share
   `lease_token` and `lease_session`; a heartbeat for one keeps all, a replay
   returns those not done yet, and each result is submitted on its own.
+- **v2 only:** with `AV2_LOOK_BLOCKS` set (off by default) a worker that says
+  `look_blocks=1` and whose `engine_sha` is an engine with the newest net gets
+  `"looks": {"block": 7, "nodes": 10000, "fens": ["<fen>", ...]}` in the task
+  of a search of 64M nodes or more: positions that nobody searched, for a few
+  nodes each. The answer goes with that search's result (2.4, `looks`); a
+  worker may leave it out.
 - Otherwise `tasks` holds **zero or one** task. An empty list means "nothing for you
   now, ask again later": no work, the machine already holds
   `LEASES_PER_MACHINE = 32` slots with a live analysis lease, or a live
@@ -304,6 +310,7 @@ Request: 2.1 plus
 | `searchmoves` | space separated UCI, optional | the restriction the search ran with; non-empty marks the pass `restricted` |
 | `lease_token` | string | must equal the task's token (constant-time compare) when it has one |
 | `machine` | string | must equal the task's `machine` (here **not** defaulted to the username) |
+| `looks` | JSON text, optional | **v2 only:** what the worker saw of the task's `looks` (2.2): `{"block": 7, "seen": [735, "d1d7", null, ...]}`, one entry a position in the same order: centipawns from White's side, the moves of a mate to the end of the game in UCI, or null. At most 128 KiB; a block of another account, of another length or older than an hour is dropped, and the result counts in every case |
 | `next` | `1`, optional | **v2 only:** the worker asks for its next task too; the fields of `api/lease` (`lease_session`, `max_budget`, ...) go in the same form |
 
 Errors and answers, in the order v1 checks them:

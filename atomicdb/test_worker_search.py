@@ -240,6 +240,49 @@ class QuickLookTests(SimpleTestCase):
                          (0, []))
 
 
+class LookBlockTests(SimpleTestCase):
+    """Positions nobody searched, a few nodes each."""
+
+    def look(self, body, fens, **kwargs):
+        engine = _engine(body)
+        engine._stop_requested = False
+        engine.last_nodes, engine.trail, engine._budget = 5, ['kept'], 7
+        seen = engine.look_block(fens, 10_000, **kwargs)
+        self.assertEqual((engine.last_nodes, engine.trail, engine._budget),
+                         (5, ['kept'], 7))
+        return engine, seen
+
+    def test_one_entry_a_position_from_whites_side(self):
+        black = START_FEN.replace(' w ', ' b ')
+        engine, seen = self.look(
+            _info(9, 1, ('cp', 35), 10_000, 'e2e4') + 'bestmove e2e4\n'
+            + _info(1, 1, ('mate', 1), 40, 'g5f7') + 'bestmove g5f7\n'
+            + _info(9, 1, ('mate', -2), 900, 'e2e4 e7e5 d2d4 d8h4')
+            + 'bestmove e2e4\n'
+            + _info(9, 1, ('mate', 4), 900, 'e2e4') + 'bestmove e2e4\n'
+            + 'bestmove e2e4\n'
+            + _info(9, 1, ('cp', 35), 10_000, 'e7e5') + 'bestmove e7e5\n'
+            + _info(9, 1, ('mate', 2), 900, 'e7e5 e2e4 d8h4')
+            + 'bestmove e7e5\n',
+            [START_FEN] * 5 + [black] * 2)
+        self.assertEqual(seen, [
+            35, 'g5f7', 'e2e4 e7e5 d2d4 d8h4',
+            9_996,          # a mate cut short: nobody could check it
+            None, -35, 'e7e5 e2e4 d8h4'])
+        self.assertEqual(engine.p.sent()[:3], [
+            'setoption name MultiPV value 1', f'position fen {START_FEN}',
+            'go nodes 10000 mate 250'])
+        self.assertNotIn('ucinewgame', engine.p.sent())
+
+    def test_out_of_time_or_stopped_the_rest_is_empty(self):
+        _, seen = self.look('', [START_FEN] * 3, seconds=0)
+        self.assertEqual(seen, [None] * 3)
+        engine = _engine('')
+        engine._stop_requested = True
+        engine.trail, engine._budget = [], 0
+        self.assertEqual(engine.look_block([START_FEN], 10_000), [None])
+
+
 class IterationFilterTests(SimpleTestCase):
     """The exact lines of the last group, from line 1 to the first bound."""
 

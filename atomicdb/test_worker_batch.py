@@ -25,6 +25,7 @@ class BatchTests(SimpleTestCase):
     def _run(self, leases, submit, analyse=None, drain=None):
         stop, held = threading.Event(), worker.HeldLeases()
         self.asked, self.released, self.searched = 0, [], []
+        self.looked, self.asked_with = [], None
 
         class Engine:
             def __init__(engine, path, threads=1, hash_mb=256, syzygy=''):
@@ -37,6 +38,12 @@ class BatchTests(SimpleTestCase):
                     analyse(len(self.searched), stop)
                 return [dict(LINE)]
 
+            def look_block(engine, fens, nodes):
+                self.looked.append((fens, nodes))
+                if fens == ['crash']:
+                    raise RuntimeError('gone')
+                return [None if f == 'late' else 12 for f in fens]
+
             def reset_stop(engine):
                 pass
 
@@ -45,6 +52,7 @@ class BatchTests(SimpleTestCase):
 
         def request(server, auth, session):
             self.asked += 1
+            self.asked_with = auth
             if not leases:
                 stop.set()
                 return []
@@ -62,7 +70,8 @@ class BatchTests(SimpleTestCase):
                 mock.patch.object(worker, '_release_leases', release), \
                 mock.patch.object(worker, '_heartbeat_loop', lambda *a, **k: None), \
                 redirect_stdout(io.StringIO()):
-            worker._analysis_slot(0, a, None, {'machine': 'box'}, {}, 1, stop, False, held=held, drain=drain)
+            worker._analysis_slot(0, a, None, {'machine': 'box'},
+                                  {'engine_sha': 'abc'}, 1, stop, False, held=held, drain=drain)
         return held
 
     def test_the_engine_goes_on_while_a_result_is_sent(self):
@@ -127,3 +136,25 @@ class BatchTests(SimpleTestCase):
 
         self._run([_tasks(1, 2)], submit)
         self.assertEqual(sent, [1, 2])
+
+    def test_a_block_of_looks_goes_back_with_its_search(self):
+        sent = {}
+
+        def submit(server, payload, task_id):
+            sent[task_id] = payload.get('looks')
+            return SimpleNamespace(status_code=200, text='',
+                                   json=lambda: {'ok': True})
+
+        leases = []
+        for i, fens in enumerate((['a', 'late', 'b'], ['late'], ['crash']), 1):
+            task, = _tasks(i)
+            task['looks'] = {'block': 70 + i, 'nodes': 10_000, 'fens': fens}
+            leases.append([task])
+        leases.append(_tasks(4))
+        self._run(leases, submit)
+        # One that saw nothing, and one that failed, send only the search.
+        self.assertEqual(sent, {
+            1: '{"block":71,"seen":[12,null,12]}', 2: None, 3: None, 4: None})
+        self.assertEqual([n for _, n in self.looked], [10_000] * 3)
+        # The server gives them by the engine that asks.
+        self.assertEqual(self.asked_with['engine_sha'], 'abc')

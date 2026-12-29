@@ -78,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026123101
+ATOMICDB_WORKER_BUILD = 2026123102
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -1611,6 +1611,11 @@ MATE_STOP_MOVES = 250
 # this closed 1.25 replies more a search, for 3.8M nodes a search.
 SECOND_LOOKS = ((100_000, 400), (1_000_000, 500))
 
+# The longest a block of quick looks may take (Max and jean_heibig,
+# 29-Dec-2026): 256 positions of 10,000 nodes are 2 to 5 seconds on one modern
+# thread.  A slow machine sends what it has by then.
+LOOK_BLOCK_SECONDS = 30
+
 
 def improve_search(task):
     """The extra ``analyse`` arguments of a leased task.
@@ -1969,6 +1974,39 @@ class Engine:
         finally:
             self.last_nodes, self.trail, self._budget = kept
         return looked, found
+
+    def look_block(self, fens, nodes, seconds=LOOK_BLOCK_SECONDS):
+        """A quick look at each of ``fens``, positions that nobody searched:
+        ``nodes`` each.  Returns one entry a position, in the same order: the
+        eval in centipawns from White's side, the moves of a mate that run to
+        the end of the game (a string), or None for one it did not reach.
+        What ``analyse`` left stays as it is."""
+        kept = self.last_nodes, self.trail, self._budget
+        seen, until = [], time.monotonic() + seconds
+        try:
+            self._budget = 0            # no trail of a look
+            self._send('setoption name MultiPV value 1')
+            for fen in fens:
+                if self._stop_requested or time.monotonic() >= until:
+                    break
+                white = fen.split()[1] == 'w'
+                self._send(f'position fen {fen}')
+                lines = self._go(f'go nodes {nodes} mate {MATE_STOP_MOVES}',
+                                 white)
+                if self._stop_requested:
+                    break
+                line = lines[0] if lines else None
+                if line is None:
+                    seen.append(None)
+                elif line['mate'] and (
+                        len(line['pv']) == 2 * abs(line['mate'])
+                        - ((line['mate'] > 0) == white)):
+                    seen.append(' '.join(line['pv']))
+                else:
+                    seen.append(line['eval_cp'])
+        finally:
+            self.last_nodes, self.trail, self._budget = kept
+        return seen + [None] * (len(fens) - len(seen))
 
     def _read_search(self, stm_white, progress):
         """Read one ``go`` up to its ``bestmove`` (see ``analyse``)."""
@@ -3928,7 +3966,8 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             _idle_wait(stop, drain, 1)
             continue
         try:
-            tasks, upcoming = (upcoming or _request_tasks(a.S, auth, lease_session)), []
+            tasks, upcoming = (upcoming or _request_tasks(
+                a.S, {**auth, **provenance}, lease_session)), []
         except LeaseRequestError as e:
             if not e.ambiguous:
                 lease_session = secrets.token_urlsafe(24)
@@ -4118,6 +4157,17 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 except Exception as e:
                     print(f'{prefix}quick look not finished: '
                           f'{ascii_text(e)}', flush=True)
+            block, seen = t.get('looks'), None
+            if isinstance(block, dict):
+                # Replies that nobody searched, which came with this search to
+                # save a request.  Again, the search is sent whatever happens.
+                try:
+                    seen = eng.look_block(block['fens'], int(block['nodes']))
+                    seen = ({'block': block['block'], 'seen': seen}
+                            if any(s is not None for s in seen) else None)
+                except Exception as e:
+                    print(f'{prefix}quick looks not finished: '
+                          f'{ascii_text(e)}', flush=True)
             # The next task may come with the answer to the last one, unless
             # something else is due between two searches.
             last = index == len(tasks) - 1
@@ -4146,6 +4196,8 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     'look_evals': json.dumps(eng.look_evals,
                                              separators=(',', ':'))}
                    if looked else {}),
+                **({'looks': json.dumps(seen, separators=(',', ':'))}
+                   if seen else {}),
             }
             if last:
                 # What is still on its way first: the server gives the next
@@ -4828,6 +4880,8 @@ def main():
                  'worker_build': ATOMICDB_WORKER_BUILD}
     if not a.once:
         auth_base['batch'] = str(LEASE_BATCH)
+    # Blocks of quick looks may come with a big search (``look_block``).
+    auth_base['look_blocks'] = '1'
     # Only with --max-budget: without it every request is the same as before.
     # The server reads it on api/lease and api/solve/acquire; the other
     # calls carry it and ignore it.
