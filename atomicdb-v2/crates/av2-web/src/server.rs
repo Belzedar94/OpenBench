@@ -538,7 +538,18 @@ async fn explore(
     uri: Uri,
 ) -> Response<Body> {
     let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
-    serve(&s, &h, &uri, route, r)
+    let page = serve(&s, &h, &uri, route, r);
+    if crate::pages::explore::prove_here().is_some() { isolated(page) } else { page }
+}
+
+/// The page may share memory with its workers, which provari's threads need
+/// (prove-here.js).  In exchange the browser refuses what other sites do not
+/// offer on purpose, and the position page asks other sites for nothing.
+fn isolated(mut page: Response<Body>) -> Response<Body> {
+    let h = page.headers_mut();
+    h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+    h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+    page
 }
 
 /// `nav/explore/<key>/`: the explorer page as JSON, for explore-nav.js.
@@ -2303,6 +2314,7 @@ mod tests {
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
+            ("prove-here.js", include_str!("../assets/prove-here.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
