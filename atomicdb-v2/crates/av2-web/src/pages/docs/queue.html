@@ -175,16 +175,16 @@ and requests the searches that you tick. When results come in, it looks again
 and requests more. It stops when nothing is missing or when it has used the
 number in <strong>Most requests</strong>.</p>
 <ul>
-<li><strong>Also follow Black replies with an eval below</strong>: without a
-  number, the sweep goes down the main line only. With 5.5 it also goes down
-  every Black reply with an eval below +5.50.</li>
 <li><strong>Search the Black replies nobody has searched</strong>: at each
-  position with Black to move, it requests the replies that no engine has
-  searched.</li>
-<li><strong>Verify PV at line ends with an eval below</strong>: a line ends at
-  its last searched position. When the eval there is below your number, the
-  sweep does what <strong>Verify PV</strong> does on that position. That can be
-  up to 16 searches for one end. Then it goes on from the new end.</li>
+  position of the main line with Black to move, it requests the replies that no
+  engine has searched. With 5.5 in the box below it, it does the same after
+  every Black reply with an eval below +5.50.</li>
+<li><strong>Verify PV at leaves below</strong>: a leaf is a move with an eval
+  that nobody has searched yet. With 12, the sweep goes down every Black reply
+  with an eval below +12.00 and searches each leaf below +12.00. If the eval is
+  still below +12.00 after that, it goes one move deeper, and so on.
+  With White to move only the top move counts. With Black to move every reply
+  below your number counts.</li>
 </ul>
 <p>You can tick one of the two or both. The requests of a sweep wait behind the
 ones you make by hand, and each account can run one sweep at a time.

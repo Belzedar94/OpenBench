@@ -1102,11 +1102,41 @@ fn a_line_sweep_goes_on_with_the_results() {
     assert!(s.new_line().is_none(), "a longer line is not another one");
 }
 
-/// Only the ends (seaside_cliff, 28-Dec-2026): where a line stops it puts the
-/// engine line in the tree and asks for its positions, and goes on from the
-/// new end, until the eval there is not below the number.
+/// Started again while the searches of a stopped one still wait: it asks for
+/// nothing twice, says how many it waits for, and goes on when they are back.
 #[test]
-fn a_sweep_verifies_the_ends_of_the_lines() {
+fn a_line_sweep_waits_for_what_the_queue_already_has() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    let path = format!("/atomicdb/line-sweep/{key}/");
+    let form = [("action", "start"), ("cap", "8"), ("route", "")];
+    assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").len(), 1);
+    assert!(sweeper.stop("ana", sweeper.of("ana")[0].id));
+    hand.on(30);
+    assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    let mut mine = get("/atomicdb/line-sweep/mine/", &[]);
+    mine.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+    let s = body(&t.send(&mine))["sweeps"][0].clone();
+    let n = |k: &str| s[k].as_i64();
+    assert_eq!((s["state"].as_str(), n("asked"), n("open"), n("elsewhere")), (Some("running"), Some(0), Some(0), Some(1)), "{s}");
+    assert_eq!(t.tasks_of("ana").len(), 1);
+    t.work("g1f3");
+    hand.on(400);
+    sweeper.tick();
+    hand.on(30);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.elsewhere, s.asked()), (0, 8), "{s:?}");
+}
+
+/// Only the leaves (seaside_cliff and Max, 29-Dec-2026): it verifies the line
+/// one move at a time, until the eval is not below the number.
+#[test]
+fn a_sweep_verifies_the_leaves_one_move_at_a_time() {
     let mut t = server();
     t.start();
     let line = ["g1f3", "f7f6", "e2e3", "e7e5", "f1b5"];
@@ -1135,48 +1165,36 @@ fn a_sweep_verifies_the_ends_of_the_lines() {
     assert_eq!(t.tasks_of("ana").len(), 1, "no search yet: the position itself");
     t.work_by(answer);
     // Another order of moves reaches the third position of the line: it was
-    // searched, but not as deep as Verify PV asks for.
-    let shallow = t.walk(&["e2e3", "f7f6", "g1f3"]);
-    assert_eq!(shallow, keys[3]);
-    t.land_nodes(&shallow, "e7e5", -30, 8_000_000);
+    // searched already, so the sweep goes on after it.
+    let before = t.walk(&["e2e3", "f7f6", "g1f3"]);
+    assert_eq!(before, keys[3]);
+    t.land_nodes(&before, "e7e5", -30, 8_000_000);
     // What it would do now, for the page.
-    let mut look = get(&path, &[("replies", "0"), ("weak", "6")]);
-    look.headers.push(("cookie".into(), cookies(Some("ana-session"))));
-    let p = body(&t.send(&look));
-    assert_eq!((p["requests"].as_i64(), p["ends"].as_i64(), p["checks"].as_i64()), (Some(0), Some(1), Some(4)), "{p}");
-    hand.on(30);
-    sweeper.tick();
-    let tasks = t.tasks_of("ana");
-    let routes: Vec<&str> = tasks.iter().skip(1).map(|t| t.route.as_str()).collect();
-    let wanted: Vec<String> = (1..5).map(|n| line[..n].join(",")).collect();
-    assert_eq!(routes, wanted, "the positions of the line and no other reply");
-    assert!(tasks.iter().all(|t| t.background && t.budget == 64_000_000), "{tasks:?}");
-    // The one searched before still waits for its result.
-    let s = sweeper.of("ana")[0].clone();
-    assert_eq!((s.done.len(), s.open.len(), s.checks.len()), (1, 4, 4), "{s:?}");
-    hand.on(30);
-    sweeper.tick();
-    assert_eq!(sweeper.of("ana")[0].open.len(), 4, "a search of before is not a result");
-    // Its file reads back as it was.
-    assert_eq!(t.sweeper(&hand).of("ana")[0], sweeper.of("ana")[0]);
-    for _ in 0..4 {
+    let look = |t: &T, form: &[(&str, &str)]| {
+        let mut look = get(&path, form);
+        look.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+        body(&t.send(&look))
+    };
+    let p = look(&t, &[("replies", "0"), ("weak", "6")]);
+    assert_eq!((p["requests"].as_i64(), p["ends"].as_i64(), p["checks"].as_i64()), (Some(0), Some(1), Some(1)), "{p}");
+    // A number to pick: the leaf is at +0.20.
+    let p = look(&t, &[("limits", "leaves")]);
+    assert_eq!((p["limits"].clone(), p["complete"].as_bool()), (serde_json::json!([{"limit_cp": 50, "leaves": 1}]), Some(true)), "{p}");
+    for (i, n) in [1, 2, 4, 5].into_iter().enumerate() {
+        hand.on(30);
+        sweeper.tick();
+        let tasks = t.tasks_of("ana");
+        let last = tasks.last().unwrap();
+        assert_eq!((tasks.len(), last.route.clone()), (i + 2, line[..n].join(",")));
+        assert!(last.background && last.budget == 64_000_000, "{last:?}");
+        // Its file reads back as it was.
+        assert_eq!(t.sweeper(&hand).of("ana")[0], sweeper.of("ana")[0]);
         t.work_by(answer);
     }
-    // A new end, one move further; two orders of moves lead there now.
-    hand.on(30);
-    sweeper.tick();
-    let tasks = t.tasks_of("ana");
-    let sorted = |r: &str| {
-        let mut m: Vec<String> = r.split(',').map(str::to_string).collect();
-        m.sort();
-        m
-    };
-    assert_eq!((tasks.len(), sorted(&tasks.last().unwrap().route)), (6, sorted(&line.join(","))));
-    t.work_by(answer);
     hand.on(30);
     sweeper.tick();
     let s = sweeper.of("ana")[0].clone();
-    assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("finished", 6, 6), "{s:?}");
+    assert_eq!((s.state.as_str(), s.asked(), s.done.len()), ("finished", 5, 5), "{s:?}");
 }
 
 /// A request its owner withdraws is not asked for again, and the sweep ends

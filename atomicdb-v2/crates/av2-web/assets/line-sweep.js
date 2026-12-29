@@ -57,6 +57,7 @@ window.atomicdbLineSweep = function () {
     if (s.queue_full) { return 'Your queue is full. It goes on when there is room'; }
     if (s.asked >= s.cap) { return 'Every request is out. Waiting for the last results'; }
     if (s.open) { return 'Running. It asks for more as results come in'; }
+    if (s.elsewhere) { return 'Waiting for ' + many(s.elsewhere, 'search that was', 'searches that were') + ' in the queue already'; }
     return 'Running';
   }
   // What it did: the eval before and after, and the new main line.
@@ -87,8 +88,9 @@ window.atomicdbLineSweep = function () {
     const at = document.getElementById('sweepbox');
     const link = at && at.dataset.key === s.key ? null
       : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, s.line || 'Start position');
-    const what = [s.limit_cp === null ? 'Main line only' : 'Main line and Black replies below ' + pawns(s.limit_cp)];
-    if (s.weak_cp !== null) { what.push((s.replies ? 'Verify PV' : 'Only Verify PV') + ' at line ends below ' + pawns(s.weak_cp)); }
+    const what = [];
+    if (s.replies) { what.push('Black replies on ' + (s.limit_cp === null ? 'the main line' : 'lines below ' + pawns(s.limit_cp))); }
+    if (s.weak_cp !== null) { what.push('Verify PV at leaves below ' + pawns(s.weak_cp)); }
     const count = (n, text) => el('span', {}, [el('strong', {}, number(n)), text]);
     return el('div', {class: running ? 'sweep on' : 'sweep'}, [
       link ? el('p', {class: 'sweep-where'}, link) : null,
@@ -165,47 +167,57 @@ window.atomicdbLineSweep = function () {
     // 28-Dec-2026).
     const replies = el('input', {type: 'checkbox', checked: was.replies !== false, change: soon});
     const ends = el('input', {type: 'checkbox', checked: !!was.ends, change: soon});
-    const weak = el('input', {type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Verify PV at line ends with an eval below',
+    const weak = el('input', {type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Verify PV at leaves below',
       value: was.weak || '', input: function () { ends.checked = !!weak.value.trim(); soon(); }});
     const chosen = () => Object.assign({limit: limit.value}, replies.checked ? {} : {replies: '0'}, ends.checked ? {weak: weak.value} : {});
     const cap = el('input', {type: 'number', id: 'sweepcap', min: '1', max: max, step: '1',
       autocomplete: 'off', value: Math.min(was.cap || 200, max), input: soon});
     const says = el('p', {class: 'sweep-says', role: 'status'}, 'Looking\u2026');
-    // A few limits with what each asks for, so nobody has to guess one.
-    const picks = el('div', {class: 'sweep-picks', role: 'group', 'aria-label': 'Limits to pick', hidden: true});
-    const same = b => b.setAttribute('aria-pressed', String(Number(limit.value.replace(',', '.')) * 100 === Number(b.dataset.cp) && !!limit.value.trim()));
-    let tries = 0;
-    function offer() {
-      ask(URL_OF(key) + '?limits=1').then(function (r) {
-        if (!here() || !picks.isConnected) { return; }
-        // None: the look ended before the first limit. The next one gets further.
-        const none = r.data.status === 'ok' && !(r.data.limits || []).length && tries < 4;
-        if ((none || r.data.status === 'busy') && ++tries < 6) { setTimeout(offer, 2500); return; }
-        (r.data.limits || []).forEach(function (l) {
-          const text = '+' + l.limit_cp / 100;
-          picks.append(el('button', {type: 'button', class: 'reqbtn', 'data-cp': l.limit_cp, click: function () {
-            limit.value = String(l.limit_cp / 100);
-            soon();
-          }}, [el('strong', {}, text), el('span', {}, ' ' + many(l.requests, 'search', 'searches'))]));
-        });
-        picks.hidden = !picks.children.length;
-        [...picks.children].forEach(same);
-      }).catch(() => {});
+    // A few numbers for a field with what each finds, so nobody has to guess
+    // one (Max, 28 and 29-Dec-2026).
+    function offers(kind, field, count) {
+      const row = el('div', {class: 'sweep-picks', role: 'group', 'aria-label': 'Numbers to pick', hidden: true});
+      let tries = 0;
+      const mark = () => [...row.children].forEach(b => b.setAttribute('aria-pressed',
+        String(Number(field.value.replace(',', '.')) * 100 === Number(b.dataset.cp) && !!field.value.trim())));
+      function load() {
+        ask(URL_OF(key) + '?limits=' + kind).then(function (r) {
+          if (!here() || !row.isConnected) { return; }
+          const found = r.data.limits || [];
+          if (found.length) {
+            row.replaceChildren(...found.map(l => el('button', {type: 'button', class: 'reqbtn', 'data-cp': l.limit_cp, click: function () {
+              field.value = String(l.limit_cp / 100);
+              soon();
+            }}, [el('strong', {}, '+' + l.limit_cp / 100), el('span', {}, ' ' + count(l))])));
+            row.hidden = false;
+            mark();
+          }
+          // The look ended before the last number. The next one gets further.
+          const again = r.data.status === 'busy' || (r.data.status === 'ok' && !r.data.complete && found.length < 4);
+          if (again && ++tries < 6) { setTimeout(load, 2500); }
+        }).catch(() => {});
+      }
+      let asked = false;
+      return {row: row, mark: mark, start: () => { if (!asked) { asked = true; load(); } }};
     }
+    const picks = offers('1', limit, l => many(l.requests, 'search', 'searches'));
+    const leaves = offers('leaves', weak, l => many(l.leaves, 'leaf', 'leaves'));
     const go = el('button', {type: 'button', class: 'reqbtn main start', disabled: true, click: start}, 'Start sweep');
     function look() {
       const mine = ++looks;
       go.disabled = true;
       go.textContent = 'Start sweep';
-      // The numbers on the limits are Black replies.
-      picks.classList.toggle('bare', !replies.checked);
+      // The limits are for the Black replies.
+      below.hidden = !replies.checked;
+      under.hidden = !ends.checked;
       if (!replies.checked && !ends.checked) { says.textContent = WORDS['nothing-chosen']; return; }
-      if (ends.checked && !weak.value.trim()) { says.textContent = 'Type the eval for the line ends'; return; }
+      if (ends.checked && !weak.value.trim()) { says.textContent = 'Type the eval for the leaves'; leaves.start(); return; }
       ask(URL_OF(key) + '?' + new URLSearchParams(chosen())).then(function (r) {
         if (mine !== looks || !here()) { return; }
         if (r.data.status === 'busy') { timer = setTimeout(look, 2000); return; }
         if (r.data.status !== 'ok') { says.textContent = word(r); return; }
-        if (!tries++) { offer(); }
+        if (replies.checked) { picks.start(); }
+        if (ends.checked) { leaves.start(); }
         const d = r.data;
         const n = Math.min(Number(cap.value), d.max_cap);
         const more = d.complete ? '' : 'More than ';
@@ -214,8 +226,7 @@ window.atomicdbLineSweep = function () {
         if (first) { parts.push('1 search first, the rest when its result is in'); }
         else if (replies.checked) { parts.push(more + many(d.requests, 'Black reply', 'Black replies') + ' to search'); }
         if (ends.checked && !first) {
-          parts.push(more + many(d.ends, 'weak end', 'weak ends')
-            + (d.ends ? ', about ' + many(d.checks, 'search', 'searches') + ' to verify ' + (d.ends === 1 ? 'it' : 'them') : ''));
+          parts.push(more + many(d.ends, 'leaf', 'leaves') + (d.ends ? ': 1 search each, and more where the eval stays below' : ''));
         }
         if (d.waiting) { parts.push(many(d.waiting, 'more is', 'more are') + ' in the queue already'); }
         says.replaceChildren();
@@ -229,7 +240,8 @@ window.atomicdbLineSweep = function () {
     function soon() {
       looks++;
       go.disabled = true;
-      [...picks.children].forEach(same);
+      picks.mark();
+      leaves.mark();
       clearTimeout(timer);
       timer = setTimeout(look, 400);
     }
@@ -243,13 +255,15 @@ window.atomicdbLineSweep = function () {
         .then(r => { if (r.data.status === 'started') { fill(); } else { says.textContent = word(r); } })
         .catch(() => { says.textContent = 'Network error, try again'; });
     }
+    const below = el('div', {class: 'sweep-below'}, [el('label', {for: 'sweeplimit'}, ['Also on lines with an eval below', limit]), picks.row]);
+    const under = el('div', {class: 'sweep-below', hidden: true}, leaves.row);
     look();
     return [
       el('div', {class: 'sweep-form'}, [
-        el('label', {for: 'sweeplimit'}, ['Also follow Black replies with an eval below', limit]),
-        picks,
         el('label', {class: 'sweep-tick'}, [replies, 'Search the Black replies nobody has searched']),
-        el('div', {class: 'sweep-row'}, [el('label', {class: 'sweep-tick'}, [ends, 'Verify PV at line ends with an eval below']), weak]),
+        below,
+        el('div', {class: 'sweep-row'}, [el('label', {class: 'sweep-tick'}, [ends, 'Verify PV at leaves below']), weak]),
+        under,
         el('label', {for: 'sweepcap'}, ['Most requests', cap])]),
       says,
       el('p', {class: 'sweep-foot'}, [go, el('a', {class: 'sweep-help', href: '/atomicdb/docs/queue/#line-sweep', target: '_blank', 'aria-label': 'What a line sweep does',
