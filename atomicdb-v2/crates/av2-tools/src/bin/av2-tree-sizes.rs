@@ -87,6 +87,12 @@
 //! from `--min-men` on: a line each, and how many open positions of each
 //! number of men the ids looked at had.
 //!
+//! With `--parents` (Max, 29-Dec-2026: how many positions does a quick look at
+//! the replies solve in total?) `--want` open positions at random with Black to
+//! move, no reply that saves Black and one or more replies that nobody
+//! searched: a line each with every open reply, whether all the legal moves are
+//! in the tree and what White wins when all of them fall (`all`).
+//!
 //! With `--leaves KEY` (jean_heibig, 29-Dec-2026: what would it take to go on
 //! with one opening at home?) the open positions reached from KEY through open
 //! ones, by every move and again with only White's best move: how many there
@@ -802,6 +808,49 @@ fn any(v: &View<'_>, a: &Args) {
     eprintln!("{}", json!({"tree": v.len(), "looked": looked, "open_by_men": by}));
 }
 
+/// `--parents`.
+fn parents_of_new(v: &View<'_>, a: &Args) {
+    let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 3));
+    let want = a.n("want", 3_000);
+    let (mut x, mut looked, mut held, mut got, mut searched) = (a.n("seed", 1), 0u64, 0u64, 0u64, 0u64);
+    while Instant::now() < end && got < want {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let id = PosId((z ^ (z >> 31)) % v.len());
+        looked += 1;
+        let c = v.core(id);
+        if !c.is_open() || !c.black_to_move() || !c.expanded() {
+            continue;
+        }
+        let kids = replies(v, id);
+        if kids.iter().any(|e| matches!(v.core(e.child).status(), Status::Draw | Status::BlackWin)) {
+            held += 1;
+            continue;
+        }
+        let left: Vec<PosId> =
+            kids.iter().map(|e| e.child).filter(|k| v.core(*k).is_open()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let visits = |k: PosId| v.ext(k).map_or(0, |x| x.visits);
+        if left.is_empty() || left.iter().all(|k| visits(*k) > 0) {
+            searched += 1;
+            continue;
+        }
+        got += 1;
+        let men = men(&v.packed_fen(id.0).0).map(|(n, _)| n[1..].iter().sum::<u8>());
+        let whole = v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).is_some_and(|m| m.len() == kids.len());
+        let of = |k: &PosId| json!({"id": k.0, "fen": v.fen(*k), "visits": visits(*k), "eval": shown(v, *k)});
+        println!(
+            "{}",
+            json!({"id": id.0, "fen": v.fen(id), "men": men, "eval": shown(v, id), "visits": visits(id), "whole": whole, "replies": kids.len(),
+                "left": left.iter().map(of).collect::<Vec<_>>(), "all": gain(v, &left)})
+        );
+    }
+    eprintln!(
+        "{}",
+        json!({"tree": v.len(), "looked": looked, "saved_by_a_reply": held, "all_open_replies_searched": searched, "taken": got})
+    );
+}
+
 /// The only reply of `id` that is still open, when no other one saves Black.
 fn last_open(v: &dyn GraphRead, id: PosId) -> Option<PosId> {
     let c = v.core(id);
@@ -1044,6 +1093,9 @@ fn main() {
     }
     if a.flag("any") {
         return any(&v, &a);
+    }
+    if a.flag("parents") {
+        return parents_of_new(&v, &a);
     }
     if a.flag("never") {
         let num = |k: &str| a.get(k).and_then(|n| n.parse::<u64>().ok());
