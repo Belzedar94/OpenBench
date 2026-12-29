@@ -299,6 +299,7 @@ Request: 2.1 plus
 | `searchmoves` | space separated UCI, optional | the restriction the search ran with; non-empty marks the pass `restricted` |
 | `lease_token` | string | must equal the task's token (constant-time compare) when it has one |
 | `machine` | string | must equal the task's `machine` (here **not** defaulted to the username) |
+| `next` | `1`, optional | **v2 only:** the worker asks for its next task too; the fields of `api/lease` (`lease_session`, `max_budget`, ...) go in the same form |
 
 Errors and answers, in the order v1 checks them:
 
@@ -314,6 +315,12 @@ Errors and answers, in the order v1 checks them:
 | 200 | `{"ok": true, "dup": true}` | the task is already `COMPLETED` (a retried submit whose first answer was lost) |
 | 403 | `{"error": "engine-not-accepted", "detail": "AtomicDB only takes analysis from the reference engine. Start the worker without --engine and it downloads the reference build; to get your own build accepted, ask on the Belzedar Labs Discord."}` | the engine gate is enforcing, the result is not a TB result, and `engine_sha` is not a reference binary (`Atomic-Stockfish-*` in the engines directory) or an `extra_engines` entry of `/etc/openbench/atomicdb-engine-policy.json`. The task goes back to `PENDING` at once. **The policy file does not exist on production (gate off), so production never answers this today.** |
 | 200 | `{"ok": true, "summary": {"queued": true, "ingest_job": 456, "submit_timing_seconds": {"transaction": 0.012, "apply": 0.0, "total": 0.034}}}` | accepted; the payload is queued for the ingest and applied later |
+
+With `next=1` both 200 answers also hold `tasks`, the answer that
+`api/lease` gives to the same form (2.2), so a worker makes one trip between
+two searches and not two. When that lease fails there is no `tasks`: the
+worker asks for it at `api/lease` with the same `lease_session`. The result
+counts in every case.
 
 Race outcomes inside the claim (another submit or a recycle between the read
 and the update) map to the same bodies: `dup`, `not-leased`, `stale-lease`
