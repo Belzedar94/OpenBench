@@ -351,6 +351,37 @@ fn suggestion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SuggestionRow> {
     })
 }
 
+/// A description of an opening, waiting or in force.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DescriptionRow {
+    pub id: u64,
+    pub key: String,
+    pub text: String,
+    pub link: String,
+    pub suggested_by: String,
+    pub created: i64,
+    pub status: String,
+    pub resolved_by: String,
+    pub resolved_at: Option<i64>,
+}
+
+const DESCRIPTION_COLS: &str = "id, key, text, link, suggested_by, created, status, resolved_by, resolved_at, ip";
+
+fn description_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(DescriptionRow, String)> {
+    let row = DescriptionRow {
+        id: r.get::<_, i64>(0)? as u64,
+        key: r.get(1)?,
+        text: r.get(2)?,
+        link: r.get(3)?,
+        suggested_by: r.get(4)?,
+        created: r.get(5)?,
+        status: r.get(6)?,
+        resolved_by: r.get(7)?,
+        resolved_at: r.get(8)?,
+    };
+    Ok((row, r.get(9)?))
+}
+
 /// Everything of a contributor's page that comes from the projection
 /// (`contributors.present`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1589,6 +1620,37 @@ impl MetaReader {
         })
     }
 
+    /// Every description with its address, in id order (the writer's state
+    /// at startup, and the approvers' page).
+    pub fn all_descriptions(&self) -> Result<Vec<(DescriptionRow, String)>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description ORDER BY id"))?
+                .query_map([], description_row)?
+                .collect()
+        })
+    }
+
+    /// The description a position shows.
+    pub fn description(&self, key: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description WHERE key = ?1 AND status = 'APPROVED'"))?
+                .query_row([key], |r| Ok(description_row(r)?.0))
+                .optional()
+        })
+    }
+
+    /// The account's own description waiting for review on a position.
+    pub fn waiting_description(&self, key: &str, account: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {DESCRIPTION_COLS} FROM opening_description
+                 WHERE key = ?1 AND status = 'PENDING' AND suggested_by = ?2 ORDER BY id DESC LIMIT 1"
+            ))?
+            .query_row([key, account], |r| Ok(description_row(r)?.0))
+            .optional()
+        })
+    }
+
     /// Every `OpeningNameFlag` row: `(id, key, name, catalogue_name,
     /// named_by, community, up, down, flagged_at, resolution, resolved_by,
     /// resolved_at)`.
@@ -1767,6 +1829,12 @@ impl MetaReader {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM name_suggestion WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64))
     }
 
+    pub fn pending_descriptions_count(&self) -> Result<u64> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM opening_description WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64)
+        })
+    }
+
     /// The moderation page's suggestions (v1 `views.suggestions`): the
     /// PENDING rows oldest first (at most `pending`), and the resolved ones
     /// most recently resolved first (at most `history`), each with its
@@ -1793,7 +1861,8 @@ impl MetaReader {
 
     /// A number that changes whenever the names in force or the declared
     /// lines change: the approved suggestions (an approval is how a name,
-    /// a hide or a removal lands) and the routes, counted and dated.  The
+    /// a hide or a removal lands), the descriptions decided and the routes,
+    /// counted and dated.  The
     /// pages that show names fold it into their version (v1
     /// `name_votes.invalidate_names`).
     pub fn names_epoch(&self) -> Result<u64> {
@@ -1802,11 +1871,13 @@ impl MetaReader {
                 "SELECT (SELECT COUNT(*) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COALESCE(MAX(resolved_at), 0) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COUNT(*) FROM opening_route),
-                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route)",
+                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route),
+                        (SELECT COUNT(*) FROM opening_description WHERE status <> 'PENDING'),
+                        (SELECT COALESCE(MAX(resolved_at), 0) FROM opening_description)",
             )?
             .query_row([], |r| {
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for i in 0..4 {
+                for i in 0..6 {
                     h = (h ^ r.get::<_, i64>(i)? as u64).wrapping_mul(0x0100_0000_01b3);
                 }
                 Ok(h)

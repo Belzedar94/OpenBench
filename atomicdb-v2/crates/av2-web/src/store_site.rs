@@ -514,6 +514,30 @@ impl StoreSite {
         let (cat, community) = self.names_now(m)?;
         let current = |key: &str| current_name(&cat, key);
         let (pending, resolved) = m.moderation_suggestions(PENDING, HISTORY).ok()?;
+        let all = m.all_descriptions().ok()?;
+        let shown: std::collections::HashMap<&str, &str> =
+            all.iter().filter(|(d, _)| d.status == "APPROVED").map(|(d, _)| (d.key.as_str(), d.text.as_str())).collect();
+        let described = |status: &str| -> Vec<DescriptionItem> {
+            let rows = all.iter().filter(|(d, _)| d.status == status).map(|(d, ip)| DescriptionItem {
+                id: d.id,
+                key: d.key.clone(),
+                name: current(&d.key).0.unwrap_or_default(),
+                text: d.text.clone(),
+                link: d.link.clone(),
+                replaces: if status == "PENDING" {
+                    shown.get(d.key.as_str()).copied().unwrap_or_default().to_string()
+                } else {
+                    String::new()
+                },
+                suggested_by: d.suggested_by.clone(),
+                ip: ip.clone(),
+                at: d.resolved_at.unwrap_or(d.created) / 1000,
+                by: d.resolved_by.clone(),
+            });
+            rows.collect()
+        };
+        let (descriptions, mut in_force) = (described("PENDING"), described("APPROVED"));
+        in_force.sort_by_key(|d| std::cmp::Reverse(d.at));
         let flags_all = m.open_flag_rows().ok()?;
         let routes = m.routes().ok()?;
         let tallies = m.name_tallies().ok()?;
@@ -646,6 +670,8 @@ impl StoreSite {
             SuggestionsView {
                 pending: pending.iter().map(|r| item(r, true)).collect(),
                 pending_total: m.pending_suggestions_count().unwrap_or(pending.len() as u64),
+                descriptions: descriptions.clone(),
+                described: in_force.clone(),
                 history: resolved.iter().map(|r| item(r, false)).collect(),
                 flags_total: flags_all.len() as u64,
                 flags,
@@ -1517,10 +1543,19 @@ impl SiteRead for StoreSite {
         // An accepted proof always leaves its position closed.
         let proof_file = if closed { self.proof_of(key) } else { None };
         let proof_above = if proof_file.is_none() && in_provari(&core) { self.proof_above(raw.id) } else { None };
+        let opening = self.route_opening(key, raw.line.as_deref().filter(|_| raw.line_top.is_none()));
+        // Only on the position the name belongs to, not on those below it.
+        let description = self
+            .meta
+            .as_ref()
+            .filter(|_| opening.as_ref().is_some_and(|o| o.url.is_none()))
+            .and_then(|m| m.description(key).ok().flatten())
+            .map(|d| OpeningDescription { text: d.text, link: d.link });
         Some(ExplorerView {
             entropy_attacker,
             proof_file,
             proof_above,
+            description,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),
@@ -1548,7 +1583,7 @@ impl SiteRead for StoreSite {
             line_top_key,
             // A partial history names no opening: it does not start where
             // the openings do.
-            opening: self.route_opening(key, raw.line.as_deref().filter(|_| raw.line_top.is_none())),
+            opening,
             parents: raw
                 .parents
                 .iter()
@@ -2246,12 +2281,18 @@ impl SiteRead for StoreSite {
                     completed_max,
                     own,
                     suggestion: None,
+                    description: None,
                     unanalysed: None,
                     following,
                 })
             })
             .map(|mut out| {
                 out.suggestion = self.pending_suggestion(key, user);
+                out.description = self
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.waiting_description(key, user).ok().flatten())
+                    .map(|d| OpeningDescription { text: d.text, link: d.link });
                 out.unanalysed = self.meta.as_ref().and_then(|m| m.request_default(user).ok().flatten());
                 out
             })
@@ -2261,7 +2302,7 @@ impl SiteRead for StoreSite {
     /// Projection (`pending_suggestions_count`); the fixture's without one.
     fn suggestions_pending(&self) -> u64 {
         match &self.meta {
-            Some(m) => m.pending_suggestions_count().unwrap_or(0),
+            Some(m) => m.pending_suggestions_count().unwrap_or(0) + m.pending_descriptions_count().unwrap_or(0),
             None => self.rest(|f| f.suggestions().pending_total),
         }
     }
@@ -2992,9 +3033,24 @@ pub(crate) mod tests {
             // The suggestion box names this position, which has no name of its own.
             assert!(!page.body.contains("Suggest correction"), "{}", page.body);
         }
+        // Its description stays on the named position.
+        let (db, c) = meta_db(&dir);
+        c.execute("INSERT INTO opening_description (id, key, text, created, status) VALUES (1, ?1, 'About e3.', 0, 'APPROVED')", [&e3k])
+            .unwrap();
+        drop(c);
+        let names = cat.clone();
+        let told = StoreSite::new(reader.clone(), None, None)
+            .with_names(Arc::new(move || names.clone()))
+            .with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let about = |key: &str, route: &[&str]| {
+            let route: Vec<String> = route.iter().map(|u| u.to_string()).collect();
+            told.explorer(key, &route).unwrap().description.map(|d| d.text)
+        };
+        assert_eq!(about(&e3k, &["e2e3"]).as_deref(), Some("About e3."));
+        assert_eq!(about(&e5k, &["e2e3", "e7e5"]), None);
         // The start position has no name and no route to inherit one from.
         assert!(site.explorer(&site.root_key(), &[]).unwrap().opening.is_none());
-        done((site, reader, cat), s, dir);
+        done((site, told, reader, cat), s, dir);
     }
 
     /// The home's counters, progress, proof health, attribution and running
@@ -3231,6 +3287,31 @@ pub(crate) mod tests {
         let at = |s: &str| page.body.find(s).unwrap_or_else(|| panic!("{s}"));
         assert!(at("Pending ") < at("Names under review ") && at("Zukertort") < at("Names under review "), "what waits comes first");
         assert_eq!(site.suggestions_pending(), 2);
+        // The descriptions: the one shown on its own position, those that wait.
+        let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
+        let about = |id: u64, text: &str| {
+            let op = MetaOp::DescriptionSuggest {
+                id,
+                key: e3.clone(),
+                text: text.into(),
+                link: "https://lichess.org/abcd1234".into(),
+                suggested_by: "eve".into(),
+                ip: "10.0.0.8".into(),
+            };
+            Meta::new(t0 + 30_000 + id as i64, op).to_fact()
+        };
+        let approve = MetaOp::DescriptionResolve { id: 1, status: "APPROVED".into(), resolved_by: "boss".into() };
+        p.apply_frame(3, &[about(1, "Shown words."), Meta::new(t0 + 40_000, approve).to_fact(), about(2, "Waiting words.")]).unwrap();
+        p.commit().unwrap();
+        drop(p);
+        assert_eq!(site.suggestions_pending(), 3, "the approvers' number counts them");
+        assert_eq!(site.explorer(&nf3, &[]).unwrap().description, None, "a position without a name shows none");
+        let v = site.suggestions();
+        let row = |d: &DescriptionItem| (d.id, d.name.clone(), d.replaces.clone(), d.by.clone());
+        assert_eq!(v.descriptions.iter().map(row).collect::<Vec<_>>(), [(2, "Test Opening".into(), "Shown words.".into(), "".into())]);
+        assert_eq!(v.described.iter().map(row).collect::<Vec<_>>(), [(1, "Test Opening".into(), "".into(), "boss".into())]);
+        let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new()).body;
+        assert!(page.contains("now: Shown words.") && page.contains("value=\"remove\""), "{page}");
         // `names/votes/`: the tally of the name shown, the voter's own vote, the review.
         let nv = site.name_votes(Some("t:x"));
         assert_eq!(nv.votes.get(&e3), Some(&(0, 1)));

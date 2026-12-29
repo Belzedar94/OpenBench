@@ -1175,6 +1175,24 @@ impl Projector {
                 )?
                 .execute(params![id as i64, status, resolved_by, at, kind])?;
             }
+            MetaOp::DescriptionSuggest { id, key, text, link, suggested_by, ip } => {
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO opening_description(id, key, text, link, suggested_by, ip, created, status, resolved_by, resolved_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PENDING', '', NULL)",
+                )?
+                .execute(params![id as i64, key, text, link, suggested_by, ip, at])?;
+            }
+            MetaOp::DescriptionResolve { id, status, resolved_by } => {
+                if status == "APPROVED" {
+                    c.prepare_cached(
+                        "UPDATE opening_description SET status = 'REPLACED'
+                         WHERE key = (SELECT key FROM opening_description WHERE id = ?1) AND status = 'APPROVED' AND id <> ?1",
+                    )?
+                    .execute([id as i64])?;
+                }
+                c.prepare_cached("UPDATE opening_description SET status = ?2, resolved_by = ?3, resolved_at = ?4 WHERE id = ?1")?
+                    .execute(params![id as i64, status, resolved_by, at])?;
+            }
             MetaOp::RouteSet { key, line, line_san, set_by } => {
                 c.prepare_cached("INSERT OR REPLACE INTO opening_route(key, line, line_san, set_by, set_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
                     .execute(params![key, line, line_san, set_by, at])?;

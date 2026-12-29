@@ -959,10 +959,12 @@ av2-server turns that into a `PeopleInput` in `av2_server::web_people`.
 | URL | v1 view | Writer input | Answer |
 |---|---|---|---|
 | `suggest/<key>/` | `suggest_opening_name` | `Suggest` (account, last `X-Forwarded-For` entry) | the explorer, its `play` route revalidated (`SiteRead::validated_play`), `?suggested=<outcome>`; `missing` is v1's 404; a GET goes to the explorer |
+| `describe/<key>/` | new (seaside_cliff, 29-Dec-2026) | `Describe`: a text of 10 to 400 characters and an optional `https` link about an opening | the explorer, `?described=<outcome>`; `missing` is a 404; a GET goes to the explorer |
 | `suggestions/` (POST) | `suggestions` | `Moderate`, only for `approve`/`reject` with a readable id | `/atomicdb/suggestions/` |
 | `suggestions/flags/` | `flag_action` | `ReviewFlag` when `flag` reads | `?review=<outcome>#review` |
 | `suggestions/hide/` | `hide_action` | `HideName` for `hide`/`show` | `?hide=<outcome>#hidden` |
 | `suggestions/line/` | `line_action` | `DeclareLine` (`clear` = `action == 'clear'`) | `?line=<outcome>#lines` |
+| `suggestions/description/` | new | `ModerateDescription` for `approve`/`reject`/`remove` with a readable id | `/atomicdb/suggestions/#descriptions` |
 | `names/vote/<key>/` | `name_vote_views.vote` | `NameVote` (voter `u:<account>` or `t:<cookie>`, the cookie merged into a signed-in account) | v1's JSON (404 `unnamed`, 400 `invalid`, 429 `rate-limited`) when the request asks for it (`X-Requested-With: fetch` or `Accept: application/json`), else `/atomicdb/roots/?voted=<status>[&sort=]#op-<key>` |
 | `names/votes/` (GET, mounted without a writer too) | `name_vote_views.votes` | none: `SiteRead::name_votes`, from the projection (`name_tallies`, the new `name_votes_of`, `open_flag_rows`) | `{votes: {key: [up, down]}, mine, under_review, min_votes}` for the names shown now, `no-store`; the visitor is the account, else a well-formed voter cookie (none minted) |
 | `campaign/propose/` | `campaign_propose` | `ProposeCampaign` (`_campaign_credit`) | JSON `{status, id}` (404, 429, 409 as v1), or with `back` the home page (`back=campaigns`: the campaigns page) `?campaign=<status>#campaigns` |
@@ -1004,6 +1006,11 @@ catalogue name.
 
 - **The explorer** shows the suggestion box's answer (`?suggested=`, v1
   `SUGGESTION_MESSAGES`). The box opens on a refusal.
+  A thank-you stands in the row of tools, its box closed.
+- **The description of an opening** stands under the name, only on the
+  position the name belongs to (`ExplorerView::description`). "Suggest a
+  description" is offered there only; the account's own waiting text comes
+  back in the form.
 - **The Openings page** shows the answer of a vote sent without the script
   (`?voted=`, v1 `roots.VOTE_MESSAGES`).
 - **Campaign buttons.** The campaign owner's buttons are on the home page

@@ -22,6 +22,9 @@ use leptos::prelude::*;
 /// Name-suggestion and campaign form limits (v1 constants).
 const SUGGEST_NAME_MAX: u32 = 80;
 const SUGGEST_COMMENT_MAX: u32 = 280;
+/// The length of an opening's description (`av2_server::descriptions`).
+const DESCRIPTION_MIN: u32 = 10;
+const DESCRIPTION_MAX: u32 = 400;
 const CAMPAIGN_TITLE_MAX: u32 = 64;
 const CAMPAIGN_NAME_MAX: u32 = 64;
 
@@ -592,7 +595,83 @@ pub fn suggestion_message(outcome: &str) -> Option<&'static str> {
     })
 }
 
-fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, String)>, suggested: &str) -> impl IntoView + use<> {
+/// The notice after `describe/<key>/` (`?described=`), and whether it was
+/// taken.
+fn described_message(outcome: &str) -> Option<(&'static str, bool)> {
+    Some(match outcome {
+        "ok" => ("Thanks: your description is queued for review.", true),
+        "updated" => ("Thanks: your waiting description is updated.", true),
+        "invalid" => ("A description has 10 to 400 characters.", false),
+        "bad-link" => ("The link has to be an address that starts with https://", false),
+        "unnamed" => ("Only an opening with a name of its own can have a description.", false),
+        "unchanged" => ("That is already the description of this opening.", false),
+        "duplicate" => ("You already have a description waiting for review here.", false),
+        "rate-limited" => ("Daily limit reached, try again tomorrow.", false),
+        _ => return None,
+    })
+}
+
+/// What the link of a description says: the site, and what a Lichess
+/// address opens.
+fn link_label(link: &str) -> String {
+    let rest = link.strip_prefix("https://").unwrap_or(link);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let first = path.split(['/', '?', '#']).next().unwrap_or("");
+    let game = (first.len() == 8 || first.len() == 12) && first.chars().all(|c| c.is_ascii_alphanumeric());
+    match (host, first) {
+        ("lichess.org", "study") => "Study on lichess.org".into(),
+        ("lichess.org", _) if game => "Game on lichess.org".into(),
+        _ => host.to_string(),
+    }
+}
+
+/// The description of the opening, under its name.
+fn opening_about(d: &OpeningDescription) -> impl IntoView + use<> {
+    let link = (!d.link.is_empty()).then(|| {
+        view! { " "<a href=d.link.clone() rel="nofollow ugc noopener" target="_blank">{link_label(&d.link)}</a> }
+    });
+    view! { <p class="opening-about">{d.text.clone()}{link}</p> }
+}
+
+/// "Suggest a description" (seaside_cliff, 29-Dec-2026): on a position with
+/// a name of its own, a text and an optional link for the approvers.  The
+/// visitor's own waiting text comes back in the form, else the one shown.
+fn describe_box(e: &ExplorerView, play: &str, waiting: Option<OpeningDescription>, described: &str) -> Option<AnyView> {
+    let name = e.opening.as_ref().filter(|o| o.url.is_none())?.name.clone();
+    let refused = described_message(described).filter(|(_, ok)| !ok).map(|(m, _)| m);
+    let is_waiting = waiting.is_some();
+    let d = waiting.or_else(|| e.description.clone()).unwrap_or_default();
+    Some(
+        view! {
+            <details class="suggest-name" open=refused.is_some()>
+                <summary title="Write a short text about this opening">"Suggest a description"</summary>
+                {refused.map(|m| view! { <p class="suggest-status">{m}</p> })}
+                {is_waiting.then(|| view! { <p class="suggest-current dim">"Your description is still waiting for review. Sending again replaces it."</p> })}
+                <form method="post" action=format!("/atomicdb/describe/{}/", e.pos.key)>
+                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                    <input type="hidden" name="play" value=play.to_string()/>
+                    <label class="about-text"><span>{format!("Description of {name}")}<span data-count="">{format!("{} / {DESCRIPTION_MAX}", d.text.chars().count())}</span></span>
+                        <textarea name="text" rows="3" required minlength=DESCRIPTION_MIN.to_string() maxlength=DESCRIPTION_MAX.to_string()
+                            placeholder="Where the name comes from, the main ideas, who played it first">{d.text.clone()}</textarea></label>
+                    <label><input name="link" type="url" pattern="https://.+" title="An address that starts with https://" maxlength="300" value=d.link.clone()
+                        aria-label="Link to a game or a study (optional)" placeholder="Link to a game or a study (optional)" autocomplete="off"/></label>
+                    <button class="reqbtn">"Send"</button>
+                </form>
+            </details>
+        }
+        .into_any(),
+    )
+}
+
+fn pos_tools(
+    e: &ExplorerView,
+    play: &str,
+    pending: Option<(String, String, String)>,
+    waiting: Option<OpeningDescription>,
+    answers: Answers<'_>,
+) -> impl IntoView + use<> {
+    let suggested = answers.suggested;
     // v1 `suggest_message` / `suggest_ok`: the box opens on a refusal.
     let suggest_message = suggestion_message(suggested);
     let suggest_ok = matches!(suggested, "ok" | "hide-ok" | "updated");
@@ -676,7 +755,7 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
                     </summary>
                 }.into_any()
             }}
-            {suggest_message.map(|m| view! { <p class=if suggest_ok { "suggest-status ok" } else { "suggest-status" }>{m}</p> })}
+            {suggest_message.filter(|_| !suggest_ok).map(|m| view! { <p class="suggest-status">{m}</p> })}
             {is_pending.then(|| view! { <p class="suggest-current dim">"Your suggestion is still waiting for review. Sending again replaces it."</p> })}
             {current.clone().map(|c| view! {
                 <p class="suggest-current dim">"Current name: "<strong>{c}</strong>". To ask for no name, leave it empty and say why."</p>
@@ -713,7 +792,13 @@ fn pos_tools(e: &ExplorerView, play: &str, pending: Option<(String, String, Stri
             </form>
         </details>
     };
-    view! { <div class="pos-tools" data-line-start=line_start(e)>{eval}{state}{crumb}{transpositions}{suggest}{campaign}</div> }
+    let describe = describe_box(e, play, waiting, answers.described);
+    // A thank-you stands in the row: the box it answers is closed.
+    let thanks = suggest_message
+        .filter(|_| suggest_ok)
+        .or_else(|| described_message(answers.described).filter(|(_, ok)| *ok).map(|(m, _)| m))
+        .map(|m| view! { <p class="suggest-status ok">{m}</p> });
+    view! { <div class="pos-tools" data-line-start=line_start(e)>{eval}{state}{crumb}{transpositions}{suggest}{describe}{campaign}{thanks}</div> }
 }
 
 /// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
@@ -866,18 +951,26 @@ pub struct Viewer {
 /// Render the explorer of one position reached by `route`, as an anonymous
 /// visitor sees it.
 pub fn render(e: ExplorerView, route: &[String]) -> Page {
-    Owner::new().with(|| render_inner(e, route, None, ""))
+    Owner::new().with(|| render_inner(e, route, None, Answers::default()))
 }
 
 /// The same page for a signed-in visitor.
 pub fn render_for(e: ExplorerView, route: &[String], viewer: Option<&Viewer>) -> Page {
-    Owner::new().with(|| render_inner(e, route, viewer, ""))
+    Owner::new().with(|| render_inner(e, route, viewer, Answers::default()))
 }
 
-/// The page with the suggestion box's answer (`?suggested=<outcome>`, the
-/// redirect of `suggest/<key>/`).
-pub fn render_full(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, suggested: &str) -> Page {
-    Owner::new().with(|| render_inner(e, route, viewer, suggested))
+/// What the forms above the board answered: `?suggested=` (a name) and
+/// `?described=` (a description), the redirects of `suggest/<key>/` and
+/// `describe/<key>/`.
+#[derive(Clone, Copy, Default)]
+pub struct Answers<'a> {
+    pub suggested: &'a str,
+    pub described: &'a str,
+}
+
+/// The page with those answers.
+pub fn render_full(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answers: Answers<'_>) -> Page {
+    Owner::new().with(|| render_inner(e, route, viewer, answers))
 }
 
 /// Which request row the explorer offers on a position.
@@ -927,7 +1020,7 @@ pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> Requ
     RequestOffer::Nothing
 }
 
-fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, suggested: &str) -> Page {
+fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answers: Answers<'_>) -> Page {
     let p = e.pos.clone();
     let white = p.white_to_move();
     let stm: &'static str = if white { "w" } else { "b" };
@@ -1078,7 +1171,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, sugg
     let body = view! {
         {(!e.line.is_empty()).then(|| line_box(&e))}
         <div class="name-row">{opening_line(&e)}{follow}</div>
-        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), suggested)}
+        {e.description.as_ref().map(opening_about)}
+        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), viewer.and_then(|v| v.v.description.clone()), answers)}
         <div class="cols" style="column-gap:1.1rem">
             <div class="board-col">
                 <Board props=board_props/>
@@ -1503,6 +1597,54 @@ mod lost_to_move_tests {
         let rows = [row(-1900), row(-1100), closed(Status::Draw)];
         assert_eq!(rows.each_ref().map(|r| best_bar(r, Status::BlackWin, best_open(&rows))), [16, 100, 100]);
         assert_eq!(best_bar(&closed(Status::Draw), Status::WhiteWin, Some(300)), 50);
+    }
+
+    /// A description stands under the name of its own opening, and its box
+    /// is offered there only.
+    #[test]
+    fn the_description_of_an_opening() {
+        let named = |url: Option<String>, text: &str, link: &str| ExplorerView {
+            opening: Some(Opening { name: "Two Knights".into(), url, ..Default::default() }),
+            description: (!text.is_empty()).then(|| OpeningDescription { text: text.into(), link: link.into() }),
+            ..Default::default()
+        };
+        let page = |e: ExplorerView, v: Option<&Viewer>, described: &str| {
+            let answers = Answers { described, ..Default::default() };
+            render_full(e, &[], v, answers).body
+        };
+        let html = page(named(None, "Both <knights> first.", "https://lichess.org/study/abcd1234/efgh5678"), None, "");
+        assert!(html.contains("<p class=\"opening-about\">Both &lt;knights&gt; first."), "{html}");
+        assert!(html.contains(">Study on lichess.org</a>"), "{html}");
+        assert!(html.contains("<span data-count=\"\">21 / 400</span>") && html.contains("Description of Two Knights"), "{html}");
+        // Below the named position, and where nothing has a name: neither.
+        for e in [named(Some("/atomicdb/explore/x/".into()), "", ""), ExplorerView::default()] {
+            let html = page(e, None, "");
+            assert!(!html.contains("Suggest a description") && !html.contains("opening-about"), "{html}");
+        }
+        // The visitor's own waiting text comes back in the form.
+        let mut mine = signed_in();
+        mine.v.description = Some(OpeningDescription { text: "My own words.".into(), link: String::new() });
+        let html = page(named(None, "Shown words.", ""), Some(&mine), "");
+        assert!(html.contains(">My own words.</textarea>") && html.contains("Sending again replaces it"), "{html}");
+        // A refusal opens the box; a thank-you stands in the row.
+        let html = page(named(None, "", ""), None, "bad-link");
+        assert!(html.contains("starts with https://</p>") && html.contains("<details open"), "{html}");
+        let html = page(named(None, "", ""), None, "ok");
+        assert!(html.contains("queued for review.</p></div>") && !html.contains("<details open"), "{html}");
+    }
+
+    #[test]
+    fn what_the_link_of_a_description_says() {
+        for (link, says) in [
+            ("https://lichess.org/study/abcd1234", "Study on lichess.org"),
+            ("https://lichess.org/abcd1234", "Game on lichess.org"),
+            ("https://lichess.org/abcd1234/black#12", "Game on lichess.org"),
+            ("https://lichess.org/@/someone", "lichess.org"),
+            ("https://www.pychess.org/abcd1234", "pychess.org"),
+            ("https://lichess.org", "lichess.org"),
+        ] {
+            assert_eq!(link_label(link), says);
+        }
     }
 
     fn lost(unexplored: u32) -> ExplorerView {

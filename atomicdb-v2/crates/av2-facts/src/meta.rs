@@ -128,6 +128,26 @@ pub enum MetaOp {
         #[serde(default)]
         kind: Option<String>,
     },
+    /// The description of an opening suggested, or the author's own waiting
+    /// one sent again (the row of that id is written whole).
+    DescriptionSuggest {
+        id: u64,
+        key: String,
+        text: String,
+        #[serde(default)]
+        link: String,
+        #[serde(default)]
+        suggested_by: String,
+        #[serde(default)]
+        ip: String,
+    },
+    /// A description decided: `APPROVED` (the one approved before it on the
+    /// position becomes `REPLACED`), `REJECTED` or `REMOVED`.
+    DescriptionResolve {
+        id: u64,
+        status: String,
+        resolved_by: String,
+    },
     /// `OpeningRoute` written (upsert by key).
     RouteSet {
         key: String,

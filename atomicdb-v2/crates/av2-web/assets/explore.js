@@ -41,6 +41,16 @@ window.atomicdbExploreInit = function () {
   show(panels.findIndex(function (panel) { return panel.open; }));
 }());
 
+// ---- v2: the length of a description while it is written
+(function () {
+  const box = document.querySelector('.pos-tools textarea[name="text"]');
+  const count = box && box.form.querySelector('[data-count]');
+  if (!count) { return; }
+  const paint = function () { count.textContent = box.value.length + ' / ' + box.maxLength; };
+  box.addEventListener('input', paint);
+  paint();
+}());
+
 // ---- explore.html 312-331: stale-page reload helper; the cascade line under the FEN box
     // A click refused because the page is out of date (the position was
     // searched, solved or changed since it loaded) reloads the page by
