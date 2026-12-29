@@ -307,17 +307,18 @@ def closings_after(conn, last, limit):
     still be in db_event."""
     # +kind keeps SQLite on the ids after the cursor.  With plain kind it
     # took event_kind_ts and read every closure ever made, 5 minutes of
-    # disk in each run (24-Dec-2026).
-    rows = conn.execute(
-        "SELECT id, kind, key, payload, ts FROM db_event WHERE id > ? AND +kind "
-        "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
-        (last, limit)).fetchall()
-    rows += conn.execute(
-        "SELECT c.id, 'NODE_CLOSED', lower(hex(c.key)), json_object("
+    # disk in each run (24-Dec-2026).  One statement for both tables: between
+    # two, a commit could put a revocation behind the cursor unread.
+    return conn.execute(
+        "SELECT * FROM (SELECT id, kind, key, payload, ts FROM db_event "
+        "WHERE id > :last AND +kind IN ('NODE_CLOSED', 'CLOSURE_REVOKED') "
+        "ORDER BY id LIMIT :limit) "
+        "UNION ALL "
+        "SELECT * FROM (SELECT c.id, 'NODE_CLOSED', lower(hex(c.key)), json_object("
         "'status', k.status, 'closure', k.closure, 'mate_in', c.mate_in), c.ts "
         "FROM closing c CROSS JOIN closing_kind k ON k.id = c.kind "
-        "WHERE c.id > ? ORDER BY c.id LIMIT ?", (last, limit)).fetchall()
-    return sorted(rows)[:limit]
+        "WHERE c.id > :last ORDER BY c.id LIMIT :limit) "
+        "ORDER BY 1 LIMIT :limit", {'last': last, 'limit': limit}).fetchall()
 
 
 def main():
@@ -330,8 +331,8 @@ def main():
 
     # ---------- 1) closures of NAMED positions, from the db_event stream
     last_ev = state.get('last_dbevent', 0)
-    newest = max(m.one(conn, "SELECT MAX(id) FROM db_event") or 0,
-                 m.one(conn, "SELECT MAX(id) FROM closing") or 0)
+    newest = m.one(conn, "SELECT max(ifnull((SELECT MAX(id) FROM db_event), 0), "
+                         "ifnull((SELECT MAX(id) FROM closing), 0))")
     if first_run:
         state['last_dbevent'] = newest
     else:
