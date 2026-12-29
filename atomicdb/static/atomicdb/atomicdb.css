@@ -1200,10 +1200,12 @@ main {
   background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(0, 0, 0, .45) 3px 5px);
 }
 :root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
-/* Switched off from Settings > Explorer columns > "W/D/L bars". */
-:root[data-hidecols~="wdl"] .wdl,
-/* And when all of them are the same (Max, 28-Dec-2026). */
-:root:not([data-bars="always"]) .movecols.same-bars .wdl { display: none; }
+/* Switched off from Settings > Explorer columns > "Bars under evals". */
+:root[data-hidecols~="wdl"] .wdl { display: none; }
+/* Settings > "Bars show" > "Against best move" (Max, 29-Dec-2026). */
+:root[data-bars="best"] .wdl > span { display: none; }
+:root[data-bars="best"] .wdl::before { content: ""; height: 100%; width: var(--bar); background: var(--ink-muted); }
+:root[data-bars="best"] .wdl.wdl-est { opacity: 1; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-l { background: var(--won); }
