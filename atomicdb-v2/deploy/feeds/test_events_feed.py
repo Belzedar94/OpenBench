@@ -1,8 +1,11 @@
-"""Tests of the feed's rules that need no database: python -m unittest."""
+"""Tests of the feed's rules: python -m unittest."""
+import json
+import sqlite3
 import unittest
 
 from av2meta import values_of
-from events_feed import OPENINGS, RENAMED, opening_records, record_mate_in, renamed, short_day
+from events_feed import (OPENINGS, RENAMED, closings_after, opening_records, record_mate_in, renamed,
+                         short_day)
 
 
 class Explain(unittest.TestCase):
@@ -10,6 +13,25 @@ class Explain(unittest.TestCase):
         pos = values_of({'fen': 'x', 'core': {'status': 'WHITE_WIN', 'mate_in': 25}})
         self.assertEqual((pos['fen'], pos['status'], pos['mate_in']), ('x', 'WHITE_WIN', 25))
         self.assertIsNone(values_of(None))
+
+
+class Closings(unittest.TestCase):
+    def test_both_tables_in_the_order_of_their_numbers(self):
+        conn = sqlite3.connect(':memory:')
+        conn.executescript("""
+            CREATE TABLE db_event(id INTEGER PRIMARY KEY, ts, kind, key, payload);
+            CREATE TABLE closing(id INTEGER PRIMARY KEY, ts, key BLOB, kind, mate_in);
+            CREATE TABLE closing_kind(id INTEGER PRIMARY KEY, status, closure);
+            INSERT INTO closing_kind VALUES (1, 'WHITE_WIN', 'MATE_PV');
+            INSERT INTO closing VALUES (4, 40, x'00ff', 1, 21), (6, 60, x'0a', 1, NULL);
+            INSERT INTO db_event VALUES (2, 20, 'NODE_CLOSED', 'old', '{"mate_in": 3}'),
+                (3, 30, 'SEEDED', 's', '{}'), (5, 50, 'CLOSURE_REVOKED', 'gone', '{}');""")
+        rows = closings_after(conn, 1, 9)
+        self.assertEqual([(r[0], r[1], r[2], r[4]) for r in rows],
+                         [(2, 'NODE_CLOSED', 'old', 20), (4, 'NODE_CLOSED', '00ff', 40),
+                          (5, 'CLOSURE_REVOKED', 'gone', 50), (6, 'NODE_CLOSED', '0a', 60)])
+        self.assertEqual([record_mate_in(json.loads(r[3])) for r in rows[1::2]], [21, 0])
+        self.assertEqual([r[0] for r in closings_after(conn, 2, 2)], [4, 5])
 
 
 class MateRecords(unittest.TestCase):

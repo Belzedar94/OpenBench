@@ -300,6 +300,27 @@ def opening_records(values, sealed, today):
     return new, rose
 
 
+def closings_after(conn, last, limit):
+    """The closings and revocations with a number above ``last``: rows
+    ``(id, kind, key, payload, ts)`` in order.  Since 31-Dec-2026 the closings
+    have a table of their own, with db_event's numbering; the older ones may
+    still be in db_event."""
+    # +kind keeps SQLite on the ids after the cursor.  With plain kind it
+    # took event_kind_ts and read every closure ever made, 5 minutes of
+    # disk in each run (24-Dec-2026).  One statement for both tables: between
+    # two, a commit could put a revocation behind the cursor unread.
+    return conn.execute(
+        "SELECT * FROM (SELECT id, kind, key, payload, ts FROM db_event "
+        "WHERE id > :last AND +kind IN ('NODE_CLOSED', 'CLOSURE_REVOKED') "
+        "ORDER BY id LIMIT :limit) "
+        "UNION ALL "
+        "SELECT * FROM (SELECT c.id, 'NODE_CLOSED', lower(hex(c.key)), json_object("
+        "'status', k.status, 'closure', k.closure, 'mate_in', c.mate_in), c.ts "
+        "FROM closing c CROSS JOIN closing_kind k ON k.id = c.kind "
+        "WHERE c.id > :last ORDER BY c.id LIMIT :limit) "
+        "ORDER BY 1 LIMIT :limit", {'last': last, 'limit': limit}).fetchall()
+
+
 def main():
     conn = m.connect()
     names = m.Names(conn)
@@ -310,27 +331,20 @@ def main():
 
     # ---------- 1) closures of NAMED positions, from the db_event stream
     last_ev = state.get('last_dbevent', 0)
-    newest = m.one(conn, "SELECT MAX(id) FROM db_event")
+    newest = m.one(conn, "SELECT max(ifnull((SELECT MAX(id) FROM db_event), 0), "
+                         "ifnull((SELECT MAX(id) FROM closing), 0))")
     if first_run:
-        state['last_dbevent'] = newest or 0
+        state['last_dbevent'] = newest
     else:
-        # +kind keeps SQLite on the ids after the cursor.  With plain kind it
-        # took event_kind_ts and read every closure ever made, 5 minutes of
-        # disk in each run (24-Dec-2026).
-        oldest = m.one(conn, "SELECT ts FROM db_event WHERE id > ? AND +kind IN "
-                             "('NODE_CLOSED', 'CLOSURE_REVOKED') "
-                             "ORDER BY id LIMIT 1", last_ev)
-        if oldest is not None and now - oldest > STALE_HOURS * 3600_000:
+        oldest = [row[4] for row in closings_after(conn, last_ev, 1)]
+        if oldest and now - oldest[0] > STALE_HOURS * 3600_000:
             print('saltado: sin leer desde %s, cursor %d -> %d' % (
-                utc(oldest).strftime('%Y-%m-%d %H:%M'), last_ev, newest or 0))
+                utc(oldest[0]).strftime('%Y-%m-%d %H:%M'), last_ev, newest))
             last_ev = newest or last_ev
             state['last_dbevent'] = last_ev
-        evs = conn.execute(
-            "SELECT id, kind, key, payload FROM db_event WHERE id > ? AND +kind "
-            "IN ('NODE_CLOSED', 'CLOSURE_REVOKED') ORDER BY id LIMIT ?",
-            (last_ev, EVENTS_PER_RUN)).fetchall()
+        evs = closings_after(conn, last_ev, EVENTS_PER_RUN)
         record_mate = state.get('record_mate_plies', 0)
-        for ev_id, kind, key, payload in evs:
+        for ev_id, kind, key, payload, _ in evs:
             state['last_dbevent'] = ev_id
             try:
                 body = json.loads(payload or '{}')
