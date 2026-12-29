@@ -474,6 +474,48 @@ fn seven(v: &View<'_>) {
     }
 }
 
+/// `--reach` (Max, 29-Dec-2026): every open position of 8 to 10 men that
+/// still has what three white pawns on a, g and h against a bishop and a b
+/// pawn need, or its mirror image: `fen;eval`.
+fn reach(v: &View<'_>) {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for i in 0..v.len() {
+        let c = v.core(PosId(i));
+        if !c.is_open() {
+            continue;
+        }
+        let Some((n, _)) = men(&v.packed_fen(i).0) else { continue };
+        if !(8..=10).contains(&n[1..].iter().sum::<u8>()) {
+            continue;
+        }
+        let Some(fen) = v.fen(PosId(i)) else { continue };
+        let (mut white, mut black, mut bishop) = ([0u8; 8], [0u8; 8], false);
+        for row in fen.split(' ').next().unwrap_or_default().split('/') {
+            let mut file = 0;
+            for ch in row.chars() {
+                match ch {
+                    '1'..='8' => file += ch as usize - '0' as usize,
+                    _ => {
+                        match ch {
+                            'P' => white[file] += 1,
+                            'p' => black[file] += 1,
+                            'b' => bishop = true,
+                            _ => {}
+                        }
+                        file += 1;
+                    }
+                }
+            }
+        }
+        let this = white[0] > 0 && white[6] > 0 && white[7] > 0 && black[1] > 0;
+        let mirror = white[7] > 0 && white[1] > 0 && white[0] > 0 && black[6] > 0;
+        if bishop && (this || mirror) {
+            let _ = writeln!(out, "{fen};{}", c.eval_cp);
+        }
+    }
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -501,6 +543,9 @@ fn main() {
     }
     if a.flag("seven") {
         return seven(&v);
+    }
+    if a.flag("reach") {
+        return reach(&v);
     }
     if let Some(key) = a.get("window") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
