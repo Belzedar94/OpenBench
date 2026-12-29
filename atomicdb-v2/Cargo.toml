@@ -107,5 +107,10 @@ debug = 0
 [profile.dev]
 opt-level = 1
 
+# The pages: optimising them took four of the five minutes of a build.
+[profile.dev.package.av2-web]
+opt-level = 0
+debug = 0
+
 [profile.dev.package."*"]
 opt-level = 2
