@@ -1026,6 +1026,22 @@ fn a_line_sweep_is_asked_for_and_stopped() {
     let s = mine(&t);
     assert_eq!((s["state"].as_str(), s["waiting"].as_i64(), s["open"].as_i64()), (Some("stopped"), Some(0), Some(0)), "{s}");
     assert_eq!(clear(&t, "ana-session"), (200, Some(0)), "nothing left to clear");
+    // "Resume" goes on with it, for its owner alone and one at a time, and
+    // asks again for what was cleared.
+    let resume = |t: &T, id: &str, who| {
+        let r = t.send(&post(&path, &[("action", "resume"), ("sweep", id)], Some(who)));
+        (r.status, body(&r)["status"].as_str().unwrap().to_string())
+    };
+    assert_eq!(resume(&t, &id, "boss-session"), (404, "not-stopped".into()));
+    assert_eq!(resume(&t, "999", "ana-session"), (404, "not-stopped".into()));
+    assert_eq!(resume(&t, &id, "ana-session"), (200, "resumed".into()));
+    assert_eq!(resume(&t, &id, "ana-session"), (404, "not-stopped".into()), "it runs already");
+    assert_eq!(resume(&t, "1", "ana-session"), (409, "already-running".into()), "the first one, stopped too");
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").iter().filter(|t| t.state == av2_queue::TState::Pending).count(), 1);
+    let s = mine(&t);
+    assert_eq!((s["state"].as_str(), s["asked"].as_i64(), s["ended"].is_null()), (Some("running"), Some(1), true), "{s}");
+    assert_eq!(clear(&t, "ana-session"), (200, Some(1)));
     // The list says where each one starts, with or without the visitor's route.
     let deep = t.walk(&["g1f3", "f7f6", "e2e3"]);
     for route in ["g1f3,f7f6,e2e3", ""] {
