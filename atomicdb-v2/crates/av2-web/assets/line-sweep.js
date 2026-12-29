@@ -226,8 +226,7 @@ window.atomicdbLineSweep = function () {
         if (first) { parts.push('1 search first, the rest when its result is in'); }
         else if (replies.checked) { parts.push(more + many(d.requests, 'Black reply', 'Black replies') + ' to search'); }
         if (ends.checked && !first) {
-          parts.push(more + many(d.ends, 'leaf', 'leaves')
-            + (d.ends ? ', about ' + many(d.checks, 'search', 'searches') + ' to verify ' + (d.ends === 1 ? 'it' : 'them') : ''));
+          parts.push(more + many(d.ends, 'leaf', 'leaves') + (d.ends ? ': 1 search each, and more where the eval stays below' : ''));
         }
         if (d.waiting) { parts.push(many(d.waiting, 'more is', 'more are') + ' in the queue already'); }
         says.replaceChildren();

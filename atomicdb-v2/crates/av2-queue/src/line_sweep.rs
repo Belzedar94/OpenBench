@@ -15,10 +15,16 @@
 //! A person may also want the leaves below an eval checked, with the replies
 //! above or instead of them ([`Goal`]).  A leaf is a move nobody has searched,
 //! in a position with a search of its own, whose line gave the move its eval.
-//! There the sweep does what the Verify PV button does ([`Ask::LineOf`]).  It
-//! goes down every Black reply below that eval to find them (seaside_cliff,
+//! The sweep asks for the position after it ([`Ask::Leaf`]).  It goes down
+//! every Black reply below that eval to find them (seaside_cliff,
 //! 29-Dec-2026), and takes the top move of a White position and all the
 //! replies below the eval of a Black one.
+//!
+//! So it verifies a PV one move at a time: with the result in, the leaf is one
+//! move further, and it is taken again only while the eval is still below the
+//! number.  In 630 lines verified as a whole before, below +12, that is 2.4
+//! searches a leaf instead of 6.7, and 617 end on the same side of +12 (Max
+//! and seaside_cliff, 29-Dec-2026).
 //!
 //! # What it is not
 //!
@@ -90,9 +96,8 @@ pub enum Ask {
     Position(u64),
     /// Every legal reply of this position: the tree does not hold them yet.
     RepliesOf(u64),
-    /// The engine line of this position that starts with this move, a leaf:
-    /// what Verify PV would ask for there.
-    LineOf(u64, Move),
+    /// This position, reached by a leaf.
+    Leaf(u64),
 }
 
 /// What one batch says.
@@ -142,7 +147,7 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
                 Some(e) => {
                     let eval = av2_rules::conv::best_known_eval(&c);
                     if weak(eval) && own_search(g, id) && g.core(e.child).status() == Status::Unknown && !explored(g, e.child) {
-                        out.asks.push((leaf(at, eval), Ask::LineOf(at.pos, mv)));
+                        out.asks.push((leaf(at, eval), Ask::Leaf(e.child.0)));
                     }
                     out.from.push((e.child.0, at.pos, e.mv));
                     out.next.push(below(at.far, at.side, at.lost, e.child, at.need));
@@ -170,7 +175,7 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
                 continue;
             }
             if own && weak(eval) {
-                out.asks.push((leaf(at, eval), Ask::LineOf(at.pos, e.mv)));
+                out.asks.push((leaf(at, eval), Ask::Leaf(e.child.0)));
             }
             if replies {
                 out.asks.push((below(at.far, at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
