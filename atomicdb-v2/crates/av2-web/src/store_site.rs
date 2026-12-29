@@ -1043,7 +1043,7 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
         user: text("account").to_string(),
         key: e.key.clone().or_else(|| Some(text("key").to_string())).filter(|k| !k.is_empty()),
         accepted,
-        mate: some("moves"),
+        mate: some("moves").filter(|_| number("tablebases") == 0),
         size: some("positions"),
         text: words,
         ..Default::default()
@@ -2656,12 +2656,12 @@ pub(crate) mod tests {
         };
         let ok = |account: &str, outcome: &str, tb: u32, moves: u32, size: u32| serde_json::json!({"account": account, "outcome": outcome, "attacker": "WHITE", "moves": moves, "tablebases": tb, "positions": size});
         put(1_000, "PROVARI_ACCEPTED", &nf3, ok("eve", "closed", 0, 16, 2_365_055));
-        put(2_000, "PROVARI_ACCEPTED", &e3, ok("Bob", "unchanged", 6, 0, 900));
+        put(2_000, "PROVARI_ACCEPTED", &e3, ok("Bob", "unchanged", 6, 40, 900));
         put(
             3_000,
             "PROVARI_REJECTED",
             &"ab".repeat(32),
-            serde_json::json!({"account": "eve", "reason": "a <b>bad</b> move", "stage": "check"}),
+            serde_json::json!({"account": "eve", "reason": "a <b>bad</b> move", "stage": "check", "moves": 99, "positions": 9_999_999}),
         );
         put(4_000, "NODE_CLOSED", &nf3, serde_json::json!({"account": "eve"}));
         c.execute("INSERT INTO discreet_account (account, since) VALUES ('Bob', 1)", []).unwrap();
@@ -2686,7 +2686,8 @@ pub(crate) mod tests {
         assert!(site.proofs(Some("amy"), "", 0).is_empty() && site.proofs(None, "", 1).is_empty());
         let meta = site.meta.as_ref().unwrap();
         // The pages after the first (Moky, 29-Dec-2026), and the columns:
-        // what has no number is last both ways.
+        // what shows no number (a refused proof, a mate through the
+        // tablebases) is last both ways.
         let ts =
             |account, sort: &str, skip, n| meta.proof_uploads(account, sort, skip, n).unwrap().iter().map(|e| e.ts).collect::<Vec<_>>();
         assert_eq!((ts(None, "", 1, 9), ts(None, "", 1, 1), ts(Some("eve"), "", 1, 9)), (vec![2_000, 1_000], vec![2_000], vec![1_000]));

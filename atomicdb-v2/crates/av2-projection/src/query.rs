@@ -1252,11 +1252,15 @@ impl MetaReader {
     /// one account, or of everybody, `limit` of them after the first `skip`.
     /// `sort`: `size` (positions in the proof) or `mate` (its length), the
     /// largest first, or with a `-` before it the smallest; else the newest
-    /// first.  Those without the number come last.
+    /// first.  Those without the number come last: the refused ones, and for
+    /// `mate` the proofs that end in the tablebases, which bound no mate.
     pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<Event>> {
         let number = match sort.trim_start_matches('-') {
-            "size" => "NULLIF(json_extract(payload, '$.positions'), 0)",
-            "mate" => "NULLIF(json_extract(payload, '$.moves'), 0)",
+            "size" => "CASE WHEN kind = 'PROVARI_ACCEPTED' THEN NULLIF(json_extract(payload, '$.positions'), 0) END",
+            "mate" => {
+                "CASE WHEN kind = 'PROVARI_ACCEPTED' AND COALESCE(json_extract(payload, '$.tablebases'), 0) = 0
+                 THEN NULLIF(json_extract(payload, '$.moves'), 0) END"
+            }
             _ => "NULL",
         };
         let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
