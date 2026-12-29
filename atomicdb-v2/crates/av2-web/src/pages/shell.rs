@@ -190,8 +190,8 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
-    if (window.localStorage.getItem("atomicdb-bars") === "always") {
-      root.dataset.bars = "always";
+    if (window.localStorage.getItem("atomicdb-bars") === "best") {
+      root.dataset.bars = "best";
     }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
       root.dataset.ticks = "always";
@@ -363,8 +363,14 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="checkbox" class="settings-col" value="state" checked><span>State</span></label>
             <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
-            <label title="The win/draw/loss bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>W/D/L bars</span></label>
-            <label title="Without this, the bars go away when every move of the list has the same one"><input type="checkbox" id="settings-samebars"><span>Bars also when all alike</span></label>
+            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
+          <legend>Bars show</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-bars" value="wdl" checked><span>W/D/L</span></label>
+            <label><input type="radio" name="settings-bars" value="best"><span>Against best move</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
@@ -596,18 +602,18 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   });
   // The tick boxes of a solved position.
-  var bars = document.getElementById("settings-samebars");
-  if (bars) {
-    bars.checked = root.dataset.bars === "always";
-    bars.addEventListener("change", function () {
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="settings-bars"]'), function (input) {
+    input.checked = input.value === (root.dataset.bars === "best" ? "best" : "wdl");
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
       try {
-        if (bars.checked) window.localStorage.setItem("atomicdb-bars", "always");
+        if (input.value === "best") window.localStorage.setItem("atomicdb-bars", "best");
         else window.localStorage.removeItem("atomicdb-bars");
       } catch (_error) {}
-      if (bars.checked) root.dataset.bars = "always";
+      if (input.value === "best") root.dataset.bars = "best";
       else delete root.dataset.bars;
     });
-  }
+  });
   var ticks = document.querySelectorAll('input[name="settings-ticks"]');
   Array.prototype.forEach.call(ticks, function (input) {
     input.checked = input.value === (root.dataset.ticks === "always" ? "always" : "open");
