@@ -786,7 +786,8 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         b if b < 100_000 => format!("{:.1} kB", b as f64 / 1e3),
         b => format!("{:.1} MB", b as f64 / 1e6),
     };
-    let covers = (f.positions > 0).then(|| format!("{} positions", crate::format::thousands(f.positions)));
+    // One line below the board: the count is on the proof's own page.
+    let covers = (f.positions > 0 && above.is_none()).then(|| format!("{} positions", crate::format::thousands(f.positions)));
     let about = [covers, (!size.is_empty()).then_some(size)].into_iter().flatten().collect::<Vec<_>>().join(", ");
     Some(view! {
         <p class="reqrow" id="proofget">
