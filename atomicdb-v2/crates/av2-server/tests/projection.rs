@@ -146,6 +146,19 @@ fn people_writes_reach_the_projection() {
         line: String::new(),
     }));
     send(m(MetaOp::NameResolve { id: 1, status: "APPROVED".into(), resolved_by: "mod".into(), kind: None }));
+    for (id, text) in [(1, "The first words about it."), (2, "Better words about it."), (3, "Words that wait.")] {
+        send(m(MetaOp::DescriptionSuggest {
+            id,
+            key: k('b'),
+            text: text.into(),
+            link: "https://lichess.org/abcd1234".into(),
+            suggested_by: "alice".into(),
+            ip: "1.2.3.4".into(),
+        }));
+    }
+    for id in [1, 2] {
+        send(m(MetaOp::DescriptionResolve { id, status: "APPROVED".into(), resolved_by: "mod".into() }));
+    }
     // An Alice Atomic game (alice.rs): created, joined, one move; a refused
     // move logs nothing.
     use av2_alice::Request as Alice;
@@ -172,6 +185,7 @@ fn people_writes_reach_the_projection() {
     assert!(!r.notify_ready("alice").unwrap());
     assert!(r.discreet("jean").unwrap() && !r.discreet("bob").unwrap());
     assert_eq!(r.community_names().unwrap().names[&k('b')].name, "The Wolf");
+    assert_eq!(r.description(&k('b')).unwrap().unwrap().text, "Better words about it.");
     let games = r.alice_games().unwrap();
     assert_eq!((games.len(), games[0]["moves"].as_str(), games[0]["white_name"].as_str()), (1, Some("Ae2e4"), Some("ann")));
     assert!(r.skipped().unwrap().is_empty());

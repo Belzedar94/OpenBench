@@ -456,8 +456,10 @@ pub(crate) fn is_key(k: &str) -> bool {
 fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let k = r.param(0);
     let route = route_of(&r.query);
-    // The suggestion box's answer (`suggest/<key>/` comes back with it).
-    let suggested = r.query.get("suggested").map(String::as_str).unwrap_or("");
+    // What the page's boxes answered (`suggest/<key>/` and `describe/<key>/`
+    // come back with it).
+    let word = |name: &str| r.query.get(name).map(String::as_str).unwrap_or("");
+    let answers = pages::explore::Answers { suggested: word("suggested"), described: word("described") };
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
         Some(e) => {
             // v1 `active_ucis`: the links of the page (rows, board, goto,
@@ -468,7 +470,7 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
             // carry a broken route, and `goto` then refused the move with
             // "move path contains an illegal Atomic move" (opabinia, 30-Nov).
             let route = active_route(&e);
-            render_explore_with(s, r, e, &route, suggested)
+            render_explore_with(s, r, e, &route, answers)
         }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
@@ -480,7 +482,13 @@ fn active_route(e: &crate::read::ExplorerView) -> Vec<String> {
     if e.line_from_root { e.line.iter().map(|s| s.uci.clone()).collect() } else { Vec::new() }
 }
 
-fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, route: &[String], suggested: &str) -> (Page, StatusCode) {
+fn render_explore_with(
+    s: &AppState,
+    r: &Req,
+    e: crate::read::ExplorerView,
+    route: &[String],
+    answers: pages::explore::Answers<'_>,
+) -> (Page, StatusCode) {
     let k = r.param(0);
     match &r.user {
         // A signed-in visitor's own parts (`pages::viewer`).
@@ -489,9 +497,9 @@ fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, rout
                 v: s.site.viewer(k, &u.username, u.is_staff),
                 receipt: pages::contributor::queue_receipt(&r.query, true),
             };
-            (pages::explore::render_full(e, route, Some(&viewer), suggested), StatusCode::OK)
+            (pages::explore::render_full(e, route, Some(&viewer), answers), StatusCode::OK)
         }
-        None => (pages::explore::render_full(e, route, None, suggested), StatusCode::OK),
+        None => (pages::explore::render_full(e, route, None, answers), StatusCode::OK),
     }
 }
 
@@ -1159,6 +1167,34 @@ async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Qu
     r
 }
 
+/// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
+async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+    fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
+        let all = s.site.endings();
+        if r.param(0).is_empty() {
+            return (pages::endgames::list(all), StatusCode::OK);
+        }
+        match all.and_then(|a| Some((a, a.by_slug(r.param(0))?))) {
+            Some((a, e)) => (pages::endgames::one(a, e, r.query.contains_key("mirror")), StatusCode::OK),
+            None => (pages::missing(Some("There is no table of this ending yet.")), StatusCode::NOT_FOUND),
+        }
+    }
+    let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
+    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![ending.map(|Path(e)| e).unwrap_or_default()]))
+}
+
+/// What the tables say of `?fen=`.
+async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let look = || {
+        let fen = q.get("fen")?;
+        Some(pages::endgames::look_json(fen, &s.site.endings()?.look(fen)?))
+    };
+    match look() {
+        Some(v) => json_response(StatusCode::OK, v),
+        None => json_response(StatusCode::NOT_FOUND, serde_json::json!({"error": "no table for this position"})),
+    }
+}
+
 /// v1 `api/live-request/<key>/`: `{"live": false}` when nothing is in
 /// flight, else the sentence and chip.
 async fn live_request(State(s): State<Shared>, Path(key): Path<String>) -> impl IntoResponse {
@@ -1214,22 +1250,30 @@ async fn milestones(State(s): State<Shared>, Query(q): Query<HashMap<String, Str
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs, everybody's or one
 /// account's.  The page of an account with "Discreet requests" on is for the
 /// account itself.
-async fn proofs(State(s): State<Shared>, user: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
+async fn proofs(
+    State(s): State<Shared>,
+    user: Option<Path<String>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let user = Some(r.param(0)).filter(|u| !u.is_empty());
-        let rows = s.site.proofs(user);
+        let sort = r.query.get("sort").map(String::as_str).filter(|q| pages::feeds::PROOF_ORDERS.contains(q)).unwrap_or("");
+        let page = r.query.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+        let rows = s.site.proofs(user, sort, page - 1);
         let is_self = r.user.is_some();
         if let Some(u) = user.filter(|_| !is_self)
-            && (rows.is_empty() || s.site.keeps_requests_private(u))
+            && (rows.is_empty() && page == 1 || s.site.keeps_requests_private(u))
         {
             return (pages::missing(Some("No proofs from this account to show.")), StatusCode::NOT_FOUND);
         }
-        (pages::feeds::proofs(rows, user), StatusCode::OK)
+        (pages::feeds::proofs(rows, user, sort, page), StatusCode::OK)
     }
     let user = user.map(|Path(u)| username_param(&u)).unwrap_or_default();
     let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
     let policy = if viewer.is_some() { Policy::PerAccount } else { Policy::Fresh };
-    let mut r = req(&uri, HashMap::new(), vec![user]);
+    let mut r = req(&uri, q, vec![user]);
     r.user = viewer;
     serve(&s, &h, &uri, Route { kind: PageKind::Proofs, render, output: Output::Html, policy }, r)
 }
@@ -1543,11 +1587,13 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`: static per deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` and `new/`: static per
+/// deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
+            "/atomicdb/new/" => pages::whats_new::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1660,11 +1706,15 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/notifications/settings/", get(account_settings))
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
+        .route("/atomicdb/new/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/endgames/", get(endgames))
+        .route("/atomicdb/endgames/look/", get(endgames_look))
+        .route("/atomicdb/endgames/{ending}/", get(endgames))
         .route("/atomicdb/lite/", get(lite))
         .route("/atomicdb/milestones/", get(milestones))
         .route("/atomicdb/proofs/", get(proofs))
@@ -1932,8 +1982,8 @@ mod tests {
     fn shell_page_wraps_a_body() {
         let site = Arc::new(FixtureSite::load().unwrap());
         let st = state(site, Arc::new(NoSessions), FsPath::new("does-not-exist"), "https://example.org");
-        let body =
-            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the map</a></p>".to_string();
+        let body = "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the home page</a></p>"
+            .to_string();
         let html = shell_page(&st, "AtomicDB", body.clone(), None, "/atomicdb/fen/");
         assert!(html.starts_with("<!DOCTYPE html>") || html.starts_with("<!doctype html>"), "{}", &html[..80.min(html.len())]);
         assert!(html.contains(&body) && html.contains("<title>AtomicDB"));
@@ -2064,6 +2114,7 @@ mod tests {
             ("/atomicdb/contributors/", "lb-medal first"),
             ("/atomicdb/contributors/?since=all", "lb-medal first"),
             ("/atomicdb/map/", "id=\"conquest\""),
+            ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
             ("/atomicdb/", "Other openings"),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
@@ -2173,6 +2224,7 @@ mod tests {
         }
         for (uri, needle) in [
             ("/atomicdb/fun/", "href=\"/atomicdb/fun/tictactoedb/\""),
+            ("/atomicdb/new/", "class=\"news\""),
             ("/atomicdb/fun/alice-atomic/", "data-csrf=\"\""),
             ("/atomicdb/fun/alice-atomic/", "/static/atomicdb/funquests/alice_atomic_ui.js"),
             ("/atomicdb/fun/tictactoedb/", "/static/atomicdb/funquests/tictactoedb.js"),
@@ -2480,7 +2532,7 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
         let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
-        assert!(page.contains("White wins") && page.contains("M12"), "{page}");
+        assert!(page.contains(">+M12<"), "{page}");
         let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains(&format!("action=\"{door}\"")), "the button");
     }
@@ -2732,7 +2784,9 @@ mod tests {
         for (uri, needle) in [
             ("/atomicdb/milestones/", "<h3>Solved just now"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
-            ("/atomicdb/proofs/", "No proofs yet."),
+            ("/atomicdb/proofs/", "<a href=\"?sort=size\""),
+            ("/atomicdb/proofs/?sort=size", "aria-sort=\"descending\""),
+            ("/atomicdb/proofs/?page=2", "No more proofs."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),
             ("/atomicdb/lite/", "<h1>AtomicDB lite</h1>"),
             ("/atomicdb/lite/?key=b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879&letters=1", "class=\"letters\""),

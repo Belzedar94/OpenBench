@@ -249,14 +249,14 @@ pub fn render(s: AccountSettings, saved: bool) -> Page {
                         <input type="number" name="n_eval_by" min="0.1" max="50" step="0.1" inputmode="decimal" aria-label="Pawns"
                             value=pawns(s.notices.eval_cp) style="width:5em"/>" pawns"</div>
                     <input type="hidden" name="n_batch" value="0"/>
-                    <label class="acct-check" title="All the positions you requested one after another are done"><input type="checkbox" name="n_batch" value="1" checked=s.notices.batch/>
-                        " A batch of requests is done"</label>
+                    <label class="acct-check" title="All the positions you requested one after another are done, or a sweep of yours ended"><input type="checkbox" name="n_batch" value="1" checked=s.notices.batch/>
+                        " A batch of requests or a sweep is done"</label>
                     <input type="hidden" name="n_single" value="0"/>
                     <label class="acct-check"><input type="checkbox" name="n_single" value="1" checked=s.notices.single/>
                         " Any single analysis is done"</label>
                     <input type="hidden" name="n_workers" value="0"/>
                     <label class="acct-check" title="A worker of yours has sent nothing for 30 minutes. One notice for all of them"><input type="checkbox" name="n_workers" value="1" checked=s.notices.workers/>
-                        " One of my workers stops"</label>
+                        " The workers on one of my computers stop"</label>
                 </fieldset>
                 <fieldset class="acct-group">
                     <legend>"My requests"</legend>

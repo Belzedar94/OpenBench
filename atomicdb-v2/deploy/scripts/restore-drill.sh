@@ -39,14 +39,30 @@ t0=$(date +%s)
 if [ "$from" = restic ]; then
   # shellcheck disable=SC1090
   . "${AV2_RESTIC_ENV:-/root/restic_env.sh}"
-  need=$(R stats latest --tag av2-graph --mode restore-size --json | json_get total_size)
+  # One snapshot from here on: a newer one may arrive while this restores.
+  read -r snap name < <(R snapshots --json --latest 1 --tag av2-graph --group-by host | python3 -c '
+import json, sys
+s = max((s for g in json.load(sys.stdin) for s in g["snapshots"]), key=lambda s: s["time"])
+print(s["id"], next((t for t in s["tags"] if t.startswith("graph-")), "-"))')
+  [ -n "$snap" ] || die "no av2-graph snapshot"
+  need=$(R stats "$snap" --mode restore-size --json | json_get total_size)
   free=$(df --output=avail -B1 "$work" | tail -n 1)
   [ "$free" -gt $(( need * 12 / 10 )) ] || die "need $need bytes (+20%) under $work, $free free"
-  log "restic restore: newest av2-graph ($need bytes)"
-  R restore latest --tag av2-graph --target "$work/g" --quiet
+  log "restic restore: av2-graph $snap ($need bytes)"
+  R restore "$snap" --target "$work/g" --quiet
   log "restic restore: newest av2-archive"
   R restore latest --tag av2-archive --target "$work/a" --quiet || true
   copy=$(dirname "$(find "$work/g" -name backup.json -print -quit)")
+  if [ "$copy" = . ]; then
+    # AV2_BACKUP_LIVE=1: the files of graph/ alone.  Their checkpoint and log
+    # are in the av2-graph-log snapshot with the same graph-<stamp> tag.
+    [ "$name" != - ] || die "snapshot $snap has no backup.json and no graph-<stamp> tag"
+    log "restic restore: av2-graph-log of $name"
+    R restore latest --tag "av2-graph-log,$name" --target "$work/l" --quiet
+    copy=$(dirname "$(find "$work/l" -name backup.json -print -quit)")
+    files=$(dirname "$(find "$work/g" -name core.col -print -quit)")
+    mv "$files"/* "$copy/graph/"
+  fi
   archive=$(find "$work/a" -type d -name archive -print -quit 2>/dev/null || true)
 else
   [ -f "$from/backup.json" ] || [ -d "$from/graph" ] || die "$from is not a graph copy"
@@ -88,6 +104,7 @@ if [ -f "$copy/meta.sqlite" ]; then
   meta="$copy/meta.sqlite"
 elif [ "$from" = restic ]; then
   R restore latest --tag av2-meta --target "$work/m" --quiet 2>/dev/null || true
+  # With its WAL beside it when it was read live: SQLite replays it on open.
   meta=$(find "$work/m" -name meta.sqlite -print -quit 2>/dev/null || true)
 fi
 meta_check="absent"

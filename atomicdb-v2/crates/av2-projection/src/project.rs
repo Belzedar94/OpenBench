@@ -764,10 +764,12 @@ impl Projector {
         Ok(())
     }
 
-    /// Once a minute of the log's clock: tells each account that workers of
+    /// Once a minute of the log's clock: tells each account that computers of
     /// its own fell silent [`STOPPED_AFTER`] ago (Max, 28-Dec-2026).  It has
-    /// one unread notice for all of them.  A worker is told once each time it
-    /// stops: `workers_told` is the last heartbeat already looked at.
+    /// one unread notice for all of them.  A computer is told once each time
+    /// it stops: `workers_told` is the last heartbeat already looked at.  Its
+    /// jobs are `name#0`, `name#1`...: while one of them runs, the others
+    /// were taken away and not lost (celierra, 29-Dec-2026).
     fn stopped_workers(&mut self) -> Result<()> {
         let minute = self.clock.div_euclid(60_000);
         if minute == self.minute {
@@ -793,7 +795,10 @@ impl Projector {
         set("workers_told", upto)?;
         let stopped: Vec<(String, i64, String)> = c
             .prepare_cached(
-                "SELECT user, COUNT(*), MIN(machine) FROM worker_ping WHERE last_seen > ?1 AND last_seen <= ?2 AND user <> ''
+                "WITH ping AS (SELECT user, last_seen, substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
+                               FROM worker_ping WHERE last_seen > ?1 AND user <> '')
+                 SELECT user, COUNT(DISTINCT computer), MIN(computer) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
+                     (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
                  GROUP BY user ORDER BY user",
             )?
             .query_map([told, upto], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -949,6 +954,31 @@ impl Projector {
                 )?
                 .execute(params![name, kind, key, route, status, before, after, self.clock])?;
             }
+            self.stats.notifications += 1;
+        }
+        Ok(())
+    }
+
+    /// `MetaOp::SweepEnded`: a sweep is a batch of requests, so it follows
+    /// that setting.  A sweep that goes on and ends again keeps one unread
+    /// notice.  `count` holds the searches and `after` the solved ones.
+    fn sweep_ended(&mut self, account: &str, (key, route, state): (&str, &str, &str), searches: u32, solved: u32) -> Result<()> {
+        let c = &self.conn;
+        if !crate::query::notice_prefs_of(c, account)?.batch {
+            return Ok(());
+        }
+        let row = params![account, key, route, state, searches, solved, self.clock];
+        let again = c
+            .prepare_cached(
+                "UPDATE news SET route = ?3, status = ?4, count = ?5, after = ?6, created = ?7
+                 WHERE username = ?1 AND kind = 'sweep' AND key = ?2 AND seen = 0",
+            )?
+            .execute(row)?;
+        if again == 0 {
+            c.prepare_cached(
+                "INSERT INTO news(username, kind, key, route, status, count, after, created) VALUES (?1, 'sweep', ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?
+            .execute(row)?;
             self.stats.notifications += 1;
         }
         Ok(())
@@ -1170,6 +1200,24 @@ impl Projector {
                 )?
                 .execute(params![id as i64, status, resolved_by, at, kind])?;
             }
+            MetaOp::DescriptionSuggest { id, key, text, link, suggested_by, ip } => {
+                c.prepare_cached(
+                    "INSERT OR REPLACE INTO opening_description(id, key, text, link, suggested_by, ip, created, status, resolved_by, resolved_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PENDING', '', NULL)",
+                )?
+                .execute(params![id as i64, key, text, link, suggested_by, ip, at])?;
+            }
+            MetaOp::DescriptionResolve { id, status, resolved_by } => {
+                if status == "APPROVED" {
+                    c.prepare_cached(
+                        "UPDATE opening_description SET status = 'REPLACED'
+                         WHERE key = (SELECT key FROM opening_description WHERE id = ?1) AND status = 'APPROVED' AND id <> ?1",
+                    )?
+                    .execute([id as i64])?;
+                }
+                c.prepare_cached("UPDATE opening_description SET status = ?2, resolved_by = ?3, resolved_at = ?4 WHERE id = ?1")?
+                    .execute(params![id as i64, status, resolved_by, at])?;
+            }
             MetaOp::RouteSet { key, line, line_san, set_by } => {
                 c.prepare_cached("INSERT OR REPLACE INTO opening_route(key, line, line_san, set_by, set_at) VALUES (?1, ?2, ?3, ?4, ?5)")?
                     .execute(params![key, line, line_san, set_by, at])?;
@@ -1296,6 +1344,9 @@ impl Projector {
                 c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
             }
             MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
+            MetaOp::SweepEnded { account, key, route, state, searches, solved } => {
+                self.sweep_ended(&account, (&key, &route, &state), searches, solved)?
+            }
             MetaOp::TrustAdd { username, note } => {
                 c.prepare_cached(
                     "INSERT INTO trusted_account(username, note, added) VALUES (?1, ?2, ?3) ON CONFLICT(username) DO UPDATE SET note = ?2",

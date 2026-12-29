@@ -43,6 +43,10 @@ fn main_opening(o: &MainOpening) -> impl IntoView + use<> {
     }
 }
 
+fn icon(d: &'static str) -> impl IntoView {
+    view! { <svg viewBox="0 0 24 24" aria-hidden="true"><path d=d fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> }
+}
+
 /// A page of the site with its number.
 fn tile(href: &'static str, page: &'static str, value: Option<String>, words: String) -> impl IntoView {
     view! { <a class="home-tile" href=href><span>{page}</span><strong>{value}</strong><span class="dim">{words}</span></a> }
@@ -52,39 +56,28 @@ fn shares(rows: &[Share]) -> String {
     rows.iter().map(|r| format!("{} {:.1}% ({})", r.source, r.pct, r.count)).collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// One press shows today's opening on the big board, the next one brings the
-/// best opening back.
-const TODAY_JS: &str = r##"(function () {
-  var b = document.querySelector(".home-today");
-  if (!b) return;
-  b.addEventListener("click", function () {
-    var on = b.getAttribute("aria-pressed") !== "true";
-    b.setAttribute("aria-pressed", String(on));
-    document.querySelectorAll(".home-best").forEach(function (a, i) { a.hidden = (i === 1) !== on; });
-  });
-})();"##;
-
+/// The big board: home-board.js puts a board to play on in its place (Max,
+/// 29-Dec-2026).
 fn best_board(o: &MainOpening, hidden: bool) -> impl IntoView + use<> {
     let href = format!("/atomicdb/explore/{}/{}", o.key, play_query(&o.play));
-    view! { <a class="home-best" href=href aria-label=o.name.clone() hidden=hidden>{mini_board(&o.fen)}</a> }
+    view! {
+        <a class="home-best" href=href aria-label=o.name.clone() data-fen=o.fen.clone() data-play=o.play.clone() hidden=hidden>{mini_board(&o.fen)}</a>
+    }
 }
 
-/// Today's line under the big board (Max, 28-Dec-2026).
+/// Today's line under the big board (Max, 28-Dec-2026).  One press shows its
+/// opening on the board, the next one brings the best opening back.
 fn today(t: &TodayNews) -> impl IntoView + use<> {
     let o = &t.opening;
     let words = match (o.status, o.value) {
         (Status::Unknown, Some(v)) => format!("{} \u{2192} {}", pawns_white(t.before), pawns_white(v)),
-        (s, _) => match t.mate {
-            Some(m) => format!("{} \u{b7} {}", crate::format::result_words(s.v1()), crate::format::verdict_mate(m)),
-            None => crate::format::result_words(s.v1()).to_string(),
-        },
+        (s, _) => crate::format::solved_text(s, t.mate),
     };
     let what = if o.status == Status::Unknown { "Today: " } else { "Solved today: " };
     view! {
         <button type="button" class="home-today" aria-pressed="false" title=format!("{}. Press to see it on the board", o.line)>
             <span class="dim">{what}</span><strong>{o.name.clone()}</strong>" "{words}
         </button>
-        <script inner_html=TODAY_JS></script>
     }
 }
 
@@ -93,15 +86,25 @@ pub fn render(h: HomeView) -> Page {
     let body = super::html(move || {
         let (n_solved, n_named) = h.openings_count;
         let hero = h.main_lines.first().cloned().map(|o| {
+            let shown = h.today.as_ref().filter(|t| !t.opening.fen.is_empty());
             let others = h.main_lines.iter().skip(1).take(OTHERS).map(main_opening).collect_view();
             view! {
                 <div class="home-top">
                     <div>
                         {best_board(&o, false)}
-                        {h.today.as_ref().filter(|t| !t.opening.fen.is_empty()).map(|t| view! { {best_board(&t.opening, true)}{today(t)} })}
+                        {shown.map(|t| best_board(&t.opening, true))}
+                        <p class="home-hint dim">"Play a move on the board"</p>
+                        <div class="home-under">
+                            {shown.map(today)}
+                            <span class="home-steps" hidden>
+                                <button type="button" title="Start position" aria-label="Start position">{icon("M18 6l-7 6 7 6M7 6v12")}</button>
+                                <button type="button" title="One move back" aria-label="One move back">{icon("M15 6l-7 6 7 6")}</button>
+                                <button type="button" title="One move on" aria-label="One move on">{icon("M9 6l7 6-7 6")}</button>
+                            </span>
+                        </div>
                     </div>
                     <div>
-                        <p class="home-number"><strong>{o.name.clone()}" "{opening_value(&o)}</strong>
+                        <p class="home-number"><strong><a href=format!("/atomicdb/explore/{}/{}", o.key, play_query(&o.play))>{o.name.clone()}</a>" "{opening_value(&o)}</strong>
                             <span class="dim">{format!("White's best opening so far: {}", o.line)}</span></p>
                         <div class="home-go">
                             <a class="home-analyze" href=START_EXPLORE_URL>"Analyze"</a>
@@ -111,8 +114,11 @@ pub fn render(h: HomeView) -> Page {
                                 <button class="reqbtn">"Go"</button>
                             </form>
                         </div>
-                        <h2>"Other openings "<a href="/atomicdb/roots/">"all openings"</a></h2>
-                        <ul class="home-openings">{others}</ul>
+                        <section class="home-moves" hidden></section>
+                        <div class="home-others">
+                            <h2>"Other openings "<a href="/atomicdb/roots/">"all openings"</a></h2>
+                            <ul class="home-openings">{others}</ul>
+                        </div>
                     </div>
                 </div>
             }
@@ -203,6 +209,6 @@ pub fn render(h: HomeView) -> Page {
         },
         main_class: "",
         body,
-        scripts: vec![],
+        scripts: vec!["home-board.js"],
     }
 }

@@ -186,8 +186,9 @@ fn a_batch_counts_what_waits_runs_and_is_done() {
     assert_eq!((of.get(&1), of.get(&3), of.get(&5) == Some(&b.id)), (None, Some(&b.id), false));
 }
 
-/// Max, 28-Dec-2026: one notice for all the workers that stopped, none for
-/// a restart of the site or for an account that does not want it.
+/// Max, 28-Dec-2026: one notice for all the computers that stopped, none for
+/// a restart of the site or for an account that does not want it, nor for
+/// fewer jobs on a computer that works on (celierra, 29-Dec-2026).
 #[test]
 fn the_bell_tells_that_workers_stopped() {
     const MIN: i64 = 60_000;
@@ -215,27 +216,28 @@ fn the_bell_tells_that_workers_stopped() {
         mate_min: 0,
     };
     apply_all(&mut p, &[vec![meta(T0, off)]]);
-    let all = [("a#1", "alice"), ("a#2", "alice"), ("a#3", "alice"), ("d", "dan"), ("e", "eve")];
+    let all = [("a", "alice"), ("b#0", "alice"), ("b#1", "alice"), ("c", "alice"), ("d", "dan"), ("e", "eve")];
     run(&mut p, 0, 40, &all);
     assert_eq!(rows(&p), [], "all alive");
-    // One of alice's stops, and dan's.
-    run(&mut p, 40, 69, &[all[0], all[1], all[4]]);
+    // One of alice's stops, and dan's; another one runs one job less.
+    run(&mut p, 40, 69, &[all[0], all[1], all[5]]);
     assert_eq!(rows(&p), [], "not half an hour yet");
-    run(&mut p, 69, 80, &[all[0], all[1], all[4]]);
-    assert_eq!(rows(&p), [("alice".into(), "a#3".into(), 1, 0)]);
+    run(&mut p, 69, 80, &[all[0], all[1], all[5]]);
+    assert_eq!(rows(&p), [("alice".into(), "c".into(), 1, 0)], "b still runs");
     // The other two: the same notice.
-    run(&mut p, 80, 120, &[all[4]]);
+    run(&mut p, 80, 120, &[all[5]]);
     assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 0)]);
     // Back, and the site is down for an hour: nobody stopped.
     apply_all(&mut p, &[vec![meta(T0 + 120 * MIN, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None })]]);
     run(&mut p, 120, 125, &all);
-    run(&mut p, 185, 186, &[all[4]]);
+    run(&mut p, 185, 186, &[all[5]]);
     run(&mut p, 186, 240, &all);
     assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 1)]);
-    // One that did not come back after it is told, half an hour later.
-    run(&mut p, 300, 301, &[all[4]]);
-    run(&mut p, 301, 335, &[all[0], all[1], all[4]]);
-    assert_eq!(rows(&p)[1..], [("alice".into(), "a#3".into(), 1, 0)]);
+    // One that did not come back after it is told, half an hour later, once
+    // for its two jobs.
+    run(&mut p, 300, 301, &[all[5]]);
+    run(&mut p, 301, 335, &[all[0], all[3], all[5]]);
+    assert_eq!(rows(&p)[1..], [("alice".into(), "b".into(), 1, 0)]);
 }
 
 /// Max, 27-Dec-2026: a followed line has one unread notice, which follows
@@ -290,6 +292,48 @@ fn the_bell_tells_what_happens_to_a_followed_line() {
     one(&mut p, 8, follow("alice", true));
     one(&mut p, 9, now(None, "WHITE_WIN"));
     assert_eq!(rows(&p).len(), 3);
+}
+
+/// Max, 28-Dec-2026: the bell says when a sweep ended.  One that goes on and
+/// ends again keeps its unread notice.
+#[test]
+fn the_bell_tells_that_a_sweep_ended() {
+    let mut p = Projector::in_memory(resolver()).unwrap();
+    let ended = |who: &str, k: u64, state: &str, searches: u32, solved: u32| MetaOp::SweepEnded {
+        account: who.into(),
+        key: key(k),
+        route: "g1f3".into(),
+        state: state.into(),
+        searches,
+        solved,
+    };
+    let off = MetaOp::NoticePref {
+        account: "dan".into(),
+        mate: true,
+        eval: true,
+        eval_cp: 100,
+        batch: false,
+        single: false,
+        workers: true,
+        mate_min: 0,
+    };
+    type Row = (String, String, String, i64, i64);
+    let rows = |p: &Projector| -> Vec<Row> {
+        let mut st = p.conn().prepare("SELECT username, key, status, count, after FROM news WHERE kind = 'sweep' ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let row = |k: u64, state: &str, n: i64, solved: i64| ("alice".to_string(), key(k), state.to_string(), n, solved);
+    let one = |p: &mut Projector, at: i64, op: MetaOp| apply_all(p, &[vec![meta(T0 + at, op)]]);
+    for (at, op) in [off, ended("alice", 7, "cap", 500, 14), ended("dan", 7, "cap", 500, 14)].into_iter().enumerate() {
+        one(&mut p, at as i64, op);
+    }
+    assert_eq!(rows(&p), [row(7, "cap", 500, 14)], "not for dan, who wants no batches");
+    one(&mut p, 5, ended("alice", 7, "finished", 620, 20));
+    one(&mut p, 6, ended("alice", 8, "solved", 3, 1));
+    assert_eq!(rows(&p), [row(7, "finished", 620, 20), row(8, "solved", 3, 1)]);
+    one(&mut p, 7, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None });
+    one(&mut p, 8, ended("alice", 7, "finished", 700, 21));
+    assert_eq!(rows(&p).len(), 3, "a read one stays as it was");
 }
 
 /// The rows of `news`: who, kind, key, count.
@@ -710,6 +754,50 @@ fn people_ops() {
     let bl = r.backlogs().unwrap();
     assert_eq!((bl[0].open, bl[0].adopted, bl[0].adopters), (2, 1, 1));
     assert!(!rows.is_empty());
+}
+
+/// The descriptions of openings: one in force per position, and the pages
+/// that show them move when one is decided.
+#[test]
+fn one_description_is_in_force_per_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let send = |id: u64, k: u64, text: &str, by: &str, at: i64| {
+        let op = MetaOp::DescriptionSuggest {
+            id,
+            key: key(k),
+            text: text.into(),
+            link: String::new(),
+            suggested_by: by.into(),
+            ip: "1.2.3.4".into(),
+        };
+        meta(at, op)
+    };
+    let decide =
+        |id: u64, status: &str, at: i64| meta(at, MetaOp::DescriptionResolve { id, status: status.into(), resolved_by: "mod".into() });
+    apply_all(&mut p, &[vec![send(1, 1, "first", "eve", T0), send(2, 1, "second", "", T0 + 1), send(3, 2, "other", "eve", T0 + 2)]]);
+    let r = MetaReader::open(&db).unwrap();
+    let shown = |k: u64| r.description(&key(k)).unwrap().map(|d| d.text);
+    assert_eq!((shown(1), r.pending_descriptions_count().unwrap()), (None, 3));
+    assert_eq!(r.waiting_description(&key(1), "eve").unwrap().unwrap().text, "first");
+    assert_eq!(r.waiting_description(&key(1), "bob").unwrap(), None);
+    // Sent again by its author: the same row, written whole.
+    let before = r.names_epoch().unwrap();
+    apply_all(&mut p, &[vec![send(1, 1, "first, again", "eve", T0 + 5)]]);
+    assert_eq!(r.names_epoch().unwrap(), before, "what waits shows nowhere");
+    apply_all(&mut p, &[vec![decide(1, "APPROVED", T0 + 10), decide(3, "APPROVED", T0 + 11)]]);
+    assert_eq!((shown(1).as_deref(), shown(2).as_deref()), (Some("first, again"), Some("other")));
+    let first = r.names_epoch().unwrap();
+    assert_ne!(first, before);
+    apply_all(&mut p, &[vec![decide(2, "APPROVED", T0 + 12)]]);
+    assert_eq!((shown(1).as_deref(), shown(2).as_deref()), (Some("second"), Some("other")));
+    apply_all(&mut p, &[vec![decide(2, "REMOVED", T0 + 13)]]);
+    assert_eq!((shown(1), r.pending_descriptions_count().unwrap()), (None, 0));
+    assert_ne!(r.names_epoch().unwrap(), first);
+    let all = r.all_descriptions().unwrap();
+    assert_eq!(all.iter().map(|(d, _)| d.status.as_str()).collect::<Vec<_>>(), ["REPLACED", "REMOVED", "APPROVED"]);
+    assert_eq!((all[0].0.created, all[0].1.as_str()), (T0 + 5, "1.2.3.4"));
 }
 
 /// The mate lengths of a `root_extreme` op go to `root_mate`; a row without

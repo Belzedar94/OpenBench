@@ -290,6 +290,21 @@ fn a_restricted_search_is_not_short() {
     assert_eq!(b.items(ItemState::Dropped)[0].reason, "done");
 }
 
+/// The four promotions with one capture lead to one position, and the engine
+/// gives them one line: two lines are all there is.
+#[test]
+fn moves_to_one_position_are_one_line() {
+    let mut b = B::new();
+    let all = b.short();
+    b.h.env.legal_counts.remove(&all);
+    let (taken, other) = (b.shallow(), b.shallow());
+    b.h.env.edges.insert(all, vec![("a7b8q".into(), taken), ("a7b8r".into(), taken), ("a7b8n".into(), taken), ("e1e2".into(), other)]);
+    b.offer(LOST_LINES, &[all]);
+    let o = b.adopt("moky", LOST_LINES, 25);
+    assert_eq!((o.adopted, o.dropped), (0, 1));
+    assert_eq!(b.items(ItemState::Dropped)[0].reason, "done");
+}
+
 /// test_backlog.py::RecheckAtAdoption::test_a_shallow_adoption_keeps_the_fixed_price
 #[test]
 fn a_shallow_adoption_keeps_the_fixed_price() {

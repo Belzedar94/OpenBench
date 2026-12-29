@@ -127,7 +127,7 @@ impl QueueState {
         }
         let Some(v) = crate::protocol::py_int(s) else { return (None, true) };
         let v = v.max(0) as u64;
-        if !REQUEST_BUDGET_LADDER.contains(&v) && v != SUBTREE_REQUEST_NODES {
+        if !crate::budget::request_sizes().contains(&v) && v != SUBTREE_REQUEST_NODES {
             return (None, true);
         }
         if !may_choose {
@@ -468,7 +468,7 @@ impl QueueState {
         }
         let mut target = None;
         if only_if_missing {
-            let tgt = budget_floor.filter(|&b| b > 0).unwrap_or(REQUEST_BUDGET_LADDER[0]);
+            let tgt = budget_floor.filter(|&b| b > 0).unwrap_or_else(|| self.first_size(pos, env));
             target = Some(tgt);
             if let Some(s) = self.searched_budget(pos, env)
                 && s >= tgt
@@ -488,6 +488,9 @@ impl QueueState {
             floor = cb;
         }
         floor = floor.max(budget_for(&p));
+        if completed_max.is_none() && floor == FIRST_SEARCH_NODES {
+            floor = self.first_size(pos, env);
+        }
         if let Some(b) = budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);
         }
@@ -627,6 +630,12 @@ impl QueueState {
         }
     }
 
+    /// Nodes of the search an "improve distance" request buys, which the button
+    /// says: the next rung, and at least what the position's visits ask for.
+    pub fn improve_budget(&self, pos: u64, env: &dyn QueueEnv) -> u64 {
+        next_rung(self.completed_max_budget(pos, env)).max(budget_for(&env.pos(pos)))
+    }
+
     /// The "improve distance" request on a measured or unmeasured win
     /// ([`PosInfo::improvable`](crate::env::PosInfo::improvable)): one USER search at
     /// the next rung (or the asked one), marked `improve`.  No ladder
@@ -634,7 +643,7 @@ impl QueueState {
     fn request_improve(&mut self, r: &RequestReq, now: Ms, env: &dyn QueueEnv) -> Outcome {
         let pos = r.pos;
         let p = env.pos(pos);
-        let mut floor = next_rung(self.completed_max_budget(pos, env)).max(budget_for(&p));
+        let mut floor = self.improve_budget(pos, env);
         if let Some(b) = r.budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);
         }
@@ -823,7 +832,7 @@ impl QueueState {
         // 24-Dec-2026): both together search a won position only once.
         let improve = r.improve && !r.account.is_empty() && p.improvable();
         if r.only_if_missing && (p.status == Status::Unknown || improve) {
-            let want = r.budget_floor.unwrap_or(REQUEST_BUDGET_LADDER[0]);
+            let want = r.budget_floor.unwrap_or_else(|| if improve { REQUEST_BUDGET_LADDER[0] } else { self.first_size(r.pos, env) });
             if let Some(s) = self.searched_budget(r.pos, env).filter(|&s| s >= want) {
                 detail.insert("completed_budget".into(), json!(s));
                 self.task_fields(r, &mut detail);
@@ -1048,7 +1057,9 @@ impl QueueState {
             let clamp = short_mate_clamp(&cp);
             let mut budget = if clamp.is_none() { REQUEST_BUDGET_LADDER[0].max(budget_for(&cp)) } else { budget_for(&cp) };
             if source != Source::User {
-                budget = server_picked_budget(budget, clamp, Some(&cp), self.config.interior_deep_rungs);
+                budget = self.server_budget(child, budget, clamp, &cp, env);
+            } else if cp.visits == 0 && budget == FIRST_SEARCH_NODES {
+                budget = self.first_size(child, env);
             }
             let multipv = multipv_for(cp.visits, Some(budget), false, clamp);
             let child_route = match move_of.get(&child) {

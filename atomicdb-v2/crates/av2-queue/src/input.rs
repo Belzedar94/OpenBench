@@ -416,6 +416,15 @@ pub enum Input {
         account: String,
         task: u64,
     },
+    /// A line sweep takes back a request that it does not need any more:
+    /// as `Withdraw`, but only while the request is still in the background.
+    /// The account may have asked by hand, or moved it up, since the sweep
+    /// looked.
+    TakeBack {
+        now: Ms,
+        account: String,
+        task: u64,
+    },
     /// Undo a withdrawal (Q-6.21).
     Undo {
         now: Ms,
@@ -745,6 +754,7 @@ impl Input {
             Input::SolveSubmit(r) => r.now,
             Input::Request(r) => r.now,
             Input::Withdraw { now, .. }
+            | Input::TakeBack { now, .. }
             | Input::Undo { now, .. }
             | Input::ClearQueue { now, .. }
             | Input::Bump { now, .. }

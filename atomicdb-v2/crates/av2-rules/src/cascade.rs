@@ -17,7 +17,7 @@ use crate::conv::{is_decisive, mate_of, mover_win, stm_white, store_mate};
 use crate::distance::{DtmOpts, mate_distance_refresh};
 use crate::effects::{Attribution, Effects, Event, NodeClosed};
 use crate::exact::{Kid, Zeroing, backup_status, minimax_proof, minimax_witness, node_minimax_slack, supporting_status};
-use crate::read::kids_by_move;
+use crate::read::{by_provari, kids_by_move, proof_length, set_proof_length};
 use av2_model::record::NO_SLACK;
 use av2_model::{Closure, Edge, GraphRead, GraphWrite, Move, PosId, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -123,6 +123,7 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
         }
         let stm = stm_white(&pos);
         let mut dirty = false;
+        let mut own_length = None;
         {
             let gr: &dyn GraphRead = &*g;
             let mut z = NodeZeroing::new(gr, key, &mut *env.zeroing);
@@ -180,6 +181,9 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
                 let opts = DtmOpts { hops: cfg.mate_support_hops, repair: rewrites.contains_key(&key), ..DtmOpts::default() };
                 let (m, b) = mate_distance_refresh(gr, key, &pos, rule_kids, opts);
                 if (m, b) != (mate_of(&pos), pos.best_move) {
+                    // A shorter mate takes the place of a proof's length,
+                    // which comes back if that mate turns out longer.
+                    own_length = by_provari(&pos).then(|| proof_length(gr, key, &pos));
                     pos.mate_in = store_mate(m);
                     pos.best_move = b;
                     dirty = true;
@@ -195,6 +199,9 @@ pub fn backup_cascade(g: &mut dyn GraphWrite, seeds: &[PosId], env: &mut Env) ->
         if dirty {
             *rewrites.entry(key).or_insert(0) += 1;
             g.put_core(key, pos)?;
+            if let Some(own) = own_length {
+                set_proof_length(g, key, own)?;
+            }
             report.changed.push(key);
             pbuf.clear();
             g.parents(key, &mut pbuf);

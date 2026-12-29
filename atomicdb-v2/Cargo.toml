@@ -11,8 +11,6 @@ members = [
     "crates/av2-queue",
     "crates/av2-server",
     "crates/av2-shim",
-    "crates/av2-golden",
-    "crates/av2-py",
     "crates/av2-chess",
     "crates/av2-tb",
     "crates/av2-expand",
@@ -20,7 +18,6 @@ members = [
     "crates/av2-view",
     "crates/av2-prepare",
     "crates/av2-closure",
-    "crates/av2-shadow",
     "crates/av2-landing",
     "crates/av2-projection",
     "crates/av2-ops",
@@ -42,7 +39,6 @@ default-members = [
     "crates/av2-queue",
     "crates/av2-server",
     "crates/av2-shim",
-    "crates/av2-golden",
     "crates/av2-chess",
     "crates/av2-tb",
     "crates/av2-expand",
@@ -50,7 +46,6 @@ default-members = [
     "crates/av2-view",
     "crates/av2-prepare",
     "crates/av2-closure",
-    "crates/av2-shadow",
     "crates/av2-landing",
     "crates/av2-projection",
     "crates/av2-ops",
@@ -106,6 +101,11 @@ debug = 0
 # Tests exercise the store with real files; keep them reasonably fast.
 [profile.dev]
 opt-level = 1
+
+# The pages: optimising them took four of the five minutes of a build.
+[profile.dev.package.av2-web]
+opt-level = 0
+debug = 0
 
 [profile.dev.package."*"]
 opt-level = 2

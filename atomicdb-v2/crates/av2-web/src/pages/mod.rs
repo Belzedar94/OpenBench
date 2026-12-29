@@ -11,6 +11,7 @@ pub mod clubs;
 pub mod contributor;
 pub mod contributors;
 pub mod docs;
+pub mod endgames;
 pub mod explore;
 pub mod feeds;
 pub mod fun;
@@ -26,6 +27,7 @@ pub mod settings;
 pub mod shell;
 pub mod suggestions;
 pub mod viewer;
+pub mod whats_new;
 pub mod workers;
 
 use leptos::prelude::*;
@@ -99,7 +101,7 @@ pub fn missing(note: Option<&str>) -> Page {
     Page {
         meta: Meta { title: "AtomicDB".into(), ..Default::default() },
         main_class: "",
-        body: html(move || view! { <p class="dim">{note}" "<a href="/atomicdb/">"Back to the map"</a></p> }),
+        body: html(move || view! { <p class="dim">{note}" "<a href="/atomicdb/">"Back to the home page"</a></p> }),
         scripts: vec![],
     }
 }

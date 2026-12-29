@@ -571,6 +571,52 @@ fn a_black_search_is_asked_for_a_quick_look() {
     }
 }
 
+/// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
+/// lease, the same one when the submit is sent again; without the word the
+/// answer has no `tasks`.
+#[test]
+fn a_submit_can_bring_the_next_task() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = [("username", USER), ("password", PASSWORD), ("machine", "m1"), ("threads", "8")]
+            .iter()
+            .chain(extra)
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        f.push(("worker_build".into(), "2147483647".into()));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
+    };
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    for fen in &fens {
+        assert_eq!(call("request", &[("fen", fen)]).1["status"], "queued");
+    }
+    let line = r#"[{"move": "a7a6", "eval_cp": 12, "mate": null, "pv": ["a7a6"], "raw": "info depth 9 multipv 1 score cp 12 nodes 5000 pv a7a6"}]"#;
+    let mut task = call("lease", &[("lease_session", "one")]).1["tasks"][0].clone();
+    let mut seen = vec![task["id"].clone()];
+    for (session, next) in [("two", true), ("three", true), ("four", false)] {
+        let (id, token) = (task["id"].to_string(), task["lease_token"].as_str().unwrap().to_string());
+        let mut form =
+            vec![("task_id", id.as_str()), ("lease_token", &token), ("nodes", "5000"), ("lines", line), ("lease_session", session)];
+        if next {
+            form.push(("next", "1"));
+        }
+        let (status, v) = call("submit", &form);
+        assert_eq!((status, &v["ok"], v.get("tasks").is_some()), (200, &serde_json::json!(true), next), "{v}");
+        if !next {
+            break;
+        }
+        assert!(v["summary"]["queued"].as_bool() == Some(true) && !seen.contains(&v["tasks"][0]["id"]), "{v}");
+        // The answer got lost and the worker sends it again: the same lease.
+        let (_, again) = call("submit", &form);
+        assert_eq!((&again["dup"], &again["tasks"][0]["id"]), (&serde_json::json!(true), &v["tasks"][0]["id"]), "{again}");
+        task = again["tasks"][0].clone();
+        seen.push(task["id"].clone());
+    }
+}
+
 /// `AV2_SHOWN_EVALS` (jean_heibig, 24-Dec-2026): answers show the evals of
 /// `av2-shown`'s file, and the store keeps its own, so taking the setting
 /// away is the whole way back.
@@ -698,8 +744,10 @@ fn the_trial_of_all_lines_takes_half() {
 fn a_request_for_a_shorter_mate() {
     let s = server(false);
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
-    let fen = "7k/6p1/8/8/8/8/P1PP3P/Q3K3 w - - 0 1";
-    let mut call = |door: &str, login: bool, extra: &[(&str, &str)]| {
+    // b2-b3 opens the diagonal, Kg8 is the only move, and Qxg7 blows the king up.
+    let fen = "7k/6p1/6P1/8/8/8/PPPP3P/Q3K3 w - - 0 1";
+    let (black, last) = ("7k/6p1/6P1/8/8/1P6/P1PP3P/Q3K3 b - - 0 1", "6k1/6p1/6P1/8/8/1P6/P1PP3P/Q3K3 w - - 0 1");
+    let mut at = |fen: &str, door: &str, login: bool, extra: &[(&str, &str)]| {
         let mut f: Vec<(String, String)> = vec![("fen".into(), fen.into())];
         if login {
             f.extend([("username".into(), USER.into()), ("password".into(), PASSWORD.into())]);
@@ -708,9 +756,17 @@ fn a_request_for_a_shorter_mate() {
         let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
         (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
     };
-    // Qxg7 blows the king up: with it in the tree the position is won.
-    let (_, v) = call("request-children", true, &[("search", "0"), ("select", "a1g7")]);
-    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1}), "{v}");
+    // With the three moves in the tree the position is won.
+    for (fen, uci) in [(fen, "b2b3"), (black, "h8g8"), (last, "a1g7")] {
+        let (_, v) = at(fen, "request-children", true, &[("search", "0"), ("select", uci)]);
+        assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1}), "{v}");
+    }
+    // Nothing is shorter than a mate on the next move (celierra, 29-Dec-2026).
+    for fen in [last, black] {
+        let (status, v) = at(fen, "request", true, &[("improve", "1")]);
+        assert_eq!((status, v["status"].as_str()), (200, Some("already-solved")), "{v}");
+    }
+    let mut call = |door: &str, login: bool, extra: &[(&str, &str)]| at(fen, door, login, extra);
     let (status, v) = call("request", true, &[]);
     assert_eq!((status, v["status"].as_str()), (200, Some("already-solved")), "{v}");
     assert!(v["task"].is_null(), "{v}");

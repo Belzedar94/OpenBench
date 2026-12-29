@@ -54,6 +54,7 @@
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
+//!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
@@ -63,6 +64,9 @@
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
+//!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
+//!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
+//!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 to 10 men that `av2-sure` made: White's wins there close as TB; off by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
@@ -167,6 +171,13 @@ fn main() {
     let rebuy = std::env::var("AV2_AUTO_REBUY_GUARD").map(|v| v.trim() != "0").unwrap_or(true);
     av2_queue::budget::set_rebuy_guard(rebuy);
     eprintln!("av2-server: automatic searches step past the budget already searched: {rebuy}");
+    // jean, 28-Dec-2026: a smaller first search, by number of pieces.
+    let small = av2_queue::budget::parse_small_first(&std::env::var("AV2_SMALL_FIRST").unwrap_or_default()).unwrap_or_else(|e| {
+        eprintln!("av2-server: {e}; off");
+        None
+    });
+    av2_queue::budget::set_small_first(small);
+    eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
@@ -657,6 +668,20 @@ fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
         .clone()
 }
 
+/// Our own tables of endings (`AV2_OWN_TABLES_DIR`), opened once, and their
+/// directory.
+fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
+    static TABLES: std::sync::OnceLock<Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let dir = std::path::PathBuf::from(std::env::var("AV2_OWN_TABLES_DIR").ok().filter(|d| !d.trim().is_empty())?.trim());
+            let t = av2_tb::sure::SureSet::open(&dir).map_err(|e| eprintln!("av2-server: {}: {e}", dir.display())).ok()?;
+            eprintln!("av2-server: our own tables of endings: {}", t.len());
+            (!t.is_empty()).then(|| (Arc::new(t), dir))
+        })
+        .clone()
+}
+
 /// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
 /// on its own thread, on v1's schedule.  On by default: the stale-backed
 /// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
@@ -679,6 +704,10 @@ fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
 /// The mate lengths of the positions the tables closed before
 /// (`maintenance::table_lengths`), by hand only: `POST /admin/table-lengths`,
 /// `?dry_run=1` counts, `?status=1` returns the last run's summary.
+///
+/// The mate lengths of the positions provari proofs closed, where a shorter
+/// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
+/// the same way.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -821,6 +850,21 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
+    }
+    if let Some((own, dir)) = own_tables() {
+        // Beyond Syzygy's 6 men only our own tables answer.
+        let tables = av2_prepare::tb::ServerTables::new(|_: &str, _: usize| None, 6).with_own(Some(own));
+        let job = Arc::new(m::own_tables::OwnTables::new(Arc::new(tables), dir.join(m::own_tables::LIST)));
+        let metrics = Arc::new(m::JobMetrics::default());
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/own-tables", Box::new(move |q: &str| m::own_tables::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("own_tables", metrics.clone())])));
+    }
+    {
+        let (job, metrics) = (m::proof_lengths::ProofLengths::default(), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/proof-lengths", Box::new(move |q: &str| m::proof_lengths::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("proof_lengths", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
@@ -1436,6 +1480,10 @@ mod web {
         if let Some(meta) = meta {
             site = site.with_meta(meta);
         }
+        if let Some(endings) = av2_tb::endings::Endings::from_env() {
+            println!("av2-server: {} tables of endings on the site", endings.list.len());
+            site = site.with_endings(endings);
+        }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));
         if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
@@ -1719,6 +1767,25 @@ mod api_main {
                 Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
             }
         }
+        // "Verify PV" one move at a time with Black to move
+        // (`api/verify_steps.rs`): `verify-steps/`, next to the store; off
+        // until AV2_VERIFY_STEPS=1.
+        if std::env::var("AV2_VERIFY_STEPS").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("verify-steps");
+            let clock: api::line_sweep::Clock = Arc::new(api::time::now_ms);
+            match api::verify_steps::Steps::open(&dir, svc.clone(), st.reader.clone(), st.queue.clone(), clock) {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    match api::verify_steps::spawn(s.clone(), std::time::Duration::from_secs(5)) {
+                        Ok(_) => st.steps = Some(s),
+                        Err(e) => eprintln!("av2-server: no verify steps thread ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: verify steps: {}: {e}", dir.display()),
+            }
+        }
         // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
         // next to the store; off until AV2_LINE_SWEEP=1.
         if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
@@ -1776,7 +1843,7 @@ mod api_main {
                 if tb.is_open() {
                     let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
                     let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
-                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths())));
+                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths()).with_own(super::own_tables().map(|t| t.0))));
                 }
             }
             // A search writes the positions of its best line (MoKy's idea,
@@ -1811,7 +1878,9 @@ mod api_main {
                     }),
                 );
             }
-            let landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+            // A result of a line sweep wakes it up.
+            let tell = st.sweeps.clone().map(|s| -> api::landing::Landed { Arc::new(move |pos| s.result(pos)) });
+            let landings = Arc::new(api::landing::LanderLandings::start_and_tell(svc.clone(), lander, threads, tell));
             // Restart safety (landing.md section 8): what the queue accepted
             // and did not land or fail before the stop goes to the landers like
             // any new submit, in task order, and the API opens at once.  Until

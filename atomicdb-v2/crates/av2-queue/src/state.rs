@@ -234,6 +234,8 @@ pub(crate) struct TxLog {
 pub struct QueueState {
     pub(crate) config: QueueConfig,
     pub(crate) tasks: ShardedMap<u64, Task, TASK_SHIFT>,
+    /// Where the next `prune` goes on (not saved: a start begins again).
+    prune_from: u64,
     pub(crate) solves: BTreeMap<u64, SolveTask>,
     pub(crate) pings: BTreeMap<(String, String), Ping>,
     pub(crate) prefs: BTreeMap<String, Pref>,
@@ -402,6 +404,25 @@ impl QueueState {
             l.fold(&self.tasks[id]);
         }
         l.bought
+    }
+
+    /// The size of the first search of `pos`.
+    pub fn first_size(&self, pos: u64, env: &dyn crate::env::QueueEnv) -> u64 {
+        crate::budget::first_search(|| env.men(pos))
+    }
+
+    /// `server_picked_budget`, where a first search has the size it has for
+    /// this position.
+    pub(crate) fn server_budget(
+        &self,
+        pos: u64,
+        budget: u64,
+        clamp: Option<crate::budget::Clamp>,
+        p: &crate::env::PosInfo,
+        env: &dyn crate::env::QueueEnv,
+    ) -> u64 {
+        let b = crate::budget::server_picked_budget(budget, clamp, Some(p), self.config.interior_deep_rungs);
+        if b == crate::consts::FIRST_SEARCH_NODES && p.visits == 0 { self.first_size(pos, env) } else { b }
     }
 
     /// `searched_budget(pos)`: the deepest search that ran.
@@ -1070,26 +1091,53 @@ impl QueueState {
     /// Fold out of memory the rows no rule can read again: COMPLETED rows on
     /// a generation below the position's visits (never revived, Q-6.8: every
     /// revive path works on `generation = visits`), served more than an hour
-    /// ago (Q-2.19).  CANCELLED rows are kept (undo works on any of them,
-    /// Q-6.21).  Their bought and searched rungs go to the position's ext
+    /// ago (Q-2.19).  Their bought and searched rungs go to the position's ext
     /// ladder (`Applied::ladder`: the writer writes them in the same batch).
+    /// With them go the requests that a solved position ended without a
+    /// search, an hour later too, and the CANCELLED rows (undo, Q-6.21) after
+    /// [`KEEP_CANCELLED`]: on 29-Dec-2026 there were a million of the two.
+    ///
+    /// Each call goes on where the last one ended and asks the graph about at
+    /// most [`PRUNE_STEP`] rows: the first one after a start finds nothing in
+    /// memory, and nobody can write while it reads the disk.
     pub(crate) fn prune(&mut self, now: Ms, env: &dyn crate::env::QueueEnv) -> usize {
         let cutoff = now - SERVED_WINDOW;
-        let mut drop = Vec::new();
-        for t in self.tasks.values() {
-            if t.state != TState::Completed || t.generation >= env.visits(t.pos) {
-                continue;
+        let (mut drop, mut unsearched, mut asked) = (Vec::new(), BTreeSet::new(), 0);
+        let mut next = 0;
+        for (&id, t) in self.tasks.range(self.prune_from..) {
+            if asked == PRUNE_STEP {
+                next = id;
+                break;
             }
-            if t.completed.map(|c| c >= cutoff).unwrap_or(false) {
-                continue;
+            let before = |at: Ms| t.completed.is_none_or(|c| c < at);
+            match t.state {
+                TState::Completed if before(cutoff) => {
+                    asked += 1;
+                    if t.generation < env.visits(t.pos) {
+                        drop.push(id);
+                    } else if t.is_absorbed() && env.status(t.pos) != av2_model::Status::Unknown {
+                        drop.push(id);
+                        unsearched.insert(id);
+                    }
+                }
+                TState::Cancelled if before(now - KEEP_CANCELLED) => {
+                    asked += 1;
+                    drop.push(id);
+                    unsearched.insert(id);
+                }
+                _ => {}
             }
-            drop.push(t.id);
         }
+        self.prune_from = next;
         // Q-3.25 needs every COMPLETED row that still shadows a PENDING row of
         // its position (`budget >= theirs`, completed at or after their
         // creation): keep those until the backfill has absorbed the request.
         drop.retain(|id| !self.shadows_pending(&self.tasks[id]));
         for id in &drop {
+            if unsearched.contains(id) {
+                self.drop_task(*id);
+                continue;
+            }
             let t = self.tasks[id].clone();
             let base = env.ladder(t.pos);
             let l = self.tx.ladder.entry(t.pos).or_insert(base);

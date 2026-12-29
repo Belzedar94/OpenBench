@@ -371,6 +371,17 @@ pub struct ExplorerView {
     pub entropy_attacker: Option<bool>,
     /// The uploaded proof of the position (`api/proof?key=` serves it).
     pub proof_file: Option<ProofFile>,
+    /// Without one: the uploaded proof that this position is part of.
+    pub proof_above: Option<ProofAbove>,
+    /// The description of the opening, on the position its name belongs to.
+    pub description: Option<OpeningDescription>,
+}
+
+/// A description of an opening: its text, and a link or `''`.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct OpeningDescription {
+    pub text: String,
+    pub link: String,
 }
 
 /// An uploaded proof that the page offers for download.
@@ -379,6 +390,15 @@ pub struct ProofFile {
     pub bytes: u64,
     /// The positions it covers.
     pub positions: u64,
+}
+
+/// The nearest position above with an uploaded proof that goes through this
+/// one (math_god, 29-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ProofAbove {
+    pub key: String,
+    pub plies: u32,
+    pub file: ProofFile,
 }
 
 // ---------------------------------------------------------------- roots
@@ -462,6 +482,22 @@ pub struct RootChartData {
     pub nodes: Vec<(i64, u64)>,
     /// When the chart was measured (its right edge).
     pub end: i64,
+    /// `(unix seconds, words)` of what makes the values before and after hard
+    /// to compare: a line across the chart (celierra, 29-Dec-2026).
+    #[serde(default)]
+    pub marks: Vec<(i64, String)>,
+    #[serde(default)]
+    pub second: Option<SecondRecord>,
+}
+
+/// The record since the new net with the old evals divided by 1.2, each point
+/// `(unix seconds, value)`: `before` was worked out afterwards from the saved
+/// main lines, `after` is what the site showed (celierra, 29-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SecondRecord {
+    pub before: Vec<(i64, i32)>,
+    pub since: i64,
+    pub after: Vec<(i64, i32)>,
 }
 
 /// One day of `Main line by day` (v1 `MainLineSnapshot`, last of each day).
@@ -976,7 +1012,7 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
-    /// One of its workers stopped (Max, 28-Dec-2026).
+    /// All the workers of one of its computers stopped (Max, 28-Dec-2026).
     pub workers: bool,
     /// The shortest mate worth a notice, in moves; 0 is every one.
     #[serde(default)]
@@ -1035,20 +1071,36 @@ pub struct Milestone {
     pub key: Option<String>,
 }
 
+/// How many uploaded proofs a page of the list has.
+pub const PROOFS_A_PAGE: usize = 50;
+
 /// One row of the uploaded proofs (seaside_cliff, 23-Dec-2026).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ProofUpload {
+    /// Its number (`api/proof?key=&upload=`).
+    pub id: u64,
     pub ts: i64,
     /// Who sent it; empty for an account with "Discreet requests" on (its
     /// own page has the name).
     pub user: String,
     /// The position, when it is in the tree (a rejected proof adds none).
     pub key: Option<String>,
-    pub san: String,
     pub full: String,
+    /// The last named opening on its line, else empty.
+    pub opening: String,
+    /// The position, for the board.
+    pub fen: Option<String>,
     pub accepted: bool,
+    /// The length of the mate, in moves; none with the tablebases.
+    pub mate: Option<u64>,
+    /// The position's mate as the tree has it now, when that is shorter.
+    pub now: Option<u64>,
+    /// How many positions the proof has.
+    pub size: Option<u64>,
     /// What the proof did, or why it was rejected.
     pub text: String,
+    /// The other proofs of the position, the smallest first.
+    pub more: Vec<ProofUpload>,
 }
 
 /// How far a proposed campaign's line reaches (v1 `proposed_campaigns.stored`).
@@ -1444,6 +1496,25 @@ pub struct NameVotes {
     pub min_votes: u32,
 }
 
+/// A description of an opening, waiting for review or shown, as the
+/// approvers' page lists it.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct DescriptionItem {
+    pub id: u64,
+    pub key: String,
+    /// The name of the position now, or `''`.
+    pub name: String,
+    pub text: String,
+    pub link: String,
+    /// What the position shows now, when this one would replace it.
+    pub replaces: String,
+    pub suggested_by: String,
+    pub ip: String,
+    /// Unix seconds: when it was sent, or approved.
+    pub at: i64,
+    pub by: String,
+}
+
 /// The moderation page (v1 `views.suggestions`).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct SuggestionsView {
@@ -1459,6 +1530,11 @@ pub struct SuggestionsView {
     pub routes_total: u64,
     /// v1 `SUGGESTION_NAME_MAX_CHARS`.
     pub name_max: u32,
+    /// The descriptions waiting (oldest first) and shown (newest first).
+    #[serde(default)]
+    pub descriptions: Vec<DescriptionItem>,
+    #[serde(default)]
+    pub described: Vec<DescriptionItem>,
 }
 
 // ---------------------------------------------------------------- viewer
@@ -1495,11 +1571,17 @@ pub struct ViewerExplorer {
     /// The rung the button buys by default and the deepest completed search
     /// (`ingest.request_ladder_state`).
     pub due: u64,
+    /// Nodes of the search "Improve mate distance" buys; 0 when unknown.
+    #[serde(default)]
+    pub improve: u64,
     pub completed_max: Option<u64>,
     pub own: Option<OwnRequest>,
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
     /// here, `(name, comment, move order in SAN)`.
     pub suggestion: Option<(String, String, String)>,
+    /// The account's own description here that still waits for review.
+    #[serde(default)]
+    pub description: Option<OpeningDescription>,
     /// The account's default for "Request N unanalysed" (seaside_cliff,
     /// 9-Dec-2026): `None` asks for every reply.
     #[serde(default)]
@@ -1558,6 +1640,10 @@ pub trait SiteRead: Send + Sync {
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
         None
     }
+    /// The finished tables of endings.
+    fn endings(&self) -> Option<&av2_tb::endings::Endings> {
+        None
+    }
     fn roots(&self) -> RootsView;
     fn queue(&self) -> QueueView;
     /// The signed-in account's part of the backlog box.  Default: nothing.
@@ -1574,8 +1660,9 @@ pub trait SiteRead: Send + Sync {
     fn keeps_requests_private(&self, _user: &str) -> bool {
         false
     }
-    /// The latest proof uploads, newest first: of `user`, or of everybody.
-    fn proofs(&self, _user: Option<&str>) -> Vec<ProofUpload> {
+    /// A page (the first is 0) of the proof uploads of `user`, or of
+    /// everybody; `sort` as `MetaReader::proof_uploads` takes it.
+    fn proofs(&self, _user: Option<&str>, _sort: &str, _page: usize) -> Vec<ProofUpload> {
         Vec::new()
     }
     /// Every proposed campaign, most voted first.

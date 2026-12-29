@@ -58,9 +58,10 @@ impl PosInfo {
     }
     /// What the "improve distance" request may search: a measured win, or
     /// an unmeasured one, which a proven line can give a distance (Eclipsia,
-    /// 3-Dec-2026).
+    /// 3-Dec-2026).  Not a mate on the next move: nothing is shorter
+    /// (celierra, 29-Dec-2026).
     pub fn improvable(&self) -> bool {
-        self.measured_win() || self.unmeasured()
+        self.measured_win() && self.mate_in.is_some_and(|m| m > 2) || self.unmeasured()
     }
     /// What a USER request may be served on: an open position, or an
     /// unmeasured win.
@@ -78,6 +79,11 @@ impl PosInfo {
     }
 }
 
+/// How many positions the moves lead to.
+fn positions_after(children: &[(String, u64)]) -> usize {
+    children.iter().map(|c| c.1).collect::<std::collections::HashSet<u64>>().len()
+}
+
 pub trait QueueEnv {
     fn pos(&self, pos: u64) -> PosInfo;
     /// Cheap reads the lease makes for every candidate (defaults: `pos`).
@@ -92,6 +98,10 @@ pub trait QueueEnv {
     }
     fn tb_applicable(&self, pos: u64) -> bool {
         self.pos(pos).tb_applicable
+    }
+    /// The number of pieces ([`crate::budget::first_search`]).
+    fn men(&self, _pos: u64) -> Option<u32> {
+        None
     }
     /// A task of `source` on `pos` is still worth serving: the position is
     /// open, or it is an unmeasured win and the task is a user's
@@ -166,8 +176,10 @@ pub trait QueueEnv {
     /// position with a stored search is expanded (`ingest_analysis` expands
     /// before it stores, `ingest.py:1036`), so the default counts the edges;
     /// `None` (unexpanded) reads as "not short", v1's unreadable-FEN answer.
+    /// Moves to one position count once: the engine gives them one line (the
+    /// four promotions with one capture; math_god, 29-Dec-2026).
     fn legal_move_count(&self, pos: u64) -> Option<usize> {
-        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
+        self.pos(pos).expanded.then(|| positions_after(&self.children(pos)))
     }
     /// The account's cap of pending requests (Q-5.10): `REQUEST_QUEUE_MAX`,
     /// or `TRUSTED_REQUEST_QUEUE_MAX` for an account on v1's
@@ -270,6 +282,11 @@ impl<'a, G: GraphRead + ?Sized> GraphEnv<'a, G> {
     }
 }
 
+/// The number of pieces of a FEN.
+pub fn men_of(fen: &str) -> u32 {
+    fen.split_whitespace().next().unwrap_or("").chars().filter(char::is_ascii_alphabetic).count() as u32
+}
+
 /// `logic.tb_applicable(fen, max_men)`: piece count <= max, no castling, no en passant.
 pub fn tb_applicable(fen: &str, max_men: u32) -> bool {
     let mut parts = fen.split_whitespace();
@@ -277,8 +294,7 @@ pub fn tb_applicable(fen: &str, max_men: u32) -> bool {
     let _stm = parts.next();
     let castling = parts.next().unwrap_or("-");
     let ep = parts.next().unwrap_or("-");
-    let men = board.chars().filter(|c| c.is_ascii_alphabetic()).count() as u32;
-    men <= max_men && castling == "-" && ep == "-"
+    men_of(board) <= max_men && castling == "-" && ep == "-"
 }
 
 /// The `mate` of the first current line of a v1 `last_analysis` blob
@@ -363,6 +379,12 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
     }
     fn campaign(&self, pos: u64) -> u32 {
         if pos >= self.graph.len() { 0 } else { self.graph.ext(PosId(pos)).map(|e| e.campaign).unwrap_or(0) }
+    }
+    fn men(&self, pos: u64) -> Option<u32> {
+        if pos >= self.graph.len() {
+            return None;
+        }
+        self.graph.fen(PosId(pos)).map(|f| men_of(&f))
     }
     fn tb_applicable(&self, pos: u64) -> bool {
         pos < self.graph.len() && self.graph.fen(PosId(pos)).map(|f| tb_applicable(&f, 6)).unwrap_or(false)
@@ -455,6 +477,8 @@ pub struct MemEnv {
     pub legal_counts: std::collections::BTreeMap<u64, usize>,
     /// Trusted accounts (`request_queue_cap`).
     pub trusted: std::collections::BTreeSet<String>,
+    /// Numbers of pieces (`men`).
+    pub men: std::collections::BTreeMap<u64, u32>,
 }
 
 impl MemEnv {
@@ -492,6 +516,9 @@ impl QueueEnv for MemEnv {
     fn children(&self, pos: u64) -> Vec<(String, u64)> {
         self.edges.get(&pos).cloned().unwrap_or_default()
     }
+    fn men(&self, pos: u64) -> Option<u32> {
+        self.men.get(&pos).copied()
+    }
     fn parents(&self, pos: u64) -> Vec<u64> {
         let mut out = Vec::new();
         for (p, kids) in &self.edges {
@@ -523,7 +550,7 @@ impl QueueEnv for MemEnv {
         if let Some(n) = self.legal_counts.get(&pos) {
             return Some(*n);
         }
-        if self.pos(pos).expanded { Some(self.children(pos).len()) } else { None }
+        self.pos(pos).expanded.then(|| positions_after(&self.children(pos)))
     }
     fn request_queue_cap(&self, account: &str) -> usize {
         queue_cap_for(&self.trusted, account)

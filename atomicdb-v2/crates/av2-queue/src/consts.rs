@@ -82,6 +82,11 @@ pub const SOLVE_LEASE_MINUTES: Ms = 20 * MINUTE;
 pub const STARVED_AFTER: Ms = 24 * HOUR;
 /// `live_request.SERVED_WINDOW` (Q-2.19).
 pub const SERVED_WINDOW: Ms = HOUR;
+/// A withdrawn request can be put back this long (Q-6.21), then it leaves
+/// memory.
+pub const KEEP_CANCELLED: Ms = 7 * DAY;
+/// Old rows that one `Input::Tick` asks the graph about, and drops, at most.
+pub const PRUNE_STEP: usize = 5_000;
 /// `lanes.CONTRIBUTOR_WINDOW_DAYS` (Q-5.1).
 pub const CONTRIBUTOR_WINDOW: Ms = 7 * DAY;
 /// `views.REQUEST_QUEUE_MAX` (Q-5.10).
@@ -102,6 +107,9 @@ pub const QUEUE_FULL_RETRY_AFTER_SECONDS: u32 = 300;
 /// 64M picks the same moves (poll in #polls).  What searches a position
 /// AGAIN keeps its size.
 pub const FIRST_SEARCH_NODES: u64 = 64_000_000;
+/// The first search of the positions `AV2_SMALL_FIRST` names by their number
+/// of pieces ([`crate::budget::first_search`]); none by default.
+pub const SMALL_FIRST_NODES: u64 = BUDGET_LADDER[0];
 /// `ingest.BUDGET_LADDER` (PRI-5.1), with the first search above.
 pub const BUDGET_LADDER: [u64; 6] = [8_000_000, 32_000_000, FIRST_SEARCH_NODES, 128_000_000, 512_000_000, 2_000_000_000];
 /// The automatic budget by visits (PRI-5.3).  [`crate::budget::past_searched`]

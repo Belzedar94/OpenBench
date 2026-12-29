@@ -351,6 +351,37 @@ fn suggestion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SuggestionRow> {
     })
 }
 
+/// A description of an opening, waiting or in force.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DescriptionRow {
+    pub id: u64,
+    pub key: String,
+    pub text: String,
+    pub link: String,
+    pub suggested_by: String,
+    pub created: i64,
+    pub status: String,
+    pub resolved_by: String,
+    pub resolved_at: Option<i64>,
+}
+
+const DESCRIPTION_COLS: &str = "id, key, text, link, suggested_by, created, status, resolved_by, resolved_at, ip";
+
+fn description_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(DescriptionRow, String)> {
+    let row = DescriptionRow {
+        id: r.get::<_, i64>(0)? as u64,
+        key: r.get(1)?,
+        text: r.get(2)?,
+        link: r.get(3)?,
+        suggested_by: r.get(4)?,
+        created: r.get(5)?,
+        status: r.get(6)?,
+        resolved_by: r.get(7)?,
+        resolved_at: r.get(8)?,
+    };
+    Ok((row, r.get(9)?))
+}
+
 /// Everything of a contributor's page that comes from the projection
 /// (`contributors.present`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -399,7 +430,7 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
-    /// One of its workers stopped.
+    /// All the workers of one of its computers stopped.
     pub workers: bool,
     /// The shortest mate worth a notice, in moves; 0 is every one.
     pub mate_min: u32,
@@ -503,7 +534,8 @@ pub struct Told {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notice {
     pub id: u64,
-    /// `mate`, `eval`, `batch` or `single`.
+    /// `mate`, `eval`, `batch`, `single`, `workers` or `sweep` (its state in
+    /// `status`, its solved positions in `after`).
     pub kind: String,
     /// Empty for a batch, and for more than one mate, eval or analysis.
     pub key: String,
@@ -1217,16 +1249,53 @@ impl MetaReader {
         })
     }
 
-    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`),
-    /// newest first; of one account, or of everybody.
-    pub fn proof_uploads(&self, account: Option<&str>, limit: usize) -> Result<Vec<Event>> {
+    /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
+    /// one account, or of everybody, `limit` positions after the first
+    /// `skip`.  A position with several proofs is there once, with the
+    /// smallest one, and the others beside it, the smallest first (Max,
+    /// 29-Dec-2026).  `sort`: `size` (positions in the proof) or `mate` (its length), the
+    /// largest first, or with a `-` before it the smallest; else by the last
+    /// upload, the newest first.  Those without the number come last: the refused ones, and for
+    /// `mate` the proofs that end in the tablebases, which bound no mate.
+    pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<(Event, Vec<Event>)>> {
+        const SIZE: &str = "NULLIF(json_extract(payload, '$.positions'), 0)";
+        let number = match sort.trim_start_matches('-') {
+            "size" => "CASE WHEN kind = 'PROVARI_ACCEPTED' THEN NULLIF(json_extract(payload, '$.positions'), 0) END",
+            "mate" => {
+                "CASE WHEN kind = 'PROVARI_ACCEPTED' AND COALESCE(json_extract(payload, '$.tablebases'), 0) = 0
+                 THEN NULLIF(json_extract(payload, '$.moves'), 0) END"
+            }
+            _ => "NULL",
+        };
+        let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
         self.with(|c| {
-            c.prepare_cached(
-                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
-                 AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1) ORDER BY ts DESC, id DESC LIMIT ?2",
-            )?
-            .query_map(params![account, limit as i64], event_row)?
-            .collect()
+            let rows: Vec<(Event, u64)> = c
+                .prepare_cached(&format!(
+                    "SELECT id, ts, kind, key, payload, proofs FROM (
+                       SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
+                              ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
+                       FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                       AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
+                       WINDOW same AS (PARTITION BY {one}))
+                     WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
+                    // A refused proof stands on its own.
+                    one = "CASE kind WHEN 'PROVARI_ACCEPTED' THEN key ELSE id END"
+                ))?
+                .query_map(params![account, limit as i64, skip as i64], |r| Ok((event_row(r)?, r.get::<_, i64>(5)? as u64)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut others = c.prepare_cached(&format!(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
+                 AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
+            ))?;
+            rows.into_iter()
+                .map(|(e, proofs)| {
+                    let more = match proofs {
+                        0 | 1 => Vec::new(),
+                        _ => others.query_map(params![e.key, e.id as i64, account], event_row)?.collect::<rusqlite::Result<_>>()?,
+                    };
+                    Ok((e, more))
+                })
+                .collect()
         })
     }
 
@@ -1241,6 +1310,22 @@ impl MetaReader {
             )?
             .query_row([key], event_row)
             .optional()
+        })
+    }
+
+    /// One accepted proof upload of a position, by its number.
+    pub fn proof_upload(&self, key: &str, id: i64) -> Result<Option<Event>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE id = ?1 AND key = ?2 AND kind = 'PROVARI_ACCEPTED'")?
+                .query_row(params![id, key], event_row)
+                .optional()
+        })
+    }
+
+    /// The positions with an accepted proof upload.
+    pub fn accepted_proof_keys(&self) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT DISTINCT key FROM db_event WHERE kind = 'PROVARI_ACCEPTED'")?.query_map([], |r| r.get(0))?.collect()
         })
     }
 
@@ -1582,6 +1667,37 @@ impl MetaReader {
         })
     }
 
+    /// Every description with its address, in id order (the writer's state
+    /// at startup, and the approvers' page).
+    pub fn all_descriptions(&self) -> Result<Vec<(DescriptionRow, String)>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description ORDER BY id"))?
+                .query_map([], description_row)?
+                .collect()
+        })
+    }
+
+    /// The description a position shows.
+    pub fn description(&self, key: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!("SELECT {DESCRIPTION_COLS} FROM opening_description WHERE key = ?1 AND status = 'APPROVED'"))?
+                .query_row([key], |r| Ok(description_row(r)?.0))
+                .optional()
+        })
+    }
+
+    /// The account's own description waiting for review on a position.
+    pub fn waiting_description(&self, key: &str, account: &str) -> Result<Option<DescriptionRow>> {
+        self.with(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {DESCRIPTION_COLS} FROM opening_description
+                 WHERE key = ?1 AND status = 'PENDING' AND suggested_by = ?2 ORDER BY id DESC LIMIT 1"
+            ))?
+            .query_row([key, account], |r| Ok(description_row(r)?.0))
+            .optional()
+        })
+    }
+
     /// Every `OpeningNameFlag` row: `(id, key, name, catalogue_name,
     /// named_by, community, up, down, flagged_at, resolution, resolved_by,
     /// resolved_at)`.
@@ -1760,6 +1876,12 @@ impl MetaReader {
         self.with(|c| Ok(c.query_row("SELECT COUNT(*) FROM name_suggestion WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64))
     }
 
+    pub fn pending_descriptions_count(&self) -> Result<u64> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM opening_description WHERE status = 'PENDING'", [], |r| r.get::<_, i64>(0))? as u64)
+        })
+    }
+
     /// The moderation page's suggestions (v1 `views.suggestions`): the
     /// PENDING rows oldest first (at most `pending`), and the resolved ones
     /// most recently resolved first (at most `history`), each with its
@@ -1786,7 +1908,8 @@ impl MetaReader {
 
     /// A number that changes whenever the names in force or the declared
     /// lines change: the approved suggestions (an approval is how a name,
-    /// a hide or a removal lands) and the routes, counted and dated.  The
+    /// a hide or a removal lands), the descriptions decided and the routes,
+    /// counted and dated.  The
     /// pages that show names fold it into their version (v1
     /// `name_votes.invalidate_names`).
     pub fn names_epoch(&self) -> Result<u64> {
@@ -1795,11 +1918,13 @@ impl MetaReader {
                 "SELECT (SELECT COUNT(*) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COALESCE(MAX(resolved_at), 0) FROM name_suggestion WHERE status = 'APPROVED'),
                         (SELECT COUNT(*) FROM opening_route),
-                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route)",
+                        (SELECT COALESCE(MAX(set_at), 0) FROM opening_route),
+                        (SELECT COUNT(*) FROM opening_description WHERE status <> 'PENDING'),
+                        (SELECT COALESCE(MAX(resolved_at), 0) FROM opening_description)",
             )?
             .query_row([], |r| {
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for i in 0..4 {
+                for i in 0..6 {
                     h = (h ^ r.get::<_, i64>(i)? as u64).wrapping_mul(0x0100_0000_01b3);
                 }
                 Ok(h)
@@ -2055,6 +2180,19 @@ impl MetaReader {
         self.with(|c| {
             c.query_row(&format!("SELECT {MAIN_LINE_COLS} FROM main_line_snapshot ORDER BY bucket_start DESC LIMIT 1"), [], main_line_row)
                 .optional()
+        })
+    }
+
+    /// `(ms, value)` of the saved main lines from `since_ms` on that end in a
+    /// position still open, oldest first.
+    pub fn main_line_values_since(&self, since_ms: i64) -> Result<Vec<(i64, i64)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT bucket_start, value FROM main_line_snapshot
+                 WHERE bucket_start >= ?1 AND status = 'UNKNOWN' AND value IS NOT NULL ORDER BY bucket_start",
+            )?
+            .query_map([since_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
         })
     }
 

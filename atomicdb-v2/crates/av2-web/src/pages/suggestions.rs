@@ -6,7 +6,7 @@
 
 use super::{Page, html};
 use crate::pages::shell::Meta;
-use crate::read::{SuggestionItem, SuggestionsView};
+use crate::read::{DescriptionItem, SuggestionItem, SuggestionsView};
 use crate::time::md_hm;
 use leptos::prelude::*;
 use std::collections::HashMap;
@@ -91,6 +91,48 @@ fn resolved_name(s: &SuggestionItem) -> AnyView {
         _ => view! { <span class="dim">"NEW:"</span>{format!(" {}", s.proposed_name)} }.into_any(),
     };
     head
+}
+
+/// The descriptions of openings, waiting or shown: the name, the text with
+/// its link, who sent it, and the buttons.
+fn descriptions(rows: &[DescriptionItem], waiting: bool) -> impl IntoView + use<> {
+    let rows = rows
+        .iter()
+        .map(|d| {
+            let link = (!d.link.is_empty()).then(|| view! { <br/><a href=d.link.clone() rel="nofollow ugc noopener" target="_blank">{d.link.clone()}</a> });
+            let replaces = (!d.replaces.is_empty()).then(|| view! { <br/><span class="dim">{format!("now: {}", d.replaces)}</span> });
+            let who = if d.suggested_by.is_empty() { "anonymous" } else { &d.suggested_by };
+            let from = if waiting { format!("{} \u{b7} {who} \u{b7} {}", md_hm(d.at), d.ip) } else { format!("{} \u{b7} {who}, approved by {}", md_hm(d.at), d.by) };
+            let buttons = if waiting {
+                view! {
+                    <button class="reqbtn" name="action" value="approve">"Approve"</button>" "
+                    <button class="reqbtn ghost" name="action" value="reject">"Reject"</button>
+                }
+                .into_any()
+            } else {
+                view! { <button class="reqbtn ghost" name="action" value="remove">"Remove"</button> }.into_any()
+            };
+            view! {
+                <tr>
+                    <td><a href=format!("/atomicdb/explore/{}/", d.key)>{if d.name.is_empty() { "(no name)".to_string() } else { d.name.clone() }}</a></td>
+                    <td class="description-cell">{d.text.clone()}{link}{replaces}</td>
+                    <td class="dim">{from}</td>
+                    <td>
+                        <form method="post" action="/atomicdb/suggestions/description/" class="suggest-actions">{csrf()}
+                            <input type="hidden" name="description" value=d.id.to_string()/>
+                            {buttons}
+                        </form>
+                    </td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="contrib-scroll"><table><tbody>
+            <tr><th>"Opening"</th><th>"Description"</th><th>"From"</th><th></th></tr>
+            {rows}
+        </tbody></table></div>
+    }
 }
 
 pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
@@ -298,6 +340,12 @@ pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
             <p class="dim">"Visitors propose a name where a position has none ("<strong>"NEW"</strong>"), or a correction to the name a position already shows ("
                 <strong>"EDIT"</strong>", written as "<em>"current \u{2192} proposed"</em>"), or ask for a position to have no name ("
                 <strong>"HIDE NAME"</strong>", with their reason). Approving one publishes it on that position as a community name, or hides the name it shows. A NEW or an EDIT may carry a move order, shown as its position, and approving it makes that the line links to the name take. A NEW without one takes the moves its author came by."</p>
+            <h2 id="descriptions">"Descriptions waiting "<span class="dim">{format!("({})", v.descriptions.len())}</span></h2>
+            {if v.descriptions.is_empty() {
+                view! { <p class="dim">"Nothing waiting for review."</p> }.into_any()
+            } else {
+                descriptions(&v.descriptions, true).into_any()
+            }}
             <h2 id="review">"Names under review "<span class="dim">{format!("({})", v.flags_total)}</span></h2>
             <p class="dim">{format!("Names with at least {} votes on the ", v.flag_min_votes)}<a href="/atomicdb/roots/?sort=disputed#openings">"Openings page"</a>
                 ", three quarters of them thumbs down, widest margin first. Each one is posted once as a poll in #opening-names. The votes and the poll only advise: each button below is an ordinary approval, recorded under your name."</p>
@@ -321,6 +369,10 @@ pub fn render(v: SuggestionsView, query: &HashMap<String, String>) -> Page {
                 <button class="reqbtn" name="action" value="set">"Set line"</button>
             </form>
             {routes}
+            {(!v.described.is_empty()).then(|| view! {
+                <h2>"Descriptions shown "<span class="dim">{format!("({})", v.described.len())}</span></h2>
+                {descriptions(&v.described, false)}
+            })}
             <h2>"Recently resolved"</h2>
             {history}
         }

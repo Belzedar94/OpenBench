@@ -128,6 +128,23 @@ fn a_shorter_proven_line_replaces_the_own_line_and_the_distance() {
     assert_eq!(av2_closure::won_line_text(&g, root), "e2e4 e7e5 g1f3 b8c6");
 }
 
+/// A position that a provari proof closed shows the shorter mate too, and the
+/// proof keeps its own length.
+#[test]
+fn a_shorter_line_leaves_the_length_of_a_proof() {
+    let (mut g, mut rules, root) = setup();
+    let mut c = g.core(root);
+    c.set_status(Status::WhiteWin, Closure::Solve, Proof::Provari);
+    c.mate_in = 103;
+    g.put_core(root, c).unwrap();
+    av2_closure::set_won_line(&mut g, root, None).unwrap();
+    land(&mut rules, &mut g, root, &PV);
+    let r = g.core(root);
+    assert_eq!((r.closure(), r.proof(), r.mate()), (Closure::Solve, Proof::Provari, Some(4)));
+    assert_eq!(r.best_move.to_uci(), "e2e4");
+    assert_eq!(av2_rules::read::proof_length(&g, root, &r), Some(103));
+}
+
 #[test]
 fn a_closed_child_is_improved_only_by_a_shorter_line_of_its_own_side() {
     // (child status, child distance, line, expected child distance)

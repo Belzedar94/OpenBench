@@ -1450,3 +1450,135 @@ fn the_length_pass_measures_what_the_tables_closed() {
     drop(g);
     assert_eq!(run(false)["to_write"], json!(0), "nothing left");
 }
+
+// ------------------------------------------------- our own tables of endings
+
+/// The pass closes the positions on the list that the tables decide, and what
+/// follows from them through a capture.  The tables give no margin for the
+/// fifty moves, so a quiet move does not carry the win up, as with Syzygy's
+/// 6 men: the position before it has as many men and its own line on the list.
+#[test]
+fn the_own_tables_close_their_open_positions() {
+    let t = av2_tb::sure::Sure::new("KQvK", "/").unwrap();
+    t.make(&av2_tb::Tablebases::open::<&str>(&[]), 2);
+    let dir = std::env::temp_dir().join(format!("av2-own-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    t.write(&mut std::fs::File::create(dir.join("KQvK_-.sure")).unwrap()).unwrap();
+    let own = std::sync::Arc::new(av2_tb::sure::SureSet::open(&dir).unwrap());
+    // Syzygy "holds" 2 men here, so that 3 are ours.
+    let tables = av2_prepare::tb::ServerTables::new(|_: &str, _: usize| None, 2).with_own(Some(own.clone()));
+    let mut f = Fixture::new();
+    let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    f.expand_with(top, &av2_chess::legal_moves(&fen).unwrap());
+    let before = f.pos("7k/3p4/8/8/3R4/8/8/KQ6 w - - 0 1");
+    // The fixture's own moves do not explode.
+    assert_eq!(av2_chess::apply_move(&f.g.fen(before).unwrap(), "d4d7").unwrap(), fen);
+    f.edge(before, "d4d7", top);
+    let other = f.pos("7k/8/8/8/8/8/8/KR6 w - - 0 1");
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    let fens: Vec<String> = kids.iter().map(|k| f.g.fen(k.child).unwrap()).collect();
+    assert!(fens.len() == 2 && fens.iter().all(|x| own.white_wins(x)), "the queen guards h7: {fens:?}");
+    let list = dir.join(own_tables::LIST);
+    let absent = "7k/8/8/8/8/8/Q7/K7 w - - 0 1";
+    std::fs::write(&list, format!("{};+3\n{}\n{absent}\n", fens.join("\n"), f.g.fen(other).unwrap())).unwrap();
+    let host = TestHost::new(f.g, true);
+    let job = own_tables::OwnTables::new(std::sync::Arc::new(tables), list.clone());
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry, std::time::Duration::ZERO).unwrap()
+    };
+    let r = run(true);
+    assert_eq!(
+        (&r["to_close"], &r["closed_now"], &r["tables_do_not_know"], &r["not_in_the_tree"]),
+        (&json!(2), &json!(0), &json!(1), &json!(1)),
+        "{r}"
+    );
+    assert!(host.g().core(top).is_open(), "a dry run writes nothing");
+    assert_eq!(run(false)["closed_now"], json!(2));
+    let g = host.g();
+    for k in &kids {
+        assert_eq!((g.core(k.child).status(), g.core(k.child).closure(), g.core(k.child).mate()), (Status::WhiteWin, Closure::Tb, None));
+    }
+    assert!(g.core(top).is_open() && g.core(other).is_open());
+    drop(g);
+    // With its own line it closes, and Rxd7, which leads to it, wins too.
+    std::fs::write(&list, format!("{}\n{fen}\n", fens.join("\n"))).unwrap();
+    let r = run(false);
+    assert_eq!((&r["closed_before"], &r["closed_now"]), (&json!(2), &json!(1)), "{r}");
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure()), (Status::WhiteWin, Closure::Tb));
+    assert_eq!((g.core(before).status(), g.core(before).closure()), (Status::WhiteWin, Closure::Minimax));
+    drop(g);
+    drop((job, own));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// seaside_cliff, 29-Dec-2026: a provari proof gave this position M52 and an
+/// engine later found a mate in 9 below it.  The pass shortens it, and the
+/// position before it, whose replies had come in one by one.  Also when the
+/// proof gave the reply no length: one pass is enough.
+#[test]
+fn the_proof_length_pass_shows_the_shorter_mates() {
+    for had in [Some(103), None] {
+        shows_the_shorter_mates(had);
+    }
+}
+
+fn shows_the_shorter_mates(had: Option<u16>) {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let replies = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap();
+    f.expand_with(above, &replies);
+    let mut kids = Vec::new();
+    f.g.children(above, &mut kids);
+    let (m52, others) = (kids[0].child, &kids[1..]);
+    for k in others {
+        f.closed(k.child, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    }
+    let first = av2_chess::legal_moves(&f.g.fen(m52).unwrap()).unwrap()[0].clone();
+    let m9 = f.child(m52, &first);
+    f.closed(m9, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(16), Some(90), "");
+    f.closed(m52, Status::WhiteWin, Closure::Solve, Proof::Provari, had, Some(20), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let mut c = f.g.core(above);
+    c.set_flag(F_EXPANDED, false);
+    f.g.put_core(above, c).unwrap();
+    let host = TestHost::new(f.g, true);
+    let run = |dry: bool| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, dry).unwrap()
+    };
+    let r = run(true);
+    assert_eq!((&r["proofs"], &r["to_shorten"], &r["all_moves_there"]), (&json!(2), &json!(2), &json!(1)), "{r}");
+    assert_eq!(host.g().core(m52).mate(), had, "a dry run writes nothing");
+    run(false);
+    let g = host.g();
+    assert_eq!((g.core(m52).mate(), g.core(above).mate(), g.core(above).expanded()), (Some(17), Some(18), true));
+    for p in [m52, above] {
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof()), (Status::WhiteWin, Closure::Solve, Proof::Provari));
+    }
+    if had.is_some() {
+        assert_eq!(av2_rules::read::proof_length(&g, m52, &g.core(m52)), had, "the proof keeps its own");
+    }
+    drop(g);
+    assert_eq!(run(false)["to_shorten"], json!(0), "nothing left");
+}
+
+/// Without all its replies in the tree the loser keeps the proof's length.
+#[test]
+fn the_proof_length_pass_waits_for_every_reply() {
+    let mut f = Fixture::new();
+    let above = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
+    let first = av2_chess::legal_moves(&f.g.fen(above).unwrap()).unwrap()[0].clone();
+    let kid = f.child(above, &first);
+    f.closed(kid, Status::WhiteWin, Closure::MatePv, Proof::Engine, Some(13), Some(90), "");
+    f.closed(above, Status::WhiteWin, Closure::Solve, Proof::Provari, Some(104), Some(20), "");
+    let host = TestHost::new(f.g, true);
+    let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+    let r = proof_lengths::ProofLengths::run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, false).unwrap();
+    assert_eq!((&r["proofs"], &r["to_shorten"]), (&json!(1), &json!(0)), "{r}");
+    assert_eq!(host.g().core(above).mate(), Some(104));
+}

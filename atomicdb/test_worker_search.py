@@ -5,8 +5,9 @@ Release of 11-Nov-2026 (worker build 2026111101), item 5 of the AtomicDB plan:
 
   * ``go nodes N mate 250`` stops at the first mate.  Closures were 14 % of the
     fleet's compute and needed a median of ~2,400 nodes of their 128M;
-  * ``ucinewgame`` + ``isready`` before every task, so a result does not
-    depend on the position the engine searched before;
+  * ``ucinewgame`` + ``isready`` before a task, so a result does not depend
+    on the position the engine searched before (since 28-Dec-2026, but for two
+    replies of the same position in a row);
   * the lines sent are the last complete iteration's, never a
     ``lowerbound``/``upperbound`` line or the half of an iteration that the
     node limit cut;
@@ -81,6 +82,22 @@ class GoCommandTests(SimpleTestCase):
         self.assertEqual(engine.p.sent(), [
             'ucinewgame', 'setoption name MultiPV value 3', 'isready',
             f'position fen {START_FEN}', 'go nodes 1000 mate 250'])
+
+    def test_two_replies_of_one_position_in_a_row_keep_the_table(self):
+        after = 'rnbqkbnr/pppppppp/8/8/8/{}/{}/{} b KQkq - 0 1'
+        nf3 = after.format('5N2', 'PPPPPPPP', 'RNBQKB1R')
+        nc3 = after.format('2N5', 'PPPPPPPP', 'R1BQKBNR')
+        two_on = 'rnbqkbnr/1ppppppp/p7/8/8/2N2N2/PPPPPPPP/R1BQKB1R b KQkq - 0 1'
+        once = ('readyok\n' + _info(1, 1, ('cp', 12), 100, 'e7e5')
+                + 'bestmove e7e5\n')
+        for fens, cleared in (([nf3, nc3], 1), ([nf3, nf3], 2),
+                              ([START_FEN, nf3], 2), ([nf3, START_FEN, nc3], 3),
+                              # Two plies further on one line: not a sister.
+                              ([nf3, two_on], 2)):
+            engine = _engine(once * len(fens))
+            for fen in fens:
+                engine.analyse(fen, 1000, 1)
+            self.assertEqual(engine.p.sent().count('ucinewgame'), cleared, fens)
 
     def test_searchmoves_stays_last_on_the_go_line(self):
         engine = _engine('readyok\n' + _info(1, 1, ('cp', 12), 100, 'e2e4')
@@ -158,16 +175,19 @@ class QuickLookTests(SimpleTestCase):
             self.PERFT
             + _info(5, 1, ('mate', 2), 900, 'e2e4 e7e5 d1h5') + 'bestmove e2e4\n'
             + _info(5, 1, ('mate', 3), 900, 'e2e4') + 'bestmove e2e4\n'
-            + _info(9, 1, ('cp', 700), 10_000, 'e2e4') + 'bestmove e2e4\n',
+            + _info(9, 1, ('mate', 3), 90_000, 'e2e4') + 'bestmove e2e4\n'
+            + _info(9, 1, ('mate', 3), 90_000, 'e2e4') + 'bestmove e2e4\n'
+            + _info(9, 1, ('cp', 300), 10_000, 'e2e4') + 'bestmove e2e4\n',
             skip={'d7d6'})
         self.assertEqual(looked, 3)
-        # The second mate is cut short: nobody could check it.
+        # The second mate stays cut short, also with more nodes: nobody
+        # could check it.
         self.assertEqual(found, [{
             'move': 'a7a6', 'pv': ['a7a6', 'e2e4', 'e7e5', 'd1h5'],
             'mate': 2, 'eval_cp': 9_998, 'raw': '', 'look': True}])
         # The evals of all three are kept, for measurements.
         self.assertEqual(engine.look_evals, [
-            ['a7a6', 'mate', 2], ['b7b6', 'mate', 3], ['c7c6', 'cp', 700]])
+            ['a7a6', 'mate', 2], ['b7b6', 'mate', 3], ['c7c6', 'cp', 300]])
         self.assertIn(f'position fen {self.FEN} moves c7c6', engine.p.sent())
         self.assertNotIn(f'position fen {self.FEN} moves d7d6',
                          engine.p.sent())
@@ -179,6 +199,38 @@ class QuickLookTests(SimpleTestCase):
             moves=['a7a6'])
         self.assertEqual((looked, found[0]['mate'], found[0]['eval_cp']),
                          (1, -2, -9_998))
+
+    def test_a_reply_that_looks_lost_gets_more_nodes(self):
+        def cp(value):
+            return (_info(9, 1, ('cp', value), 10_000, 'e2e4')
+                    + 'bestmove e2e4\n')
+        mate = (_info(9, 1, ('mate', 2), 90_000, 'e2e4 e7e5 d1h5')
+                + 'bestmove e2e4\n')
+        engine, (looked, found) = self.look(
+            cp(400) + mate              # a mate in the second look
+            + cp(399)                   # not lost enough for one
+            + cp(400) + cp(499)         # nor for the third
+            + cp(900) + cp(500) + mate,
+            moves=['a7a6', 'b7b6', 'c7c6', 'd7d6'])
+        self.assertEqual((looked, [f['move'] for f in found]),
+                         (4, ['a7a6', 'd7d6']))
+        # The evals are those of the quick look.
+        self.assertEqual(engine.look_evals, [
+            ['a7a6', 'cp', 400], ['b7b6', 'cp', 399], ['c7c6', 'cp', 400],
+            ['d7d6', 'cp', 900]])
+        self.assertEqual(
+            [int(line.split()[2]) for line in engine.p.sent()
+             if line.startswith('go nodes')],
+            [10_000, 100_000, 10_000, 10_000, 100_000,
+             10_000, 100_000, 1_000_000])
+
+    def test_a_reply_of_white_gets_the_quick_look_only(self):
+        engine = _engine(_info(9, 1, ('cp', -900), 10_000, 'e7e5')
+                         + 'bestmove e7e5\n')
+        engine._stop_requested = False
+        engine.last_nodes, engine.trail, engine._budget = 5, [], 0
+        self.assertEqual(engine.look(START_FEN, 10_000, moves=['a2a3']),
+                         (1, []))
 
     def test_a_stop_ends_it(self):
         engine = _engine('')

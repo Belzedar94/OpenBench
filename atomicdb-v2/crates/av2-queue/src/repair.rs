@@ -77,9 +77,9 @@ impl QueueState {
         p.exists && p.status == Status::Unknown && self.queue_rank(pos, env) > DEAD / 2.0
     }
 
-    /// `_connector_price()`: the server-picked floor at first-look width.
-    fn connector_price(&self) -> (u64, u32) {
-        let budget = server_picked_budget(FIRST_SEARCH_NODES, None, None, self.config.interior_deep_rungs);
+    /// `_connector_price()`: a first search of `parent` at first-look width.
+    fn connector_price(&self, parent: u64, env: &dyn QueueEnv) -> (u64, u32) {
+        let budget = self.first_size(parent, env);
         (budget, multipv_for(0, Some(budget), false, None))
     }
 
@@ -224,8 +224,8 @@ impl QueueState {
             targets.push((pos, Kind::Shallow, budget, REPAIR_MULTIPV));
         }
         if !parents.is_empty() {
-            let (budget, mpv) = self.connector_price();
             for parent in self.connector_parents(parents, env) {
+                let (budget, mpv) = self.connector_price(parent, env);
                 targets.push((parent, Kind::Connector, budget, mpv));
             }
         }
@@ -275,7 +275,6 @@ impl QueueState {
         let mut ask: BTreeSet<u64> = showcases.keys().copied().collect();
         ask.extend(connectors.values().flatten().copied());
         let mut seen = self.already_repaired(&ask);
-        let (cbudget, cmpv) = self.connector_price();
         let mut made: Vec<(u64, Kind)> = Vec::new();
         for &(task_id, key) in &walk.rows {
             let mut targets: Vec<Target> = Vec::new();
@@ -288,7 +287,8 @@ impl QueueState {
             }
             for &parent in connectors.get(&key).into_iter().flatten() {
                 if !seen.contains(&parent) {
-                    targets.push((parent, Kind::Connector, cbudget, cmpv));
+                    let (budget, mpv) = self.connector_price(parent, env);
+                    targets.push((parent, Kind::Connector, budget, mpv));
                 }
             }
             seen.extend(targets.iter().map(|t| t.0));

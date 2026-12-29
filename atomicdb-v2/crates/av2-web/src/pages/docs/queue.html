@@ -33,6 +33,9 @@ without an account are at <a href="/atomicdb/queue/anonymous/">/atomicdb/queue/a
   is the order that new accounts have (Mine first). You can choose another
   one in <a href="/atomicdb/notifications/settings/">Account
   settings</a>.</li>
+<li>What runs on your own workers does not count as yours in the turns on the
+  workers of others. You get the same turns there with one big worker, with
+  many small ones, or with none.</li>
 </ul>
 <figure class="docs-diagram">
 <svg viewBox="0 0 640 210" role="img" aria-labelledby="queue-svg-title">
@@ -175,21 +178,47 @@ and requests the searches that you tick. When results come in, it looks again
 and requests more. It stops when nothing is missing or when it has used the
 number in <strong>Most requests</strong>.</p>
 <ul>
-<li><strong>Also follow Black replies with an eval below</strong>: without a
-  number, the sweep goes down the main line only. With 5.5 it also goes down
-  every Black reply with an eval below +5.50.</li>
 <li><strong>Search the Black replies nobody has searched</strong>: at each
-  position with Black to move, it requests the replies that no engine has
-  searched.</li>
-<li><strong>Verify PV at line ends with an eval below</strong>: a line ends at
-  its last searched position. When the eval there is below your number, the
-  sweep does what <strong>Verify PV</strong> does on that position. That can be
-  up to 16 searches for one end. Then it goes on from the new end.</li>
+  position of the main line with Black to move, it requests the replies that no
+  engine has searched. With 5.5 in the box below it, it does the same after
+  every Black reply with an eval below +5.50.</li>
+<li><strong>Verify PV at leaves below</strong>: a leaf is a move with an eval
+  that nobody has searched yet. With 12, the sweep goes down every Black reply
+  with an eval below +12.00 and searches each leaf below +12.00. If the eval is
+  still below +12.00 after that, it goes one move deeper, and so on.
+  With White to move only the top move counts. With Black to move every reply
+  below your number counts.</li>
 </ul>
 <p>You can tick one of the two or both. The requests of a sweep wait behind the
-ones you make by hand, and each account can run one sweep at a time.
+ones you make by hand, and each account can run one sweep at a time. If the line
+does not need a request any more, because a position before it is solved or its
+eval is above your number now, the sweep takes it out of your queue and can use
+it for another position.
 <strong>Stop</strong> leaves its requests in your queue and
-<strong>Clear</strong> takes them out.</p>
+<strong>Clear</strong> takes them out. <strong>Resume</strong> goes on with a
+sweep that you stopped: what it used of its requests stays used, and it asks
+again for what you cleared. You find your sweeps on your queue page and on the
+position where each one started.</p>
+
+<h4 id="line-sweep-when">When to use it</h4>
+<p>A sweep is for a line that you think is winning for White, when you want the
+site to look for the holes. For example, a position is at +9.20:</p>
+<ol>
+<li><strong>Is the main line safe?</strong> Tick only the Black replies and
+  leave the box empty. The sweep searches every Black reply on the main line that
+  nobody has searched. If one is better for Black than the reply on the line, the main line
+  changes and the sweep follows the new one. This is the cheap one, so start
+  here, with about 200 requests.</li>
+<li><strong>Is there another good reply for Black?</strong> Type a number a
+  little above the eval, here 10. Now the sweep also does this after every Black
+  reply below +10.00. The buttons under the box show how many searches each
+  number needs, so you can choose one that your workers can do.</li>
+<li><strong>Is a low eval real?</strong> Tick <strong>Verify PV at leaves
+  below</strong> with the same number. It searches the ends of the weak lines,
+  where the evals are the least sure, and goes deeper while they stay low.</li>
+</ol>
+<p>For one single position, <strong>Search</strong> or <strong>Verify PV</strong>
+is enough.</p>
 
 <h3 id="add-replies">Adding every reply without a search</h3>
 <p>To prove a win, every reply of the other side must have an answer. On a

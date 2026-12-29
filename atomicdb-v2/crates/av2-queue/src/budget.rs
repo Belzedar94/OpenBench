@@ -88,6 +88,49 @@ pub fn caps_interior(p: Option<&PosInfo>, budget: u64, interior_deep_rungs: bool
     }
 }
 
+/// The pieces whose first search is small: `lowest << 8 | highest`, 0: none.
+static SMALL_FIRST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The numbers of pieces whose first search is [`SMALL_FIRST_NODES`]
+/// (`AV2_SMALL_FIRST`, read once at startup; off by default).
+pub fn small_first() -> Option<(u32, u32)> {
+    let v = SMALL_FIRST.load(std::sync::atomic::Ordering::Relaxed);
+    (v != 0).then_some((v >> 8, v & 0xff))
+}
+
+/// Set [`small_first`] (server startup only).
+pub fn set_small_first(men: Option<(u32, u32)>) {
+    SMALL_FIRST.store(men.map_or(0, |(lo, hi)| lo << 8 | hi), std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `AV2_SMALL_FIRST`: `2-12` (from 2 to 12 pieces), `all`, or nothing.
+pub fn parse_small_first(raw: &str) -> Result<Option<(u32, u32)>, String> {
+    let bad = || format!("AV2_SMALL_FIRST={raw}: want `all`, `0` or two numbers of pieces such as `2-12`");
+    match raw.trim() {
+        "" | "0" => Ok(None),
+        "all" => Ok(Some((2, 32))),
+        s => {
+            let (lo, hi) = s.split_once('-').ok_or_else(bad)?;
+            let (lo, hi): (u32, u32) = (lo.trim().parse().map_err(|_| bad())?, hi.trim().parse().map_err(|_| bad())?);
+            if (2..=hi).contains(&lo) && hi <= 32 { Ok(Some((lo, hi))) } else { Err(bad()) }
+        }
+    }
+}
+
+/// The size of the first search of a position with this number of pieces.
+pub fn first_search(men: impl FnOnce() -> Option<u32>) -> u64 {
+    match small_first() {
+        Some((lo, hi)) if men().is_some_and(|n| (lo..=hi).contains(&n)) => SMALL_FIRST_NODES,
+        _ => FIRST_SEARCH_NODES,
+    }
+}
+
+/// The sizes a request may name: [`REQUEST_BUDGET_LADDER`], and the small
+/// first search where there is one.
+pub fn request_sizes() -> Vec<u64> {
+    small_first().map(|_| SMALL_FIRST_NODES).into_iter().chain(REQUEST_BUDGET_LADDER).collect()
+}
+
 /// `server_picked_budget(budget, clamp, pos)` (PRI-5.6).
 pub fn server_picked_budget(budget: u64, clamp: Option<Clamp>, p: Option<&PosInfo>, interior_deep_rungs: bool) -> u64 {
     if let Some((cb, _)) = clamp
