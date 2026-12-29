@@ -1286,25 +1286,35 @@ fn a_line_sweep_takes_back_what_the_line_does_not_need() {
 #[test]
 fn a_solved_line_sweep_leaves_nothing_in_the_queue() {
     let mut t = server();
-    let fen = "7k/6p1/8/8/8/8/8/Q3K3 w - - 0 1";
+    // No capture that wins at once, so the first search leaves it open.
+    let fen = "7k/6p1/8/8/8/8/P7/4K3 w - - 0 1";
     assert_eq!(t.send(&post("/atomicdb/fen/", &[("fen", fen)], None)).status, 302);
     let key = T::key_of(fen);
     let (sweeper, hand) = t.with_sweeps();
     let form = [("action", "start"), ("cap", "8"), ("route", "")];
     assert_eq!(t.send(&post(&format!("/atomicdb/line-sweep/{key}/"), &form, Some("ana-session"))).status, 200);
     sweeper.tick();
-    t.work("a1a7");
+    t.work("a2a4");
     hand.on(30);
     sweeper.tick();
     let waits = |t: &T| t.tasks_of("ana").into_iter().filter(|x| x.state == av2_queue::TState::Pending).map(|x| x.pos).collect::<Vec<_>>();
-    // The four replies to Qa7.
+    // The four replies to 1. a4.
     assert_eq!(waits(&t).len(), 4);
-    let a7 = t.edge(&key, "a1a7").unwrap();
-    let by_hand = t.edge(&a7, "h8h7").unwrap();
+    let a4 = t.edge(&key, "a2a4").unwrap();
+    let by_hand = t.edge(&a4, "h8h7").unwrap();
     assert_eq!(t.send(&post(&format!("/atomicdb/request/{by_hand}/"), &[("route", "")], Some("ana-session"))).status, 200);
-    // Qxg7 wins at once.
-    let r = t.send(&post(&format!("/atomicdb/request-moves/{key}/"), &[("moves", "a1g7"), ("search", "0")], Some("ana-session")));
-    assert_eq!(body(&r)["counts"], serde_json::json!({"added": 1}), "{}", text(&r));
+    // A table solves it.
+    let won = av2_prepare::tb::PreparedTb {
+        key: av2_model::Key::of_canonical_fen(fen),
+        fen: fen.into(),
+        wdl: 2,
+        dtz: None,
+        dtz_verified: false,
+        mate: None,
+        own: true,
+    };
+    let input = av2_server::maintenance::MaintInput::OwnTables { now: 0, rows: vec![(t.id_of(&key), won)] };
+    assert!(t.st.write(av2_server::pipeline::PipelineInput::Maint(Box::new(input))).is_ok());
     t.settle();
     hand.on(30);
     sweeper.tick();
