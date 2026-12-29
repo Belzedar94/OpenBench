@@ -13,7 +13,7 @@ use crate::Tablebases;
 use crate::dtm::{Man, P, Pos};
 use crate::sure::{At, SYZYGY_MEN, Shape, Sure, shape};
 use shakmaty::variant::Atomic;
-use shakmaty::{Color, EnPassantMode, Position, fen::Fen};
+use shakmaty::{Color, EnPassantMode, Position, fen::Fen, san::SanPlus};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -75,6 +75,7 @@ pub struct Move {
     pub to: u8,
     pub say: Say,
     pub fen: String,
+    pub san: String,
 }
 
 /// Positions looked at for the share of an ending, and for its start.
@@ -296,7 +297,8 @@ impl Endings {
             let rank = (good, m.promotion().map_or(0, |r| r as u8));
             if best.get(&at).is_none_or(|b| rank > b.0) {
                 let fen = Fen::from_position(&r, EnPassantMode::Legal).to_string();
-                best.insert(at, (rank, Move { from: at.0, to: at.1, say, fen }));
+                let san = SanPlus::from_move(q.clone(), m).to_string();
+                best.insert(at, (rank, Move { from: at.0, to: at.1, say, fen, san }));
             }
         }
         let mut moves: Vec<Move> = best.into_values().map(|b| b.1).collect();
@@ -440,7 +442,7 @@ mod tests {
         let end = all.look("3qk3/8/8/8/8/8/8/3Q2K1 w - - 0 1").unwrap();
         assert_eq!(end.now, Say::NoTable);
         let takes = end.play.iter().find(|m| (m.from, m.to) == (3, 59)).unwrap();
-        assert_eq!(takes.say, Say::Wins, "{}", takes.fen);
+        assert_eq!((takes.say, takes.san.as_str()), (Say::Wins, "Qxd8#"), "{}", takes.fen);
         assert_eq!(all.look(&takes.fen).unwrap(), Look { now: Say::Wins, men: vec![], play: vec![] });
 
         let first = all.example(e).unwrap();

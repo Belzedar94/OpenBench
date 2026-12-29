@@ -1175,7 +1175,7 @@ async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: Head
             return (pages::endgames::list(all), StatusCode::OK);
         }
         match all.and_then(|a| Some((a, a.by_slug(r.param(0))?))) {
-            Some((a, e)) => (pages::endgames::one(a, e), StatusCode::OK),
+            Some((a, e)) => (pages::endgames::one(a, e, r.query.contains_key("mirror")), StatusCode::OK),
             None => (pages::missing(Some("There is no table of this ending yet.")), StatusCode::NOT_FOUND),
         }
     }

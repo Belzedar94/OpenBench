@@ -4800,6 +4800,9 @@ a.cq-head:hover b { color: var(--accent); }
 .eg h2 { margin: 1.4rem 0 .3rem; font-size: .92rem; }
 .eg-all { grid-template-columns: min(520px, 100vh - 130px) minmax(0, 1fr); margin-top: 1rem; }
 .eg-still { position: sticky; top: 1rem; }
+.eg-all .eg-board span { cursor: pointer; }
+.eg-all .eg-pick { box-shadow: inset 0 0 0 2px var(--accent); }
+.eg-all .eg-maybe { opacity: .4; }
 .eg-list { columns: 2; column-gap: 2.4rem; margin: 0; padding: 0; list-style: none; }
 .eg-list li { break-inside: avoid; border-top: 1px solid var(--border); }
 .eg-list a { display: flex; justify-content: space-between; margin: 0 -.5rem; padding: .32rem .5rem; color: var(--ink); text-decoration: none; }
@@ -4817,18 +4820,28 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-board .eg-from { box-shadow: inset 0 0 0 2px var(--accent); }
 /* The board keeps its colours: a small dot in the middle of a square says what
    becomes of the man there, a ring round a man that it takes. */
-.eg-board .eg-w, .eg-board .eg-n, .eg-board .eg-u { --dot: #4d9a3c; }
-.eg-board .eg-n { --dot: #c23b30; }
-.eg-board .eg-u { --dot: #e2b11f; }
+.eg .eg-w { --dot: #4d9a3c; }
+.eg .eg-n { --dot: #c23b30; }
+.eg .eg-u { --dot: #e2b11f; }
+.eg-board .eg-lit { box-shadow: inset 0 0 0 3px var(--accent); }
 .eg-board .eg-w::after, .eg-board .eg-n::after, .eg-board .eg-u::after { content: ""; position: absolute; z-index: 2; width: 24%; aspect-ratio: 1; border-radius: 50%; background: var(--dot); box-shadow: 0 0 0 1px rgb(0 0 0 / .28); pointer-events: none; }
 .eg-board .eg-takes::after { width: 84%; background: none; box-shadow: inset 0 0 0 4px var(--dot); }
 .eg-under { display: flex; align-items: center; gap: .6rem; min-height: 2.2rem; margin: .3rem 0 0; }
+.eg-under span { flex: 1; color: var(--ink-muted); font-size: .88rem; }
 .eg-under input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink-muted); font: 12px/1.4 ui-monospace, Consolas, monospace; }
 .eg-under [hidden] { display: none; }
-.eg-say { min-height: 1.3em; margin: 0 0 1.1rem; color: var(--ink-strong); font-size: 2.1rem; font-weight: 600; line-height: 1.15; }
-.eg-how { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin-bottom: 1.2rem; }
-.eg-how .moves-tabs { margin: 0; gap: .8rem; }
-@media (max-width: 900px) { .eg, .eg-all { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; } .eg-still { display: none; } }
+.eg-say { min-height: 1.15em; margin: 0; color: var(--ink-strong); font-size: 2.1rem; font-weight: 600; line-height: 1.15; }
+.eg-turn { margin: .2rem 0 1.3rem; padding: 0; border: 0; background: none; color: var(--ink-muted); font: inherit; font-size: .95rem; cursor: pointer; }
+.eg-turn::after { content: " \21C4"; }
+.eg-turn:hover { color: var(--ink-strong); }
+.eg-how { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .7rem; }
+.eg-how .moves-tabs { margin: 0; }
+.eg-moves { columns: 2; column-gap: 1.6rem; margin: 0; padding: 0; list-style: none; }
+.eg-moves li { break-inside: avoid; border-top: 1px solid var(--border); }
+.eg-moves button { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .34rem .3rem; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.eg-moves button:hover, .eg-moves button:focus-visible { background: var(--surface-2); color: var(--ink-strong); }
+.eg-moves i { flex: none; width: .62rem; aspect-ratio: 1; border-radius: 50%; background: var(--dot); }
+@media (max-width: 900px) { .eg, .eg-all { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; } .eg-still { position: static; max-width: 340px; } }
 /* Its tab next to the moves of a position. */
 .moves-tabs { display: flex; gap: 1.2rem; margin-bottom: .45rem; }
 .moves-tabs button { font: inherit; font-size: .9rem; padding: .2rem 0 .3rem; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-muted); cursor: pointer; }

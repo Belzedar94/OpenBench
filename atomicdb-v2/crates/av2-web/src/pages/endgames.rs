@@ -39,6 +39,12 @@ fn files(files: &str) -> String {
     if black.is_empty() { spaced(white) } else { format!("{} against {}", spaced(white), spaced(black)) }
 }
 
+/// The files of the mirror image: `abf/ab` for `cgh/gh`.
+fn mirrored(files: &str) -> String {
+    let side = |s: &str| s.chars().rev().map(|c| char::from(b'a' + b'h' - c as u8)).collect::<String>();
+    files.split('/').map(side).collect::<Vec<_>>().join("/")
+}
+
 /// `agh/b` as "a g h - b", in the list (Max, 29-Dec-2026).
 fn files_short(of: &str) -> String {
     files(of).replace(" against ", " \u{2013} ")
@@ -54,6 +60,12 @@ fn pawns(e: &Ending) -> impl IntoView + use<> {
             view! { <span class=if (i + i / 8) % 2 == 1 { "d" } else { "l" }>{img}</span> }
         })
         .collect_view()
+}
+
+fn mirror_fen(fen: &str) -> String {
+    let (men, rest) = fen.split_once(' ').unwrap_or((fen, ""));
+    let men: Vec<String> = men.split('/').map(|r| r.chars().rev().collect()).collect();
+    format!("{} {rest}", men.join("/"))
 }
 
 /// 100 only when White wins them all.
@@ -84,7 +96,7 @@ pub fn list(all: Option<&Endings>) -> Page {
                     }
                 })
                 .collect_view();
-            view! { <h2>{title(name)}</h2><ul class="eg-list">{rows}</ul> }
+            view! { <section><h2>{title(name)}</h2><ul class="eg-list">{rows}</ul></section> }
         })
         .collect_view();
     let Some(first) = first else {
@@ -92,23 +104,30 @@ pub fn list(all: Option<&Endings>) -> Page {
     };
     let body = view! {
         <div class="eg eg-all" id="endgames">
-            <div class="eg-still"><div class="eg-board" aria-hidden="true">{pawns(first)}</div></div>
+            <div class="eg-still">
+                <div class="eg-board" role="group" aria-label="Pawns to look for">{pawns(first)}</div>
+                <p class="eg-under"><span>"Click a file to see only the endings with a pawn there"</span>
+                    <button type="button" class="reqbtn ghost" id="endgames-clear" hidden>"Clear"</button></p>
+            </div>
             <div>
                 <h1>"Endgames"</h1>
                 <p class="dim">"Solved endings by the files of their pawns, and how many of the positions White wins."</p>
                 {groups}
+                <p class="dim" id="endgames-none" hidden>"No ending with these pawns is finished yet."</p>
             </div>
         </div>
     };
     page("Endgames", ABOUT, body.to_html(), vec!["endgame.js"])
 }
 
-/// The big board of one ending.
-pub fn one(all: &Endings, e: &Ending) -> Page {
+/// The big board of one ending, or of its mirror image.
+pub fn one(all: &Endings, e: &Ending, mirror: bool) -> Page {
     let name = title(&e.name);
+    let start = all.example(e).unwrap_or_default();
+    let (of, start) = if mirror { (mirrored(&e.files), mirror_fen(&start)) } else { (e.files.clone(), start) };
     let body = view! {
-        <div class="eg-head"><a href="/atomicdb/endgames/">"Endgames"</a><h1>{format!("{name}, {}", files(&e.files))}</h1></div>
-        <div class="eg" id="endgame" data-fen=all.example(e).unwrap_or_default()>
+        <div class="eg-head"><a href="/atomicdb/endgames/">"Endgames"</a><h1>{format!("{name}, {}", files(&of))}</h1></div>
+        <div class="eg" id="endgame" data-fen=start>
             <div>
                 <div class="eg-board" role="application" aria-label="Board: drag the men"></div>
                 <p class="eg-under">
@@ -118,20 +137,18 @@ pub fn one(all: &Endings, e: &Ending) -> Page {
             </div>
             <div class="eg-side">
                 <p class="eg-say" role="status">"\u{a0}"</p>
+                <button type="button" class="eg-turn" title="Click to let the other side move">"White to move"</button>
                 <div class="eg-how">
                     <div class="moves-tabs" role="group" aria-label="What the men do">
-                        <button type="button" data-mode="put" aria-pressed="true">"Put anywhere"</button>
-                        <button type="button" data-mode="play" aria-pressed="false">"Play"</button>
+                        <button type="button" data-mode="play" aria-pressed="true">"Play"</button>
+                        <button type="button" data-mode="put" aria-pressed="false">"Put anywhere"</button>
                     </div>
-                    <div class="moves-tabs" role="group" aria-label="Side to move">
-                        <button type="button" data-turn="w" aria-pressed="true">"White to move"</button>
-                        <button type="button" data-turn="b" aria-pressed="false">"Black to move"</button>
-                    </div>
+                    <form method="post" action="/atomicdb/fen/" id="endgame-go">
+                        <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                        <button class="reqbtn">"Analyze"</button>
+                    </form>
                 </div>
-                <form method="post" action="/atomicdb/fen/" id="endgame-go">
-                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
-                    <button class="reqbtn">"Analyze"</button>
-                </form>
+                <ul class="eg-moves"></ul>
             </div>
         </div>
         <noscript><p>"The board needs JavaScript."</p></noscript>
@@ -149,13 +166,13 @@ fn page(title: &str, description: &str, body: String, scripts: Vec<&'static str>
 }
 
 /// `endgames/look/`: `{"now": "w", "men": {"6": "64 letters"}, "play":
-/// {"6": {"14": ["w", "the FEN after it"]}}}`.
+/// {"6": {"14": ["w", "the FEN after it", "Kg2"]}}}`.
 pub fn look_json(fen: &str, l: &Look) -> serde_json::Value {
     let men: serde_json::Map<String, serde_json::Value> = l.men.iter().map(|(s, a)| (s.to_string(), a.clone().into())).collect();
     let mut play = serde_json::Map::new();
     for m in &l.play {
         play.entry(m.from.to_string()).or_insert_with(|| serde_json::json!({}))[m.to.to_string()] =
-            serde_json::json!([m.say.letter().to_string(), m.fen]);
+            serde_json::json!([m.say.letter().to_string(), m.fen, m.san]);
     }
     serde_json::json!({"fen": fen, "now": l.now.letter().to_string(), "men": men, "play": play})
 }
@@ -171,6 +188,8 @@ mod tests {
         assert_eq!(title("KQNPvK"), "Queen, knight and pawn against the king alone");
         assert_eq!(files("agh/b"), "a g h against b");
         assert_eq!(files("ab/"), "a b");
+        assert_eq!((mirrored("abf/ab").as_str(), mirrored("ab/").as_str()), ("cgh/gh", "gh/"));
+        assert_eq!(mirror_fen("7k/8/8/5PK1/pp6/P7/1P6/8 w - - 0 1"), "k7/8/8/1KP5/6pp/7P/6P1/8 w - - 0 1");
         assert_eq!((files_short("agh/b"), files_short("ab/")), ("a g h \u{2013} b".into(), "a b".into()));
     }
 
