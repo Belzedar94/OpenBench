@@ -471,6 +471,10 @@ pub struct RootChartData {
     pub nodes: Vec<(i64, u64)>,
     /// When the chart was measured (its right edge).
     pub end: i64,
+    /// `(unix seconds, words)` of what makes the values before and after hard
+    /// to compare: a line across the chart (celierra, 29-Dec-2026).
+    #[serde(default)]
+    pub marks: Vec<(i64, String)>,
 }
 
 /// One day of `Main line by day` (v1 `MainLineSnapshot`, last of each day).

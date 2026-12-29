@@ -4616,6 +4616,11 @@ html cg-board {
   fill: transparent;
 }
 
+.rc-mark { stroke: var(--ink-muted); stroke-width: 1px; stroke-dasharray: 3 3; }
+.lb-foot + .root-chart { margin-top: .9rem; }
+.rc-marks { position: absolute; inset: 0 0 0 3.4rem; pointer-events: none; }
+.has-node-axis .rc-marks { right: 3.4rem; }
+.rc-mark-words { position: absolute; bottom: 4px; padding: 0 6px; color: var(--ink); font-size: .75rem; white-space: nowrap; }
 .rc-hit:hover {
   fill: var(--ink);
   fill-opacity: .06;
