@@ -75,10 +75,12 @@
 //! when one of them, or all, fall (`gain`, `all`: the reply and all that
 //! follows from it by the moves alone).
 //!
-//! With `--never` (Max, 29-Dec-2026) the whole tree, once: the last open reply
-//! of such a position, where the page shows it at `--least` cp or more and
-//! nobody searched it, `key eval gain` a line, each position once.  `--from N`
-//! goes on where a cut pass said `at N`.
+//! With `--never` (Max, 29-Dec-2026) the whole tree, once: every reply that is
+//! the only open one of its position, with what a win there would solve, each
+//! position once: `key eval searches nodes gain` a line.  Only these can solve
+//! more than their own parents.  `--least CP` leaves out the ones the page
+//! shows lower (-32000: without a value).  `--from N` goes on where a cut
+//! pass said `at N`.
 //!
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
@@ -708,7 +710,7 @@ fn last_open(v: &dyn GraphRead, id: PosId) -> Option<PosId> {
 fn never(v: &View<'_>, least: i32, from: u64) {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    let (mut one, mut high, mut seen) = (0u64, 0u64, HashSet::new());
+    let (mut seen, mut never, mut sizes) = (HashSet::new(), 0u64, [0u64; 5]);
     for i in from..v.len() {
         if i % (1 << 24) == 0 {
             // Where to go on (`--from`) if it is cut.
@@ -716,18 +718,20 @@ fn never(v: &View<'_>, least: i32, from: u64) {
             eprintln!("at {i}");
         }
         let Some(k) = last_open(v, PosId(i)) else { continue };
-        one += 1;
-        let Some(e) = shown(v, k).filter(|e| *e >= least) else { continue };
-        high += 1;
-        if v.ext(k).is_some_and(|x| x.visits > 0) || !seen.insert(k) {
+        let e = shown(v, k).unwrap_or(-32_000);
+        if e < least || !seen.insert(k) {
             continue;
         }
+        let (visits, nodes) = v.ext(k).map_or((0, 0), |x| (x.visits, x.nodes_invested));
+        let n = gain(v, &[k]);
+        never += u64::from(visits == 0);
+        sizes[(n.ilog10() as usize).min(4)] += 1;
         if let Some(fen) = v.fen(k) {
-            let _ = writeln!(out, "{} {e} {}", Key::of_canonical_fen(&fen).to_hex(), gain(v, &[k]));
+            let _ = writeln!(out, "{} {e} {visits} {nodes} {n}", Key::of_canonical_fen(&fen).to_hex());
         }
     }
     let _ = out.flush();
-    eprintln!("{}", json!({"tree": v.len(), "one_left": one, "one_left_high": high, "never_searched": seen.len()}));
+    eprintln!("{}", json!({"tree": v.len(), "last_open": seen.len(), "never_searched": never, "solve_1_10_100_1000_10000": sizes}));
 }
 
 /// `--under`: from the open positions that the tables decide, up while the
