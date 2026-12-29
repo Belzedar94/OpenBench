@@ -220,7 +220,7 @@ pub enum MetaOp {
         eval_cp: u32,
         batch: bool,
         single: bool,
-        /// One of the account's workers stopped (Max, 28-Dec-2026).
+        /// One of the account's computers stopped (Max, 28-Dec-2026).
         #[serde(default = "yes")]
         workers: bool,
         /// Only mates of at least this many moves (seaside_cliff,

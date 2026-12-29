@@ -399,7 +399,7 @@ pub struct NoticePrefs {
     pub eval_cp: u32,
     pub batch: bool,
     pub single: bool,
-    /// One of its workers stopped.
+    /// All the workers of one of its computers stopped.
     pub workers: bool,
     /// The shortest mate worth a notice, in moves; 0 is every one.
     pub mate_min: u32,

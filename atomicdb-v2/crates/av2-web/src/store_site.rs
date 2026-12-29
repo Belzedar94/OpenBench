@@ -910,8 +910,8 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("mate", _) => "Draw".into(),
         ("eval", _) => format!("{} \u{2192} {}", cp(n.before), cp(n.after)),
         ("batch", _) => format!("{many} analyses are ready"),
-        ("workers", name) if !name.is_empty() => format!("Your worker {name} stopped"),
-        ("workers", _) => format!("{many} of your workers stopped"),
+        ("workers", name) if !name.is_empty() => format!("Your workers on {name} stopped"),
+        ("workers", _) => format!("Your workers on {many} computers stopped"),
         _ => "Ready".into(),
     }
 }

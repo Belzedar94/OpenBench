@@ -186,8 +186,9 @@ fn a_batch_counts_what_waits_runs_and_is_done() {
     assert_eq!((of.get(&1), of.get(&3), of.get(&5) == Some(&b.id)), (None, Some(&b.id), false));
 }
 
-/// Max, 28-Dec-2026: one notice for all the workers that stopped, none for
-/// a restart of the site or for an account that does not want it.
+/// Max, 28-Dec-2026: one notice for all the computers that stopped, none for
+/// a restart of the site or for an account that does not want it, nor for
+/// fewer jobs on a computer that works on (celierra, 29-Dec-2026).
 #[test]
 fn the_bell_tells_that_workers_stopped() {
     const MIN: i64 = 60_000;
@@ -215,27 +216,28 @@ fn the_bell_tells_that_workers_stopped() {
         mate_min: 0,
     };
     apply_all(&mut p, &[vec![meta(T0, off)]]);
-    let all = [("a#1", "alice"), ("a#2", "alice"), ("a#3", "alice"), ("d", "dan"), ("e", "eve")];
+    let all = [("a", "alice"), ("b#0", "alice"), ("b#1", "alice"), ("c", "alice"), ("d", "dan"), ("e", "eve")];
     run(&mut p, 0, 40, &all);
     assert_eq!(rows(&p), [], "all alive");
-    // One of alice's stops, and dan's.
-    run(&mut p, 40, 69, &[all[0], all[1], all[4]]);
+    // One of alice's stops, and dan's; another one runs one job less.
+    run(&mut p, 40, 69, &[all[0], all[1], all[5]]);
     assert_eq!(rows(&p), [], "not half an hour yet");
-    run(&mut p, 69, 80, &[all[0], all[1], all[4]]);
-    assert_eq!(rows(&p), [("alice".into(), "a#3".into(), 1, 0)]);
+    run(&mut p, 69, 80, &[all[0], all[1], all[5]]);
+    assert_eq!(rows(&p), [("alice".into(), "c".into(), 1, 0)], "b still runs");
     // The other two: the same notice.
-    run(&mut p, 80, 120, &[all[4]]);
+    run(&mut p, 80, 120, &[all[5]]);
     assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 0)]);
     // Back, and the site is down for an hour: nobody stopped.
     apply_all(&mut p, &[vec![meta(T0 + 120 * MIN, MetaOp::NoticesSeen { username: "alice".into(), key: None, up_to: None })]]);
     run(&mut p, 120, 125, &all);
-    run(&mut p, 185, 186, &[all[4]]);
+    run(&mut p, 185, 186, &[all[5]]);
     run(&mut p, 186, 240, &all);
     assert_eq!(rows(&p), [("alice".into(), "".into(), 3, 1)]);
-    // One that did not come back after it is told, half an hour later.
-    run(&mut p, 300, 301, &[all[4]]);
-    run(&mut p, 301, 335, &[all[0], all[1], all[4]]);
-    assert_eq!(rows(&p)[1..], [("alice".into(), "a#3".into(), 1, 0)]);
+    // One that did not come back after it is told, half an hour later, once
+    // for its two jobs.
+    run(&mut p, 300, 301, &[all[5]]);
+    run(&mut p, 301, 335, &[all[0], all[3], all[5]]);
+    assert_eq!(rows(&p)[1..], [("alice".into(), "b".into(), 1, 0)]);
 }
 
 /// Max, 27-Dec-2026: a followed line has one unread notice, which follows
