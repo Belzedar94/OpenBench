@@ -370,7 +370,7 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
     // Held until the accepted search is handed to the landers: the shutdown
     // drain waits for it.  Once the drain began the result is refused with
     // a 503 (nothing is written; the worker retries it after the restart).
-    let Some(_pass) = st.drain.enter() else {
+    let Some(_pass) = st.drain.enter(st.reader.applied_seq() + 1, st.now()) else {
         return Resp::json(503, &obj(vec![("error", Json::str("server restarting, retry"))])).with_header("Retry-After", "5");
     };
     let (out, seq) = match st.write(PipelineInput::Api(Box::new(crate::door::DoorInput::Submit(Box::new(door))))) {

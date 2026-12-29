@@ -113,10 +113,15 @@ impl Landings for RecordOnly {
 /// [`DRAIN_SECS`] bounds the wait: the unit's `TimeoutStopSec=60`
 /// (deploy/systemd/atomicdb-v2.service) SIGKILLs a process still running
 /// after 60 s.
+///
+/// The passes also say what [`Landings::oldest`] cannot know yet: a search
+/// that the log has and that nobody handed over ([`Drain::oldest`]).
 #[derive(Default)]
 pub struct Drain {
     stopping: std::sync::atomic::AtomicBool,
     submits: std::sync::atomic::AtomicU64,
+    passes: std::sync::atomic::AtomicU64,
+    held: Mutex<std::collections::BTreeSet<(u64, u64, Ms)>>,
 }
 
 /// The default bound of the shutdown drain (`--drain-secs`).  A landing is
@@ -129,10 +134,11 @@ pub struct Drain {
 pub const DRAIN_SECS: u64 = 20;
 
 /// A submit allowed in before the drain began (counted until dropped).
-pub struct SubmitPass<'a>(&'a Drain);
+pub struct SubmitPass<'a>(&'a Drain, (u64, u64, Ms));
 
 impl Drop for SubmitPass<'_> {
     fn drop(&mut self) {
+        self.0.held().remove(&self.1);
         self.0.submits.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -150,11 +156,23 @@ pub struct DrainReport {
 }
 
 impl Drain {
-    /// A pass for one submit, or `None` once the drain began.
-    pub fn enter(&self) -> Option<SubmitPass<'_>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<(u64, u64, Ms)>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first frame a submit in flight can have, and when it came in.
+    /// Read it before [`Landings::oldest`]: a search goes from here to there.
+    pub fn oldest(&self) -> Option<(u64, Ms)> {
+        self.held().first().map(|p| (p.0, p.2))
+    }
+
+    /// A pass for one submit, or `None` once the drain began.  `frame`: the
+    /// first one the submit can have, after the last one of the store.
+    pub fn enter(&self, frame: u64, now: Ms) -> Option<SubmitPass<'_>> {
         use std::sync::atomic::Ordering::SeqCst;
         self.submits.fetch_add(1, SeqCst);
-        let pass = SubmitPass(self);
+        let pass = SubmitPass(self, (frame, self.passes.fetch_add(1, SeqCst), now));
+        self.held().insert(pass.1);
         if self.stopping.load(SeqCst) {
             return None;
         }
@@ -324,17 +342,22 @@ mod tests {
         let drain = Arc::new(Drain::default());
         let landings = Arc::new(Counted::default());
         // A submit in flight: its pass is held across the drain's start.
-        let pass = drain.enter().expect("before the drain, a pass");
+        let pass = drain.enter(8, 80).expect("before the drain, a pass");
+        let later = drain.enter(9, 70).unwrap();
+        assert_eq!(drain.oldest(), Some((8, 80)));
+        drop(later);
         let (d, l) = (drain.clone(), landings.clone());
         let waiter = std::thread::spawn(move || d.wait(&*l, Duration::from_secs(30)));
         while !drain.stopping() {
             std::thread::yield_now();
         }
-        assert!(drain.enter().is_none(), "no pass once the drain began");
+        assert!(drain.enter(9, 90).is_none(), "no pass once the drain began");
+        assert_eq!(drain.oldest(), Some((8, 80)), "the refused one left nothing");
         // The submit hands its search over, then lets its pass go; the
         // landing settles a little later.
         landings.0.fetch_add(1, Ordering::SeqCst);
         drop(pass);
+        assert_eq!(drain.oldest(), None);
         std::thread::sleep(Duration::from_millis(50));
         assert!(!waiter.is_finished(), "a handed-over search is waited for");
         landings.0.fetch_sub(1, Ordering::SeqCst);

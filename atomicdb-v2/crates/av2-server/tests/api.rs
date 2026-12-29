@@ -914,6 +914,8 @@ fn a_script_asks_which_requests_finished() {
     let landings = waits.clone();
     let meta = Arc::new(std::sync::Mutex::new(None));
     let kept = meta.clone();
+    let drain = Arc::new(std::sync::Mutex::new(None));
+    let kept_drain = drain.clone();
     let row = |c: &rusqlite::Connection, id: i64, key: &str, who: &str, at: i64, seq: i64| {
         c.execute(
             "INSERT INTO task (id, key, state, source, budget_nodes, nodes_searched, route, requested_by, completed, seq)
@@ -940,7 +942,9 @@ fn a_script_asks_which_requests_finished() {
         st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
         st.clock = Arc::new(|| T + 90_000);
         st.landings = landings;
+        *kept_drain.lock().unwrap() = Some(st.drain.clone());
     });
+    let drain = drain.lock().unwrap().take().unwrap();
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
     // The request puts the position in the tree.
     let form = vec![("fen".into(), start.clone()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
@@ -953,8 +957,8 @@ fn a_script_asks_which_requests_finished() {
         let ids: Vec<i64> = v["results"].as_array().into_iter().flatten().map(|r| r["task_id"].as_i64().unwrap()).collect();
         (r.status, ids, v["until"].as_str().unwrap_or_default().to_string(), v)
     };
-    // The search of frame 110 still waits to be written.
-    *waits.0.lock().unwrap() = Some((110, T + 59_600));
+    // The search of frame 110 is in the log and nobody has it to land yet.
+    let pass = drain.enter(110, T + 59_600);
     let (status, ids, until, all) = ask(&[]);
     assert_eq!((status, ids, &all["more"]), (200, vec![7, 8], &serde_json::json!(false)), "the last hour: {all}");
     assert_eq!(until, format!("{}-109", T + 59_600));
@@ -969,6 +973,9 @@ fn a_script_asks_which_requests_finished() {
         assert_eq!(row7[name], q[name], "{name}");
     }
     assert_eq!(row7["key"], key.as_str());
+    // Now it waits to be written into the tree.
+    *waits.0.lock().unwrap() = Some((110, T + 59_600));
+    drop(pass);
     let (_, ids, same, _) = ask(&[("since", &until)]);
     assert_eq!((ids, &same), (vec![], &until), "nothing new yet, and the same place");
     // It lands, and ends a request of the same position with the time the

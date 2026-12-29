@@ -1105,9 +1105,12 @@ fn my_results(st: &ApiState, req: &Req) -> Resp {
     let limit = page_param(req, "limit").unwrap_or(RESULTS_DEFAULT_LIMIT).clamp(1, RESULTS_MAX_LIMIT);
     let none = || Resp::error(503, "the finished requests are not available now");
     let Some(meta) = &st.meta else { return none() };
-    // In this order: what the projection has, then what still waits.
+    // In this order: what the projection has, the submits in flight, the
+    // searches that wait to land.  One never leaves a list before it is in
+    // the next.
     let (Ok(clock), Ok(applied)) = (meta.clock_ms(), meta.applied_seq()) else { return none() };
-    let (upto, at) = match st.landings.oldest() {
+    let coming = st.drain.oldest();
+    let (upto, at) = match coming.into_iter().chain(st.landings.oldest()).min() {
         Some((first, received)) if first <= applied => (first.saturating_sub(1), clock.min(received)),
         _ => (applied, clock),
     };
