@@ -527,7 +527,7 @@ fn under(v: &View<'_>) {
     for l in std::io::stdin().lines().map_while(Result::ok) {
         let Some((fen, who)) = l.rsplit_once(';') else { continue };
         lines += 1;
-        let Some(id) = av2_chess::key_of(fen).ok().and_then(|k| v.lookup(&k.fingerprint())) else { continue };
+        let Some(id) = v.lookup(&av2_chess::key_of(fen).fingerprint()) else { continue };
         found += 1;
         if v.core(id).is_open() {
             let set = if who == "W" { &mut won } else { &mut held };
