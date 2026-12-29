@@ -60,6 +60,7 @@
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
 //!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
+//!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
@@ -872,6 +873,20 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/proof-lengths", Box::new(move |q: &str| m::proof_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("proof_lengths", metrics.clone())])));
+    }
+    // The mates of the quick looks (`api/looks.rs` writes them, next to the store).
+    let a_second: u64 = std::env::var("AV2_LOOK_MATES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    if a_second > 0
+        && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+    {
+        let dir = db.with_file_name("looks");
+        let metrics = Arc::new(m::JobMetrics::default());
+        match m::look_mates::LookMates::open(&dir)
+            .and_then(|job| m::look_mates::spawn(job, host.clone(), stop.clone(), metrics.clone(), a_second))
+        {
+            Ok(_) => svc.add_metrics(Box::new(move || m::metrics_text(&[("look_mates", metrics.clone())]))),
+            Err(e) => eprintln!("av2-server: look mates: {}: {e}", dir.display()),
+        }
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
