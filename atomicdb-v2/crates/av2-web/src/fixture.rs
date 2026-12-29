@@ -704,6 +704,7 @@ impl SiteRead for FixtureSite {
         ViewerExplorer {
             may_choose: is_staff,
             due: 512_000_000,
+            improve: 512_000_000,
             completed_max: Some(128_000_000),
             own: mine.then_some(OwnRequest {
                 task_id: 4242,

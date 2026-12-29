@@ -2308,6 +2308,7 @@ impl SiteRead for StoreSite {
                     // (`depth.may_choose`): not checked here yet.
                     may_choose: is_staff || q.ran_a_worker(user, now),
                     due,
+                    improve: q.improve_budget(id.0, &av2_queue::GraphEnv::new(v)),
                     completed_max,
                     own,
                     suggestion: None,

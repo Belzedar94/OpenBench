@@ -1098,7 +1098,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     let improve = viewer.filter(|_| improvable(&p)).map(|v| {
         // The size: a search here does not stop at a mate (celierra,
         // 29-Dec-2026, got 512M without knowing it).
-        let size = if v.v.due > 0 { format!("{} nodes", human(v.v.due)) } else { "uses fleet time".into() };
+        let size = if v.v.improve > 0 { format!("{} nodes", human(v.v.improve)) } else { "uses fleet time".into() };
         view! {
             <form class="reqrow improve-distance" method="post" action=format!("/atomicdb/request/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
@@ -1750,7 +1750,7 @@ mod lost_to_move_tests {
         assert!(html.contains(IMPROVE_BUTTON) && html.contains("name=\"improve\" value=\"1\""), "{html}");
         assert!(html.contains("uses fleet time"), "{html}");
         let mut v = signed_in();
-        v.v.due = 512_000_000;
+        (v.v.due, v.v.improve) = (128_000_000, 512_000_000);
         let html = render_for(won("MATE_PV", Some(9)), &[], Some(&v)).body;
         assert!(html.contains("512.0M nodes"), "{html}");
         // Signed out: no button.

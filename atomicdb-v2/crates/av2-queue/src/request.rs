@@ -630,6 +630,12 @@ impl QueueState {
         }
     }
 
+    /// Nodes of the search an "improve distance" request buys, which the button
+    /// says: the next rung, and at least what the position's visits ask for.
+    pub fn improve_budget(&self, pos: u64, env: &dyn QueueEnv) -> u64 {
+        next_rung(self.completed_max_budget(pos, env)).max(budget_for(&env.pos(pos)))
+    }
+
     /// The "improve distance" request on a measured or unmeasured win
     /// ([`PosInfo::improvable`](crate::env::PosInfo::improvable)): one USER search at
     /// the next rung (or the asked one), marked `improve`.  No ladder
@@ -637,7 +643,7 @@ impl QueueState {
     fn request_improve(&mut self, r: &RequestReq, now: Ms, env: &dyn QueueEnv) -> Outcome {
         let pos = r.pos;
         let p = env.pos(pos);
-        let mut floor = next_rung(self.completed_max_budget(pos, env)).max(budget_for(&p));
+        let mut floor = self.improve_budget(pos, env);
         if let Some(b) = r.budget_floor.filter(|&b| b > 0) {
             floor = floor.max(b);
         }

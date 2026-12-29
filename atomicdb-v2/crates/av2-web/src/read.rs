@@ -1548,6 +1548,9 @@ pub struct ViewerExplorer {
     /// The rung the button buys by default and the deepest completed search
     /// (`ingest.request_ladder_state`).
     pub due: u64,
+    /// Nodes of the search "Improve mate distance" buys; 0 when unknown.
+    #[serde(default)]
+    pub improve: u64,
     pub completed_max: Option<u64>,
     pub own: Option<OwnRequest>,
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
