@@ -928,7 +928,7 @@ impl PipelineRules {
         if let Some(line) = p.line.as_ref().filter(|_| o.landing.is_some()) {
             let mut line = (**line).clone();
             let w = {
-                let mut env = VerifyWalk { rules: self, facts, calls, now, account: String::new() };
+                let mut env = VerifyWalk { rules: self, facts, calls, now, account: String::new(), one: false };
                 av2_landing::line::write_line(g, p.pos, &mut line, &mut |g, step| {
                     av2_landing::verify::WalkEnv::after_step(&mut env, g, step)
                 })?
@@ -950,7 +950,7 @@ impl PipelineRules {
         {
             let mut prepared = av2_landing::verify::PreparedWalk::default();
             let v = {
-                let mut env = VerifyWalk { rules: self, facts, calls, now, account: p.verify_by.clone() };
+                let mut env = VerifyWalk { rules: self, facts, calls, now, account: p.verify_by.clone(), one: false };
                 av2_landing::verify::enqueue_pv_verification(g, &mut env, &mut prepared, p.pos, "", 0)?
             };
             facts.push(opaque(
@@ -978,9 +978,9 @@ impl PipelineRules {
         calls: &mut Vec<Vec<PosId>>,
     ) -> Result<PipelineOutput, RulesError> {
         use crate::landing::Door;
-        if let Door::VerifyPv { now, pos, account, route, line, prepared } = d {
+        if let Door::VerifyPv { now, pos, account, route, line, one, prepared } = d {
             let mut prepared = (**prepared).clone();
-            let mut env = VerifyWalk { rules: self, facts, calls, now: *now, account: account.clone() };
+            let mut env = VerifyWalk { rules: self, facts, calls, now: *now, account: account.clone(), one: *one };
             let out = av2_landing::verify::enqueue_pv_verification(g, &mut env, &mut prepared, *pos, route, *line)?;
             return Ok(PipelineOutput::Verified(out));
         }
@@ -1465,9 +1465,14 @@ struct VerifyWalk<'a> {
     calls: &'a mut Vec<Vec<PosId>>,
     now: Ms,
     account: String,
+    one: bool,
 }
 
 impl av2_landing::verify::WalkEnv for VerifyWalk<'_> {
+    fn one_at_a_time(&self) -> bool {
+        self.one
+    }
+
     fn after_step(&mut self, g: &mut dyn GraphWrite, out: &av2_landing::link::DoorOutcome) -> Result<(), RulesError> {
         if !out.linked.reached.is_empty() {
             let mut positions: Vec<u64> = out.linked.reached.iter().map(|c| c.0).collect();

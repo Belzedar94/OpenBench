@@ -127,6 +127,10 @@ impl T {
         let id = self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint())).unwrap();
         self.st.queue.read().unwrap().state.live_tasks_of(id.0).len()
     }
+    fn id_of(&self, key: &str) -> av2_model::PosId {
+        let k = av2_model::Key::from_hex(key).unwrap();
+        self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint())).unwrap()
+    }
     fn exists(&self, key: &str) -> bool {
         let k = av2_model::Key::from_hex(key).unwrap();
         self.st.reader.read(|g| av2_model::GraphRead::lookup(g, &k.fingerprint()).is_some())
@@ -146,11 +150,14 @@ impl T {
         self.land_nodes(key, mv, eval, 128_000_000);
     }
     fn land_nodes(&self, key: &str, mv: &str, eval: i64, nodes: u64) {
+        self.land_pv(key, &[mv], eval, nodes);
+    }
+    fn land_pv(&self, key: &str, pv: &[&str], eval: i64, nodes: u64) {
         let k = av2_model::Key::from_hex(key).unwrap();
         let input = self.st.reader.read(|g| {
             let id = av2_model::GraphRead::lookup(g, &k.fingerprint()).unwrap();
             let search = av2_landing::Search {
-                lines: vec![serde_json::json!({"move": mv, "eval_cp": eval, "pv": [mv]})],
+                lines: vec![serde_json::json!({"move": pv[0], "eval_cp": eval, "pv": pv})],
                 nodes,
                 elapsed: 1.0,
                 ..Default::default()
@@ -733,6 +740,85 @@ fn the_verify_button() {
     let v = body(&r);
     assert_eq!((r.status, v["line"].as_i64()), (400, Some(3)));
     assert!(v["message"].as_str().unwrap().starts_with("Line 3 is not one of the lines stored here"));
+}
+
+/// With Black to move the button asks for one position at a time, while the
+/// line is Black's best reply (Max, 29-Dec-2026); for any other line, and with
+/// White to move, for the whole line.
+#[test]
+fn verify_pv_one_move_at_a_time() {
+    use api::verify_steps::Steps;
+    let mut t = server();
+    let line = ["f7f6", "e2e3", "e7e5", "f1b5"];
+    let key = t.walk(&["g1f3"]);
+    t.land_pv(&key, &line, 20, 128_000_000);
+    let other = t.walk(&["g1f3", "e7e6"]);
+    t.land_pv(&other, &["d2d4", "g8f6"], 100, 128_000_000);
+    let hand = Arc::new(Hand(std::sync::atomic::AtomicI64::new(api::time::now_ms())));
+    let open = |t: &T| {
+        let h = hand.clone();
+        let clock: api::line_sweep::Clock = Arc::new(move || h.0.load(std::sync::atomic::Ordering::SeqCst));
+        Arc::new(Steps::open(&t._dir.path().join("steps"), t.st.svc.clone(), t.st.reader.clone(), t.st.queue.clone(), clock).unwrap())
+    };
+    let steps = open(&t);
+    t.st.steps = Some(steps.clone());
+    let path = format!("/atomicdb/pv-verify/{key}/");
+    let click = |t: &T, line: &str| body(&t.send(&post(&path, &[("line", line), ("route", "g1f3")], Some("ana-session"))));
+    let v = click(&t, "1");
+    assert_eq!((v["status"].as_str(), v["queued"].as_i64()), (Some("queued"), Some(1)), "{v}");
+    assert!(v["message"].as_str().unwrap().ends_with("while this stays Black's best reply."), "{v}");
+    steps.tick();
+    let routes = |t: &T| t.tasks_of("ana").iter().map(|x| x.route.clone()).collect::<Vec<_>>();
+    assert_eq!(routes(&t), ["g1f3,f7f6"], "it waits for the result");
+    // Still the best reply: the next position.
+    t.work_by(|_| (vec!["e2e3".into()], 30));
+    steps.tick();
+    assert_eq!(routes(&t), ["g1f3,f7f6", "g1f3,f7f6,e2e3"]);
+    assert_eq!(open(&t).of("ana"), steps.of("ana"), "its file reads back as it was");
+    // Now 1... e6 is better for Black: the rest of the line decides nothing.
+    t.work_by(|_| (vec!["e7e5".into()], 150));
+    steps.tick();
+    assert_eq!((routes(&t).len(), steps.of("ana").len()), (2, 0));
+    // The other reply is line 2 no more than the best: whichever is not the
+    // best one is asked for as a whole.
+    let best = ["1", "2", "3"].into_iter().find(|n| steps.takes("ana", t.id_of(&key), n.parse().unwrap()).is_some());
+    assert!(best.is_some_and(|n| n != "1"), "{best:?}");
+    let v = click(&t, "1");
+    assert_eq!((v["queued"].as_i64(), steps.of("ana").len()), (Some(2), 0), "{v}");
+    // A request that its owner takes back ends the line.
+    click(&t, best.unwrap());
+    assert_eq!(steps.of("ana").len(), 1);
+    for task in t.tasks_of("ana") {
+        let now = hand.0.load(std::sync::atomic::Ordering::SeqCst);
+        let input = av2_queue::Input::Withdraw { now, account: "ana".into(), task: task.id };
+        t.st.write(av2_server::pipeline::PipelineInput::Queue(Box::new(input))).map_err(|_| "busy").unwrap();
+    }
+    t.settle();
+    steps.tick();
+    assert_eq!(steps.of("ana").len(), 1, "the queue it reads may be a little behind");
+    hand.on(61);
+    steps.tick();
+    assert_eq!(steps.of("ana").len(), 0);
+    // So does one that somebody else wants too, at once: it is theirs now.
+    click(&t, best.unwrap());
+    t.settle();
+    steps.tick();
+    let next = t.st.reader.read(|g| av2_model::GraphRead::fen(g, av2_model::PosId(steps.of("ana")[0].next))).unwrap();
+    t.send(&post(&format!("/atomicdb/request/{}/", T::key_of(&next)), &[], Some("boss-session")));
+    for task in t.tasks_of("ana") {
+        let now = hand.0.load(std::sync::atomic::Ordering::SeqCst);
+        let input = av2_queue::Input::Withdraw { now, account: "ana".into(), task: task.id };
+        t.st.write(av2_server::pipeline::PipelineInput::Queue(Box::new(input))).map_err(|_| "busy").unwrap();
+    }
+    t.settle();
+    assert_eq!(t.tasks_of("boss").len(), 1);
+    steps.tick();
+    assert_eq!(steps.of("ana").len(), 0);
+    // White to move: the whole line.
+    let start = t.start();
+    t.land_pv(&start, &["d2d4", "d7d5", "c2c3"], 20, 128_000_000);
+    let v = body(&t.send(&post(&format!("/atomicdb/pv-verify/{start}/"), &[("line", "1")], Some("ana-session"))));
+    assert_eq!((v["queued"].as_i64(), steps.of("ana").len()), (Some(3), 0), "{v}");
 }
 
 // ------------------------------------------------------------ goto/

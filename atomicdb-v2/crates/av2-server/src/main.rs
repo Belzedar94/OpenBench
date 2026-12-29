@@ -1747,6 +1747,25 @@ mod api_main {
                 Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
             }
         }
+        // "Verify PV" one move at a time with Black to move
+        // (`api/verify_steps.rs`): `verify-steps/`, next to the store; off
+        // until AV2_VERIFY_STEPS=1.
+        if std::env::var("AV2_VERIFY_STEPS").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("verify-steps");
+            let clock: api::line_sweep::Clock = Arc::new(api::time::now_ms);
+            match api::verify_steps::Steps::open(&dir, svc.clone(), st.reader.clone(), st.queue.clone(), clock) {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    match api::verify_steps::spawn(s.clone(), std::time::Duration::from_secs(5)) {
+                        Ok(_) => st.steps = Some(s),
+                        Err(e) => eprintln!("av2-server: no verify steps thread ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: verify steps: {}: {e}", dir.display()),
+            }
+        }
         // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
         // next to the store; off until AV2_LINE_SWEEP=1.
         if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
