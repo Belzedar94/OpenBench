@@ -10,6 +10,9 @@
 //! endings after a promotion named in `--with` from there.  `--check N` only
 //! compares the kept `sure` table with shakmaty's moves, in the positions of
 //! the list and in N others.
+//!
+//! `av2-sure --shares DIR`: the `.share` files that the site's list of
+//! endings reads.
 use av2_tb::sure::Sure;
 use av2_tb::{Access, Tablebases};
 use std::collections::BTreeMap;
@@ -18,6 +21,10 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(dir) = arg("--shares") {
+        println!("{} written", av2_tb::endings::Endings::write_shares(dir.as_ref()).expect("the tables"));
+        return;
+    }
     let num = |k: &str, d: usize| arg(k).map_or(d, |v| v.parse().expect("a number"));
     let tb = Tablebases::open_list_with(&arg("--tb").expect("--tb PATHS"), Access::Mmap);
     let (ending, files) = (arg("--ending").expect("--ending"), arg("--files").expect("--files"));

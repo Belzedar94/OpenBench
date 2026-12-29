@@ -4,7 +4,9 @@
 //!
 //! An ending is finished when both of its files are there: `.sure`, the
 //! positions White wins for sure, and `.could`, those White wins if every
-//! promotion to an ending that nobody has goes White's way.
+//! promotion to an ending that nobody has goes White's way.  A third file,
+//! `.share`, holds the part of the positions that White wins (`av2-sure
+//! --shares DIR` writes it), so that the list reads no table.
 
 use crate::dtm::{Man, P, Pos};
 use crate::sure::{At, Shape, Sure, shape};
@@ -82,7 +84,8 @@ impl Ending {
         self.sure.pawns.iter().copied()
     }
 
-    /// The part of the positions that White wins, from a sample.
+    /// The part of the positions that White wins, from a sample: the one of
+    /// its file, or counted once.
     pub fn share(&self) -> f64 {
         *self.share.get_or_init(|| {
             let (mut next, mut all, mut won) = (numbers(1), 0u32, 0u32);
@@ -125,17 +128,33 @@ impl Endings {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
             let (name, files) = stem.split_once('_').unwrap_or((stem, ""));
             let files = files.replace('-', "/");
+            let known = std::fs::read_to_string(path.with_extension("share")).ok().and_then(|s| s.trim().parse::<f64>().ok());
             list.push(Ending {
                 sure: Sure::open(name, &files, &sure)?,
                 could: Sure::open(name, &files, &path)?,
                 name: name.to_string(),
                 files,
-                share: OnceLock::new(),
+                share: known.map_or_else(OnceLock::new, OnceLock::from),
             });
         }
         list.sort_by(|a, b| (&a.name, &a.files).cmp(&(&b.name, &b.files)));
         let at = list.iter().enumerate().map(|(i, e)| (shape(e.sure.whole.iter().copied(), e.sure.pawns.iter().copied()), i)).collect();
         Ok(Endings { list, at })
+    }
+
+    /// Write the `.share` file of every ending of `dir` without one.
+    pub fn write_shares(dir: &Path) -> std::io::Result<usize> {
+        let mut n = 0;
+        for e in Endings::open(dir)?.list {
+            let path = dir.join(e.slug()).with_extension("share");
+            if !path.exists() {
+                // From one end to the other first: the sample jumps about.
+                std::io::copy(&mut std::fs::File::open(path.with_extension("sure"))?, &mut std::io::sink())?;
+                std::fs::write(&path, format!("{:.4}\n", e.share()))?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     pub fn by_slug(&self, slug: &str) -> Option<&Ending> {
@@ -238,6 +257,11 @@ mod tests {
         assert_eq!(all.list.len(), 2);
         let e = all.by_slug("KQvK_-").unwrap();
         assert!((0.5..1.0).contains(&e.share()), "{}", e.share());
+        assert_eq!((Endings::write_shares(&dir).unwrap(), Endings::write_shares(&dir).unwrap()), (2, 0));
+        let kept = Endings::open(&dir).unwrap();
+        let known = kept.by_slug("KQvK_-").unwrap().share.get().copied().unwrap();
+        assert!((known - e.share()).abs() < 1e-4, "{known}");
+        drop(kept);
 
         // White to move: the king on g1, the queen on d1, the black king on e8.
         let fen = "4k3/8/8/8/8/8/8/3Q2K1 w - - 0 1";
