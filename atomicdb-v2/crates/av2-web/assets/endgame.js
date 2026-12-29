@@ -11,10 +11,11 @@
   const field = host.querySelector("input[name=fen]");
   const turns = [...host.querySelectorAll("[data-turn]")];
   const words = { w: "White wins", n: "White does not win", "?": "Not known yet", ".": "Not a legal position", "-": "No table for this ending yet" };
-  const paint = { w: "eg-w", n: "eg-n", "?": "eg-u", "-": "eg-u" };
+  const paint = { w: "eg-w", n: "eg-n", "?": "eg-u" };
   // `men`: square (a1 = 0) to letter; `look`: the last answer; `picked`: the
-  // square of the man in the hand; `asked`: only the last question counts.
-  let men = new Map(), turn = "w", look = null, picked = null, held = null, asked = 0, seed = 0;
+  // square of the man in the hand; `asked`: only the last question counts;
+  // `last`: the last position with an answer, where a failed question goes back.
+  let men = new Map(), turn = "w", look = null, last = null, picked = null, held = null, asked = 0, seed = 0;
 
   const cells = Array.from({ length: 64 }, (_, i) => {
     const at = (7 - (i >> 3)) * 8 + (i % 8);
@@ -83,19 +84,20 @@
       const v = await r.json();
       if (mine !== asked) return;
       read(v.fen);
-      look = v;
+      look = last = v;
     } catch (_e) {
       if (mine !== asked) return;
-      look = { now: "-", men: {} };
+      look = last || { now: "-", men: {} };
+      if (last) read(last.fen);
     }
     draw();
   }
 
-  // The man in the hand to `to`.
+  // The man in the hand to `to`, if there is an answer for it there.
   function put(to) {
     const from = picked, answer = look && look.men[from] ? look.men[from][to] : ".";
     picked = null;
-    if (to != null && to !== from && answer !== "." && !men.has(to)) {
+    if (to != null && to !== from && answer !== "." && answer !== "-" && !men.has(to)) {
       men.set(to, men.get(from));
       men.delete(from);
       look = { now: answer, men: {} };

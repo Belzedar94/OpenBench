@@ -182,14 +182,19 @@ impl Endings {
 
     /// A position of an ending to begin with, White to move and winning:
     /// among a few, the one whose men have the most squares of both kinds.
+    /// Where White wins (almost) nothing, any position.
     pub fn example(&self, e: &Ending, seed: u64) -> Option<String> {
         let mut next = numbers(seed.wrapping_add(2));
         let mut best: Option<(usize, u64)> = None;
-        let mut found = 0;
+        let (mut found, mut any) = (0, None);
         for _ in 0..4096 {
             let i = next();
             let p = e.sure.nth(i);
-            if p.black || !p.legal() || !e.sure.has(&p) || p.in_check(false) {
+            if p.black || !p.legal() || p.in_check(false) {
+                continue;
+            }
+            any = any.or(Some(i));
+            if !e.sure.has(&p) {
                 continue;
             }
             let count = |s: &str, c: char| s.chars().filter(|x| *x == c).count();
@@ -202,7 +207,7 @@ impl Endings {
                 break;
             }
         }
-        e.sure.fen(best?.1)
+        e.sure.fen(best.map(|b| b.1).or(any)?)
     }
 }
 
@@ -221,10 +226,16 @@ mod tests {
         for kind in ["sure", "could"] {
             t.write(&mut std::fs::File::create(dir.join(format!("KQvK_-.{kind}"))).unwrap()).unwrap();
         }
+        // King and knight against king: nobody wins.
+        let none = Sure::new("KNvK", "/").unwrap();
+        none.make(&crate::Tablebases::open::<&str>(&[]), 2);
+        for kind in ["sure", "could"] {
+            none.write(&mut std::fs::File::create(dir.join(format!("KNvK_-.{kind}"))).unwrap()).unwrap();
+        }
         // An ending with one file is not finished.
         std::fs::write(dir.join("KRvK_-.sure"), b"").unwrap();
         let all = Endings::open(&dir).unwrap();
-        assert_eq!(all.list.len(), 1);
+        assert_eq!(all.list.len(), 2);
         let e = all.by_slug("KQvK_-").unwrap();
         assert!((0.5..1.0).contains(&e.share()), "{}", e.share());
 
@@ -251,6 +262,8 @@ mod tests {
         assert_eq!(all.look(&first).unwrap().now, Say::Wins, "{first}");
         assert_eq!(all.example(e, 0).unwrap(), first, "the same every time");
         assert_ne!(all.example(e, 1).unwrap(), first);
+        let drawn = all.example(all.by_slug("KNvK_-").unwrap(), 0).unwrap();
+        assert_eq!(all.look(&drawn).unwrap().now, Say::No, "{drawn}");
         drop(all);
         std::fs::remove_dir_all(&dir).unwrap();
     }
