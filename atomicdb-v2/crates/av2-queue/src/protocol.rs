@@ -274,17 +274,7 @@ impl QueueState {
             }
             // The rest of its batch waits in the same worker.
             let now = r.now;
-            let batch: Vec<u64> = self
-                .idx
-                .leased
-                .iter()
-                .copied()
-                .filter(|i| {
-                    let t = &self.tasks[i];
-                    t.machine == r.machine && t.token == r.token
-                })
-                .collect();
-            for id in batch {
+            for id in self.batch_of(&r.machine, &r.token) {
                 self.update_task(id, |t| t.heartbeat_at = Some(now));
             }
         }
@@ -339,12 +329,14 @@ impl QueueState {
             t.net_sha = r.net_sha.clone();
         });
         let claim = claim_of(&self.tasks[&r.task], r);
+        // The worker is at the next search of its batch already.
+        let next = self.batch_of(&r.machine, &r.token).first().copied();
         // Q-2.45: only an existing ping of (machine, account) is stamped.
         if let Some(p) = self.ping_mut_existing(&r.machine, &r.account) {
             p.tasks_done += 1;
             p.last_seen = now;
             p.last_result_at = Some(now);
-            p.current_task = None;
+            p.current_task = next;
             if nodes > 0 && r.elapsed > 0.0 {
                 p.last_nps = py_round(nodes as f64 / r.elapsed).min(MAX_REPORTED_NPS as f64) as u64;
                 p.nps_updated = Some(now);
