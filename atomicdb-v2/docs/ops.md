@@ -14,7 +14,6 @@ locally; nothing in this document has been applied to production.
 | Operator's tools | `crates/av2-ops` (`rollback-export`, `restore-verify`, `explain`, `follow-cursor`, `inject`, `create`) |
 | Service listener: `/status`, `/explain`, `/admin/backup`, perf sink | `crates/av2-server` (`lib.rs`, `explain.rs`, `perf.rs`, `http.rs`) |
 | v1's side of the rollback | `atomicdb/management/commands/atomicdb_v2_replay.py`, test `atomicdb/test_v2_rollback_replay.py` |
-| Perf report over v1 and v2 events | `atomicdb-v2/deploy/perf/av2_perf_report.py` |
 
 ## 1. Release build
 
@@ -68,7 +67,7 @@ v1's replay command test on SQLite, and packages only when all pass.
 | Graph copies | `/var/lib/atomicdb-v2/backup/graph-<UTC stamp>/` (+ `backup.json`) |
 | Cut-over records | `/var/lib/atomicdb-v2/cutover/` (`cutover-*.json`, `latest.json`, `rollback-*/`) |
 | Drill verdicts | `/var/lib/atomicdb-v2/drills/drills.jsonl`, scratch `/var/lib/atomicdb-v2/drill/` |
-| Perf events | `/var/lib/atomicdb-perf/events-YYYYMMDD.jsonl` (v1's directory, shared) |
+| Perf events | `/var/lib/atomicdb-perf/events-YYYYMMDD.jsonl`; past days `.jsonl.zst`, 30 days (`backup.sh`, `AV2_PERF_DAYS`) |
 | Logs | journald (`journalctl -u atomicdb-v2`); `/var/log/atomicdb-v2/` for script output |
 | Service listener | `127.0.0.1:9187` (never proxied) |
 | Site and API | `127.0.0.1:8090` (`atomicdb-v2-web.service`, nginx upstream `atomicdb_v2`) |
@@ -427,26 +426,18 @@ the last one with it.
 
 - **Prometheus**: `/metrics` (section 3). Confirmed served and scraped in
   the tests (`crates/av2-server/tests/service.rs`, `ops.rs`).
-- **Perf sink, v1-compatible** (`--perf-dir`, `perf.rs`): v1's baseline
-  writes `job` and `drain` lines into `/var/lib/atomicdb-perf/events-*.jsonl`
-  and its report computes the tables of docs/atomicdb/v2-baseline.md from
-  them. v2 appends the same kinds to the same files, `"src":"v2"`:
+- **Perf sink** (`--perf-dir`, `perf.rs`): lines of three kinds in
+  `/var/lib/atomicdb-perf/events-*.jsonl`, 0.6 GB a day, compressed the night
+  after (read them with `zstdcat`):
   - `job` per search submit (inputs the service's classifier counts:
     `Service::start_classified`; queue inputs such as leases are not jobs):
     `ms` submit to visible, `created_t`, `visible_t`, a negative `job` id
-    (`-(seq*65536+index)`, never a v1 `IngestJob` id);
+    (`-(seq*65536+index)`);
   - `drain` per batch: `ms` (batch start to acknowledgement), `climb_ms`
     (the rules' compute: in v2 landing and climb are one batch), `settled`,
     `commit_t`, `jobs`, plus `inputs`, `fsync_ms`, `apply_ms`, `seq`;
   - `av2_sample` once a minute: positions, graph/log/archive bytes, bytes per
     position, queue depth, last seq.
-  `deploy/perf/av2_perf_report.py` runs v1's own `atomicdb_perf_report.py`
-  over any window: v1 jobs get their times from Postgres as before, v2 jobs
-  from their events, so "searches applied per second", "submit to own
-  result visible", "submit to climbed", "climb batch latency" and "landings
-  per batch" are the same numbers computed by the same code; CPU/RAM by
-  unit and HTTP latency by route class come unchanged from v1's sampler and
-  the nginx timing log. A last table gives v2's store numbers.
 - **explain** (plan 3.6; `explain.rs`): `GET /explain?key=<64 hex>` (or a
   24-hex fingerprint, or `id=N`) returns the position's current values
   (v1 column names: status, closure, proof, eval, backed value and move,

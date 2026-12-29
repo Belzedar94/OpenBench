@@ -17,7 +17,9 @@
 #   5. the one-time v1 export the projection was imported from
 #      (`AV2_V1_EXPORT`) shipped once, tags av2-v1-export and av2-keep, so the
 #      history survives after v1's own backups age out;
-#   6. local graph copies beyond $AV2_BACKUP_KEEP deleted (oldest first).
+#   6. local graph copies beyond $AV2_BACKUP_KEEP deleted (oldest first);
+#   7. the measurements of past days ($AV2_PERF_DIR) compressed, those older
+#      than $AV2_PERF_DAYS days deleted.
 #
 # With AV2_BACKUP_KEEP=0 no copy stays on the local disk (17-Dec-2026, the
 # owner's call: the copy lives on the Storage Box).  The graph copy is shipped
@@ -230,6 +232,14 @@ if [ "$n" -gt "$keep_dirs" ]; then
     log "deleting old local copy $old"
     rm -rf --one-file-system "$old"
   done
+fi
+
+# The measurements (crates/av2-server/src/perf.rs) are 0.6 GB a day.  Never
+# today's file; not fatal: what is left waits for the next night.
+if [ -d "${AV2_PERF_DIR:-}" ]; then
+  find "$AV2_PERF_DIR" -maxdepth 1 -name '*-[0-9]*.jsonl' ! -name "*-$(date -u +%Y%m%d).jsonl" -mmin +60 \
+    -exec nice -n 19 ionice -c3 zstd -q -f --rm {} + || log "compressing $AV2_PERF_DIR failed (left for the next night)"
+  find "$AV2_PERF_DIR" -maxdepth 1 -name '*-[0-9]*.jsonl.zst' -mtime "+${AV2_PERF_DAYS:-30}" -delete || true
 fi
 # Monitoring reads this, not the copy directories, which come and go.
 touch "$AV2_BACKUP_ROOT/.last-ok"
