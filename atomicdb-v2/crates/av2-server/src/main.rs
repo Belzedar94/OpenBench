@@ -59,6 +59,7 @@
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
+//!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
@@ -1773,6 +1774,26 @@ mod api_main {
             match api::trails::Trails::open(dir.clone()) {
                 Ok(t) => st.trails = Some(t),
                 Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
+            }
+        }
+        // Quick looks at the replies nobody searched (`api/looks.rs`):
+        // `looks/`, next to the store; off until AV2_LOOK_BLOCKS says how many
+        // positions go together.
+        let block = std::env::var("AV2_LOOK_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if block > 0
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("looks");
+            let nodes = if st.look_nodes > 0 { st.look_nodes } else { 10_000 };
+            match api::looks::LookBlocks::open(&dir, block, nodes) {
+                Ok(b) => {
+                    let b = Arc::new(b);
+                    match api::looks::spawn(b.clone(), svc.reader(), Arc::new(api::time::now_ms)) {
+                        Ok(_) => st.look_blocks = Some(b),
+                        Err(e) => eprintln!("av2-server: no thread for the quick looks ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: quick looks: {}: {e}", dir.display()),
             }
         }
         // "Verify PV" one move at a time with Black to move

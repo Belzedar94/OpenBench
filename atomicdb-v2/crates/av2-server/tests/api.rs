@@ -924,3 +924,75 @@ fn fens_that_crashed_the_library_are_refused_at_every_door() {
     };
     assert_eq!(t.send(&q).unwrap().status, 404, "the server still answers");
 }
+
+/// `AV2_LOOK_BLOCKS`: a block goes with a big search to a worker that says it
+/// runs the newest net, and comes back with that search's result.
+#[test]
+fn a_big_search_brings_a_block_of_quick_looks() {
+    // The first letters say which engine it is (`av2_model::nets`).
+    let [newest, older] = ["c59c0bebe8a2", "e273e31ff99d"].map(|s| format!("{s:0<64}"));
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let mut blocks = None;
+    let s = server_with(false, |st, dir| {
+        let b = Arc::new(api::looks::LookBlocks::open(&dir.join("looks"), 1, 10_000).unwrap());
+        st.look_blocks = Some(b.clone());
+        blocks = Some(b);
+    });
+    let blocks = blocks.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let ask = |t: &mut HttpTransport, fen: &str| {
+        let form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+    };
+    ask(&mut t, start);
+    // 1.e4 e5: White to move, never searched, below 1.e4, which is open.
+    let e4 = av2_chess::apply_move(start, "e2e4").unwrap();
+    let e5 = av2_chess::apply_move(&e4, "e7e5").unwrap();
+    for (fen, mv) in [(start, "e2e4"), (e4.as_str(), "e7e5")] {
+        let r = t.send(&Request::get(&format!("/atomicdb/goto/{}/{mv}/", av2_chess::key_of(fen).to_hex()))).unwrap();
+        assert_eq!(r.status, 302, "{}", r.text());
+    }
+    ask(&mut t, &e4);
+    let reader = s.svc.reader();
+    while blocks.step(&reader, 0) {}
+
+    let lease = |t: &mut HttpTransport, machine: &str, engine: &str| -> serde_json::Value {
+        let form = vec![
+            ("username".into(), USER.into()),
+            ("password".into(), PASSWORD.into()),
+            ("machine".into(), machine.into()),
+            ("worker_build".into(), "2147483647".into()),
+            ("lease_session".into(), format!("session-{machine}")),
+            ("look_blocks".into(), "1".into()),
+            ("engine_sha".into(), engine.into()),
+        ];
+        let r = t.send(&Request::post("/atomicdb/api/lease", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()["tasks"][0].clone()
+    };
+    let old = lease(&mut t, "old-net", &older);
+    assert!(old["id"].is_u64() && old.get("looks").is_none(), "an old net's evals are of no use: {old}");
+    let task = lease(&mut t, "new-net", &newest);
+    let block = task["looks"]["block"].as_u64().unwrap();
+    assert_eq!(task["looks"], serde_json::json!({ "block": block, "nodes": 10_000, "fens": [e5] }), "{task}");
+    let line = serde_json::json!([{ "move": "e7e6", "eval_cp": 20, "mate": null, "pv": ["e7e6"], "raw": "info depth 20" }]);
+    let line = if task["fen"] == start { line.to_string().replace("e7e6", "e2e4") } else { line.to_string() };
+    let form = vec![
+        ("username".into(), USER.into()),
+        ("password".into(), PASSWORD.into()),
+        ("machine".into(), "new-net".into()),
+        ("worker_build".into(), "2147483647".into()),
+        ("task_id".into(), task["id"].to_string()),
+        ("lease_token".into(), task["lease_token"].as_str().unwrap().into()),
+        ("lines".into(), line),
+        ("nodes".into(), "64000000".into()),
+        ("engine_sha".into(), newest),
+        ("looks".into(), serde_json::json!({ "block": block, "seen": [77] }).to_string()),
+    ];
+    let r = t.send(&Request::post("/atomicdb/api/submit", form)).unwrap();
+    assert_eq!(r.status, 200, "{}", r.text());
+    let id = reader.read(|v| av2_model::GraphRead::lookup(v, &av2_chess::key_of(&e5).fingerprint())).unwrap();
+    assert_eq!(blocks.looks().get(id.0), Some(av2_store::looks::Look::Eval(77)));
+    assert_eq!((blocks.counts().given, blocks.counts().answered), (1, 1));
+}

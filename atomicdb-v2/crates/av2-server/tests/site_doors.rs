@@ -1469,3 +1469,81 @@ fn a_worker_is_stopped_by_its_owner() {
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("ana-session")));
     assert!(!t.st.stops.told("ana", "pc#1", None, now) && mine("ana-session").as_array().unwrap().is_empty());
 }
+
+// ------------------------------------------------------------ quick looks
+
+/// `AV2_LOOK_BLOCKS` (Max and jean_heibig, 29-Dec-2026): the replies nobody
+/// searched under an open position go out in blocks, what a worker saw is
+/// kept outside the tree, and a mate counts only when its moves check.
+#[test]
+fn quick_looks_at_the_replies_nobody_searched() {
+    use av2_model::GraphRead;
+    use av2_server::api::looks::LookBlocks;
+    use av2_store::looks::Look;
+    let t = server();
+    // 3.Nxf7 blows up the black king unless Black does something about it.
+    let key = t.walk(&["g1f3", "a7a6", "f3g5"]);
+    t.land(&key, "f7f6", 300);
+    let dir = tempfile::tempdir().unwrap();
+    let reader = t.st.svc.reader();
+    let open = || LookBlocks::open(dir.path(), 3, 10_000).unwrap();
+    let read = |b: &LookBlocks| b.take("ana", 0).map(|j| body(&Resp::json(200, &j)));
+    let b = open();
+    assert!(read(&b).is_none(), "nothing before the walk");
+    while b.step(&reader, 0) {}
+
+    let mut kids = Vec::new();
+    reader.read(|v| v.children(t.id_of(&key), &mut kids));
+    let first = read(&b).unwrap();
+    assert_eq!((&first["nodes"], first["fens"].as_array().unwrap().len()), (&serde_json::json!(10_000), 3));
+    let fens: Vec<String> = first["fens"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+    let ids: Vec<u64> = fens.iter().map(|f| t.id_of(&T::key_of(f)).0).collect();
+    let lost = |fen: &str| av2_chess::mate::verify_mate_pv(fen, &["g5f7"], true, &mut av2_chess::mate::Steps::unlimited()).unwrap();
+    let said: Vec<serde_json::Value> = fens.iter().map(|f| if lost(f) { "g5f7".into() } else { (-45).into() }).collect();
+    let answer = |seen: serde_json::Value| serde_json::json!({ "block": first["block"], "seen": seen }).to_string();
+    // Somebody else's block, another length, no JSON: nothing is kept.
+    assert!(!b.answer("boss", &answer(said.clone().into())));
+    assert!(!b.answer("ana", &answer(serde_json::json!([1]))));
+    assert!(!b.answer("ana", "nonsense"));
+    assert_eq!(b.counts().looked, 0);
+    assert!(b.answer("ana", &answer(said.clone().into())));
+    assert!(!b.answer("ana", &answer(said.clone().into())), "only once");
+    for ((id, fen), s) in ids.iter().zip(&fens).zip(&said) {
+        assert_eq!(b.looks().get(*id), Some(if s.is_string() { Look::Mate(1) } else { Look::Eval(-45) }), "{fen}");
+        assert!(reader.read(|v| v.core(av2_model::PosId(*id)).is_open()), "the tree is as it was");
+    }
+
+    // A mate that is none, a move that is none, and nothing at all.
+    let second = read(&b).unwrap();
+    let seen = serde_json::json!(["g5h7", "g5f7 zz", null]);
+    assert!(b.answer("ana", &serde_json::json!({ "block": second["block"], "seen": seen }).to_string()));
+    assert_eq!((b.counts().given, b.counts().answered, b.counts().looked), (2, 2, 3));
+
+    // After a restart the walk goes on behind the last block given, and what
+    // has a look is not asked again.
+    // An answer that comes only now belongs to no block of this server.
+    b.save();
+    drop(b);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let b = open();
+    assert_eq!(b.counts().looked, 3);
+    while b.step(&reader, 0) {}
+    let mut rest = Vec::new();
+    while let Some(block) = read(&b) {
+        assert!(block["block"].as_u64() > second["block"].as_u64());
+        rest.extend(block["fens"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()));
+    }
+    assert!(!rest.is_empty() && rest.iter().all(|f| !fens.contains(f)));
+    let mates = std::fs::read_to_string(dir.path().join("mates.txt")).unwrap();
+    assert_eq!(mates.lines().count(), said.iter().filter(|s| s.is_string()).count());
+    assert!(mates.lines().all(|l| l.ends_with(" g5f7")), "{mates}");
+
+    // The replies a search looked at itself: once its landing is over.
+    let e = kids.last().unwrap();
+    let evals = [serde_json::json!([e.mv.to_uci(), "cp", 512]), serde_json::json!(["a1a8", "cp", 9])];
+    b.after_search(t.id_of(&key).0, &evals, 0);
+    b.step(&reader, 1_000);
+    assert_ne!(b.looks().get(e.child.0), Some(Look::Eval(512)));
+    b.step(&reader, 120_000);
+    assert_eq!(b.looks().get(e.child.0), Some(Look::Eval(512)));
+}
