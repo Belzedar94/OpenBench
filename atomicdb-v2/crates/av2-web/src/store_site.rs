@@ -2966,7 +2966,7 @@ pub(crate) mod tests {
         // for a browser without scripts.
         assert_eq!(page.scripts, ["home-board.js"]);
         if let Some(at) = page.body.find("class=\"home-best\"") {
-            let tag = &page.body[at..at + page.body[at..].find('>').unwrap()];
+            let tag = &page.body[page.body[..at].rfind('<').unwrap()..at + page.body[at..].find('>').unwrap()];
             assert!(tag.contains("data-fen=\"") && tag.contains("data-play=\"") && tag.contains("href=\"/atomicdb/explore/"), "{tag}");
         }
         // The census and the reach walk.

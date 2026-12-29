@@ -1,6 +1,7 @@
 // The big board of the home page is one to play on (Max, 29-Dec-2026): after
 // a move its replies stand next to the board with their evals, in the place
-// of the other openings, until the reader closes them.  The data is the
+// of the other openings, until the reader closes them, and the big title is
+// of the position on the board.  The data is the
 // map's (`map/line/?play=`), so the tree is read only when somebody plays.
 // Without this script the board is the picture with a link that it was.
 (function () {
@@ -9,12 +10,17 @@
   const panel = document.querySelector(".home-moves");
   const others = document.querySelector(".home-others");
   const steps = document.querySelector(".home-steps");
-  if (!pictures.length || !panel || !steps) return;
+  const title = document.querySelector(".home-number");
+  if (!pictures.length || !panel || !steps || !title) return;
+  const best = [...title.childNodes];
   const root = document.documentElement;
   const analyze = document.querySelector(".home-analyze");
   const today = document.querySelector(".home-today");
   const split = (play) => (play ? play.split(",") : []);
   const views = new Map();
+  // The names met so far, by line: a position without one goes by the last
+  // name on the way to it, as on its page.
+  const names = new Map(pictures.map((p) => [p.dataset.play, p.getAttribute("aria-label")]));
   // `play`: the moves asked for; `at`: those of the position on the board,
   // the same but while an answer is on its way; `longest`: as far as the
   // reader went, for the forward button; `view`: the board's data, once here.
@@ -58,17 +64,37 @@
     arrow("");
   }
 
-  // The moves of `v`, next to the board.
-  function list(v, line) {
-    const head = el("h2");
-    if (v.name) head.append(el("strong", "", v.name), " ");
-    if (!line.length) head.append("Start position");
+  function nameOf(line) {
+    for (let n = line.length; n; n--) {
+      const name = names.get(line.slice(0, n).join(","));
+      if (name) return name;
+    }
+    return line.length ? "" : "Start position";
+  }
+
+  // The name and eval of the position on the board, its moves below.
+  function heading(v, line) {
+    const link = el("a", "", nameOf(at)), big = el("strong"), moves = el("span", "dim");
+    if (v.key) link.href = page(v.key);
+    big.append(link, " ", evalText(v));
     line.forEach((m, i) => {
       const move = el("span", "", m.san);
       move.dataset.uci = m.uci;
-      head.append(i ? " " : "", i % 2 ? "" : i / 2 + 1 + ". ", move);
+      moves.append(i ? " " : "", i % 2 ? "" : i / 2 + 1 + ". ", move);
     });
-    head.append(el("b", "", evalText(v)));
+    if (!line.length) moves.textContent = "\u00a0";
+    title.replaceChildren(big, moves);
+  }
+
+  function notation() {
+    if (window.atomicdbNotation) window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
+  }
+
+  // The moves of `v`, next to the board.
+  function list(v, line) {
+    if (v.name) names.set(at.join(","), v.name);
+    heading(v, line);
+    const head = el("h2", "", "Moves");
     const close = el("button", "", "\u00d7");
     close.type = "button";
     close.title = "Back to the other openings";
@@ -85,6 +111,7 @@
       const move = el("strong", "", k.san);
       move.dataset.uci = k.uci;
       row.append(move, el("span", "", k.name || ""), el("b", "", evalText(k) || "\u2014"));
+      if (k.name) row.title = k.name;
       row.addEventListener("click", () => go(at.concat(k.uci), k));
       row.addEventListener("pointerenter", () => arrow(k.uci));
       row.addEventListener("pointerleave", () => arrow(""));
@@ -96,7 +123,7 @@
     panel.replaceChildren(head, scroll);
     panel.hidden = false;
     if (others) others.hidden = true;
-    if (window.atomicdbNotation) window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
+    notation();
   }
 
   function buttons() {
@@ -149,7 +176,8 @@
 
   // An opening on the board, before anybody plays: the best one, or today's.
   function rest() {
-    const on = today && pictures[1] && today.getAttribute("aria-pressed") === "true" ? pictures[1] : pictures[0];
+    const news = today && pictures[1] && today.getAttribute("aria-pressed") === "true";
+    const on = pictures[news ? 1 : 0];
     play = at = longest = split(on.dataset.play);
     shown = view = null;
     panel.hidden = true;
@@ -157,7 +185,9 @@
     if (analyze) analyze.href = on.getAttribute("href");
     board({ fen: on.dataset.fen });
     buttons();
-    if (near) ready();
+    if (news) heading({}, []);
+    else title.replaceChildren(...best);
+    if (near || news) ready();
   }
 
   // The moves of the opening on the board, so that the first one can be
@@ -175,6 +205,8 @@
     if (shown !== null || play !== line) return;
     view = v;
     board(v);
+    if (!best[0].isConnected) heading(v, v.line);
+    notation();
   }
 
   function played(from, to) {
