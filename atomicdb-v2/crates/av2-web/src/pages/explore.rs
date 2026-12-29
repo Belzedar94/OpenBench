@@ -289,7 +289,9 @@ fn leftover_title(h: crate::read::Held) -> String {
         Some(b) => format!("The best reply known gives {}", cp_signed(-b)),
         None => "All replies known lose".to_string(),
     };
-    format!("{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to lift it")
+    format!(
+        "{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to settle it"
+    )
 }
 
 /// `on your line` on a move back to a position the visitor came by (a mark,
@@ -782,7 +784,9 @@ fn pos_tools(
 }
 
 /// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
-/// request row, whose "Request N unanalysed" is what lifts it.
+/// request row, whose "Request N unanalysed" is what settles it.  "Moves"
+/// and the side to move, for a page with White to move too (cz_eclipsia,
+/// 29-Dec-2026).
 fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
     let h = p.held?;
     let stm = if p.white_to_move() { "w" } else { "b" };
@@ -790,14 +794,15 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
         let text = cp_signed(s);
         view! { <strong class="ev" data-cp=s.to_string() data-stm=stm data-orig=text.clone()>{text.clone()}</strong> }
     };
-    let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
+    let moves = if h.replies == 1 { "1 move has".to_string() } else { format!("{} moves have", h.replies) };
+    let why = format!("{moves} no eval yet and could be that good for {}.", if p.white_to_move() { "White" } else { "Black" });
     let best = match h.best {
-        Some(b) => view! { "The best reply known gives "{ev(b)}"." }.into_any(),
-        None => view! { "All replies known lose." }.into_any(),
+        Some(b) => view! { "The best move known gives "{ev(b)}"." }.into_any(),
+        None => view! { "All moves known lose." }.into_any(),
     };
     Some(view! {
         <p class="dim held-note under-text" style="font-size:.8rem;margin:.45rem 0">
-            "The eval stays at "{p.score.map(ev)}" because "{missing}" no eval yet. "{best}" "
+            "The eval stays at "{p.score.map(ev)}" because "{why}" "{best}" "
             <a href="/atomicdb/docs/backing/#held">"Why?"</a>
         </p>
     })
@@ -1482,12 +1487,20 @@ mod lost_to_move_tests {
         e.pos.held = Some(crate::read::Held { replies: 27, best: Some(-1283) });
         let html = render(e.clone(), &[]).body;
         assert!(
-            html.contains("27 replies have") && html.contains("data-cp=\"-1283\"") && html.contains("/atomicdb/docs/backing/#held"),
+            html.contains("27 moves have")
+                && html.contains("that good for Black")
+                && html.contains("data-cp=\"-1283\"")
+                && html.contains("/atomicdb/docs/backing/#held"),
             "{html}"
         );
         e.pos.held = Some(crate::read::Held { replies: 1, best: None });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains("1 move has") && html.contains("All moves known lose"), "{html}");
+        // White to move.
+        e.pos.fen = e.pos.fen.replace(" b ", " w ");
+        (e.pos.score, e.pos.held) = (Some(1375), Some(crate::read::Held { replies: 9, best: Some(1370) }));
         let html = render(e, &[]).body;
-        assert!(html.contains("1 reply has") && html.contains("All replies known lose"), "{html}");
+        assert!(html.contains("9 moves have") && html.contains("that good for White") && html.contains("data-cp=\"1370\""), "{html}");
     }
 
     /// A move with no eval shows the limit of the last search, on both kinds
