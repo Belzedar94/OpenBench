@@ -67,6 +67,7 @@ v1's replay command test on SQLite, and packages only when all pass.
 | Graph copies | `/var/lib/atomicdb-v2/backup/graph-<UTC stamp>/` (+ `backup.json`) |
 | Cut-over records | `/var/lib/atomicdb-v2/cutover/` (`cutover-*.json`, `latest.json`, `rollback-*/`) |
 | Drill verdicts | `/var/lib/atomicdb-v2/drills/drills.jsonl`, scratch `/var/lib/atomicdb-v2/drill/` |
+| "Prove here" | `AV2_PROVE_HERE="/atomicdb/engines/provari-web/<version>/ <MB>"`: the folder with provari's browser build (`web/build.sh` of its release) and what a first visit downloads. Unset, the position page has no such line. nginx must send that folder with `Cross-Origin-Embedder-Policy: require-corp`, or the browser refuses the worker; the position page gets its two headers from the server. A proof found there comes in through `api/proof` like any uploaded file. |
 | Quick looks | `/var/lib/atomicdb-v2/looks/` (`AV2_LOOK_BLOCKS`): `looks.bin` (sparse, two bytes a position), `mates.txt`, `state.json`; no rule reads them and they are not in the backup. With `AV2_LOOK_MATES=N` the mates in `mates.txt` close their positions once proven, at most N a second; `mates.at` says how far that came |
 | Perf events | `/var/lib/atomicdb-perf/events-YYYYMMDD.jsonl`; past days `.jsonl.zst`, 30 days (`backup.sh`, `AV2_PERF_DAYS`) |
 | Logs | journald (`journalctl -u atomicdb-v2`); `/var/log/atomicdb-v2/` for script output |

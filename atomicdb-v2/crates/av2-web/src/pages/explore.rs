@@ -1193,6 +1193,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 {request}
                 {own_row}
                 {receipt}
+                {prove_here().map(|web| prove_line(&p, web, viewer.is_some()))}
                 {open.then(|| view! { <p class="dim under-text" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
                 {verdict(&e)}
                 {won_line(&e, &play)}
@@ -1275,11 +1276,56 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         // closed position to an open one, whose bar must then come to life.
         // On a page without a bar it does nothing.  proof-upload.js and
         // line-sweep.js the same.
-        scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
-        } else {
-            vec!["explore.js", "explore-nav.js", "conquest.js"]
+        scripts: {
+            let mut s = if viewer.is_some() {
+                vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
+            } else {
+                vec!["explore.js", "explore-nav.js", "conquest.js"]
+            };
+            if prove_here().is_some() {
+                s.push("prove-here.js");
+            }
+            s
         },
+    }
+}
+
+/// provari's browser build, which the position page may run (jean_heibig and
+/// Max, 29-Dec-2026): where it is served, and the megabytes a first visit
+/// downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProveHere {
+    pub base: String,
+    pub megabytes: u32,
+}
+
+impl ProveHere {
+    /// `AV2_PROVE_HERE`: `/atomicdb/engines/provari-web/0.10.0/ 70`.
+    fn parse(v: &str) -> Option<ProveHere> {
+        let (base, mb) = v.trim().split_once(' ')?;
+        let ours = base.starts_with("/atomicdb/") && base.ends_with('/') && !base.contains("..");
+        ours.then_some(())?;
+        Some(ProveHere { base: base.into(), megabytes: mb.trim().parse().ok()? })
+    }
+}
+
+/// "Prove here" is on: the server's own switch, read once.
+pub fn prove_here() -> Option<&'static ProveHere> {
+    static ON: std::sync::OnceLock<Option<ProveHere>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| std::env::var("AV2_PROVE_HERE").ok().and_then(|v| ProveHere::parse(&v))).as_ref()
+}
+
+/// The line under the buttons that proves the position in the browser:
+/// empty and hidden, prove-here.js fills it.  It is there on a solved
+/// position too, where it only says how the search of another one goes.
+fn prove_line(p: &PositionView, web: &ProveHere, signed: bool) -> impl IntoView + use<> {
+    // The side the eval prefers, White when it prefers none.
+    let black = p.score.is_some_and(|s| (s < 0) == p.white_to_move() && s != 0);
+    view! {
+        <div class="provehere" id="provehere" hidden=true
+            data-key=p.key.clone() data-fen=p.fen.clone() data-open=(p.status == Status::Unknown).then_some("1")
+            data-attacker=if black { "black" } else { "white" } data-signed=signed.then_some("1")
+            data-base=web.base.clone() data-mb=web.megabytes.to_string()></div>
     }
 }
 
@@ -1709,6 +1755,35 @@ mod lost_to_move_tests {
 
     fn signed_in() -> Viewer {
         Viewer::default()
+    }
+
+    #[test]
+    fn the_line_that_proves_in_the_browser() {
+        let web = ProveHere::parse("/atomicdb/engines/provari-web/0.10.0/ 70").unwrap();
+        assert_eq!((web.base.as_str(), web.megabytes), ("/atomicdb/engines/provari-web/0.10.0/", 70));
+        for bad in
+            ["", "/atomicdb/engines/x/", "https://example.org/atomicdb/ 7", "/atomicdb/../x/ 7", "/atomicdb/x 7", "/atomicdb/x/ seven"]
+        {
+            assert_eq!(ProveHere::parse(bad), None, "{bad}");
+        }
+        // Black to move and winning, by a search of its own.
+        let mut p = lost(0).pos;
+        (p.status, p.score) = (Status::Unknown, Some(250));
+        let html = prove_line(&p, &web, true).to_html();
+        assert!(html.contains("id=\"provehere\"") && html.contains("hidden"), "{html}");
+        for has in ["data-open=\"1\"", "data-attacker=\"black\"", "data-signed=\"1\"", "data-mb=\"70\""] {
+            assert!(html.contains(has), "{has}: {html}");
+        }
+        p.score = Some(-250);
+        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        p.score = None;
+        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        // On a solved position the line only speaks of another one.
+        p.status = Status::WhiteWin;
+        let html = prove_line(&p, &web, false).to_html();
+        assert!(!html.contains("data-open") && !html.contains("data-signed"), "{html}");
+        // Off, the page has none of it.
+        assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
     }
 
     #[test]

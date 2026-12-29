@@ -1694,6 +1694,26 @@ details summary {
 
 .worker-stop { margin: .35rem 0; font-size: .8rem; }
 .worker-stop .reqbtn { padding: .25rem .6rem; font-size: .8rem; white-space: nowrap; }
+/* "Prove here": one line that changes (prove-here.js). */
+.provehere {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .7rem;
+  max-width: 34rem;
+  min-height: 2.6rem;
+  margin: .2rem 0 .8rem;
+  padding: .3rem .4rem .3rem .9rem;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: .9rem;
+}
+.provehere[hidden] { display: none; }
+.provehere .dim { font-size: .8rem; }
+.provehere b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.provehere > .reqbtn:last-child, .provehere > .dim:last-child { margin-left: auto; }
+.provehere > .dim:last-child { padding-right: .5rem; }
 /* The line sweep: its form and how far it is (line-sweep.js). */
 .sweepbox {
   max-width: 34rem;

@@ -1,0 +1,260 @@
+// "Prove here": provari in the visitor's own browser (jean_heibig; the line
+// is Max's design, 29-Dec-2026).  One line under the buttons that changes:
+// start, running, done.  Nothing loads before the click.
+//
+// The search belongs to the window, not to the position on the page: it goes
+// on while the visitor walks through the tree (explore-nav.js), and the line
+// then says which position it is about.  It takes half of the cores.  A proof
+// goes through the door of the uploaded files, which checks all of it.
+//
+// provari's worker (web/worker.js of its release) answers one request at a
+// time and is stopped through a shared word, so the page has to be
+// cross-origin isolated (server.rs `isolated`).  Where the browser does not
+// have that, the line stays hidden.
+(function () {
+  'use strict';
+  const SECONDS = 3600;
+  const THREADS = Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2));
+  // A quarter of the memory; Chrome tells it in GB, and never more than 8.
+  const MEMORY = Math.min(2048, Math.max(256, (navigator.deviceMemory || 4) * 256));
+  let engine = null;                // {worker, stop, asked, last, channel}
+  let run = null;                   // the search, and how it ended
+  let ticking = null;
+
+  // ------------------------------------------------------------ the worker
+
+  function shut(e, why) {
+    if (engine === e) { engine = null; }
+    e.worker.terminate();
+    if (e.channel) { e.channel.close(); }
+    e.asked.forEach(a => a.no(new Error(why)));
+    e.asked.clear();
+  }
+
+  function begin(base, manifest) {
+    const e = {
+      worker: new Worker(base + manifest.worker),
+      stop: new Int32Array(new SharedArrayBuffer(4)),
+      asked: new Map(),
+      last: 0,
+      channel: null};
+    e.worker.onmessage = function (m) {
+      const d = m.data;
+      if (d.loading !== undefined) {
+        if (run && run.phase === 'load' && d.share) { run.share = d.share; draw(); }
+      } else if (d.progress !== undefined) {
+        if (run) { run.nodes = d.progress.nodes; }
+      } else if (e.asked.has(d.id)) {
+        const a = e.asked.get(d.id);
+        e.asked.delete(d.id);
+        if (d.error === undefined) { a.yes(d.result); } else {
+          a.no(new Error(d.error));
+          if (d.fatal) { shut(e, d.error); }
+        }
+      }
+    };
+    e.worker.onerror = function (event) {
+      event.preventDefault();
+      shut(e, event.message || 'the worker did not start');
+    };
+    return e;
+  }
+
+  function ask(e, request) {
+    return new Promise(function (yes, no) {
+      const id = ++e.last;
+      e.asked.set(id, {yes: yes, no: no});
+      e.worker.postMessage(Object.assign({id: id}, request));
+    });
+  }
+
+  async function loaded(base, r) {
+    if (engine) { return engine; }
+    const a = await fetch(base + 'manifest.json', {cache: 'no-cache'});
+    if (!a.ok) { throw new Error('HTTP ' + a.status); }
+    const manifest = await a.json();
+    if (run !== r) { throw new Error('stopped'); }
+    const e = engine = begin(base, manifest);
+    const up = await ask(e, {type: 'load', base: base, manifest: manifest, game: 'atomic', search: true, stop: e.stop.buffer});
+    // A thread that fails cannot say it through the busy worker.
+    e.channel = new BroadcastChannel(up.channel);
+    e.channel.onmessage = m => shut(e, String(m.data));
+    return e;
+  }
+
+  // ------------------------------------------------------------ the search
+
+  async function start(b) {
+    const r = run = {
+      key: b.dataset.key, fen: b.dataset.fen, white: b.dataset.attacker !== 'black',
+      signed: b.dataset.signed === '1', url: location.pathname + location.search,
+      phase: 'load', share: 0, nodes: 0, ms: 0, since: performance.now(), stopped: false};
+    if (!ticking) { ticking = setInterval(tick, 1000); }
+    draw();
+    try {
+      const e = await loaded(b.dataset.base, r);
+      if (run !== r) { return; }
+      Atomics.store(e.stop, 0, 0);
+      r.phase = 'run';
+      r.since = performance.now();
+      draw();
+      let got = null;
+      for (let mb = MEMORY; !got; mb /= 2) {
+        try {
+          got = await ask(e, {type: 'prove', request: {
+            fen: r.fen, attacker: r.white ? 'white' : 'black', seconds: SECONDS,
+            memory_mb: mb, threads: THREADS, progress: 1}});
+        } catch (error) {
+          // Less memory, where the browser does not give that much.
+          if (mb <= 256 || !/cannot give a search/.test(error.message)) { throw error; }
+        }
+      }
+      r.ms = performance.now() - r.since;
+      r.nodes = got.nodes;
+      if (!got.found) { r.phase = 'none'; } else {
+        r.mate = got.mate;
+        r.proof = got.proof;
+        r.phase = 'won';
+        if (r.signed) { await save(r); }
+      }
+    } catch (error) {
+      if (run !== r) { return; }
+      r.phase = 'fail';
+      r.why = error.message;
+    }
+    draw();
+  }
+
+  function stop() {
+    if (!run) { return; }
+    if (run.phase === 'load') {
+      run = null;
+      if (engine) { shut(engine, 'stopped'); }
+    } else if (engine) {
+      run.stopped = true;
+      Atomics.store(engine.stop, 0, 1);
+    }
+    draw();
+  }
+
+  async function save(r) {
+    r.phase = 'save';
+    r.why = '';
+    draw();
+    const field = document.querySelector('[name=csrfmiddlewaretoken]');
+    const body = new FormData();
+    body.append('fen', r.fen);
+    body.append('proof', new Blob([r.proof]), 'browser.pvr');
+    let reply = null;
+    try {
+      const a = await fetch('/atomicdb/api/proof', {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'X-CSRFToken': field ? field.value : ''}, body: body});
+      reply = await a.json().catch(() => null);
+      if (a.status === 403) { reply = {reason: 'your session has ended'}; }
+    } catch (error) { reply = {reason: 'network error'}; }
+    if (reply && reply.status === 'accepted') { r.phase = 'saved'; return; }
+    r.phase = 'won';
+    r.why = (reply && (reply.reason || reply.error)) || 'server error';
+  }
+
+  // -------------------------------------------------------------- the line
+
+  function clock(ms) {
+    const s = Math.floor(ms / 1000);
+    const two = n => String(n).padStart(2, '0');
+    return (s >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60);
+  }
+
+  function count(n) {
+    const [by, unit] = n >= 1e9 ? [1e9, 'B'] : n >= 1e6 ? [1e6, 'M'] : [1e3, 'k'];
+    const x = n / by;
+    return (x < 10 && unit === 'B' ? x.toFixed(1) : Math.floor(x)) + unit + ' nodes';
+  }
+
+  function el(tag, text, css) {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (css) { e.className = css; }
+    return e;
+  }
+
+  function button(text, title, click) {
+    const e = el('button', text, 'reqbtn');
+    e.type = 'button';
+    if (title) { e.title = title; }
+    e.addEventListener('click', click);
+    return e;
+  }
+
+  function draw() {
+    const b = document.getElementById('provehere');
+    if (!b) { return; }
+    const open = b.dataset.open === '1';
+    const r = run;
+    const here = !!r && r.key === b.dataset.key;
+    const busy = !!r && (r.phase === 'load' || r.phase === 'run' || r.phase === 'save');
+    const side = x => x.white ? 'White' : 'Black';
+    const out = [];
+    const go = text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
+      + ' wins, on this computer, with half of its cores', () => start(b));
+    // The position the line is about, when it is not the one on the page.
+    const where = () => {
+      if (here) { return; }
+      const a = el('a', 'another position');
+      a.href = r.url;
+      out.push(a);
+    };
+    if (!r) {
+      out.push(el('span', 'On this computer'), go('Prove here'));
+      if (!engine) { out.push(el('span', 'first time: ' + b.dataset.mb + ' MB', 'dim')); }
+    } else if (r.phase === 'load') {
+      out.push(el('span', 'Loading provari'), el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
+    } else if (r.phase === 'run') {
+      out.push(el('span', r.stopped ? 'Stopping' : 'Proving'));
+      where();
+      out.push(el('b', clock(performance.now() - r.since)), el('span', count(r.nodes), 'dim'));
+      if (!r.stopped) { out.push(button('Stop', '', stop)); }
+    } else if (r.phase === 'fail') {
+      const why = el('span', 'provari does not run in this browser', 'dim');
+      why.title = r.why;
+      out.push(why);
+      if (open) { out.push(go('Try again')); }
+    } else if (r.phase === 'none') {
+      out.push(el('span', 'No win found'));
+      where();
+      out.push(el('b', clock(r.ms)), el('span', count(r.nodes), 'dim'));
+      if (open) { out.push(go('Prove here')); }
+    } else {
+      out.push(el('span', side(r) + ' wins'), el('b', (r.white ? '+M' : '\u2212M') + r.mate));
+      where();
+      if (r.phase === 'save') { out.push(el('span', 'the site is checking it', 'dim')); }
+      else if (r.phase === 'saved') {
+        out.push(el('span', 'checked and saved', 'dim'));
+        if (here && open) { out.push(button('Show it', '', () => location.reload())); }
+      } else {
+        out.push(el('span', r.signed ? 'not saved: ' + r.why : 'sign in to save it', 'dim'));
+        if (r.signed) { out.push(button('Save again', '', () => save(r).then(draw))); }
+        const file = el('a', 'Download the proof');
+        file.href = r.file || (r.file = URL.createObjectURL(new Blob([r.proof])));
+        file.download = r.key.slice(0, 12) + '-M' + r.mate + '.pvr';
+        out.push(file);
+      }
+      if (open && !here && !busy) { out.push(go('Prove here')); }
+    }
+    b.replaceChildren(...out);
+    b.hidden = !(open || busy || (r && !here));
+  }
+
+  function tick() {
+    if (run && run.phase === 'run') { draw(); }
+    else if (!run || (run.phase !== 'load' && run.phase !== 'save')) { clearInterval(ticking); ticking = null; }
+  }
+
+  window.atomicdbProveHere = function () {
+    const b = document.getElementById('provehere');
+    if (!b || !window.crossOriginIsolated || !window.WebAssembly) { return; }
+    draw();
+  };
+}());
+window.atomicdbProveHere();

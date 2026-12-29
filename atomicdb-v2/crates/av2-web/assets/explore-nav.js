@@ -111,6 +111,7 @@
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
     if (window.atomicdbLineSweep) { window.atomicdbLineSweep(); }
     if (window.atomicdbConquest) { window.atomicdbConquest(); }
+    if (window.atomicdbProveHere) { window.atomicdbProveHere(); }
     loadBest();
     return true;
   }
