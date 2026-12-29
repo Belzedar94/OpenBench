@@ -205,7 +205,10 @@ impl<'a> Promotions<'a> {
                 decided += 1;
             }
         }
-        let leaves: Mutex<HashMap<u128, (At, u32)>> = Mutex::default();
+        // In many parts: one lock for all let 20 threads do the work of two.
+        let leaves: Vec<Mutex<HashMap<u128, (At, u32)>>> = (0..1024).map(|_| Mutex::default()).collect();
+        let part =
+            |k: u128| leaves[(((k ^ (k >> 64)) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize].lock().expect("the leaves");
         for l in &by {
             let todo: Vec<usize> = l.iter().copied().filter(|s| !want[*s].lock().expect("a set").is_empty()).collect();
             Self::each_slice(&todo, threads, |s, seen| {
@@ -221,7 +224,7 @@ impl<'a> Promotions<'a> {
                             Child::Free => return,
                             Child::Never => f32::INFINITY,
                             Child::Leaf(q, c) => {
-                                if leaves.lock().expect("the leaves").contains_key(&key(q)) {
+                                if part(key(q)).contains_key(&key(q)) {
                                     0.0
                                 } else {
                                     *c
@@ -248,7 +251,7 @@ impl<'a> Promotions<'a> {
                     });
                     for c in pick {
                         match c {
-                            Child::Leaf(q, _) => leaves.lock().expect("the leaves").entry(key(&q)).or_insert((q, 0)).1 += 1,
+                            Child::Leaf(q, _) => part(key(&q)).entry(key(&q)).or_insert((q, 0)).1 += 1,
                             Child::Own(t, j) if t == s => {
                                 if mine.insert(j as u32) {
                                     heap.push((order[j], j as u32));
@@ -262,8 +265,13 @@ impl<'a> Promotions<'a> {
                     }
                 }
             });
+            // Nothing after this looks back at them.
+            for s in l {
+                self.cost[*s].take();
+                std::mem::take(&mut *want[*s].lock().expect("a set"));
+            }
         }
-        (leaves.into_inner().expect("the leaves"), decided)
+        (leaves.into_iter().flat_map(|l| l.into_inner().expect("the leaves")).collect(), decided)
     }
 }
 
