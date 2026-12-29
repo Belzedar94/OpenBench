@@ -222,6 +222,18 @@ pub fn result_words(status: &str) -> &str {
     }
 }
 
+/// A solved result in the place of an eval, from White's side as the evals
+/// are: "+M5" when White mates in 5, "−M5" when Black does (cz_eclipsia and
+/// Max, 29-Dec-2026); in words while no length is known.  `plies` to the end.
+pub fn solved_text(status: crate::read::Status, plies: Option<u32>) -> String {
+    use crate::read::Status;
+    match (status, plies) {
+        (Status::WhiteWin, Some(p)) => format!("+{}", verdict_mate(p)),
+        (Status::BlackWin, Some(p)) => format!("\u{2212}{}", verdict_mate(p)),
+        _ => result_words(status.v1()).to_string(),
+    }
+}
+
 /// How a position was solved, in a few words (docs/method.html `#gates`).
 pub fn closure_words(closure: &str) -> &str {
     match closure {
@@ -420,6 +432,9 @@ mod tests {
         assert_eq!(undistanced_str(true, false).0, "-TB win");
         assert_eq!(undistanced_str(false, false).0, "-win");
         assert_eq!(verdict_mate(5), "M3");
+        use crate::read::Status;
+        assert_eq!((solved_text(Status::WhiteWin, Some(9)), solved_text(Status::BlackWin, Some(2))), ("+M5".into(), "\u{2212}M1".into()));
+        assert_eq!((solved_text(Status::BlackWin, None), solved_text(Status::Draw, Some(3))), ("Black wins".into(), "Draw".into()));
         assert_eq!((result_words("BLACK_WIN"), closure_words("MATE_PV")), ("Black wins", "mate found"));
         assert_eq!((result_words("?"), closure_words("ANDOR")), ("?", "ANDOR"));
         assert_eq!(cp_signed(1184), "+1184cp");

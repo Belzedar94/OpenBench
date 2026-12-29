@@ -19,8 +19,8 @@
   const LINEAR = "atomicdb-map-linear";
   const isLinear = () => { try { return localStorage.getItem(LINEAR) === "1"; } catch (_e) { return false; } };
   const evalText = (n) => {
-    if (n.won === "white") return n.mate ? "M" + n.mate : "White wins";
-    if (n.won) return n.won === "draw" ? "draw" : "Black wins";
+    if (n.won === "draw") return "draw";
+    if (n.won) return n.mate ? (n.won === "white" ? "+" : "\u2212") + "M" + n.mate : (n.won === "white" ? "White" : "Black") + " wins";
     if (n.cp == null) return "";
     return (n.cp > 0 ? "+" : n.cp < 0 ? "\u2212" : "") + (Math.abs(n.cp) / 100).toFixed(2);
   };

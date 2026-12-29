@@ -178,6 +178,8 @@ html[data-theme="light"] {
 html {
   min-height: 100%;
   background: var(--canvas);
+  /* A page that grows does not move to the left (Max, 29-Dec-2026). */
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -2159,7 +2161,12 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-moves { min-height: 14rem; }
 .home-moves h2 { display: flex; align-items: center; }
 .home-moves h2 button { margin-left: auto; }
-.home-list > div { columns: 2 16rem; column-gap: 1.5rem; }
+.home-list > div { columns: 2 16rem; column-gap: 1.6rem; }
+.home-list > .bare { columns: 3 9rem; }
+/* Under the board until a move is on it (Max, 29-Dec-2026). */
+.home-hint { visibility: hidden; margin: .35rem 0 0; font-size: .88rem; text-align: center; }
+.home-hint.on { visibility: visible; }
+.home-hint + .home-under { margin-top: .35rem; }
 
 .home-move {
   display: grid;
@@ -2167,9 +2174,9 @@ table[aria-labelledby="moves-heading"] td strong {
   align-items: baseline;
   gap: .5rem;
   width: 100%;
-  padding: .13rem .5rem;
+  padding: .26rem .3rem;
   border: 0;
-  border-radius: 6px;
+  border-top: 1px solid var(--border);
   background: none;
   color: var(--ink);
   font: inherit;
@@ -2178,7 +2185,10 @@ table[aria-labelledby="moves-heading"] td strong {
   break-inside: avoid;
 }
 
-.home-move:hover { background: var(--surface-hover); }
+.bare .home-move { grid-template-columns: 1fr auto; }
+
+.home-move:hover,
+.home-move:focus-visible { background: var(--surface-2); }
 .home-move strong { color: var(--ink-strong); font-weight: 600; }
 .home-move span { overflow: hidden; color: var(--ink-muted); font-size: .85rem; text-overflow: ellipsis; white-space: nowrap; }
 .home-move b { font-weight: 400; font-variant-numeric: tabular-nums; }

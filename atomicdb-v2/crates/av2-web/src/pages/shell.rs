@@ -190,7 +190,7 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
-    if (window.localStorage.getItem("atomicdb-bars") === "best") {
+    if (window.localStorage.getItem("atomicdb-bars") !== "wdl") {
       root.dataset.bars = "best";
     }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
@@ -371,8 +371,8 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
           <legend>Bars show</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-bars" value="wdl" checked><span>W/D/L</span></label>
-            <label><input type="radio" name="settings-bars" value="best"><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
@@ -618,7 +618,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     input.addEventListener("change", function () {
       if (!input.checked) return;
       try {
-        if (input.value === "best") window.localStorage.setItem("atomicdb-bars", "best");
+        if (input.value === "wdl") window.localStorage.setItem("atomicdb-bars", "wdl");
         else window.localStorage.removeItem("atomicdb-bars");
       } catch (_error) {}
       if (input.value === "best") root.dataset.bars = "best";

@@ -958,6 +958,7 @@ Vocabulary used below: a *slot* is the `machine` string a worker sends (for `--j
 - **Tests.** `test_queue_fairness.py::FairShareTests::test_the_first_request_of_each_account_precedes_every_second_one`; `test_queue_fairness.py::FairShareTests::test_a_ten_billion_request_yields_its_turn_to_the_cheap_ones`; `test_queue_fairness.py::FairShareTests::test_the_burst_of_the_sixth_of_august_no_longer_blocks_a_newcomer`; `test_queue_fairness.py::FairShareTests::test_within_one_account_the_order_of_arrival_is_untouched`; `test_lanes.py::AccountShareTests::test_equal_accounts_alternate`; `test_lanes.py::AccountShareTests::test_an_account_with_nothing_queued_holds_nothing`; `test_lease_heads.py::HeadLeaseEquivalenceTests::test_background_rows_and_the_leased_ones_count_first`. **Gaps:** none.
 - **Determinism hazards.** The sum includes LEASED rows read at statement time; a lease landing between statements changes sums (READ COMMITTED).
 - **History.** PR #34 (2026-08-07, after the 1,562-request burst of 6-Aug); per-lane multiplier lived 10-16 Aug and was removed (fb2baa0); running-first and queue_seq abf61a0 (2026-08-14); background #316.
+- **Own machines (v2, cz_eclipsia, 29-Dec-2026).** A LEASED row that runs on a machine of its own effective account (a `worker_ping` of that account under `machine`) adds nothing to the sum: it takes no turn from the others. The first waiting row of an account has `lane_ahead` = the nodes it has running on the machines of others. Before, 224 searches of an account on its own machines kept it off every other one. Test: `fairness.rs::a_search_on_an_own_machine_takes_no_turn_on_the_others`.
 - **Ordering.** Key 5 of Q-2.16. Must use the same partition as `lanes`/`queue_ahead` (Part 4).
 
 ### Q-2.19 Least-recently-served tie-break (served_rank)
@@ -967,6 +968,7 @@ Vocabulary used below: a *slot* is the `machine` string a worker sends (for `--j
 - **Tests.** `test_queue_fairness.py::LeastRecentlyServedTests::test_a_single_worker_does_not_starve_the_small_account`; `test_queue_fairness.py::LeastRecentlyServedTests::test_a_lease_older_than_the_window_does_not_count`; `test_queue_fairness.py::LeastRecentlyServedTests::test_the_selector_bands_ignore_who_was_served`; `test_lease_paging.py::ServedRankEquivalenceTests::test_random_queues_rank_and_order_the_same`; `test_lease_paging.py::ServedRankEquivalenceTests::test_an_account_with_only_finished_work_is_left_out`. **Gaps:** none.
 - **Determinism hazards.** Wall clock window; timestamps with microsecond ties; raw SQL datetime adaptation differs between SQLite (strings parsed back) and PostgreSQL.
 - **History.** 820bf60 (PR #199, 2026-11-09; 29 leases to 3 in one morning); single-statement stamps 2026-11-25 (#317).
+- **Own machines (v2, 29-Dec-2026).** As in Q-2.18, a search on a machine of the account itself is no stamp.
 - **Ordering.** Key 7 of Q-2.16.
 
 ### Q-2.20 Two-step order then lock

@@ -88,19 +88,18 @@ pub fn row_wdl(r: &ChildRow, win: Status) -> Option<Wdl> {
     }
 }
 
-/// What a solved move says in the place of an eval, "White wins M12" (Max,
-/// 28-Dec-2026), and how it was solved for the tooltip.
+/// What a solved move says in the place of an eval ([`solved_text`]), and how
+/// it was solved for the tooltip.
 fn solved_words(r: &ChildRow) -> (String, String) {
-    let length = r.mate_plies.filter(|_| r.status != Status::Draw).map(|p| format!(" {}", mate_str(p, true)));
     let closure = r.closure.as_deref();
     let mut title = format!("solved: {}", closure_words(closure.unwrap_or_default()));
-    if length.is_none() && r.status != Status::Draw {
+    if r.mate_plies.is_none() && r.status != Status::Draw {
         title = format!("{title}; {}", undistanced_str(closure == Some("TB"), true).1);
     }
     if let Some(tip) = trust_tip(closure, r.trust.as_deref()) {
         title = format!("{title}. {tip}");
     }
-    (format!("{}{}", result_words(r.status.v1()), length.unwrap_or_default()), title)
+    (solved_text(r.status, r.mate_plies), title)
 }
 
 /// The eval of the best open move of the table, for the side to move.
@@ -820,17 +819,9 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         Some(t) => format!("practical verdict, closed via {closure}. {t}"),
         None => format!("practical verdict, closed via {closure}"),
     };
-    let who = match p.status {
-        Status::WhiteWin => "White wins",
-        Status::BlackWin => "Black wins",
-        _ => "Draw",
-    };
-    let mate = p.mate_in.map(|m| view! { " \u{b7} "<strong>{verdict_mate(m)}</strong> });
-    Some(view! {
-        <div class=format!("verdict {css}")>
-            <span title=title>{format!("{who} \u{b7} {closure}")}</span>{mate}
-        </div>
-    })
+    let title = format!("{}: {title}", result_words(p.status.v1()));
+    let who = solved_text(p.status, p.mate_in);
+    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who} \u{b7} {closure}")}</span></div> })
 }
 
 fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
@@ -1356,7 +1347,7 @@ mod row_chip_tests {
         // The same words with either side to move.
         for (win, stm) in [(Status::BlackWin, "b"), (Status::WhiteWin, "w")] {
             let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None).to_html();
-            assert!(html.contains("class=\"ev-proven\">Black wins M3</strong>"), "{html}");
+            assert!(html.contains("class=\"ev-proven\">\u{2212}M3</strong>"), "{html}");
         }
         // A tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
@@ -1565,12 +1556,12 @@ mod lost_to_move_tests {
         assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
     }
 
-    /// Max, 28-Dec-2026: no state column, "White wins M12" in the place of
-    /// the eval.
+    /// Max, 28-Dec-2026: no state column, the result in the place of the
+    /// eval.
     #[test]
     fn a_solved_move_says_who_wins_where_the_eval_is() {
         let row = |status, mate_plies, closure: &str| ChildRow { status, mate_plies, closure: Some(closure.into()), ..Default::default() };
-        assert_eq!(solved_words(&row(Status::WhiteWin, Some(23), "MATE_PV")), ("White wins M12".into(), "solved: mate found".into()));
+        assert_eq!(solved_words(&row(Status::WhiteWin, Some(23), "MATE_PV")), ("+M12".into(), "solved: mate found".into()));
         let (words, title) = solved_words(&row(Status::BlackWin, None, "TB"));
         assert_eq!(words, "Black wins");
         assert!(title.starts_with("solved: tablebase; proven by the 6-piece tablebases"), "{title}");
@@ -1797,14 +1788,14 @@ mod lost_to_move_tests {
             let mut e = won("MINIMAX", None);
             e.pos.trust = Some(t.into());
             let html = render(e, &[]).body;
-            let want = format!("<span title=\"practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
+            let want = format!("<span title=\"White wins: practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
             assert!(!html.contains("trust-label") && !html.contains("MINIMAX \u{b7} "), "{html}");
         }
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} MATE_PV</span>"), "{html}");
+        assert!(html.contains("<span title=\"White wins: practical verdict, closed via MATE_PV\">+M5 \u{b7} MATE_PV</span>"), "{html}");
         // The move row says it in the tooltip of the result.
         let title = |closure: &str, trust: Option<&str>| {
             let row = ChildRow {
