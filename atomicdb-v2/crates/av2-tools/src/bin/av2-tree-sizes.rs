@@ -451,18 +451,19 @@ fn endings(v: &View<'_>) {
     );
 }
 
-/// `--seven` (Max, 29-Dec-2026): every open position of 7 men, and the solved
-/// ones with three white pawns against a bishop and a pawn: `fen;who`.
-fn seven(v: &View<'_>) {
+/// `--seven` (Max, 29-Dec-2026): every open position of 7 men (`--men N`: of N),
+/// and the solved ones with three white pawns against a bishop and a pawn:
+/// `fen;who`.
+fn seven(v: &View<'_>, many: u8) {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for i in 0..v.len() {
         let Some((n, _)) = men(&v.packed_fen(i).0) else { continue };
-        if n[1..].iter().sum::<u8>() != 7 {
+        if n[1..].iter().sum::<u8>() != many {
             continue;
         }
         let c = v.core(PosId(i));
-        let ours = n[1] == 3 && n[2..=5].iter().sum::<u8>() == 0 && material(&n) == "KPPPvKBP";
+        let ours = many == 7 && n[1] == 3 && n[2..=5].iter().sum::<u8>() == 0 && material(&n) == "KPPPvKBP";
         if !c.is_open() && !ours {
             continue;
         }
@@ -651,7 +652,7 @@ fn main() {
         return under(&v);
     }
     if a.flag("seven") {
-        return seven(&v);
+        return seven(&v, a.get("men").and_then(|n| n.parse().ok()).unwrap_or(7));
     }
     if a.flag("reach") {
         return reach(&v);
