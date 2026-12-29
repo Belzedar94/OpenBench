@@ -632,7 +632,7 @@ fn small_searches_come_in_one_lease() {
         let s = server_with(false, |st, _| st.lease_batch = limit);
         let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        let f = [("username", USER), ("password", PASSWORD), ("fen", start), ("search", "0"), ("select", "a2a4,b2b4,c2c4")];
+        let f = [("username", USER), ("password", PASSWORD), ("fen", start), ("search", "0"), ("select", "a2a3,b2b3,c2c3")];
         let f = f.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert_eq!(t.send(&Request::post("/atomicdb/api/request-children", f)).unwrap().status, 200);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
