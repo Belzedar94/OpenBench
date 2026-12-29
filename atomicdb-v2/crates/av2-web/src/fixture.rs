@@ -492,6 +492,59 @@ impl SiteRead for FixtureSite {
         self.misc.campaigns.clone()
     }
 
+    /// Made-up proofs, to look at the page.
+    fn proofs(&self, user: Option<&str>, sort: &str, page: usize) -> Vec<ProofUpload> {
+        let key = self.positions.keys().next().cloned();
+        let mut rows: Vec<ProofUpload> = [
+            ("Zukertort Opening", "r1bqkbnr/pp1p2p1/2p4p/1B2pp2/1n1PP3/N1P2N2/PP3PPP/R1BQ1RK1 b kq - 0 1", 51, 3_659_741, "someone"),
+            ("Two Knights", "2k5/pp5p/2np2pB/5b2/1PPP4/8/P4PPP/2K5 w - - 0 1", 14, 118, "someone else"),
+            ("", "r4knr/1p4Np/3pppp1/8/P3P3/2PP4/5PPP/RNBKn2R b - - 0 1", 377, 48_210, "someone"),
+            ("Zukertort Opening, Leg Trap", "8/1p2k2p/1bp3p1/8/1P5P/3B1P2/P1P5/R3K2R w KQ - 0 1", 28, 1_168, ""),
+            ("Two Knights", "3kb3/pp6/3P2p1/1PP4p/P4P2/3n4/6PP/1K6 b - - 0 1", 0, 906, "someone"),
+        ]
+        .iter()
+        .cycle()
+        .take(23)
+        .enumerate()
+        .map(|(i, r)| ProofUpload {
+            id: i as u64 + 1,
+            now: Some(13).filter(|_| r.2 == 377 && i != 7),
+            more: (0..if i % 6 == 1 { 3 } else { 0 })
+                .map(|n| ProofUpload {
+                    id: 100 + n,
+                    ts: 1_798_300_000 - 90_000 * n as i64,
+                    user: r.4.into(),
+                    key: key.clone(),
+                    accepted: true,
+                    mate: Some(r.2 + 2 * n),
+                    size: Some(2 * r.3 + 911 * n),
+                    ..Default::default()
+                })
+                .collect(),
+            ts: 1_798_524_733 - 7_000 * i as i64,
+            user: r.4.into(),
+            key: key.clone(),
+            full: "1. Nf3 f6 2. e3 d5 3. Bb5+ c6 4. Ne5 Qa5".into(),
+            opening: r.0.into(),
+            fen: Some(r.1.into()),
+            accepted: i != 7,
+            mate: Some(r.2).filter(|m| *m > 0 && i != 7),
+            size: Some(r.3 + 13 * i as u64).filter(|_| i != 7),
+            text: if i == 7 {
+                "a move is not legal".into()
+            } else {
+                format!("The position closed: White wins, mate in at most {} moves.", r.2)
+            },
+        })
+        .filter(|p| user.is_none_or(|u| p.user == u))
+        .collect();
+        let number = |p: &ProofUpload| if sort.ends_with("size") { p.size } else { p.mate };
+        if !sort.is_empty() {
+            rows.sort_by_key(|p| (number(p).is_none(), if sort.starts_with('-') { number(p) } else { number(p).map(|n| u64::MAX - n) }));
+        }
+        rows.into_iter().skip(page * PROOFS_A_PAGE).take(PROOFS_A_PAGE).collect()
+    }
+
     /// The fixture has no accounts' notices: one sample, so the bell and
     /// the page have something to show.
     fn notices(&self, _user_id: i64, _username: &str, _limit: usize) -> Notices {

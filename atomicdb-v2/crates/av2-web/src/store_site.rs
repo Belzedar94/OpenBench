@@ -1037,12 +1037,15 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
     } else {
         text("reason").to_string()
     };
+    let some = |k: &str| Some(number(k)).filter(|n| accepted && *n > 0);
     ProofUpload {
         id: e.id,
         ts: e.ts / 1000,
         user: text("account").to_string(),
         key: e.key.clone().or_else(|| Some(text("key").to_string())).filter(|k| !k.is_empty()),
         accepted,
+        mate: some("moves").filter(|_| number("tablebases") == 0),
+        size: some("positions"),
         text: words,
         ..Default::default()
     }
@@ -1821,22 +1824,30 @@ impl SiteRead for StoreSite {
 
     /// Projection (`MetaReader::proof_uploads`), each position labelled from
     /// the graph; a discreet account's name is left out of the shared list.
-    fn proofs(&self, user: Option<&str>, before: Option<u64>) -> Vec<ProofUpload> {
-        let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user, before)) };
-        let events = m.proof_uploads(user, before, crate::read::PROOFS_A_PAGE).unwrap_or_default();
+    fn proofs(&self, user: Option<&str>, sort: &str, page: usize) -> Vec<ProofUpload> {
+        use crate::read::PROOFS_A_PAGE;
+        let Some(m) = &self.meta else { return self.rest(|f| f.proofs(user, sort, page)) };
+        let events = m.proof_uploads(user, sort, page * PROOFS_A_PAGE, PROOFS_A_PAGE).unwrap_or_default();
         let discreet = self.discreet_set();
         self.reader.read(|v| {
             events
                 .iter()
-                .map(|e| {
+                .map(|(e, more)| {
                     let mut p = proof_upload(e);
-                    if user.is_none() && discreet.contains(&p.user) {
-                        p.user.clear();
+                    p.more = more.iter().map(proof_upload).collect();
+                    for p in std::iter::once(&mut p.user).chain(p.more.iter_mut().map(|m| &mut m.user)) {
+                        if user.is_none() && discreet.contains(p) {
+                            p.clear();
+                        }
                     }
-                    p.key = p.key.filter(|k| Self::lookup(v, k).is_some());
+                    let id = p.key.as_ref().and_then(|k| Self::lookup(v, k));
+                    p.key = p.key.filter(|_| id.is_some());
                     if let Some(k) = &p.key {
                         let l = self.label_cached(v, k, "", "the start position");
-                        (p.san, p.full) = (l.san, l.full);
+                        (p.full, p.opening) = (l.full, l.opening);
+                        p.fen = id.and_then(|id| v.fen(id));
+                        let now = id.and_then(|id| v.core(id).mate()).map(|m| u64::from(m).div_ceil(2));
+                        p.now = now.filter(|n| p.mate.is_some_and(|m| *n < m));
                     }
                     p
                 })
@@ -2649,41 +2660,72 @@ pub(crate) mod tests {
             c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (ts, kind, key, payload.to_string()))
                 .unwrap();
         };
-        let ok = |account: &str, outcome: &str, tb: u32| serde_json::json!({"account": account, "outcome": outcome, "attacker": "WHITE", "moves": 16, "tablebases": tb});
-        put(1_000, "PROVARI_ACCEPTED", &nf3, ok("eve", "closed", 0));
-        put(2_000, "PROVARI_ACCEPTED", &e3, ok("Bob", "unchanged", 6));
+        let ok = |account: &str, outcome: &str, tb: u32, moves: u32, size: u32| serde_json::json!({"account": account, "outcome": outcome, "attacker": "WHITE", "moves": moves, "tablebases": tb, "positions": size});
+        put(1_000, "PROVARI_ACCEPTED", &nf3, ok("eve", "closed", 0, 16, 2_365_055));
+        put(2_000, "PROVARI_ACCEPTED", &e3, ok("Bob", "unchanged", 6, 40, 900));
         put(
             3_000,
             "PROVARI_REJECTED",
             &"ab".repeat(32),
-            serde_json::json!({"account": "eve", "reason": "a <b>bad</b> move", "stage": "check"}),
+            serde_json::json!({"account": "eve", "reason": "a <b>bad</b> move", "stage": "check", "moves": 99, "positions": 9_999_999}),
         );
         put(4_000, "NODE_CLOSED", &nf3, serde_json::json!({"account": "eve"}));
         c.execute("INSERT INTO discreet_account (account, since) VALUES ('Bob', 1)", []).unwrap();
         drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
-        let all = site.proofs(None, None);
+        let all = site.proofs(None, "", 0);
         assert_eq!(
             all.iter().map(|p| (p.ts, p.user.as_str(), p.accepted)).collect::<Vec<_>>(),
             [(3, "eve", false), (2, "", true), (1, "eve", true)]
         );
         assert!(all[0].key.is_none() && all[0].text == "a <b>bad</b> move");
         assert_eq!(all[1].text, "Correct (White wins, with the tablebases), but the position already had a result that is as good.");
-        assert_eq!((all[2].key.as_deref(), all[2].san.as_str()), (Some(nf3.as_str()), "1. Nf3"));
+        assert_eq!((all[2].key.as_deref(), all[2].full.as_str()), (Some(nf3.as_str()), "1. Nf3"));
+        assert!(all[2].fen.as_deref().is_some_and(|f| f.contains("5N2")) && all[0].fen.is_none());
+        assert_eq!(
+            all.iter().map(|p| (p.mate, p.size)).collect::<Vec<_>>(),
+            [(None, None), (None, Some(900)), (Some(16), Some(2_365_055))]
+        );
         assert_eq!(all[2].text, "The position closed: White wins, mate in at most 16 moves.");
-        assert_eq!(site.proofs(Some("eve"), None).len(), 2);
-        assert_eq!(site.proofs(Some("Bob"), None)[0].user, "Bob");
-        assert!(site.proofs(Some("amy"), None).is_empty());
-        // The pages after the first (Moky, 29-Dec-2026).
-        assert_eq!(site.proofs(None, Some(all[0].id)), all[1..]);
-        assert_eq!(site.proofs(Some("eve"), Some(all[0].id)), all[2..]);
-        assert!(site.proofs(None, Some(all[2].id)).is_empty());
+        assert_eq!(site.proofs(Some("eve"), "", 0).len(), 2);
+        assert_eq!(site.proofs(Some("Bob"), "", 0)[0].user, "Bob");
+        assert!(site.proofs(Some("amy"), "", 0).is_empty() && site.proofs(None, "", 1).is_empty());
         let meta = site.meta.as_ref().unwrap();
+        // The pages after the first (Moky, 29-Dec-2026), and the columns:
+        // what shows no number (a refused proof, a mate through the
+        // tablebases) is last both ways.
+        let ts =
+            |account, sort: &str, skip, n| meta.proof_uploads(account, sort, skip, n).unwrap().iter().map(|e| e.0.ts).collect::<Vec<_>>();
+        assert_eq!((ts(None, "", 1, 9), ts(None, "", 1, 1), ts(Some("eve"), "", 1, 9)), (vec![2_000, 1_000], vec![2_000], vec![1_000]));
+        assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
+        assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
         assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
-        let page = crate::pages::feeds::proofs(all, None, None).body;
-        assert!(page.contains("a private account") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
+        let page = crate::pages::feeds::proofs(all, None, "size", 1).body;
+        assert!(page.contains(">private<") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
+        assert!(page.contains("2,365,055") && page.contains("href=\"?sort=-size\"") && page.contains("href=\"?sort=mate\""), "{page}");
+        assert!(page.contains("class=\"mini-board\"") && !page.contains("rel=\"next\""), "{page}");
         assert!(page.contains(&format!("href=\"/atomicdb/explore/{nf3}/\"")) && page.contains("not in the tree"), "{page}");
+        assert!(!page.contains("proof-rest"), "one proof each: {page}");
+        // Several proofs of one position are one row, the smallest (Max,
+        // 29-Dec-2026): it comes first when the last of them is the newest.
+        let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
+        for (ts, who, moves, size) in [(5_000, "amy", 16, 900_000), (6_000, "Bob", 20, 1_500_000)] {
+            c.execute(
+                "INSERT INTO db_event(ts, kind, key, payload) VALUES (?1, 'PROVARI_ACCEPTED', ?2, ?3)",
+                (ts, &nf3, ok(who, "unchanged", 0, moves, size).to_string()),
+            )
+            .unwrap();
+        }
+        drop(c);
+        let all = site.proofs(None, "", 0);
+        assert_eq!(all.iter().map(|p| (p.ts, p.more.len())).collect::<Vec<_>>(), [(5, 2), (3, 0), (2, 0)]);
+        let rest: Vec<_> = all[0].more.iter().map(|p| (p.ts, p.user.as_str(), p.size)).collect();
+        assert_eq!(rest, [(6, "", Some(1_500_000)), (1, "eve", Some(2_365_055))]);
+        assert_eq!(site.proofs(Some("eve"), "size", 0)[0].ts, 1, "of one account: its own");
+        let page = crate::pages::feeds::proofs(all, None, "", 1).body;
+        assert!(page.contains(">2 more<") && page.matches("class=\"proof-more\"").count() == 2, "{page}");
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={nf3}&amp;upload=5\"")), "{page}");
         done((site, reader), s, dir);
     }
 
@@ -2708,8 +2750,8 @@ pub(crate) mod tests {
         assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
         assert_eq!(file(&open), None);
         assert_eq!(file(&site.root_key()), None);
-        let page = crate::pages::feeds::proofs(site.proofs(None, None), None, None).body;
-        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
+        let page = crate::pages::feeds::proofs(site.proofs(None, "", 0), None, "", 1).body;
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}&amp;upload=1\"")), "{page}");
         done((site, reader), s, dir);
     }
 
