@@ -14,6 +14,7 @@ use super::*;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 const STEP: f32 = 1e-3;
 
@@ -43,12 +44,61 @@ pub struct Promotions<'a> {
     pub used: HashMap<u128, u32>,
     /// Every promotion that can come up, not the fewest.
     pub all: bool,
-    cost: Vec<OnceLock<Box<[f32]>>>,
+    cost: Vec<OnceLock<Box<[u8]>>>,
 }
 
-struct Solved {
-    cost: Box<[f32]>,
+/// The positions asked for, a bit each.  The slices next to each other push
+/// their pawns into the same ones and look at them for every move: with a
+/// lock on each, 12 threads did the work of one.
+struct Wanted(Vec<OnceLock<Box<[AtomicU64]>>>, usize);
+
+impl Wanted {
+    fn new(slices: usize, size: usize) -> Self {
+        Wanted((0..slices).map(|_| OnceLock::new()).collect(), size.div_ceil(64))
+    }
+    fn has(&self, s: usize, i: usize) -> bool {
+        self.0[s].get().is_some_and(|b| b[i / 64].load(Relaxed) >> (i % 64) & 1 == 1)
+    }
+    fn add(&self, s: usize, i: usize) {
+        self.0[s].get_or_init(|| (0..self.1).map(|_| AtomicU64::new(0)).collect())[i / 64].fetch_or(1 << (i % 64), Relaxed);
+    }
+    fn of(&self, s: usize) -> HashSet<u32> {
+        let bits = self.0[s].get().into_iter().flat_map(|b| b.iter().enumerate());
+        bits.flat_map(|(w, x)| {
+            let x = x.load(Relaxed);
+            (0..64).filter(move |b| x >> b & 1 == 1).map(move |b| (w * 64 + b) as u32)
+        })
+        .collect()
+    }
+}
+
+/// A cost in a byte, within 5 %: 9 men have 280,000 places of the pawns.
+fn pack(c: f32) -> u8 {
+    if c == f32::INFINITY { u8::MAX } else { (16.0 * (1.0 + c).log2()).round().min(254.0) as u8 }
+}
+
+fn unpack(b: u8) -> f32 {
+    if b == u8::MAX { f32::INFINITY } else { (b as f32 / 16.0).exp2() - 1.0 }
+}
+
+/// What a thread works with, kept from one place of the pawns to the next:
+/// taking it from the heap every time, next to all the costs that stay there,
+/// left 14 threads with the work of two.
+struct Room {
+    seen: [Seen; 2],
+    cost: Vec<f32>,
     order: Vec<u32>,
+    /// Black: moves still open, the dearest and the sum of the others.
+    left: Vec<(u16, f32, f32)>,
+    up: Vec<(u32, u32)>,
+    heap: BinaryHeap<Reverse<(u32, u32)>>,
+}
+
+impl Room {
+    fn new() -> Self {
+        let seen = [0, 1].map(|_| RefCell::new(vec![(0, false); 1 << 16]));
+        Room { seen, cost: Vec::new(), order: Vec::new(), left: Vec::new(), up: Vec::new(), heap: BinaryHeap::new() }
+    }
 }
 
 impl<'a> Promotions<'a> {
@@ -61,7 +111,26 @@ impl<'a> Promotions<'a> {
         self.could.won[s].get().is_some_and(|b| b.has(i)) && !self.sure.won[s].get().is_some_and(|b| b.has(i))
     }
 
+    fn costs(&self, s: usize, i: usize) -> f32 {
+        self.cost[s].get().map_or(f32::INFINITY, |c| unpack(c[i]))
+    }
+
     fn child(&self, n: &Next<MEN>, black: bool, seen: &[Seen; 2]) -> Child {
+        let w = self.sure.whole.len();
+        if let Next::To(q, None) = n
+            && q.n == self.sure.n()
+            && q.men[w..q.n].iter().all(|m| m.kind == P)
+        {
+            let (s, i) = self.sure.place(q);
+            let has = |t: &Sure| t.won[s].get().is_some_and(|b| b.has(i));
+            return if has(self.sure) {
+                Child::Free
+            } else if has(self.could) {
+                Child::Own(s, i)
+            } else {
+                Child::Never
+            };
+        }
         if self.sure.after(n, black, self.sure.depth, self.tb, &seen[0]) {
             return Child::Free;
         }
@@ -69,7 +138,6 @@ impl<'a> Promotions<'a> {
             return Child::Never;
         }
         let Next::To(q, _) = n else { return Child::Never };
-        let w = self.sure.whole.len();
         if q.n == self.sure.n() && q.men[w..q.n].iter().all(|m| m.kind == P) {
             let (s, i) = self.sure.place(q);
             return if self.hangs(s, i) { Child::Own(s, i) } else { Child::Leaf(*q, 20.0) };
@@ -91,13 +159,14 @@ impl<'a> Promotions<'a> {
         Child::Leaf(*q, self.used.get(&k).map_or(price, |n| price / (2.0 + *n as f32)))
     }
 
-    fn solve(&self, s: usize, seen: &[Seen; 2]) -> Solved {
+    /// The cost of every position of slice `s`, and the order they come in.
+    fn solve(&self, s: usize, room: &mut Room) {
         let size = 2usize << (6 * self.sure.whole.len());
-        let mut cost = vec![f32::INFINITY; size].into_boxed_slice();
-        let mut order = vec![0u32; size];
-        // Black: moves still open, the dearest and the sum of the others.
-        let mut left = vec![(0u16, 0f32, 0f32); size];
-        let (mut up, mut heap) = (Vec::<(u32, u32)>::new(), BinaryHeap::new());
+        let Room { seen, cost, order, left, up, heap } = room;
+        (cost.clear(), order.clear(), left.clear(), up.clear(), heap.clear());
+        cost.resize(size, f32::INFINITY);
+        order.resize(size, 0);
+        left.resize(size, (0, 0.0, 0.0));
         let push = |heap: &mut BinaryHeap<_>, c: f32, i: usize| heap.push(Reverse((c.to_bits(), i as u32)));
         for i in (0..size).filter(|i| self.hangs(s, *i)) {
             let p = self.sure.at(s, i);
@@ -112,7 +181,7 @@ impl<'a> Promotions<'a> {
                         open += 1;
                         return;
                     }
-                    Child::Own(t, j) => self.cost[t].get().map_or(f32::INFINITY, |c| c[j]),
+                    Child::Own(t, j) => self.costs(t, j),
                 };
                 dead |= c == f32::INFINITY;
                 least = least.min(c);
@@ -122,10 +191,10 @@ impl<'a> Promotions<'a> {
             if p.black {
                 left[i] = (if dead { u16::MAX } else { open }, most, sum);
                 if !dead && open == 0 {
-                    push(&mut heap, most + self.share * (sum - most) + STEP, i);
+                    push(heap, most + self.share * (sum - most) + STEP, i);
                 }
             } else if least < f32::INFINITY {
-                push(&mut heap, least + STEP, i);
+                push(heap, least + STEP, i);
             }
         }
         up.sort_unstable();
@@ -144,18 +213,17 @@ impl<'a> Promotions<'a> {
                     continue;
                 }
                 if j >> (6 * self.sure.whole.len()) == 0 {
-                    push(&mut heap, c + STEP, j);
+                    push(heap, c + STEP, j);
                 } else if left[j].0 != u16::MAX {
                     left[j].0 -= 1;
                     left[j].1 = left[j].1.max(c);
                     left[j].2 += c;
                     if left[j].0 == 0 {
-                        push(&mut heap, left[j].1 + self.share * (left[j].2 - left[j].1) + STEP, j);
+                        push(heap, left[j].1 + self.share * (left[j].2 - left[j].1) + STEP, j);
                     }
                 }
             }
         }
-        Solved { cost, order }
     }
 
     fn steps(&self, s: usize) -> u8 {
@@ -164,14 +232,14 @@ impl<'a> Promotions<'a> {
     }
 
     /// Runs `f` for the slices of `todo` on some threads.
-    fn each_slice(todo: &[usize], threads: usize, f: impl Fn(usize, &[Seen; 2]) + Sync) {
+    fn each_slice(todo: &[usize], threads: usize, f: impl Fn(usize, &mut Room) + Sync) {
         let next = AtomicUsize::new(0);
         std::thread::scope(|x| {
             for _ in 0..threads.min(todo.len()) {
                 x.spawn(|| {
-                    let seen: [Seen; 2] = [0, 1].map(|_| RefCell::new(vec![(0, false); 1 << 16]));
+                    let mut room = Room::new();
                     while let Some(&s) = todo.get(next.fetch_add(1, Relaxed)) {
-                        f(s, &seen);
+                        f(s, &mut room);
                     }
                 });
             }
@@ -192,28 +260,35 @@ impl<'a> Promotions<'a> {
         let first: Vec<At> = first.into_iter().map(men).collect();
         by.iter_mut().for_each(|l| l.retain(|s| first.iter().any(|a| ahead(a, &men(*s)))));
         self.cost = (0..self.sure.won.len()).map(|_| OnceLock::new()).collect();
-        for l in by.iter().rev() {
-            Self::each_slice(l, threads, |s, seen| {
-                let _ = self.cost[s].set(self.solve(s, seen).cost);
+        let t = std::time::Instant::now();
+        let loud = std::env::var_os("AV2_SURE_TIMES").is_some();
+        for (n, l) in by.iter().enumerate().rev() {
+            Self::each_slice(l, threads, |s, room| {
+                self.solve(s, room);
+                let _ = self.cost[s].set(room.cost.iter().map(|c| pack(*c)).collect());
             });
+            if loud {
+                eprintln!("costs of level {n}: {} places, {:.0} s", l.len(), t.elapsed().as_secs_f32());
+            }
         }
-        let want: Vec<Mutex<HashSet<u32>>> = (0..self.sure.won.len()).map(|_| Mutex::default()).collect();
+        let mut want = Wanted::new(self.sure.won.len(), 2 << (6 * w));
         let mut decided = 0;
         for &(s, i) in ask {
-            if self.cost[s].get().is_some_and(|c| c[i] < f32::INFINITY) {
-                want[s].lock().expect("a set").insert(i as u32);
+            if self.costs(s, i) < f32::INFINITY {
+                want.add(s, i);
                 decided += 1;
             }
         }
         // In many parts: one lock for all let 20 threads do the work of two.
-        let leaves: Vec<Mutex<HashMap<u128, (At, u32)>>> = (0..1024).map(|_| Mutex::default()).collect();
+        let leaves: Vec<Mutex<HashMap<u128, (At, u32)>>> = (0..1 << 14).map(|_| Mutex::default()).collect();
         let part =
-            |k: u128| leaves[(((k ^ (k >> 64)) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize].lock().expect("the leaves");
-        for l in &by {
-            let todo: Vec<usize> = l.iter().copied().filter(|s| !want[*s].lock().expect("a set").is_empty()).collect();
-            Self::each_slice(&todo, threads, |s, seen| {
-                let order = self.solve(s, seen).order;
-                let mut mine: HashSet<u32> = std::mem::take(&mut *want[s].lock().expect("a set"));
+            |k: u128| leaves[(((k ^ (k >> 64)) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize].lock().expect("the leaves");
+        for (n, l) in by.iter().enumerate() {
+            let todo: Vec<usize> = l.iter().copied().filter(|s| want.0[*s].get().is_some()).collect();
+            Self::each_slice(&todo, threads, |s, room| {
+                self.solve(s, room);
+                let Room { seen, cost, order, .. } = &*room;
+                let mut mine = want.of(s);
                 let mut heap: BinaryHeap<(u32, u32)> = mine.iter().map(|i| (order[*i as usize], *i)).collect();
                 while let Some((turn, i)) = heap.pop() {
                     let p = self.sure.at(s, i as usize);
@@ -233,10 +308,10 @@ impl<'a> Promotions<'a> {
                             Child::Own(t, j) if *t == s => match (order[*j], mine.contains(&(*j as u32))) {
                                 (o, _) if o == 0 || o >= turn => f32::INFINITY,
                                 (_, true) => 0.0,
-                                _ => self.cost[s].get().map_or(f32::INFINITY, |c| c[*j]),
+                                _ => cost[*j],
                             },
-                            Child::Own(t, j) => match self.cost[*t].get().map_or(f32::INFINITY, |c| c[*j]) {
-                                c if c < f32::INFINITY && want[*t].lock().expect("a set").contains(&(*j as u32)) => 0.0,
+                            Child::Own(t, j) => match self.costs(*t, *j) {
+                                c if c < f32::INFINITY && want.has(*t, *j) => 0.0,
                                 c => c,
                             },
                         };
@@ -258,17 +333,20 @@ impl<'a> Promotions<'a> {
                                 }
                             }
                             Child::Own(t, j) => {
-                                want[t].lock().expect("a set").insert(j as u32);
+                                want.add(t, j);
                             }
                             _ => {}
                         }
                     }
                 }
             });
+            if loud {
+                eprintln!("choices of level {n}: {} places, {:.0} s", todo.len(), t.elapsed().as_secs_f32());
+            }
             // Nothing after this looks back at them.
             for s in l {
                 self.cost[*s].take();
-                std::mem::take(&mut *want[*s].lock().expect("a set"));
+                want.0[*s].take();
             }
         }
         (leaves.into_iter().flat_map(|l| l.into_inner().expect("the leaves")).collect(), decided)
