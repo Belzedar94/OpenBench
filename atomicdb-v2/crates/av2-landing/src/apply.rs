@@ -250,7 +250,7 @@ pub fn land(g: &mut dyn GraphWrite, p: &PreparedLanding, env: &mut LandEnv, clim
         Some(_) => return Err(RulesError::Rejected("last_analysis is not a list".into())),
     };
     let arbiter = p.arbiter.max(p.nodes);
-    let new_net = p.attribution.provenance.as_ref().is_some_and(|x| av2_model::nets::is_new(&x.engine_sha));
+    let new_net = p.attribution.by_new_net();
     // CLM-2.1
     let seed_arbitrates =
         showcase::seed_arbitrates(&stored, arbiter).ok_or_else(|| RulesError::Rejected("a stored _budget is not a number".into()))?;

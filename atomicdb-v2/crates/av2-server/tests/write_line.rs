@@ -29,7 +29,13 @@ fn line(pv: &[&str], cp: i64, depth: u32) -> Value {
 
 /// Land a search of `pos`; with `write` its line is prepared too.
 fn search(g: &mut MemGraph, rules: &mut PipelineRules, pos: PosId, lines: Vec<Value>, nodes: u64, write: bool) {
+    search_by(g, rules, pos, lines, nodes, write, "");
+}
+
+/// [`search`] with the engine of this fingerprint.
+fn search_by(g: &mut MemGraph, rules: &mut PipelineRules, pos: PosId, lines: Vec<Value>, nodes: u64, write: bool, engine: &str) {
     let search = Search { lines, nodes, elapsed: 10.0, ..Default::default() };
+    let task = TaskContext { engine_sha: engine.into(), ..Default::default() };
     let ctx = PrepareCtx {
         tables: None,
         trusted: true,
@@ -38,7 +44,7 @@ fn search(g: &mut MemGraph, rules: &mut PipelineRules, pos: PosId, lines: Vec<Va
         recorded_tb: None,
         now: 3_000_000,
     };
-    let mut p = av2_landing::prepare(&*g, pos, &search, &TaskContext::default(), &ctx).unwrap();
+    let mut p = av2_landing::prepare(&*g, pos, &search, &task, &ctx).unwrap();
     if write {
         p.line = prepare_line(&p).unwrap().map(Box::new);
     }
@@ -85,6 +91,26 @@ fn without_the_switch_only_the_first_move_is_written() {
     let (mut g, mut rules) = start();
     search(&mut g, &mut rules, PosId(0), vec![line(&LINE, 700, 40)], 128_000_000, false);
     assert_eq!(walk(&g, &LINE).len(), 1);
+}
+
+/// The positions of the line are the net's that searched the line, whoever
+/// gave the eval that the position itself keeps.
+#[test]
+fn the_line_is_of_the_net_that_searched_it() {
+    const OLD: &str = "e273e31ff99daf0bbed4638de8bb1f2f763768e0a185f174843d3849f8d08424";
+    const NEW: &str = "c59c0bebe8a2575c3d798c5af6224dbe2b0a43c0658b12f75590d1b9441b7ea8";
+    let new = |g: &MemGraph, p: PosId| g.core(p).flag(av2_model::record::F_NEW_NET);
+    for (first, then) in [(OLD, NEW), (NEW, OLD)] {
+        let (mut g, mut rules) = start();
+        search_by(&mut g, &mut rules, PosId(0), vec![line(&LINE, 700, 40)], 128_000_000, false, first);
+        // A shorter search: the position keeps its eval, and the best move is the same.
+        search_by(&mut g, &mut rules, PosId(0), vec![line(&LINE, 600, 40)], 64_000_000, true, then);
+        let at = walk(&g, &LINE);
+        assert_eq!((g.core(PosId(0)).eval(), new(&g, PosId(0)), at.len()), (Some(700), first == NEW, 7));
+        for &p in &at[1..] {
+            assert_eq!((g.core(p).eval(), new(&g, p)), (Some(600), then == NEW));
+        }
+    }
 }
 
 #[test]

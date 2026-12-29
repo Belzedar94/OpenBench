@@ -1519,7 +1519,7 @@ impl Reader {
     /// What an eval that only the old net gave counts as for this reader
     /// (`old_net`): 120, divided by 1.2; 100, as itself.
     pub fn old_counts(&self) -> i32 {
-        self.shown.as_ref().map_or(100, |s| s.old_counts())
+        self.shown.as_ref().map_or(100, |s| s.now().old_counts())
     }
 
     /// Run `f` on a consistent snapshot of the committed graph.  `f` may run
@@ -1531,7 +1531,7 @@ impl Reader {
         loop {
             let e = self.sh.wait_even();
             let maps = self.sh.maps.load();
-            let r = f(&View { shown: self.shown.as_deref(), ..View::new(&maps) });
+            let r = f(&View { shown: self.shown.as_deref().map(|s| s.now()), ..View::new(&maps) });
             std::sync::atomic::fence(Ordering::Acquire);
             if self.sh.epoch.load(Ordering::Acquire) == e {
                 return r;
@@ -1555,7 +1555,7 @@ impl Reader {
         let e = self.sh.wait_even();
         // A full `Arc`: `f` may hold it for minutes.
         let maps = self.sh.maps.load_full();
-        let r = f(&View { shown: self.shown.as_deref(), ..View::new(&maps) });
+        let r = f(&View { shown: self.shown.as_deref().map(|s| s.now()), ..View::new(&maps) });
         std::sync::atomic::fence(Ordering::Acquire);
         let consistent = self.sh.epoch.load(Ordering::Acquire) == e;
         (r, consistent)

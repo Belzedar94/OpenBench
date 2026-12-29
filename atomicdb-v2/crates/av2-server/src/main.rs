@@ -533,7 +533,21 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
                     s.stamped().0,
                     s.stamped().1
                 );
-                Some(Arc::new(s))
+                let s = Arc::new(s);
+                let seen = s.clone();
+                // `av2-shown` puts another file there when its rule changes.
+                let renew = move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        if seen.renew(file.as_ref()).unwrap_or(false) {
+                            eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", seen.now().old_counts());
+                        }
+                    }
+                };
+                if let Err(e) = std::thread::Builder::new().name("av2-shown-file".into()).spawn(renew) {
+                    eprintln!("av2-server: nobody looks for another file of shown evals: {e}");
+                }
+                Some(s)
             }
             Err(e) => {
                 eprintln!("av2-server: AV2_SHOWN_EVALS {file}: {e}; pages and answers show the stored evals");
@@ -549,7 +563,7 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
 #[cfg(any(feature = "web", feature = "api"))]
 fn shown_metrics(s: &av2_store::shown::Shown) -> String {
     use av2_server::metrics::{Family, render};
-    let (frame, unix) = s.stamped();
+    let (frame, unix) = s.now().stamped();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     render(&[
         Family::Gauge {
