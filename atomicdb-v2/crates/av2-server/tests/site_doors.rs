@@ -1547,3 +1547,73 @@ fn quick_looks_at_the_replies_nobody_searched() {
     b.step(&reader, 120_000);
     assert_eq!(b.looks().get(e.child.0), Some(Look::Eval(512)));
 }
+
+/// The replies below a position whose own search shows a mate go first, also
+/// over a restart, and the others follow (Max, 29-Dec-2026).
+#[test]
+fn quick_looks_begin_where_a_search_saw_a_mate() {
+    use av2_model::GraphRead;
+    use av2_server::api::looks::LookBlocks;
+    let t = server();
+    let plain = t.walk(&["g1f3", "a7a6", "f3g5"]);
+    t.land(&plain, "f7f6", 300);
+    let mate = t.walk(&["g1f3", "b7b6", "f3g5"]);
+    t.land_pv(&mate, &["a7a6", "g5f7"], 9_999, 128_000_000);
+    let reader = t.st.svc.reader();
+    let below = |key: &str| {
+        let mut kids = Vec::new();
+        reader.read(|v| {
+            kids.clear();
+            let id = t.id_of(key);
+            assert!(v.core(id).is_open() && v.core(id).eval().is_some());
+            v.children(id, &mut kids);
+            kids.retain(|e| v.core(e.child).is_open() && v.core(e.child).eval().is_none());
+        });
+        kids.iter().map(|e| e.child.0).collect::<std::collections::HashSet<u64>>()
+    };
+    let (mates, others) = (below(&mate), below(&plain));
+    assert!(mates.len() > 6 && others.len() > 6 && mates.is_disjoint(&others));
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || LookBlocks::open(dir.path(), 2, 10_000).unwrap();
+    let read = |b: &LookBlocks| {
+        let said = body(&Resp::json(200, &b.take("ana", 0)?));
+        let fens: Vec<String> = said["fens"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+        let seen: Vec<i64> = vec![-45; fens.len()];
+        assert!(b.answer("ana", &serde_json::json!({ "block": said["block"], "seen": seen }).to_string()));
+        Some(fens.iter().map(|f| t.id_of(&T::key_of(f)).0).collect::<Vec<u64>>())
+    };
+    let b = open();
+    while b.step(&reader, 0) {}
+    let mut got = read(&b).unwrap();
+    // The walk itself had come to the end of the first round.
+    assert_eq!(b.counts().first, u64::MAX);
+    b.save();
+    drop(b);
+    // A state from the middle of the first round.
+    let path = dir.path().join("state.json");
+    let mut state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    state["first"] = t.id_of(&mate).0.into();
+    std::fs::write(&path, state.to_string()).unwrap();
+    let b = open();
+    while b.step(&reader, 0) {}
+    while let Some(more) = read(&b) {
+        got.extend(more);
+    }
+    // Whole blocks only: at most one reply waits for the walk, and one for
+    // what comes after it.
+    let n = mates.len() / 2 * 2;
+    assert!(got[..n].iter().all(|id| mates.contains(id)), "{got:?}");
+    let set = |ids: &[u64]| ids.iter().copied().collect::<std::collections::HashSet<u64>>();
+    assert_eq!(set(&got[..n]).len(), n, "nothing twice in the first round");
+    assert!(set(&got).len() + 1 >= mates.union(&others).count());
+    // Everything has its look now, so the walk asks for none of it again.
+    b.save();
+    drop(b);
+    let mut state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    (state["first"], state["cursor"]) = (0.into(), 0.into());
+    std::fs::write(&path, state.to_string()).unwrap();
+    let b = open();
+    while b.step(&reader, 0) {}
+    assert!(read(&b).is_none());
+}
