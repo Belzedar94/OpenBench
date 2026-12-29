@@ -447,6 +447,33 @@ fn endings(v: &View<'_>) {
     );
 }
 
+/// `--seven` (Max, 29-Dec-2026): every open position of 7 men, and the solved
+/// ones with three white pawns against a bishop and a pawn: `fen;who`.
+fn seven(v: &View<'_>) {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for i in 0..v.len() {
+        let Some((n, _)) = men(&v.packed_fen(i).0) else { continue };
+        if n[1..].iter().sum::<u8>() != 7 {
+            continue;
+        }
+        let c = v.core(PosId(i));
+        let ours = n[1] == 3 && n[2..=5].iter().sum::<u8>() == 0 && material(&n) == "KPPPvKBP";
+        if !c.is_open() && !ours {
+            continue;
+        }
+        let who = match c.status() {
+            Status::WhiteWin => "W",
+            Status::Draw => "D",
+            Status::BlackWin => "B",
+            _ => "?",
+        };
+        if let Some(fen) = v.fen(PosId(i)) {
+            let _ = writeln!(out, "{fen};{who}");
+        }
+    }
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -471,6 +498,9 @@ fn main() {
     }
     if a.flag("endings") {
         return endings(&v);
+    }
+    if a.flag("seven") {
+        return seven(&v);
     }
     if let Some(key) = a.get("window") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
