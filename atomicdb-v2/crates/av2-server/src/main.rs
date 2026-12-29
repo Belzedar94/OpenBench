@@ -1866,7 +1866,9 @@ mod api_main {
                     }),
                 );
             }
-            let landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+            // A result of a line sweep wakes it up.
+            let tell = st.sweeps.clone().map(|s| -> api::landing::Landed { Arc::new(move |pos| s.result(pos)) });
+            let landings = Arc::new(api::landing::LanderLandings::start_and_tell(svc.clone(), lander, threads, tell));
             // Restart safety (landing.md section 8): what the queue accepted
             // and did not land or fail before the stop goes to the landers like
             // any new submit, in task order, and the API opens at once.  Until
