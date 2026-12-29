@@ -1113,6 +1113,7 @@ fn a_line_sweep_waits_for_what_the_queue_already_has() {
     let form = [("action", "start"), ("cap", "8"), ("route", "")];
     assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
     sweeper.tick();
+    assert_eq!(t.tasks_of("ana").len(), 1);
     assert!(sweeper.stop("ana", sweeper.of("ana")[0].id));
     hand.on(30);
     assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
