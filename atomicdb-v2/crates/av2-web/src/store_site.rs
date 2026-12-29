@@ -317,7 +317,7 @@ impl StoreSite {
     /// The home page's openings in the tree with their values now, best for
     /// White first.
     fn main_openings(&self) -> Vec<MainOpening> {
-        self.reader.read(|v| {
+        let mut rows = self.reader.read(|v| {
             let one = |&(name, play, line): &(&str, &str, &str)| -> Option<MainOpening> {
                 let mut fen = av2_chess::start_fen();
                 for mv in play.split(',') {
@@ -338,7 +338,15 @@ impl StoreSite {
             let mut rows: Vec<MainOpening> = MAIN_OPENINGS.iter().filter_map(one).collect();
             rows.sort_by_key(|o| std::cmp::Reverse(o.value));
             rows
-        })
+        });
+        // The best one stands over the big board, which names every position by
+        // its opening: "2N" became "Two Knights" on the way back to it (torom).
+        if let Some(o) = rows.first_mut()
+            && let Some(name) = self.opening_name(&o.key)
+        {
+            o.name = name;
+        }
+        rows
     }
 
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
@@ -3135,6 +3143,27 @@ pub(crate) mod tests {
         done((site, told, reader, cat), s, dir);
     }
 
+    /// The opening over the big board goes by its own name, the small boards
+    /// by the short one (torom, 29-Dec-2026).
+    #[test]
+    fn the_best_opening_has_its_full_name() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let mut cat = av2_view::openings::Catalog::default();
+        for uci in ["d2d4", "e2e4"] {
+            cat.names.insert(key_hex(&reader, kid(&k, uci)), format!("The {uci}"));
+        }
+        let cat = Arc::new(cat);
+        let names = cat.clone();
+        let site = StoreSite::new(reader.clone(), None, None).with_names(Arc::new(move || names.clone()));
+        let rows = site.main_openings();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, format!("The {}", rows[0].play));
+        assert_eq!(rows[1].name, &rows[1].play[2..]);
+        assert!(StoreSite::new(reader.clone(), None, None).main_openings().iter().all(|o| o.name.len() == 2));
+        done((site, reader, cat), s, dir);
+    }
     /// The home's counters, progress, proof health, attribution and running
     /// campaign card; the census and a campaign's reach.
     #[test]

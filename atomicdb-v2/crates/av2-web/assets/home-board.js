@@ -76,6 +76,9 @@
 
   // The name and eval of the position on the board, its moves below.
   function heading(v, line) {
+    line.forEach((m, i) => {
+      if (m.name) names.set(line.slice(0, i + 1).map((x) => x.uci).join(","), m.name);
+    });
     const link = el("a", "", nameOf(at)), big = el("strong"), moves = el("span", "dim");
     if (v.key) link.href = page(v.key);
     big.append(link, " ", evalText(v));
@@ -240,6 +243,16 @@
     const fresh = () => ground.state.dom.bounds.clear();
     host.addEventListener("mousedown", fresh, { capture: true, passive: true });
     host.addEventListener("touchstart", fresh, { capture: true, passive: true });
+    // Until somebody plays, a click that picks no man up opens the position,
+    // as on the small boards (math_god).
+    let down = null;
+    host.addEventListener("pointerdown", (e) => {
+      down = e.button || ground.state.selected ? null : [e.clientX, e.clientY];
+    }, { capture: true, passive: true });
+    host.addEventListener("click", (e) => {
+      const still = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4;
+      if (still && shown === null && !ground.state.selected && analyze) location.assign(analyze.href);
+    });
     if (today) {
       today.addEventListener("click", () => {
         today.setAttribute("aria-pressed", String(today.getAttribute("aria-pressed") !== "true"));

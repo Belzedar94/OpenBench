@@ -42,6 +42,7 @@ short status every few minutes; -v/--verbose adds the server's raw replies.
 
 import argparse
 import ast
+import functools
 import getpass
 import gzip
 import hashlib
@@ -77,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026122902
+ATOMICDB_WORKER_BUILD = 2026123101
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -121,6 +122,9 @@ LEASE_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT_SECONDS
 LEASE_READ_TIMEOUT_SECONDS = 60
 LEASE_RETRY_INITIAL_SECONDS = 5
 LEASE_RETRY_MAX_SECONDS = 60
+# How many small searches one lease may bring; the server decides how many it
+# gives, and one that does not know the word gives one.
+LEASE_BATCH = 8
 HEARTBEAT_INTERVAL_SECONDS = 60
 # The least time a search may go without a new UCI ``nodes`` counter before
 # the heartbeat stops renewing its lease.  The engine prints that counter only
@@ -3660,6 +3664,42 @@ def _next_tasks(body):
     return tasks
 
 
+class _Sender:
+    """Sends the results of a batch while the engine searches the next one.
+
+    Small searches come several at a time (Max, 29-Dec-2026).  One thread per
+    slot, one result after the other; ``wait`` returns when the server has
+    answered them all, and only then does the slot ask for more work."""
+
+    def __init__(self, name):
+        self._name = name
+        self._jobs = queue.Queue()
+        self._thread = None
+
+    def put(self, job):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True,
+                                            name=self._name)
+            self._thread.start()
+        self._jobs.put(job)
+
+    def _run(self):
+        while True:
+            job = self._jobs.get()
+            try:
+                job()
+            except Exception as exc:                 # noqa: BLE001
+                print(f'result not sent: {ascii_text(exc)}', flush=True)
+            finally:
+                self._jobs.task_done()
+
+    def wait(self, stop):
+        """Until everything is sent, or the worker stops: a stop hands back
+        what the server has not answered."""
+        while self._jobs.unfinished_tasks and not stop.wait(0.005):
+            pass
+
+
 def _reply_body(response):
     """The JSON body of a server reply, or None when it has none."""
     try:
@@ -3810,6 +3850,31 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     # The lease that came with the answer to the last submit (celierra,
     # 29-Dec-2026): one trip to the server between two searches, not two.
     upcoming = []
+    sender = _Sender(f'atomicdb-sender-{slot}')
+
+    def deliver(t, payload, lines, searched, seconds, began):
+        """Send one result and say what came of it; the next lease when the
+        payload asked for one, else None."""
+        came = None
+        try:
+            rr = _submit_until_definitive(a.S, payload, t['id'])
+            if held is not None:
+                held.drop('analysis', machine, t['id'])
+            body = _reply_body(rr)
+            came = _next_tasks(body) if payload.get('next') else None
+            s = (body.get('summary', body) if isinstance(body, dict)
+                 else f'HTTP {rr.status_code}: {rr.text[:200]}')
+            outcome = describe_submit_reply(rr.status_code, body)
+        except Exception as e:
+            s = f'submit error: {e}'
+            outcome = f'not sent: {ascii_text(e)}'
+        SESSION.record(searched, seconds)
+        print(format_task_done(seconds, searched, lines, outcome,
+                               slot, jobs), flush=True)
+        if verbose:
+            print(f"[{slot}] task {t['id']} ({t['budget_nodes']}n, "
+                  f"{time.time()-began:.1f}s) -> {s}", flush=True)
+        return came
 
     while not stop.is_set():
         if drain is not None and drain.leaves():
@@ -4053,41 +4118,43 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 except Exception as e:
                     print(f'{prefix}quick look not finished: '
                           f'{ascii_text(e)}', flush=True)
-            # The next task may come with the answer, unless something else
-            # is due between two searches.
-            ask_next = (index == len(tasks) - 1 and not a.once
+            # The next task may come with the answer to the last one, unless
+            # something else is due between two searches.
+            last = index == len(tasks) - 1
+            ask_next = (last and not a.once
                         and not stop.is_set()
                         and (drain is None or not drain.is_set())
                         and (held is None or not held.handing_over.is_set())
                         and pending_offer() is None
                         and not (owns_updates and not a.no_auto_update
                                  and time.monotonic() >= next_update_check))
-            try:
-                rr = _submit_until_definitive(a.S, {
-                    **auth, **provenance,
-                    'task_id': t['id'], 'lines': json.dumps(lines),
-                    'elapsed': f'{time.time() - t0:.2f}',
-                    'nodes': searched,
-                    'lease_token': t.get('lease_token', ''),
-                    # Aditivo: se devuelve la restriccion CON LA QUE SE BUSCO,
-                    # para que el servidor sepa que estas lineas no hablan de
-                    # la posicion entera sino de lo que quedaba sin resolver.
-                    # Un servidor que no la conozca la ignora.
-                    'searchmoves': ' '.join(t.get('searchmoves') or ()),
-                    # Additive too: a server that does not know it ignores it.
-                    **({'trail': json.dumps(eng.trail)}
-                       if getattr(eng, 'trail', None) else {}),
-                    **({'looked': json.dumps(looked),
-                        'look_evals': json.dumps(eng.look_evals,
-                                                 separators=(',', ':'))}
-                       if looked else {}),
-                    **({'next': '1', 'lease_session': lease_session,
-                        'age': _age_seconds()} if ask_next else {}),
-                }, t['id'])
-                if held is not None:
-                    held.drop('analysis', machine, t['id'])
-                body = _reply_body(rr)
-                came = _next_tasks(body) if ask_next else None
+            payload = {
+                **auth, **provenance,
+                'task_id': t['id'], 'lines': json.dumps(lines),
+                'elapsed': f'{time.time() - t0:.2f}',
+                'nodes': searched,
+                'lease_token': t.get('lease_token', ''),
+                # Aditivo: se devuelve la restriccion CON LA QUE SE BUSCO,
+                # para que el servidor sepa que estas lineas no hablan de
+                # la posicion entera sino de lo que quedaba sin resolver.
+                # Un servidor que no la conozca la ignora.
+                'searchmoves': ' '.join(t.get('searchmoves') or ()),
+                # Additive too: a server that does not know it ignores it.
+                **({'trail': json.dumps(eng.trail)}
+                   if getattr(eng, 'trail', None) else {}),
+                **({'looked': json.dumps(looked),
+                    'look_evals': json.dumps(eng.look_evals,
+                                             separators=(',', ':'))}
+                   if looked else {}),
+            }
+            if last:
+                # What is still on its way first: the server gives the next
+                # lease when this one is over.
+                sender.wait(stop)
+                if ask_next:
+                    payload.update(next='1', lease_session=lease_session,
+                                   age=_age_seconds())
+                came = deliver(t, payload, lines, searched, search_seconds, t0)
                 if came is not None:
                     # That lease request was answered; without an answer the
                     # next one goes with the same nonce.
@@ -4095,19 +4162,11 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                     lease_session = secrets.token_urlsafe(24)
                     if held is not None and came:
                         held.hold('analysis', machine, came)
-                s = (body.get('summary', body) if isinstance(body, dict)
-                     else f'HTTP {rr.status_code}: {rr.text[:200]}')
-                outcome = describe_submit_reply(rr.status_code, body)
-            except Exception as e:
-                s = f'submit error: {e}'
-                outcome = f'not sent: {ascii_text(e)}'
-            SESSION.record(searched, search_seconds)
-            print(format_task_done(search_seconds, searched, lines, outcome,
-                                   slot, jobs), flush=True)
-            if verbose:
-                print(f"[{slot}] task {t['id']} ({t['budget_nodes']}n, "
-                      f"{time.time()-t0:.1f}s) -> {s}", flush=True)
+            else:
+                sender.put(functools.partial(
+                    deliver, t, payload, lines, searched, search_seconds, t0))
             current_task.clear()
+        sender.wait(stop)
         if a.once:
             break
     try:
@@ -4767,6 +4826,8 @@ def main():
                  'tb': '1' if a.syzygy else '0',
                  'os': f'{platform.system()} {platform.release()}',
                  'worker_build': ATOMICDB_WORKER_BUILD}
+    if not a.once:
+        auth_base['batch'] = str(LEASE_BATCH)
     # Only with --max-budget: without it every request is the same as before.
     # The server reads it on api/lease and api/solve/acquire; the other
     # calls carry it and ignore it.

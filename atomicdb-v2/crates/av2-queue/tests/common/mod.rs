@@ -119,6 +119,7 @@ impl H {
             token: self.token(),
             max_budget: None,
             tb: false,
+            batch: 0,
         }
     }
 

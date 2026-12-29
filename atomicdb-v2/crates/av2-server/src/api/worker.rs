@@ -20,8 +20,8 @@ use av2_queue::protocol::{
     parse_threads, parse_worker_build, sha_field, trim_lines, validate_lines,
 };
 use av2_queue::{
-    HeartbeatOut, HeartbeatReq, Input, LeaseOut, LeaseReq, Output, ReleaseReq, SolveAcquireReq, SolveHeartbeatReq, SolveSubmitOut,
-    SolveSubmitReq, SolveVerdict, Source, SubmitOut, SubmitReq, Telemetry,
+    HeartbeatOut, HeartbeatReq, Input, LeaseGrant, LeaseOut, LeaseReq, Output, ReleaseReq, SolveAcquireReq, SolveHeartbeatReq,
+    SolveSubmitOut, SolveSubmitReq, SolveVerdict, Source, SubmitOut, SubmitReq, Telemetry,
 };
 use av2_view::json::Json;
 use base64::Engine;
@@ -158,47 +158,52 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         token: new_token(),
         max_budget,
         tb: f.get("tb") == Some("1"),
+        batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
     });
     match queue_input(st, input)?.0 {
-        Output::Lease(LeaseOut::Task { grant }) => {
-            let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
-                let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
-                let fen = v.fen(id).unwrap_or_default();
-                let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
-                let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
-                (fen, live_moves(v, id), multipv, look)
-            });
-            let mut task = vec![
-                ("id", Json::Int(grant.id as i64)),
-                ("fen", Json::str(fen)),
-                ("budget_nodes", Json::Int(grant.budget as i64)),
-                ("multipv", Json::Int(multipv as i64)),
-                ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
-                ("lease_token", Json::str(grant.token)),
-                ("source", Json::str(source_word(grant.source))),
-                ("requested_by", Json::str(grant.requested_by)),
-                // `_lease_lines`: the SAN line from the label caches, never
-                // waited for; "" when no label is cached (v2: no cache yet).
-                ("line", Json::str("")),
-            ];
-            // v2 (5-Dec-2026): an "improve distance" search runs its whole
-            // budget, without the first-mate stop, or it could never find a
-            // shorter mate.  Only on such a task: every other lease keeps
-            // v1's exact keys.
-            if grant.improve {
-                task.push(("improve", Json::Bool(true)));
-            }
-            // A quick look at the replies the search does not list; workers
-            // before build 2026122802 ignore the word.
-            if look && st.look_nodes > 0 {
-                task.push(("look", Json::Int(i64::from(st.look_nodes))));
-            }
-            Ok(vec![obj(task)])
-        }
+        Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, grant)]),
+        Output::Lease(LeaseOut::Batch { grants }) => Ok(grants.into_iter().map(|g| task_of(st, g)).collect()),
         Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => Ok(Vec::new()),
         Output::Lease(LeaseOut::UpgradeRequired) => Err(Resp::error(400, "upgrade-required")),
         other => Err(unexpected(other)),
     }
+}
+
+/// One granted task as the worker reads it.
+fn task_of(st: &ApiState, grant: LeaseGrant) -> Json {
+    let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
+        let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
+        let fen = v.fen(id).unwrap_or_default();
+        let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
+        let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
+        (fen, live_moves(v, id), multipv, look)
+    });
+    let mut task = vec![
+        ("id", Json::Int(grant.id as i64)),
+        ("fen", Json::str(fen)),
+        ("budget_nodes", Json::Int(grant.budget as i64)),
+        ("multipv", Json::Int(multipv as i64)),
+        ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
+        ("lease_token", Json::str(grant.token)),
+        ("source", Json::str(source_word(grant.source))),
+        ("requested_by", Json::str(grant.requested_by)),
+        // `_lease_lines`: the SAN line from the label caches, never
+        // waited for; "" when no label is cached (v2: no cache yet).
+        ("line", Json::str("")),
+    ];
+    // v2 (5-Dec-2026): an "improve distance" search runs its whole
+    // budget, without the first-mate stop, or it could never find a
+    // shorter mate.  Only on such a task: every other lease keeps
+    // v1's exact keys.
+    if grant.improve {
+        task.push(("improve", Json::Bool(true)));
+    }
+    // A quick look at the replies the search does not list; workers
+    // before build 2026122802 ignore the word.
+    if look && st.look_nodes > 0 {
+        task.push(("look", Json::Int(i64::from(st.look_nodes))));
+    }
+    obj(task)
 }
 
 /// The answer to a submit the server took.  A worker that says `next=1` gets

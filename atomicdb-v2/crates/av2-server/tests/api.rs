@@ -617,6 +617,61 @@ fn a_submit_can_bring_the_next_task() {
     }
 }
 
+/// `AV2_LEASE_BATCH` (Max, 29-Dec-2026): a worker that can hold several
+/// searches gets the small ones together, and sends each on its own; one that
+/// does not say it, and every worker while it is off, gets one.
+#[test]
+fn small_searches_come_in_one_lease() {
+    use av2_model::{GraphRead, PosId};
+    use av2_queue::{Input, MintPlan, MintTask, Source};
+    use av2_server::pipeline::PipelineInput;
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let line = r#"[{"move": "a7a6", "eval_cp": 12, "mate": null, "pv": ["a7a6"], "raw": "info depth 9 multipv 1 score cp 12 nodes 5000 pv a7a6"}]"#;
+    for (limit, said, together) in [(1, "8", 1), (4, "", 1), (4, "x", 1), (2, "8", 2), (4, "8", 3)] {
+        let s = server_with(false, |st, _| st.lease_batch = limit);
+        let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let f = [("username", USER), ("password", PASSWORD), ("fen", start), ("search", "0"), ("select", "a2a4,b2b4,c2c4")];
+        let f = f.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(t.send(&Request::post("/atomicdb/api/request-children", f)).unwrap().status, 200);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for fen in &fens {
+            let pos = s.svc.reader().read(|v| (0..v.len()).find(|&i| v.fen(PosId(i)).as_deref() == Some(fen))).unwrap();
+            let task = MintTask { pos, budget: 8_000_000, multipv: 5, source: Source::Auto, arm: String::new() };
+            let plan = MintPlan { tasks: vec![task], ..Default::default() };
+            s.svc.submit(PipelineInput::Queue(Box::new(Input::Mint { now, plan }))).recv().unwrap().unwrap();
+        }
+        let mut call = |door: &str, extra: &[(&str, &str)]| {
+            let mut f: Vec<(String, String)> = [("username", USER), ("password", PASSWORD), ("machine", "m1"), ("threads", "8")]
+                .iter()
+                .chain(extra)
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            f.push(("worker_build".into(), "2147483647".into()));
+            f.push(("batch".into(), said.into()));
+            serde_json::from_str::<serde_json::Value>(&t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap().text()).unwrap()
+        };
+        let tasks = call("lease", &[("lease_session", "one")])["tasks"].as_array().unwrap().clone();
+        assert_eq!(tasks.len(), together, "limit {limit}, the worker says {said:?}");
+        let mut left = 3 - together;
+        for (i, task) in tasks.iter().enumerate() {
+            let (id, token) = (task["id"].to_string(), task["lease_token"].as_str().unwrap());
+            let mut form =
+                vec![("task_id", id.as_str()), ("lease_token", token), ("nodes", "5000"), ("lines", line), ("lease_session", "two")];
+            if i + 1 == tasks.len() {
+                form.push(("next", "1"));
+            }
+            let v = call("submit", &form);
+            assert_eq!(v["summary"]["queued"].as_bool(), Some(true), "{v}");
+            if i + 1 == tasks.len() {
+                left = left.saturating_sub(v["tasks"].as_array().unwrap().len());
+            }
+        }
+        assert_eq!(left, if together == 1 { 1 } else { 0 });
+    }
+}
+
 /// `AV2_SHOWN_EVALS` (jean_heibig, 24-Dec-2026): answers show the evals of
 /// `av2-shown`'s file, and the store keeps its own, so taking the setting
 /// away is the whole way back.
