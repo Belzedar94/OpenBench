@@ -102,6 +102,7 @@ connection, at most 16 at once):
 | `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is `null` (the follower's cursor is read from the log: `av2-ops follow-cursor`) |
 | `GET /explain?key=HEX` or `?id=N` [`&history=1&limit=200&edges=64`] | section 9 |
 | `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
+| `POST /admin/backup?name=NAME&hold=1`, then `/admin/backup/finish?name=NAME` or `/admin/backup/release?name=NAME` | section 6, "Nothing copied locally"; a held backup is given up after 6 h |
 | `POST /admin/trust-add?username=NAME[&note=TEXT]` | adds NAME to the trusted accounts (REV-2.1, the closure trust gate); loopback peers only; see below |
 | `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
 | `POST /admin/clear-queue?username=NAME[&apply=1]` | counts (without `apply=1`) or withdraws the waiting requests of one account, as its own "Clear my queue" does: a request that others asked for too goes to them, running searches go on. For an account the owner blocks (`auth_user.is_active = 0` in Django's database, which stops new requests only) |
@@ -321,10 +322,31 @@ and nothing during the day. The newest `graph-<stamp>/` keeps only
 copy still in place. `KEEP=0` with `--no-restic` is refused. Restore then
 always goes through `restic restore` (section 7).
 
+**Nothing copied locally (`AV2_BACKUP_LIVE=1`).** On 29-Dec-2026 the graph
+copy was 185 GB and the disk 94% full at its peak. In this mode restic reads
+the live files:
+
+1. `POST /admin/backup?name=graph-<stamp>&hold=1` checkpoints, holds the log
+   and writes `graph/ckpt` and `graph/ctl` of that moment to
+   `backup/graph-<stamp>/`.
+2. restic reads `$AV2_DB/graph` except `ctl`, `ckpt` and `manifest` (tag
+   `av2-graph-part`). The writer goes on, so what it reads is ahead of the
+   checkpoint, more in one file than in another; replaying the log over any
+   newer state gives the same store (store.md 1.3).
+3. `POST /admin/backup/finish?name=graph-<stamp>` copies the log since the
+   checkpoint (about 1 GB an hour) next to them and lets go of it. That
+   directory is shipped with the tag `av2-graph-log`, and only then is the
+   first snapshot renamed `av2-graph`. Both carry the tag `graph-<stamp>`.
+4. `meta.sqlite` and `meta.sqlite-wal` are read while `sqlite-held.py` keeps a
+   read transaction open, then `quick_check`ed on the live database.
+
+`restore-drill.sh --from restic` puts the pieces together, in this mode or the
+other.
+
 **Retention of the graph and meta snapshots.** Their path is new every day
 (`graph-<stamp>/`), and `offsite_backup.sh`'s `forget` groups by host and
 paths, so on its own it would keep every one of them. `backup.sh` therefore
-runs `forget --tag av2-graph|av2-meta --group-by host,tags` after each ship
+runs `forget --tag av2-graph|av2-graph-log|av2-meta --group-by host` after each ship
 with `AV2_RESTIC_GRAPH_KEEP` (`--keep-daily 3 --keep-weekly 2`) and
 `AV2_RESTIC_META_KEEP` (`--keep-daily 7 --keep-weekly 4`), without
 `--prune`; the daily `offsite_backup.sh` prune frees the data. A failed

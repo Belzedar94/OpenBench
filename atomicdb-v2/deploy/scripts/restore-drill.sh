@@ -47,6 +47,19 @@ if [ "$from" = restic ]; then
   log "restic restore: newest av2-archive"
   R restore latest --tag av2-archive --target "$work/a" --quiet || true
   copy=$(dirname "$(find "$work/g" -name backup.json -print -quit)")
+  if [ "$copy" = . ]; then
+    # AV2_BACKUP_LIVE=1: the files of graph/ alone.  Their checkpoint and log
+    # are in the av2-graph-log snapshot with the same graph-<stamp> tag.
+    name=$(R snapshots --json --latest 1 --tag av2-graph --group-by host | python3 -c '
+import json, sys
+s = max((s for g in json.load(sys.stdin) for s in g["snapshots"]), key=lambda s: s["time"])
+print(next(t for t in s["tags"] if t.startswith("graph-")))')
+    log "restic restore: av2-graph-log of $name"
+    R restore latest --tag "av2-graph-log,$name" --target "$work/l" --quiet
+    copy=$(dirname "$(find "$work/l" -name backup.json -print -quit)")
+    files=$(dirname "$(find "$work/g" -name core.col -print -quit)")
+    mv "$files"/* "$copy/graph/"
+  fi
   archive=$(find "$work/a" -type d -name archive -print -quit 2>/dev/null || true)
 else
   [ -f "$from/backup.json" ] || [ -d "$from/graph" ] || die "$from is not a graph copy"
@@ -88,6 +101,7 @@ if [ -f "$copy/meta.sqlite" ]; then
   meta="$copy/meta.sqlite"
 elif [ "$from" = restic ]; then
   R restore latest --tag av2-meta --target "$work/m" --quiet 2>/dev/null || true
+  # With its WAL beside it when it was read live: SQLite replays it on open.
   meta=$(find "$work/m" -name meta.sqlite -print -quit 2>/dev/null || true)
 fi
 meta_check="absent"
