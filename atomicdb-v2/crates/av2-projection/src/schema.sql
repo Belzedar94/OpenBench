@@ -235,7 +235,35 @@ CREATE INDEX IF NOT EXISTS event_kind_ts ON db_event(kind, ts, source);
 CREATE INDEX IF NOT EXISTS event_ts ON db_event(ts);
 CREATE INDEX IF NOT EXISTS event_key ON db_event(key) WHERE key IS NOT NULL;
 
--- ClosureProvenance (one row per closed position, latest closure wins).
+-- The closings (kind NODE_CLOSED), packed (`closing.rs`): one row for the
+-- event and its provenance.  Ids are db_event's numbering; `key` is the 32
+-- bytes of the hash; `extra` the payload's fields that have no column.
+CREATE TABLE IF NOT EXISTS closing (
+    id      INTEGER PRIMARY KEY,
+    ts      INTEGER NOT NULL,
+    key     BLOB NOT NULL,
+    kind    INTEGER NOT NULL,
+    mate_in INTEGER,
+    task_id INTEGER,
+    extra   TEXT
+);
+-- Eight bytes find the key; the row has the rest.
+CREATE INDEX IF NOT EXISTS closing_key ON closing(substr(key, 1, 8));
+-- Covering for the attribution counts (window, kind).
+CREATE INDEX IF NOT EXISTS closing_ts ON closing(ts, kind);
+CREATE TABLE IF NOT EXISTS closing_kind (
+    id         INTEGER PRIMARY KEY,
+    status     TEXT NOT NULL,
+    closure    TEXT NOT NULL,
+    proof      TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    account    TEXT NOT NULL,
+    engine_sha TEXT NOT NULL,
+    UNIQUE (status, closure, proof, source, account, engine_sha)
+);
+
+-- ClosureProvenance (one row per closed position, latest closure wins) up to
+-- 31-Dec-2026.  Nothing is added: newer closings are in `closing`.
 CREATE TABLE IF NOT EXISTS closure_provenance (
     key        TEXT PRIMARY KEY,
     closed_at  INTEGER NOT NULL,

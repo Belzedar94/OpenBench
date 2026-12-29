@@ -11,6 +11,7 @@
 //! Times are passed in (`now_ms`) rather than read, so a page and a test see
 //! the same numbers.
 
+use crate::closing::{self, NODE_CLOSED};
 use crate::schema;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
@@ -579,6 +580,33 @@ pub struct Event {
     pub payload: serde_json::Value,
 }
 
+/// The newest `limit` of the events of both tables.
+fn newest(mut all: Vec<Event>, limit: usize) -> Vec<Event> {
+    all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
+    all.truncate(limit);
+    all
+}
+
+type BySource = HashMap<Option<String>, u64>;
+
+/// The closings since `from`, and since `late` among them, by source.
+fn closed_by_source(c: &Connection, from: i64, late: i64) -> Result<(BySource, BySource)> {
+    let mut st = c.prepare_cached(
+        "SELECT source, COUNT(*), SUM(ts >= ?2) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source
+         UNION ALL
+         SELECT k.source, n, m FROM (SELECT kind, COUNT(*) AS n, SUM(ts >= ?2) AS m FROM closing WHERE ts >= ?1 GROUP BY kind) c
+         CROSS JOIN closing_kind k ON k.id = c.kind",
+    )?;
+    let rows = st.query_map([from, late], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+    let (mut all, mut since) = (BySource::new(), BySource::new());
+    for row in rows {
+        let (source, n, m) = row?;
+        *all.entry(source.clone()).or_default() += n as u64;
+        *since.entry(source).or_default() += m as u64;
+    }
+    Ok((all, since))
+}
+
 fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let payload: String = r.get(4)?;
     Ok(Event {
@@ -1123,7 +1151,10 @@ impl MetaReader {
         self.with(|c| {
             let analyses: i64 = c.query_row("SELECT COALESCE(SUM(tasks), 0) FROM contrib_total", [], |r| r.get(0))?;
             let closed: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1")?
+                .prepare_cached(
+                    "SELECT (SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1)
+                          + (SELECT COUNT(*) FROM closing WHERE ts >= ?1)",
+                )?
                 .query_row([now_ms - DAY_MS], |r| r.get(0))?;
             let nodes: i64 = c
                 .prepare_cached("SELECT COALESCE(SUM(nodes_searched), 0) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
@@ -1147,22 +1178,8 @@ impl MetaReader {
     /// last 7 days.
     pub fn attribution(&self, now_ms: i64) -> Result<Attribution> {
         self.with(|c| {
-            let day = now_ms - DAY_MS;
-            let mut week_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut day_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut st = c.prepare_cached(
-                "SELECT source, COUNT(*), SUM(CASE WHEN ts >= ?2 THEN 1 ELSE 0 END) FROM db_event
-                 WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source",
-            )?;
-            let rows = st.query_map(params![now_ms - 7 * DAY_MS, day], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-            })?;
-            for row in rows {
-                let (s, n, d) = row?;
-                week_by.insert(s.clone(), n as u64);
-                day_by.insert(s, d as u64);
-            }
-            Ok(Attribution { day: window(24, &day_by), week: window(24 * 7, &week_by) })
+            let (week, day) = closed_by_source(c, now_ms - 7 * DAY_MS, now_ms - DAY_MS)?;
+            Ok(Attribution { day: window(24, &day), week: window(24 * 7, &week) })
         })
     }
 
@@ -1219,9 +1236,12 @@ impl MetaReader {
     /// The events that name a position, newest first.
     pub fn events_of(&self, key: &str, limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
-            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
+            let mut all: Vec<Event> = c
+                .prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
                 .query_map(params![key, limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            all.extend(closing::of_key(c, key, limit)?);
+            Ok(newest(all, limit))
         })
     }
 
@@ -1234,18 +1254,23 @@ impl MetaReader {
         for kind in MILESTONE_KINDS {
             all.extend(self.events(&[kind], limit)?);
         }
-        all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
-        all.truncate(limit);
-        Ok(all)
+        Ok(newest(all, limit))
     }
 
     /// The latest events of some kinds, newest first.
     pub fn events(&self, kinds: &[&str], limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
             let ks = kinds.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
-            c.prepare(&format!("SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"))?
+            let mut all: Vec<Event> = c
+                .prepare(&format!(
+                    "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"
+                ))?
                 .query_map([limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            if kinds.contains(&NODE_CLOSED) {
+                all.extend(closing::latest(c, limit)?);
+            }
+            Ok(newest(all, limit))
         })
     }
 
@@ -1340,9 +1365,12 @@ impl MetaReader {
         })
     }
 
+    /// Who closed a position last.
     pub fn provenance(&self, key: &str) -> Result<Option<Provenance>> {
         self.with(|c| {
-            c.prepare_cached(
+            let new = closing::provenance(c, key)?;
+            let old = c
+                .prepare_cached(
                 "SELECT key, closed_at, status, closure, proof, source, task_id, account, engine_sha FROM closure_provenance WHERE key = ?1",
             )?
             .query_row([key], |r| {
@@ -1358,7 +1386,8 @@ impl MetaReader {
                     engine_sha: r.get(8)?,
                 })
             })
-            .optional()
+            .optional()?;
+            Ok(new.into_iter().chain(old).max_by_key(|p| p.closed_at))
         })
     }
 
@@ -2118,18 +2147,19 @@ impl MetaReader {
     /// `DBEvent.objects.filter(kind=kind).count()`.
     pub fn event_count(&self, kind: &str) -> Result<u64> {
         self.with(|c| {
-            Ok(c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get::<_, i64>(0))? as u64)
+            let n: i64 = c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get(0))?;
+            let packed: i64 = match kind {
+                NODE_CLOSED => c.query_row("SELECT COUNT(*) FROM closing", [], |r| r.get(0))?,
+                _ => 0,
+            };
+            Ok((n + packed) as u64)
         })
     }
 
     /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
     /// `payload.source` (`None`: no source), all time.
     pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
-        self.with(|c| {
-            c.prepare_cached("SELECT source, COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' GROUP BY source")?
-                .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)? as u64)))?
-                .collect()
-        })
+        self.with(|c| Ok(closed_by_source(c, i64::MIN, i64::MAX)?.0))
     }
 
     /// `metrics.human_close_latency(now)`: the median of the seconds from the
@@ -2143,7 +2173,10 @@ impl MetaReader {
             let mut closed: HashMap<String, i64> = HashMap::new();
             {
                 let mut st = c.prepare_cached(
-                    "SELECT key, ts FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+                    "SELECT * FROM (SELECT key, ts, id FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     UNION ALL
+                     SELECT * FROM (SELECT lower(hex(key)), ts, id FROM closing WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     ORDER BY ts DESC, id DESC LIMIT ?2",
                 )?;
                 let rows = st.query_map(params![now_ms - HUMAN_CLOSE_WINDOW_DAYS * DAY_MS, HUMAN_CLOSE_MAX_EVENTS], |r| {
                     Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))

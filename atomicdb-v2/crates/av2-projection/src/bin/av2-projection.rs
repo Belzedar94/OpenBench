@@ -6,7 +6,7 @@
 //! av2-projection verify   --db meta.sqlite --counts counts.csv [--at-least]
 //! av2-projection catch-up --store DIR --db meta.sqlite [--frames-per-tx 512] [--follow] [--poll-ms 500]
 //! av2-projection stats    --db meta.sqlite
-//! av2-projection compact  --store DIR --db meta.sqlite --out NEW.sqlite [--sample 20000]
+//! av2-projection compact  --store DIR --db meta.sqlite --out NEW.sqlite [--sample 20000] [--mb-per-sec 40]
 //! av2-projection bench    --dir SCRATCH [--tasks 200000] [--accounts 120] [--machines 300] [--events-per-task 2]
 //!                         [--inputs-per-frame 8] [--iters 200] [--keep]
 //! ```
@@ -22,8 +22,8 @@
 //! store directory without opening the store; keys of v2 ids come from
 //! `PositionCreated` facts and, when `DIR/graph` is there, from its files.
 //! `compact` copies the file without the rows of `pos_key`, which the service
-//! no longer needs, after comparing a sample of them with the graph; the live
-//! file is only read (docs/projection.md 6).  `bench` writes a synthetic
+//! no longer needs, and with the closings packed, comparing a sample of both;
+//! the live file is only read (docs/projection.md 6).  `bench` writes a synthetic
 //! log with production's shape into SCRATCH, projects it (throughput), then
 //! times the main page queries on the result.
 
@@ -245,17 +245,21 @@ fn cmd_compact(args: &[String]) -> Res {
     let graph = GraphFiles::open(Path::new(&need(args, "--store")?))?;
     let (db, out) = (PathBuf::from(need(args, "--db")?), PathBuf::from(need(args, "--out")?));
     let t = Instant::now();
-    let rep = av2_projection::compact::compact(&db, &out, &|id| graph.key_of(id), num(args, "--sample", 20_000), |what, n| {
+    let (sample, per_sec) = (num(args, "--sample", 20_000), num(args, "--mb-per-sec", 40) * 1_000_000);
+    let rep = av2_projection::compact::compact(&db, &out, &|id| graph.key_of(id), sample, per_sec, |what, n| {
         println!("{:>7.1} s  {what:36} {n:>12}", t.elapsed().as_secs_f64())
     })?;
     let gb = |p: &Path| std::fs::metadata(p).map(|m| m.len() as f64 / 1e9).unwrap_or(0.0);
     println!(
-        "{:.1} s: {:.2} GB -> {:.2} GB, applied_seq = {}, {} keys equal to the graph's",
+        "{:.1} s: {:.2} GB -> {:.2} GB, applied_seq = {}, {} keys equal to the graph's, {} closings packed ({} with their provenance), {} compared",
         t.elapsed().as_secs_f64(),
         gb(&db),
         gb(&out),
         rep.applied_seq,
-        rep.sampled
+        rep.sampled,
+        rep.packed,
+        rep.with_provenance,
+        rep.compared
     );
     Ok(())
 }

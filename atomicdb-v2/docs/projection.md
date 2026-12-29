@@ -49,7 +49,7 @@ may derive it.
 | `TrustedAccount` | writer state (trust gate) + mirror | meta `trust_add`, `trust_remove` | |
 | settings `ATOMICDB_CLOSURE_TRUST_GATE`, `ATOMICDB_TB_TRUSTED`, `User.is_staff` | writer state (`PeopleState::trust_set`) + mirror `trust_setting` | meta `trust_gate`, `tb_trusted`, `staff_flag` | |
 | `PendingClaim` | projection | meta `claim_stored`, `claim_refuted`; `Closure` facts | `CONFIRMED`/`CONTRADICTED` are derived from the closure (v1 `_resolve_pending_claims`). |
-| `ClosureProvenance` | projection | `Closure` facts | One row per key; the latest closure wins (v1 `_record_provenance`). |
+| `ClosureProvenance` | projection | `Closure` facts | In the row of the closing (section 3). One row per key in `closure_provenance` until 31-Dec-2026. The latest closure wins (v1 `_record_provenance`). |
 | `PlannerShadowCycle`, `PlannerShadowPick` | **dropped** | | v1's planner shadow tooling. Nothing reads them, and v2 has no shadow planner. |
 | `RequestLog` | projection, **reduced** to `request_first(key, first)` | queue `Delta::Receipt` `req:<ip>:<pos>` | The hour dedup (Q-6.25) is writer state (queue `Receipt`). The only reader of the table, `metrics.human_close_latency`, asks for the first request of a position: the projection keeps that (`MIN`), imported as `MIN(created)` per position. The log keeps every request input with its address. |
 | `ApiRequestLog` | **dropped** | | Write-only since the cap was removed (17-Aug). The log keeps every request input. A cap that comes back will be writer state. |
@@ -240,6 +240,24 @@ tables included). Facts logged after that are applied with
 feed reads `key`; the attribution counts read `source`. v1 extracts both with
 `KT()` at query time.
 
+**The closings are packed** (`closing.rs`). Five events of six are
+`NODE_CLOSED`, 7 million a day. Each was two rows of text, in `db_event` and in
+`closure_provenance`, with the 64 letters of the key in both and in two
+indexes: 110 of the file's 126 GB on 29-Dec-2026. Now a closing and its
+provenance are one row of `closing`, about 100 bytes with its indexes:
+
+| Column | |
+|---|---|
+| `id`, `ts` | one numbering with `db_event` |
+| `key` | the 32 bytes; the index has the first 8 |
+| `kind` | the row of `closing_kind`: status, closure, proof, source, account, engine |
+| `mate_in`, `task_id` | |
+| `extra` | the payload's other fields (tablebases, certificates), as JSON |
+
+The projector writes only there. `MetaReader` gives the same events as before,
+and asks the old tables too, for the closings that `compact` (section 6) has
+not moved. A query by hand needs both tables.
+
 ## 4. Notifications
 
 The bell tells an account what is worth a look (Max and math_god,
@@ -353,19 +371,28 @@ FILE`.
 resolve through `PositionCreated` facts, the rows the import loaded and, when
 `DIR/graph` exists, its files (mapped read-only).
 
-**Dropping the old `pos_key` rows.** `av2-projection compact --store DIR --db
-meta.sqlite --out NEW` copies every other table and its indexes from one read
-snapshot of the live file, after comparing 20,000 keys (`--sample`), spread
-over the ids, with the graph's. Any difference stops it before it copies
-anything. The copy stands at the snapshot's `applied_seq`. To use it: stop the service, move
-`meta.sqlite` and its `-wal` and `-shm` aside, move the copy in with the same
-owner, start. The projector carries on from there out of `log/` and
-`archive/`. To go back, put the old file back the same way: it catches up too.
+**Making the file smaller.** `av2-projection compact --store DIR --db
+meta.sqlite --out NEW` copies the live file, from one read snapshot of it,
+without the rows of `pos_key` and with the old closings packed (section 3):
 
-Not worth it on production today: on 22-Dec-2026 the copy's tables alone came
-to 73 GB, with every index still to build, against 104 GB for the live file.
-It was stopped there. Its long read snapshot also keeps the live WAL from
-being reset (2 to 5.6 GB in an hour).
+- It compares 20,000 keys (`--sample`), spread over the ids, with the graph's
+  before it copies anything.
+- A closing whose packed form does not give the same payload back stays in
+  `db_event`, and a provenance that no closing matches (same position, same
+  result, within a second) stays in `closure_provenance`. Of v1's, one or two
+  milliseconds between the event and its provenance are lost.
+- At the end it reads 20,000 packed closings back and compares them with the
+  rows they came from. Any difference is an error.
+- It writes at most 40 MB a second (`--mb-per-sec`) and keeps the closures'
+  provenance in memory: 25 bytes a closed position, 4 GB with 160 million.
+- Its read snapshot keeps the live WAL from being reset (2 to 5.6 GB in an
+  hour).
+
+The copy stands at the snapshot's `applied_seq`. To use it: let
+`av2-projection catch-up --store DIR --db NEW` bring it up to date beside the
+service, stop the service, run `catch-up` once more, move `meta.sqlite` and its
+`-wal` and `-shm` aside, move the copy in with the same owner, start. To go
+back, put the old file back the same way: it catches up too.
 
 **Restart.** The projector continues from `applied_seq`, which is written in
 the same transaction as the rows. A crash loses only the open transaction,
