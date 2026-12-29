@@ -46,7 +46,12 @@ fn sessions(opts: &HashMap<String, String>) -> Arc<dyn Sessions> {
 #[cfg(feature = "store")]
 fn beside(opts: &HashMap<String, String>) -> Option<Arc<dyn av2_web::read::SiteRead>> {
     let reader = av2_store::Reader::beside(opts.get("db")?.as_ref()).expect("open the store read-only");
-    let shown = opts.get("shown").map(|f| Arc::new(av2_store::shown::Shown::open(f.as_ref()).expect("open the shown evals")));
+    let shown = opts.get("shown").map(|f| {
+        let s = Arc::new(av2_store::shown::Shown::open(f.as_ref()).expect("open the shown evals"));
+        // `av2-shown` puts another file there when its rule changes.
+        s.follow(f.as_ref(), std::time::Duration::from_secs(5), |_| ()).expect("a thread that looks for another file");
+        s
+    });
     Some(Arc::new(av2_web::store_site::StoreSite::new(reader.showing(shown), None, None)))
 }
 #[cfg(not(feature = "store"))]

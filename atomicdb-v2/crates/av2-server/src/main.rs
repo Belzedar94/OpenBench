@@ -534,17 +534,11 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
                     s.stamped().1
                 );
                 let s = Arc::new(s);
-                let seen = s.clone();
                 // `av2-shown` puts another file there when its rule changes.
-                let renew = move || {
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(5));
-                        if seen.renew(file.as_ref()).unwrap_or(false) {
-                            eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", seen.now().old_counts());
-                        }
-                    }
+                let told = |s: &av2_store::shown::Shown| {
+                    eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", s.old_counts());
                 };
-                if let Err(e) = std::thread::Builder::new().name("av2-shown-file".into()).spawn(renew) {
+                if let Err(e) = s.follow(file.as_ref(), std::time::Duration::from_secs(5), told) {
                     eprintln!("av2-server: nobody looks for another file of shown evals: {e}");
                 }
                 Some(s)

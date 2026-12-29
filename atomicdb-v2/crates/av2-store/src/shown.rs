@@ -14,7 +14,7 @@
 //! With another rule ([`Shown::set_old_counts`]) every entry changes at once,
 //! so `av2-shown` fills a second file and puts it in the place of the first
 //! when it is whole.  A reader keeps the evals it has until
-//! [`Shown::renew`] finds that file: no page mixes the two.
+//! [`Shown::follow`] finds that file: no page mixes the two.
 
 use crate::old_net;
 use av2_model::record::{F_NEW_NET, NO_CP};
@@ -23,9 +23,9 @@ use memmap2::{MmapOptions, MmapRaw};
 use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u64 = u64::from_le_bytes(*b"av2shwn1");
 const HEADER: u64 = 4096;
@@ -110,6 +110,22 @@ impl Shown {
             return Ok(false);
         }
         Ok(at.next.set(Box::new(new)).is_ok())
+    }
+
+    /// Looks for another file at `path` every `every`, as long as somebody
+    /// reads this one ([`Shown::renew`]); `new` is told of each.
+    pub fn follow(self: &Arc<Self>, path: &Path, every: Duration, new: impl Fn(&Shown) + Send + 'static) -> io::Result<()> {
+        let (seen, path) = (Arc::downgrade(self), path.to_path_buf());
+        let look = move || {
+            loop {
+                std::thread::sleep(every);
+                let Some(s) = seen.upgrade() else { return };
+                if s.renew(&path).unwrap_or(false) {
+                    new(s.now());
+                }
+            }
+        };
+        std::thread::Builder::new().name("av2-shown-file".into()).spawn(look).map(|_| ())
     }
 
     fn word(&self, i: u64) -> &AtomicU64 {
@@ -251,5 +267,16 @@ mod tests {
         assert_eq!((r.now().get(3), r.now().old_counts()), (e(500), 120));
         new.put(3, e(499));
         assert_eq!(r.now().get(3), e(499));
+
+        // One that follows the place finds it by itself.
+        let place = dir.path().join("place");
+        Shown::create(&place, 10).unwrap().complete();
+        let r = Arc::new(Shown::open(&place).unwrap());
+        let (tell, told) = std::sync::mpsc::channel();
+        r.follow(&place, Duration::from_millis(5), move |s| tell.send(s.old_counts()).unwrap()).unwrap();
+        if std::fs::rename(&two, &place).is_ok() {
+            assert_eq!(told.recv_timeout(Duration::from_secs(20)).unwrap(), 120);
+            assert_eq!(r.now().get(3), e(499));
+        }
     }
 }
