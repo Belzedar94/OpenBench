@@ -3663,6 +3663,16 @@ class SessionStats:
 SESSION = SessionStats()
 
 
+def _next_tasks(body):
+    """The next lease, when the answer to a submit brings it (``next=1``):
+    a list, empty when the server has no work; None when it says nothing."""
+    tasks = body.get('tasks') if isinstance(body, dict) else None
+    if not isinstance(tasks, list) or not all(
+            isinstance(task, dict) and 'id' in task for task in tasks):
+        return None
+    return tasks
+
+
 def _reply_body(response):
     """The JSON body of a server reply, or None when it has none."""
     try:
@@ -3810,9 +3820,14 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
     # rotate only after a valid 2xx payload or a definitive 4xx rejection.
     lease_session = secrets.token_urlsafe(24)
     lease_failures = 0
+    # The lease that came with the answer to the last submit (celierra,
+    # 29-Dec-2026): one trip to the server between two searches, not two.
+    upcoming = []
 
     while not stop.is_set():
         if drain is not None and drain.leaves():
+            for unstarted in upcoming:
+                _hand_back(a.S, auth, machine, unstarted, held, slot)
             drain.finished(slot)
             break
         # Only one slot drives the self-update, and it does so between batches
@@ -3825,6 +3840,7 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             if _install_worker_update(a.S):
                 eng.close()
                 _hand_over_for_restart(a.S, auth, held, slot)
+                upcoming = []
                 if not _restart_updated_worker():
                     if held is not None:
                         held.handing_over.clear()
@@ -3854,11 +3870,13 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 continue            # stopped or draining: the loop says which
         if held is not None and held.handing_over.is_set():
             # An update is restarting the worker: a lease taken now would be
-            # left behind (Â§ _hand_over_for_restart).
+            # left behind (Â§ _hand_over_for_restart), and what came with the
+            # last submit went back with the rest.
+            upcoming = []
             _idle_wait(stop, drain, 1)
             continue
         try:
-            tasks = _request_tasks(a.S, auth, lease_session)
+            tasks, upcoming = (upcoming or _request_tasks(a.S, auth, lease_session)), []
         except LeaseRequestError as e:
             if not e.ambiguous:
                 lease_session = secrets.token_urlsafe(24)
@@ -4048,6 +4066,15 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 except Exception as e:
                     print(f'{prefix}quick look not finished: '
                           f'{ascii_text(e)}', flush=True)
+            # The next task may come with the answer, unless something else
+            # is due between two searches.
+            ask_next = (index == len(tasks) - 1 and not a.once
+                        and not stop.is_set()
+                        and (drain is None or not drain.is_set())
+                        and (held is None or not held.handing_over.is_set())
+                        and pending_offer() is None
+                        and not (owns_updates and not a.no_auto_update
+                                 and time.monotonic() >= next_update_check))
             try:
                 rr = _submit_until_definitive(a.S, {
                     **auth, **provenance,
@@ -4067,10 +4094,20 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                         'look_evals': json.dumps(eng.look_evals,
                                                  separators=(',', ':'))}
                        if looked else {}),
+                    **({'next': '1', 'lease_session': lease_session,
+                        'age': _age_seconds()} if ask_next else {}),
                 }, t['id'])
                 if held is not None:
                     held.drop('analysis', machine, t['id'])
                 body = _reply_body(rr)
+                came = _next_tasks(body) if ask_next else None
+                if came is not None:
+                    # That lease request was answered; without an answer the
+                    # next one goes with the same nonce.
+                    upcoming = came
+                    lease_session = secrets.token_urlsafe(24)
+                    if held is not None and came:
+                        held.hold('analysis', machine, came)
                 s = (body.get('summary', body) if isinstance(body, dict)
                      else f'HTTP {rr.status_code}: {rr.text[:200]}')
                 outcome = describe_submit_reply(rr.status_code, body)
