@@ -1,5 +1,10 @@
 # Stage (a): landing a search (`av2-landing`)
 
+v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
+
 Phase 3 of `docs/atomicdb/v2-plan.md`, steps 3, 4 and 9 of `rules-spec.md`
 section 16: what happens when a worker's search result lands. v1:
 `ingest_queue.apply_job` and `ingest.ingest_analysis` with their helpers.

@@ -1,5 +1,10 @@
 # Rules port status (`av2-rules`)
 
+v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
+(the follower, the shadow, the golden replays, the Python shim, the queue import
+and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
+the last one with it.
+
 Phase 2 of `docs/atomicdb/v2-plan.md`, in the order of `rules-spec.md`
 section 16. One row per rule id of the spec. **Ported** means the Rust code
 reproduces the v1 function named in the spec; **tests** counts the v1 tests
