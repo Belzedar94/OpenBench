@@ -250,6 +250,7 @@ const HEADER_START: &str = r##"<header>
     <a href="/atomicdb/queue/">Queue</a>
     <details class="nav-menu" name="nav-menu"><summary>Browse</summary><div class="nav-menu-list">
     <a href="/atomicdb/roots/">Openings</a>
+    <a href="/atomicdb/map/">Map</a>
     <a href="/atomicdb/milestones/">Milestones</a>
     <a href="/atomicdb/endgames/">Endgames</a>
     <a href="/atomicdb/campaigns/">Campaigns</a>
@@ -1066,7 +1067,7 @@ mod tests {
         assert_eq!(
             menus,
             [
-                vec!["/atomicdb/roots/", "/atomicdb/milestones/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
+                vec!["/atomicdb/roots/", "/atomicdb/map/", "/atomicdb/milestones/", "/atomicdb/endgames/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
                 vec!["/atomicdb/new/", "/atomicdb/docs/", "/atomicdb/docs/contributing/", "/atomicdb/fun/", "/index/"],
             ]
         );
