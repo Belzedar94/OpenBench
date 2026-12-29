@@ -50,16 +50,19 @@ pub const DEEP_WINS: &str = "deep-wins";
 pub const BEST_LINE: &str = "best-line";
 /// v2 only: the replies nobody searched that hold evals back (`held`).
 pub const HELD_REPLIES: &str = "held-replies";
-/// `backlog.ORDER`, and v2's own list.
-pub const ORDER: [&str; 6] = [LOST_LINES, SHALLOW, CLEAR_WINS, DEEP_WINS, BEST_LINE, HELD_REPLIES];
+/// v2 only: the main lines the new net has not searched (`main_lines`).
+pub const MAIN_LINES: &str = "main-lines";
+/// `backlog.ORDER`, and v2's own lists.
+pub const ORDER: [&str; 7] = [LOST_LINES, SHALLOW, CLEAR_WINS, DEEP_WINS, BEST_LINE, HELD_REPLIES, MAIN_LINES];
 /// `backlog.DEEP_ARM`.
 pub const DEEP_ARM: &str = "deep25";
 pub const BEST_LINE_ARM: &str = "bestline";
 pub const RELINES_ARM: &str = "relines";
 pub const SHALLOW_ARM: &str = "shallow";
 pub const HELD_REPLIES_ARM: &str = "heldreplies";
+pub const MAIN_LINES_ARM: &str = "mainlines";
 /// `backlog.ARMS`.
-pub const ARMS: [&str; 6] = [RELINES_ARM, SHALLOW_ARM, ARM_SWEEP16, DEEP_ARM, BEST_LINE_ARM, HELD_REPLIES_ARM];
+pub const ARMS: [&str; 7] = [RELINES_ARM, SHALLOW_ARM, ARM_SWEEP16, DEEP_ARM, BEST_LINE_ARM, HELD_REPLIES_ARM, MAIN_LINES_ARM];
 
 /// `backlog.ADOPT_SIZES`.
 pub const ADOPT_SIZES: &[i64] = &[25, 50, 100];
@@ -128,6 +131,7 @@ pub fn arm_of(backlog: &str) -> Option<&'static str> {
         DEEP_WINS => DEEP_ARM,
         BEST_LINE => BEST_LINE_ARM,
         HELD_REPLIES => HELD_REPLIES_ARM,
+        MAIN_LINES => MAIN_LINES_ARM,
         _ => return None,
     })
 }
@@ -152,7 +156,7 @@ pub fn default_size_of(backlog: &str) -> i64 {
 pub fn weight_of(backlog: &str) -> f64 {
     match backlog {
         DEEP_WINS => 4.0,
-        HELD_REPLIES => places_of(FIRST_SEARCH_NODES),
+        HELD_REPLIES | MAIN_LINES => places_of(FIRST_SEARCH_NODES),
         _ => 1.0,
     }
 }
@@ -258,16 +262,18 @@ pub fn best_line_shallow(analysis: Option<&Value>) -> Option<i128> {
 fn base_budget(backlog: &str) -> u64 {
     match backlog {
         DEEP_WINS => DEEP_BUDGET,
-        // A first search: no shown one to bid over.
-        HELD_REPLIES => FIRST_SEARCH_NODES,
+        // A first search has no shown one to bid over; on the main lines
+        // [`adopt_budget`] bids over the one of the old net.
+        HELD_REPLIES | MAIN_LINES => FIRST_SEARCH_NODES,
         _ => ADOPT_BUDGET,
     }
 }
 
-/// `adopt_budget(backlog, last_analysis, base)`.
+/// `adopt_budget(backlog, last_analysis, base)`.  On the main lines it is never
+/// under the shown search: a smaller one decides no eval (EXP-2.6).
 pub fn adopt_budget(backlog: &str, analysis: Option<&Value>, base: Option<u64>) -> u64 {
     let base = base.unwrap_or_else(|| base_budget(backlog));
-    if !matches!(backlog, LOST_LINES | CLEAR_WINS | DEEP_WINS) || base < ADOPT_BUDGET {
+    if backlog != MAIN_LINES && (!matches!(backlog, LOST_LINES | CLEAR_WINS | DEEP_WINS) || base < ADOPT_BUDGET) {
         return base;
     }
     let shown = showcase_budget(analysis);
@@ -685,8 +691,9 @@ impl QueueState {
                 }
                 return None;
             }
-            HELD_REPLIES => {
-                if row.info.visits > 0 {
+            HELD_REPLIES | MAIN_LINES => {
+                let done = if backlog == MAIN_LINES { row.info.new_net || repaired.contains(&row.pos) } else { true };
+                if row.info.visits > 0 && done {
                     return Some(DONE);
                 }
                 if !still_reachable(row.pos, env) {
@@ -800,6 +807,7 @@ impl QueueState {
             let repaired: BTreeSet<u64> = match backlog {
                 SHALLOW => rows.keys().copied().filter(|&p| self.arm_ran(p, ARM_REPAIR, true)).collect(),
                 DEEP_WINS => rows.keys().copied().filter(|&p| self.arm_ran(p, DEEP_ARM, false)).collect(),
+                MAIN_LINES => rows.keys().copied().filter(|&p| self.arm_ran(p, MAIN_LINES_ARM, false)).collect(),
                 _ => BTreeSet::new(),
             };
             for id in items {
@@ -936,43 +944,50 @@ impl QueueState {
         Output::Tiered { held, opened, dropped }
     }
 
-    /// Is a search of `pos` waiting, running or just done?  (`held` lists
-    /// only positions nobody searched.)
-    fn held_waits(&self, pos: u64) -> bool {
-        self.is_dead(pos) || self.has_live_task(pos) || self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed)
+    /// Is a search of `pos` waiting, running or just done?  (`HELD_REPLIES`
+    /// lists only positions nobody searched.)
+    fn held_waits(&self, backlog: &str, pos: u64) -> bool {
+        let done = || match backlog {
+            MAIN_LINES => self.arm_ran(pos, MAIN_LINES_ARM, false),
+            _ => self.slot(pos, 0).is_some_and(|t| t.state == TState::Completed),
+        };
+        self.is_dead(pos) || self.has_live_task(pos) || done()
     }
 
-    /// What `held`'s walk changes in the list: `(rows to write, OPEN rows to
+    /// What the walk of a list changes in it: `(rows to write, OPEN rows to
     /// drop)`.  A row that left the list (its search was withdrawn or
     /// failed) and is still needed comes back.
-    pub fn held_changes(&self, found: &[crate::held::HeldRow]) -> (Vec<crate::held::HeldRow>, Vec<u64>) {
-        let row_of = |pos: u64| self.backlog.by_key.get(&(HELD_REPLIES.to_string(), pos)).map(|id| &self.backlog.items[id]);
+    pub fn held_changes(&self, backlog: &str, found: &[crate::held::HeldRow]) -> (Vec<crate::held::HeldRow>, Vec<u64>) {
+        let row_of = |pos: u64| self.backlog.by_key.get(&(backlog.to_string(), pos)).map(|id| &self.backlog.items[id]);
         let write = found
             .iter()
             .filter(|r| match row_of(r.pos) {
                 Some(i) if i.state == ItemState::Open => i.rank != r.rank,
-                _ => !self.held_waits(r.pos),
+                _ => !self.held_waits(backlog, r.pos),
             })
             .copied()
             .collect();
         let found: std::collections::HashSet<u64> = found.iter().map(|r| r.pos).collect();
-        let open = self.backlog.open.get(HELD_REPLIES).into_iter().flatten().map(|(_, id)| &self.backlog.items[id]);
+        let open = self.backlog.open.get(backlog).into_iter().flatten().map(|(_, id)| &self.backlog.items[id]);
         (write, open.filter(|i| !found.contains(&i.pos)).map(|i| i.id).collect())
     }
 
     /// The write half of [`held_changes`](Self::held_changes); what a
     /// concurrent adoption took meanwhile stays taken.
-    pub(crate) fn backlog_held(&mut self, rows: &[crate::held::HeldRow], gone: &[u64], now: Ms) -> Output {
+    pub(crate) fn backlog_held(&mut self, backlog: &str, rows: &[crate::held::HeldRow], gone: &[u64], now: Ms) -> Output {
+        if !matches!(backlog, HELD_REPLIES | MAIN_LINES) {
+            return Output::Status { status: "bad-request".into() };
+        }
         let (mut opened, mut dropped) = (0, 0);
         for r in rows {
-            let old = self.backlog.by_key.get(&(HELD_REPLIES.to_string(), r.pos)).map(|id| self.backlog.items[id].clone());
+            let old = self.backlog.by_key.get(&(backlog.to_string(), r.pos)).map(|id| self.backlog.items[id].clone());
             let open = old.as_ref().is_some_and(|i| i.state == ItemState::Open);
-            if (open && old.as_ref().is_some_and(|i| i.rank == r.rank)) || (!open && self.held_waits(r.pos)) {
+            if (open && old.as_ref().is_some_and(|i| i.rank == r.rank)) || (!open && self.held_waits(backlog, r.pos)) {
                 continue;
             }
             self.put_backlog_item(BacklogItem {
                 id: old.as_ref().map_or(self.backlog.next_item.max(1), |i| i.id),
-                backlog: HELD_REPLIES.to_string(),
+                backlog: backlog.to_string(),
                 pos: r.pos,
                 state: ItemState::Open,
                 reason: String::new(),
@@ -985,7 +1000,7 @@ impl QueueState {
             opened += 1;
         }
         for id in gone {
-            let Some(item) = self.backlog.items.get(id).filter(|i| i.backlog == HELD_REPLIES && i.state == ItemState::Open) else {
+            let Some(item) = self.backlog.items.get(id).filter(|i| i.backlog == backlog && i.state == ItemState::Open) else {
                 continue;
             };
             let mut item = item.clone();

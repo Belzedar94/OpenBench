@@ -33,6 +33,8 @@ pub struct PosInfo {
     pub white_to_move: bool,
     pub nodes_invested: u64,
     pub backed_nodes: u64,
+    /// Its eval comes from the new net (`F_NEW_NET`).
+    pub new_net: bool,
     /// `logic.tb_applicable(fen)` with the default 6 men (Q-2.27).
     pub tb_applicable: bool,
 }
@@ -337,6 +339,7 @@ impl<G: GraphRead + ?Sized> QueueEnv for GraphEnv<'_, G> {
             white_to_move: white,
             nodes_invested: ext.nodes_invested,
             backed_nodes: ext.backed_nodes,
+            new_net: core.flag(av2_model::record::F_NEW_NET),
             tb_applicable: fen.as_deref().map(|f| tb_applicable(f, 6)).unwrap_or(false),
         }
     }

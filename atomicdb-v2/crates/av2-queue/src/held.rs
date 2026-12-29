@@ -60,9 +60,14 @@ pub struct HeldRow {
 /// What one batch of positions says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldStep {
-    next: Vec<(i64, u64)>,
-    rows: Vec<HeldRow>,
+    pub(crate) next: Vec<(i64, u64)>,
+    pub(crate) rows: Vec<HeldRow>,
     held: usize,
+}
+
+/// The place of a row where `lost` was given away.
+pub(crate) fn rank_of(lost: i64) -> Rank {
+    (lost / LOST_STEP).clamp(0, i64::from(SECOND) - 1) as Rank
 }
 
 /// Read one batch of `(lost, position)`; no side effects, so a retried read
@@ -107,7 +112,7 @@ fn held_rows(g: &dyn GraphRead, id: PosId, c: &av2_model::Core, lost: i64, out: 
         return;
     }
     out.held += 1;
-    let near = (lost / LOST_STEP).clamp(0, i64::from(SECOND) - 1) as Rank;
+    let near = rank_of(lost);
     let mut row = |pos: u64, rank: Rank| out.rows.push(HeldRow { pos, rank });
     if g.ext(id).is_none_or(|x| x.visits == 0) {
         row(id.0, SECOND + near);

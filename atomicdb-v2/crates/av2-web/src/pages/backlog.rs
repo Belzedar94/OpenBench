@@ -23,15 +23,18 @@ fn places_of(viewer: &BacklogViewer) -> u32 {
 pub const SUBSCRIBE_DEFAULT_SIZE: i64 = 50;
 
 /// v1 `backlog.BACKLOGS`: `(name, title, about, weight)` in v1's `ORDER`,
-/// then v2's own list (Eclipsia, 23-Dec-2026).
-pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
+/// then v2's own lists (Eclipsia, 23-Dec-2026; math_god, 28-Dec-2026).
+pub const BACKLOGS: [(&str, &str, &str, u32); 7] = [
     ("lost-lines", "Lost lines", "Searched with fewer lines than asked. Again at 128M, five lines.", 1),
     ("shallow", "Shallow searches", "Searched at 128M, but stopped before depth 18. Again at 128M.", 1),
     ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
     ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
     ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
     ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines. 64M each.", 1),
+    (MAIN_LINES, "Main lines for the new net", "Positions on the main lines that the new net has not searched yet.", 1),
 ];
+/// Shown once the server has made it.
+pub const MAIN_LINES: &str = "main-lines";
 
 /// What the short line of a backlog leaves out, behind its "more".
 pub fn more_of(name: &str) -> Option<&'static str> {
@@ -47,6 +50,9 @@ pub fn more_of(name: &str) -> Option<&'static str> {
         }
         "held-replies" => {
             "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here, at 64M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day."
+        }
+        MAIN_LINES => {
+            "From the start position, both sides play their best move or one that is at most half a pawn worse. Listed are the positions on these lines that nobody searched, or that only the old net searched, and Black's replies there that have no eval. Each search is at 64M nodes, or at the size of the old search if that was larger. The best lines come first. When an eval changes, other lines become main lines, and their positions come onto the list."
         }
         _ => return None,
     })
