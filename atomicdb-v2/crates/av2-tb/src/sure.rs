@@ -17,7 +17,7 @@ use crate::dtm::{B, K, Man, N, Next, P, Pos, Q, R, reach, squares};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// Made for up to 8 men; a table of 9 or 10 (only pawns) can be read.
 const MEN: usize = 10;
@@ -532,13 +532,31 @@ pub(crate) fn shape(whole: impl Iterator<Item = (bool, u8)>, pawns: impl Iterato
 /// `av2-sure --dir` writes them.
 #[derive(Default)]
 pub struct SureSet {
-    tables: HashMap<Shape, Sure>,
+    dir: std::path::PathBuf,
+    tables: RwLock<Arc<HashMap<Shape, Sure>>>,
 }
 
 impl SureSet {
     /// Every `.sure` file of `dir`.  A name or a size that is not an
     /// ending's is an error: half a set must not look like a whole one.
     pub fn open(dir: &std::path::Path) -> std::io::Result<SureSet> {
+        Ok(SureSet { dir: dir.to_owned(), tables: RwLock::new(Arc::new(SureSet::read(dir)?)) })
+    }
+
+    /// Read the directory again: new tables count from now on, without a
+    /// restart.  After an error the tables stay as they were.
+    pub fn reload(&self) -> std::io::Result<usize> {
+        let tables = SureSet::read(&self.dir)?;
+        let n = tables.len();
+        *self.tables.write().unwrap() = Arc::new(tables);
+        Ok(n)
+    }
+
+    fn all(&self) -> Arc<HashMap<Shape, Sure>> {
+        self.tables.read().unwrap().clone()
+    }
+
+    fn read(dir: &std::path::Path) -> std::io::Result<HashMap<Shape, Sure>> {
         let mut tables = HashMap::new();
         for f in std::fs::read_dir(dir)? {
             let path = f?.path();
@@ -550,25 +568,26 @@ impl SureSet {
             let t = Sure::open(ending, &files.replace('-', "/"), &path)?;
             tables.insert(shape(t.whole.iter().copied(), t.pawns.iter().copied()), t);
         }
-        Ok(SureSet { tables })
+        Ok(tables)
     }
 
     pub fn len(&self) -> usize {
-        self.tables.len()
+        self.all().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
+        self.all().is_empty()
     }
 
     /// White wins this position for sure.  `false`: no table holds it, or its
     /// table does not know.
     pub fn white_wins(&self, fen: &str) -> bool {
         let Some(p) = At::of_fen(fen) else { return false };
+        let tables = self.all();
         [0u8, 7].iter().any(|&mirror| {
             let whole = p.men().iter().filter(|m| m.kind != P).map(|m| (m.black, m.kind));
             let pawns = p.men().iter().filter(|m| m.kind == P).map(|m| (m.black, (m.at ^ mirror) % 8));
-            self.tables.get(&shape(whole, pawns)).is_some_and(|t| t.ask(fen) == Some(true))
+            tables.get(&shape(whole, pawns)).is_some_and(|t| t.ask(fen) == Some(true))
         })
     }
 }

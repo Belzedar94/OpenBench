@@ -39,6 +39,21 @@ fn tables_of_eight_and_nine_men_close_their_positions() {
     for fen in ["4k3/ppp5/8/8/8/7P/PP6/4K3 w - - 0 1", "4k3/pp5p/8/8/8/8/PPP5/4K3 w - - 0 1", "4k3/ppp5/8/8/8/8/PP5P/4K2R w - - 0 1"] {
         assert_eq!(tables.server_tables_wdl(fen), None, "{fen}");
     }
+    // A new table counts once the directory is read again; a broken one
+    // changes nothing.
+    let late = "4k3/p5p1/8/8/8/8/PPP4P/4K3 b - - 0 1";
+    let mut f = std::fs::File::create(dir.join("KPPPPvKPP_abch-ag.sure")).unwrap();
+    f.set_len(6u64.pow(6) << 10).unwrap();
+    f.seek(SeekFrom::Start((5 * (6u64.pow(4) + 6u64.pow(5))) << 10)).unwrap();
+    f.write_all(&[0xff; 1 << 10]).unwrap();
+    drop(f);
+    assert_eq!(tables.server_tables_wdl(late), None);
+    let own = tables.own.as_ref().unwrap();
+    assert_eq!(own.reload().unwrap(), 3);
+    assert_eq!(tables.server_tables_wdl(late), Some(-2));
+    std::fs::write(dir.join("KPPPPvKPP_abcg-ag.sure"), b"half a file").unwrap();
+    assert!(own.reload().is_err());
+    assert_eq!((own.len(), tables.server_tables_wdl(late)), (3, Some(-2)));
     drop(tables);
     std::fs::remove_dir_all(&dir).unwrap();
 }
