@@ -1387,7 +1387,13 @@ impl MetaReader {
                 })
             })
             .optional()?;
-            Ok(new.into_iter().chain(old).max_by_key(|p| p.closed_at))
+            // `compact` leaves a provenance it finds no closing for in the old
+            // table, and those closings without one.
+            let blank = |p: &Provenance| p.task_id.is_none() && p.proof.is_empty() && p.account.is_empty() && p.engine_sha.is_empty();
+            Ok(match (new, old) {
+                (Some(new), Some(old)) if blank(&new) && old.closed_at >= new.closed_at => Some(old),
+                (new, old) => new.or(old),
+            })
         })
     }
 

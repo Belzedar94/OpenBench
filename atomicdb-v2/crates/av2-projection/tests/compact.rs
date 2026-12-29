@@ -194,18 +194,33 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
     c.execute("INSERT INTO db_event(id, ts, kind, key, payload) VALUES (6, ?1, 'SEEDED', ?2, '{}')", (t0 + 90_001, key(4))).unwrap();
     event(7, t0 + 90_002, serde_json::json!({"key": "k", "status": "WHITE_WIN", "closure": "TB", "source": "USER"}));
     // A provenance long after its event, and one without any.
-    event(8, t0 + 90_003, closed(5, "MATE_PV", "USER"));
-    provenance(key(5), t0 + 190_003, "MATE_PV", "USER", Some(10), "dan");
+    event(8, t0 + 90_003, closed(902, "MATE_PV", "USER"));
+    provenance(key(902), t0 + 190_003, "MATE_PV", "USER", Some(10), "dan");
     provenance(key(900), t0 + 5, "MATE_PV", "USER", Some(11), "eve");
-    // The projector goes on, position 4 closes once more.
+    // Two that do not fit: they stay as they are.
+    provenance("K".repeat(64), t0, "MATE_PV", "USER", Some(1), "eve");
+    provenance(key(901), t0, "MATE_PV", "USER", Some(1 << 40), "eve");
+    // The projector goes on, position 4 closes once more.  Position 2 too,
+    // by an uploaded proof whose check began before its first closing.
     apply(&mut live, 4..12);
+    let proof = Closure {
+        key: key(2),
+        source: "SOLVE".into(),
+        status: "WHITE_WIN".into(),
+        closure: "SOLVE".into(),
+        proof: "PROVARI".into(),
+        account: "fay".into(),
+        ..Default::default()
+    };
+    live.apply_frame(12, &[Fact::Clock(Clock { ms: t0 - 5 }), Fact::Closure(proof)]).unwrap();
+    live.commit().unwrap();
 
     let now = T0 + 200_000;
     let before = answers(&db, now);
     let rep = compact(&db, &out, &|id| Some(key(id)), 50, 1_000_000_000, |_, _| {}).unwrap();
     assert_eq!((rep.packed, rep.with_provenance, rep.compared), (6, 4, 7));
     let c = Connection::open(&out).unwrap();
-    assert_eq!((count(&c, "db_event"), count(&c, "closure_provenance"), count(&c, "closing")), (2, 2, 6 + 8));
+    assert_eq!((count(&c, "db_event"), count(&c, "closure_provenance"), count(&c, "closing")), (2, 4, 6 + 9));
     // v1's provenance takes the time of its event, a millisecond before.
     let (late, on_time) = (format!("closed_at: {}", t0 + 1), format!("closed_at: {t0}"));
     let same = |was: &[String], is: Vec<String>| {
@@ -214,14 +229,15 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
         }
     };
     same(&before, answers(&out, now));
-    assert!(before[0].contains("ann") && before[3].matches("NODE_CLOSED").count() == 3, "{before:?}");
+    assert!(before[0].contains("ann") && before[1].contains("fay") && before[21].contains("dan"), "{before:?}");
+    assert_eq!(before[3].matches("NODE_CLOSED").count(), 3);
 
     // Compacting twice changes nothing, and both go on alike.
     let twice = d.path().join("twice.sqlite");
     let rep = compact(&out, &twice, &|id| Some(key(id)), 50, 0, |_, _| {}).unwrap();
-    assert_eq!((rep.packed, count(&Connection::open(&twice).unwrap(), "closing")), (0, 14));
+    assert_eq!((rep.packed, count(&Connection::open(&twice).unwrap(), "closing")), (0, 15));
     let mut p = Projector::open(&twice, Box::new(FnResolver(|id| Some(key(id))))).unwrap();
-    apply(&mut live, 12..20);
-    apply(&mut p, 12..20);
+    apply(&mut live, 13..20);
+    apply(&mut p, 13..20);
     same(&answers(&db, now), answers(&twice, now));
 }

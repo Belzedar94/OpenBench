@@ -18,7 +18,8 @@
 
 use crate::closing::{self, By, Closing, NODE_CLOSED};
 use crate::schema;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::types::ToSqlOutput;
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
@@ -53,7 +54,7 @@ fn quoted(name: &str) -> String {
 }
 
 /// The rows between two looks at the clock.
-const STEP: i64 = 50_000;
+const STEP: u64 = 50_000;
 
 /// Keeps the writing at `per_sec` bytes a second and on the disk, not in
 /// memory: gigabytes written at once stop everything else on the server.
@@ -64,6 +65,11 @@ struct Pace {
 }
 
 impl Pace {
+    /// After the row number `n`.
+    fn row(&self, n: u64) -> Result<()> {
+        if n.is_multiple_of(STEP) { self.step() } else { Ok(()) }
+    }
+
     fn step(&self) -> Result<()> {
         if self.per_sec == 0 {
             return Ok(());
@@ -107,20 +113,18 @@ fn ddl(c: &Connection, schema: &str, kind: &str) -> rusqlite::Result<Vec<(String
     .collect()
 }
 
-/// Every row of a table, in steps when it has row numbers.
-fn copy_table(c: &Connection, name: &str, sql: &str, pace: &Pace) -> Result<u64> {
+/// Every row of a table.
+fn copy_table(c: &Connection, name: &str, pace: &Pace) -> Result<u64> {
     let t = quoted(name);
-    if sql.to_uppercase().contains("WITHOUT ROWID") {
-        return Ok(c.execute(&format!("INSERT INTO main.{t} SELECT * FROM src.{t}"), [])? as u64);
-    }
-    let mut next =
-        c.prepare(&format!("SELECT MAX(rowid) FROM (SELECT rowid FROM src.{t} WHERE rowid > ?1 ORDER BY rowid LIMIT {STEP})"))?;
-    let mut copy = c.prepare(&format!("INSERT INTO main.{t} SELECT * FROM src.{t} WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid"))?;
-    let (mut n, mut at) = (0, i64::MIN);
-    while let Some(to) = next.query_row([at], |r| r.get::<_, Option<i64>>(0))? {
-        n += copy.execute([at, to])? as u64;
-        at = to;
-        pace.step()?;
+    let mut st = c.prepare(&format!("SELECT * FROM src.{t}"))?;
+    let columns = st.column_count();
+    let mut insert = c.prepare(&format!("INSERT INTO main.{t} VALUES ({})", vec!["?"; columns].join(", ")))?;
+    let mut rows = st.query([])?;
+    let mut n = 0;
+    while let Some(r) = rows.next()? {
+        let row: Vec<ToSqlOutput> = (0..columns).map(|i| r.get_ref(i).map(ToSqlOutput::Borrowed)).collect::<rusqlite::Result<_>>()?;
+        n += insert.execute(params_from_iter(row))? as u64;
+        pace.row(n)?;
     }
     Ok(n)
 }
@@ -155,6 +159,8 @@ struct Provenances {
     kind: Vec<u32>,
     task: Vec<u32>,
     packed: Vec<bool>,
+    /// The keys of the rows that do not fit: they stay where they are.
+    other: Vec<String>,
 }
 
 /// v1 stamped the event and its provenance one after the other, some
@@ -171,15 +177,18 @@ impl Provenances {
             kind: Vec::with_capacity(most),
             task: Vec::with_capacity(most),
             packed: Vec::with_capacity(most),
+            other: Vec::new(),
         };
         let mut st = c.prepare(
             "SELECT key, closed_at, status, closure, source, task_id, proof, account, engine_sha FROM src.closure_provenance ORDER BY key",
         )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            let task: Option<i64> = r.get(5)?;
-            // What does not fit stays where it is.
-            let (Some(key), Ok(task)) = (closing::key_bytes(r.get_ref(0)?.as_str()?), u32::try_from(task.unwrap_or(0))) else { continue };
+            let (hex, task) = (r.get_ref(0)?.as_str()?, r.get::<_, Option<i64>>(5)?);
+            let (Some(key), Ok(task)) = (closing::key_bytes(hex), u32::try_from(task.unwrap_or(0))) else {
+                out.other.push(hex.to_string());
+                continue;
+            };
             let x = Closing { key, status: r.get(2)?, closure: r.get(3)?, source: r.get(4)?, mate_in: None, extra: None };
             let by = By { proof: r.get_ref(6)?.as_str()?, account: r.get_ref(7)?.as_str()?, engine_sha: r.get_ref(8)?.as_str()? };
             out.key.push(prefix(&key));
@@ -218,12 +227,10 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     let mut keep = c.prepare("INSERT INTO main.db_event SELECT * FROM src.db_event WHERE id = ?1")?;
     let mut st = c.prepare("SELECT id, ts, kind, key, source, payload FROM src.db_event ORDER BY id")?;
     let mut rows = st.query([])?;
-    let (mut kept, mut n) = (0, 0i64);
+    let (mut kept, mut n) = (0, 0);
     while let Some(r) = rows.next()? {
         n += 1;
-        if n % STEP == 0 {
-            pace.step()?;
-        }
+        pace.row(n)?;
         let (id, ts): (i64, i64) = (r.get(0)?, r.get(1)?);
         let closing = match r.get_ref(2)?.as_str()? {
             NODE_CLOSED => packable(r.get_ref(5)?.as_str()?, r.get_ref(3)?.as_str_or_null()?, r.get_ref(4)?.as_str_or_null()?),
@@ -253,6 +260,9 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     let mut left = 0;
     for (key, _) in old.key.iter().zip(&old.packed).filter(|(_, packed)| !**packed) {
         left += keep.execute([format!("{key:016x}")])? as u64;
+    }
+    for key in &old.other {
+        left += c.execute("INSERT INTO main.closure_provenance SELECT * FROM src.closure_provenance WHERE key = ?1", [key])? as u64;
     }
     progress("closure_provenance (left)", left);
     rep.tables.push(("closure_provenance".into(), left));
@@ -364,28 +374,24 @@ pub fn compact(
         c.execute_batch(sql)?;
     }
     // The kinds before the closings that name them.
-    let theirs = |name: &str| tables.iter().find(|t| t.0 == name && t.2);
-    let mut copy = |name: &str, sql: &str, rep: &mut Report| -> Result<()> {
-        let n = copy_table(&c, name, sql, &pace)?;
-        progress(name, n);
-        rep.tables.push((name.to_string(), n));
+    let theirs: Vec<&str> = tables.iter().filter(|t| t.2).map(|t| &*t.0).collect();
+    let copy = |name: &str, rep: &mut Report, progress: &mut dyn FnMut(&str, u64)| -> Result<()> {
+        if theirs.contains(&name) {
+            let n = copy_table(&c, name, &pace)?;
+            progress(name, n);
+            rep.tables.push((name.to_string(), n));
+        }
         Ok(())
     };
-    if let Some((name, sql, _)) = theirs("closing_kind") {
-        copy(name, sql, &mut rep)?;
-    }
-    for (name, sql, _) in tables.iter().filter(|t| t.2) {
-        if !matches!(&**name, "pos_key" | "db_event" | "closure_provenance" | "closing" | "closing_kind") {
-            copy(name, sql, &mut rep)?;
+    copy("closing_kind", &mut rep, &mut progress)?;
+    for name in &theirs {
+        if !matches!(*name, "pos_key" | "db_event" | "closure_provenance" | "closing" | "closing_kind") {
+            copy(name, &mut rep, &mut progress)?;
         }
     }
     copy_events(&c, &pace, &mut rep, &mut progress)?;
     // Newer than those just packed: their ids follow.
-    if let Some((name, sql, _)) = theirs("closing") {
-        let n = copy_table(&c, name, sql, &pace)?;
-        progress(name, n);
-        rep.tables.push((name.clone(), n));
-    }
+    copy("closing", &mut rep, &mut progress)?;
     // The triggers last: the rows they keep are copied, not counted again.
     for (name, sql, _) in all("index")?.into_iter().chain(all("trigger")?) {
         c.execute_batch(&sql)?;

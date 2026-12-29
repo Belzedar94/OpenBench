@@ -133,12 +133,13 @@ pub fn of_key(c: &Connection, key: &str, limit: usize) -> Result<Vec<Event>> {
         .collect()
 }
 
-/// Who closed a position last.
+/// Who closed a position last.  By the number and not the time: the check of
+/// an uploaded proof carries the time it began.
 pub fn provenance(c: &Connection, key: &str) -> Result<Option<Provenance>> {
     let Some(bytes) = key_bytes(key) else { return Ok(None) };
     c.prepare_cached(&format!(
         "SELECT c.ts, k.status, k.closure, k.proof, k.source, c.task_id, k.account, k.engine_sha
-         FROM closing c CROSS JOIN closing_kind k ON k.id = c.kind WHERE {OF_KEY} ORDER BY c.ts DESC, c.id DESC LIMIT 1"
+         FROM closing c CROSS JOIN closing_kind k ON k.id = c.kind WHERE {OF_KEY} ORDER BY c.id DESC LIMIT 1"
     ))?
     .query_row([bytes], |r| {
         Ok(Provenance {
