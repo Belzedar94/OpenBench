@@ -43,16 +43,34 @@ fn done_in(r: &QueueRow) -> Option<String> {
     (r.started > 0).then(|| ago_text(((r.waiting + r.running) * 3_600 / r.started).max(60)))
 }
 
-/// The reader's own requests, over the page's numbers.
+/// The reader's own requests, the page's title for them: when the last one is
+/// done, and under it how many there are (Max, 29-Dec-2026).
 fn own_line(r: &QueueRow) -> impl IntoView + use<> {
-    let last = match done_in(r) {
-        Some(t) => view! { " \u{b7} the last one done in about "<strong>{t}</strong> }.into_any(),
-        None => " \u{b7} none started in the last hour".into_any(),
+    let count = format!("{} waiting, {} running", thousands(r.waiting), thousands(r.running));
+    let (big, small, title) = match done_in(r) {
+        Some(t) => (
+            format!("Done in about {t}"),
+            format!("Your requests: {count}"),
+            "Your last request, if workers keep starting them as in the last hour",
+        ),
+        None => (format!("{} waiting", thousands(r.waiting)), "Your requests: none started in the last hour".to_string(), ""),
     };
     view! {
-        <p class="queue-mine" title="If workers keep starting your requests as in the last hour">
-            "Your requests: "<strong>{thousands(r.waiting)}</strong>" waiting \u{b7} "<strong>{thousands(r.running)}</strong>" running"{last}
-        </p>
+        <p class="queue-mine" title=title><strong>{big}</strong>{small}</p>
+    }
+}
+
+/// The queue's own numbers, in one small line over the bar.
+fn numbers(q: &QueueView) -> impl IntoView + use<> {
+    let looked = (q.looked_mates > 0).then(|| {
+        view! {
+            <span title="After a search with Black to move, the worker gives every other reply 10k nodes. Each mate found is a reply that nobody has to request">{format!("{} quick mates today", thousands(q.looked_mates))}</span>
+        }
+    });
+    view! {
+        <span title="Engine nodes in every search finished in the last hour, requested or automatic">{format!("{} nodes searched", human(q.fleet_nodes_last_hour))}</span>
+        {looked}
+        {q.pace.as_ref().map(|p| view! { <span>{pace_text(p)}</span> })}
     }
 }
 
@@ -78,11 +96,7 @@ fn hour_bar(rows: &[QueueRow], own: Option<&str>) -> AnyView {
             }
         })
         .collect_view();
-    view! {
-        <p class="dim queue-bar-title">"Who the workers searched for in the last hour"</p>
-        <div class="queue-bar">{parts}</div>
-    }
-    .into_any()
+    view! { <div class="queue-bar">{parts}</div> }.into_any()
 }
 
 /// One account: what matters in the row, the rest when it is opened.
@@ -143,20 +157,16 @@ pub fn render(q: QueueView, user: Option<&User>, viewer: BacklogViewer, query: s
         } else {
             ().into_any()
         };
-        let pace = q.pace.as_ref().map(pace_line);
-        let looked = (q.looked_mates > 0).then(|| view! {
-            " \u{b7} "<span title="After a search with Black to move, the worker gives every other reply 10k nodes. Each mate found is a reply that nobody has to request"><strong>{thousands(q.looked_mates)}</strong>" quick mates today"</span>
-        });
+        let bar_title = q.rows.iter().any(|r| r.served > 0).then_some("Who the workers searched for in the last hour");
         view! {
             <h2 style="margin-top:0">"Queue "
                 <a href="/atomicdb/docs/queue/" title="How the queue works" aria-label="How the queue works" style="font-size:.8em;text-decoration:none">"\u{24d8}"</a>" "
                 <a href="/atomicdb/workers/" style="font-size:.8rem;font-weight:400" title="Every active worker, what it is searching and who asked for it">"workers"</a>
             </h2>
             {own.map(own_line)}
-            <p class="queue-counts"><span title="Engine nodes in every search finished in the last hour, requested or automatic"><strong>{human(q.fleet_nodes_last_hour)}</strong>" nodes searched in the last hour"</span>{looked}</p>
-            {pace}
-            {writes}
+            <div class="dim queue-bar-title"><span>{bar_title}</span>{numbers(&q)}</div>
             {hour_bar(&q.rows, user.as_ref().map(|u| u.username.as_str()))}
+            {writes}
             {table}
             {super::backlog::view(&q.backlog, user.as_ref(), &viewer, &query)}
         }
@@ -173,10 +183,6 @@ pub fn pace_text(p: &QueuePace) -> String {
         return format!("Nothing is waiting \u{b7} {started}");
     }
     format!("{} request{} waiting \u{b7} {started}", thousands(p.waiting), if p.waiting == 1 { "" } else { "s" },)
-}
-
-fn pace_line(p: &QueuePace) -> impl IntoView + use<> {
-    view! { <p class="dim queue-pace">{pace_text(p)}</p> }
 }
 
 #[cfg(test)]
@@ -221,7 +227,10 @@ mod tests {
         let bob = User { id: 1, username: "bob".into(), is_staff: false, approver: false };
         let page = |user: Option<&User>| render(q.clone(), user, Default::default(), Default::default()).body;
         let (own, other) = (page(Some(&bob)), page(None));
-        assert!(own.contains("Your requests: ") && own.contains("<strong>2\u{a0}hours</strong>"), "{own}");
+        assert!(
+            own.contains("<strong>Done in about 2\u{a0}hours</strong>") && own.contains("Your requests: 194 waiting, 6 running"),
+            "{own}"
+        );
         assert!(!other.contains("Your requests"), "{other}");
         assert!(own.contains("title=\"ana: 920 nodes, 92.0%\"") && own.contains("class=\"own\""), "{own}");
         assert!(!other.contains("class=\"own\""), "{other}");

@@ -831,14 +831,26 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 
 /* The queue by account (Max, 29-Dec-2026): what is mine, one bar of the last
    hour in shades of one colour, and four columns; the rest opens in the row. */
-.queue-mine {
-  margin: 0 0 .5rem;
-  color: var(--ink);
-  font-size: 1.15rem;
+.queue-mine { margin: 0 0 1.6rem; color: var(--ink-muted); }
+
+.queue-mine strong {
+  display: block;
+  margin-bottom: .2rem;
+  color: var(--ink-strong);
+  font-size: 2.5rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 
-.queue-mine strong { color: var(--ink-strong); }
-.queue-bar-title { margin: 1.4rem 0 .45rem; font-size: .85rem; }
+.queue-bar-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem 1.1rem;
+  margin: 0 0 .45rem;
+  font-size: .85rem;
+}
+
+.queue-bar-title > :first-child { margin-right: auto; }
 
 .queue-bar {
   display: flex;
