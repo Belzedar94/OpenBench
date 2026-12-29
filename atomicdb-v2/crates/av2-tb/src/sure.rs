@@ -2,7 +2,8 @@
 //! for sure (Max, 29-Dec-2026).
 //!
 //! An ending is its men and the files of its pawns.  A capture takes at least
-//! two men, so from 7 men it lands in the Syzygy tables of 5; a pawn move
+//! two men, so from 7 men it lands in the Syzygy tables of 5, and from 8 in
+//! those of 6, where a table that is not there counts as unknown; a pawn move
 //! stays in the ending, nearer to the end; a promotion leaves for an ending
 //! that nobody has.  What a promotion leads to is looked at for a few plies,
 //! and a position that stays unknown counts as [`Sure::unknown`] says: `false`
@@ -24,6 +25,7 @@ const ILLEGAL: u8 = 255;
 /// Black to move has a capture or a pawn move that does not lose for sure.
 const NEVER: u8 = 254;
 const LONGEST: usize = 250;
+/// Syzygy has every ending of so many men, and its tables are all here.
 pub(crate) const SYZYGY_MEN: usize = 5;
 
 /// The results of the Syzygy probes of a slice: they repeat a lot.
@@ -131,6 +133,11 @@ impl Sure {
 
     fn n(&self) -> usize {
         self.whole.len() + self.pawns.len()
+    }
+
+    /// The men of the Syzygy endings that a capture leads to.
+    fn syzygy(&self) -> usize {
+        if self.n() > SYZYGY_MEN + 2 { SYZYGY_MEN + 1 } else { SYZYGY_MEN }
     }
 
     /// Position `i` of slice `s`: the side to move over 6 bits a man.
@@ -257,7 +264,7 @@ impl Sure {
         if board.occupied().count() == 2 {
             return Some(false);
         }
-        if board.occupied().count() <= SYZYGY_MEN {
+        if board.occupied().count() <= self.syzygy() {
             let wdl = tb.tables.as_ref()?.probe_wdl_after_zeroing(q).map(i32::from).ok()?;
             return Some(wdl == if q.turn() == Color::Black { -2 } else { 2 });
         }
@@ -310,7 +317,7 @@ impl Sure {
         if p.n == 2 {
             return false;
         }
-        if p.n > SYZYGY_MEN {
+        if p.n > self.syzygy() {
             return self.unknown;
         }
         let key =
@@ -322,8 +329,11 @@ impl Sure {
         }
         let pos = p.shakmaty().unwrap_or_else(|| panic!("shakmaty refuses {p:?}"));
         let t = tb.tables.as_ref().expect("the Syzygy tables");
-        let wdl = t.probe_wdl_after_zeroing(&pos).map(i32::from).unwrap_or_else(|e| panic!("{p:?}: {e}"));
-        let v = wdl == if p.black { -2 } else { 2 };
+        let v = match t.probe_wdl_after_zeroing(&pos).map(i32::from) {
+            Ok(wdl) => wdl == if p.black { -2 } else { 2 },
+            Err(_) if p.n > SYZYGY_MEN => self.unknown,
+            Err(e) => panic!("{p:?}: {e}"),
+        };
         seen.borrow_mut()[slot] = (key, v);
         v
     }

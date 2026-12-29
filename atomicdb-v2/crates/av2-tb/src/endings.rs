@@ -5,8 +5,9 @@
 //! An ending is finished when both of its files are there: `.sure`, the
 //! positions White wins for sure, and `.could`, those White wins if every
 //! promotion to an ending that nobody has goes White's way.  A third file,
-//! `.share`, holds the part of the positions that White wins (`av2-sure
-//! --shares DIR` writes it), so that the list reads no table.
+//! `.share`, holds the part of the positions that White wins, and a position
+//! to begin with (`av2-sure --shares DIR` writes it), so that the list reads
+//! no table.
 
 use crate::Tablebases;
 use crate::dtm::{Man, P, Pos};
@@ -52,6 +53,8 @@ pub struct Ending {
     sure: Sure,
     could: Sure,
     share: OnceLock<f64>,
+    /// The position to begin with, from its file.
+    start: Option<String>,
 }
 
 /// A position, and for each of its men (by its square, a1 = 0) the answer
@@ -74,8 +77,9 @@ pub struct Move {
     pub fen: String,
 }
 
-/// Positions looked at for the share of an ending.
+/// Positions looked at for the share of an ending, and for its start.
 const SAMPLE: usize = 1 << 18;
+const STARTS: usize = 1500;
 
 /// Numbers that look random and are the same every time.
 fn numbers(seed: u64) -> impl FnMut() -> u64 {
@@ -116,6 +120,11 @@ impl Ending {
     }
 }
 
+/// An environment variable that says something.
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|d| !d.trim().is_empty())
+}
+
 /// The finished endings of a directory.
 #[derive(Default)]
 pub struct Endings {
@@ -131,11 +140,13 @@ impl Endings {
     /// read, none.  `AV2_ENDGAMES_SYZYGY` names the Syzygy tables of up to 5
     /// men, `;` between two directories.
     pub fn from_env() -> Option<Endings> {
-        let var = |name: &str| std::env::var(name).ok().filter(|d| !d.trim().is_empty());
         let dir = var("AV2_ENDGAMES_DIR")?;
-        let mut all = Endings::open(dir.trim().as_ref()).map_err(|e| eprintln!("endings: {dir}: {e}")).ok()?;
-        all.tables = var("AV2_ENDGAMES_SYZYGY").map(|p| Tablebases::open_list(&p)).filter(Tablebases::is_open);
-        Some(all)
+        Endings::with_syzygy(dir.trim().as_ref()).map_err(|e| eprintln!("endings: {dir}: {e}")).ok()
+    }
+
+    fn with_syzygy(dir: &Path) -> std::io::Result<Endings> {
+        let tables = var("AV2_ENDGAMES_SYZYGY").map(|p| Tablebases::open_list(&p)).filter(Tablebases::is_open);
+        Ok(Endings { tables, ..Endings::open(dir)? })
     }
 
     pub fn open(dir: &Path) -> std::io::Result<Endings> {
@@ -149,13 +160,15 @@ impl Endings {
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
             let (name, files) = stem.split_once('_').unwrap_or((stem, ""));
             let files = files.replace('-', "/");
-            let known = std::fs::read_to_string(path.with_extension("share")).ok().and_then(|s| s.trim().parse::<f64>().ok());
+            let kept = std::fs::read_to_string(path.with_extension("share")).unwrap_or_default();
+            let known = kept.lines().next().and_then(|s| s.trim().parse::<f64>().ok());
             list.push(Ending {
                 sure: Sure::open(name, &files, &sure)?,
                 could: Sure::open(name, &files, &path)?,
                 name: name.to_string(),
                 files,
                 share: known.map_or_else(OnceLock::new, OnceLock::from),
+                start: kept.lines().nth(1).map(String::from),
             });
         }
         list.sort_by(|a, b| (&a.name, &a.files).cmp(&(&b.name, &b.files)));
@@ -166,12 +179,15 @@ impl Endings {
     /// Write the `.share` file of every ending of `dir` without one.
     pub fn write_shares(dir: &Path) -> std::io::Result<usize> {
         let mut n = 0;
-        for e in Endings::open(dir)?.list {
+        let all = Endings::with_syzygy(dir)?;
+        for e in &all.list {
             let path = dir.join(e.slug()).with_extension("share");
-            if !path.exists() {
+            if e.start.is_none() {
                 // From one end to the other first: the sample jumps about.
-                std::io::copy(&mut std::fs::File::open(path.with_extension("sure"))?, &mut std::io::sink())?;
-                std::fs::write(&path, format!("{:.4}\n", e.share()))?;
+                for table in ["sure", "could"] {
+                    std::io::copy(&mut std::fs::File::open(path.with_extension(table))?, &mut std::io::sink())?;
+                }
+                std::fs::write(&path, format!("{:.4}\n{}\n", e.share(), all.best_of(e, STARTS).unwrap_or_default()))?;
                 n += 1;
             }
         }
@@ -195,11 +211,11 @@ impl Endings {
         if !p.legal() {
             return Say::Illegal;
         }
-        if p.n <= SYZYGY_MEN
+        if p.n <= SYZYGY_MEN + 1
             && let Some(tables) = self.tables.as_ref().and_then(|t| t.tables.as_ref())
+            && let Some(w) = p.shakmaty().and_then(|q| tables.probe_wdl_after_zeroing(&q).ok()).map(i32::from)
         {
-            let wdl = p.shakmaty().and_then(|q| tables.probe_wdl_after_zeroing(&q).ok()).map(i32::from);
-            return wdl.map_or(Say::NoTable, |w| if w == if p.black { -2 } else { 2 } { Say::Wins } else { Say::No });
+            return if w == if p.black { -2 } else { 2 } { Say::Wins } else { Say::No };
         }
         let Some((e, q)) = self.ending(p).and_then(|e| Some((e, e.sure.fit(p)?))) else { return Say::NoTable };
         match (e.sure.has(&q), e.could.has(&q)) {
@@ -316,14 +332,21 @@ impl Endings {
         Some(look)
     }
 
-    /// A position of an ending to begin with, White to move and winning:
-    /// among a few, the one whose men have the most squares of both kinds.
-    /// Where White wins (almost) nothing, any position.
-    pub fn example(&self, e: &Ending, seed: u64) -> Option<String> {
-        let mut next = numbers(seed.wrapping_add(2));
-        let mut best: Option<(usize, u64)> = None;
+    /// A position of an ending to begin with: the one of its file, or the
+    /// best of a few.
+    pub fn example(&self, e: &Ending) -> Option<String> {
+        e.start.clone().or_else(|| self.best_of(e, 4))
+    }
+
+    /// Of `n` positions with White to move and winning, the one that shows
+    /// the most: moves of both kinds, and men for which some squares, but not
+    /// most, change the result.  Where White wins (almost) nothing, any
+    /// position.
+    fn best_of(&self, e: &Ending, n: usize) -> Option<String> {
+        let mut next = numbers(2);
+        let mut best: Option<(i32, String)> = None;
         let (mut found, mut any) = (0, None);
-        for _ in 0..4096 {
+        for _ in 0..4096.max(16 * n) {
             let i = next();
             let p = e.sure.nth(i);
             if p.black || !p.legal() || p.in_check(false) {
@@ -333,17 +356,21 @@ impl Endings {
             if !e.sure.has(&p) {
                 continue;
             }
-            let count = |s: &str, c: char| s.chars().filter(|x| *x == c).count();
-            let both = self.around(&p).men.iter().map(|(_, s)| count(s, 'w').min(count(s, 'n'))).sum::<usize>();
-            if best.is_none_or(|b| both > b.0) {
-                best = Some((both, i));
+            let Some((fen, look)) = e.sure.fen(i).and_then(|f| Some((f.clone(), self.look(&f)?))) else { continue };
+            let moves = |say: Say| look.play.iter().filter(|m| m.say == say).count().min(3) as i32;
+            let count = |s: &str, c: char| s.chars().filter(|x| *x == c).count() as i32;
+            let some: i32 =
+                look.men.iter().map(|(_, s)| if count(s, 'n') > 24 { 0 } else { count(s, 'n').min(4) - count(s, '?').min(4) }).sum();
+            let score = 3 * moves(Say::Wins).min(moves(Say::No)) + some;
+            if best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, fen));
             }
             found += 1;
-            if found == 4 {
+            if found == n {
                 break;
             }
         }
-        e.sure.fen(best.map(|b| b.1).or(any)?)
+        best.map(|b| b.1).or_else(|| e.sure.fen(any?))
     }
 }
 
@@ -416,11 +443,10 @@ mod tests {
         assert_eq!(takes.say, Say::Wins, "{}", takes.fen);
         assert_eq!(all.look(&takes.fen).unwrap(), Look { now: Say::Wins, men: vec![], play: vec![] });
 
-        let first = all.example(e, 0).unwrap();
+        let first = all.example(e).unwrap();
         assert_eq!(all.look(&first).unwrap().now, Say::Wins, "{first}");
-        assert_eq!(all.example(e, 0).unwrap(), first, "the same every time");
-        assert_ne!(all.example(e, 1).unwrap(), first);
-        let drawn = all.example(all.by_slug("KNvK_-").unwrap(), 0).unwrap();
+        assert_eq!(all.example(e).unwrap(), first, "the same every time");
+        let drawn = all.example(all.by_slug("KNvK_-").unwrap()).unwrap();
         assert_eq!(all.look(&drawn).unwrap().now, Say::No, "{drawn}");
         drop(all);
         std::fs::remove_dir_all(&dir).unwrap();

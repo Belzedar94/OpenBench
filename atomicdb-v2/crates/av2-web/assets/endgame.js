@@ -1,8 +1,32 @@
-// The big board of a solved ending (Max, 29-Dec-2026).  A man that is picked
-// up shows on every square whether White wins with it there; let go of it and
-// it stays.  Under "Play" it is a game: the same for the legal moves of the
-// side to move.  `endgames/look/` answers for all the men of a position at
-// once, so picking one up asks nothing.
+// The pages of the solved endings (Max, 29-Dec-2026).  In the list the board
+// has the pawns of the ending under the pointer.
+(function () {
+  "use strict";
+  const list = document.getElementById("endgames");
+  if (!list) return;
+  const board = list.querySelector(".eg-board");
+  const show = (e) => {
+    const a = e.target.closest && e.target.closest("[data-pawns]");
+    if (!a || board.dataset.pawns === a.dataset.pawns) return;
+    board.dataset.pawns = a.dataset.pawns;
+    for (const c of board.children) c.replaceChildren();
+    a.dataset.pawns.split("/").forEach((files, black) => {
+      for (const f of files) {
+        const img = document.createElement("img");
+        img.src = "/static/atomicdb/pieces/" + (black ? "bP" : "wP") + ".svg";
+        img.alt = "";
+        board.children[(black ? 8 : 48) + "abcdefgh".indexOf(f)].append(img);
+      }
+    });
+  };
+  list.addEventListener("pointerover", show);
+  list.addEventListener("focusin", show);
+})();
+
+// The big board of an ending.  A man that is picked up shows with dots where
+// the result is another than now; let go of it and it stays.  Under "Play" it
+// is a game: a dot on every legal move of the man.  `endgames/look/` answers
+// for all the men of a position at once, so picking one up asks nothing.
 (function () {
   "use strict";
   const host = document.getElementById("endgame");
@@ -14,14 +38,14 @@
   const modes = [...host.querySelectorAll("[data-mode]")];
   const back = document.getElementById("endgame-back");
   const words = { w: "White wins", n: "White does not win", "?": "Not known yet", ".": "Not a legal position", "-": "No table for this ending yet" };
-  const paint = { w: "eg-w", n: "eg-n", "?": "eg-u", "": "eg-x" };
+  const paint = { w: " eg-w", n: " eg-n", "?": " eg-u" };
   // `men`: square (a1 = 0) to letter; `look`: the last answer; `picked`: the
   // square of the man in the hand; `asked`: only the last question counts;
   // `last`: the last position with an answer, where a failed question goes
   // back; `rest`: the FEN after the side to move; `played`: the positions
   // before each move.
   const NOWHERE = "- - 0 1";
-  let men = new Map(), turn = "w", rest = NOWHERE, look = null, last = null, picked = null, held = null, asked = 0, seed = 0;
+  let men = new Map(), turn = "w", rest = NOWHERE, look = null, last = null, picked = null, held = null, over = null, asked = 0;
   let play = false, played = [];
 
   const cells = Array.from({ length: 64 }, (_, i) => {
@@ -75,8 +99,9 @@
 
   function draw() {
     for (const [at, c] of cell) {
-      const man = men.get(at), a = picked != null ? answer(picked, at) : "";
-      c.className = c.className.split(" ")[0] + (picked != null && at !== picked ? " " + paint[a] : "") + (at === picked ? " eg-from" : "") + (movable(at) ? " eg-goes" : "");
+      const man = men.get(at), a = picked != null && at !== picked ? answer(picked, at) : "";
+      const dot = a && (play || a !== look.now) ? paint[a] + (man ? " eg-takes" : "") : "";
+      c.className = c.className.split(" ")[0] + dot + (at === picked ? " eg-from" : "") + (movable(at) ? " eg-goes" : "");
       if ((c.dataset.man || "") === (man || "")) continue;
       c.dataset.man = man || "";
       c.replaceChildren();
@@ -87,12 +112,17 @@
       img.draggable = false;
       c.append(img);
     }
-    say.textContent = look ? words[look.now] : "\u00a0";
-    say.dataset.say = look ? look.now : "";
+    tell();
     field.value = fen();
     turns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.turn === turn)));
     modes.forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.mode === "play") === play)));
     back.hidden = !played.length;
+  }
+
+  // The result now, or where the man in the hand is held over.
+  function tell() {
+    const there = picked != null && over != null && over !== picked ? answer(picked, over) : "";
+    say.textContent = look ? words[there || look.now] : "\u00a0";
   }
 
   async function ask(query) {
@@ -161,7 +191,11 @@
     held.img.classList.add("eg-held");
     draw();
   });
-  board.addEventListener("pointermove", lift);
+  board.addEventListener("pointermove", (e) => {
+    lift(e);
+    if (picked != null && over !== (over = under(e))) tell();
+  });
+  board.addEventListener("pointerleave", () => { over = null; tell(); });
   board.addEventListener("pointerup", (e) => {
     if (!held) return;
     const { from, again } = held;
@@ -183,6 +217,5 @@
   }));
   modes.forEach((b) => b.addEventListener("click", () => { play = b.dataset.mode === "play"; picked = null; draw(); }));
   back.addEventListener("click", () => { picked = null; ask({ fen: played.pop() }); });
-  document.getElementById("endgame-other").addEventListener("click", () => { picked = null; played = []; ask({ ending: host.dataset.ending, n: ++seed }); });
   if (host.dataset.fen) { read(host.dataset.fen); draw(); ask({ fen: host.dataset.fen }); }
 })();

@@ -1,9 +1,9 @@
 //! `endgames/`: the finished tables of endings (Max, 29-Dec-2026).  The list
-//! has a small board for each, only its pawns on it, and a line for how much of
-//! it White wins; an ending has a big board on which every man can stand
-//! anywhere (`endgame.js`, which asks `endgames/look/`).
+//! has one board, with the pawns of the ending under the pointer
+//! (`endgame.js`); an ending has a big board on which every man can stand
+//! anywhere, or a game goes on (the same script, which asks `endgames/look/`).
 
-use super::{Page, milestones::mini_board};
+use super::Page;
 use crate::pages::shell::Meta;
 use av2_tb::endings::{Ending, Endings, Look};
 use leptos::prelude::*;
@@ -39,18 +39,21 @@ fn files(files: &str) -> String {
     if black.is_empty() { spaced(white) } else { format!("{} against {}", spaced(white), spaced(black)) }
 }
 
-/// `agh/b` as "a g h - b", under a small board (Max, 29-Dec-2026).
+/// `agh/b` as "a g h - b", in the list (Max, 29-Dec-2026).
 fn files_short(of: &str) -> String {
     files(of).replace(" against ", " \u{2013} ")
 }
 
-/// Only the pawns, each where it begins.
-fn pawns_fen(e: &Ending) -> String {
-    let row = |black: bool| {
-        let on: Vec<u8> = e.pawns().filter(|p| p.0 == black).map(|p| p.1).collect();
-        (0..8).map(|f| if on.contains(&f) { if black { 'p' } else { 'P' } } else { '1' }).collect::<String>()
-    };
-    format!("8/{}/8/8/8/8/{}/8", row(true), row(false))
+/// A board with only the pawns, each where it begins.
+fn pawns(e: &Ending) -> impl IntoView + use<> {
+    let on: Vec<(bool, u8)> = e.pawns().collect();
+    (0..64u8)
+        .map(|i| {
+            let man = [(true, 1, "bP"), (false, 6, "wP")].into_iter().find(|m| i / 8 == m.1 && on.contains(&(m.0, i % 8)));
+            let img = man.map(|m| view! { <img src=format!("/static/atomicdb/pieces/{}.svg", m.2) alt=""/> });
+            view! { <span class=if (i + i / 8) % 2 == 1 { "d" } else { "l" }>{img}</span> }
+        })
+        .collect_view()
 }
 
 /// 100 only when White wins them all.
@@ -58,78 +61,77 @@ fn percent(e: &Ending) -> u32 {
     (e.share() * 100.0).floor() as u32
 }
 
+const ABOUT: &str = "Solved atomic chess endings: how many positions of each White wins, and a board to try them on.";
+
 pub fn list(all: Option<&Endings>) -> Page {
     let mut names: Vec<&str> = all.map(|a| a.list.iter().map(|e| e.name.as_str()).collect()).unwrap_or_default();
     names.dedup();
     let mut groups: Vec<(&str, Vec<&Ending>)> =
         names.into_iter().map(|n| (n, all.map(|a| a.list.iter().filter(|e| e.name == n).collect()).unwrap_or_default())).collect();
     groups.sort_by_key(|g| std::cmp::Reverse(g.1.len()));
+    groups.iter_mut().for_each(|g| g.1.sort_by(|a, b| b.share().total_cmp(&a.share())));
+    let first = groups.first().and_then(|g| g.1.first().copied());
     let groups = groups
         .into_iter()
-        .map(|(name, mut of)| {
-            of.sort_by(|a, b| b.share().total_cmp(&a.share()));
-            let tiles = of
+        .map(|(name, of)| {
+            let rows = of
                 .into_iter()
                 .map(|e| {
                     view! {
-                        <li><a class="eg-tile" href=format!("/atomicdb/endgames/{}/", e.slug()) title=files(&e.files)>
-                            <span class="eg-small">{mini_board(&pawns_fen(e))}</span>
-                            <span class="eg-share"><i style=format!("width:{}%", percent(e))></i></span>
-                            <span class="eg-what"><span>{files_short(&e.files)}</span><b>{format!("{}%", percent(e))}</b></span>
+                        <li><a href=format!("/atomicdb/endgames/{}/", e.slug()) data-pawns=e.files.clone() title=files(&e.files)>
+                            <span>{files_short(&e.files)}</span><span>{format!("{}%", percent(e))}</span>
                         </a></li>
                     }
                 })
                 .collect_view();
-            view! { <h2>{title(name)}</h2><ul class="eg-list">{tiles}</ul> }
+            view! { <h2>{title(name)}</h2><ul class="eg-list">{rows}</ul> }
         })
         .collect_view();
-    let none = all.is_none_or(|a| a.list.is_empty());
-    let body = view! {
-        <h1>"Endgames"</h1>
-        <p class="dim">{if none { "No table is finished yet." } else { "Solved endings, by the files of their pawns, and how many of their positions White wins." }}</p>
-        {groups}
+    let Some(first) = first else {
+        return page("Endgames", ABOUT, view! { <h1>"Endgames"</h1><p class="dim">"No table is finished yet."</p> }.to_html(), vec![]);
     };
-    page(
-        "Endgames",
-        "Solved atomic chess endings: how many positions of each White wins, and a board to try them on.",
-        body.to_html(),
-        vec![],
-    )
+    let body = view! {
+        <div class="eg eg-all" id="endgames">
+            <div class="eg-still"><div class="eg-board" aria-hidden="true">{pawns(first)}</div></div>
+            <div>
+                <h1>"Endgames"</h1>
+                <p class="dim">"Solved endings by the files of their pawns, and how many of the positions White wins."</p>
+                {groups}
+            </div>
+        </div>
+    };
+    page("Endgames", ABOUT, body.to_html(), vec!["endgame.js"])
 }
 
 /// The big board of one ending.
 pub fn one(all: &Endings, e: &Ending) -> Page {
-    let (name, slug) = (title(&e.name), e.slug());
+    let name = title(&e.name);
     let body = view! {
-        <p class="eg-back"><a href="/atomicdb/endgames/">"Endgames"</a></p>
-        <h1>{format!("{name}, {}", files(&e.files))}</h1>
-        <div class="eg" id="endgame" data-ending=slug data-fen=all.example(e, 0).unwrap_or_default()>
-            <div class="eg-board" role="application" aria-label="Board: drag the men"></div>
-            <div class="eg-side">
-                <p class="eg-say" role="status">"\u{a0}"</p>
-                <div class="moves-tabs" role="group" aria-label="What the men do">
-                    <button type="button" data-mode="put" aria-pressed="true">"Put anywhere"</button>
-                    <button type="button" data-mode="play" aria-pressed="false">"Play"</button>
-                </div>
-                <div class="moves-tabs" role="group" aria-label="Side to move">
-                    <button type="button" data-turn="w" aria-pressed="true">"White to move"</button>
-                    <button type="button" data-turn="b" aria-pressed="false">"Black to move"</button>
-                </div>
-                <p class="cq-key">
-                    <span><i class="eg-w"></i>"White wins"</span>
-                    <span><i class="eg-n"></i>"White does not win"</span>
-                    <span><i class="eg-u"></i>"not known yet"</span>
-                </p>
-                <p class="dim">{format!("White wins {}% of the positions of this ending.", percent(e))}</p>
-                <form class="fenbox" method="post" action="/atomicdb/fen/">
-                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
-                    <input name="fen" aria-label="FEN of the position on the board" spellcheck="false" autocomplete="off" readonly/>
-                    <button class="reqbtn">"Analyze"</button>
-                </form>
-                <p class="eg-more">
-                    <button type="button" class="reqbtn ghost" id="endgame-other">"Another position"</button>
+        <div class="eg-head"><a href="/atomicdb/endgames/">"Endgames"</a><h1>{format!("{name}, {}", files(&e.files))}</h1></div>
+        <div class="eg" id="endgame" data-fen=all.example(e).unwrap_or_default()>
+            <div>
+                <div class="eg-board" role="application" aria-label="Board: drag the men"></div>
+                <p class="eg-under">
+                    <input name="fen" form="endgame-go" aria-label="FEN of the position on the board" spellcheck="false" autocomplete="off" readonly/>
                     <button type="button" class="reqbtn ghost" id="endgame-back" hidden>"Take back"</button>
                 </p>
+            </div>
+            <div class="eg-side">
+                <p class="eg-say" role="status">"\u{a0}"</p>
+                <div class="eg-how">
+                    <div class="moves-tabs" role="group" aria-label="What the men do">
+                        <button type="button" data-mode="put" aria-pressed="true">"Put anywhere"</button>
+                        <button type="button" data-mode="play" aria-pressed="false">"Play"</button>
+                    </div>
+                    <div class="moves-tabs" role="group" aria-label="Side to move">
+                        <button type="button" data-turn="w" aria-pressed="true">"White to move"</button>
+                        <button type="button" data-turn="b" aria-pressed="false">"Black to move"</button>
+                    </div>
+                </div>
+                <form method="post" action="/atomicdb/fen/" id="endgame-go">
+                    <input type="hidden" name="csrfmiddlewaretoken" value=""/>
+                    <button class="reqbtn">"Analyze"</button>
+                </form>
             </div>
         </div>
         <noscript><p>"The board needs JavaScript."</p></noscript>
@@ -175,6 +177,6 @@ mod tests {
     #[test]
     fn without_tables_the_page_says_so() {
         let html = list(None).body;
-        assert!(html.contains("No table is finished yet.") && !html.contains("eg-tile"), "{html}");
+        assert!(html.contains("No table is finished yet.") && !html.contains("eg-list"), "{html}");
     }
 }

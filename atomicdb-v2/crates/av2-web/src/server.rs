@@ -1183,16 +1183,11 @@ async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: Head
     serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![ending.map(|Path(e)| e).unwrap_or_default()]))
 }
 
-/// What the tables say of `?fen=`, or of position `?n=` of `?ending=`.
+/// What the tables say of `?fen=`.
 async fn endgames_look(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
     let look = || {
-        let all = s.site.endings()?;
-        let fen = match q.get("ending") {
-            Some(e) => all.example(all.by_slug(e)?, q.get("n").and_then(|n| n.parse().ok()).unwrap_or(0))?,
-            None => q.get("fen")?.clone(),
-        };
-        let look = all.look(&fen)?;
-        Some(pages::endgames::look_json(&fen, &look))
+        let fen = q.get("fen")?;
+        Some(pages::endgames::look_json(fen, &s.site.endings()?.look(fen)?))
     };
     match look() {
         Some(v) => json_response(StatusCode::OK, v),
