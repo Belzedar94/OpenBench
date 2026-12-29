@@ -3082,6 +3082,13 @@ pub(crate) mod tests {
         assert!(page.body.contains("<strong>1,000</strong>") && page.body.contains("<strong>250</strong>"), "{}", page.body);
         assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
         assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
+        // The big board: its position and moves for home-board.js, and a link
+        // for a browser without scripts.
+        assert_eq!(page.scripts, ["home-board.js"]);
+        if let Some(at) = page.body.find("class=\"home-best\"") {
+            let tag = &page.body[at..at + page.body[at..].find('>').unwrap()];
+            assert!(tag.contains("data-fen=\"") && tag.contains("data-play=\"") && tag.contains("href=\"/atomicdb/explore/"), "{tag}");
+        }
         // The census and the reach walk.
         let census = measure_census(&reader);
         assert_eq!((census.total, census.closed, census.campaigns.get(&3).copied()), (21, 1, Some((1, 1, 0))));

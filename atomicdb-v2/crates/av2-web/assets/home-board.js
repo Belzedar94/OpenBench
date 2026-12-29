@@ -1,0 +1,219 @@
+// The big board of the home page is one to play on (Max, 29-Dec-2026): after
+// a move its replies stand next to the board with their evals, in the place
+// of the other openings, until the reader closes them.  The data is the
+// map's (`map/line/?play=`), so the tree is read only when somebody plays.
+// Without this script the board is the picture with a link that it was.
+(function () {
+  "use strict";
+  const pictures = [...document.querySelectorAll(".home-best")];
+  const panel = document.querySelector(".home-moves");
+  const others = document.querySelector(".home-others");
+  const steps = document.querySelector(".home-steps");
+  if (!pictures.length || !panel || !steps) return;
+  const root = document.documentElement;
+  const analyze = document.querySelector(".home-analyze");
+  const today = document.querySelector(".home-today");
+  const split = (play) => (play ? play.split(",") : []);
+  const views = new Map();
+  const start = analyze && analyze.getAttribute("href");
+  // `play`: the moves of the board's position; `longest`: as far as the
+  // reader went, for the forward button; `view`: its data, once here.
+  let ground = null, play = [], longest = [], view = null, shown = "";
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const evalText = (n) => {
+    if (n.won) return n.won === "draw" ? "Draw" : (n.won === "white" ? "White" : "Black") + " wins" + (n.mate ? " M" + n.mate : "");
+    return n.cp == null ? "" : (n.cp > 0 ? "+" : n.cp < 0 ? "\u2212" : "") + (Math.abs(n.cp) / 100).toFixed(2);
+  };
+  // From White's side, to put the best move of the player first.
+  const worth = (n) => (n.won === "white" ? 1e6 - (n.mate || 999) : n.won === "black" ? -1e6 + (n.mate || 999) : n.won ? 0 : n.cp);
+  const query = () => (play.length ? "?play=" + play.join(",") : "");
+  const page = (key) => "/atomicdb/explore/" + key + "/" + query();
+  const black = (fen) => fen.split(" ")[1] === "b";
+  const legal = (v) => (v.kids || []).map((k) => k.uci).concat(v.more || []);
+
+  function dests(v) {
+    const out = new Map();
+    for (const m of legal(v)) {
+      const from = m.slice(0, 2), to = m.slice(2, 4);
+      if (!out.has(from)) out.set(from, []);
+      if (!out.get(from).includes(to)) out.get(from).push(to);
+    }
+    return out;
+  }
+
+  function arrow(uci) {
+    ground.setAutoShapes(uci ? [{ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush: "home" }] : []);
+  }
+
+  function board(v) {
+    const side = black(v.fen) ? "black" : "white";
+    ground.set({ fen: v.fen, turnColor: side, lastMove: undefined, movable: { color: side, dests: dests(v) } });
+    ground.cancelMove();
+    arrow("");
+  }
+
+  // The moves of `v`, next to the board.
+  function list(v, line) {
+    const head = el("h2");
+    if (v.name) head.append(el("strong", "", v.name), " ");
+    if (!line.length) head.append("Start position");
+    line.forEach((m, i) => {
+      const move = el("span", "", m.san);
+      move.dataset.uci = m.uci;
+      head.append(i ? " " : "", i % 2 ? "" : i / 2 + 1 + ". ", move);
+    });
+    head.append(el("b", "", evalText(v)));
+    const close = el("button", "", "\u00d7");
+    close.type = "button";
+    close.title = "Back to the other openings";
+    close.setAttribute("aria-label", close.title);
+    close.addEventListener("click", rest);
+    head.append(close);
+    const box = el("div");
+    const side = black(v.fen) ? -1 : 1;
+    const has = (n) => worth(n) != null;
+    const rows = (v.kids || []).slice().sort((a, b) => has(b) - has(a) || (has(a) ? side * (worth(b) - worth(a)) : 0));
+    for (const k of rows) {
+      const row = el("button", "home-move");
+      row.type = "button";
+      const move = el("strong", "", k.san);
+      move.dataset.uci = k.uci;
+      row.append(move, el("span", "", k.name || ""), el("b", "", evalText(k) || "\u2014"));
+      row.addEventListener("click", () => go(play.concat(k.uci), k));
+      row.addEventListener("pointerenter", () => arrow(k.uci));
+      row.addEventListener("pointerleave", () => arrow(""));
+      box.append(row);
+    }
+    if (v.missing) box.append(el("p", "dim", v.missing + (v.missing === 1 ? " move" : " moves") + " not searched yet"));
+    const scroll = el("div", "home-list");
+    scroll.append(box);
+    panel.replaceChildren(head, scroll);
+    panel.hidden = false;
+    if (others) others.hidden = true;
+    if (window.atomicdbNotation) window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
+  }
+
+  function buttons() {
+    const [first, back, next] = steps.children;
+    first.disabled = back.disabled = !play.length;
+    next.disabled = play.length >= longest.length;
+  }
+
+  function read(line) {
+    const at = line.join(",");
+    if (!views.has(at)) {
+      const asked = fetch("/atomicdb/map/line/?play=" + at).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))));
+      views.set(at, asked);
+      asked.catch(() => views.delete(at));
+    }
+    return views.get(at);
+  }
+
+  // Show the position after `line`.  `kid` is what is known of it already:
+  // the board and the evals change at once, and the rest follows.
+  async function go(line, kid) {
+    const before = view, from = play;
+    play = line;
+    if (line.some((m, i) => longest[i] !== m)) longest = line;
+    const at = (shown = line.join(","));
+    buttons();
+    if (kid) {
+      view = null;
+      board({ fen: kid.fen });
+      if (analyze) analyze.href = page(kid.key);
+      if (before && before.line) list(kid, before.line.concat({ uci: kid.uci, san: kid.san }));
+    }
+    let v;
+    try {
+      v = await read(line);
+    } catch (_e) {
+      if (shown !== at) return;
+      if (kid) return location.assign(page(kid.key));
+      play = from;
+      return buttons();
+    }
+    if (shown !== at) return;
+    view = v;
+    board(v);
+    list(v, v.line);
+    if (analyze) analyze.href = page(v.key);
+  }
+
+  // An opening on the board, before anybody plays: the best one, or today's.
+  function rest() {
+    const on = today && pictures[1] && today.getAttribute("aria-pressed") === "true" ? pictures[1] : pictures[0];
+    play = longest = split(on.dataset.play);
+    shown = view = null;
+    panel.hidden = true;
+    if (others) others.hidden = false;
+    if (analyze) analyze.href = start;
+    board({ fen: on.dataset.fen });
+    buttons();
+    if (near) ready();
+  }
+
+  // The moves of the opening on the board, so that the first one can be
+  // played on it: read when the mouse comes near, or at once without one.
+  let near = false;
+  async function ready() {
+    near = true;
+    const at = play.join(",");
+    let v;
+    try {
+      v = await read(play);
+    } catch (_e) {
+      return;
+    }
+    if (shown !== null || play.join(",") !== at) return;
+    view = v;
+    board(v);
+  }
+
+  function played(from, to) {
+    const uci = ["", "q", "r", "b", "n"].map((p) => from + to + p).find((m) => legal(view).includes(m));
+    const kid = (view.kids || []).find((k) => k.uci === uci);
+    if (kid) go(play.concat(uci), kid);
+    // A move that the tree does not have: its page adds it.
+    else if (uci) location.assign("/atomicdb/goto/" + view.key + "/" + uci + "/" + query());
+  }
+
+  import("/static/atomicdb/vendor/chessground/chessground.min.js").then(({ Chessground }) => {
+    const host = el("div", "atomic-board home-board");
+    pictures[0].before(host);
+    pictures.forEach((p) => { p.hidden = true; });
+    ground = Chessground(host, {
+      fen: pictures[0].dataset.fen,
+      coordinates: true,
+      animation: { enabled: false },
+      draggable: { enabled: true, distance: 3, showGhost: true },
+      premovable: { enabled: false },
+      drawable: { enabled: false, visible: true, brushes: { home: { key: "home", color: "#1f6fd0", opacity: 1, lineWidth: 10 } } },
+      movable: { free: false, showDests: true, events: { after: played } },
+    });
+    // As chessground_glue.js: the bounds it keeps are dropped before each
+    // press, for the page around the board changes its height.
+    const fresh = () => ground.state.dom.bounds.clear();
+    host.addEventListener("mousedown", fresh, { capture: true, passive: true });
+    host.addEventListener("touchstart", fresh, { capture: true, passive: true });
+    if (today) {
+      today.addEventListener("click", () => {
+        today.setAttribute("aria-pressed", String(today.getAttribute("aria-pressed") !== "true"));
+        rest();
+      });
+    }
+    const [first, back, next] = steps.children;
+    first.addEventListener("click", () => go([]));
+    back.addEventListener("click", () => go(play.slice(0, -1)));
+    next.addEventListener("click", () => go(longest.slice(0, play.length + 1)));
+    steps.hidden = false;
+    rest();
+    if (matchMedia("(hover: none)").matches) ready();
+    else host.addEventListener("pointerenter", ready, { once: true });
+  }).catch(() => {});
+})();
