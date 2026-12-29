@@ -2106,13 +2106,14 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-steps button:disabled { opacity: .35; cursor: default; }
 .home-steps svg { width: 1.1rem; height: 1.1rem; }
 
-.home-moves h2 { display: flex; align-items: center; gap: 0 .3rem; flex-wrap: wrap; color: var(--ink); font-weight: 400; }
-.home-moves h2 strong { color: var(--ink-strong); font-weight: 600; }
-.home-moves h2 b { margin-left: .5rem; color: var(--ink-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The moves take the height the board leaves, also under a title of two
+   lines, so that the page does not jump. */
+.home-top > div { display: flex; flex-direction: column; }
+.home-moves { display: flex; flex: 1 1 0; flex-direction: column; min-height: 14rem; }
+.home-moves h2 { display: flex; align-items: center; }
 .home-moves h2 button { margin-left: auto; }
-/* As high as the board leaves room for, so that the page does not jump. */
-.home-list { max-height: 14.6rem; overflow-y: auto; }
-.home-list > div { columns: 13rem; column-gap: 1rem; }
+.home-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+.home-list > div { columns: 2 16rem; column-gap: 1.5rem; }
 
 .home-move {
   display: grid;
