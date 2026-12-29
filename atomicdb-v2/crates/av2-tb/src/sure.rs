@@ -235,6 +235,66 @@ impl Sure {
         })
     }
 
+    /// Whether White wins for sure, from this table, those of the endings
+    /// after a promotion, and Syzygy.  `None`: nobody has that ending.
+    fn known(&self, q: &shakmaty::variant::Atomic, tb: &crate::Tablebases) -> Option<bool> {
+        use shakmaty::{Color, EnPassantMode, Position, fen::Fen};
+        let board = q.board();
+        for (color, wins) in [(Color::White, false), (Color::Black, true)] {
+            if (board.kings() & board.by_color(color)).is_empty() {
+                return Some(wins);
+            }
+        }
+        if q.ep_square(EnPassantMode::Legal).is_some() {
+            return self.by_moves(q, tb);
+        }
+        if board.occupied().count() == 2 {
+            return Some(false);
+        }
+        if board.occupied().count() <= SYZYGY_MEN {
+            let wdl = tb.tables.as_ref()?.probe_wdl_after_zeroing(q).map(i32::from).ok()?;
+            return Some(wdl == if q.turn() == Color::Black { -2 } else { 2 });
+        }
+        let fen = Fen::from_position(q, EnPassantMode::Legal).to_string();
+        std::iter::once(self).chain(&self.others).find_map(|t| t.ask(&fen))
+    }
+
+    /// The same from the moves that shakmaty finds in the position.
+    fn by_moves(&self, p: &shakmaty::variant::Atomic, tb: &crate::Tablebases) -> Option<bool> {
+        use shakmaty::{Color, Position};
+        let white = p.turn() == Color::White;
+        let (mut moves, mut unknown) = (0, false);
+        for m in p.legal_moves() {
+            let mut q = p.clone();
+            q.play_unchecked(m);
+            moves += 1;
+            match self.known(&q, tb) {
+                Some(v) if v == white => return Some(white),
+                None => unknown = true,
+                _ => {}
+            }
+        }
+        if unknown {
+            return None;
+        }
+        Some(!white && (moves > 0 || p.is_check()))
+    }
+
+    /// A second opinion on a position of this ending: the answer of the
+    /// table, and what its moves say by shakmaty's rules.  `None`: not a
+    /// position of it.
+    pub fn check(&self, fen: &str, tb: &crate::Tablebases) -> Option<(bool, Option<bool>)> {
+        Some((self.ask(fen)?, self.by_moves(&At::of_fen(fen)?.shakmaty()?, tb)))
+    }
+
+    /// Position `i` of the table as a FEN, if it is one.
+    pub fn fen(&self, i: u64) -> Option<String> {
+        use shakmaty::{EnPassantMode, fen::Fen};
+        let size = 2u64 << (6 * self.whole.len());
+        let p = self.at((i / size % self.won.len() as u64) as usize, (i % size) as usize);
+        p.legal().then(|| p.shakmaty().map(|q| Fen::from_position(&q, EnPassantMode::Legal).to_string())).flatten()
+    }
+
     fn probe(&self, p: &At, tb: &crate::Tablebases, seen: &Seen) -> bool {
         if p.n == 2 {
             return false;
