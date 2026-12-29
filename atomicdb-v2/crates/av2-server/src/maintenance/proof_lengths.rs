@@ -40,13 +40,17 @@ fn shorter(g: &dyn GraphRead, id: PosId, c: &Core) -> Option<(PosId, bool)> {
 
 impl ProofLengths {
     pub fn run(ctx: &Ctx, dry_run: bool) -> Result<Value, String> {
-        let mut proofs = 0u64;
+        // A read can be done twice: each position counts once.
+        let (mut proofs, mut next) = (0u64, 0u64);
         let rows = super::scan(ctx.host, 0, u64::MAX, |g: &dyn GraphRead, id| {
             let c = g.core(id);
             if !by_provari(&c) {
                 return None;
             }
-            proofs += 1;
+            if id.0 >= next {
+                proofs += 1;
+                next = id.0 + 1;
+            }
             shorter(g, id, &c)
         });
         let mut written = 0;
