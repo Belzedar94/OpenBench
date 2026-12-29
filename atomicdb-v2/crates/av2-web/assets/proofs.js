@@ -29,6 +29,14 @@
     says.textContent = row.dataset.says;
   }
   const row = (e) => show(e.target.closest("tr"));
+  // The other proofs of a position, folded below its row.
+  list.addEventListener("click", (e) => {
+    const more = e.target.closest(".proof-rest");
+    if (!more) return;
+    const open = more.getAttribute("aria-expanded") !== "true";
+    more.setAttribute("aria-expanded", open);
+    for (let r = more.closest("tr").nextElementSibling; r && r.classList.contains("proof-more"); r = r.nextElementSibling) r.hidden = !open;
+  });
   list.addEventListener("pointerover", row);
   list.addEventListener("focusin", row);
   show(list.querySelector("tr[data-fen]"));

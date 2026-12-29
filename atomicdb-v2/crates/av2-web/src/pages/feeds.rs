@@ -149,7 +149,7 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>, sort: &str, page: usiz
     let body = html(move || {
         let one = user.is_some();
         let first = rows.iter().find(|p| p.fen.is_some()).cloned();
-        let items = rows.iter().map(|p| proof_row(p, one)).collect_view();
+        let items = rows.iter().map(|p| proof_rows(p, one)).collect_view();
         // A second click on a column turns it round.
         let column = |by: &str, name: &'static str, title: &'static str| {
             let (next, on, arrow) = match sort.strip_suffix(by) {
@@ -216,9 +216,35 @@ pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>, sort: &str, page: usiz
 /// How many plies a row of the proofs shows of its line.
 const PROOF_ROW_MOVES: usize = 3;
 
-/// One proof: the opening it belongs to, its numbers and who made it.
-fn proof_row(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
+const DOWNLOAD_ICON: &str = r#"<svg aria-hidden="true" height="18" viewBox="0 0 24 24" width="18"><path d="M12 4v11M7 11l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg>"#;
+
+/// The last cells of a proof: its numbers, who made it and the file.
+fn proof_cells(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
     let dash = || view! { <span class="dim">"\u{2013}"</span> }.into_any();
+    let now = p.now.map(|n| view! { <div class="dim" title="The shortest mate the site has now">"now "{n}</div> });
+    let who = (!one).then(|| {
+        let name = if p.user.is_empty() {
+            view! { <span class="dim">"private"</span> }.into_any()
+        } else {
+            view! { <a href=format!("/atomicdb/proofs/{}/", crate::format::query_value(&p.user))>{p.user.clone()}</a> }.into_any()
+        };
+        view! { <td>{name}</td> }
+    });
+    let file = p.key.as_ref().filter(|_| p.accepted).map(|k| {
+        let href = format!("/atomicdb/api/proof?key={k}&upload={}", p.id);
+        view! { <a class="proof-get" href=href download="" title="Download the proof (.pvr)" aria-label="Download the proof" inner_html=DOWNLOAD_ICON></a> }
+    });
+    view! {
+        <td class="n">{p.mate.map_or_else(dash, |n| n.to_string().into_any())}{now}</td>
+        <td class="n">{p.size.map_or_else(dash, |n| thousands(n).into_any())}</td>
+        {who}
+        <td>{file}</td>
+    }
+}
+
+/// A position with its smallest proof: the opening it belongs to and its
+/// numbers; the other proofs below it, folded.
+fn proof_rows(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
     let last = last_moves(&p.full, PROOF_ROW_MOVES);
     let (name, moves) = if p.opening.is_empty() { (last, String::new()) } else { (p.opening.clone(), format!("{last} \u{b7} ")) };
     let title = match &p.key {
@@ -230,25 +256,20 @@ fn proof_row(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
     } else {
         view! { <span class="lost-ink">"Rejected: "{p.text.clone()}</span>" \u{b7} "{day(p.ts)} }.into_any()
     };
-    let who = (!one).then(|| {
-        let name = if p.user.is_empty() {
-            view! { <span class="dim">"private"</span> }.into_any()
-        } else {
-            view! { <a href=format!("/atomicdb/proofs/{}/", crate::format::query_value(&p.user))>{p.user.clone()}</a> }.into_any()
-        };
-        view! { <td>{name}</td> }
+    let rest = (!p.more.is_empty()).then(|| {
+        view! { " \u{b7} "<button type="button" class="proof-rest" aria-expanded="false" title="The other proofs of this position">{format!("{} more", p.more.len())}</button> }
     });
-    let file = p.key.as_ref().filter(|_| p.accepted).map(|k| {
-        view! { <a href=format!("/atomicdb/api/proof?key={k}") download="" title="The proof file of this position (.pvr)">"Download"</a> }
-    });
+    let others = p
+        .more
+        .iter()
+        .map(|m| view! { <tr class="proof-more" hidden><td class="dim">{day(m.ts)}</td>{proof_cells(m, one)}</tr> })
+        .collect_view();
     view! {
         <tr data-fen=p.fen.clone() data-line=p.full.clone() data-says=p.text.clone()>
-            <td>{title}<div class="dim">{below}</div></td>
-            <td class="n">{p.mate.map_or_else(dash, |n| n.to_string().into_any())}</td>
-            <td class="n">{p.size.map_or_else(dash, |n| thousands(n).into_any())}</td>
-            {who}
-            <td>{file}</td>
+            <td>{title}<div class="dim">{below}{rest}</div></td>
+            {proof_cells(p, one)}
         </tr>
+        {others}
     }
 }
 

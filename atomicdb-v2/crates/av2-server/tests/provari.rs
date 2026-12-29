@@ -237,8 +237,13 @@ fn an_accepted_proof_can_be_downloaded() {
         let name = r.headers.iter().find(|(k, _)| k == "Content-Disposition").map(|(_, v)| v.clone());
         assert_eq!(name, Some(format!("attachment; filename=\"atomicdb-{}.pvr\"", &key[..12])));
     }
+    // One of several, by its number; only of that position, and accepted.
+    assert!(get(&w.st, &[("key", key.as_str()), ("upload", "2")]).body == b"a later, longer proof");
     let other = "ab".repeat(32);
     for (query, status) in [
+        (vec![("key", key.as_str()), ("upload", "3")], 404),
+        (vec![("key", lost.as_str()), ("upload", "2")], 404),
+        (vec![("key", key.as_str()), ("upload", "x")], 404),
         (vec![("key", other.as_str())], 404),
         (vec![("key", lost.as_str())], 404),
         (vec![("key", "\u{e9}")], 404),

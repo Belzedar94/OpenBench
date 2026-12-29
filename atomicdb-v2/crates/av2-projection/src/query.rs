@@ -1249,12 +1249,15 @@ impl MetaReader {
     }
 
     /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
-    /// one account, or of everybody, `limit` of them after the first `skip`.
-    /// `sort`: `size` (positions in the proof) or `mate` (its length), the
-    /// largest first, or with a `-` before it the smallest; else the newest
-    /// first.  Those without the number come last: the refused ones, and for
+    /// one account, or of everybody, `limit` positions after the first
+    /// `skip`.  A position with several proofs is there once, with the
+    /// smallest one, and the others beside it, the smallest first (Max,
+    /// 29-Dec-2026).  `sort`: `size` (positions in the proof) or `mate` (its length), the
+    /// largest first, or with a `-` before it the smallest; else by the last
+    /// upload, the newest first.  Those without the number come last: the refused ones, and for
     /// `mate` the proofs that end in the tablebases, which bound no mate.
-    pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<Event>> {
+    pub fn proof_uploads(&self, account: Option<&str>, sort: &str, skip: usize, limit: usize) -> Result<Vec<(Event, Vec<Event>)>> {
+        const SIZE: &str = "NULLIF(json_extract(payload, '$.positions'), 0)";
         let number = match sort.trim_start_matches('-') {
             "size" => "CASE WHEN kind = 'PROVARI_ACCEPTED' THEN NULLIF(json_extract(payload, '$.positions'), 0) END",
             "mate" => {
@@ -1265,13 +1268,33 @@ impl MetaReader {
         };
         let way = if sort.starts_with('-') { "ASC" } else { "DESC" };
         self.with(|c| {
-            c.prepare_cached(&format!(
-                "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
-                 AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
-                 ORDER BY {number} IS NULL, {number} {way}, ts DESC, id DESC LIMIT ?2 OFFSET ?3"
-            ))?
-            .query_map(params![account, limit as i64, skip as i64], event_row)?
-            .collect()
+            let rows: Vec<(Event, u64)> = c
+                .prepare_cached(&format!(
+                    "SELECT id, ts, kind, key, payload, proofs FROM (
+                       SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
+                              ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
+                       FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                       AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
+                       WINDOW same AS (PARTITION BY {one}))
+                     WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
+                    // A refused proof stands on its own.
+                    one = "CASE kind WHEN 'PROVARI_ACCEPTED' THEN key ELSE id END"
+                ))?
+                .query_map(params![account, limit as i64, skip as i64], |r| Ok((event_row(r)?, r.get::<_, i64>(5)? as u64)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut others = c.prepare_cached(&format!(
+                "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
+                 AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
+            ))?;
+            rows.into_iter()
+                .map(|(e, proofs)| {
+                    let more = match proofs {
+                        0 | 1 => Vec::new(),
+                        _ => others.query_map(params![e.key, e.id as i64, account], event_row)?.collect::<rusqlite::Result<_>>()?,
+                    };
+                    Ok((e, more))
+                })
+                .collect()
         })
     }
 
@@ -1286,6 +1309,15 @@ impl MetaReader {
             )?
             .query_row([key], event_row)
             .optional()
+        })
+    }
+
+    /// One accepted proof upload of a position, by its number.
+    pub fn proof_upload(&self, key: &str, id: i64) -> Result<Option<Event>> {
+        self.with(|c| {
+            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE id = ?1 AND key = ?2 AND kind = 'PROVARI_ACCEPTED'")?
+                .query_row(params![id, key], event_row)
+                .optional()
         })
     }
 

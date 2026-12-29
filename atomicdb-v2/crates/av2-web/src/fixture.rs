@@ -507,6 +507,20 @@ impl SiteRead for FixtureSite {
         .take(23)
         .enumerate()
         .map(|(i, r)| ProofUpload {
+            id: i as u64 + 1,
+            now: Some(13).filter(|_| r.2 == 377),
+            more: (0..if i % 6 == 1 { 3 } else { 0 })
+                .map(|n| ProofUpload {
+                    id: 100 + n,
+                    ts: 1_798_300_000 - 90_000 * n as i64,
+                    user: r.4.into(),
+                    key: key.clone(),
+                    accepted: true,
+                    mate: Some(r.2 + 2 * n),
+                    size: Some(2 * r.3 + 911 * n),
+                    ..Default::default()
+                })
+                .collect(),
             ts: 1_798_524_733 - 7_000 * i as i64,
             user: r.4.into(),
             key: key.clone(),

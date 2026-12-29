@@ -4810,7 +4810,12 @@ a.cq-head:hover b { color: var(--accent); }
 .proofs-list td { padding: .42rem .6rem; }
 .proofs-list td > .dim { font-size: .82rem; }
 .proofs-list tr { position: relative; }
-.proofs-list td a { position: relative; z-index: 1; }
+.proofs-list td a, .proof-rest { position: relative; z-index: 1; }
+.proof-get { display: inline-flex; padding: .2rem; color: var(--ink-muted); }
+.proof-get:hover, .proof-get:focus-visible { color: var(--accent); }
+.proof-rest { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.proof-rest:hover { color: var(--ink-strong); text-decoration: underline; }
+.proofs-list .proof-more td { padding-block: .1rem; border-top: 0; font-size: .86rem; }
 .proofs-list .proof-open { position: static; color: var(--ink-strong); font-weight: 600; }
 .proofs-list .proof-open::after { content: ""; position: absolute; inset: 0; }
 .proofs-list .proof-on td { background: var(--surface-2); }

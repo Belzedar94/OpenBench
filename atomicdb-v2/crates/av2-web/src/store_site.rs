@@ -1039,6 +1039,7 @@ fn proof_upload(e: &av2_projection::query::Event) -> ProofUpload {
     };
     let some = |k: &str| Some(number(k)).filter(|n| accepted && *n > 0);
     ProofUpload {
+        id: e.id,
         ts: e.ts / 1000,
         user: text("account").to_string(),
         key: e.key.clone().or_else(|| Some(text("key").to_string())).filter(|k| !k.is_empty()),
@@ -1831,10 +1832,13 @@ impl SiteRead for StoreSite {
         self.reader.read(|v| {
             events
                 .iter()
-                .map(|e| {
+                .map(|(e, more)| {
                     let mut p = proof_upload(e);
-                    if user.is_none() && discreet.contains(&p.user) {
-                        p.user.clear();
+                    p.more = more.iter().map(proof_upload).collect();
+                    for p in std::iter::once(&mut p.user).chain(p.more.iter_mut().map(|m| &mut m.user)) {
+                        if user.is_none() && discreet.contains(p) {
+                            p.clear();
+                        }
                     }
                     let id = p.key.as_ref().and_then(|k| Self::lookup(v, k));
                     p.key = p.key.filter(|_| id.is_some());
@@ -1842,6 +1846,8 @@ impl SiteRead for StoreSite {
                         let l = self.label_cached(v, k, "", "the start position");
                         (p.full, p.opening) = (l.full, l.opening);
                         p.fen = id.and_then(|id| v.fen(id));
+                        let now = id.and_then(|id| v.core(id).mate()).map(|m| u64::from(m).div_ceil(2));
+                        p.now = now.filter(|n| p.mate.is_some_and(|m| *n < m));
                     }
                     p
                 })
@@ -2689,7 +2695,7 @@ pub(crate) mod tests {
         // what shows no number (a refused proof, a mate through the
         // tablebases) is last both ways.
         let ts =
-            |account, sort: &str, skip, n| meta.proof_uploads(account, sort, skip, n).unwrap().iter().map(|e| e.ts).collect::<Vec<_>>();
+            |account, sort: &str, skip, n| meta.proof_uploads(account, sort, skip, n).unwrap().iter().map(|e| e.0.ts).collect::<Vec<_>>();
         assert_eq!((ts(None, "", 1, 9), ts(None, "", 1, 1), ts(Some("eve"), "", 1, 9)), (vec![2_000, 1_000], vec![2_000], vec![1_000]));
         assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
         assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
@@ -2700,6 +2706,26 @@ pub(crate) mod tests {
         assert!(page.contains("2,365,055") && page.contains("href=\"?sort=-size\"") && page.contains("href=\"?sort=mate\""), "{page}");
         assert!(page.contains("class=\"mini-board\"") && !page.contains("rel=\"next\""), "{page}");
         assert!(page.contains(&format!("href=\"/atomicdb/explore/{nf3}/\"")) && page.contains("not in the tree"), "{page}");
+        assert!(!page.contains("proof-rest"), "one proof each: {page}");
+        // Several proofs of one position are one row, the smallest (Max,
+        // 29-Dec-2026): it comes first when the last of them is the newest.
+        let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
+        for (ts, who, moves, size) in [(5_000, "amy", 16, 900_000), (6_000, "Bob", 20, 1_500_000)] {
+            c.execute(
+                "INSERT INTO db_event(ts, kind, key, payload) VALUES (?1, 'PROVARI_ACCEPTED', ?2, ?3)",
+                (ts, &nf3, ok(who, "unchanged", 0, moves, size).to_string()),
+            )
+            .unwrap();
+        }
+        drop(c);
+        let all = site.proofs(None, "", 0);
+        assert_eq!(all.iter().map(|p| (p.ts, p.more.len())).collect::<Vec<_>>(), [(5, 2), (3, 0), (2, 0)]);
+        let rest: Vec<_> = all[0].more.iter().map(|p| (p.ts, p.user.as_str(), p.size)).collect();
+        assert_eq!(rest, [(6, "", Some(1_500_000)), (1, "eve", Some(2_365_055))]);
+        assert_eq!(site.proofs(Some("eve"), "size", 0)[0].ts, 1, "of one account: its own");
+        let page = crate::pages::feeds::proofs(all, None, "", 1).body;
+        assert!(page.contains(">2 more<") && page.matches("class=\"proof-more\"").count() == 2, "{page}");
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={nf3}&amp;upload=5\"")), "{page}");
         done((site, reader), s, dir);
     }
 
@@ -2725,7 +2751,7 @@ pub(crate) mod tests {
         assert_eq!(file(&open), None);
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None, "", 0), None, "", 1).body;
-        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}\"")), "{page}");
+        assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}&amp;upload=1\"")), "{page}");
         done((site, reader), s, dir);
     }
 

@@ -1054,6 +1054,8 @@ pub const PROOFS_A_PAGE: usize = 50;
 /// One row of the uploaded proofs (seaside_cliff, 23-Dec-2026).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ProofUpload {
+    /// Its number (`api/proof?key=&upload=`).
+    pub id: u64,
     pub ts: i64,
     /// Who sent it; empty for an account with "Discreet requests" on (its
     /// own page has the name).
@@ -1068,10 +1070,14 @@ pub struct ProofUpload {
     pub accepted: bool,
     /// The length of the mate, in moves; none with the tablebases.
     pub mate: Option<u64>,
+    /// The position's mate as the tree has it now, when that is shorter.
+    pub now: Option<u64>,
     /// How many positions the proof has.
     pub size: Option<u64>,
     /// What the proof did, or why it was rejected.
     pub text: String,
+    /// The other proofs of the position, the smallest first.
+    pub more: Vec<ProofUpload>,
 }
 
 /// How far a proposed campaign's line reaches (v1 `proposed_campaigns.stored`).
