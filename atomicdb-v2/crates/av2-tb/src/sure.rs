@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
+pub mod promotions;
+
 const MEN: usize = 8;
 pub(crate) type At = Pos<MEN>;
 const ILLEGAL: u8 = 255;
@@ -72,6 +74,10 @@ pub struct Sure {
     /// Endings after a promotion that have a table, and the way to them for
     /// each pawn and each man it becomes.
     others: Vec<Sure>,
+    /// Positions after a promotion that a search found won.
+    pub known: std::collections::HashSet<u128>,
+    /// Those where a search found no win: they count as none.
+    pub banned: std::collections::HashSet<u128>,
     links: Vec<[Option<Link>; 6]>,
 }
 
@@ -127,6 +133,8 @@ impl Sure {
             blind: false,
             won,
             others: Vec::new(),
+            known: Default::default(),
+            banned: Default::default(),
             links,
         })
     }
@@ -209,6 +217,15 @@ impl Sure {
         }
         self.others.push(other);
         used
+    }
+
+    /// What a search said of a position after a promotion.
+    fn searched(&self, q: &At) -> Option<bool> {
+        if self.known.is_empty() && self.banned.is_empty() {
+            return None;
+        }
+        let k = promotions::key(q);
+        if self.known.contains(&k) { Some(true) } else { self.banned.contains(&k).then_some(false) }
     }
 
     /// What the table of another ending says of a position after a promotion.
@@ -345,6 +362,8 @@ impl Sure {
             self.probe(q, tb, seen)
         } else if q.men[self.whole.len()..q.n].iter().all(|m| m.kind == P) {
             self.has(q)
+        } else if let Some(v) = self.searched(q) {
+            v
         } else {
             self.elsewhere(q).unwrap_or_else(|| self.look(q, depth, tb, seen))
         };

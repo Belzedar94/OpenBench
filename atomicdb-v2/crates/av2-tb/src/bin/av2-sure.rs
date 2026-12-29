@@ -34,11 +34,19 @@ fn main() {
         let kind = if unknown { "could" } else { "sure" };
         dir.as_ref().map(|d| d.join(format!("{name}_{}.{kind}", files.replace('/', "-"))))
     };
+    // Positions after a promotion that a search found won: made again with
+    // them, and not kept.
+    let read = |k: &str| arg(k).map(|f| av2_tb::sure::promotions::known(&std::fs::read_to_string(f).unwrap_or_default()));
+    let (known, banned) = (read("--known"), read("--banned"));
+    let keep = arg("--keep").map(std::path::PathBuf::from);
     let make = |unknown: bool| {
         let t = Instant::now();
-        if let Some(old) = file(&ending, &files, unknown).filter(|f| f.exists()) {
+        let again = known.is_some();
+        if let Some(old) = file(&ending, &files, unknown).filter(|f| f.exists() && !again) {
             println!("{} is there", old.display());
-            return Sure::open(&ending, &files, &old).expect("the table");
+            let mut s = Sure::open(&ending, &files, &old).expect("the table");
+            (s.unknown, s.any_length, s.depth) = (unknown, unknown, num("--depth", 1) as u8);
+            return s;
         }
         let mut s = Sure::new(&ending, &files).expect("an ending like KPPPvKBP agh/b");
         (s.unknown, s.any_length, s.depth) = (unknown, unknown, num("--depth", 1) as u8);
@@ -52,9 +60,15 @@ fn main() {
             }
         }
         s.blind = args.iter().any(|a| a == "--blind");
+        if again {
+            s.known = known.clone().unwrap_or_default();
+            s.banned = banned.clone().unwrap_or_default();
+        }
         let c = s.make(&tb, num("--threads", 4));
         println!("{} in {:.0} s: {c:?}", if unknown { "could be won" } else { "won for sure" }, t.elapsed().as_secs_f32());
-        if let Some(f) = file(&ending, &files, unknown) {
+        let kept = |d: &std::path::PathBuf| d.join(format!("{ending}_{}.sure", files.replace('/', "-")));
+        let path = if again { keep.as_ref().filter(|_| !unknown).map(kept) } else { file(&ending, &files, unknown) };
+        if let Some(f) = path {
             let part = f.with_extension("part");
             let mut out = std::io::BufWriter::new(std::fs::File::create(&part).expect("the file"));
             s.write(&mut out).and_then(|()| out.flush()).expect("the table");
@@ -105,6 +119,13 @@ fn main() {
     }
     let could = make(true);
     let Some(list) = list else { return };
+    if let Some(out) = arg("--promotions") {
+        let list = std::fs::read_to_string(&list).expect("the positions");
+        let shares = arg("--shares-of").map_or(vec![0.03], |s| s.split(',').map(|x| x.parse().expect("a number")).collect());
+        let found = av2_tb::sure::promotions::report(&sure, &could, &tb, &list, (shares, num("--rounds", 2)), num("--threads", 4));
+        let mut f = std::io::BufWriter::new(std::fs::File::create(out).expect("the file"));
+        found.iter().for_each(|(fen, n)| writeln!(f, "{fen};{n}").expect("the file"));
+    }
     let (mut n, mut left) = (BTreeMap::<(String, &str), u64>::new(), Vec::new());
     for l in std::fs::read_to_string(list).expect("the positions").lines() {
         let Some((fen, who)) = l.split_once(';') else { continue };
