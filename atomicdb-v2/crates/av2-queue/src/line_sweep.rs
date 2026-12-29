@@ -12,11 +12,13 @@
 //!   person set.  Without a limit the sweep is the main line alone.
 //! - Solved positions are left alone.
 //!
-//! A person may also want the ends of the lines checked, with the replies
-//! above or instead of them ([`Goal`]).  The end of a line is the last
-//! position on it that has a search of its own: nobody has searched the
-//! position after its best move ([`Ask::LineOf`]).  When its eval is below
-//! the weak limit the sweep does there what the Verify PV button does.
+//! A person may also want the leaves below an eval checked, with the replies
+//! above or instead of them ([`Goal`]).  A leaf is a move nobody has searched,
+//! in a position with a search of its own, whose line gave the move its eval.
+//! There the sweep does what the Verify PV button does ([`Ask::LineOf`]).  It
+//! goes down every Black reply below that eval to find them (seaside_cliff,
+//! 29-Dec-2026), and takes the top move of a White position and all the
+//! replies below the eval of a Black one.
 //!
 //! # What it is not
 //!
@@ -31,7 +33,7 @@
 //! of the store, like `held`.  Values may move between two batches; the
 //! request door checks every position again.
 
-use av2_model::{Core, GraphRead, Move, PosId, Status};
+use av2_model::{GraphRead, Move, PosId, Status};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -44,6 +46,10 @@ pub const SWEEP_MAX_POSITIONS: usize = 500_000;
 /// main line first, then the side lines that cost Black least, nearest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Node {
+    /// Only the hunt for weak leaves comes here: no reply is asked for.  These
+    /// go last, so a position is never taken for one of them when the limit
+    /// of the replies reaches it too.
+    pub far: bool,
     /// Not on the main line.
     pub side: bool,
     /// What Black gave away on the way here, in centipawns.
@@ -61,12 +67,12 @@ pub const ALWAYS: i32 = i32::MIN;
 /// What a person's sweep goes after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Goal {
-    /// Black replies with an eval below this are followed too, in centipawns
-    /// from White's side.
+    /// The replies are asked for on the main line and after Black replies with
+    /// an eval below this, in centipawns from White's side.
     pub limit: Option<i32>,
     /// Ask for the Black replies nobody has searched.
     pub replies: bool,
-    /// Verify the line at the ends with an eval below this.
+    /// Verify the PV at the leaves with an eval below this.
     pub weak: Option<i32>,
 }
 
@@ -84,8 +90,8 @@ pub enum Ask {
     Position(u64),
     /// Every legal reply of this position: the tree does not hold them yet.
     RepliesOf(u64),
-    /// The engine line of this position, the end of a line, that starts with
-    /// this move: what Verify PV would ask for there.
+    /// The engine line of this position that starts with this move, a leaf:
+    /// what Verify PV would ask for there.
     LineOf(u64, Move),
 }
 
@@ -105,9 +111,9 @@ fn explored(g: &dyn GraphRead, id: PosId) -> bool {
     g.ext(id).is_some_and(|x| x.nodes_invested != 0 || x.backed_nodes != 0)
 }
 
-/// Does this open position have a search of its own, and an eval below `weak`?
-fn weak_end(g: &dyn GraphRead, id: PosId, c: &Core, weak: Option<i32>) -> bool {
-    weak.is_some_and(|w| av2_rules::conv::best_known_eval(c).is_some_and(|v| v < w)) && g.ext(id).is_some_and(|x| x.nodes_invested != 0)
+/// Has it a search of its own, whose lines may be verified?
+fn own_search(g: &dyn GraphRead, id: PosId) -> bool {
+    g.ext(id).is_some_and(|x| x.nodes_invested != 0)
 }
 
 /// Read one batch; no side effects.
@@ -122,29 +128,33 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
         }
         edges.clear();
         g.children(id, &mut edges);
-        let below = |side: bool, lost: i64, pos: PosId, need: i32| Node { side, lost, ply: at.ply + 1, pos: pos.0, need };
+        let below = |far: bool, side: bool, lost: i64, pos: PosId, need: i32| Node { far, side, lost, ply: at.ply + 1, pos: pos.0, need };
+        let weak = |v: Option<i32>| v.zip(goal.weak).is_some_and(|(v, w)| v < w);
         if !c.black_to_move() {
             let mv = if c.backed_move.is_none() { c.best_move } else { c.backed_move };
             match edges.iter().find(|e| !mv.is_none() && e.mv == mv) {
                 Some(e) => {
-                    if weak_end(g, id, &c, goal.weak) && g.core(e.child).status() == Status::Unknown && !explored(g, e.child) {
+                    if weak(av2_rules::conv::best_known_eval(&c))
+                        && own_search(g, id)
+                        && g.core(e.child).status() == Status::Unknown
+                        && !explored(g, e.child)
+                    {
                         out.asks.push((at, Ask::LineOf(at.pos, mv)));
                     }
                     out.from.push((e.child.0, at.pos, e.mv));
-                    out.next.push(below(at.side, at.lost, e.child, at.need));
+                    out.next.push(below(at.far, at.side, at.lost, e.child, at.need));
                 }
                 None => out.asks.push((at, Ask::Position(at.pos))),
             }
             continue;
         }
-        if !c.expanded() && goal.replies {
+        let replies = goal.replies && !at.far;
+        if !c.expanded() && replies {
             out.asks.push((at, Ask::RepliesOf(at.pos)));
             continue;
         }
         let mut known: Vec<(PosId, i32)> = Vec::new();
-        // The best open reply nobody has searched, by the eval its parent's
-        // search gave it.
-        let mut hoped: Option<(i32, Move)> = None;
+        let own = goal.weak.is_some() && own_search(g, id);
         let mut met = HashSet::new();
         for e in edges.iter().filter(|e| met.insert(e.child)) {
             if g.core(e.child).status() != Status::Unknown {
@@ -156,28 +166,25 @@ pub fn step(g: &dyn GraphRead, batch: &[Node], goal: Goal) -> Step {
                 known.push((e.child, v));
                 continue;
             }
-            if let Some(v) = eval.filter(|&v| hoped.is_none_or(|h| v < h.0)) {
-                hoped = Some((v, e.mv));
+            if own && weak(eval) {
+                out.asks.push((at, Ask::LineOf(at.pos, e.mv)));
             }
-            if goal.replies {
-                out.asks.push((below(at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
+            if replies {
+                out.asks.push((below(at.far, at.side, at.lost, e.child, at.need), Ask::Position(e.child.0)));
             }
         }
-        let Some(best) = known.iter().map(|k| k.1).min() else {
-            if let Some((_, mv)) = hoped.filter(|_| weak_end(g, id, &c, goal.weak)) {
-                out.asks.push((at, Ask::LineOf(at.pos, mv)));
-            }
-            continue;
-        };
+        let Some(best) = known.iter().map(|k| k.1).min() else { continue };
         let main = if at.side { None } else { known.iter().find(|k| k.1 == best).map(|k| k.0) };
         for &(child, v) in &known {
             let low = goal.limit.is_some_and(|l| v < l);
             if low {
                 out.under.push(child.0);
             }
-            if low || main == Some(child) {
-                let need = if main == Some(child) { ALWAYS } else { at.need.max(v) };
-                out.next.push(below(main != Some(child), at.lost + i64::from(v) - i64::from(best), child, need));
+            let on_main = main == Some(child);
+            if low || on_main || weak(Some(v)) {
+                let need = if on_main { ALWAYS } else { at.need.max(v) };
+                let far = at.far || !(low || on_main);
+                out.next.push(below(far, !on_main, at.lost + i64::from(v) - i64::from(best), child, need));
             }
         }
     }
@@ -200,7 +207,7 @@ impl Walk {
     pub fn new(root: u64, max: usize) -> Walk {
         Walk {
             seen: HashSet::new(),
-            queue: BinaryHeap::from([Reverse(Node { side: false, lost: 0, ply: 0, pos: root, need: ALWAYS })]),
+            queue: BinaryHeap::from([Reverse(Node { far: false, side: false, lost: 0, ply: 0, pos: root, need: ALWAYS })]),
             asks: Vec::new(),
             asked: HashSet::new(),
             under: HashSet::new(),
@@ -212,12 +219,12 @@ impl Walk {
 
     /// The next positions to read, at most `size`; empty when the walk is
     /// over.  The main line goes alone and first, so a position on it is
-    /// never taken for one of a side line.
+    /// never taken for one of a side line, and the [`Node::far`] ones last.
     pub fn batch(&mut self, size: usize) -> Vec<Node> {
         let mut out: Vec<Node> = Vec::new();
         while out.len() < size && self.seen.len() < self.max {
             let Some(&Reverse(n)) = self.queue.peek() else { break };
-            if out.first().is_some_and(|f| f.side != n.side) {
+            if out.first().is_some_and(|f| (f.far, f.side) != (n.far, n.side)) {
                 break;
             }
             self.queue.pop();
@@ -329,7 +336,7 @@ impl Ladder {
             self.queue.pop();
             if self.need.get(&pos) == Some(&need) {
                 self.reads += 1;
-                out.push(Node { side, lost: 0, ply: 0, pos, need });
+                out.push(Node { far: false, side, lost: 0, ply: 0, pos, need });
             }
         }
         out

@@ -88,8 +88,9 @@ window.atomicdbLineSweep = function () {
     const at = document.getElementById('sweepbox');
     const link = at && at.dataset.key === s.key ? null
       : el('a', {href: '/atomicdb/explore/' + s.key + '/' + (s.route ? '?play=' + s.route : '')}, s.line || 'Start position');
-    const what = [s.limit_cp === null ? 'Main line only' : 'Main line and Black replies below ' + pawns(s.limit_cp)];
-    if (s.weak_cp !== null) { what.push((s.replies ? 'Verify PV' : 'Only Verify PV') + ' at line ends below ' + pawns(s.weak_cp)); }
+    const what = [];
+    if (s.replies) { what.push('Black replies on ' + (s.limit_cp === null ? 'the main line' : 'lines below ' + pawns(s.limit_cp))); }
+    if (s.weak_cp !== null) { what.push('Verify PV at leaves below ' + pawns(s.weak_cp)); }
     const count = (n, text) => el('span', {}, [el('strong', {}, number(n)), text]);
     return el('div', {class: running ? 'sweep on' : 'sweep'}, [
       link ? el('p', {class: 'sweep-where'}, link) : null,
@@ -166,7 +167,7 @@ window.atomicdbLineSweep = function () {
     // 28-Dec-2026).
     const replies = el('input', {type: 'checkbox', checked: was.replies !== false, change: soon});
     const ends = el('input', {type: 'checkbox', checked: !!was.ends, change: soon});
-    const weak = el('input', {type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Verify PV at line ends with an eval below',
+    const weak = el('input', {type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Verify PV at leaves below',
       value: was.weak || '', input: function () { ends.checked = !!weak.value.trim(); soon(); }});
     const chosen = () => Object.assign({limit: limit.value}, replies.checked ? {} : {replies: '0'}, ends.checked ? {weak: weak.value} : {});
     const cap = el('input', {type: 'number', id: 'sweepcap', min: '1', max: max, step: '1',
@@ -198,10 +199,10 @@ window.atomicdbLineSweep = function () {
       const mine = ++looks;
       go.disabled = true;
       go.textContent = 'Start sweep';
-      // The numbers on the limits are Black replies.
-      picks.classList.toggle('bare', !replies.checked);
+      // The limits are for the Black replies.
+      below.hidden = !replies.checked;
       if (!replies.checked && !ends.checked) { says.textContent = WORDS['nothing-chosen']; return; }
-      if (ends.checked && !weak.value.trim()) { says.textContent = 'Type the eval for the line ends'; return; }
+      if (ends.checked && !weak.value.trim()) { says.textContent = 'Type the eval for the leaves'; return; }
       ask(URL_OF(key) + '?' + new URLSearchParams(chosen())).then(function (r) {
         if (mine !== looks || !here()) { return; }
         if (r.data.status === 'busy') { timer = setTimeout(look, 2000); return; }
@@ -215,7 +216,7 @@ window.atomicdbLineSweep = function () {
         if (first) { parts.push('1 search first, the rest when its result is in'); }
         else if (replies.checked) { parts.push(more + many(d.requests, 'Black reply', 'Black replies') + ' to search'); }
         if (ends.checked && !first) {
-          parts.push(more + many(d.ends, 'weak end', 'weak ends')
+          parts.push(more + many(d.ends, 'leaf', 'leaves')
             + (d.ends ? ', about ' + many(d.checks, 'search', 'searches') + ' to verify ' + (d.ends === 1 ? 'it' : 'them') : ''));
         }
         if (d.waiting) { parts.push(many(d.waiting, 'more is', 'more are') + ' in the queue already'); }
@@ -244,13 +245,13 @@ window.atomicdbLineSweep = function () {
         .then(r => { if (r.data.status === 'started') { fill(); } else { says.textContent = word(r); } })
         .catch(() => { says.textContent = 'Network error, try again'; });
     }
+    const below = el('div', {class: 'sweep-below'}, [el('label', {for: 'sweeplimit'}, ['Also on lines with an eval below', limit]), picks]);
     look();
     return [
       el('div', {class: 'sweep-form'}, [
-        el('label', {for: 'sweeplimit'}, ['Also follow Black replies with an eval below', limit]),
-        picks,
         el('label', {class: 'sweep-tick'}, [replies, 'Search the Black replies nobody has searched']),
-        el('div', {class: 'sweep-row'}, [el('label', {class: 'sweep-tick'}, [ends, 'Verify PV at line ends with an eval below']), weak]),
+        below,
+        el('div', {class: 'sweep-row'}, [el('label', {class: 'sweep-tick'}, [ends, 'Verify PV at leaves below']), weak]),
         el('label', {for: 'sweepcap'}, ['Most requests', cap])]),
       says,
       el('p', {class: 'sweep-foot'}, [go, el('a', {class: 'sweep-help', href: '/atomicdb/docs/queue/#line-sweep', target: '_blank', 'aria-label': 'What a line sweep does',

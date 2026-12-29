@@ -1620,7 +1620,8 @@ details summary {
 }
 .sweep-says span { display: block; }
 .sweep-picks { display: flex; flex-wrap: wrap; gap: .4rem; }
-.sweep-picks[hidden], .sweep-picks.bare span { display: none; }
+.sweep-below { display: grid; gap: .5rem; padding-left: 1.6rem; }
+.sweep-below[hidden], .sweep-picks[hidden] { display: none; }
 .sweep-picks .reqbtn { padding: .25rem .6rem; color: var(--ink-muted); }
 .sweep-picks .reqbtn strong { color: var(--ink); }
 .sweep-picks .reqbtn[aria-pressed="true"] { color: var(--ink); }

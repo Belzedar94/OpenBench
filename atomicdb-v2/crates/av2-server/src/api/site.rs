@@ -616,14 +616,12 @@ fn sweep_limit(raw: Option<&str>) -> Result<Option<i32>, ()> {
     }
 }
 
-/// What the form asks for: the replies (`replies=0`: not them) below `limit`,
-/// and the line ends below `weak`.
+/// What the form asks for: the replies (`replies=0`: not them) on the lines
+/// below `limit`, and the PV of the leaves below `weak`.
 fn sweep_goal(limit: Option<&str>, replies: Option<&str>, weak: Option<&str>) -> Result<Goal, &'static str> {
-    let goal = Goal {
-        limit: sweep_limit(limit).map_err(|()| "bad-limit")?,
-        replies: replies != Some("0"),
-        weak: sweep_limit(weak).map_err(|()| "bad-limit")?,
-    };
+    let replies = replies != Some("0");
+    let limit = sweep_limit(limit).map_err(|()| "bad-limit")?;
+    let goal = Goal { limit: limit.filter(|_| replies), replies, weak: sweep_limit(weak).map_err(|()| "bad-limit")? };
     if goal.replies || goal.weak.is_some() { Ok(goal) } else { Err("nothing-chosen") }
 }
 
