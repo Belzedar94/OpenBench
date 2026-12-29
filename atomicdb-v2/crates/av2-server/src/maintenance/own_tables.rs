@@ -1,4 +1,4 @@
-//! The open positions with 7 and 8 men that our own tables decide (`av2_tb::sure`;
+//! The open positions with 7 to 10 men that our own tables decide (`av2_tb::sure`;
 //! Max's idea, 29-Dec-2026).  From then on the tables close such a position
 //! when it is asked for, as Syzygy does; this pass closes the ones that are
 //! open already.  By hand: `POST /admin/own-tables[?dry_run=1][&pause_ms=N]`

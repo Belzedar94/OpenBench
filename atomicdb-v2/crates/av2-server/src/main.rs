@@ -66,7 +66,7 @@
 //!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
 //!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
 //!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
-//!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 and 8 men that `av2-sure` made: White's wins there close as TB; off by default)
+//!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 to 10 men that `av2-sure` made: White's wins there close as TB; off by default)
 //!   AV2_SUPPORTING_WINNERS=0               (a win's grade, move and distance come from every winning child, as v1; on by default)
 //!   AV2_SERVER_DTZ=0                       (a TB closure's clock margin comes from the worker's DTZ as sent, as v1; on by default)
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
