@@ -26,7 +26,25 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 31] = [
+const CHANGES: [Change; 34] = [
+    change(
+        "2026-12-31",
+        "queue-top",
+        "/atomicdb/queue/",
+        "The queue page says when your requests will be done, and who the workers searched for.",
+    ),
+    change(
+        "2026-12-30",
+        "top-bar",
+        "/atomicdb/",
+        "The top bar is tidier: everything to look at is in Browse, and \"Run a worker\" has its own place.",
+    ),
+    change(
+        "2026-12-30",
+        "upload",
+        "/atomicdb/docs/method/#upload-proof",
+        "You can upload proofs from provari 0.10, with up to 50 million positions.",
+    ),
     change("2026-12-30", "plus-mate", NF3, "+M5: White wins in 5 moves. \u{2212}M5: Black wins in 5. It is the same on every page."),
     change("2026-12-30", "bars-best", START, "The bars compare every move with the best one. A move 3 pawns behind it has half a bar."),
     change("2026-12-30", "home-list", "/atomicdb/", "The moves on the home page stand in rows, and the page does not jump when they open."),

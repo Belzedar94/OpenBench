@@ -10,6 +10,11 @@
 //!
 //! Layout: a page of header, then 8 bytes a position, by id, written whole
 //! (one atomic store), so a reader never sees half an entry.
+//!
+//! With another rule ([`Shown::set_old_counts`]) every entry changes at once,
+//! so `av2-shown` fills a second file and puts it in the place of the first
+//! when it is whole.  A reader keeps the evals it has until
+//! [`Shown::renew`] finds that file: no page mixes the two.
 
 use crate::old_net;
 use av2_model::record::{F_NEW_NET, NO_CP};
@@ -18,7 +23,9 @@ use memmap2::{MmapOptions, MmapRaw};
 use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: u64 = u64::from_le_bytes(*b"av2shwn1");
 const HEADER: u64 = 4096;
@@ -36,6 +43,8 @@ pub struct Entry {
 pub struct Shown {
     map: MmapRaw,
     capacity: u64,
+    /// The file that took this one's place.
+    next: OnceLock<Box<Shown>>,
 }
 
 // Every access is an atomic load or store of one aligned word.
@@ -53,7 +62,11 @@ impl Shown {
         }
         let s = Shown::of(MmapOptions::new().map_raw(&file)?);
         match s.word(0).load(Ordering::Acquire) {
-            0 => s.word(0).store(MAGIC, Ordering::Release),
+            0 => {
+                let born = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                s.word(5).store(born, Ordering::Release);
+                s.word(0).store(MAGIC, Ordering::Release);
+            }
             MAGIC => {}
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a file of shown evals")),
         }
@@ -75,7 +88,28 @@ impl Shown {
 
     fn of(map: MmapRaw) -> Shown {
         let capacity = (map.len() as u64 - HEADER) / 8;
-        Shown { map, capacity }
+        Shown { map, capacity, next: OnceLock::new() }
+    }
+
+    /// The evals to read now: this file's, or those of the last one that
+    /// took its place.
+    #[inline]
+    pub fn now(&self) -> &Shown {
+        let mut s = self;
+        while let Some(next) = s.next.get() {
+            s = next;
+        }
+        s
+    }
+
+    /// Looks whether another whole file is at `path` by now, and reads that
+    /// one from here on ([`Shown::now`]).
+    pub fn renew(&self, path: &Path) -> io::Result<bool> {
+        let (at, new) = (self.now(), Shown::open(path)?);
+        if new.word(5).load(Ordering::Acquire) == at.word(5).load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        Ok(at.next.set(Box::new(new)).is_ok())
     }
 
     fn word(&self, i: u64) -> &AtomicU64 {
@@ -122,6 +156,9 @@ impl Shown {
     /// Every position is in it: readers may open it.
     pub fn complete(&self) {
         self.word(3).store(1, Ordering::Release);
+    }
+    pub fn is_complete(&self) -> bool {
+        self.word(3).load(Ordering::Acquire) == 1
     }
 
     /// What an eval that only the old net gave counts as in this file
@@ -190,5 +227,29 @@ mod tests {
         // The writer changes it under an open reader.
         w.put(5, None);
         assert_eq!(r.get(5), None);
+    }
+
+    #[test]
+    fn a_reader_goes_on_with_the_file_that_took_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let old = Shown::create(&one, 10).unwrap();
+        let e = |eval| Some(Entry { eval, mv: Move(7), plies: 1 });
+        old.put(3, e(600));
+        old.complete();
+        let r = Shown::open(&one).unwrap();
+        assert!(!r.renew(&one).unwrap(), "the same file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let new = Shown::create(&two, 10).unwrap();
+        new.set_old_counts(120);
+        assert!(r.renew(&two).is_err(), "not whole yet");
+        assert_eq!((r.now().get(3), r.now().old_counts()), (e(600), 100));
+        new.put(3, e(500));
+        new.complete();
+        assert_eq!(r.now().get(3), e(600), "until somebody looks");
+        assert!(r.renew(&two).unwrap() && !r.renew(&two).unwrap());
+        assert_eq!((r.now().get(3), r.now().old_counts()), (e(500), 120));
+        new.put(3, e(499));
+        assert_eq!(r.now().get(3), e(499));
     }
 }

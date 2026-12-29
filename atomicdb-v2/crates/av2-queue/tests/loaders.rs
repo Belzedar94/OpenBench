@@ -668,12 +668,13 @@ struct HIo<'a> {
     graph: Option<&'a MemGraph>,
     hold: Option<String>,
     quick: Vec<u64>,
+    last: Vec<u64>,
     checkpoints: usize,
 }
 
 impl<'a> HIo<'a> {
     fn new(h: &'a mut H) -> HIo<'a> {
-        HIo { h, graph: None, hold: None, quick: Vec::new(), checkpoints: 0 }
+        HIo { h, graph: None, hold: None, quick: Vec::new(), last: Vec::new(), checkpoints: 0 }
     }
 }
 
@@ -694,6 +695,10 @@ impl RefillIo for HIo<'_> {
     }
     fn quick(&mut self) -> std::collections::HashSet<u64> {
         self.quick.iter().copied().collect()
+    }
+
+    fn last(&mut self) -> Vec<u64> {
+        self.last.clone()
     }
     fn history(&mut self, _floor: u64, _cursor: u64) -> Result<Vec<HistoryRow>, String> {
         Ok(Vec::new())
@@ -943,6 +948,17 @@ fn held_run(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState
 }
 
 fn held_run_quick(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut RefillState, quick: &[u64]) -> refill::RefillReport {
+    held_run_with(h, g, cfg, state, quick, &[])
+}
+
+fn held_run_with(
+    h: &mut H,
+    g: &MemGraph,
+    cfg: &RefillConfig,
+    state: &mut RefillState,
+    quick: &[u64],
+    last: &[u64],
+) -> refill::RefillReport {
     // The queue's own reads (adoption) see the same positions.
     for id in 0..g.len() {
         let (c, x) = (g.core(PosId(id)), g.ext(PosId(id)).unwrap_or_default());
@@ -950,7 +966,7 @@ fn held_run_quick(h: &mut H, g: &MemGraph, cfg: &RefillConfig, state: &mut Refil
         let i = h.env.info(id);
         (i.status, i.visits) = (c.status(), x.visits);
     }
-    let mut io = HIo { graph: Some(g), quick: quick.to_vec(), ..HIo::new(h) };
+    let mut io = HIo { graph: Some(g), quick: quick.to_vec(), last: last.to_vec(), ..HIo::new(h) };
     refill::run(cfg, state, &mut io).unwrap()
 }
 
@@ -1008,6 +1024,35 @@ fn the_held_list_offers_the_quick_mates_first() {
     assert_eq!(got.len(), 5);
     assert!(got[..4].contains(&t.new) && got[..4].contains(&t.far[1]), "{got:?}");
     assert_eq!(got[4], t.far[0], "the last is the plain one where Black lost most");
+}
+
+/// The last open replies of positions elsewhere come after the list's own, in
+/// their order, each once; a quick mate among them goes to the front too, and
+/// without them their rows leave.
+#[test]
+fn the_held_list_ends_with_the_last_open_replies() {
+    let mut t = held_tree();
+    let more: Vec<u64> = (0..3).map(|_| t.g.pos(P { eval: Some(900), ..Default::default() })).collect();
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    let last = [more[2], t.near[0], more[0], more[1]];
+    let rep = held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[more[1]], &last);
+    assert_eq!((rep.held_listed, rep.held_last, rep.held_written), (8, 3, 8));
+    h.now += 1;
+    assert_eq!(held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[more[1]], &last).held_written, 0);
+    let adopt = Input::BacklogAdopt { now: h.now, account: "max".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let got: Vec<u64> = o.task_ids.iter().map(|id| h.t(*id).pos).collect();
+    assert_eq!(got.len(), 8);
+    assert!(got[..3].contains(&more[1]), "the quick mate is with the first: {got:?}");
+    assert_eq!(got[5..], [t.new, more[2], more[0]]);
+    // Without the file they leave the list.
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &last);
+    h.now += 1;
+    assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_gone, 3);
 }
 
 /// Made again: a searched reply leaves the list, one whose request was

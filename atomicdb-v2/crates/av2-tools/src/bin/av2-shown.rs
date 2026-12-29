@@ -270,12 +270,30 @@ fn main() {
     let hours = |k: &str, d: f64| Duration::from_secs_f64(a.f(k, d) * 3600.0);
     let (life, every, hour) = (hours("hours", 24.0), hours("check-hours", 6.0), hours("report-hours", 1.0));
     // Room for 2^30 positions (the tree has 0.7 of that); the file is sparse.
-    let values = a.get("values").map(|p| Shown::create(Path::new(p), 1 << 30).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
-    let file = values.as_ref();
+    let percent = a.n("old-counts", 100) as i32;
+    let create = |p: &Path| Shown::create(p, 1 << 30).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
+    // With another rule than the file's, a new one: the readers keep the old
+    // evals, all of one rule, until every new one is there.
+    let place = a.get("values").map(PathBuf::from);
+    let beside = place.as_ref().map(|p| p.with_extension("next"));
+    let values = place.as_ref().map(|p| {
+        let s = create(p);
+        if !s.is_complete() || s.old_counts() == percent.max(100) {
+            return (s, false);
+        }
+        let next = beside.as_ref().unwrap_or_else(|| unreachable!());
+        if let Err(e) = std::fs::remove_file(next)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            die(&format!("{}: {e}", next.display()));
+        }
+        (create(next), true)
+    });
+    let file = values.as_ref().map(|v| &v.0);
 
     let rx = follow(db.clone());
     // Whatever is written while it reads the tree is read again afterwards.
-    let old = Arc::new(OldNet::new(a.n("old-counts", 100) as i32));
+    let old = Arc::new(OldNet::new(percent));
     let from_nothing = |graph: &Path, old: &OldNet| {
         let maps = Maps::open_read_only(graph).unwrap_or_else(|e| die(&e.to_string()));
         Live::new(load_ready(&view(&maps, old)))
@@ -322,6 +340,9 @@ fn main() {
         });
         file.stamp(frames.last().map_or(1, |f| f.0), now());
         file.complete();
+        if let (Some((_, true)), Some(from), Some(to)) = (&values, &beside, &place) {
+            std::fs::rename(from, to).unwrap_or_else(|e| die(&format!("{}: {e}", to.display())));
+        }
         emit(&out, &json!({"stage": "file", "entries": entries, "changed": changed, "on_no_search": endless, "secs": t.elapsed().as_secs(), "wrong": live.wrong_in(|id| file.get(id))}).to_string());
     }
     cost = Cost::default();

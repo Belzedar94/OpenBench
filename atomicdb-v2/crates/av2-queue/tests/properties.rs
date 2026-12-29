@@ -16,12 +16,14 @@ use av2_model::{Rng, Status};
 use av2_queue::consts::*;
 use av2_queue::*;
 use common::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ACCOUNTS: [&str; 5] = ["", "alice", "bob", "carol", "dave"];
 const MACHINES: [&str; 6] = ["m1#0", "m1#1", "m2", "m3#0", "m3#1", "m4"];
 
-fn workload(seed: u64, steps: usize) {
+/// Returns how many leases gave several searches.
+fn workload(seed: u64, steps: usize) -> usize {
+    let mut batches = 0;
     let mut rng = Rng::new(seed);
     let mut h = H::new();
     let positions: Vec<u64> = (0..40).map(|_| h.pos()).collect();
@@ -29,6 +31,14 @@ fn workload(seed: u64, steps: usize) {
         if rng.chance(0.1) {
             h.env.info(p).tb_applicable = true;
         }
+    }
+    // Small requests for the leases that give several (no rng draw: the
+    // sequence of inputs stays the one it was).
+    for i in 0..if seed % 2 == 0 { 200 } else { 0 } {
+        h.row(LEASE_BATCH_NODES, |t| {
+            t.source = Source::User;
+            t.requested_by = ACCOUNTS[1 + i % 4].to_string();
+        });
     }
     let mut sessions: BTreeMap<&str, String> = BTreeMap::new();
     let mut superseded: Vec<(u64, String, String)> = Vec::new(); // (task, machine, old token)
@@ -51,6 +61,8 @@ fn workload(seed: u64, steps: usize) {
                 r.max_budget = Some([B128, B512][rng.below(2) as usize]);
             }
             r.tb = rng.chance(0.5);
+            // No rng draw: the sequence of inputs stays the one it was.
+            r.batch = (h.now / SECOND % 6) as usize;
             r.telemetry.threads = [0, 4, 8, 32][rng.below(4) as usize];
             Input::Lease(r)
         } else if pick < 50 {
@@ -165,7 +177,18 @@ fn workload(seed: u64, steps: usize) {
         log.push(av2_queue::fact::record(&input, &applied));
 
         // No double lease.
-        if let Output::Lease(LeaseOut::Task { grant }) = &applied.output {
+        let grants: &[LeaseGrant] = match &applied.output {
+            Output::Lease(LeaseOut::Task { grant }) => std::slice::from_ref(grant),
+            Output::Lease(LeaseOut::Batch { grants }) => {
+                batches += 1;
+                assert!(grants.iter().all(|g| g.budget <= LEASE_BATCH_NODES && g.token == grants[0].token), "seed {seed} step {step}");
+                let ids: BTreeSet<u64> = grants.iter().map(|g| g.id).collect();
+                assert!(ids.len() == grants.len() && ids.len() <= LEASE_BATCH_MAX, "seed {seed} step {step}: {grants:?}");
+                grants
+            }
+            _ => &[],
+        };
+        for grant in grants {
             let was = before.task(grant.id).unwrap();
             if grant.replayed {
                 assert_eq!((was.state, &was.token), (TState::Leased, &grant.token), "seed {seed} step {step}");
@@ -207,14 +230,14 @@ fn workload(seed: u64, steps: usize) {
                 }
             }
         }
-        let mut live_by_slot: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut live_by_slot: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for t in h.q.tasks().filter(|t| t.state == TState::Leased) {
             let beat = t.heartbeat_at.or(t.leased_at).unwrap();
             if beat >= h.now - LEASE_MINUTES {
-                *live_by_slot.entry(t.machine.as_str()).or_default() += 1;
+                live_by_slot.entry(t.machine.as_str()).or_default().insert(t.token.as_str());
             }
         }
-        assert!(live_by_slot.values().all(|&n| n <= 1), "seed {seed} step {step}: {live_by_slot:?}");
+        assert!(live_by_slot.values().all(|n| n.len() <= 1), "seed {seed} step {step}: {live_by_slot:?}");
         // Superseded tokens are fenced.
         for (id, machine, token) in &superseded {
             if machine.is_empty() {
@@ -244,6 +267,7 @@ fn workload(seed: u64, steps: usize) {
             log.clear();
         }
     }
+    batches
 }
 
 /// Three accounts on one connection get, together, the turns of one account.
@@ -380,9 +404,8 @@ fn lazy_order_equals_full_order() {
 
 #[test]
 fn random_workloads_keep_every_invariant() {
-    for seed in 1..=12 {
-        workload(seed, 400);
-    }
+    let batches: usize = (1..=12).map(|seed| workload(seed, 400)).sum();
+    assert!(batches > 50, "{batches} leases with several searches");
 }
 
 /// Fairness, deficit round robin by cost: with running work kept (leases

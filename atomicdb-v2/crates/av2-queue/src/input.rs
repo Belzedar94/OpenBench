@@ -53,6 +53,11 @@ pub struct LeaseReq {
     /// POST `tb == '1'`.
     #[serde(default)]
     pub tb: bool,
+    /// How many small searches (`LEASE_BATCH_NODES`) this lease may give at
+    /// once: what the worker can hold, up to the server's limit.  0 and 1
+    /// give one.
+    #[serde(default)]
+    pub batch: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +84,9 @@ pub struct LeaseGrant {
 pub enum LeaseOut {
     /// `{"tasks": [task]}`.
     Task { grant: LeaseGrant },
+    /// `{"tasks": [task, task, …]}`: small searches given together, in the
+    /// order of the queue.  They share the lease's token and session.
+    Batch { grants: Vec<LeaseGrant> },
     /// `{"tasks": []}`, the slot holds this live lease (Q-2.12).
     Busy { held: u64 },
     /// `{"tasks": []}`: machine cap (Q-2.13) or nothing to serve.

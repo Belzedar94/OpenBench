@@ -51,7 +51,7 @@
 use crate::backlog::{CLEAR_WINS, DEEP_WINS, HELD_REPLIES, MAIN_LINES, SHALLOW};
 use crate::backlog_load::*;
 use crate::env::QueueEnv;
-use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldStep, HeldWalk, held_step};
+use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldStep, HeldWalk, LAST, Rank, held_step};
 use crate::history_walk::HistoryRow;
 use crate::main_lines::{MainCounts, main_step};
 use crate::{Input, Ms, Output, QueueState};
@@ -79,6 +79,12 @@ pub trait RefillIo {
     /// them before the rest, so the quick mates come first (Max, 28-Dec-2026).
     fn quick(&mut self) -> HashSet<u64> {
         HashSet::new()
+    }
+    /// Replies nobody searched that are the only open one of their position,
+    /// wherever that is: the `held` list offers them after its own (Max,
+    /// 29-Dec-2026).
+    fn last(&mut self) -> Vec<u64> {
+        Vec::new()
     }
     /// COMPLETED task rows with `floor <= id < cursor` the queue may have
     /// folded out of memory (the projection).
@@ -257,6 +263,8 @@ pub struct RefillReport {
     pub held_walked: usize,
     pub held_positions: usize,
     pub held_listed: usize,
+    /// How many of the listed are the last open reply of a position elsewhere.
+    pub held_last: usize,
     pub held_written: usize,
     pub held_gone: usize,
     /// The main lines: positions walked; those nobody searched; those the new
@@ -565,6 +573,10 @@ impl Run<'_> {
         self.rep.held_positions = walk.held;
         let complete = walk.complete();
         let mut found = walk.into_rows();
+        let own: HashSet<u64> = found.iter().map(|r| r.pos).collect();
+        let last = self.io.last().into_iter().filter(|p| !own.contains(p));
+        found.extend(last.enumerate().map(|(i, pos)| HeldRow { pos, rank: LAST + i as Rank }));
+        self.rep.held_last = found.len() - own.len();
         let quick = self.io.quick();
         for r in found.iter_mut().filter(|r| quick.contains(&r.pos)) {
             r.rank = 0;

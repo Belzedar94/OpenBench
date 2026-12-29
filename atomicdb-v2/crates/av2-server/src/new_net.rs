@@ -5,9 +5,10 @@
 //! line: what the new net searched, the largest budget of each position and
 //! the nodes of each search, named in
 //! `POST /admin/new-net?file=NAME[&dry=1][&chunk=N][&pause_ms=N]` on the
-//! service listener.  A position's eval is marked; its lines too when the
-//! search they come from is one of these, and then also its moves that nobody
-//! searched and that these lines name with the number they still have.
+//! service listener.  A position's eval is marked when one of these searches
+//! gave it; its lines when the search they come from is one of these, and then
+//! also its moves that nobody searched and that these lines name with the
+//! number they still have.
 //! What to mark is worked out on the committed graph; the writer marks a
 //! record only if nothing wrote it since.  A second pass marks nothing.
 
@@ -23,6 +24,9 @@ pub struct Counts {
     pub positions: u64,
     /// The stored eval is of an older, longer search (EXP-2.6).
     pub longer_old_search: u64,
+    /// The stored eval is another search's: one of some moves only, by the new
+    /// net, found nothing better (EXP-2.5).
+    pub eval_of_another: u64,
     pub no_search: u64,
     pub marked_positions: u64,
     pub marked_lines: u64,
@@ -52,10 +56,15 @@ pub fn parse(text: &str) -> Result<Vec<Row>, String> {
         .collect()
 }
 
-/// The nodes of the search the stored lines come from (EXP-2.3, EXP-2.4).
-fn nodes_of_lines(g: &dyn GraphRead, passes: av2_model::BlobRef) -> Option<u64> {
-    let all: Vec<Value> = serde_json::from_slice(&g.blob(passes)?).ok()?;
-    all.iter().find(|p| p["showcase"].as_bool().unwrap_or(false))?["budget"].as_u64()
+/// The nodes of the search the stored lines come from (EXP-2.3, EXP-2.4):
+/// `passes` has the newest search first.
+fn nodes_of_lines(passes: &[Value]) -> Option<u64> {
+    passes.iter().find(|p| p["showcase"].as_bool().unwrap_or(false))?["budget"].as_u64()
+}
+
+/// The nodes of the last search that gave this eval.
+fn nodes_of_eval(passes: &[Value], eval: i16) -> Option<u64> {
+    passes.iter().find(|p| p["eval_cp"].as_f64() == Some(f64::from(eval)))?["budget"].as_u64()
 }
 
 pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
@@ -73,8 +82,12 @@ pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
             continue;
         }
         let c = g.core(id);
-        let lines_too = nodes_of_lines(g, ext.passes).is_some_and(|n| nodes.contains(&n));
-        let flags = (F_NEW_NET | if lines_too { F_NEW_LINES } else { 0 }) & !c.flags;
+        let passes: Vec<Value> = g.blob(ext.passes).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let ours = |n: Option<u64>| n.is_some_and(|n| nodes.contains(&n));
+        let eval_too = ours(c.eval().and_then(|e| nodes_of_eval(&passes, e)));
+        m.counts.eval_of_another += u64::from(!eval_too);
+        let lines_too = ours(nodes_of_lines(&passes));
+        let flags = (if eval_too { F_NEW_NET } else { 0 } | if lines_too { F_NEW_LINES } else { 0 }) & !c.flags;
         if flags != 0 {
             m.of.push((id, c.version, flags));
             m.counts.marked_positions += u64::from(flags & F_NEW_NET != 0);
@@ -130,6 +143,7 @@ pub fn admin(svc: &crate::Service<PipelineInput, PipelineOutput>, dir: &Path, qu
         let m = reader.read(|g| find(g, chunk));
         c.positions += m.counts.positions;
         c.longer_old_search += m.counts.longer_old_search;
+        c.eval_of_another += m.counts.eval_of_another;
         c.no_search += m.counts.no_search;
         c.marked_positions += m.counts.marked_positions;
         c.marked_lines += m.counts.marked_lines;
@@ -146,7 +160,8 @@ pub fn admin(svc: &crate::Service<PipelineInput, PipelineOutput>, dir: &Path, qu
         }
         std::thread::sleep(std::time::Duration::from_millis(q.pause_ms));
     }
-    Ok(json!({"dry": q.dry, "positions": c.positions, "longer_old_search": c.longer_old_search, "no_search": c.no_search,
+    Ok(json!({"dry": q.dry, "positions": c.positions, "longer_old_search": c.longer_old_search,
+        "eval_of_another": c.eval_of_another, "no_search": c.no_search,
         "found_positions": c.marked_positions, "found_lines": c.marked_lines, "found_moves": c.marked_moves, "written": written, "secs": t.elapsed().as_secs_f64()}))
 }
 
@@ -172,13 +187,20 @@ mod tests {
         let lines = br#"[{"move":"e2e4","eval_cp":700},{"move":"d2d4","eval_cp":690},{"move":"b2b4","eval_cp":600},{"move":"c2c4","eval_cp":900,"prior_pass":true}]"#;
         let blob = f.g.put_blob(lines).unwrap();
         let passes =
-            f.g.put_blob(br#"[{"budget":60,"showcase":false},{"budget":61,"showcase":true},{"budget":62,"showcase":true}]"#).unwrap();
+            f.g.put_blob(
+                br#"[{"budget":59,"eval_cp":650,"restricted":true},{"budget":60,"eval_cp":700,"showcase":false},
+                {"budget":61,"eval_cp":690,"showcase":true},{"budget":62,"eval_cp":700,"showcase":true}]"#,
+            )
+            .unwrap();
         f.set_ext(p, |e| {
             e.searched_exact = 64;
             e.analysis = blob;
             e.passes = passes;
         });
         assert_eq!(find(&f.g, &[(p, 63, vec![61])]).counts.longer_old_search, 1);
+        // A search of some moves that found nothing better gave nothing.
+        let none = find(&f.g, &[(p, 64, vec![59, 62])]);
+        assert_eq!((none.of.len(), none.counts.eval_of_another), (0, 1));
         // The search it keeps the lines of is somebody else's: only the eval.
         assert_eq!(find(&f.g, &[(p, 64, vec![60, 62])]).of, [(p, f.g.core(p).version, F_NEW_NET)]);
         let m = find(&f.g, &[(p, 64, vec![60, 61]), (PosId(99), 1, vec![1])]);

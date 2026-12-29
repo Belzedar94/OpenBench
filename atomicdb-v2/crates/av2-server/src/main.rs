@@ -59,6 +59,7 @@
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
+//!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
@@ -532,7 +533,21 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
                     s.stamped().0,
                     s.stamped().1
                 );
-                Some(Arc::new(s))
+                let s = Arc::new(s);
+                let seen = s.clone();
+                // `av2-shown` puts another file there when its rule changes.
+                let renew = move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        if seen.renew(file.as_ref()).unwrap_or(false) {
+                            eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", seen.now().old_counts());
+                        }
+                    }
+                };
+                if let Err(e) = std::thread::Builder::new().name("av2-shown-file".into()).spawn(renew) {
+                    eprintln!("av2-server: nobody looks for another file of shown evals: {e}");
+                }
+                Some(s)
             }
             Err(e) => {
                 eprintln!("av2-server: AV2_SHOWN_EVALS {file}: {e}; pages and answers show the stored evals");
@@ -548,7 +563,7 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
 #[cfg(any(feature = "web", feature = "api"))]
 fn shown_metrics(s: &av2_store::shown::Shown) -> String {
     use av2_server::metrics::{Family, render};
-    let (frame, unix) = s.stamped();
+    let (frame, unix) = s.now().stamped();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     render(&[
         Family::Gauge {
@@ -1676,7 +1691,9 @@ mod api_main {
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
         st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
         st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
         eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
+        eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
         st.proofs = Some(proofs);

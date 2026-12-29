@@ -20,12 +20,17 @@
 //! - `held-easy.keys` next to the store, one position key per line: the ones
 //!   a short search solved elsewhere, which the `held` list offers first.
 //!   Without the file the list keeps its own order.
+//! - `last-replies.keys`, the same kind of file: replies that are the only
+//!   open one of their position, from a pass over the whole tree
+//!   (`av2-tree-sizes --never`).  The `held` list offers those that nobody has
+//!   searched yet after its own, in the order of the file.
 //! - `POST /admin/backlog-refill` starts a run now (409 while one runs);
 //!   `?dry_run=1` reads only and answers what a run would write.
 
 use super::{Ctx, Host, JobMetrics};
 use crate::selector::{HistoryLook, QueueLook};
 use av2_model::key::Key;
+use av2_model::{GraphRead, PosId};
 use av2_queue::backlog_refill::{self as refill, RefillConfig, RefillIo, RefillReport, RefillState};
 use av2_queue::history_walk::HistoryRow;
 use av2_queue::{GraphEnv, Input, Ms, Output, QueueEnv, QueueState, StoredPriority, V1Priority};
@@ -40,6 +45,8 @@ use std::time::{Duration, Instant};
 pub const STATE_FILE: &str = "backlog-refill.json";
 /// The quick mates' file, in the store directory.
 const QUICK_FILE: &str = "held-easy.keys";
+/// The last open replies' file, in the store directory.
+const LAST_FILE: &str = "last-replies.keys";
 /// v1's heavy-bulk ban (the nightly backups and the morning peak).
 pub const DEFAULT_QUIET: &str = "04:30-07:15";
 /// How often a run saves its cursors.
@@ -161,7 +168,7 @@ impl BacklogRefill {
                 shown: self.shown.as_ref(),
                 quiet: self.cfg.quiet,
                 save_to: (!dry_run).then_some(&self.cfg.state_path),
-                quick: self.cfg.state_path.with_file_name(QUICK_FILE),
+                state_path: &self.cfg.state_path,
                 saved: Instant::now(),
             };
             refill::run(&cfg, &mut state, &mut io)
@@ -205,8 +212,27 @@ struct CtxIo<'a> {
     shown: Option<&'a av2_store::Reader>,
     quiet: Option<(u32, u32)>,
     save_to: Option<&'a PathBuf>,
-    quick: PathBuf,
+    state_path: &'a PathBuf,
     saved: Instant,
+}
+
+impl CtxIo<'_> {
+    /// The positions of a file of keys next to the state, in its order, that
+    /// `want` takes.
+    fn listed(&self, file: &str, want: impl Fn(&dyn GraphRead, PosId) -> bool) -> Vec<u64> {
+        let text = std::fs::read_to_string(self.state_path.with_file_name(file)).unwrap_or_default();
+        let keys: Vec<Key> = text.lines().filter_map(|l| Key::from_hex(l.split(' ').next()?).ok()).collect();
+        let mut found = Vec::new();
+        for part in keys.chunks(100) {
+            let mut ids = Vec::new();
+            // A read may run again: it starts over.
+            self.ctx.host.read(&mut |g| {
+                ids = part.iter().filter_map(|k| g.lookup(&k.fingerprint())).filter(|id| want(g, *id)).map(|id| id.0).collect();
+            });
+            found.append(&mut ids);
+        }
+        found
+    }
 }
 
 impl RefillIo for CtxIo<'_> {
@@ -237,14 +263,11 @@ impl RefillIo for CtxIo<'_> {
     }
 
     fn quick(&mut self) -> HashSet<u64> {
-        let text = std::fs::read_to_string(&self.quick).unwrap_or_default();
-        let keys: Vec<Key> = text.lines().filter_map(|l| Key::from_hex(l.trim()).ok()).collect();
-        let mut found = HashSet::new();
-        for part in keys.chunks(1_000) {
-            // A read may run again: it adds the same ids.
-            self.ctx.host.read(&mut |g| found.extend(part.iter().filter_map(|k| g.lookup(&k.fingerprint())).map(|id| id.0)));
-        }
-        found
+        self.listed(QUICK_FILE, |_, _| true).into_iter().collect()
+    }
+
+    fn last(&mut self) -> Vec<u64> {
+        self.listed(LAST_FILE, |g, id| g.core(id).is_open() && g.ext(id).is_none_or(|x| x.visits == 0))
     }
 
     fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String> {

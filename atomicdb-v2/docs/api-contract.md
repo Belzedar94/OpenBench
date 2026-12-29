@@ -239,9 +239,14 @@ Success, **200**:
             "line": "1. e4 e5 2. Nf3"}]}
 ```
 
-- `tasks` holds **zero or one** task. An empty list means "nothing for you
+- **v2 only:** a worker that says `batch=N` can hold N tasks, and with
+  `AV2_LEASE_BATCH` set (off by default) `tasks` may hold several: the next
+  ones of the queue while they are searches of 8M nodes or less. They share
+  `lease_token` and `lease_session`; a heartbeat for one keeps all, a replay
+  returns those not done yet, and each result is submitted on its own.
+- Otherwise `tasks` holds **zero or one** task. An empty list means "nothing for you
   now, ask again later": no work, the machine already holds
-  `LEASES_PER_MACHINE = 32` live analysis leases across its slots, or a live
+  `LEASES_PER_MACHINE = 32` slots with a live analysis lease, or a live
   lease of this exact `machine` is held by another session whose heartbeat
   is younger than `RESTART_RECYCLE_MINUTES = 3`.
 - `searchmoves`: the moves of the position still `UNKNOWN`, only when some
@@ -334,14 +339,14 @@ contract. `submit_timing_seconds` values are volatile (normalized).
 ### 2.5 `POST /atomicdb/api/release`
 
 Request: 2.1 plus `leases`, a JSON list of at most
-`RELEASE_MAX_LEASES = 33` objects
+`RELEASE_MAX_LEASES = 257` objects (33 before 31-Dec-2026)
 `{"kind": "analysis"|"solve", "task_id": <int 1..2^63-1>, "lease_token": "<str>", "machine": "<str, default the caller's machine>"}`.
 
 | Status | Body | When |
 |---|---|---|
 | 405 | `{"error": "POST required"}` | not POST |
 | 403 | `{"error": "bad credentials"}` | |
-| 400 | `{"error": "malformed: <reason>"}` | `leases is not JSON`, `leases must be a list`, `at most 33 leases per call`, `each lease must be an object`, `kind must be analysis or solve`, `invalid task_id`, `lease_token and machine must be strings`. Nothing is released by half. |
+| 400 | `{"error": "malformed: <reason>"}` | `leases is not JSON`, `leases must be a list`, `at most 257 leases per call`, `each lease must be an object`, `kind must be analysis or solve`, `invalid task_id`, `lease_token and machine must be strings`. Nothing is released by half. |
 | 200 | `{"ok": true, "released": N}` | `N` = analysis plus solve leases put back |
 
 A lease is put back only while it is still `LEASED` to that machine under

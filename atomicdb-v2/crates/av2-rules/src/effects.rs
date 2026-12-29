@@ -67,6 +67,13 @@ pub struct Attribution {
     pub provenance: Option<Provenance>,
 }
 
+impl Attribution {
+    /// Whether the engine of the search has the new net (`F_NEW_NET`).
+    pub fn by_new_net(&self) -> bool {
+        self.provenance.as_ref().is_some_and(|p| av2_model::nets::is_new(&p.engine_sha))
+    }
+}
+
 /// A closure won by a door (CAS-7.1 `_emit_closure_events`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct NodeClosed {
