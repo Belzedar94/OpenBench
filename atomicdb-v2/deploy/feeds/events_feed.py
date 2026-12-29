@@ -33,6 +33,18 @@ EVENT_BUDGET_PER_RUN = 3       # at most, per 15-minute pass
 SURGE_COOLDOWN_H = 12
 SURGE_FACTOR = 2.0
 DIGEST_HOUR_UTC = 18
+# The requests of the accounts that ended since a time, one account after the
+# other: the index starts with the name.  (Until 27-Dec-2026 it counted the
+# rows of the old bell.)
+SERVED_SINCE = """
+WITH RECURSIVE a(name) AS (
+    SELECT MIN(requested_by) FROM task WHERE requested_by > ''
+    UNION ALL
+    SELECT (SELECT MIN(requested_by) FROM task WHERE requested_by > a.name)
+    FROM a WHERE a.name IS NOT NULL)
+SELECT SUM((SELECT COUNT(*) FROM task WHERE requested_by = a.name
+            AND source = 'USER' AND state = 'COMPLETED' AND completed >= ?))
+FROM a WHERE a.name IS NOT NULL"""
 STALE_HOURS = 2                # an older unread backlog is skipped
 EVENTS_PER_RUN = 20000
 NODE_GOAL_STEP = 100 * 10 ** 12
@@ -556,8 +568,7 @@ def main():
                        - (before.get('engine_nodes_total') or 0))
                 nodes_text = ' · %.1fT nodes searched (%.1fT in total)' % (
                     day / 1e12, (last.get('engine_nodes_total') or 0) / 1e12)
-        d_served = m.one(conn, "SELECT COUNT(*) FROM notification "
-                               "WHERE created >= ?", day_ago) or 0
+        d_served = m.one(conn, SERVED_SINCE, day_ago) or 0
         if d_analyses >= 50:
             send('digest', 'Today in AtomicDB',
                  '%s analyses served · %s positions proven · %s visitor '

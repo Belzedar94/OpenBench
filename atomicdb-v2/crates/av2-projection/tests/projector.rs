@@ -155,6 +155,59 @@ fn totals_follow_the_completed_rows_including_revival() {
 }
 
 /// Max, 27-Dec-2026: the account's queue by batch.
+/// math_god, 29-Dec-2026: a script asks which of its requests ended since
+/// the last time, and misses none.
+#[test]
+fn an_account_asks_what_ended_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&path, resolver()).unwrap();
+    // Alice's 1, 2 and 3 (the last two in the same millisecond), bob's 4, and
+    // carol's 5, which alice shares.
+    let mut frames = Vec::new();
+    for (id, who, at) in [(1, "alice", T0), (2, "alice", T0 + 1_000), (3, "alice", T0 + 1_000), (4, "bob", T0 + 2_000)] {
+        frames.extend(lifecycle(id, 10 + id, who, "m", "w", 64_000_000, at));
+    }
+    let mut shared = Task::new(5, 15, 0, 64_000_000, T0);
+    (shared.source, shared.requested_by, shared.also) = (Source::User, "carol".into(), vec!["alice".into()]);
+    (shared.state, shared.completed) = (TState::Completed, Some(T0 + 3_000));
+    frames.push(vec![queue(T0 + 3_000, "submit", vec![task_delta(&shared)])]);
+    apply_all(&mut p, &frames);
+    let r = av2_projection::MetaReader::open(&path).unwrap();
+    let all = r.applied_seq().unwrap();
+    let ask = |who: &str, from: i64, after: u64, upto: u64, limit: usize| {
+        let (rows, end) = r.finished_of(who, from, after, upto, limit).unwrap();
+        (rows.iter().map(|t| t.id).collect::<Vec<_>>(), end)
+    };
+    assert_eq!(ask("alice", T0, 0, all, 10), (vec![1, 2, 3, 5], all));
+    assert_eq!(ask("alice", T0 + 1, 0, all, 10), (vec![2, 3, 5], all), "from a time");
+    // One at a time, also the two of the same millisecond; the last covered
+    // frame is where the next answer starts.
+    let mut seen = Vec::new();
+    let mut after = 0;
+    while after < all {
+        let (ids, end) = ask("alice", T0, after, all, 1);
+        assert!(ids.len() == 1 && end > after, "{ids:?} {after} {end}");
+        seen.extend(ids);
+        after = end;
+    }
+    assert_eq!(seen, [1, 2, 3, 5]);
+    // What the log has later waits, whatever its time says.
+    assert_eq!(ask("alice", T0, 0, all - 1, 10), (vec![1, 2, 3], all - 1));
+    assert_eq!(ask("alice", T0, all - 1, all, 10), (vec![5], all));
+    // Requests that end in one frame come together, also past the limit.
+    let one = |id| {
+        let mut t = Task::new(id, 20 + id, 0, 64_000_000, T0);
+        (t.source, t.requested_by, t.state, t.completed) = (Source::User, "dan".into(), TState::Completed, Some(T0 + 500));
+        task_delta(&t)
+    };
+    p.apply_frame(all + 1, &[queue(T0 + 4_000, "land", vec![one(6), one(7), one(8)])]).unwrap();
+    p.commit().unwrap();
+    assert_eq!(ask("dan", T0, all, all + 1, 2), (vec![6, 7, 8], all + 1));
+    assert_eq!(ask("bob", T0, 0, all, 10), (vec![4], all));
+    assert_eq!(ask("nobody", T0, 0, all, 10), (vec![], all));
+}
+
 #[test]
 fn a_batch_counts_what_waits_runs_and_is_done() {
     let dir = tempfile::tempdir().unwrap();

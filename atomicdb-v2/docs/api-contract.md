@@ -770,6 +770,32 @@ my-workers: `{"account": str, "online": int, "workers": [...]}`. Row:
 `nodes_all`, `tasks_all`, `nps`, `searches_last_hour`, `searching`
 (`null` or `{"task_id", "position", "line", "moves", "budget_nodes"}`).
 
+### 4.5 `GET|POST /atomicdb/api/my-results` (with or without slash; v2 only, added 31-Dec-2026)
+
+The account's requests that finished after `since`, for scripts that wait for
+their own (math_god, 29-Dec-2026). Credentials and refusals as 4.4. Parameters
+(query string, or the form on a POST): `since`, the `until` of the last answer
+or a Unix time in milliseconds of the last 6 hours (default: one hour ago;
+anything else, seconds included, 400 `since must be the until of the last
+answer, or a Unix time in milliseconds of the last 6 hours`), and `limit`
+(default 200, clamped to 1-1000).
+
+`{"account": str, "results": [...], "until": str, "more": bool}`. `until` is
+the `since` of the next call. It is `<Unix ms>-<number of the log>`: send it
+back as it is. No request is missed or told twice, and a listed result is
+already in the tree; one that still waits to be written comes in a later
+answer. `more` is true when the answer was cut by `limit`: call again at once.
+An answer can be longer than `limit` when one search ended many requests.
+
+Row: `task_id` (the `task` of `api/request`), `completed` (Unix ms),
+`budget_nodes`, `nodes_searched` (`0` when the position was solved, or searched
+at that budget by another request, before this one started), `backed` (another
+account's request that this account shares), `moves`, then `fen`, `key`,
+`status`, `closure`, `score`, `point`, `visits`, `nodes` and `best_move` as
+`api/query` gives them now, not when the search ended. Withdrawn requests are
+not listed. 503 `the finished requests are not available now` without the
+projection.
+
 ## 5. Endpoints outside this contract
 
 Pages (`explore/`, `lite/`, `goto/`, `backed-source/<key>/`,

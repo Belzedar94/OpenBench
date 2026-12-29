@@ -1233,6 +1233,39 @@ impl MetaReader {
         self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
     }
 
+    /// The requests of an account that ended at `from` or later, its own and
+    /// the ones it shares with others, in the order the log has them: the
+    /// frames after `after`, up to `upto`.  Also the last frame the list
+    /// covers, before `upto` when there are more than `limit`.  The requests
+    /// of one frame are never split.
+    pub fn finished_of(&self, account: &str, from: i64, after: u64, upto: u64, limit: usize) -> Result<(Vec<TaskRow>, u64)> {
+        self.with(|c| {
+            let mut q = c.prepare_cached(&format!(
+                "SELECT {TASK_COLS}, seq FROM task
+                 WHERE state = 'COMPLETED' AND completed >= ?2 AND seq > ?3 AND seq <= ?4 AND source = 'USER'
+                   AND (requested_by = ?1 OR (backers > 0 AND EXISTS (SELECT 1 FROM json_each(also_requested_by) WHERE value = ?1)))
+                 ORDER BY seq, id LIMIT ?5"
+            ))?;
+            let mut ask = |after: u64, upto: u64, limit: i64| -> Result<Vec<(TaskRow, u64)>> {
+                q.query_map(params![account, from, after as i64, upto as i64, limit], |r| Ok((task_row(r)?, r.get::<_, i64>(22)? as u64)))?
+                    .collect()
+            };
+            let mut rows = ask(after, upto, limit as i64 + 1)?;
+            let end = match rows.get(limit).map(|r| r.1) {
+                None => upto,
+                Some(cut) if rows[0].1 == cut => {
+                    rows = ask(cut - 1, cut, -1)?;
+                    cut
+                }
+                Some(cut) => {
+                    rows.retain(|r| r.1 < cut);
+                    cut - 1
+                }
+            };
+            Ok((rows.into_iter().map(|r| r.0).collect(), end))
+        })
+    }
+
     /// The events that name a position, newest first.
     pub fn events_of(&self, key: &str, limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
