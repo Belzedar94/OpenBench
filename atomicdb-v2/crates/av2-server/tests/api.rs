@@ -688,8 +688,10 @@ fn the_trial_of_all_lines_takes_half() {
 fn a_request_for_a_shorter_mate() {
     let s = server(false);
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
-    let fen = "7k/6p1/8/8/8/8/P1PP3P/Q3K3 w - - 0 1";
-    let mut call = |door: &str, login: bool, extra: &[(&str, &str)]| {
+    // b2-b3 opens the diagonal, Kg8 is the only move, and Qxg7 blows the king up.
+    let fen = "7k/6p1/6P1/8/8/8/PPPP3P/Q3K3 w - - 0 1";
+    let (black, last) = ("7k/6p1/6P1/8/8/1P6/P1PP3P/Q3K3 b - - 0 1", "6k1/6p1/6P1/8/8/1P6/P1PP3P/Q3K3 w - - 0 1");
+    let mut at = |fen: &str, door: &str, login: bool, extra: &[(&str, &str)]| {
         let mut f: Vec<(String, String)> = vec![("fen".into(), fen.into())];
         if login {
             f.extend([("username".into(), USER.into()), ("password".into(), PASSWORD.into())]);
@@ -698,9 +700,17 @@ fn a_request_for_a_shorter_mate() {
         let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
         (r.status, serde_json::from_str::<serde_json::Value>(&r.text()).unwrap())
     };
-    // Qxg7 blows the king up: with it in the tree the position is won.
-    let (_, v) = call("request-children", true, &[("search", "0"), ("select", "a1g7")]);
-    assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1}), "{v}");
+    // With the three moves in the tree the position is won.
+    for (fen, uci) in [(fen, "b2b3"), (black, "h8g8"), (last, "a1g7")] {
+        let (_, v) = at(fen, "request-children", true, &[("search", "0"), ("select", uci)]);
+        assert_eq!(v["counts"], serde_json::json!({"queued": 0, "added": 1}), "{v}");
+    }
+    // Nothing is shorter than a mate on the next move (celierra, 29-Dec-2026).
+    for fen in [last, black] {
+        let (status, v) = at(fen, "request", true, &[("improve", "1")]);
+        assert_eq!((status, v["status"].as_str()), (200, Some("already-solved")), "{v}");
+    }
+    let mut call = |door: &str, login: bool, extra: &[(&str, &str)]| at(fen, door, login, extra);
     let (status, v) = call("request", true, &[]);
     assert_eq!((status, v["status"].as_str()), (200, Some("already-solved")), "{v}");
     assert!(v["task"].is_null(), "{v}");

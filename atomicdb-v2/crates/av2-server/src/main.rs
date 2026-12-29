@@ -54,6 +54,7 @@
 //!   AV2_LEFTOVER_CAP=0                     (a Black position's unsearched replies do not hold its value at its worst multipv line; on by default)
 //!   AV2_AUTO_REBUY_GUARD=0                 (automatic searches may re-buy a budget already searched, as v1; on by default)
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
+//!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
@@ -170,6 +171,13 @@ fn main() {
     let rebuy = std::env::var("AV2_AUTO_REBUY_GUARD").map(|v| v.trim() != "0").unwrap_or(true);
     av2_queue::budget::set_rebuy_guard(rebuy);
     eprintln!("av2-server: automatic searches step past the budget already searched: {rebuy}");
+    // jean, 28-Dec-2026: a smaller first search, by number of pieces.
+    let small = av2_queue::budget::parse_small_first(&std::env::var("AV2_SMALL_FIRST").unwrap_or_default()).unwrap_or_else(|e| {
+        eprintln!("av2-server: {e}; off");
+        None
+    });
+    av2_queue::budget::set_small_first(small);
+    eprintln!("av2-server: numbers of pieces whose first search is 8M: {small:?}");
     // MoKy / jean, 20-Dec-2026 (BKD-5.6): a complete branch records its
     // discrepancies too, only to buy the child; `AV2_COMPLETE_DISCREPANCIES=0`.
     let complete = std::env::var("AV2_COMPLETE_DISCREPANCIES").map(|v| v.trim() != "0").unwrap_or(true);
@@ -687,6 +695,10 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
 /// (`maintenance::table_lengths`), by hand only: `POST /admin/table-lengths`,
 /// `?dry_run=1` counts, `?status=1` returns the last run's summary.
 ///
+/// The mate lengths of the positions provari proofs closed, where a shorter
+/// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
+/// the same way.
+///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
 /// `?inconclusive=1` also closes on an unsettled proof, `?limit=N` stops after
@@ -835,6 +847,12 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/own-tables", Box::new(move |q: &str| m::own_tables::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("own_tables", metrics.clone())])));
+    }
+    {
+        let (job, metrics) = (m::proof_lengths::ProofLengths::default(), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/proof-lengths", Box::new(move |q: &str| m::proof_lengths::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("proof_lengths", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
@@ -1737,6 +1755,25 @@ mod api_main {
                 Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
             }
         }
+        // "Verify PV" one move at a time with Black to move
+        // (`api/verify_steps.rs`): `verify-steps/`, next to the store; off
+        // until AV2_VERIFY_STEPS=1.
+        if std::env::var("AV2_VERIFY_STEPS").is_ok_and(|v| v == "1")
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("verify-steps");
+            let clock: api::line_sweep::Clock = Arc::new(api::time::now_ms);
+            match api::verify_steps::Steps::open(&dir, svc.clone(), st.reader.clone(), st.queue.clone(), clock) {
+                Ok(s) => {
+                    let s = Arc::new(s);
+                    match api::verify_steps::spawn(s.clone(), std::time::Duration::from_secs(5)) {
+                        Ok(_) => st.steps = Some(s),
+                        Err(e) => eprintln!("av2-server: no verify steps thread ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: verify steps: {}: {e}", dir.display()),
+            }
+        }
         // The line sweeps people run (`api/line_sweep.rs`): `line-sweeps/`,
         // next to the store; off until AV2_LINE_SWEEP=1.
         if std::env::var("AV2_LINE_SWEEP").is_ok_and(|v| v == "1")
@@ -1829,7 +1866,9 @@ mod api_main {
                     }),
                 );
             }
-            let landings = Arc::new(api::landing::LanderLandings::start(svc.clone(), lander, threads));
+            // A result of a line sweep wakes it up.
+            let tell = st.sweeps.clone().map(|s| -> api::landing::Landed { Arc::new(move |pos| s.result(pos)) });
+            let landings = Arc::new(api::landing::LanderLandings::start_and_tell(svc.clone(), lander, threads, tell));
             // Restart safety (landing.md section 8): what the queue accepted
             // and did not land or fail before the stop goes to the landers like
             // any new submit, in task order, and the API opens at once.  Until

@@ -468,12 +468,14 @@ fn land_unmeasured(
 /// a shorter mate than the position's own line, the position's line becomes
 /// `mv` followed by the child's line (status and closure kind unchanged
 /// unless the position's own witness was MATE_PV, which stays MATE_PV with
-/// an AND/OR grade).  Only a winner to move has a line of its own here.
+/// an AND/OR grade).  Only a winner to move has a line of its own here, and
+/// not one that a provari proof closed: the climb shortens its mate, and the
+/// line would take the place of the proof's own length.
 fn adopt_shorter_own_line(g: &mut dyn GraphWrite, pos: PosId, mv: Move, child: PosId) -> Result<(), RulesError> {
     let c = g.core(pos);
     let kid = g.core(child);
     let winner_to_move = (c.status() == av2_model::Status::WhiteWin) != c.black_to_move();
-    if !winner_to_move || kid.status() != c.status() {
+    if !winner_to_move || kid.status() != c.status() || av2_rules::read::by_provari(&c) {
         return Ok(());
     }
     let (Some(own), Some(k)) = (c.mate(), kid.mate()) else { return Ok(()) };

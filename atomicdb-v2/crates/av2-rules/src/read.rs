@@ -3,7 +3,9 @@
 
 use crate::conv::uci_order;
 use crate::exact::Kid;
-use av2_model::{Closure, Core, Edge, Ext, GraphRead, Move, PosId, Proof};
+use av2_model::graph::GraphError;
+use av2_model::record::derived;
+use av2_model::{Closure, Core, Edge, Ext, GraphRead, GraphWrite, Move, PosId, Proof};
 
 /// The edges of `id` with the children's records, ordered by move name (v1
 /// `Edge.objects.filter(parent=pos).select_related('child').order_by('move_uci')`).
@@ -62,7 +64,46 @@ pub fn won_line_plies(g: &dyn GraphRead, id: PosId) -> usize {
     if ext.won_line.is_none() {
         return 0;
     }
-    av2_model::record::derived::witness_of(ext.witness_word).unwrap_or_else(|| won_line(g, id).plies)
+    derived::witness_of(ext.witness_word).unwrap_or_else(|| won_line(g, id).plies)
+}
+
+/// Closed by a provari proof of its own.
+pub fn by_provari(core: &Core) -> bool {
+    core.closure() == Closure::Solve && core.proof() == Proof::Provari
+}
+
+/// The length of the provari proof of a position [`by_provari`], if it has
+/// one: `mate_in`, or what [`set_proof_length`] kept when a shorter mate took
+/// its place there.
+pub fn proof_length(g: &dyn GraphRead, id: PosId, core: &Core) -> Option<u16> {
+    match g.ext(id).filter(|e| e.won_line.is_none()).and_then(|e| derived::witness_of(e.witness_word)) {
+        Some(0) => None,
+        Some(n) => Some(n as u16),
+        None => core.mate(),
+    }
+}
+
+/// `plies` is the length of the proof of `id`, written as [`by_provari`]:
+/// kept apart (in the word of a line it does not have; 0 = the proof has no
+/// length) while `mate_in` holds another.
+pub fn set_proof_length(g: &mut dyn GraphWrite, id: PosId, plies: Option<u16>) -> Result<(), GraphError> {
+    let mut ext = g.ext(id).unwrap_or_default();
+    let same = g.core(id).mate() == plies;
+    if !ext.won_line.is_none() {
+        if same {
+            return Ok(());
+        }
+        // The line of an older closure: the proof took its place.
+        ext.won_line = av2_model::BlobRef::NONE;
+        g.put_ext(id, ext)?;
+        ext = g.ext(id).unwrap_or_default();
+    }
+    let word = if same { derived::NOT_DERIVED } else { derived::witness_word(plies.unwrap_or(0) as usize) };
+    if ext.witness_word != word {
+        ext.witness_word = word;
+        g.put_ext(id, ext)?;
+    }
+    Ok(())
 }
 
 /// DTM-4.1 `_own_witness_plies`: the distance a node claims by itself.
@@ -72,11 +113,11 @@ pub fn won_line_plies(g: &dyn GraphRead, id: PosId) -> usize {
 /// DTM-2.1 only when the own witness sets the best move) is
 /// [`OwnWitness::line_first`], which reads the text.
 pub fn own_witness(g: &dyn GraphRead, id: PosId, core: &Core) -> OwnWitness {
-    // A provari proof (SOLVE, PROVARI) claims its own bound, `M<=moves`, kept
-    // in `mate_in`; a tablebase-assisted one claims none (spec "What the tree
-    // gets", docs/specs/provari-certificates.md).
-    if core.closure() == Closure::Solve && core.proof() == Proof::Provari {
-        return OwnWitness { plies: core.mate().map(i64::from), from_line: false };
+    // A provari proof (SOLVE, PROVARI) claims its own bound, `M<=moves`; a
+    // tablebase-assisted one claims none (spec "What the tree gets",
+    // docs/specs/provari-certificates.md).
+    if by_provari(core) {
+        return OwnWitness { plies: proof_length(g, id, core).map(i64::from), from_line: false };
     }
     if core.closure() != Closure::MatePv || core.proof() == Proof::TbLine {
         return OwnWitness::default();

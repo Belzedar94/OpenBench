@@ -8,14 +8,19 @@
 //! - Its requests are ordinary ones: they count in the account's queue, and
 //!   they wait behind the ones made by hand (`background`).  A sweep leaves
 //!   [`KEEP_FREE`] places of the queue to the person.
-//! - It asks for a position once in its life, so a request its owner
-//!   withdraws stays withdrawn, and never for more positions than its cap.
+//! - It asks for a position once, so a request its owner withdraws stays
+//!   withdrawn, and never for more positions than its cap.
+//! - What it would not ask for any more, because something above is solved or
+//!   the line is not below the limit now, it takes out of the queue again
+//!   (celierra, 29-Dec-2026).  Such a request is not counted as used, and the
+//!   sweep may ask for it again.
 //! - It lives in a file of its own next to the store (`<dir>/<id>.json`), not
 //!   in the writer's log: a server without this module ignores it.  The file
 //!   is written before the requests go out, so a crash can make a sweep ask
 //!   for a little less, never for more than its cap.
 //!
-//! One thread runs them all, in turn ([`Sweeper::tick`]).
+//! One thread runs them all, in turn ([`Sweeper::tick`]).  A result of a
+//! sweep wakes it up ([`Sweeper::result`]).
 
 use super::SharedQueue;
 use crate::door::{DoorInput, PreparedMove};
@@ -23,11 +28,11 @@ use crate::pipeline::{PipelineInput, PipelineOutput};
 use crate::site_door::SiteMoves;
 use av2_model::{GraphRead, PosId, Status};
 use av2_queue::line_sweep::{Ask, Goal, Ladder, Node, SWEEP_MAX_POSITIONS, Walk, limits_for, next_asks, step};
-use av2_queue::{Input, Ms, Output, QueueState, RequestReq, Source, TState};
+use av2_queue::{GraphEnv, Input, Ms, Output, QueueEnv, QueueState, RequestReq, Source, TState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Places of the account's queue that a sweep never takes.
 pub const KEEP_FREE: usize = 500;
@@ -41,8 +46,9 @@ const READ: usize = 200;
 /// A preview answers after this long with what it has seen.
 const PREVIEW_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 /// The least time between two walks of one sweep; a slow walk waits longer
-/// ([`REST`] times what it took).
-const WALK_EVERY: Ms = 20_000;
+/// ([`REST`] times what it took).  20 s until 29-Dec-2026: a sweep of 200 took
+/// 3.5 s from a result to its next requests, and 14 s one time in ten.
+const WALK_EVERY: Ms = 1_000;
 const REST: Ms = 20;
 /// A walk without news from the sweep's own searches: others work there too.
 const WALK_ANYWAY: Ms = 300_000;
@@ -53,8 +59,6 @@ const QUIET: Ms = 600_000;
 const KEEP_ENDED: usize = 20;
 /// Moves put in the tree per turn, for positions without all their replies.
 const GROW_TURN: usize = 50;
-/// A leaf is searched like this at least.
-const LEAF_NODES: u64 = av2_queue::consts::REQUEST_BUDGET_LADDER[0];
 /// The main line of a [`Stand`], in moves of one side.
 const STAND_PLIES: usize = 60;
 /// The sizes of the limits offered ([`Sweeper::limits`]).
@@ -103,6 +107,9 @@ pub struct Sweep {
     pub solved: usize,
     /// The queue had no use for it (searched or solved in the meantime).
     pub passed: Vec<u64>,
+    /// Requests it took back: the line did not need them any more.
+    #[serde(default)]
+    pub dropped: usize,
     /// Positions whose missing replies it put in the tree.
     pub grown: Vec<u64>,
     /// What the last walk saw.
@@ -208,6 +215,13 @@ struct Pace {
     news: bool,
 }
 
+impl Pace {
+    /// From the last walk to the next one.
+    fn wait(&self) -> Ms {
+        WALK_EVERY.max(self.took * REST)
+    }
+}
+
 #[derive(Default)]
 struct Sweeps {
     all: BTreeMap<u64, Sweep>,
@@ -228,6 +242,8 @@ pub struct Sweeper {
     looking: Mutex<()>,
     /// Held through a turn, so that a stop never crosses a send.
     turn: Mutex<()>,
+    /// A result of a sweep came in since the thread last looked.
+    bell: (Mutex<bool>, Condvar),
 }
 
 fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -268,7 +284,42 @@ impl Sweeper {
             }
         }
         let sweeps = Mutex::new(sweeps);
-        Ok(Sweeper { dir: dir.into(), svc, reader, queue, people, clock, sweeps, looking: Mutex::new(()), turn: Mutex::new(()) })
+        let (looking, turn, bell) = (Mutex::new(()), Mutex::new(()), (Mutex::new(false), Condvar::new()));
+        Ok(Sweeper { dir: dir.into(), svc, reader, queue, people, clock, sweeps, looking, turn, bell })
+    }
+
+    /// The landing threads say this after every result; it never holds them
+    /// up.
+    pub fn result(&self, pos: u64) {
+        let ours = match self.sweeps.try_lock() {
+            Ok(s) => s.all.values().any(|x| x.running() && x.open.contains(&pos)),
+            Err(_) => true,
+        };
+        if ours {
+            self.ring();
+        }
+    }
+
+    fn ring(&self) {
+        *hold(&self.bell.0) = true;
+        self.bell.1.notify_one();
+    }
+
+    /// Waits for a result, `every` at most, or until a sweep with news may
+    /// walk again.
+    fn rest(&self, every: std::time::Duration) {
+        let now = self.now();
+        let due = {
+            let s = hold(&self.sweeps);
+            let due = |id: &u64| s.pace.get(id).filter(|p| p.news).map(|p| (p.walked + p.wait() - now).max(0) as u64);
+            s.all.values().filter(|x| x.running() && x.asked() < x.cap).filter_map(|x| due(&x.id)).min()
+        };
+        let rest = due.map_or(every, |ms| every.min(std::time::Duration::from_millis(ms.max(50))));
+        let mut rang = hold(&self.bell.0);
+        if !*rang {
+            rang = self.bell.1.wait_timeout(rang, rest).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *rang = false;
     }
 
     fn now(&self) -> Ms {
@@ -362,7 +413,7 @@ impl Sweeper {
 
     /// What is missing from `root` down, but what is `had` already; it walks
     /// for `time` and reads what it met for as long again.
-    fn count(&self, root: u64, goal: Goal, time: std::time::Duration, had: impl Fn(&Ask) -> bool) -> Preview {
+    fn count(&self, root: u64, goal: Goal, time: std::time::Duration, mut had: impl FnMut(&Ask) -> bool) -> Preview {
         let clock = std::time::Instant::now();
         let w = self.walk(root, goal, |_| clock.elapsed() > time);
         let mut p = Preview { under: w.under(), positions: w.positions(), complete: w.complete(), ..Default::default() };
@@ -478,6 +529,7 @@ impl Sweeper {
             s.all.remove(&old);
             let _ = std::fs::remove_file(self.dir.join(format!("{old}.json")));
         }
+        self.ring();
         Ok(new)
     }
 
@@ -517,6 +569,7 @@ impl Sweeper {
             return Err("not-saved");
         }
         s.all.insert(id, x.clone());
+        self.ring();
         Ok(x)
     }
 
@@ -543,29 +596,12 @@ impl Sweeper {
         let _turn = hold(&self.turn);
         let s = hold(&self.sweeps).all.get(&id).filter(|x| x.account == account).cloned()?;
         let waits = self.waiting(&s);
-        let tasks: Vec<u64> = waits.iter().map(|w| w.1).collect();
-        let done = crate::queue_clear::batch(
-            account,
-            &tasks,
-            false,
-            || self.now(),
-            |inputs| {
-                let sent: Vec<_> = inputs.into_iter().map(|i| self.svc.submit(PipelineInput::Queue(Box::new(i)))).collect();
-                sent.into_iter()
-                    .map(|rx| match rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?.output {
-                        PipelineOutput::Queue(o) => Ok(o),
-                        other => Err(format!("unexpected writer output {other:?}")),
-                    })
-                    .collect()
-            },
-        );
-        let r = match done {
-            Ok(r) => r,
+        let gone = match self.withdraw(&waits, |now, task| Input::Withdraw { now, account: account.to_string(), task }) {
+            Ok(g) => g,
             Err(e) => return Some(Err(e)),
         };
-        // Cut short: the rest still waits, and the button is still there.
-        if r.error.is_none() {
-            let gone: HashSet<u64> = waits.iter().map(|w| w.0).collect();
+        // The rest still waits, and the button is still there; or it runs.
+        if !gone.is_empty() {
             let mut all = hold(&self.sweeps);
             if let Some(x) = all.all.get_mut(&id) {
                 x.open.retain(|p| !gone.contains(p));
@@ -574,7 +610,63 @@ impl Sweeper {
                 }
             }
         }
-        Some(Ok(r.withdrawn + r.handed))
+        Some(Ok(gone.len() as u64))
+    }
+
+    /// Takes requests (position, task) out of the queue with `input`: the
+    /// positions that went.  One that a worker took since the copy was made
+    /// stays the sweep's.  `Err` only when nothing went.
+    fn withdraw(&self, tasks: &[(u64, u64)], input: impl Fn(Ms, u64) -> Input) -> Result<HashSet<u64>, String> {
+        let mut gone = HashSet::new();
+        for some in tasks.chunks(crate::queue_clear::BATCH_CHUNK) {
+            let now = self.now();
+            let sent: Vec<_> = some.iter().map(|w| (w.0, self.svc.submit(PipelineInput::Queue(Box::new(input(now, w.1)))))).collect();
+            let mut failed = None;
+            for (pos, rx) in sent {
+                match rx.recv().map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())).map(|r| r.output) {
+                    Ok(PipelineOutput::Queue(Output::Status { status })) => {
+                        if matches!(status.as_str(), "cancelled" | "handed-over") {
+                            gone.insert(pos);
+                        }
+                    }
+                    Ok(other) => failed = Some(format!("unexpected writer output {other:?}")),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            match failed {
+                Some(e) if gone.is_empty() => return Err(e),
+                Some(e) => {
+                    eprintln!("av2-server: line sweep: {e}");
+                    break;
+                }
+                None => {}
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Takes back what the sweep has in the queue and would not ask for now:
+    /// `wanted` is all that a whole walk found missing.  A request that a
+    /// person made too, or moved up by hand, stays.  How many.
+    fn take_back(&self, s: &mut Sweep, wanted: &HashSet<u64>, now: Ms) -> Result<usize, String> {
+        let gone: Vec<(u64, u64)> = {
+            let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            let own = |t: &&av2_queue::Task| {
+                t.state == TState::Pending && t.source == Source::User && t.requested_by == s.account && t.background
+            };
+            let old = s.open.iter().filter(|p| !wanted.contains(p));
+            old.filter_map(|&p| q.state.live_tasks_of(p).into_iter().find(own).map(|t| (p, t.id))).take(SEND_TURN).collect()
+        };
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let gone = self.withdraw(&gone, |now, task| Input::TakeBack { now, account: s.account.clone(), task })?;
+        if !gone.is_empty() {
+            s.open.retain(|p| !gone.contains(p));
+            s.dropped += gone.len();
+            s.moved = now;
+        }
+        Ok(gone.len())
     }
 
     /// The account's sweeps, the newest first.
@@ -617,25 +709,50 @@ impl Sweeper {
             if count {
                 // A click on "Stop" does not wait for this one.
                 drop(_turn);
-                self.count_left(&s);
+                if let Err(e) = self.count_left(&s) {
+                    eprintln!("av2-server: line sweep {id}: {e}");
+                }
             }
         }
     }
 
-    /// All that a running sweep has still to ask for.
-    fn count_left(&self, s: &Sweep) {
+    /// All that a running sweep has still to ask for; with everything seen,
+    /// what it does not need any more goes out of the queue.
+    fn count_left(&self, s: &Sweep) -> Result<(), String> {
         let clock = std::time::Instant::now();
         let known = s.known();
+        let mut wanted = HashSet::new();
         let p = self.count(s.root, s.goal(), COUNT_TIME, |a| match a {
-            Ask::Position(p) | Ask::Leaf(p) => known.contains(p),
+            Ask::Position(p) | Ask::Leaf(p) => {
+                wanted.insert(*p);
+                known.contains(p)
+            }
             Ask::RepliesOf(p) => s.grown.contains(p),
         });
-        let mut all = hold(&self.sweeps);
-        let all = &mut *all;
-        if let (Some(x), Some(pace)) = (all.all.get_mut(&s.id).filter(|x| x.running()), all.pace.get_mut(&s.id)) {
+        let mut now_s = {
+            let mut all = hold(&self.sweeps);
+            let all = &mut *all;
+            let (Some(x), Some(pace)) = (all.all.get_mut(&s.id).filter(|x| x.running()), all.pace.get_mut(&s.id)) else { return Ok(()) };
             x.counted = Some((p.requests + p.checks, p.complete, s.asked()));
             (pace.counted, pace.count_took) = (self.now(), clock.elapsed().as_millis() as Ms);
+            x.clone()
+        };
+        if !p.complete {
+            return Ok(());
         }
+        let _turn = hold(&self.turn);
+        // Stopped, cleared or resumed while this one counted.
+        match hold(&self.sweeps).all.get(&s.id) {
+            Some(x) if x.running() => now_s.clone_from(x),
+            _ => return Ok(()),
+        }
+        // What it asked for after the count started, the count may not hold.
+        wanted.extend(now_s.open.iter().filter(|p| !known.contains(p)));
+        if self.take_back(&mut now_s, &wanted, self.now())? > 0 {
+            self.save(&now_s)?;
+            hold(&self.sweeps).all.insert(s.id, now_s);
+        }
+        Ok(())
     }
 
     /// The results that came in since the last turn.
@@ -672,21 +789,30 @@ impl Sweeper {
             s.end("solved", now);
             return Ok(());
         }
-        if s.asked() >= s.cap {
-            // Every request is out; it ends when they are back.
-            if s.open.is_empty() || (now - s.moved >= QUIET && !self.any_waits(s)) {
-                s.end("cap", now);
-            }
+        // Every request is out; it ends when they are back.  Until then a walk
+        // may still say that some are not needed any more.
+        let all_out = s.asked() >= s.cap;
+        if all_out && (s.open.is_empty() || (now - s.moved >= QUIET && !self.any_waits(s))) {
+            s.end("cap", now);
             return Ok(());
         }
         let since = now - pace.walked;
-        if since < WALK_EVERY.max(pace.took * REST) || (!pace.news && since < WALK_ANYWAY) {
+        if since < pace.wait() || (!pace.news && since < WALK_ANYWAY) {
             return Ok(());
         }
         let clock = std::time::Instant::now();
         // Also when this turn fails: the next one waits like any other.
         pace.walked = now;
         let mut w = self.walk_for(s);
+        if w.complete() {
+            let wanted =
+                w.found().iter().filter_map(|(_, a)| if let Ask::Position(p) | Ask::Leaf(p) = a { Some(*p) } else { None }).collect();
+            self.take_back(s, &wanted, now)?;
+        }
+        if s.asked() >= s.cap {
+            *pace = Pace { walked: now, took: clock.elapsed().as_millis() as Ms, news: false, ..*pace };
+            return Ok(());
+        }
         // The replies that the tree lacks go in it first; the same walk then
         // finds them.
         let known = s.known();
@@ -780,8 +906,8 @@ impl Sweeper {
                     pos,
                     ip: String::new(),
                     route,
-                    // At a leaf a shallow search is not enough.
-                    budget_floor: leaf.then_some(LEAF_NODES),
+                    // A leaf has at least the first search of today.
+                    budget_floor: leaf.then(|| self.reader.read(|g| av2_queue::budget::first_search(|| GraphEnv::new(g).men(pos)))),
                     only_if_missing: leaf,
                     one_search: true,
                     only_unexplored: !leaf,
@@ -855,11 +981,12 @@ impl Sweeper {
     }
 }
 
-/// The thread: a turn every `every`, for as long as the process lives.
+/// The thread: a turn when a result comes in, and every `every` at least, for
+/// as long as the process lives.
 pub fn spawn(sweeper: Arc<Sweeper>, every: std::time::Duration) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new().name("av2-line-sweep".into()).spawn(move || {
         loop {
-            std::thread::sleep(every);
+            sweeper.rest(every);
             sweeper.tick();
         }
     })

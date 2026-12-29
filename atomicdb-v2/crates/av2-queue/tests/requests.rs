@@ -120,18 +120,31 @@ fn an_improve_request_searches_an_unmeasured_win_past_the_ladder() {
     let t = live(&h, p);
     assert!(t.improve && t.source == Source::User && t.requested_by == "alice");
     assert_eq!(t.budget, B2);
+    assert_eq!(h.q.improve_budget(p, &h.env), B2, "what the button says");
     // The lease serves it marked `improve` (5-Dec-2026), so the worker runs
     // the whole budget instead of stopping at the first mate.
     let mut r = h.lease_req("w", "a");
     r.max_budget = None;
     let LeaseOut::Task { grant } = h.lease_out(r) else { panic!("the lease serves it") };
     assert_eq!((grant.id, grant.improve), (t.id, true));
-    // A terminal win (distance 0) or a draw has nothing to improve.
+    // Three searches of up to 64M: the visits ask for more than the next rung,
+    // and the button says so.
     let mut h = H::new();
     let p = h.pos();
     h.env.close(p, Status::WhiteWin);
-    h.env.info(p).mate_in = Some(0);
-    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
+    (h.env.info(p).mate_in, h.env.info(p).visits) = (Some(41), 3);
+    let says = h.q.improve_budget(p, &h.env);
+    assert_eq!(h.request("alice", p, |r| r.improve = true).status, "queued");
+    assert_eq!((live(&h, p).budget, says), (B512, B512));
+    // A terminal win (distance 0), a mate on the next move (1, or 2 with the
+    // loser to move) or a draw has nothing to improve.
+    let mut h = H::new();
+    let p = h.pos();
+    h.env.close(p, Status::WhiteWin);
+    for plies in 0..=2 {
+        h.env.info(p).mate_in = Some(plies);
+        assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved", "{plies}");
+    }
     h.env.close(p, Status::Draw);
     assert_eq!(h.request("alice", p, |r| r.improve = true).status, "already-solved");
 }
@@ -455,6 +468,24 @@ fn withdraw_and_undo() {
     let r = h.user("a", B128);
     h.lease("w", "m");
     assert_eq!(h.status(Input::Withdraw { now: h.now, account: "a".into(), task: r }), "not-yours");
+}
+
+/// A line sweep takes back only what is still in the background when the
+/// queue applies it: a request made by hand since then stays.
+#[test]
+fn a_sweep_takes_back_only_the_background() {
+    let mut h = H::new();
+    let (p, q) = (h.pos(), h.pos());
+    for pos in [p, q] {
+        h.request("a", pos, |r| r.background = true);
+    }
+    let (mine, by_hand) = (live(&h, p).id, live(&h, q).id);
+    assert!(h.t(mine).background && h.t(by_hand).background);
+    h.request("a", q, |_| {});
+    let take = |h: &mut H, account: &str, task| h.status(Input::TakeBack { now: h.now, account: account.into(), task });
+    assert_eq!(take(&mut h, "b", mine), "not-yours");
+    assert_eq!((take(&mut h, "a", mine).as_str(), h.t(mine).state), ("cancelled", TState::Cancelled));
+    assert_eq!((take(&mut h, "a", by_hand).as_str(), h.t(by_hand).state), ("by-hand", TState::Pending));
 }
 
 /// test_queue_control.py::WithdrawCostsNothingTests::test_asking_again_does_not_inherit_the_withdrawn_rung

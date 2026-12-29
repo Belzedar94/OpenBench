@@ -778,7 +778,9 @@ impl QueueState {
         let mut scanned: i64 = 0;
         let mut places: f64 = 0.0;
         let mut capped = false;
-        while places < want && (out.adopted as i64) < room && !capped && scanned < scan_max {
+        // First searches come in two sizes: no more of the small one than asked for.
+        let most = if backlog == HELD_REPLIES { size.min(room) } else { room };
+        while places < want && (out.adopted as i64) < most && !capped && scanned < scan_max {
             let ceil = -((-(want - places)) / smallest).floor();
             let take = (ceil as i64 + ADOPT_SLACK).min(room - out.adopted as i64 + ADOPT_SLACK).min(scan_max - scanned);
             let items: Vec<u64> =
@@ -803,7 +805,7 @@ impl QueueState {
                 _ => BTreeSet::new(),
             };
             for id in items {
-                if places >= want || out.adopted as i64 >= room {
+                if places >= want || out.adopted as i64 >= most {
                     break;
                 }
                 let pos = self.backlog.items[&id].pos;
@@ -812,7 +814,11 @@ impl QueueState {
                 let mut task = None;
                 if reason.is_none() {
                     let row = row.unwrap();
-                    let base = if backlog == CLEAR_WINS { clear_win_tier(&row.info) } else { None };
+                    let base = match backlog {
+                        CLEAR_WINS => clear_win_tier(&row.info),
+                        HELD_REPLIES if row.info.visits == 0 => Some(self.first_size(pos, env)),
+                        _ => None,
+                    };
                     let budget = adopt_budget(backlog, row.analysis.as_ref(), base);
                     if places + places_of(budget) > free {
                         capped = true;

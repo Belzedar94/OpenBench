@@ -26,7 +26,20 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 22] = [
+const CHANGES: [Change; 25] = [
+    change("2026-12-29", "proofs-sort", "/atomicdb/proofs/", "The proofs page has a board, and you can sort by mate length and size."),
+    change(
+        "2026-12-29",
+        "sweep",
+        "/atomicdb/docs/queue/#line-sweep",
+        "A sweep goes on as soon as a result is in, and takes back the requests that it no longer needs.",
+    ),
+    change(
+        "2026-12-29",
+        "who-wins",
+        "/atomicdb/explore/6afa7f5dba42ec7415e217ecd5a390f4cfb807baacf52bd064818a17da96273d/",
+        "A mate from provari gets shorter when a search below it finds a shorter one.",
+    ),
     change(
         "2026-12-29",
         "endgames",

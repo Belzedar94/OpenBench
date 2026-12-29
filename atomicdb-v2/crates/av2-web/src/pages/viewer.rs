@@ -43,10 +43,13 @@ pub fn depth_props(v: &ViewerExplorer, open: bool, subtree_cap: u32) -> Option<D
     if v.completed_max.is_some_and(|c| c >= LADDER[LADDER.len() - 1]) {
         return None;
     }
-    let mut rungs: Vec<Rung> = LADDER
-        .iter()
-        .filter(|&&r| r >= v.due)
-        .map(|&r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
+    // A small first search (`av2_queue::budget::first_search`) is below them all.
+    let small = (v.due < LADDER[0]).then_some(v.due);
+    let mut rungs: Vec<Rung> = small
+        .into_iter()
+        .chain(LADDER)
+        .filter(|&r| r >= v.due)
+        .map(|r| Rung { nodes: r, label: human(r), unit: "nodes".into(), subtree: false, confirm: String::new() })
         .collect();
     let search = short_nodes(LADDER[0]);
     rungs.push(Rung {
@@ -185,6 +188,8 @@ mod tests {
         assert_eq!(labels, ["512.0M", "2.00B", "78\u{d7}64M"]);
         assert!(d.rungs[2].subtree && d.rungs[2].nodes == SUBTREE_REQUEST_NODES);
         assert_eq!(d.rungs[2].confirm, "This queues up to 78 searches of 64M below this position. Sure?");
+        let small = depth_props(&ViewerExplorer { due: 8_000_000, completed_max: None, ..v.clone() }, true, 78).unwrap();
+        assert_eq!((small.rungs.len(), small.rungs[0].nodes, small.default_label.as_str()), (6, 8_000_000, "8.0M"));
         assert_eq!((d.default_label.as_str(), d.spent_label.as_str()), ("512.0M", "128.0M"));
         assert!(depth_props(&v, false, 78).is_none(), "closed position");
         v.completed_max = Some(2_000_000_000);

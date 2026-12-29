@@ -17,7 +17,7 @@ const BATCH: usize = 64;
 
 pub struct TableLengths {
     tables: Arc<Dtm>,
-    running: AtomicBool,
+    running: Arc<AtomicBool>,
 }
 
 /// The length the tables give a position they closed; `Err` when they do not
@@ -30,7 +30,7 @@ fn length(t: &Dtm, fen: &str, status: Status) -> Option<Result<u16, ()>> {
 
 impl TableLengths {
     pub fn new(tables: Arc<Dtm>) -> TableLengths {
-        TableLengths { tables, running: AtomicBool::new(false) }
+        TableLengths { tables, running: Arc::default() }
     }
 
     pub fn run(&self, ctx: &Ctx, dry_run: bool) -> Result<Value, String> {
@@ -52,7 +52,7 @@ impl TableLengths {
                     return Err(format!("stopped after {written} of {}", rows.len()));
                 }
                 match ctx.submit(MaintInput::TableLengths { now: ctx.host.now_ms(), rows: part.to_vec() })? {
-                    MaintOutput::TableLengths(k) => written += k,
+                    MaintOutput::Lengths(k) => written += k,
                     other => return Err(format!("unexpected output {other:?}")),
                 }
             }
@@ -73,20 +73,37 @@ pub fn admin(
     metrics: &Arc<JobMetrics>,
     query: &str,
 ) -> Result<Value, (u16, String)> {
+    let j = job.clone();
+    once("table_lengths", &job.running, Box::new(move |ctx, dry_run| j.run(ctx, dry_run)), host, stop, metrics, query)
+}
+
+pub type Run = Box<dyn FnOnce(&Ctx, bool) -> Result<Value, String> + Send>;
+
+/// The door of a pass run by hand, on a thread of its own: `?dry_run=1`,
+/// `?status=1` for the last run; 409 while one is going on.
+pub fn once(
+    name: &'static str,
+    running: &Arc<AtomicBool>,
+    run: Run,
+    host: &Arc<dyn super::Host>,
+    stop: &Arc<AtomicBool>,
+    metrics: &Arc<JobMetrics>,
+    query: &str,
+) -> Result<Value, (u16, String)> {
     let has = |k: &str| query.split('&').any(|q| q == k);
     if has("status=1") {
         let last = metrics.last_summary.lock().unwrap().clone();
-        return Ok(json!({"running": job.running.load(Ordering::Relaxed), "last": last}));
+        return Ok(json!({"running": running.load(Ordering::Relaxed), "last": last}));
     }
-    if job.running.swap(true, Ordering::SeqCst) {
+    if running.swap(true, Ordering::SeqCst) {
         return Err((409, "a run is going on".into()));
     }
-    let (dry_run, j, host, stop, m) = (has("dry_run=1"), job.clone(), host.clone(), stop.clone(), metrics.clone());
+    let (dry_run, busy, host, stop, m) = (has("dry_run=1"), running.clone(), host.clone(), stop.clone(), metrics.clone());
     let spawned = std::thread::Builder::new().name("av2-maint-lengths".into()).spawn(move || {
         m.running.store(true, Ordering::Relaxed);
         m.last_start_ms.store(host.now_ms().max(0) as u64, Ordering::Relaxed);
         let t = Instant::now();
-        let r = j.run(&Ctx { host: &*host, stop: &stop, metrics: &m }, dry_run);
+        let r = run(&Ctx { host: &*host, stop: &stop, metrics: &m }, dry_run);
         m.last_seconds_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
         m.running.store(false, Ordering::Relaxed);
         m.runs.inc(1);
@@ -94,12 +111,12 @@ pub fn admin(
             m.failures.inc(1);
             format!("failed: {e}")
         });
-        eprintln!("av2-server: maintenance table_lengths: {s}");
+        eprintln!("av2-server: maintenance {name}: {s}");
         *m.last_summary.lock().unwrap() = s;
-        j.running.store(false, Ordering::SeqCst);
+        busy.store(false, Ordering::SeqCst);
     });
     if let Err(e) = spawned {
-        job.running.store(false, Ordering::SeqCst);
+        running.store(false, Ordering::SeqCst);
         return Err((500, format!("could not start the run: {e}")));
     }
     Ok(json!({"started": true, "dry_run": dry_run}))

@@ -210,8 +210,20 @@ pub struct LanderLandings {
     outstanding: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
+/// Told the position of every search that landed; must not block.
+pub type Landed = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
+
 impl LanderLandings {
     pub fn start(svc: std::sync::Arc<super::Svc>, lander: crate::landing::Lander, threads: usize) -> LanderLandings {
+        Self::start_and_tell(svc, lander, threads, None)
+    }
+
+    pub fn start_and_tell(
+        svc: std::sync::Arc<super::Svc>,
+        lander: crate::landing::Lander,
+        threads: usize,
+        tell: Option<Landed>,
+    ) -> LanderLandings {
         use std::sync::atomic::Ordering;
         let (tx, rx) = std::sync::mpsc::channel::<AcceptedSearch>();
         let rx = std::sync::Arc::new(Mutex::new(rx));
@@ -221,8 +233,8 @@ impl LanderLandings {
         let failed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         for i in 0..threads.max(1) {
-            let (rx, weak, lander, landed, failed, outstanding) =
-                (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone());
+            let (rx, weak, lander, landed, failed, outstanding, tell) =
+                (rx.clone(), weak.clone(), lander.clone(), landed.clone(), failed.clone(), outstanding.clone(), tell.clone());
             let _ = std::thread::Builder::new().name(format!("av2-land-{i}")).spawn(move || {
                 loop {
                     let next = rx.lock().map(|r| r.recv());
@@ -231,6 +243,9 @@ impl LanderLandings {
                     match lander.land_or_fail(&svc, &s.claim, s.received) {
                         Ok(_) => {
                             landed.fetch_add(1, Ordering::Relaxed);
+                            if let Some(tell) = &tell {
+                                tell(s.claim.pos);
+                            }
                         }
                         Err(e) => {
                             failed.fetch_add(1, Ordering::Relaxed);
