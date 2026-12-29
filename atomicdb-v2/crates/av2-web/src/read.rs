@@ -486,6 +486,18 @@ pub struct RootChartData {
     /// to compare: a line across the chart (celierra, 29-Dec-2026).
     #[serde(default)]
     pub marks: Vec<(i64, String)>,
+    #[serde(default)]
+    pub second: Option<SecondRecord>,
+}
+
+/// The record since the new net with the old evals divided by 1.2, each point
+/// `(unix seconds, value)`: `before` was worked out afterwards from the saved
+/// main lines, `after` is what the site showed (celierra, 29-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct SecondRecord {
+    pub before: Vec<(i64, i32)>,
+    pub since: i64,
+    pub after: Vec<(i64, i32)>,
 }
 
 /// One day of `Main line by day` (v1 `MainLineSnapshot`, last of each day).

@@ -73,6 +73,11 @@ const ROOTS_OLDEST: Duration = crate::server::ROOTS_STALE_MAX;
 const MAIN_LINE_MAX_PLIES: u32 = 120;
 /// The workers got aiorla's net, whose evals are lower: 27-Dec-2026 20:52 UTC.
 const NEW_NET_AT: i64 = 1_798_404_720;
+/// When the old evals began to count divided by 1.2, and the record from the
+/// new net until then with them divided: from the hourly main lines, by the
+/// net that gave the eval at the end of each.  `None`: no second line.
+const DIVIDED_SINCE: Option<i64> = None;
+const DIVIDED_BEFORE: [(i64, i32); 0] = [];
 const PLAY_LINK_MAX_PLIES: usize = av2_view::lineage::PLAY_ROUTE_MAX_PLIES;
 const _: () = assert!(PLAY_LINK_MAX_PLIES == crate::pages::roots::PLAY_LINK_MAX_PLIES);
 const HISTORY_DAYS: u32 = 30;
@@ -1001,7 +1006,12 @@ impl RootsInputs {
             .filter_map(|row| Some((row.get("bucket_start")?.as_i64()?.div_euclid(1000), row.get("engine_nodes_total")?.as_u64()?)))
             .collect();
         let marks = vec![(NEW_NET_AT, "new net".to_string())];
-        Some(RootChartData { records, nodes, end: now / 1000, marks })
+        let second = DIVIDED_SINCE.map(|since| SecondRecord {
+            before: DIVIDED_BEFORE.to_vec(),
+            since,
+            after: raising(&m.main_line_values_since(since * 1000).unwrap_or_default()),
+        });
+        Some(RootChartData { records, nodes, end: now / 1000, marks, second })
     }
 
     /// v1 `roots._daily_history`: the last recording of each UTC day of the
@@ -1021,6 +1031,17 @@ impl RootsInputs {
             })
             .collect()
     }
+}
+
+/// The points of `(ms, value)` that beat every one before, in seconds.
+fn raising(points: &[(i64, i64)]) -> Vec<(i64, i32)> {
+    let mut out: Vec<(i64, i32)> = Vec::new();
+    for &(at, value) in points {
+        if out.last().is_none_or(|l| i64::from(l.1) < value) {
+            out.push((at.div_euclid(1000), value as i32));
+        }
+    }
+    out
 }
 
 /// `roots.numbered(_tokens(snapshot))`.
@@ -1060,6 +1081,12 @@ fn main_line(s: &av2_projection::query::MainLineRow) -> MainLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_beats_the_record_is_a_step() {
+        assert_eq!(raising(&[(5_000, 900), (6_000, 880), (7_999, 910), (9_000, 910)]), [(5, 900), (7, 910)]);
+        assert!(raising(&[]).is_empty());
+    }
 
     #[test]
     fn a_value_older_than_the_limit_is_measured_again() {

@@ -2138,6 +2138,19 @@ impl MetaReader {
         })
     }
 
+    /// `(ms, value)` of the saved main lines from `since_ms` on that end in a
+    /// position still open, oldest first.
+    pub fn main_line_values_since(&self, since_ms: i64) -> Result<Vec<(i64, i64)>> {
+        self.with(|c| {
+            c.prepare_cached(
+                "SELECT bucket_start, value FROM main_line_snapshot
+                 WHERE bucket_start >= ?1 AND status = 'UNKNOWN' AND value IS NOT NULL ORDER BY bucket_start",
+            )?
+            .query_map([since_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+    }
+
     /// The last snapshot of each UTC day, newest day first, `days` days.
     pub fn main_line_by_day(&self, days: usize) -> Result<Vec<MainLineRow>> {
         self.with(|c| {
