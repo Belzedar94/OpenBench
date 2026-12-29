@@ -140,6 +140,21 @@ fn a_closed_node_is_left_alone() {
     }
 }
 
+/// v2 only: a provari proof closes a position with some of its replies.  When
+/// all of them are there it is marked, for the length of its mate; its
+/// children are not revived.
+#[test]
+fn a_position_a_proof_closed_is_marked_too() {
+    let mut f = fixture();
+    let all = f.legal.clone();
+    f.link(&all[1..]);
+    set_core(&mut f.g, f.parent, |c| c.set_status(Status::WhiteWin, Closure::Solve, Proof::Provari));
+    assert_eq!(link::mark_expanded_if_complete(&mut f.g, f.parent, &f.moves).unwrap(), None);
+    f.link(&all[..1]);
+    assert_eq!(link::mark_expanded_if_complete(&mut f.g, f.parent, &f.moves).unwrap(), Some(vec![]));
+    assert!(f.g.core(f.parent).expanded());
+}
+
 /// test_expand_complete.py::MarkExpandedIfCompleteTests::test_the_side_effects_of_expand_on_the_children
 /// (the revival of a dead child is the queue's `Revive` with the returned
 /// children, D5)

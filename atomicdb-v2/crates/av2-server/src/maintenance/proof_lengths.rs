@@ -19,7 +19,9 @@ pub struct ProofLengths {
 }
 
 /// Do the moves in the tree give `c` a shorter mate?  With whether it has all
-/// its moves and does not say so yet (`EXP-1.2`).
+/// its moves and does not say so yet (`EXP-1.2`): such a position is worth
+/// marking also when its moves give nothing shorter now, because this very
+/// pass may shorten one of them.
 fn shorter(g: &dyn GraphRead, id: PosId, c: &Core) -> Option<(PosId, bool)> {
     let kids = kids_by_move(g, id, &mut Vec::new());
     let mates: Vec<Option<u16>> = kids.iter().map(|k| (k.core.status() == c.status()).then(|| k.core.mate()).flatten()).collect();
@@ -27,11 +29,13 @@ fn shorter(g: &dyn GraphRead, id: PosId, c: &Core) -> Option<(PosId, bool)> {
     if (c.status() == Status::BlackWin) == c.black_to_move() {
         return better(mates.into_iter().flatten().min()).then_some((id, false));
     }
-    if mates.contains(&None) || !better(mates.into_iter().flatten().max()) {
+    if kids.is_empty() || mates.contains(&None) {
         return None;
     }
-    let whole = !c.expanded();
-    (!whole || av2_chess::legal_moves(&g.fen(id)?).is_ok_and(|l| l.len() == kids.len())).then_some((id, whole))
+    if c.expanded() {
+        return better(mates.into_iter().flatten().max()).then_some((id, false));
+    }
+    av2_chess::legal_moves(&g.fen(id)?).is_ok_and(|l| l.len() == kids.len()).then_some((id, true))
 }
 
 impl ProofLengths {

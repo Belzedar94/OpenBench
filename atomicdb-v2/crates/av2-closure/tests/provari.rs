@@ -13,6 +13,7 @@ use av2_rules::config::RulesConfig;
 use av2_rules::effects::{Attribution, ClosureSource, Recorder};
 use av2_rules::loops::NoLoops;
 use av2_rules::purchase::NoPurchases;
+use av2_rules::read::{proof_length, set_proof_length};
 use av2_store::mem::MemGraph;
 
 /// jean's M<=16 (white to move).
@@ -195,4 +196,26 @@ fn terminal_and_tablebase_closures_are_never_touched() {
         assert!(!s.improved && s.rejected.is_none());
         assert_eq!(g.core(p).closure(), closure);
     }
+}
+
+/// The position shows a mate shorter than its proof (seaside_cliff,
+/// 29-Dec-2026): a new proof counts against the length kept, and is shown
+/// when it is shorter than both.
+#[test]
+fn a_new_proof_shortens_the_length_kept() {
+    let mut g = MemGraph::new();
+    let p = position(&mut g);
+    H::new().apply(&mut g, p, &report(true, 16, 0));
+    let mut c = g.core(p);
+    c.mate_in = 17;
+    g.put_core(p, c).unwrap();
+    set_proof_length(&mut g, p, Some(31)).unwrap();
+    let both = |g: &MemGraph| (g.core(p).mate(), proof_length(g, p, &g.core(p)));
+    assert_eq!(both(&g), (Some(17), Some(31)));
+    for (moves, improved, now) in [(20, false, (17, 31)), (12, false, (17, 23)), (5, true, (9, 9))] {
+        let s = H::new().apply(&mut g, p, &report(true, moves, 0));
+        assert_eq!((s.improved, s.rejected.is_none()), (improved, true), "M<={moves}");
+        assert_eq!(both(&g), (Some(now.0), Some(now.1)), "M<={moves}");
+    }
+    assert_eq!(g.ext(p).unwrap_or_default().witness_word, 0, "nothing kept apart");
 }
