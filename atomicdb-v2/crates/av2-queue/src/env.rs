@@ -56,9 +56,10 @@ impl PosInfo {
     }
     /// What the "improve distance" request may search: a measured win, or
     /// an unmeasured one, which a proven line can give a distance (Eclipsia,
-    /// 3-Dec-2026).
+    /// 3-Dec-2026).  Not a mate on the next move: nothing is shorter
+    /// (celierra, 29-Dec-2026).
     pub fn improvable(&self) -> bool {
-        self.measured_win() || self.unmeasured()
+        self.measured_win() && self.mate_in.is_some_and(|m| m > 2) || self.unmeasured()
     }
     /// What a USER request may be served on: an open position, or an
     /// unmeasured win.
