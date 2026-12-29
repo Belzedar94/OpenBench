@@ -64,7 +64,7 @@
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
 //!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
-//!   AV2_DTM_DIR=DIR                        (the mate length tables of 3 and 4 men that `av2-dtm` made: a TB closure gets its length; off by default)
+//!   AV2_LENGTHS_DIR=DIR                    (aiorla's `*.atomic.dtw.vbt` tables: a TB closure of so few men gets its mate length; off by default)
 //!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
 //!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
 //!   AV2_OWN_TABLES_DIR=DIR                 (our own tables of endings with 7 to 10 men that `av2-sure` made: White's wins there close as TB; off by default)
@@ -665,19 +665,20 @@ fn start_bell(
     av2_server::bell::spawn(bell, meta, reader, submit, clock, Arc::new(AtomicBool::new(false))).expect("bell thread")
 }
 
-/// The mate length tables of `AV2_DTM_DIR`, opened once; the rules then take
-/// a length they gave as final.
-fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
-    static TABLES: std::sync::OnceLock<Option<Arc<av2_tb::dtm::Dtm>>> = std::sync::OnceLock::new();
+/// The mate length tables of `AV2_LENGTHS_DIR`, opened once; the rules then
+/// take a length they gave as final.
+fn table_lengths() -> Option<Arc<av2_tb::varibases::Lengths>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_tb::varibases::Lengths>>> = std::sync::OnceLock::new();
     TABLES
         .get_or_init(|| {
-            let dir = std::env::var("AV2_DTM_DIR").ok().filter(|d| !d.trim().is_empty())?;
-            let t = av2_tb::dtm::Dtm::open(std::path::Path::new(dir.trim())).map_err(|e| eprintln!("av2-server: {dir}: {e}")).ok()?;
-            eprintln!("av2-server: mate length tables: {}", t.len());
-            if t.is_empty() {
+            let dir = std::env::var("AV2_LENGTHS_DIR").ok().filter(|d| !d.trim().is_empty())?;
+            let t =
+                av2_tb::varibases::Lengths::open(std::path::Path::new(dir.trim())).map_err(|e| eprintln!("av2-server: {dir}: {e}")).ok()?;
+            eprintln!("av2-server: mate length tables: {}, every ending of up to {} men", t.len(), t.men());
+            if t.men() == 0 {
                 return None;
             }
-            av2_rules::config::set_table_lengths(true);
+            av2_rules::config::set_table_length_men(t.men());
             Some(Arc::new(t))
         })
         .clone()

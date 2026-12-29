@@ -29,9 +29,10 @@ pub struct ServerTables {
     /// default until jean decides, 21-Dec-2026).  Off, the event still says
     /// what the check would have found.
     pub tb_line_entry: bool,
-    /// The mate lengths of the endings of 3 and 4 men (jean, 27-Dec-2026;
-    /// `AV2_DTM_DIR`), written with a TB closure.  `None`: it has no length.
-    pub lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>,
+    /// The mate lengths of the endings of up to 5 men (`av2_tb::varibases`;
+    /// jean, 27-Dec-2026; `AV2_LENGTHS_DIR`), written with a TB closure.
+    /// `None`: it has no length.
+    pub lengths: Option<std::sync::Arc<av2_tb::varibases::Lengths>>,
     /// Our own tables of endings with 7 to 10 men (`av2_tb::sure`; Max's idea,
     /// 29-Dec-2026; `AV2_OWN_TABLES_DIR`): which positions White wins for
     /// sure.  `None`: only Syzygy closes a position.
@@ -97,7 +98,7 @@ impl ServerTables {
     }
 
     /// [`ServerTables::lengths`].
-    pub fn with_lengths(mut self, lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>) -> ServerTables {
+    pub fn with_lengths(mut self, lengths: Option<std::sync::Arc<av2_tb::varibases::Lengths>>) -> ServerTables {
         self.lengths = lengths;
         self
     }
@@ -127,7 +128,7 @@ impl ServerTables {
     /// lengths hold it and agree on who wins.
     pub fn mate(&self, fen: &str, wdl: i64) -> Option<u16> {
         let n = self.lengths.as_ref()?.mate(fen)?;
-        (wdl == if n % 2 == 1 { 2 } else { -2 }).then_some(u16::from(n))
+        (wdl == if n % 2 == 1 { 2 } else { -2 }).then_some(n)
     }
 
     /// The DTZ the server stands behind for a decided `wdl` (±2): its own

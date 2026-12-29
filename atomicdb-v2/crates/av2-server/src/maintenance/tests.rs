@@ -1417,8 +1417,8 @@ fn a_walk_that_never_ends_is_given_up() {
 /// it: the pass gives both theirs.
 #[test]
 fn the_length_pass_measures_what_the_tables_closed() {
-    let mut t = av2_tb::dtm::Dtm::default();
-    av2_tb::dtm::classes(3).iter().for_each(|c| t.make(c, 2));
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../av2-tb/tests/varibases");
+    let t = av2_tb::varibases::Lengths::open(std::path::Path::new(dir)).unwrap();
     let mut f = Fixture::new();
     let top = f.pos("7k/8/8/8/8/8/8/KQ6 b - - 0 1");
     let fen = f.g.fen(top).unwrap();
@@ -1444,9 +1444,9 @@ fn the_length_pass_measures_what_the_tables_closed() {
     assert_eq!(run(false)["written"], json!(n));
     let g = host.g();
     for k in &kids {
-        assert_eq!(g.core(k.child).mate(), tables.mate(&g.fen(k.child).unwrap()).map(u16::from));
+        assert_eq!(g.core(k.child).mate(), tables.mate(&g.fen(k.child).unwrap()));
     }
-    assert_eq!(g.core(top).mate(), Some(u16::from(longest) + 1), "the length climbs");
+    assert_eq!(g.core(top).mate(), Some(longest + 1), "the length climbs");
     drop(g);
     assert_eq!(run(false)["to_write"], json!(0), "nothing left");
 }
