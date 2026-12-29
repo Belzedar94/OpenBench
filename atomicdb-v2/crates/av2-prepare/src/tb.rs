@@ -32,14 +32,14 @@ pub struct ServerTables {
     /// The mate lengths of the endings of 3 and 4 men (jean, 27-Dec-2026;
     /// `AV2_DTM_DIR`), written with a TB closure.  `None`: it has no length.
     pub lengths: Option<std::sync::Arc<av2_tb::dtm::Dtm>>,
-    /// Our own tables of endings with 7 men (`av2_tb::sure`; Max's idea,
+    /// Our own tables of endings with 7 and 8 men (`av2_tb::sure`; Max's idea,
     /// 29-Dec-2026; `AV2_OWN_TABLES_DIR`): which positions White wins for
     /// sure.  `None`: only Syzygy closes a position.
     pub own: Option<std::sync::Arc<av2_tb::sure::SureSet>>,
 }
 
 /// The most men of our own tables.
-pub const OWN_MEN: usize = 7;
+pub const OWN_MEN: usize = 8;
 
 /// How far the server's DTZ tables reach on production
 /// (`atomic-syzygy-345`: WDL and DTZ up to five men; the six-man set is WDL
@@ -190,7 +190,7 @@ fn tb_rejected(key: &Key, reason: &str, extra: Value, events: &mut Vec<Event>) {
 impl ServerTables {
     /// `server_tables_wdl` (TB-2.3): the WDL of the server's own tables, or
     /// `None` beyond `server_max_men`, with castling or en passant, or when
-    /// the probe fails.  With 7 men: a win of our own tables.
+    /// the probe fails.  With 7 or 8 men: a win of our own tables.
     pub fn server_tables_wdl(&self, fen: &str) -> Option<i32> {
         if !chess::tb_applicable(fen, self.server_max_men) {
             return self.own_wdl(fen);

@@ -1,0 +1,37 @@
+//! Our own tables of endings with 8 men (`av2_tb::sure`; jean, 29-Dec-2026:
+//! only the endings of pawns), as the server asks them.
+
+use av2_prepare::tb::ServerTables;
+use av2_tb::sure::SureSet;
+use std::io::{Seek, SeekFrom, Write};
+
+/// A table where White wins with the pawns on their first squares, and
+/// nowhere else.
+#[test]
+fn a_table_of_eight_men_closes_its_positions() {
+    let dir = std::env::temp_dir().join(format!("av2-own-8-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 6 pawns on 6 ranks each, and 2^13 bits for the kings and the side.
+    let mut f = std::fs::File::create(dir.join("KPPPvKPPP_abh-abc.sure")).unwrap();
+    f.set_len(6u64.pow(6) << 10).unwrap();
+    // White's pawns on the 2nd rank count 0, Black's on the 7th count 5.
+    let slice = 5 * (6u64.pow(3) + 6u64.pow(4) + 6u64.pow(5));
+    f.seek(SeekFrom::Start(slice << 10)).unwrap();
+    f.write_all(&[0xff; 1 << 10]).unwrap();
+    drop(f);
+    let own = std::sync::Arc::new(SureSet::open(&dir).unwrap());
+    let tables = ServerTables::new(|_: &str, _: usize| None, 5).with_own(Some(own));
+    let won = ["4k3/ppp5/8/8/8/8/PP5P/4K3 w - - 0 1", "4k3/ppp5/8/8/8/8/PP5P/4K3 b - - 0 1", "4k3/5ppp/8/8/8/8/P5PP/4K3 w - - 0 1"];
+    for (fen, wdl) in won.iter().zip([2, -2, 2]) {
+        assert_eq!(tables.server_tables_wdl(fen), Some(wdl), "{fen}");
+        let p = tables.prepare_server_tb_closure(fen, true, &mut Vec::new()).unwrap();
+        assert!(p.own && p.wdl == wdl && p.dtz.is_none(), "{p:?}");
+        assert!(tables.prepare_server_tb_closure(fen, false, &mut Vec::new()).is_none(), "closed already");
+    }
+    // Another place of a pawn, the colours the other way round, 9 men.
+    for fen in ["4k3/ppp5/8/8/8/7P/PP6/4K3 w - - 0 1", "4k3/pp5p/8/8/8/8/PPP5/4K3 w - - 0 1", "4k3/ppp5/8/8/8/8/PP5P/4K2R w - - 0 1"] {
+        assert_eq!(tables.server_tables_wdl(fen), None, "{fen}");
+    }
+    drop(tables);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
