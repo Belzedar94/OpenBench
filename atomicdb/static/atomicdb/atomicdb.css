@@ -2102,13 +2102,11 @@ table[aria-labelledby="moves-heading"] td strong {
 .home-steps button:disabled { opacity: .35; cursor: default; }
 .home-steps svg { width: 1.1rem; height: 1.1rem; }
 
-/* The moves take the height the board leaves, also under a title of two
-   lines, so that the page does not jump. */
-.home-top > div { display: flex; flex-direction: column; }
-.home-moves { display: flex; flex: 1 1 0; flex-direction: column; min-height: 14rem; }
+/* The whole list, without a box that scrolls (Max, 29-Dec-2026): a list
+   shorter than the board leaves the page as tall as the board. */
+.home-moves { min-height: 14rem; }
 .home-moves h2 { display: flex; align-items: center; }
 .home-moves h2 button { margin-left: auto; }
-.home-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 .home-list > div { columns: 2 16rem; column-gap: 1.5rem; }
 
 .home-move {
