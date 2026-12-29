@@ -608,13 +608,16 @@ fn a_proof_length_of_the_loser_waits_for_every_reply() {
     let mut reply = |f: &mut Fixture, i: usize, mate: u16| {
         f.closed(kids[i].id, WhiteWin, MatePv, Proof::Engine, Some(mate), Some(90), "");
         f.cascade(&[kids[i].id]);
-        f.core(node).mate()
+        let c = f.core(node);
+        (c.mate(), kids.iter().position(|k| k.mv == c.best_move))
     };
-    assert_eq!(reply(&mut f, 0, 9), Some(30));
-    assert_eq!(reply(&mut f, 1, 9), Some(30));
-    assert_eq!(reply(&mut f, 2, 11), Some(12));
-    assert_eq!(reply(&mut f, 0, 13), Some(14));
-    assert_eq!(reply(&mut f, 0, 41), Some(30), "never longer than the proof");
+    assert_eq!(reply(&mut f, 0, 9), (Some(30), None));
+    assert_eq!(reply(&mut f, 1, 9), (Some(30), None));
+    // The best defence is the reply that holds out longest.
+    assert_eq!(reply(&mut f, 2, 11), (Some(12), Some(2)));
+    assert_eq!(reply(&mut f, 0, 13), (Some(14), Some(0)));
+    assert_eq!(reply(&mut f, 1, 13), (Some(14), Some(0)), "of two the same, the one it has");
+    assert_eq!(reply(&mut f, 0, 41).0, Some(30), "never longer than the proof");
 }
 
 /// The other half of the same rule, as v1: a stored move whose child gives

@@ -110,7 +110,7 @@ on a land thread.
 - The `.pvr` bytes are stored (they are small) so a re-check
   (CMD-3 `verify_certificate`) can replay them after a movegen change.
 - If the node already holds a mate closure with a lower bound, the proof is
-  recorded but changes nothing.
+  recorded but changes nothing that the site shows.
 
 ## The positions of a proof
 
@@ -143,8 +143,11 @@ the loser to move counts as expanded only with every reply in the tree.
   result, nothing is written and the receipt names the positions. A proven
   result that lands during the writing stops it there. An unproved result of
   another kind is left alone and named.
-- The mate bound of a position closed by a proof is shortened by a proved move
-  only, not by an engine's line.
+- A position closed by a proof shows the shortest mate known, whoever found it
+  (seaside_cliff, 29-Dec-2026; until then only another proof shortened it). The
+  length of the proof itself is kept apart (`av2_rules::read::proof_length`) and
+  comes back when the shorter mate turns out longer. With the loser to move, a
+  shorter length needs every reply in the tree with a mate.
 - It is done after the upload, in the background, in small parts
   (`maintenance/proof_positions.rs`), with one `PROOF_POSITIONS` event at the
   end. New positions are born closed and have no event of their own.
