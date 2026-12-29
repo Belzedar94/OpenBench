@@ -670,6 +670,10 @@ fn table_lengths() -> Option<Arc<av2_tb::dtm::Dtm>> {
 /// (`maintenance::table_lengths`), by hand only: `POST /admin/table-lengths`,
 /// `?dry_run=1` counts, `?status=1` returns the last run's summary.
 ///
+/// The mate lengths of the positions provari proofs closed, where a shorter
+/// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
+/// the same way.
+///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
 /// `?inconclusive=1` also closes on an unsettled proof, `?limit=N` stops after
@@ -809,6 +813,12 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
+    }
+    {
+        let (job, metrics) = (m::proof_lengths::ProofLengths::default(), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/proof-lengths", Box::new(move |q: &str| m::proof_lengths::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("proof_lengths", metrics.clone())])));
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {

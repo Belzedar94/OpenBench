@@ -9,7 +9,9 @@
 //!   attacker is not the side to move does not close an open position.
 //! - A position already won by the attacker takes the proof's bound when it
 //!   is lower than the one it holds (or it holds none), as a PROVARI closure
-//!   of the same status; otherwise the proof is recorded and changes nothing.
+//!   of the same status; otherwise the proof is recorded and changes nothing
+//!   (but the length kept of an older proof, `av2_rules::read::proof_length`,
+//!   when it is lower than that).
 //!   TERMINAL and TB closures are never touched.
 //! - A position closed otherwise (a draw, the other side's win) is not
 //!   changed: the proof is refused with the reason, for a human to look at.
@@ -20,11 +22,12 @@
 //! caller runs it under `SOLVE` attribution.
 
 use crate::{Out, Result, emit_closure, key_hex, winner_status, winner_word};
-use av2_model::record::{NO_MATE, NO_SLACK};
+use av2_model::record::{F_EXPANDED, NO_MATE, NO_SLACK};
 use av2_model::{BlobRef, Closure, GraphWrite, PosId, Proof};
 use av2_prepare::provari_check::Report;
 use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::conv::{closure_is_independent, mate_moves_to_plies};
+use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::{Value, json};
 
 /// One accepted proof as the writer receives it.
@@ -105,6 +108,7 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap_or(NO_MATE);
         g.put_core(p.pos, c)?;
+        set_proof_length(g, p.pos, plies)?;
         let mut extra = provenance(p);
         extra.push(("mate_in".into(), plies.map(Value::from).unwrap_or(Value::Null)));
         emit_closure(g, env, p.pos, extra);
@@ -122,7 +126,11 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap();
         g.put_core(p.pos, c)?;
+        set_proof_length(g, p.pos, plies)?;
         s.improved = true;
+    } else if by_provari(&c) && plies.is_some_and(|b| proof_length(g, p.pos, &c).is_none_or(|own| b < own)) {
+        // Shorter than its proof so far, not than the mate it shows.
+        set_proof_length(g, p.pos, plies)?;
     }
     s.mate_in = g.core(p.pos).mate();
     let outcome = if s.closed {
@@ -151,4 +159,27 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         climb(g, &[p.pos], &[p.pos], env)?;
     }
     Ok(s)
+}
+
+/// Work out the mate length of positions closed by a proof again, after
+/// marking those said to have all their moves as such, and climb.  Returns
+/// how many got a new length.
+pub fn shorten(g: &mut dyn GraphWrite, env: &mut ClimbEnv, rows: &[(PosId, bool)]) -> Result<u64> {
+    let mut had = Vec::new();
+    for &(pos, whole) in rows {
+        let mut c = g.core(pos);
+        if !by_provari(&c) {
+            continue;
+        }
+        had.push((pos, c.mate()));
+        if whole && !c.expanded() {
+            c.set_flag(F_EXPANDED, true);
+            g.put_core(pos, c)?;
+        }
+    }
+    let seeds: Vec<PosId> = had.iter().map(|r| r.0).collect();
+    if !seeds.is_empty() {
+        climb(g, &seeds, &seeds, env)?;
+    }
+    Ok(had.iter().filter(|r| g.core(r.0).mate() != r.1).count() as u64)
 }

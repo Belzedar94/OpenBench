@@ -58,7 +58,10 @@ pub fn derive_words(ext: &mut Ext, old: &Ext, blob: &dyn Fn(BlobRef) -> Option<V
         ext.showcase_word = blob(ext.analysis).map(|b| showcase_word_of(&b)).unwrap_or(NOT_DERIVED);
     }
     if ext.won_line.is_none() {
-        ext.witness_word = NOT_DERIVED;
+        // Without a line the word may hold a proof's length (`read::proof_length`).
+        if !old.won_line.is_none() {
+            ext.witness_word = NOT_DERIVED;
+        }
     } else if ext.won_line != old.won_line || ext.witness_word == NOT_DERIVED {
         ext.witness_word = blob(ext.won_line).map(|b| witness_word_of(&b)).unwrap_or(NOT_DERIVED);
     }

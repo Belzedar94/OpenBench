@@ -411,7 +411,7 @@ pub const V1PRIO_FILE: &str = "v1prio.col";
 /// | 28 | 4 | `visits` | `visits` |
 /// | 32 | 4 | `campaign` | `campaign_id` (0 = NULL) |
 /// | 36 | 2 | `showcase_word` | derived by the store from the `analysis` blob when it is written: the showcase bound (BKD-4.1), see [`derived`]; 0 = not derived (readers read the text) |
-/// | 38 | 2 | `witness_word` | derived by the store from the `won_line` blob: the witness length in plies (DTM-4.1), see [`derived`]; 0 = not derived |
+/// | 38 | 2 | `witness_word` | derived by the store from the `won_line` blob: the witness length in plies (DTM-4.1), see [`derived`]; 0 = not derived. Without a line: the length of a position's own provari proof, once a shorter mate stands in `mate_in` |
 /// | 40 | 8 | `analysis` | blob: `last_analysis` JSON as v1 stores it |
 /// | 48 | 8 | `passes` | blob: `analysis_passes` JSON |
 /// | 56 | 8 | `won_line` | blob: `won_line` text |

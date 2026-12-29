@@ -11,6 +11,7 @@
 //! | (v2 only) the positions of the accepted provari proofs (jean, 23-Dec-2026) | every minute | [`proof_positions`], off with `AV2_PROOF_POSITIONS=0` |
 //! | (v2 only) the losing side's own mate on the searches stored before the rule (jean, 20-Dec-2026) | once, by hand | [`own_mate`], `POST /admin/own-mate-pass` |
 //! | (v2 only) the mate lengths of the positions the tables closed before the length tables (jean, 27-Dec-2026) | once, by hand | [`table_lengths`], `POST /admin/table-lengths` |
+//! | (v2 only) the mate lengths of the positions provari proofs closed, where a shorter mate is known (seaside_cliff, 29-Dec-2026) | once, by hand | [`proof_lengths`], `POST /admin/proof-lengths` |
 //!
 //! Each job runs on its own thread, as each v1 job was its own process: the
 //! expensive reading (checks, candidate scans, the mate prover) happens on
@@ -32,6 +33,7 @@
 
 pub mod backlog;
 pub mod own_mate;
+pub mod proof_lengths;
 pub mod proof_positions;
 pub mod reachable;
 pub mod recascade;
@@ -91,6 +93,9 @@ pub enum MaintInput {
     ProofRows { now: Ms, part: proof_positions::Part },
     /// The mate lengths of positions the tables closed ([`table_lengths`]).
     TableLengths { now: Ms, rows: Vec<(PosId, u16)> },
+    /// Positions of provari proofs with a shorter mate below them, and
+    /// whether they have all their moves unsaid ([`proof_lengths`]).
+    ProofLengths { now: Ms, rows: Vec<(PosId, bool)> },
 }
 
 impl MaintInput {
@@ -106,6 +111,7 @@ impl MaintInput {
             | MaintInput::Record { now, .. }
             | MaintInput::OwnMate { now, .. }
             | MaintInput::ProofRows { now, .. }
+            | MaintInput::ProofLengths { now, .. }
             | MaintInput::TableLengths { now, .. } => *now,
         }
     }
@@ -132,7 +138,7 @@ pub enum MaintOutput {
     OwnMate(bool),
     ProofRows(av2_closure::proof_rows::RowsOut),
     /// How many positions got a new length.
-    TableLengths(u64),
+    Lengths(u64),
 }
 
 fn key_of(g: &dyn GraphRead) -> impl Fn(PosId) -> String + '_ {
@@ -291,7 +297,13 @@ impl PipelineRules {
                 let rows: Vec<(PosId, u16)> = rows.iter().copied().filter(|r| r.0.0 < n).collect();
                 let mut out = av2_closure::Out::default();
                 let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| av2_closure::tb::write_lengths(g, env, &rows))?;
-                Ok(MaintOutput::TableLengths(k))
+                Ok(MaintOutput::Lengths(k))
+            }
+            MaintInput::ProofLengths { now, rows } => {
+                let rows: Vec<(PosId, bool)> = rows.iter().copied().filter(|r| r.0.0 < n).collect();
+                let mut out = av2_closure::Out::default();
+                let k = self.with_door(g, *now, facts, calls, &mut out, |g, env, _| av2_closure::provari::shorten(g, env, &rows))?;
+                Ok(MaintOutput::Lengths(k))
             }
         }
     }
