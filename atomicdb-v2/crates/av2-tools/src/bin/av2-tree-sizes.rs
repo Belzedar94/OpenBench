@@ -65,6 +65,19 @@
 //! many an open way leads to from KEY, and how many hang only below solved
 //! ones.  `--list FILE` gets the keys of the last, with the tag.
 //!
+//! With `--pawns` (Max, 29-Dec-2026) every open position of 7 men or more with
+//! nothing but kings and pawns, `fen;men` a line, and how many by men.
+//!
+//! With `--last` (Max, 29-Dec-2026) in random windows the open positions with
+//! Black to move that have every reply in the tree, by how many replies are
+//! open; those with one or two left and no draw, up to `--want` of each kind,
+//! a line each: what the open replies show, and how many positions White wins
+//! when one of them, or all, fall (`gain`, `all`: the reply and all that
+//! follows from it by the moves alone).
+//!
+//! With `--gain` the same number for the keys on standard input, with the ids
+//! of the open replies; `--won` says which ids on standard input White wins.
+//!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
@@ -528,6 +541,145 @@ fn reach(v: &View<'_>) {
     }
 }
 
+/// The replies in the tree.
+fn replies(v: &View<'_>, id: PosId) -> Vec<Edge> {
+    let mut k = Vec::new();
+    v.children(id, &mut k);
+    k.retain(|e| e.child.0 < v.len());
+    k
+}
+
+/// All the legal moves are in the tree and each satisfies `good`.
+fn every(v: &View<'_>, id: PosId, good: &dyn Fn(PosId) -> bool) -> bool {
+    let k = replies(v, id);
+    !k.is_empty()
+        && k.iter().all(|e| good(e.child))
+        && v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).is_some_and(|m| m.len() == k.len())
+}
+
+/// White wins `set` (or cannot win it): adds what follows above it by the
+/// moves alone, and says how many a ply.
+fn climb(v: &View<'_>, set: &mut HashSet<PosId>, white: bool) -> Vec<usize> {
+    let (mut level, mut plies) = (set.iter().copied().collect::<Vec<_>>(), Vec::new());
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            let mut up = Vec::new();
+            v.parents(id, &mut up);
+            for p in up {
+                if p.0 >= v.len() || set.contains(&p) || !v.core(p).is_open() {
+                    continue;
+                }
+                let mover_wants = v.core(p).black_to_move() != white;
+                let follows = mover_wants
+                    || every(v, p, &|c| {
+                        let s = v.core(c).status();
+                        set.contains(&c) || if white { s == Status::WhiteWin } else { matches!(s, Status::Draw | Status::BlackWin) }
+                    });
+                if follows {
+                    set.insert(p);
+                    next.push(p);
+                }
+            }
+        }
+        plies.push(next.len());
+        level = next;
+    }
+    plies
+}
+
+/// How many positions White wins when it wins these.
+fn gain(v: &View<'_>, ids: &[PosId]) -> usize {
+    let mut set: HashSet<PosId> = ids.iter().copied().collect();
+    climb(v, &mut set, true);
+    set.len()
+}
+
+/// `--pawns`.
+fn pawns(v: &View<'_>) {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut by = BTreeMap::<u8, [u64; 2]>::new();
+    for i in 0..v.len() {
+        let Some((n, _)) = men(&v.packed_fen(i).0) else { continue };
+        let all: u8 = n[1..].iter().sum();
+        if all < 7 || n[2..=5].iter().sum::<u8>() + n[10..=13].iter().sum::<u8>() > 0 {
+            continue;
+        }
+        let open = v.core(PosId(i)).is_open();
+        by.entry(all).or_default()[usize::from(open)] += 1;
+        if open && let Some(fen) = v.fen(PosId(i)) {
+            let _ = writeln!(out, "{fen};{all}");
+        }
+    }
+    eprintln!("{}", json!({"by_men_solved_and_open": by}));
+}
+
+/// The value the pages would show, or none.
+fn shown(v: &View<'_>, id: PosId) -> Option<i32> {
+    let c = v.core(id);
+    c.backed().or(c.eval()).map(i32::from)
+}
+
+/// `--last`.
+fn last(v: &View<'_>, a: &Args) {
+    const FROM: [i32; 5] = [-30_000, 300, 500, 700, 1_000];
+    let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 6));
+    let want = a.n("want", 250);
+    let (mut x, mut looked, mut full, mut held) = (a.n("seed", 1), 0u64, BTreeMap::<usize, u64>::new(), 0u64);
+    let (mut by, mut seen) = (BTreeMap::<String, u64>::new(), HashSet::new());
+    while Instant::now() < end {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let window = (z ^ (z >> 31)) % v.len().div_ceil(WINDOW);
+        if !seen.insert(window) {
+            continue;
+        }
+        for i in window * WINDOW..((window + 1) * WINDOW).min(v.len()) {
+            looked += 1;
+            let c = v.core(PosId(i));
+            if !c.is_open() || !c.black_to_move() || !c.expanded() {
+                continue;
+            }
+            let kids = replies(v, PosId(i));
+            if kids.iter().any(|e| matches!(v.core(e.child).status(), Status::Draw | Status::BlackWin)) {
+                held += 1;
+                continue;
+            }
+            let left: std::collections::BTreeSet<PosId> = kids.iter().map(|e| e.child).filter(|k| v.core(*k).is_open()).collect();
+            *full.entry(left.len().min(10)).or_default() += 1;
+            if left.is_empty() || left.len() > 2 {
+                continue;
+            }
+            let evals: Vec<_> = left.iter().map(|k| shown(v, *k)).collect();
+            let kind = match evals.iter().copied().collect::<Option<Vec<i32>>>().and_then(|e| e.into_iter().min()) {
+                None => format!("{} left, one without eval", left.len()),
+                Some(e) => format!("{} left, {}", left.len(), FROM.iter().rposition(|&lo| e >= lo).unwrap_or(0)),
+            };
+            let n = by.entry(kind.clone()).or_default();
+            *n += 1;
+            if *n > want {
+                continue;
+            }
+            let of = |k: &PosId| {
+                let x = v.ext(*k);
+                json!({"fen": v.fen(*k), "eval": shown(v, *k), "visits": x.as_ref().map_or(0, |x| x.visits), "nodes": x.as_ref().map_or(0, |x| x.nodes_invested),
+                    "gain": gain(v, &[*k])})
+            };
+            let ids: Vec<PosId> = left.iter().copied().collect();
+            println!(
+                "{}",
+                json!({"kind": kind, "fen": v.fen(PosId(i)), "eval": shown(v, PosId(i)), "left": ids.iter().map(of).collect::<Vec<_>>(), "all": gain(v, &ids)})
+            );
+        }
+    }
+    eprintln!(
+        "{}",
+        json!({"tree": v.len(), "looked": looked, "with_a_draw_or_loss": held, "by_open_replies": full, "one_or_two_left": by, "bands_from": FROM})
+    );
+}
+
 /// `--under`: from the open positions that the tables decide, up while the
 /// answer follows by the moves alone, then all that hangs below.
 fn under(v: &View<'_>, list: Option<&str>) {
@@ -544,47 +696,7 @@ fn under(v: &View<'_>, list: Option<&str>) {
             set.insert(id);
         }
     }
-    let kids = |id: PosId| {
-        let mut k = Vec::new();
-        v.children(id, &mut k);
-        k.retain(|e| e.child.0 < v.len());
-        k
-    };
-    // All the legal moves are in the tree and each satisfies `good`.
-    let every = |id: PosId, good: &dyn Fn(PosId) -> bool| {
-        let k = kids(id);
-        !k.is_empty()
-            && k.iter().all(|e| good(e.child))
-            && v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).is_some_and(|m| m.len() == k.len())
-    };
-    let climb = |set: &mut HashSet<PosId>, white: bool| {
-        let (mut level, mut plies) = (set.iter().copied().collect::<Vec<_>>(), Vec::new());
-        while !level.is_empty() {
-            let mut next = Vec::new();
-            for id in level {
-                let mut up = Vec::new();
-                v.parents(id, &mut up);
-                for p in up {
-                    if p.0 >= v.len() || set.contains(&p) || !v.core(p).is_open() {
-                        continue;
-                    }
-                    let mover_wants = v.core(p).black_to_move() != white;
-                    let follows = mover_wants
-                        || every(p, &|c| {
-                            let s = v.core(c).status();
-                            set.contains(&c) || if white { s == Status::WhiteWin } else { matches!(s, Status::Draw | Status::BlackWin) }
-                        });
-                    if follows {
-                        set.insert(p);
-                        next.push(p);
-                    }
-                }
-            }
-            plies.push(next.len());
-            level = next;
-        }
-        plies
-    };
+    let kids = |id: PosId| replies(v, id);
     let sum = |set: &HashSet<PosId>| {
         let searches: u64 = set.iter().map(|id| v.ext(*id).map_or(0, |x| x.visits.max(0) as u64)).sum();
         let mut by = BTreeMap::new();
@@ -598,7 +710,7 @@ fn under(v: &View<'_>, list: Option<&str>) {
     out.insert("read".into(), json!({"lines": lines, "found": found}));
     for (name, mut set, white) in [("white_wins", won, true), ("white_cannot_win", held, false)] {
         let from = sum(&set);
-        let plies = climb(&mut set, white);
+        let plies = climb(v, &mut set, white);
         let after = sum(&set);
         // Open positions below, and those that no other open position leads to.
         let (mut below, mut todo) = (HashSet::new(), set.iter().copied().collect::<Vec<_>>());
@@ -733,6 +845,33 @@ fn main() {
             }
         }
         return;
+    }
+    if a.flag("gain") {
+        for key in std::io::stdin().lines().map_while(Result::ok) {
+            let Some(id) = Fingerprint::from_hex(key.trim()).ok().and_then(|f| v.lookup(&f)) else { continue };
+            let c = v.core(id);
+            let open: Vec<u64> = replies(&v, id).iter().filter(|e| v.core(e.child).is_open()).map(|e| e.child.0).collect();
+            let gain = if c.is_open() { gain(&v, &[id]) } else { 0 };
+            println!(
+                "{}",
+                json!({"key": key.trim(), "id": id.0, "black": c.black_to_move(), "status": c.status().v1(), "gain": gain, "open": open})
+            );
+        }
+        return;
+    }
+    if a.flag("won") {
+        for id in std::io::stdin().lines().map_while(Result::ok).filter_map(|l| l.trim().parse::<u64>().ok()) {
+            if id < v.len() && v.core(PosId(id)).status() == Status::WhiteWin {
+                println!("{id}");
+            }
+        }
+        return;
+    }
+    if a.flag("pawns") {
+        return pawns(&v);
+    }
+    if a.flag("last") {
+        return last(&v, &a);
     }
     if a.flag("endings") {
         return endings(&v);
