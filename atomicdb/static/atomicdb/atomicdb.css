@@ -4799,11 +4799,10 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-tile { display: grid; gap: .35rem; font-size: .92rem; text-decoration: none; }
 .eg-what { display: flex; justify-content: space-between; gap: .5rem; color: var(--ink); }
 .eg-tile b { color: var(--ink-strong); font-weight: 600; }
-.eg-small { position: relative; overflow: hidden; border-radius: 4px; }
+.eg-small { border-radius: 4px; overflow: hidden; }
 .eg-small .mini-board { margin: 0; }
-.eg-small i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--cq-done); opacity: .72; }
-.eg-small .mini-board img { position: relative; z-index: 1; }
-.eg-small .mini-board { overflow: visible; }
+.eg-share { height: 3px; background: var(--border); }
+.eg-share i { display: block; height: 100%; background: var(--ink); }
 .eg-tile:hover .eg-small { outline: 2px solid var(--accent); }
 .eg-back { margin: 0 0 .3rem; font-size: .88rem; }
 .eg { display: grid; grid-template-columns: minmax(0, 560px) minmax(220px, 1fr); gap: 1.6rem; margin-top: 1rem; }
@@ -4813,11 +4812,12 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-board .eg-goes { cursor: grab; }
 .eg-board img { position: relative; z-index: 1; width: 94%; }
 .eg-board .eg-held { z-index: 3; pointer-events: none; }
-.eg-board .eg-w::before, .eg-board .eg-n::before, .eg-board .eg-u::before { content: ""; position: absolute; inset: 0; }
-.eg-board .eg-w::before { background: var(--cq-done); opacity: .85; }
-.eg-board .eg-n::before { background: #4a4f55; opacity: .8; }
-.eg-board .eg-u::before { background: repeating-linear-gradient(135deg, #4a4f55 0 6px, var(--cq-done) 6px 12px); opacity: .8; }
-.eg-board .d.eg-w::before, .eg-board .d.eg-n::before { filter: brightness(.86); }
+/* With a man in the hand the squares where White wins stay as they are and the
+   others go dark: no colour of its own on the board (seaside_cliff, 29-Dec-2026). */
+.eg-board .eg-n::before, .eg-board .eg-u::before, .eg-board .eg-x::before { content: ""; position: absolute; inset: 0; background: rgb(12 12 13 / .56); }
+.eg-board .eg-x::before { background: rgb(12 12 13 / .74); }
+.eg-board .eg-x img { filter: drop-shadow(0 0 1px #cfc6b8); }
+.eg-board .eg-u::before { content: "?"; display: grid; place-items: center; color: #e7dfd3; font-size: 1.25rem; font-weight: 600; }
 .eg-board .eg-from { box-shadow: inset 0 0 0 3px var(--accent); z-index: 2; }
 .eg-side p { margin: 0 0 .8rem; }
 .eg-side .moves-tabs { margin-bottom: 1rem; }
@@ -4825,9 +4825,10 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-side .fenbox { margin-bottom: .5rem; }
 .eg-side .eg-more { display: flex; gap: .4rem; margin: 0 0 0 -.9rem; }
 .eg-more [hidden] { display: none; }
-.cq-key i.eg-w { background: var(--cq-done); }
-.cq-key i.eg-n { background: #4a4f55; }
-.cq-key i.eg-u { background: repeating-linear-gradient(135deg, #4a4f55 0 3px, var(--cq-done) 3px 6px); }
+.cq-key i.eg-w { background: var(--sq-l); }
+.cq-key i.eg-n { background: color-mix(in srgb, var(--sq-l) 44%, #0c0c0d); }
+.cq-key i.eg-u { display: inline-grid; place-items: center; background: color-mix(in srgb, var(--sq-l) 44%, #0c0c0d); color: #e7dfd3; font: 600 .7rem/1 inherit; }
+.cq-key i.eg-u::before { content: "?"; }
 @media (max-width: 760px) { .eg { grid-template-columns: minmax(0, 1fr); } }
 /* Its tab next to the moves of a position. */
 .moves-tabs { display: flex; gap: 1.2rem; margin-bottom: .45rem; }

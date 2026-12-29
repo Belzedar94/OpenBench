@@ -14,7 +14,7 @@
   const modes = [...host.querySelectorAll("[data-mode]")];
   const back = document.getElementById("endgame-back");
   const words = { w: "White wins", n: "White does not win", "?": "Not known yet", ".": "Not a legal position", "-": "No table for this ending yet" };
-  const paint = { w: "eg-w", n: "eg-n", "?": "eg-u" };
+  const paint = { w: "eg-w", n: "eg-n", "?": "eg-u", "": "eg-x" };
   // `men`: square (a1 = 0) to letter; `look`: the last answer; `picked`: the
   // square of the man in the hand; `asked`: only the last question counts;
   // `last`: the last position with an answer, where a failed question goes
@@ -76,7 +76,7 @@
   function draw() {
     for (const [at, c] of cell) {
       const man = men.get(at), a = picked != null ? answer(picked, at) : "";
-      c.className = c.className.split(" ")[0] + (a ? " " + paint[a] : "") + (at === picked ? " eg-from" : "") + (movable(at) ? " eg-goes" : "");
+      c.className = c.className.split(" ")[0] + (picked != null && at !== picked ? " " + paint[a] : "") + (at === picked ? " eg-from" : "") + (movable(at) ? " eg-goes" : "");
       if ((c.dataset.man || "") === (man || "")) continue;
       c.dataset.man = man || "";
       c.replaceChildren();

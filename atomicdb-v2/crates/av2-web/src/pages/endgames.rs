@@ -1,5 +1,5 @@
 //! `endgames/`: the finished tables of endings (Max, 29-Dec-2026).  The list
-//! has a small board for each, only its pawns on it, filled by how much of
+//! has a small board for each, only its pawns on it, and a line for how much of
 //! it White wins; an ending has a big board on which every man can stand
 //! anywhere (`endgame.js`, which asks `endgames/look/`).
 
@@ -73,7 +73,8 @@ pub fn list(all: Option<&Endings>) -> Page {
                 .map(|e| {
                     view! {
                         <li><a class="eg-tile" href=format!("/atomicdb/endgames/{}/", e.slug()) title=files(&e.files)>
-                            <span class="eg-small">{mini_board(&pawns_fen(e))}<i style=format!("height:{}%", percent(e))></i></span>
+                            <span class="eg-small">{mini_board(&pawns_fen(e))}</span>
+                            <span class="eg-share"><i style=format!("width:{}%", percent(e))></i></span>
                             <span class="eg-what"><span>{files_short(&e.files)}</span><b>{format!("{}%", percent(e))}</b></span>
                         </a></li>
                     }
