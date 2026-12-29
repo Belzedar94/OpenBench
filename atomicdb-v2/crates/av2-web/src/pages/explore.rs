@@ -771,9 +771,16 @@ fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
     None
 }
 
-/// "Download the proof" (math_god, 25-Dec-2026).
+/// "Download the proof" (math_god, 25-Dec-2026), also of the proof above that
+/// the position is part of.
 fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
-    let f = e.proof_file?;
+    let above = e.proof_above.as_ref().filter(|_| e.proof_file.is_none());
+    let f = e.proof_file.or(above.map(|a| a.file))?;
+    let key = above.map_or(&e.pos.key, |a| &a.key);
+    let from = above.map(|a| {
+        let url = e.line.iter().find(|s| s.key == a.key).map_or_else(|| format!("/atomicdb/explore/{}/", a.key), |s| s.url.clone());
+        view! { "of the position "<a href=url>{format!("{} {} up", a.plies, plies_word(a.plies))}</a>", " }
+    });
     let size = match f.bytes {
         0 => String::new(),
         b if b < 100_000 => format!("{:.1} kB", b as f64 / 1e3),
@@ -783,9 +790,9 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let about = [covers, (!size.is_empty()).then_some(size)].into_iter().flatten().collect::<Vec<_>>().join(", ");
     Some(view! {
         <p class="reqrow" id="proofget">
-            <a class="reqbtn" href=format!("/atomicdb/api/proof?key={}", e.pos.key) download=""
-                title="The provari proof of this position, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
-            <span class="dim" style="font-size:.8rem">{about}</span>
+            <a class="reqbtn" href=format!("/atomicdb/api/proof?key={key}") download=""
+                title="The provari proof, as it was uploaded (.pvr). You can check it on your own computer with provari">"Download the proof"</a>" "
+            <span class="dim" style="font-size:.8rem">{from}{about}</span>
         </p>
     })
 }
@@ -1560,6 +1567,20 @@ mod lost_to_move_tests {
         assert!(html.contains("Download the proof") && html.contains("2,365,055 positions, 2.4 MB"), "{html}");
         e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
         assert!(render(e, &[]).body.contains(">1.2 kB<"));
+    }
+
+    /// math_god, 29-Dec-2026: a position inside a proof says where it is.
+    #[test]
+    fn a_position_inside_a_proof_links_to_it() {
+        let mut e = won("SOLVE", Some(51));
+        let key = "ab".repeat(32);
+        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055 } });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
+        assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
+        // Its own proof comes first.
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        assert!(!render(e, &[]).body.contains(&key));
     }
 
     const IMPROVE_BUTTON: &str = "Improve mate distance";
