@@ -181,10 +181,10 @@ number in <strong>Most requests</strong>.</p>
   every Black reply with an eval below +5.50.</li>
 <li><strong>Verify PV at leaves below</strong>: a leaf is a move with an eval
   that nobody has searched yet. With 12, the sweep goes down every Black reply
-  with an eval below +12.00, and at each leaf below +12.00 it does what
-  <strong>Verify PV</strong> does. That can be up to 16 searches for one leaf.
+  with an eval below +12.00 and searches each leaf below +12.00. If the eval is
+  still below +12.00 after that, it goes one move deeper, and so on.
   With White to move only the top move counts. With Black to move every reply
-  below your number counts. Then it goes on from the new leaves.</li>
+  below your number counts.</li>
 </ul>
 <p>You can tick one of the two or both. The requests of a sweep wait behind the
 ones you make by hand, and each account can run one sweep at a time.
