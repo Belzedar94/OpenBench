@@ -4,7 +4,6 @@
 pub mod export;
 pub mod minimax;
 pub mod pgdump;
-pub mod queue_import;
 pub mod queue_seed;
 pub mod v1prio;
 

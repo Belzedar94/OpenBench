@@ -24,7 +24,6 @@ Documentation=https://github.com/Belzedar94/OpenBench/blob/atomicdb-v2/atomicdb-
 After=network-online.target
 Wants=network-online.target
 # One writer per store: the follower owns it before the cut-over.
-Conflicts=atomicdb-v2-follow.service
 
 [Service]
 Type=simple
