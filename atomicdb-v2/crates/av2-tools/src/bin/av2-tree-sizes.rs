@@ -56,7 +56,9 @@
 //!
 //! With `--under` (Max, 29-Dec-2026) standard input has `fen;W` (White wins, by
 //! our own tables) or `fen;N` (White cannot win): what follows above them, and
-//! what the tree holds below them.
+//! what the tree holds below them.  `--list FILE` writes those positions, one
+//! a line: `w key` follows from the tables, `o key` hangs only below such a
+//! position, `b key` hangs below one and is reached another way too.
 //!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
@@ -523,7 +525,9 @@ fn reach(v: &View<'_>) {
 
 /// `--under`: from the open positions that the tables decide, up while the
 /// answer follows by the moves alone, then all that hangs below.
-fn under(v: &View<'_>) {
+fn under(v: &View<'_>, list: Option<&str>) {
+    use std::io::Write;
+    let mut list = list.map(|f| std::io::BufWriter::new(std::fs::File::create(f).unwrap_or_else(|e| die(&e.to_string()))));
     let (mut won, mut held, mut lines, mut found) = (HashSet::new(), HashSet::new(), 0u64, 0u64);
     for l in std::io::stdin().lines().map_while(Result::ok) {
         let Some((fen, who)) = l.rsplit_once(';') else { continue };
@@ -615,6 +619,16 @@ fn under(v: &View<'_>) {
                 other.extend(kids(id).iter().map(|e| e.child).filter(|c| only.contains(c)));
             }
         }
+        if let Some(f) = list.as_mut().filter(|_| white) {
+            for (mark, ids) in [("w", &set), ("b", &below)] {
+                for id in ids {
+                    if let Some(fen) = v.fen(*id) {
+                        let mark = if only.contains(id) { "o" } else { mark };
+                        let _ = writeln!(f, "{mark} {}", av2_chess::key_of(&fen).to_hex());
+                    }
+                }
+            }
+        }
         out.insert(
             name.into(),
             json!({"tables": from, "plies_up": plies, "with_what_follows": after, "open_below": sum(&below), "only_below": sum(&only)}),
@@ -649,7 +663,7 @@ fn main() {
         return endings(&v);
     }
     if a.flag("under") {
-        return under(&v);
+        return under(&v, a.get("list"));
     }
     if a.flag("seven") {
         return seven(&v, a.get("men").and_then(|n| n.parse().ok()).unwrap_or(7));
