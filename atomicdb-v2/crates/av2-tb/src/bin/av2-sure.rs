@@ -7,7 +7,9 @@
 //! `--positions`: lines `fen;who` (`who` W, D, B or ? for open) to look up;
 //! `--left` gets the open ones that hang on an ending nobody has.  `--dir`
 //! keeps the tables, one `sure` and one `could` file an ending, and reads the
-//! endings after a promotion named in `--with` from there.
+//! endings after a promotion named in `--with` from there.  `--check N` only
+//! compares the kept `sure` table with shakmaty's moves, in the positions of
+//! the list and in N others.
 use av2_tb::sure::Sure;
 use av2_tb::{Access, Tablebases};
 use std::collections::BTreeMap;
@@ -54,6 +56,41 @@ fn main() {
         }
         s
     };
+    if let Some(n) = arg("--check") {
+        let path = file(&ending, &files, false).expect("--check needs --dir");
+        let mut s = Sure::open(&ending, &files, &path).expect("the table");
+        for (name, files) in with.iter().filter_map(|w| w.split_once(':')) {
+            s.read_from(Sure::open(name, files, &file(name, files, false).expect("--dir")).expect("the table"));
+        }
+        let mut said = BTreeMap::<(&str, bool, &str), u64>::new();
+        let mut one = |from: &'static str, fen: &str| {
+            let Some((ours, moves)) = s.check(fen, &tb) else { return };
+            let what = match moves {
+                Some(v) if v == ours => "agrees",
+                None => "cannot tell",
+                _ => {
+                    println!("DIFFERS: {fen}");
+                    "differs"
+                }
+            };
+            *said.entry((from, ours, what)).or_default() += 1;
+        };
+        let list = arg("--positions").map(|l| std::fs::read_to_string(l).expect("the positions")).unwrap_or_default();
+        list.lines().filter_map(|l| l.split(';').next()).for_each(|fen| one("list", fen));
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..n.parse::<u64>().expect("a number") {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if let Some(fen) = s.fen(x) {
+                one("any", &fen);
+            }
+        }
+        for ((from, ours, what), n) in said {
+            println!("{from}, {}: {what} {n}", if ours { "won for sure" } else { "not sure" });
+        }
+        return;
+    }
     let sure = make(false);
     let list = arg("--positions");
     if arg("--only").as_deref() == Some("sure") || list.is_none() && !sure.blind {
