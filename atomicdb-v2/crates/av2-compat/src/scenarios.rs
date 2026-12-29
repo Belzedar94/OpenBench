@@ -510,12 +510,12 @@ fn release_errors(run: &mut Run) -> Outcome {
     bad.push(("leases".into(), "[]".into()));
     let (response, _) = run.post("release with bad credentials", "/atomicdb/api/release", bad)?;
     run.expect_error("release with bad credentials", &response, 403, "bad credentials")?;
-    let many: Vec<serde_json::Value> = (1..=34).map(|i| json!({"task_id": i, "lease_token": "t"})).collect();
+    let many: Vec<serde_json::Value> = (1..=258).map(|i| json!({"task_id": i, "lease_token": "t"})).collect();
     let many = serde_json::Value::Array(many).to_string();
     for (step, leases, error) in [
         ("leases not JSON", "nope", "malformed: leases is not JSON"),
         ("leases not a list", "{}", "malformed: leases must be a list"),
-        ("too many leases", many.as_str(), "malformed: at most 33 leases per call"),
+        ("too many leases", many.as_str(), "malformed: at most 257 leases per call"),
         ("lease not an object", "[1]", "malformed: each lease must be an object"),
         ("unknown kind", r#"[{"kind": "x", "task_id": 1}]"#, "malformed: kind must be analysis or solve"),
         ("task id a boolean", r#"[{"task_id": true}]"#, "malformed: invalid task_id"),

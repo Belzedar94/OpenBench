@@ -29,8 +29,13 @@ pub const RESTART_RECYCLE_MINUTES: Ms = 3 * MINUTE;
 pub const LEASE_TOKEN_BUILD: i64 = 2026072203;
 /// `views.LEASES_PER_MACHINE` (Q-2.13).
 pub const LEASES_PER_MACHINE: usize = 32;
-/// `views.RELEASE_MAX_LEASES` (Q-2.47).
-pub const RELEASE_MAX_LEASES: usize = LEASES_PER_MACHINE + 1;
+/// The most searches one lease gives (Max, 29-Dec-2026): around a search
+/// the worker loses about 0.3 s, a third of what the small ones take.
+pub const LEASE_BATCH_MAX: usize = 8;
+/// The largest search that comes together with others.
+pub const LEASE_BATCH_NODES: u64 = 8_000_000;
+/// `views.RELEASE_MAX_LEASES` (Q-2.47), for slots that hold a batch each.
+pub const RELEASE_MAX_LEASES: usize = LEASES_PER_MACHINE * LEASE_BATCH_MAX + 1;
 /// `views.TASK_REFILL_COUNT` (Q-2.28).
 pub const TASK_REFILL_COUNT: usize = 8;
 /// `views.DEEP_TASK_NODES` (Q-2.24).

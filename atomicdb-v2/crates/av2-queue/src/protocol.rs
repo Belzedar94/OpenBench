@@ -272,8 +272,21 @@ impl QueueState {
             if !ok {
                 return HeartbeatOut::StaleLease;
             }
+            // The rest of its batch waits in the same worker.
             let now = r.now;
-            self.update_task(id, |t| t.heartbeat_at = Some(now));
+            let batch: Vec<u64> = self
+                .idx
+                .leased
+                .iter()
+                .copied()
+                .filter(|i| {
+                    let t = &self.tasks[i];
+                    t.machine == r.machine && t.token == r.token
+                })
+                .collect();
+            for id in batch {
+                self.update_task(id, |t| t.heartbeat_at = Some(now));
+            }
         }
         let p = self.ping_mut(&r.machine, &r.account);
         p.current_task = r.task;
@@ -502,10 +515,12 @@ mod tests {
         assert_eq!(parse_release(None, "m").unwrap(), vec![]);
         assert_eq!(parse_release(Some("{"), "m").unwrap_err(), "leases is not JSON");
         assert_eq!(parse_release(Some("{}"), "m").unwrap_err(), "leases must be a list");
-        let many = serde_json::Value::Array((1..=34).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
+        let many =
+            serde_json::Value::Array((0..=RELEASE_MAX_LEASES).map(|i| serde_json::json!({"task_id": i + 1, "lease_token": "t"})).collect());
         assert!(parse_release(Some(&many.to_string()), "m").is_err());
-        let at_limit = serde_json::Value::Array((1..=33).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
-        assert_eq!(parse_release(Some(&at_limit.to_string()), "m").unwrap().len(), 33);
+        let at_limit =
+            serde_json::Value::Array((1..=RELEASE_MAX_LEASES).map(|i| serde_json::json!({"task_id": i, "lease_token": "t"})).collect());
+        assert_eq!(parse_release(Some(&at_limit.to_string()), "m").unwrap().len(), RELEASE_MAX_LEASES);
         assert!(parse_release(Some(r#"[{"task_id": true}]"#), "m").is_err());
         assert!(parse_release(Some(r#"[{"task_id": 1, "kind": "x"}]"#), "m").is_err());
         let e = parse_release(Some(r#"[{"task_id": 7, "lease_token": "t", "kind": "solve"}]"#), "box#1").unwrap();
