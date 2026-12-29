@@ -153,6 +153,8 @@ pub struct StoreSite {
     places: av2_queue::eta::PlacesCache,
     /// The count of the quick look (av2-server `api::trails::TODAY`).
     looks: Option<std::path::PathBuf>,
+    /// What the quick looks saw of the moves nobody searched.
+    quick: Option<Arc<av2_store::looks::Looks>>,
     /// The bits kept each day for the conquest map.
     pub(crate) map_days: Option<crate::conquest::Days>,
     /// The finished tables of endings.
@@ -283,6 +285,8 @@ struct Raw {
     /// Its own search is the old net's, and its evals count divided.
     divided: Option<i32>,
     held_moves: std::collections::HashMap<String, crate::read::Held>,
+    /// What the quick looks saw of its open moves, by UCI.
+    looks: std::collections::HashMap<String, i32>,
     parents: Vec<(PosId, String, av2_model::Core, String)>,
     line: Option<Vec<(String, String, String)>>,
     /// The key the line starts from when it does not reach the start
@@ -366,6 +370,7 @@ impl StoreSite {
             labels: Default::default(),
             places: Default::default(),
             looks: None,
+            quick: None,
             map_days: None,
             endings: None,
         }
@@ -388,6 +393,27 @@ impl StoreSite {
     pub fn with_looks(mut self, file: std::path::PathBuf) -> StoreSite {
         self.looks = Some(file);
         self
+    }
+
+    /// What the quick looks saw of the moves nobody searched.
+    pub fn with_quick_looks(mut self, looks: Arc<av2_store::looks::Looks>) -> StoreSite {
+        self.quick = Some(looks);
+        self
+    }
+
+    /// What a quick look saw of a move, for the side that plays it, on the
+    /// scale of the scores.
+    fn quick_look(&self, child: PosId, white_moves: bool) -> Option<i32> {
+        use crate::pages::explore::{MATE_BASE, TB_LOW};
+        let v = match self.quick.as_ref()?.get(child.0)? {
+            av2_store::looks::Look::Eval(cp) => i32::from(cp).clamp(1 - TB_LOW, TB_LOW - 1),
+            av2_store::looks::Look::Mate(m) => {
+                // The move itself is one more for the side that mates with it.
+                let n = i32::from(m.unsigned_abs()) + i32::from((m > 0) == white_moves);
+                i32::from(m.signum()) * (MATE_BASE - n.min(499))
+            }
+        };
+        Some(if white_moves { v } else { -v })
     }
 
     /// The finished tables of endings, for `endgames/`.
@@ -823,10 +849,17 @@ impl StoreSite {
             let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
             let table =
                 av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
+            let white_moves = !core.black_to_move();
             let mut edges = Vec::new();
-            if !core.black_to_move() {
+            if white_moves || self.quick.is_some() {
                 v.children(id, &mut edges);
             }
+            let looks = edges
+                .iter()
+                .filter(|e| v.core(e.child).is_open())
+                .filter_map(|e| Some((e.mv.to_uci(), self.quick_look(e.child, white_moves)?)))
+                .collect();
+            edges.retain(|_| white_moves);
             let held_moves = edges.iter().filter_map(|e| Some((e.mv.to_uci(), held_at(v, e.child)?))).collect();
             let mut ps = Vec::new();
             v.parents(id, &mut ps);
@@ -885,6 +918,7 @@ impl StoreSite {
                 table,
                 held: held_at(v, id),
                 held_moves,
+                looks,
                 parents,
                 line,
                 line_top,
@@ -1422,6 +1456,11 @@ impl SiteRead for StoreSite {
                     let newest = edges.iter().map(|e| v.core(e.child).version).fold(v.core(id).version, u64::max);
                     // An eval shown from its own file changes without the record.
                     let mut shown = 0u64;
+                    if let Some(q) = &self.quick {
+                        for look in edges.iter().map(|e| q.get(e.child.0)) {
+                            shown = (shown.rotate_left(5) ^ u64::from(look.map_or(0, |l| l.word()))).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        }
+                    }
                     if v.plain_evals() {
                         for c in edges.iter().map(|e| e.child).chain([id]).map(|x| v.core(x)) {
                             shown = (shown.rotate_left(5)
@@ -1476,7 +1515,7 @@ impl SiteRead for StoreSite {
         // `_child_moves` + `_with_search_depth` + `_with_pending_marks`): the
         // same values, flags and order `api/query` serves.
         let t = &raw.table;
-        let rows: Vec<ChildRow> = t
+        let mut rows: Vec<ChildRow> = t
             .rows
             .iter()
             .map(|r| {
@@ -1498,6 +1537,7 @@ impl SiteRead for StoreSite {
                     borrowed: m.borrowed,
                     claim: r.claim.clone(),
                     shallow: false,
+                    look: if m.score.is_none() && !r.blocked { raw.looks.get(&m.uci).copied() } else { None },
                     repetition: m.repetition,
                     blocked: r.blocked,
                     returns: m.returns,
@@ -1523,6 +1563,16 @@ impl SiteRead for StoreSite {
                 }
             })
             .collect();
+        // The moves without a score keep their places in the table; among
+        // them the best look for the side to move comes first.
+        if !raw.looks.is_empty() {
+            let at: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].score.is_none() && !rows[i].status.is_closed()).collect();
+            let mut part: Vec<ChildRow> = at.iter().map(|&i| rows[i].clone()).collect();
+            part.sort_by_key(|r| std::cmp::Reverse(r.look));
+            for (i, r) in at.into_iter().zip(part) {
+                rows[i] = r;
+            }
+        }
         let legal: Vec<LegalMove> = t.playable.iter().map(|(u, s)| LegalMove { uci: u.clone(), san: s.clone() }).collect();
         let searched_here =
             self.queue_read(|q| q.completed_max_budget(raw.id.0, &ExtLadder(&raw.ext))).flatten().unwrap_or(raw.ext.nodes_invested);
@@ -2479,6 +2529,48 @@ pub(crate) mod tests {
         let v1 = site.page_version(PageKind::Explorer, Some(&root));
         assert_eq!(v1, site.page_version(PageKind::Explorer, Some(&root)));
         assert!(site.explorer(&"0".repeat(64), &[]).is_none());
+        done(site, s, dir);
+    }
+
+    /// jean_heibig and Max, 29-Dec-2026: a move nobody searched shows what a
+    /// quick look saw, the best one first, and never over a real score.
+    #[test]
+    fn a_move_nobody_searched_shows_its_quick_look() {
+        use av2_store::looks::{Look, Looks};
+        let (s, dir) = store();
+        let looks = Arc::new(Looks::create(&dir.join("looks.bin"), 100).unwrap());
+        let site = StoreSite::new(s.reader(), None, None).with_quick_looks(looks.clone());
+        let root = site.root_key();
+        let plain = site.explorer(&root, &[]).unwrap();
+        assert!(plain.rows.iter().all(|r| r.look.is_none()));
+        let v0 = site.page_version(PageKind::Explorer, Some(&root));
+        let id = |uci: &str| {
+            let key = &plain.rows.iter().find(|r| r.uci == uci).unwrap().key;
+            s.reader().read(|v| StoreSite::lookup(v, key).unwrap().0)
+        };
+        // Every child has Black to move; the looks are from White's side.
+        for (uci, look) in [
+            ("g1f3", Look::Eval(999)),
+            ("b1c3", Look::Eval(-80)),
+            ("d2d4", Look::Eval(310)),
+            ("a2a3", Look::Mate(-3)),
+            ("e2e4", Look::Mate(4)),
+        ] {
+            assert!(looks.put(id(uci), look));
+        }
+        let e = site.explorer(&root, &[]).unwrap();
+        assert_eq!((e.rows[0].uci.as_str(), e.rows[0].score, e.rows[0].look), ("g1f3", Some(541), None), "a search counts more");
+        let seen: Vec<(&str, i32)> = e.rows.iter().filter_map(|r| Some((r.uci.as_str(), r.look?))).collect();
+        // The move itself is one of White's moves to the mate.
+        assert_eq!(seen, [("e2e4", 9_995), ("d2d4", 310), ("b1c3", -80), ("a2a3", -9_997)]);
+        let first = e.rows.iter().position(|r| r.look.is_some()).unwrap();
+        assert_eq!(
+            first,
+            plain.rows.iter().position(|r| r.score.is_none() && !r.status.is_closed()).unwrap(),
+            "the group stays where it was"
+        );
+        assert_eq!(e.rows.len(), 20);
+        assert_ne!(v0, site.page_version(PageKind::Explorer, Some(&root)), "a new look rebuilds the page");
         done(site, s, dir);
     }
 

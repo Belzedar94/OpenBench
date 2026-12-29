@@ -185,6 +185,30 @@ fn lost_limit(cp: i32, stm: &str) -> Option<(String, String)> {
     Some((own, white))
 }
 
+/// What only a quick look saw (jean_heibig and Max, 29-Dec-2026): "~" and
+/// its eval, or its mate with the "?" of a mate that is not proven yet.
+fn look_eval(cp: i32, stm: &'static str) -> AnyView {
+    if cp.abs() <= TB_TOP {
+        let own = cp.to_string();
+        return view! {
+            <span class="dim eval-look" title="a quick look of a few thousand nodes; nobody has searched this move yet">
+                "~"<span class="ev" data-cp=own.clone() data-stm=stm data-orig=own.clone()>{own.clone()}</span>
+            </span>
+        }
+        .into_any();
+    }
+    let sign = |wins: bool| if wins { "" } else { "-" };
+    let mate = format!("M{}?", MATE_BASE - cp.abs());
+    let own = format!("{}{mate}", sign(cp > 0));
+    let white = format!("{}{mate}", sign((cp > 0) == (stm == "w")));
+    view! {
+        <span class="dim eval-look" title="a quick look saw this mate; it is not proven yet">
+            <span class="ev" data-cp=cp.to_string() data-stm=stm data-orig=own.clone() data-limit="" data-white=white>{own.clone()}</span>
+        </span>
+    }
+    .into_any()
+}
+
 /// The tooltip of a [`lost_limit`].
 const LOST_LIMIT_TITLE: &str = "no eval yet. In the last search of this position the last of the best lines already loses for the side to move, and every other move is not better than that line. This comes from the engine and is not proven";
 
@@ -216,7 +240,10 @@ fn eval_cell(
                 None => ev.into_any(),
             }
         }
-        (false, None) => no_eval(&r.uci, limit, stm, "not analysed"),
+        (false, None) => match r.look {
+            Some(cp) => look_eval(cp, stm),
+            None => no_eval(&r.uci, limit, stm, "not analysed"),
+        },
     };
     let has_value = r.status.is_closed() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
@@ -1280,6 +1307,23 @@ mod row_chip_tests {
         // The table shows an old net's +8.72 as +7.27.
         let old = [crate::read::RawLine { divided: Some(120), ..raw(1853) }];
         assert!(mark_shallow(ChildRow { score: Some(727), ..row.clone() }, &old).shallow && !mark_shallow(row, &old).shallow);
+    }
+
+    #[test]
+    fn a_quick_look_wears_a_tilde_and_its_mate_a_question_mark() {
+        let html = |look: i32, stm: &'static str| {
+            let r = ChildRow { uci: "d6c6".into(), look: Some(look), ..Default::default() };
+            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None).to_html().replace("<!>", "")
+        };
+        let h = html(-544, "b");
+        assert!(h.contains("~<span data-cp=\"-544\" data-stm=\"b\"") && !h.contains("data-fold"), "{h}");
+        // White mates in 5, seen from Black's side to move and from White's.
+        let h = html(-9_995, "b");
+        assert!(!h.contains('~') && h.contains("data-orig=\"-M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "w");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "b");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"-M5?\""), "{h}");
     }
 
     #[test]

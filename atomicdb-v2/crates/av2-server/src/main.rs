@@ -1511,6 +1511,13 @@ mod web {
         if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
             site = site.with_looks(db.with_file_name("trails").join("look-today.json"));
             site = site.with_map_days(db.with_file_name("map-days"));
+            // The API opened it before, if the quick looks are on.
+            if std::env::var("AV2_LOOK_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0usize) > 0 {
+                match av2_store::looks::Looks::open(&db.with_file_name("looks").join("looks.bin")) {
+                    Ok(looks) => site = site.with_quick_looks(Arc::new(looks)),
+                    Err(e) => eprintln!("av2-server: website without the quick looks ({e})"),
+                }
+            }
         }
         let site = Arc::new(site);
         av2_web::conquest::keep_days(site.clone());
