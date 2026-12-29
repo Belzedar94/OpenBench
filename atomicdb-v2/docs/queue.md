@@ -503,6 +503,15 @@ retention: `prune` keeps a COMPLETED row while it still shadows a PENDING row
 of its position, so a pass sees every covering row v1 would.  The writer runs
 it hourly, as production's cron does.
 
+**What leaves memory** (`prune`, `Input::Tick`).  Searched rows below the
+position's visits, an hour after they landed; since 29-Dec-2026 also the
+requests that a solved position ended without a search, after an hour, and the
+withdrawn ones after 7 days (`KEEP_CANCELLED`: until then *Undo* works).  One
+`Tick` asks the graph about at most 5,000 rows (`PRUNE_STEP`) and the next one
+goes on from there.  Before, the first `Tick` after a start read the records
+of 577,000 rows from the disk in one input, and for a minute nobody could
+write.
+
 ## 11. Backlog loaders (v1 `backlog.py` "filling the lists", `atomicdb_backlog`)
 
 The spec has no numbered rule for them (test-map rows `Q-10` / `Q-6` of

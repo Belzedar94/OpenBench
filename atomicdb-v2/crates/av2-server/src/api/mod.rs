@@ -20,6 +20,7 @@ pub mod fixture;
 pub mod http;
 pub mod landing;
 pub mod line_sweep;
+pub mod verify_steps;
 pub mod map;
 pub mod openings;
 pub mod proof;
@@ -277,6 +278,9 @@ pub struct ApiState {
     pub trails: Option<trails::Trails>,
     /// The line sweeps (`line_sweep.rs`): `None` keeps their door closed.
     pub sweeps: Option<Arc<line_sweep::Sweeper>>,
+    /// "Verify PV" one move at a time (`verify_steps.rs`): `None` asks for
+    /// the whole line, as before.
+    pub steps: Option<Arc<verify_steps::Steps>>,
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
     /// (`AV2_PROVARI`, off by default).
     pub provari: Option<Arc<proof::ProvariDoor>>,
@@ -341,6 +345,7 @@ impl ApiState {
             landings: Arc::new(landing::RecordOnly::new(1024)),
             drain: Default::default(),
             sweeps: None,
+            steps: None,
             trails: None,
             stops: Default::default(),
             queue,

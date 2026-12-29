@@ -1072,12 +1072,12 @@ pub struct Milestone {
 }
 
 /// How many uploaded proofs a page of the list has.
-pub const PROOFS_A_PAGE: usize = 100;
+pub const PROOFS_A_PAGE: usize = 50;
 
 /// One row of the uploaded proofs (seaside_cliff, 23-Dec-2026).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ProofUpload {
-    /// Its event, where the next page of the list goes on.
+    /// Its number (`api/proof?key=&upload=`).
     pub id: u64,
     pub ts: i64,
     /// Who sent it; empty for an account with "Discreet requests" on (its
@@ -1085,11 +1085,22 @@ pub struct ProofUpload {
     pub user: String,
     /// The position, when it is in the tree (a rejected proof adds none).
     pub key: Option<String>,
-    pub san: String,
     pub full: String,
+    /// The last named opening on its line, else empty.
+    pub opening: String,
+    /// The position, for the board.
+    pub fen: Option<String>,
     pub accepted: bool,
+    /// The length of the mate, in moves; none with the tablebases.
+    pub mate: Option<u64>,
+    /// The position's mate as the tree has it now, when that is shorter.
+    pub now: Option<u64>,
+    /// How many positions the proof has.
+    pub size: Option<u64>,
     /// What the proof did, or why it was rejected.
     pub text: String,
+    /// The other proofs of the position, the smallest first.
+    pub more: Vec<ProofUpload>,
 }
 
 /// How far a proposed campaign's line reaches (v1 `proposed_campaigns.stored`).
@@ -1560,6 +1571,9 @@ pub struct ViewerExplorer {
     /// The rung the button buys by default and the deepest completed search
     /// (`ingest.request_ladder_state`).
     pub due: u64,
+    /// Nodes of the search "Improve mate distance" buys; 0 when unknown.
+    #[serde(default)]
+    pub improve: u64,
     pub completed_max: Option<u64>,
     pub own: Option<OwnRequest>,
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
@@ -1646,9 +1660,9 @@ pub trait SiteRead: Send + Sync {
     fn keeps_requests_private(&self, _user: &str) -> bool {
         false
     }
-    /// A page of the proof uploads, newest first: of `user`, or of everybody;
-    /// the latest, or those before the upload `before`.
-    fn proofs(&self, _user: Option<&str>, _before: Option<u64>) -> Vec<ProofUpload> {
+    /// A page (the first is 0) of the proof uploads of `user`, or of
+    /// everybody; `sort` as `MetaReader::proof_uploads` takes it.
+    fn proofs(&self, _user: Option<&str>, _sort: &str, _page: usize) -> Vec<ProofUpload> {
         Vec::new()
     }
     /// Every proposed campaign, most voted first.

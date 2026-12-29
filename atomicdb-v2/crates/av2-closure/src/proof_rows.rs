@@ -23,6 +23,7 @@ use av2_model::record::{F_EXPANDED, NO_MATE};
 use av2_model::{Closure, Edge, GraphWrite, Move, PosId, Proof, Status};
 use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::conv::{closure_is_independent, is_verified};
+use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::Value;
 
 /// One position of a proof, ready to write.
@@ -86,6 +87,7 @@ pub fn write_rows(
         let (id, created) = av2_expand::get_or_create_position(g, &row.new, None)?;
         let before = g.core(id);
         let mut c = before;
+        let mut length = None;
         if !c.is_open() && c.status() != win {
             out.conflicts.push(id);
             if is_verified(&before) {
@@ -106,10 +108,14 @@ pub fn write_rows(
             if shorter || (!is_verified(&before) && as_short) {
                 c.set_status(win, Closure::Solve, Proof::Provari);
                 (c.mate_in, c.best_move, c.clock_slack) = (row.mate.unwrap_or(NO_MATE), row.best, slack);
+                length = Some(row.mate);
                 if !before.is_open() {
                     crate::set_won_line(g, id, None)?;
                 }
             } else if is_verified(&before) {
+                if by_provari(&before) && row.mate.is_some_and(|m| proof_length(g, id, &before).is_none_or(|had| m < had)) {
+                    length = Some(row.mate);
+                }
                 if own {
                     c.clock_slack = slack;
                 }
@@ -140,6 +146,9 @@ pub fn write_rows(
         }
         if c != before {
             g.put_core(id, c)?;
+        }
+        if let Some(plies) = length {
+            set_proof_length(g, id, plies)?;
         }
         if created {
             out.created += 1;

@@ -17,9 +17,10 @@ use crate::dtm::{B, K, Man, N, Next, P, Pos, Q, R, reach, squares};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-const MEN: usize = 8;
+/// Made for up to 8 men; a table of 9 or 10 (only pawns) can be read.
+const MEN: usize = 10;
 pub(crate) type At = Pos<MEN>;
 const ILLEGAL: u8 = 255;
 /// Black to move has a capture or a pawn move that does not lose for sure.
@@ -30,21 +31,6 @@ pub(crate) const SYZYGY_MEN: usize = 5;
 
 /// The results of the Syzygy probes of a slice: they repeat a lot.
 type Seen = RefCell<Vec<(u64, bool)>>;
-
-/// The bits of a slice, made here or in a file.
-enum Slice {
-    Made(Box<[u64]>),
-    File(Arc<memmap2::Mmap>, usize),
-}
-
-impl Slice {
-    fn has(&self, i: usize) -> bool {
-        match self {
-            Slice::Made(b) => b[i / 64] >> (i % 64) & 1 != 0,
-            Slice::File(m, from) => m[from + i / 8] >> (i % 8) & 1 != 0,
-        }
-    }
-}
 
 /// Where a promotion leads: the ending among [`Sure::others`], where its men
 /// stand in this one, and whether it is the mirror image.
@@ -68,7 +54,9 @@ pub struct Sure {
     /// Look at promotions as if Syzygy had none of them, to check that.
     pub blind: bool,
     /// One bit a position, a slice for every place of the pawns.
-    won: Vec<OnceLock<Slice>>,
+    won: Vec<OnceLock<Box<[u64]>>>,
+    /// The same from a file, the slices one after the other.
+    file: Option<Arc<memmap2::Mmap>>,
     /// Endings after a promotion that have a table, and the way to them for
     /// each pawn and each man it becomes.
     others: Vec<Sure>,
@@ -126,6 +114,7 @@ impl Sure {
             any_length: false,
             blind: false,
             won,
+            file: None,
             others: Vec::new(),
             links,
         })
@@ -133,6 +122,16 @@ impl Sure {
 
     fn n(&self) -> usize {
         self.whole.len() + self.pawns.len()
+    }
+
+    /// How many places the pawns have.
+    fn slices(&self) -> usize {
+        6usize.pow(self.pawns.len() as u32)
+    }
+
+    /// The bytes of a slice in a file.
+    fn slice_bytes(&self) -> usize {
+        (2usize << (6 * self.whole.len())) / 8
     }
 
     /// The men of the Syzygy endings that a capture leads to.
@@ -164,22 +163,22 @@ impl Sure {
     /// Whether White wins for sure, for a position of this ending.
     pub(crate) fn has(&self, p: &At) -> bool {
         let (s, i) = self.place(p);
-        self.won[s].get().expect("a slice nearer to the end").has(i)
+        if let Some(f) = &self.file {
+            return f[s * self.slice_bytes() + i / 8] >> (i % 8) & 1 != 0;
+        }
+        self.won[s].get().expect("a slice nearer to the end")[i / 64] >> (i % 64) & 1 != 0
     }
 
     /// The table of an ending as [`Sure::write`] left it.
     pub fn open(name: &str, files: &str, path: &std::path::Path) -> std::io::Result<Sure> {
         let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{name} {files}: {why}"));
-        let s = Sure::new(name, files).ok_or_else(|| bad("no such ending"))?;
+        let mut s = Sure::new(name, files).ok_or_else(|| bad("no such ending"))?;
         // SAFETY: written once and then only read.
         let map = Arc::new(unsafe { memmap2::Mmap::map(&std::fs::File::open(path)?)? });
-        let size = (2usize << (6 * s.whole.len())) / 8;
-        if map.len() != size * s.won.len() {
+        if map.len() != s.slice_bytes() * s.slices() {
             return Err(bad("another size"));
         }
-        for (i, slice) in s.won.iter().enumerate() {
-            let _ = slice.set(Slice::File(map.clone(), i * size));
-        }
+        (s.won, s.file) = (Vec::new(), Some(map));
         Ok(s)
     }
 
@@ -303,7 +302,7 @@ impl Sure {
     /// Position `i` of the table, legal or not; past the end it begins again.
     pub(crate) fn nth(&self, i: u64) -> At {
         let size = 2u64 << (6 * self.whole.len());
-        self.at((i / size % self.won.len() as u64) as usize, (i % size) as usize)
+        self.at((i / size % self.slices() as u64) as usize, (i % size) as usize)
     }
 
     /// Position `i` of the table as a FEN, if it is one.
@@ -494,7 +493,7 @@ impl Sure {
                 let mut c = Count::default();
                 while let Some(&s) = todo.get(next.fetch_add(1, Relaxed)) {
                     let (bits, one) = self.slice(s, tb);
-                    assert!(self.won[s].set(Slice::Made(bits)).is_ok(), "one maker a slice");
+                    assert!(self.won[s].set(bits).is_ok(), "one maker a slice");
                     c = c.plus(one);
                 }
                 c
@@ -512,13 +511,10 @@ impl Sure {
 
     /// The bits of every slice, one after the other.
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        for s in self.won.iter().filter_map(OnceLock::get) {
-            match s {
-                Slice::Made(b) => b.iter().try_for_each(|b| out.write_all(&b.to_le_bytes()))?,
-                Slice::File(m, from) => out.write_all(&m[*from..from + (2usize << (6 * self.whole.len())) / 8])?,
-            }
+        if let Some(f) = &self.file {
+            return out.write_all(f);
         }
-        Ok(())
+        self.won.iter().filter_map(OnceLock::get).flatten().try_for_each(|b| out.write_all(&b.to_le_bytes()))
     }
 }
 
@@ -536,13 +532,31 @@ pub(crate) fn shape(whole: impl Iterator<Item = (bool, u8)>, pawns: impl Iterato
 /// `av2-sure --dir` writes them.
 #[derive(Default)]
 pub struct SureSet {
-    tables: HashMap<Shape, Sure>,
+    dir: std::path::PathBuf,
+    tables: RwLock<Arc<HashMap<Shape, Sure>>>,
 }
 
 impl SureSet {
     /// Every `.sure` file of `dir`.  A name or a size that is not an
     /// ending's is an error: half a set must not look like a whole one.
     pub fn open(dir: &std::path::Path) -> std::io::Result<SureSet> {
+        Ok(SureSet { dir: dir.to_owned(), tables: RwLock::new(Arc::new(SureSet::read(dir)?)) })
+    }
+
+    /// Read the directory again: new tables count from now on, without a
+    /// restart.  After an error the tables stay as they were.
+    pub fn reload(&self) -> std::io::Result<usize> {
+        let tables = SureSet::read(&self.dir)?;
+        let n = tables.len();
+        *self.tables.write().unwrap() = Arc::new(tables);
+        Ok(n)
+    }
+
+    fn all(&self) -> Arc<HashMap<Shape, Sure>> {
+        self.tables.read().unwrap().clone()
+    }
+
+    fn read(dir: &std::path::Path) -> std::io::Result<HashMap<Shape, Sure>> {
         let mut tables = HashMap::new();
         for f in std::fs::read_dir(dir)? {
             let path = f?.path();
@@ -554,25 +568,26 @@ impl SureSet {
             let t = Sure::open(ending, &files.replace('-', "/"), &path)?;
             tables.insert(shape(t.whole.iter().copied(), t.pawns.iter().copied()), t);
         }
-        Ok(SureSet { tables })
+        Ok(tables)
     }
 
     pub fn len(&self) -> usize {
-        self.tables.len()
+        self.all().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
+        self.all().is_empty()
     }
 
     /// White wins this position for sure.  `false`: no table holds it, or its
     /// table does not know.
     pub fn white_wins(&self, fen: &str) -> bool {
         let Some(p) = At::of_fen(fen) else { return false };
+        let tables = self.all();
         [0u8, 7].iter().any(|&mirror| {
             let whole = p.men().iter().filter(|m| m.kind != P).map(|m| (m.black, m.kind));
             let pawns = p.men().iter().filter(|m| m.kind == P).map(|m| (m.black, (m.at ^ mirror) % 8));
-            self.tables.get(&shape(whole, pawns)).is_some_and(|t| t.ask(fen) == Some(true))
+            tables.get(&shape(whole, pawns)).is_some_and(|t| t.ask(fen) == Some(true))
         })
     }
 }

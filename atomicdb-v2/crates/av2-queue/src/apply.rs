@@ -39,6 +39,13 @@ impl QueueState {
                 Err(positions) => Output::Expand { positions },
             },
             Input::Withdraw { now, account, task } => Output::Status { status: self.withdraw(account, *task, *now, env).into() },
+            Input::TakeBack { now, account, task } => {
+                let status = match self.tasks.get(task) {
+                    Some(t) if !t.background => "by-hand",
+                    _ => self.withdraw(account, *task, *now, env),
+                };
+                Output::Status { status: status.into() }
+            }
             Input::Undo { account, task, .. } => Output::Status { status: self.undo(account, *task, env).into() },
             Input::ClearQueue { now, account, max } => {
                 let (withdrawn, handed, remaining) = self.clear_own_queue(account, *now, *max, env);

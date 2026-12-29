@@ -129,34 +129,37 @@ pub fn live_moves(g: &dyn GraphRead, pos: PosId) -> Vec<String> {
 pub fn lease(st: &ApiState, req: &Req) -> Resp {
     let f = req.form();
     let Some(user) = auth(st, &f) else { return bad_credentials() };
+    match next_tasks(st, &f, &user) {
+        Ok(tasks) => Resp::json(200, &obj(vec![("tasks", Json::Arr(tasks))])),
+        Err(r) => r,
+    }
+}
+
+/// The lease of `f`: its task, or none when there is no work for it.
+fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp> {
     let Ok(max_budget) = parse_max_budget(f.get("max_budget")) else {
-        return Resp::error(400, "max_budget must be a positive whole number of nodes");
+        return Err(Resp::error(400, "max_budget must be a positive whole number of nodes"));
     };
     let build = parse_build_capability(f.get("worker_build"));
     if build < LEASE_TOKEN_BUILD {
         // D8: nothing leased, no WorkerPing written (contract section 10).
-        return Resp::error(400, "upgrade-required");
+        return Err(Resp::error(400, "upgrade-required"));
     }
-    let empty = || Resp::json(200, &obj(vec![("tasks", Json::Arr(Vec::new()))]));
-    if told_to_stop(st, &f, &user) {
-        return empty();
+    if told_to_stop(st, f, user) {
+        return Ok(Vec::new());
     }
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
-        machine: machine_of(&f, &user),
-        telemetry: telemetry(&f),
+        machine: machine_of(f, user),
+        telemetry: telemetry(f),
         build,
         session: cut(f.str("lease_session"), 64),
         token: new_token(),
         max_budget,
         tb: f.get("tb") == Some("1"),
     });
-    let out = match queue_input(st, input) {
-        Ok((o, _)) => o,
-        Err(r) => return r,
-    };
-    match out {
+    match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => {
             let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
                 let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
@@ -190,13 +193,25 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
             if look && st.look_nodes > 0 {
                 task.push(("look", Json::Int(i64::from(st.look_nodes))));
             }
-            let task = obj(task);
-            Resp::json(200, &obj(vec![("tasks", Json::Arr(vec![task]))]))
+            Ok(vec![obj(task)])
         }
-        Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => empty(),
-        Output::Lease(LeaseOut::UpgradeRequired) => Resp::error(400, "upgrade-required"),
-        other => unexpected(other),
+        Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => Ok(Vec::new()),
+        Output::Lease(LeaseOut::UpgradeRequired) => Err(Resp::error(400, "upgrade-required")),
+        other => Err(unexpected(other)),
     }
+}
+
+/// The answer to a submit the server took.  A worker that says `next=1` gets
+/// its next lease with it, one trip instead of two (celierra, 29-Dec-2026);
+/// when that lease fails the answer has no `tasks`, and the worker asks for
+/// it itself with the same nonce.
+fn taken(st: &ApiState, f: &Form, user: &Account, mut answer: Vec<(&'static str, Json)>) -> Resp {
+    if f.get("next") == Some("1")
+        && let Ok(tasks) = next_tasks(st, f, user)
+    {
+        answer.push(("tasks", Json::Arr(tasks)));
+    }
+    Resp::json(200, &obj(answer))
 }
 
 fn unexpected(o: Output) -> Resp {
@@ -358,9 +373,11 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
             }
             st.landings.accepted(AcceptedSearch { job, seq, received: st.now(), fen, claim: *claim });
             let total = started.elapsed().as_secs_f64();
-            Resp::json(
-                200,
-                &obj(vec![
+            taken(
+                st,
+                &f,
+                &user,
+                vec![
                     ("ok", Json::Bool(true)),
                     (
                         "summary",
@@ -377,10 +394,10 @@ pub fn submit(st: &ApiState, req: &Req) -> Resp {
                             ),
                         ]),
                     ),
-                ]),
+                ],
             )
         }
-        Output::Submit(SubmitOut::Dup) => Resp::json(200, &obj(vec![("ok", Json::Bool(true)), ("dup", Json::Bool(true))])),
+        Output::Submit(SubmitOut::Dup) => taken(st, &f, &user, vec![("ok", Json::Bool(true)), ("dup", Json::Bool(true))]),
         Output::Submit(SubmitOut::UnknownTask) => malformed("unknown task"),
         Output::Submit(SubmitOut::NotLeased) => Resp::error(400, "not-leased"),
         Output::Submit(SubmitOut::NotYourLease) => Resp::error(409, "not-your-lease"),

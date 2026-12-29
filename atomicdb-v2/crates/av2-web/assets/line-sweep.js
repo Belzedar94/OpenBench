@@ -103,6 +103,8 @@ window.atomicdbLineSweep = function () {
         count(s.done, ' done'),
         count(s.solved, ' solved'),
         count(running ? s.open : s.waiting, running ? ' to go' : ' waiting'),
+        s.dropped ? el('span', {title: 'Requests it took out of your queue again, because the line does not need them any more'},
+          [el('strong', {}, number(s.dropped)), ' taken back']) : null,
         s.missing ? el('span', {title: 'Searches missing on this line that the sweep has not asked for'},
           [el('strong', {}, number(s.missing) + (s.more ? '+' : '')), ' more to ask for']) : null]),
       result(s),

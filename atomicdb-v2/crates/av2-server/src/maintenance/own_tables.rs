@@ -1,9 +1,10 @@
-//! The open positions with 7 men that our own tables decide (`av2_tb::sure`;
+//! The open positions with 7 to 10 men that our own tables decide (`av2_tb::sure`;
 //! Max's idea, 29-Dec-2026).  From then on the tables close such a position
 //! when it is asked for, as Syzygy does; this pass closes the ones that are
 //! open already.  By hand: `POST /admin/own-tables[?dry_run=1][&pause_ms=N]`
 //! reads the FENs, one a line, of [`LIST`] in the tables' directory.  The
-//! list only says where to look: the tables decide.
+//! list only says where to look: the tables decide.  A run reads the
+//! directory again first, so a new table needs no restart.
 
 use super::{Ctx, JobMetrics, MaintInput, MaintOutput};
 use av2_model::{Key, PosId};
@@ -34,6 +35,10 @@ impl OwnTables {
     }
 
     pub fn run(&self, ctx: &Ctx, dry_run: bool, pause: Duration) -> Result<Value, String> {
+        let tables = match &self.tables.own {
+            Some(own) => own.reload().map_err(|e| format!("the tables: {e}"))?,
+            None => 0,
+        };
         let text = std::fs::read_to_string(&self.list).map_err(|e| format!("{}: {e}", self.list.display()))?;
         let fens: Vec<&str> = text.lines().map(|l| l.split(';').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).collect();
         let (mut missing, mut closed, mut unknown, mut to_close, mut written) = (0u64, 0u64, 0u64, 0u64, 0u64);
@@ -76,7 +81,7 @@ impl OwnTables {
         }
         ctx.metrics.checked.inc(fens.len() as u64);
         ctx.metrics.written.inc(written);
-        Ok(json!({"dry_run": dry_run, "listed": fens.len(), "not_in_the_tree": missing, "closed_before": closed,
+        Ok(json!({"dry_run": dry_run, "tables": tables, "listed": fens.len(), "not_in_the_tree": missing, "closed_before": closed,
             "tables_do_not_know": unknown, "to_close": to_close, "closed_now": written}))
     }
 }

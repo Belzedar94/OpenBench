@@ -88,19 +88,18 @@ pub fn row_wdl(r: &ChildRow, win: Status) -> Option<Wdl> {
     }
 }
 
-/// What a solved move says in the place of an eval, "White wins M12" (Max,
-/// 28-Dec-2026), and how it was solved for the tooltip.
+/// What a solved move says in the place of an eval ([`solved_text`]), and how
+/// it was solved for the tooltip.
 fn solved_words(r: &ChildRow) -> (String, String) {
-    let length = r.mate_plies.filter(|_| r.status != Status::Draw).map(|p| format!(" {}", mate_str(p, true)));
     let closure = r.closure.as_deref();
     let mut title = format!("solved: {}", closure_words(closure.unwrap_or_default()));
-    if length.is_none() && r.status != Status::Draw {
+    if r.mate_plies.is_none() && r.status != Status::Draw {
         title = format!("{title}; {}", undistanced_str(closure == Some("TB"), true).1);
     }
     if let Some(tip) = trust_tip(closure, r.trust.as_deref()) {
         title = format!("{title}. {tip}");
     }
-    (format!("{}{}", result_words(r.status.v1()), length.unwrap_or_default()), title)
+    (solved_text(r.status, r.mate_plies), title)
 }
 
 /// The eval of the best open move of the table, for the side to move.
@@ -289,7 +288,9 @@ fn leftover_title(h: crate::read::Held) -> String {
         Some(b) => format!("The best reply known gives {}", cp_signed(-b)),
         None => "All replies known lose".to_string(),
     };
-    format!("{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to lift it")
+    format!(
+        "{missing} no eval yet after this move, so the value comes from its own search. {best}. Search the missing replies to settle it"
+    )
 }
 
 /// `on your line` on a move back to a position the visitor came by (a mark,
@@ -782,7 +783,9 @@ fn pos_tools(
 }
 
 /// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
-/// request row, whose "Request N unanalysed" is what lifts it.
+/// request row, whose "Request N unanalysed" is what settles it.  "Moves"
+/// and the side to move, for a page with White to move too (cz_eclipsia,
+/// 29-Dec-2026).
 fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
     let h = p.held?;
     let stm = if p.white_to_move() { "w" } else { "b" };
@@ -790,14 +793,15 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
         let text = cp_signed(s);
         view! { <strong class="ev" data-cp=s.to_string() data-stm=stm data-orig=text.clone()>{text.clone()}</strong> }
     };
-    let missing = if h.replies == 1 { "1 reply has".to_string() } else { format!("{} replies have", h.replies) };
+    let moves = if h.replies == 1 { "1 move has".to_string() } else { format!("{} moves have", h.replies) };
+    let why = format!("{moves} no eval yet and could be that good for {}.", if p.white_to_move() { "White" } else { "Black" });
     let best = match h.best {
-        Some(b) => view! { "The best reply known gives "{ev(b)}"." }.into_any(),
-        None => view! { "All replies known lose." }.into_any(),
+        Some(b) => view! { "The best move known gives "{ev(b)}"." }.into_any(),
+        None => view! { "All moves known lose." }.into_any(),
     };
     Some(view! {
         <p class="dim held-note under-text" style="font-size:.8rem;margin:.45rem 0">
-            "The eval stays at "{p.score.map(ev)}" because "{missing}" no eval yet. "{best}" "
+            "The eval stays at "{p.score.map(ev)}" because "{why}" "{best}" "
             <a href="/atomicdb/docs/backing/#held">"Why?"</a>
         </p>
     })
@@ -815,17 +819,9 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         Some(t) => format!("practical verdict, closed via {closure}. {t}"),
         None => format!("practical verdict, closed via {closure}"),
     };
-    let who = match p.status {
-        Status::WhiteWin => "White wins",
-        Status::BlackWin => "Black wins",
-        _ => "Draw",
-    };
-    let mate = p.mate_in.map(|m| view! { " \u{b7} "<strong>{verdict_mate(m)}</strong> });
-    Some(view! {
-        <div class=format!("verdict {css}")>
-            <span title=title>{format!("{who} \u{b7} {closure}")}</span>{mate}
-        </div>
-    })
+    let title = format!("{}: {title}", result_words(p.status.v1()));
+    let who = solved_text(p.status, p.mate_in);
+    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who} \u{b7} {closure}")}</span></div> })
 }
 
 fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
@@ -980,10 +976,11 @@ pub const IMPROVE_TITLE: &str = "Queues one more engine search of this solved po
 /// proven win, not terminal, not a tablebase closure (the tables' own answer,
 /// with nothing to search), with a mate distance a search could shorten or
 /// with none yet (Eclipsia, 3-Dec-2026: a MINIMAX win standing on tablebase
-/// children, which a proven mate line can give a distance).
+/// children, which a proven mate line can give a distance).  Not on a mate on
+/// the next move, which nothing can shorten (celierra, 29-Dec-2026).
 pub fn improvable(p: &PositionView) -> bool {
     matches!(p.status, Status::WhiteWin | Status::BlackWin)
-        && p.mate_in.is_none_or(|m| m > 0)
+        && p.mate_in.is_none_or(|m| m > 2)
         && !matches!(p.closure.as_deref(), Some("TERMINAL") | Some("TB"))
 }
 
@@ -1094,14 +1091,17 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     // ([`improvable`]).  The writer honours it only
     // with its switch on (`--improve-distance`); off, the answer is
     // "already solved".
-    let improve = (improvable(&p) && viewer.is_some()).then(|| {
+    let improve = viewer.filter(|_| improvable(&p)).map(|v| {
+        // The size: a search here does not stop at a mate (celierra,
+        // 29-Dec-2026, got 512M without knowing it).
+        let size = if v.v.improve > 0 { format!("{} nodes", human(v.v.improve)) } else { "uses fleet time".into() };
         view! {
             <form class="reqrow improve-distance" method="post" action=format!("/atomicdb/request/{}/", p.key)>
                 <input type="hidden" name="csrfmiddlewaretoken" value=""/>
                 <input type="hidden" name="improve" value="1"/>
                 <input type="hidden" name="back" value=back.clone()/>
                 <button type="submit" class="reqbtn" title=IMPROVE_TITLE>"Improve mate distance"</button>
-                " "<span class="dim">"uses fleet time"</span>
+                " "<span class="dim">{size}</span>
             </form>
         }
     });
@@ -1356,7 +1356,7 @@ mod row_chip_tests {
         // The same words with either side to move.
         for (win, stm) in [(Status::BlackWin, "b"), (Status::WhiteWin, "w")] {
             let html = tree_row(r.clone(), win, stm, &[], Ticks::None, None, None).to_html();
-            assert!(html.contains("class=\"ev-proven\">Black wins M3</strong>"), "{html}");
+            assert!(html.contains("class=\"ev-proven\">\u{2212}M3</strong>"), "{html}");
         }
         // A tablebase win for White without a distance.
         let tb = ChildRow { status: Status::WhiteWin, mate_plies: None, closure: Some("TB".into()), ..r };
@@ -1487,12 +1487,20 @@ mod lost_to_move_tests {
         e.pos.held = Some(crate::read::Held { replies: 27, best: Some(-1283) });
         let html = render(e.clone(), &[]).body;
         assert!(
-            html.contains("27 replies have") && html.contains("data-cp=\"-1283\"") && html.contains("/atomicdb/docs/backing/#held"),
+            html.contains("27 moves have")
+                && html.contains("that good for Black")
+                && html.contains("data-cp=\"-1283\"")
+                && html.contains("/atomicdb/docs/backing/#held"),
             "{html}"
         );
         e.pos.held = Some(crate::read::Held { replies: 1, best: None });
+        let html = render(e.clone(), &[]).body;
+        assert!(html.contains("1 move has") && html.contains("All moves known lose"), "{html}");
+        // White to move.
+        e.pos.fen = e.pos.fen.replace(" b ", " w ");
+        (e.pos.score, e.pos.held) = (Some(1375), Some(crate::read::Held { replies: 9, best: Some(1370) }));
         let html = render(e, &[]).body;
-        assert!(html.contains("1 reply has") && html.contains("All replies known lose"), "{html}");
+        assert!(html.contains("9 moves have") && html.contains("that good for White") && html.contains("data-cp=\"1370\""), "{html}");
     }
 
     /// A move with no eval shows the limit of the last search, on both kinds
@@ -1557,12 +1565,12 @@ mod lost_to_move_tests {
         assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
     }
 
-    /// Max, 28-Dec-2026: no state column, "White wins M12" in the place of
-    /// the eval.
+    /// Max, 28-Dec-2026: no state column, the result in the place of the
+    /// eval.
     #[test]
     fn a_solved_move_says_who_wins_where_the_eval_is() {
         let row = |status, mate_plies, closure: &str| ChildRow { status, mate_plies, closure: Some(closure.into()), ..Default::default() };
-        assert_eq!(solved_words(&row(Status::WhiteWin, Some(23), "MATE_PV")), ("White wins M12".into(), "solved: mate found".into()));
+        assert_eq!(solved_words(&row(Status::WhiteWin, Some(23), "MATE_PV")), ("+M12".into(), "solved: mate found".into()));
         let (words, title) = solved_words(&row(Status::BlackWin, None, "TB"));
         assert_eq!(words, "Black wins");
         assert!(title.starts_with("solved: tablebase; proven by the 6-piece tablebases"), "{title}");
@@ -1753,6 +1761,11 @@ mod lost_to_move_tests {
         assert!(improvable(&e.pos));
         let html = render_for(e, &[], Some(&signed_in())).body;
         assert!(html.contains(IMPROVE_BUTTON) && html.contains("name=\"improve\" value=\"1\""), "{html}");
+        assert!(html.contains("uses fleet time"), "{html}");
+        let mut v = signed_in();
+        (v.v.due, v.v.improve) = (128_000_000, 512_000_000);
+        let html = render_for(won("MATE_PV", Some(9)), &[], Some(&v)).body;
+        assert!(html.contains("512.0M nodes"), "{html}");
         // Signed out: no button.
         let html = render(won("MATE_PV", Some(9)), &[]).body;
         assert!(!html.contains(IMPROVE_BUTTON), "{html}");
@@ -1784,14 +1797,14 @@ mod lost_to_move_tests {
             let mut e = won("MINIMAX", None);
             e.pos.trust = Some(t.into());
             let html = render(e, &[]).body;
-            let want = format!("<span title=\"practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
+            let want = format!("<span title=\"White wins: practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
             assert!(!html.contains("trust-label") && !html.contains("MINIMAX \u{b7} "), "{html}");
         }
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} MATE_PV</span>"), "{html}");
+        assert!(html.contains("<span title=\"White wins: practical verdict, closed via MATE_PV\">+M5 \u{b7} MATE_PV</span>"), "{html}");
         // The move row says it in the tooltip of the result.
         let title = |closure: &str, trust: Option<&str>| {
             let row = ChildRow {
@@ -1818,7 +1831,14 @@ mod lost_to_move_tests {
 
     #[test]
     fn no_improve_button_on_a_tablebase_closure_a_terminal_win_or_an_open_position() {
-        for e in [won("TB", None), won("TB", Some(7)), won("TERMINAL", Some(0)), won("TERMINAL", None)] {
+        for e in [
+            won("TB", None),
+            won("TB", Some(7)),
+            won("TERMINAL", Some(0)),
+            won("TERMINAL", None),
+            won("MINIMAX", Some(1)),
+            won("MINIMAX", Some(2)),
+        ] {
             assert!(!improvable(&e.pos), "{:?}", e.pos.closure);
             let html = render_for(e, &[], Some(&signed_in())).body;
             assert!(!html.contains(IMPROVE_BUTTON), "{html}");

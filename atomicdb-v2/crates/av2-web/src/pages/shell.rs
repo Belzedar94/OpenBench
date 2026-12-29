@@ -190,7 +190,7 @@ const PREPAINT: &str = r##"<script>
     if (window.localStorage.getItem("atomicdb-under") === "buttons") {
       root.dataset.under = "buttons";
     }
-    if (window.localStorage.getItem("atomicdb-bars") === "best") {
+    if (window.localStorage.getItem("atomicdb-bars") !== "wdl") {
       root.dataset.bars = "best";
     }
     if (window.localStorage.getItem("atomicdb-ticks") === "always") {
@@ -257,10 +257,9 @@ const HEADER_START: &str = r##"<header>
     <a href="/atomicdb/contributors/">Contributors</a>
     <form class="nav-user-search" action="/atomicdb/user/" method="get" role="search"><input type="search" name="q" maxlength="64" placeholder="Find user" aria-label="Find a user by name" autocomplete="off" spellcheck="false"></form>
     </div></details>
+    <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
     <details class="nav-menu" id="nav-more" name="nav-menu" data-newest="{{newest}}"><summary>More</summary><div class="nav-menu-list">
     <a class="nav-new" href="/atomicdb/new/">What's new</a>
-    <a href="/atomicdb/docs/" title="How AtomicDB works: the queue, the method, the API">Docs</a>
-    <a href="/atomicdb/docs/contributing/" title="Help solve atomic chess: what you need and how to start">Run a worker</a>
     <a href="/atomicdb/fun/" title="Atomic chess games to play in the browser">Fun</a>
     <a href="/index/">OpenBench</a>
     </div></details>
@@ -270,6 +269,7 @@ const HEADER_START: &str = r##"<header>
 const HEADER_NAV_REST: &str = r##"    </span>
     <form class="nav-search" id="nav-search" action="/atomicdb/fen/" method="post" role="search"><input type="hidden" name="csrfmiddlewaretoken" value=""><input type="text" name="fen" id="nav-search-box" placeholder="Find an opening" aria-label="Find an opening by name, or open a FEN or a PGN" title="An opening name, a FEN or a PGN. Press / to come here" role="combobox" aria-expanded="false" aria-controls="nav-search-list" aria-autocomplete="list" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd><div class="nav-search-list" id="nav-search-list" role="listbox" aria-label="Openings" hidden></div></form>
     <span class="navsep navsep-ext" aria-hidden="true"></span><span class="navgroup navgroup-ext">
+    <a class="nav-ext nav-worker" href="/atomicdb/docs/contributing/" title="Help solve atomic chess: what you need and how to start"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M13.5 2 4.5 13.5h6L9.5 22l9.5-12h-6.2z"/></svg>Run a worker</a>
     <a class="nav-ext nav-support" href="https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess" rel="noopener" title="AtomicDB runs on one rented server; the fundraiser keeps it online"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.3 3 4.5 6.7 4.5c2.1 0 3.6 1.1 4.6 2.6.3.4.9.4 1.2 0 1-1.5 2.5-2.6 4.6-2.6 3.7 0 5.8 3.8 4.3 7.2C19.5 16.4 12 21 12 21z"/></svg>Donate</a>
     <a class="nav-ext nav-discord" href="https://discord.gg/YK4wZ3Xtpv" rel="noopener"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>Discord</a>
     </span>
@@ -371,8 +371,8 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
           <legend>Bars show</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-bars" value="wdl" checked><span>W/D/L</span></label>
-            <label><input type="radio" name="settings-bars" value="best"><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
@@ -618,7 +618,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     input.addEventListener("change", function () {
       if (!input.checked) return;
       try {
-        if (input.value === "best") window.localStorage.setItem("atomicdb-bars", "best");
+        if (input.value === "wdl") window.localStorage.setItem("atomicdb-bars", "wdl");
         else window.localStorage.removeItem("atomicdb-bars");
       } catch (_error) {}
       if (input.value === "best") root.dataset.bars = "best";
@@ -1039,11 +1039,11 @@ mod tests {
         assert!(page.ends_with("</html>\n"));
     }
 
-    /// The top bar (seaside_cliff, 27-Dec-2026): Analyze, Queue, Donate and
-    /// Discord in sight, everything else in two menus.  Analyze is the
-    /// explorer on the start position (torom, 1-Dec-2026).
+    /// The top bar (math_god, 29-Dec-2026): the docs and "Run a worker" in
+    /// sight, two menus.  Analyze is the explorer on the start position
+    /// (torom, 1-Dec-2026).
     #[test]
-    fn the_top_bar_shows_four_links_and_two_menus() {
+    fn the_top_bar_shows_the_worker_link_and_two_menus() {
         let r = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
         let page = r.with_identity(&Identity::anonymous("/atomicdb/"));
         let nav = &page[page.find("<nav id=\"site-nav\">").unwrap()..page.find("</nav>").unwrap()];
@@ -1060,6 +1060,8 @@ mod tests {
             [
                 START_EXPLORE_URL,
                 "/atomicdb/queue/",
+                "/atomicdb/docs/",
+                "/atomicdb/docs/contributing/",
                 "https://www.gofundme.com/f/keep-atomicdb-online-solving-atomic-chess",
                 "https://discord.gg/YK4wZ3Xtpv",
             ]
@@ -1067,8 +1069,15 @@ mod tests {
         assert_eq!(
             menus,
             [
-                vec!["/atomicdb/roots/", "/atomicdb/map/", "/atomicdb/milestones/", "/atomicdb/endgames/", "/atomicdb/campaigns/", "/atomicdb/contributors/"],
-                vec!["/atomicdb/new/", "/atomicdb/docs/", "/atomicdb/docs/contributing/", "/atomicdb/fun/", "/index/"],
+                vec![
+                    "/atomicdb/roots/",
+                    "/atomicdb/map/",
+                    "/atomicdb/milestones/",
+                    "/atomicdb/endgames/",
+                    "/atomicdb/campaigns/",
+                    "/atomicdb/contributors/"
+                ],
+                vec!["/atomicdb/new/", "/atomicdb/fun/", "/index/"],
             ]
         );
         assert!(nav.contains(">Docs</a>") && nav.contains("name=\"q\""), "{nav}");

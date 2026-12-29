@@ -26,7 +26,36 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 22] = [
+const CHANGES: [Change; 31] = [
+    change("2026-12-30", "plus-mate", NF3, "+M5: White wins in 5 moves. \u{2212}M5: Black wins in 5. It is the same on every page."),
+    change("2026-12-30", "bars-best", START, "The bars compare every move with the best one. A move 3 pawns behind it has half a bar."),
+    change("2026-12-30", "home-list", "/atomicdb/", "The moves on the home page stand in rows, and the page does not jump when they open."),
+    change(
+        "2026-12-30",
+        "queue-turns",
+        "/atomicdb/docs/queue/#order",
+        "Searches on your own workers no longer take your turns on the workers of others.",
+    ),
+    change(
+        "2026-12-29",
+        "sweep-bell",
+        "/atomicdb/docs/queue/#line-sweep",
+        "The bell tells you when a sweep ends, and how many positions it solved.",
+    ),
+    change("2026-12-29", "endgames", "/atomicdb/endgames/", "Thousands of pawn endings were solved with tables, without a search."),
+    change("2026-12-29", "proofs-sort", "/atomicdb/proofs/", "The proofs page has a board, and you can sort by mate length and size."),
+    change(
+        "2026-12-29",
+        "sweep",
+        "/atomicdb/docs/queue/#line-sweep",
+        "A sweep goes on as soon as a result is in, and takes back the requests that it no longer needs.",
+    ),
+    change(
+        "2026-12-29",
+        "who-wins",
+        "/atomicdb/explore/6afa7f5dba42ec7415e217ecd5a390f4cfb807baacf52bd064818a17da96273d/",
+        "A mate from provari gets shorter when a search below it finds a shorter one.",
+    ),
     change(
         "2026-12-29",
         "endgames",

@@ -1259,15 +1259,16 @@ async fn proofs(
 ) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let user = Some(r.param(0)).filter(|u| !u.is_empty());
-        let before = r.query.get("before").and_then(|b| b.parse().ok());
-        let rows = s.site.proofs(user, before);
+        let sort = r.query.get("sort").map(String::as_str).filter(|q| pages::feeds::PROOF_ORDERS.contains(q)).unwrap_or("");
+        let page = r.query.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+        let rows = s.site.proofs(user, sort, page - 1);
         let is_self = r.user.is_some();
         if let Some(u) = user.filter(|_| !is_self)
-            && (rows.is_empty() && before.is_none() || s.site.keeps_requests_private(u))
+            && (rows.is_empty() && page == 1 || s.site.keeps_requests_private(u))
         {
             return (pages::missing(Some("No proofs from this account to show.")), StatusCode::NOT_FOUND);
         }
-        (pages::feeds::proofs(rows, user, before), StatusCode::OK)
+        (pages::feeds::proofs(rows, user, sort, page), StatusCode::OK)
     }
     let user = user.map(|Path(u)| username_param(&u)).unwrap_or_default();
     let viewer = account(&s, &h).filter(|v| !user.is_empty() && v.username == user);
@@ -1981,8 +1982,8 @@ mod tests {
     fn shell_page_wraps_a_body() {
         let site = Arc::new(FixtureSite::load().unwrap());
         let st = state(site, Arc::new(NoSessions), FsPath::new("does-not-exist"), "https://example.org");
-        let body =
-            "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the home page</a></p>".to_string();
+        let body = "<p class=\"dim\">That FEN was not accepted:\n<strong>x</strong>\n<a href=\"/atomicdb/\">Back to the home page</a></p>"
+            .to_string();
         let html = shell_page(&st, "AtomicDB", body.clone(), None, "/atomicdb/fen/");
         assert!(html.starts_with("<!DOCTYPE html>") || html.starts_with("<!doctype html>"), "{}", &html[..80.min(html.len())]);
         assert!(html.contains(&body) && html.contains("<title>AtomicDB"));
@@ -2531,7 +2532,7 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
         let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
-        assert!(page.contains("White wins") && page.contains("M12"), "{page}");
+        assert!(page.contains(">+M12<"), "{page}");
         let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains(&format!("action=\"{door}\"")), "the button");
     }
@@ -2783,7 +2784,9 @@ mod tests {
         for (uri, needle) in [
             ("/atomicdb/milestones/", "<h3>Solved just now"),
             ("/atomicdb/campaigns/", "positions to prove a White win"),
-            ("/atomicdb/proofs/", "No proofs yet."),
+            ("/atomicdb/proofs/", "<a href=\"?sort=size\""),
+            ("/atomicdb/proofs/?sort=size", "aria-sort=\"descending\""),
+            ("/atomicdb/proofs/?page=2", "No more proofs."),
             ("/atomicdb/queue/anonymous/", "Requests made without an account"),
             ("/atomicdb/lite/", "<h1>AtomicDB lite</h1>"),
             ("/atomicdb/lite/?key=b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879&letters=1", "class=\"letters\""),

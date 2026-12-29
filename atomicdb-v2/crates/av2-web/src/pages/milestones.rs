@@ -4,7 +4,7 @@
 //! last 50 events, about a minute of work).
 
 use super::{Page, html, root_chart};
-use crate::format::{last_moves, verdict_mate};
+use crate::format::{last_moves, solved_text};
 use crate::pages::shell::Meta;
 use crate::read::*;
 use crate::time::civil;
@@ -48,12 +48,12 @@ pub(super) fn mini_board(fen: &str) -> impl IntoView + use<> {
     view! { <span class="mini-board" aria-hidden="true">{men}</span> }
 }
 
-/// `(words, class)` of a solved result.
-fn result(status: Option<Status>) -> (&'static str, &'static str) {
+/// The class of a solved result.
+pub(super) fn result_css(status: Status) -> &'static str {
     match status {
-        Some(Status::WhiteWin) => ("White wins", "won"),
-        Some(Status::BlackWin) => ("Black wins", "lost"),
-        _ => ("Draw", "draw"),
+        Status::WhiteWin => "won",
+        Status::BlackWin => "lost",
+        _ => "draw",
     }
 }
 
@@ -63,8 +63,8 @@ const CARD_MOVES: usize = 3;
 /// A solved opening: its board, its name, how it ended and when; with
 /// `moves`, also the end of its line (Max, 28-Dec-2026).
 pub(super) fn card(r: &RootRow, moves: bool) -> impl IntoView + use<> {
-    let (words, css) = result(r.status);
-    let verdict = r.mate.map_or_else(|| words.to_string(), |m| format!("{words} \u{b7} {}", verdict_mate(m)));
+    let status = r.status.unwrap_or(Status::Draw);
+    let (verdict, css) = (solved_text(status, r.mate), result_css(status));
     let line = super::roots::moves(r);
     let shown = (moves && !line.is_empty()).then(|| view! { <span class="solved-moves">{last_moves(&line, CARD_MOVES)}</span> });
     view! {
@@ -282,7 +282,7 @@ mod tests {
         .body;
         assert!(body.contains("2 of 3"), "{body}");
         assert!(body.find(">New<").unwrap() < body.find(">Old<").unwrap(), "newest first");
-        assert!(body.contains("Black wins \u{b7} M23") && !body.contains(">Open<"));
+        assert!(body.contains(">\u{2212}M23<") && !body.contains(">Open<"));
         assert_eq!(body.matches("<details").count(), 2);
         assert!(body.contains("2 White wins") && body.contains("closed via MATE_PV"));
     }

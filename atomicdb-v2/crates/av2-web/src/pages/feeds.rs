@@ -4,7 +4,7 @@
 
 use super::line_row::{Line, bar, line_row};
 use super::{Page, html};
-use crate::format::{human, proof_number};
+use crate::format::{human, last_moves, proof_number, thousands};
 use crate::pages::shell::Meta;
 use crate::read::*;
 use crate::time::civil;
@@ -12,10 +12,10 @@ use leptos::prelude::*;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// Django `date:"M d H:i"`.
-pub(super) fn md_hm(ts: i64) -> String {
-    let (_, m, d, hh, mm, _) = civil(ts);
-    format!("{} {d:02} {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
+/// `29 Dec`.
+fn day(ts: i64) -> String {
+    let (_, m, d, ..) = civil(ts);
+    format!("{d} {}", MONTHS[(m - 1) as usize])
 }
 
 /// The two pages of the bell, as tabs.
@@ -55,12 +55,9 @@ fn followed_row(r: &Followed) -> AnyView {
     let name = if r.opening.is_empty() { "Position".to_string() } else { r.opening.clone() };
     let pawns = |v: Option<i32>| v.map_or("no eval yet".to_string(), crate::format::pawns_white);
     let (now, css) = match r.status {
-        Status::WhiteWin => ("White wins".to_string(), "won"),
-        Status::BlackWin => ("Black wins".to_string(), "lost"),
-        Status::Draw => ("Draw".to_string(), "draw"),
         Status::Unknown => (pawns(r.value), "open"),
+        s => (crate::format::solved_text(s, r.mate), super::milestones::result_css(s)),
     };
-    let now = r.mate.map_or_else(|| now.clone(), |m| format!("{now} \u{b7} {}", crate::format::verdict_mate(m)));
     let since = match (r.status, r.was) {
         (Status::Unknown, (Some(x), Status::Unknown)) => match r.value.map(|v| v - x) {
             Some(0) | None => "no change".to_string(),
@@ -133,77 +130,144 @@ pub fn notifications(n: Notices) -> Page {
     Page { meta: Meta { title: "Notifications \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
+/// The values of `?sort=` on the pages of proofs.
+pub const PROOF_ORDERS: [&str; 4] = ["size", "-size", "mate", "-mate"];
+
 /// `proofs/` and `proofs/<user>/`: the uploaded proofs (seaside_cliff,
-/// 23-Dec-2026), newest first; `before`: a page after the first.
-pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>, before: Option<u64>) -> Page {
-    let older = rows.last().filter(|_| rows.len() == crate::read::PROOFS_A_PAGE).map(|p| p.id);
+/// 23-Dec-2026), in the order `sort`.  One board shows the position of the
+/// row under the pointer (Max, 29-Dec-2026; `proofs.js`).
+pub fn proofs(rows: Vec<ProofUpload>, user: Option<&str>, sort: &str, page: usize) -> Page {
     let user = user.map(str::to_string);
     let title = match &user {
         Some(u) => format!("Proofs from {u}"),
         None => "Uploaded proofs".to_string(),
     };
-    let heading = title.clone();
+    let (heading, sort) = (title.clone(), sort.to_string());
     let body = html(move || {
+        let one = user.is_some();
+        let first = rows.iter().find(|p| p.fen.is_some()).cloned();
+        let items = rows.iter().map(|p| proof_rows(p, one)).collect_view();
+        // A second click on a column turns it round.
+        let column = |by: &str, name: &'static str, title: &'static str| {
+            let (next, on, arrow) = match sort.strip_suffix(by) {
+                Some("") => (format!("-{by}"), Some("descending"), "\u{a0}\u{2193}"),
+                Some(_) => (by.to_string(), Some("ascending"), "\u{a0}\u{2191}"),
+                None => (by.to_string(), None, ""),
+            };
+            view! { <th class="n" aria-sort=on><a href=format!("?sort={next}") title=title>{name}</a>{arrow}</th> }
+        };
+        let at = |n: usize| match (sort.as_str(), n) {
+            ("", n) => format!("?page={n}"),
+            (s, n) => format!("?sort={s}&page={n}"),
+        };
         let list = if rows.is_empty() {
-            view! { <p class="dim">{if before.is_some() { "No older proofs." } else { "No proofs yet." }}</p> }.into_any()
+            view! { <p class="dim">{if page > 1 { "No more proofs." } else { "No proofs yet." }}</p> }.into_any()
         } else {
-            let one = user.is_some();
-            let items = rows
-                .iter()
-                .map(|p| {
-                    let who = (!one).then(|| {
-                        let name = if p.user.is_empty() {
-                            view! { <span class="dim">"a private account"</span> }.into_any()
-                        } else {
-                            view! { <a href=format!("/atomicdb/proofs/{}/", crate::format::query_value(&p.user))>{p.user.clone()}</a> }
-                                .into_any()
-                        };
-                        view! { <td>{name}</td> }
-                    });
-                    let position = match &p.key {
-                        Some(k) => {
-                            view! { <a class="qline" href=format!("/atomicdb/explore/{k}/") title=p.full.clone()>{p.san.clone()}</a> }
-                                .into_any()
-                        }
-                        None => view! { <span class="dim">"not in the tree"</span> }.into_any(),
-                    };
-                    let file = p.key.as_ref().filter(|_| p.accepted).map(|k| {
-                        view! { " "<a href=format!("/atomicdb/api/proof?key={k}") download="" title="The proof file of this position (.pvr)">"Download"</a> }
-                    });
-                    let (css, word) = if p.accepted { ("won", "accepted") } else { ("lost", "rejected") };
-                    view! {
-                        <tr>
-                            <td>{md_hm(p.ts)}</td>
-                            {who}
-                            <td>{position}</td>
-                            <td><span class=format!("chip {css}")></span>{word}<div class="dim contrib-spec">{p.text.clone()}{file}</div></td>
-                        </tr>
-                    }
-                })
-                .collect_view();
             view! {
-                <div class="contrib-scroll">
-                    <table class="contrib-names"><tbody>
-                        <tr><th>"Time (UTC)"</th>{(!one).then(|| view! { <th>"Sent by"</th> })}<th>"Position"</th><th>"Result"</th></tr>
-                        {items}
-                    </tbody></table>
-                </div>
+                <table>
+                    <thead><tr>
+                        <th>{if sort.is_empty() { "Position".into_any() } else { view! { <a href="?" title="The newest first">"Position"</a> }.into_any() }}</th>
+                        {column("mate", "Mate", "The length of the mate that it proves, in moves")}
+                        {column("size", "Size", "How many positions the proof has")}
+                        {(!one).then(|| view! { <th>"By"</th> })}
+                        <th></th>
+                    </tr></thead>
+                    <tbody>{items}</tbody>
+                </table>
             }
             .into_any()
         };
-        let all = user.is_some().then(|| view! { " "<a href="/atomicdb/proofs/">"Proofs from everybody"</a> });
+        let older = rows.len() == crate::read::PROOFS_A_PAGE;
         view! {
-            <h2 style="margin-top:0">{heading}</h2>
-            <p class="dim">"The proof files that people uploaded, and what the server's check said. "
-                <a href="/atomicdb/docs/method/#upload-proof">"How to upload a proof"</a>{all}</p>
-            {list}
-            <p class="proofs-pages">
-                {before.is_some().then(|| view! { <a href="?">"Latest proofs"</a>" " })}
-                {older.map(|id| view! { <a href=format!("?before={id}") rel="next">"Older proofs"</a> })}
-            </p>
+            <div class="proofs-head">
+                <h1>{heading}</h1>
+                {one.then(|| view! { <a href="/atomicdb/proofs/">"From everybody"</a> })}
+                <a href="/atomicdb/docs/method/#upload-proof">"How to upload a proof"</a>
+            </div>
+            <div class="proofs" id="proofs">
+                {first.map(|p| view! {
+                    <div class="proofs-still">
+                        {super::milestones::mini_board(p.fen.as_deref().unwrap_or_default())}
+                        <p id="proof-line">{p.full.clone()}</p>
+                        <p id="proof-says" class="dim">{p.text.clone()}</p>
+                    </div>
+                })}
+                <div class="proofs-list">
+                    {list}
+                    <p class="proofs-pages">
+                        {(page > 1).then(|| view! { <a href=at(page - 1) rel="prev">"Previous"</a>" " })}
+                        {older.then(|| view! { <a href=at(page + 1) rel="next">"Next"</a> })}
+                    </p>
+                </div>
+            </div>
         }
     });
-    Page { meta: Meta { title: format!("{title} \u{b7} AtomicDB"), ..Default::default() }, main_class: "", body, scripts: vec![] }
+    Page {
+        meta: Meta { title: format!("{title} \u{b7} AtomicDB"), ..Default::default() },
+        main_class: "",
+        body,
+        scripts: vec!["proofs.js"],
+    }
+}
+
+/// How many plies a row of the proofs shows of its line.
+const PROOF_ROW_MOVES: usize = 3;
+
+const DOWNLOAD_ICON: &str = r#"<svg aria-hidden="true" height="18" viewBox="0 0 24 24" width="18"><path d="M12 4v11M7 11l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg>"#;
+
+/// The last cells of a proof: its numbers, who made it and the file.
+fn proof_cells(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
+    let dash = || view! { <span class="dim">"\u{2013}"</span> }.into_any();
+    let now = p.now.map(|n| view! { <div class="dim" title="The shortest mate the site has now">"now "{n}</div> });
+    let who = (!one).then(|| {
+        let name = if p.user.is_empty() {
+            view! { <span class="dim">"private"</span> }.into_any()
+        } else {
+            view! { <a href=format!("/atomicdb/proofs/{}/", crate::format::query_value(&p.user))>{p.user.clone()}</a> }.into_any()
+        };
+        view! { <td>{name}</td> }
+    });
+    let file = p.key.as_ref().filter(|_| p.accepted).map(|k| {
+        let href = format!("/atomicdb/api/proof?key={k}&upload={}", p.id);
+        view! { <a class="proof-get" href=href download="" title="Download the proof (.pvr)" aria-label="Download the proof" inner_html=DOWNLOAD_ICON></a> }
+    });
+    view! {
+        <td class="n">{p.mate.map_or_else(dash, |n| n.to_string().into_any())}{now}</td>
+        <td class="n">{p.size.map_or_else(dash, |n| thousands(n).into_any())}</td>
+        {who}
+        <td>{file}</td>
+    }
+}
+
+/// A position with its smallest proof: the opening it belongs to and its
+/// numbers; the other proofs below it, folded.
+fn proof_rows(p: &ProofUpload, one: bool) -> impl IntoView + use<> {
+    let last = last_moves(&p.full, PROOF_ROW_MOVES);
+    let (name, moves) = if p.opening.is_empty() { (last, String::new()) } else { (p.opening.clone(), format!("{last} \u{b7} ")) };
+    let title = match &p.key {
+        Some(k) => view! { <a class="proof-open" href=format!("/atomicdb/explore/{k}/")>{name}</a> }.into_any(),
+        None => view! { <span class="dim">"not in the tree"</span> }.into_any(),
+    };
+    let below = if p.accepted {
+        view! { {moves}{day(p.ts)} }.into_any()
+    } else {
+        view! { <span class="lost-ink">"Rejected: "{p.text.clone()}</span>" \u{b7} "{day(p.ts)} }.into_any()
+    };
+    let rest = (!p.more.is_empty()).then(|| {
+        view! { " \u{b7} "<button type="button" class="proof-rest" aria-expanded="false" title="The other proofs of this position">{format!("{} more", p.more.len())}</button> }
+    });
+    let others = p
+        .more
+        .iter()
+        .map(|m| view! { <tr class="proof-more" hidden><td class="dim">{day(m.ts)}</td>{proof_cells(m, one)}</tr> })
+        .collect_view();
+    view! {
+        <tr data-fen=p.fen.clone() data-line=p.full.clone() data-says=p.text.clone()>
+            <td>{title}<div class="dim">{below}{rest}</div></td>
+            {proof_cells(p, one)}
+        </tr>
+        {others}
+    }
 }
 
 /// How many campaigns the home page shows (v1 `home_limit`).
@@ -446,6 +510,6 @@ mod tests {
 
     #[test]
     fn milestone_time() {
-        assert_eq!(md_hm(1_795_852_260), "Nov 28 07:51");
+        assert_eq!(day(1_795_852_260), "28 Nov");
     }
 }

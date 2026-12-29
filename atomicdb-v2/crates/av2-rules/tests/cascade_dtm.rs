@@ -558,48 +558,66 @@ fn a_stored_move_backed_by_the_own_line_stays() {
     assert_eq!(got, (Some(15), mv("b1c3")));
 }
 
-/// The bound of a provari proof is shortened by a proved child only: an
-/// engine's shorter line may be refuted, and the bound would stay.
+/// A position closed by a provari proof shows the shortest mate known,
+/// whoever found it (seaside_cliff, 29-Dec-2026: M52 above a mate in 9); the
+/// length of the proof comes back when that mate turns out longer.
 #[test]
-fn a_provari_bound_is_shortened_by_a_proved_child_only() {
+fn a_shorter_mate_takes_the_place_of_a_proof_length() {
     let mut f = Fixture::new();
     let node = f.pos(&after(&["g1f3", "g8f6"]));
-    f.closed(node, WhiteWin, Solve, Proof::Provari, Some(31), Some(20), "b1c3");
+    f.closed(node, WhiteWin, Solve, Proof::Provari, Some(103), Some(20), "b1c3");
     let (engines, proofs) = (f.child(node, "a2a3"), f.child(node, "b1c3"));
-    f.closed(engines, WhiteWin, MatePv, Proof::Engine, Some(4), Some(90), "");
-    f.closed(proofs, WhiteWin, Solve, Proof::Provari, Some(30), Some(20), "");
-    let kids = f.kids(node);
-    let got =
-        |f: &Fixture, kids: &[_]| mate_distance_refresh(&f.g, node, &f.core(node), kids, DtmOpts { repair: true, ..Default::default() });
-    assert_eq!(got(&f, &kids), (Some(31), mv("b1c3")));
-    // Verified is not enough: its distance may still be an engine's.
-    f.closed(engines, WhiteWin, Minimax, Proof::AndOr, Some(4), Some(90), "");
-    let kids = f.kids(node);
-    assert_eq!(got(&f, &kids), (Some(31), mv("b1c3")));
-    f.closed(engines, WhiteWin, Solve, Proof::Provari, Some(4), Some(20), "");
-    let kids = f.kids(node);
-    assert_eq!(got(&f, &kids), (Some(5), mv("a2a3")));
+    f.closed(proofs, WhiteWin, Solve, Proof::Provari, Some(102), Some(20), "");
+    let mut shows = |f: &mut Fixture, mate: u16| {
+        f.closed(engines, WhiteWin, MatePv, Proof::Engine, Some(mate), Some(90), "");
+        f.cascade(&[engines]);
+        let c = f.core(node);
+        assert_eq!((c.closure(), c.proof(), c.slack()), (Solve, Proof::Provari, Some(20)));
+        (c.mate(), c.best_move, av2_rules::read::proof_length(&f.g, node, &c))
+    };
+    assert_eq!(shows(&mut f, 16), (Some(17), mv("a2a3"), Some(103)));
+    // The engine's mate grows, then turns out longer than the proof.
+    assert_eq!(shows(&mut f, 24), (Some(25), mv("a2a3"), Some(103)));
+    assert_eq!(shows(&mut f, 140), (Some(103), mv("b1c3"), Some(103)));
+    assert_eq!(f.ext(node).witness_word, 0, "nothing kept apart");
 }
 
-/// The same with the loser to move: every reply must have a proved distance.
+/// A proof without a length of its own (tablebases) has only the mates below.
 #[test]
-fn a_provari_bound_of_the_loser_is_shortened_by_proved_replies_only() {
+fn a_proof_without_a_length_follows_the_mates_below() {
+    let mut f = Fixture::new();
+    let node = f.pos(&after(&["g1f3", "g8f6"]));
+    f.closed(node, WhiteWin, Solve, Proof::Provari, None, Some(20), "b1c3");
+    let child = f.child(node, "a2a3");
+    for mate in [16, 24] {
+        f.closed(child, WhiteWin, MatePv, Proof::Engine, Some(mate), Some(90), "");
+        f.cascade(&[child]);
+        assert_eq!(f.core(node).mate(), Some(mate + 1));
+        assert_eq!(av2_rules::read::proof_length(&f.g, node, &f.core(node)), None);
+    }
+}
+
+/// The same with the loser to move: every reply must have a mate.
+#[test]
+fn a_proof_length_of_the_loser_waits_for_every_reply() {
     let mut f = Fixture::new();
     let node = f.pos(&after(&["g1f3"]));
     f.expand_with(node, &["g8f6".into(), "d7d5".into(), "a7a6".into()]);
     f.closed(node, WhiteWin, Solve, Proof::Provari, Some(30), Some(20), "");
     let kids = f.kids(node);
-    for k in &kids {
-        f.closed(k.id, WhiteWin, MatePv, Proof::Engine, Some(9), Some(90), "");
-    }
-    let got = |f: &Fixture| mate_distance_refresh(&f.g, node, &f.core(node), &f.kids(node), DtmOpts::default()).0;
-    assert_eq!(got(&f), Some(30));
-    for k in &kids[1..] {
-        f.closed(k.id, WhiteWin, Solve, Proof::Provari, Some(9), Some(20), "");
-    }
-    assert_eq!(got(&f), Some(30));
-    f.closed(kids[0].id, WhiteWin, Solve, Proof::Provari, Some(11), Some(20), "");
-    assert_eq!(got(&f), Some(12));
+    let mut reply = |f: &mut Fixture, i: usize, mate: u16| {
+        f.closed(kids[i].id, WhiteWin, MatePv, Proof::Engine, Some(mate), Some(90), "");
+        f.cascade(&[kids[i].id]);
+        let c = f.core(node);
+        (c.mate(), kids.iter().position(|k| k.mv == c.best_move))
+    };
+    assert_eq!(reply(&mut f, 0, 9), (Some(30), None));
+    assert_eq!(reply(&mut f, 1, 9), (Some(30), None));
+    // The best defence is the reply that holds out longest.
+    assert_eq!(reply(&mut f, 2, 11), (Some(12), Some(2)));
+    assert_eq!(reply(&mut f, 0, 13), (Some(14), Some(0)));
+    assert_eq!(reply(&mut f, 1, 13), (Some(14), Some(0)), "of two the same, the one it has");
+    assert_eq!(reply(&mut f, 0, 41).0, Some(30), "never longer than the proof");
 }
 
 /// The other half of the same rule, as v1: a stored move whose child gives

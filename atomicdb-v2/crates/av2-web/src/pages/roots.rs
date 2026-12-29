@@ -14,19 +14,16 @@ use leptos::prelude::*;
 /// v1 `value_h`: pawns from White's side, or the verdict.
 pub fn value_h(value: Option<i32>, status: Option<Status>) -> String {
     match status {
-        Some(Status::WhiteWin) => "White win".into(),
-        Some(Status::BlackWin) => "Black win".into(),
-        Some(Status::Draw) => "Draw".into(),
+        Some(s) if s.is_closed() => crate::format::result_words(s.v1()).into(),
         _ => value.map(pawns_white).unwrap_or_else(|| "\u{2014}".into()),
     }
 }
 
-/// [`value_h`] with the mate length of a win (`mate`, plies): `White win · M30`.
+/// [`value_h`] with the mate length of a win (`mate`, plies): `+M30`.
 fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
-    let v = value_h(value, status);
-    match (status, mate) {
-        (Some(Status::WhiteWin | Status::BlackWin), Some(m)) => format!("{v} \u{b7} {}", crate::format::verdict_mate(m)),
-        _ => v,
+    match status {
+        Some(s) if s.is_closed() => crate::format::solved_text(s, mate),
+        _ => value_h(value, status),
     }
 }
 
@@ -522,8 +519,8 @@ mod tests {
         assert_eq!(value_h(None, Some(Status::Draw)), "Draw");
         assert_eq!(value_h(None, None), "\u{2014}");
         assert_eq!(minute("2026-11-18T14:39:15.027802+00:00"), "2026-11-18 14:39");
-        assert_eq!(solved_h(Some(10_000), Some(Status::WhiteWin), Some(59)), "White win \u{b7} M30");
-        assert_eq!(solved_h(Some(-10_000), Some(Status::BlackWin), None), "Black win");
+        assert_eq!(solved_h(Some(10_000), Some(Status::WhiteWin), Some(59)), "+M30");
+        assert_eq!(solved_h(Some(-10_000), Some(Status::BlackWin), None), "Black wins");
         assert_eq!(solved_h(Some(1184), Some(Status::Unknown), Some(59)), "+11.84");
     }
 

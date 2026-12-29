@@ -193,7 +193,7 @@ fn rejected(key: &str, reason: &str) -> Resp {
 
 /// `GET /atomicdb/api/proof?key=` or `?fen=` (math_god, 25-Dec-2026): the
 /// `.pvr` file of a position that an uploaded proof decides, byte for byte
-/// as it was sent.
+/// as it was sent.  `upload=` names one of several (the page of proofs).
 pub fn download(st: &ApiState, req: &Req) -> Resp {
     let key = match (req.query_get("key"), req.query_get("fen")) {
         (Some(k), _) if !k.trim().is_empty() => k.trim().to_string(),
@@ -204,7 +204,11 @@ pub fn download(st: &ApiState, req: &Req) -> Resp {
         _ => return Resp::error(400, "send the position's key or fen"),
     };
     let Some(meta) = &st.meta else { return Resp::error(503, "the uploaded proofs are not available now") };
-    let event = match meta.accepted_proof(&key) {
+    let found = match req.query_get("upload") {
+        Some(n) => n.parse().map_or(Ok(None), |n| meta.proof_upload(&key, n)),
+        None => meta.accepted_proof(&key),
+    };
+    let event = match found {
         Ok(Some(e)) => e,
         Ok(None) => return Resp::error(404, "no uploaded proof for this position"),
         Err(e) => {
