@@ -39,6 +39,11 @@ fn files(files: &str) -> String {
     if black.is_empty() { spaced(white) } else { format!("{} against {}", spaced(white), spaced(black)) }
 }
 
+/// `agh/b` as "a g h - b", under a small board (Max, 29-Dec-2026).
+fn files_short(of: &str) -> String {
+    files(of).replace(" against ", " \u{2013} ")
+}
+
 /// Only the pawns, each where it begins.
 fn pawns_fen(e: &Ending) -> String {
     let row = |black: bool| {
@@ -69,7 +74,7 @@ pub fn list(all: Option<&Endings>) -> Page {
                     view! {
                         <li><a class="eg-tile" href=format!("/atomicdb/endgames/{}/", e.slug()) title=files(&e.files)>
                             <span class="eg-small">{mini_board(&pawns_fen(e))}<i style=format!("height:{}%", percent(e))></i></span>
-                            <b>{format!("{}%", percent(e))}</b>
+                            <span class="eg-what"><span>{files_short(&e.files)}</span><b>{format!("{}%", percent(e))}</b></span>
                         </a></li>
                     }
                 })
@@ -101,6 +106,10 @@ pub fn one(all: &Endings, e: &Ending) -> Page {
             <div class="eg-board" role="application" aria-label="Board: drag the men"></div>
             <div class="eg-side">
                 <p class="eg-say" role="status">"\u{a0}"</p>
+                <div class="moves-tabs" role="group" aria-label="What the men do">
+                    <button type="button" data-mode="put" aria-pressed="true">"Put anywhere"</button>
+                    <button type="button" data-mode="play" aria-pressed="false">"Play"</button>
+                </div>
                 <div class="moves-tabs" role="group" aria-label="Side to move">
                     <button type="button" data-turn="w" aria-pressed="true">"White to move"</button>
                     <button type="button" data-turn="b" aria-pressed="false">"Black to move"</button>
@@ -116,7 +125,10 @@ pub fn one(all: &Endings, e: &Ending) -> Page {
                     <input name="fen" aria-label="FEN of the position on the board" spellcheck="false" autocomplete="off" readonly/>
                     <button class="reqbtn">"Analyze"</button>
                 </form>
-                <button type="button" class="reqbtn ghost" id="endgame-other">"Another position"</button>
+                <p class="eg-more">
+                    <button type="button" class="reqbtn ghost" id="endgame-other">"Another position"</button>
+                    <button type="button" class="reqbtn ghost" id="endgame-back" hidden>"Take back"</button>
+                </p>
             </div>
         </div>
         <noscript><p>"The board needs JavaScript."</p></noscript>
@@ -133,10 +145,16 @@ fn page(title: &str, description: &str, body: String, scripts: Vec<&'static str>
     }
 }
 
-/// `endgames/look/`: `{"now": "w", "men": {"6": "64 letters"}}`.
+/// `endgames/look/`: `{"now": "w", "men": {"6": "64 letters"}, "play":
+/// {"6": {"14": ["w", "the FEN after it"]}}}`.
 pub fn look_json(fen: &str, l: &Look) -> serde_json::Value {
     let men: serde_json::Map<String, serde_json::Value> = l.men.iter().map(|(s, a)| (s.to_string(), a.clone().into())).collect();
-    serde_json::json!({"fen": fen, "now": l.now.letter().to_string(), "men": men})
+    let mut play = serde_json::Map::new();
+    for m in &l.play {
+        play.entry(m.from.to_string()).or_insert_with(|| serde_json::json!({}))[m.to.to_string()] =
+            serde_json::json!([m.say.letter().to_string(), m.fen]);
+    }
+    serde_json::json!({"fen": fen, "now": l.now.letter().to_string(), "men": men, "play": play})
 }
 
 #[cfg(test)]
@@ -150,6 +168,7 @@ mod tests {
         assert_eq!(title("KQNPvK"), "Queen, knight and pawn against the king alone");
         assert_eq!(files("agh/b"), "a g h against b");
         assert_eq!(files("ab/"), "a b");
+        assert_eq!((files_short("agh/b"), files_short("ab/")), ("a g h \u{2013} b".into(), "a b".into()));
     }
 
     #[test]

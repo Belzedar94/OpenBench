@@ -1,7 +1,8 @@
 // The big board of a solved ending (Max, 29-Dec-2026).  A man that is picked
 // up shows on every square whether White wins with it there; let go of it and
-// it stays.  `endgames/look/` answers for all the men of a position at once,
-// so picking one up asks nothing.
+// it stays.  Under "Play" it is a game: the same for the legal moves of the
+// side to move.  `endgames/look/` answers for all the men of a position at
+// once, so picking one up asks nothing.
 (function () {
   "use strict";
   const host = document.getElementById("endgame");
@@ -10,12 +11,18 @@
   const say = host.querySelector(".eg-say");
   const field = host.querySelector("input[name=fen]");
   const turns = [...host.querySelectorAll("[data-turn]")];
+  const modes = [...host.querySelectorAll("[data-mode]")];
+  const back = document.getElementById("endgame-back");
   const words = { w: "White wins", n: "White does not win", "?": "Not known yet", ".": "Not a legal position", "-": "No table for this ending yet" };
   const paint = { w: "eg-w", n: "eg-n", "?": "eg-u" };
   // `men`: square (a1 = 0) to letter; `look`: the last answer; `picked`: the
   // square of the man in the hand; `asked`: only the last question counts;
-  // `last`: the last position with an answer, where a failed question goes back.
-  let men = new Map(), turn = "w", look = null, last = null, picked = null, held = null, asked = 0, seed = 0;
+  // `last`: the last position with an answer, where a failed question goes
+  // back; `rest`: the FEN after the side to move; `played`: the positions
+  // before each move.
+  const NOWHERE = "- - 0 1";
+  let men = new Map(), turn = "w", rest = NOWHERE, look = null, last = null, picked = null, held = null, asked = 0, seed = 0;
+  let play = false, played = [];
 
   const cells = Array.from({ length: 64 }, (_, i) => {
     const at = (7 - (i >> 3)) * 8 + (i % 8);
@@ -28,7 +35,7 @@
   const cell = new Map(cells);
 
   function read(fen) {
-    const [rows, side] = fen.split(" ");
+    const [rows, side, ...more] = fen.split(" ");
     men = new Map();
     rows.split("/").forEach((r, y) => {
       let x = 0;
@@ -38,6 +45,7 @@
       }
     });
     turn = side;
+    rest = more.join(" ") || NOWHERE;
   }
 
   function fen() {
@@ -52,14 +60,23 @@
       }
       rows.push(r + (gap || ""));
     }
-    return rows.join("/") + " " + turn + " - - 0 1";
+    return rows.join("/") + " " + turn + " " + rest;
   }
 
+  // The answer for the man on `from` with it on `to`; nothing where it
+  // cannot go.
+  function answer(from, to) {
+    if (!look) return "";
+    if (play) return ((look.play || {})[from] || {})[to]?.[0] || "";
+    const a = (look.men[from] || "")[to];
+    return a === "." || a === "-" ? "" : a || "";
+  }
+  const movable = (at) => men.has(at) && !!look && !!(play ? (look.play || {})[at] : look.men[at]);
+
   function draw() {
-    const answers = picked != null && look ? look.men[picked] || "" : "";
     for (const [at, c] of cell) {
-      const man = men.get(at);
-      c.className = c.className.split(" ")[0] + (answers && paint[answers[at]] ? " " + paint[answers[at]] : "") + (at === picked ? " eg-from" : "");
+      const man = men.get(at), a = picked != null ? answer(picked, at) : "";
+      c.className = c.className.split(" ")[0] + (a ? " " + paint[a] : "") + (at === picked ? " eg-from" : "") + (movable(at) ? " eg-goes" : "");
       if ((c.dataset.man || "") === (man || "")) continue;
       c.dataset.man = man || "";
       c.replaceChildren();
@@ -74,6 +91,8 @@
     say.dataset.say = look ? look.now : "";
     field.value = fen();
     turns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.turn === turn)));
+    modes.forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.mode === "play") === play)));
+    back.hidden = !played.length;
   }
 
   async function ask(query) {
@@ -87,7 +106,7 @@
       look = last = v;
     } catch (_e) {
       if (mine !== asked) return;
-      look = last || { now: "-", men: {} };
+      look = last || { now: "-", men: {}, play: {} };
       if (last) read(last.fen);
     }
     draw();
@@ -95,14 +114,22 @@
 
   // The man in the hand to `to`, if there is an answer for it there.
   function put(to) {
-    const from = picked, answer = look && look.men[from] ? look.men[from][to] : ".";
+    const from = picked, now = to != null && to !== from ? answer(from, to) : "";
     picked = null;
-    if (to != null && to !== from && answer !== "." && answer !== "-" && !men.has(to)) {
+    if (now && play) {
+      played.push(fen());
+      read(look.play[from][to][1]);
+    } else if (now && !men.has(to)) {
       men.set(to, men.get(from));
       men.delete(from);
-      look = { now: answer, men: {} };
-      ask({ fen: fen() });
+      rest = NOWHERE;
+      played = [];
+    } else {
+      draw();
+      return;
     }
+    look = { now, men: {}, play: {} };
+    ask({ fen: fen() });
     draw();
   }
 
@@ -126,8 +153,8 @@
     const at = under(e);
     if (at == null) return;
     e.preventDefault();
-    if (picked != null && !men.has(at)) { put(at); return; }
-    if (!men.has(at) || !look || !look.men[at]) return;
+    if (picked != null && (!men.has(at) || (play && answer(picked, at)))) { put(at); return; }
+    if (!movable(at)) return;
     held = { from: at, again: picked === at, x: e.clientX, y: e.clientY, img: cell.get(at).querySelector("img") };
     picked = at;
     board.setPointerCapture(e.pointerId);
@@ -149,9 +176,13 @@
   turns.forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.turn === turn) return;
     turn = b.dataset.turn;
+    rest = NOWHERE;
+    played = [];
     picked = null;
     ask({ fen: fen() });
   }));
-  document.getElementById("endgame-other").addEventListener("click", () => { picked = null; ask({ ending: host.dataset.ending, n: ++seed }); });
+  modes.forEach((b) => b.addEventListener("click", () => { play = b.dataset.mode === "play"; picked = null; draw(); }));
+  back.addEventListener("click", () => { picked = null; ask({ fen: played.pop() }); });
+  document.getElementById("endgame-other").addEventListener("click", () => { picked = null; played = []; ask({ ending: host.dataset.ending, n: ++seed }); });
   if (host.dataset.fen) { read(host.dataset.fen); draw(); ask({ fen: host.dataset.fen }); }
 })();

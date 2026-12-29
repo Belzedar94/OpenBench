@@ -4797,6 +4797,7 @@ a.cq-head:hover b { color: var(--accent); }
 /* The solved endings (Max, 29-Dec-2026): endgames/ and endgame.js. */
 .eg-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 1.1rem 1rem; margin: .7rem 0 1.8rem; padding: 0; list-style: none; }
 .eg-tile { display: grid; gap: .35rem; font-size: .92rem; text-decoration: none; }
+.eg-what { display: flex; justify-content: space-between; gap: .5rem; color: var(--ink); }
 .eg-tile b { color: var(--ink-strong); font-weight: 600; }
 .eg-small { position: relative; overflow: hidden; border-radius: 4px; }
 .eg-small .mini-board { margin: 0; }
@@ -4809,7 +4810,7 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-board { display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr); aspect-ratio: 1; border-radius: 4px; touch-action: none; user-select: none; }
 .eg-board span { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--sq-l); }
 .eg-board .d { background: var(--sq-d); }
-.eg-board span[data-man]:not([data-man=""]) { cursor: grab; }
+.eg-board .eg-goes { cursor: grab; }
 .eg-board img { position: relative; z-index: 1; width: 94%; }
 .eg-board .eg-held { z-index: 3; pointer-events: none; }
 .eg-board .eg-w::before, .eg-board .eg-n::before, .eg-board .eg-u::before { content: ""; position: absolute; inset: 0; }
@@ -4822,7 +4823,8 @@ a.cq-head:hover b { color: var(--accent); }
 .eg-side .moves-tabs { margin-bottom: 1rem; }
 .eg-say { min-height: 1.3em; color: var(--ink-strong); font-size: 1.5rem; font-weight: 600; }
 .eg-side .fenbox { margin-bottom: .5rem; }
-.eg-side > .ghost { margin-left: -.9rem; }
+.eg-side .eg-more { display: flex; gap: .4rem; margin: 0 0 0 -.9rem; }
+.eg-more [hidden] { display: none; }
 .cq-key i.eg-w { background: var(--cq-done); }
 .cq-key i.eg-n { background: #4a4f55; }
 .cq-key i.eg-u { background: repeating-linear-gradient(135deg, #4a4f55 0 3px, var(--cq-done) 3px 6px); }

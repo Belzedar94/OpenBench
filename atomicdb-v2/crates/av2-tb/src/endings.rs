@@ -1,6 +1,6 @@
 //! The finished tables of endings as the site shows them (Max, 29-Dec-2026):
 //! the list, and for a position what becomes of it when one of its men
-//! stands somewhere else.
+//! stands somewhere else, or after each of its moves.
 //!
 //! An ending is finished when both of its files are there: `.sure`, the
 //! positions White wins for sure, and `.could`, those White wins if every
@@ -8,9 +8,12 @@
 //! `.share`, holds the part of the positions that White wins (`av2-sure
 //! --shares DIR` writes it), so that the list reads no table.
 
+use crate::Tablebases;
 use crate::dtm::{Man, P, Pos};
-use crate::sure::{At, Shape, Sure, shape};
-use std::collections::HashMap;
+use crate::sure::{At, SYZYGY_MEN, Shape, Sure, shape};
+use shakmaty::variant::Atomic;
+use shakmaty::{Color, EnPassantMode, Position, fen::Fen};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -57,6 +60,18 @@ pub struct Ending {
 pub struct Look {
     pub now: Say,
     pub men: Vec<(u8, String)>,
+    /// Its legal moves; of the promotions on a square, the best for the
+    /// side that moves.
+    pub play: Vec<Move>,
+}
+
+/// A legal move, and the position after it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Move {
+    pub from: u8,
+    pub to: u8,
+    pub say: Say,
+    pub fen: String,
 }
 
 /// Positions looked at for the share of an ending.
@@ -107,14 +122,20 @@ pub struct Endings {
     /// By name, then by files.
     pub list: Vec<Ending>,
     at: HashMap<Shape, usize>,
+    /// Syzygy, for what is left after a capture.
+    tables: Option<Tablebases>,
 }
 
 impl Endings {
     /// The tables of `AV2_ENDGAMES_DIR`; without it, or when they cannot be
-    /// read, none.
+    /// read, none.  `AV2_ENDGAMES_SYZYGY` names the Syzygy tables of up to 5
+    /// men, `;` between two directories.
     pub fn from_env() -> Option<Endings> {
-        let dir = std::env::var("AV2_ENDGAMES_DIR").ok().filter(|d| !d.trim().is_empty())?;
-        Endings::open(dir.trim().as_ref()).map_err(|e| eprintln!("endings: {dir}: {e}")).ok()
+        let var = |name: &str| std::env::var(name).ok().filter(|d| !d.trim().is_empty());
+        let dir = var("AV2_ENDGAMES_DIR")?;
+        let mut all = Endings::open(dir.trim().as_ref()).map_err(|e| eprintln!("endings: {dir}: {e}")).ok()?;
+        all.tables = var("AV2_ENDGAMES_SYZYGY").map(|p| Tablebases::open_list(&p)).filter(Tablebases::is_open);
+        Some(all)
     }
 
     pub fn open(dir: &Path) -> std::io::Result<Endings> {
@@ -139,7 +160,7 @@ impl Endings {
         }
         list.sort_by(|a, b| (&a.name, &a.files).cmp(&(&b.name, &b.files)));
         let at = list.iter().enumerate().map(|(i, e)| (shape(e.sure.whole.iter().copied(), e.sure.pawns.iter().copied()), i)).collect();
-        Ok(Endings { list, at })
+        Ok(Endings { list, at, tables: None })
     }
 
     /// Write the `.share` file of every ending of `dir` without one.
@@ -174,6 +195,12 @@ impl Endings {
         if !p.legal() {
             return Say::Illegal;
         }
+        if p.n <= SYZYGY_MEN
+            && let Some(tables) = self.tables.as_ref().and_then(|t| t.tables.as_ref())
+        {
+            let wdl = p.shakmaty().and_then(|q| tables.probe_wdl_after_zeroing(&q).ok()).map(i32::from);
+            return wdl.map_or(Say::NoTable, |w| if w == if p.black { -2 } else { 2 } { Say::Wins } else { Say::No });
+        }
         let Some((e, q)) = self.ending(p).and_then(|e| Some((e, e.sure.fit(p)?))) else { return Say::NoTable };
         match (e.sure.has(&q), e.could.has(&q)) {
             (true, _) => Say::Wins,
@@ -189,14 +216,104 @@ impl Endings {
             self.say(&q)
         };
         let men = (0..p.n).map(|i| (p.men[i].at, (0..64).map(|s| with(i, s).letter()).collect())).collect();
-        Look { now: self.say(p), men }
+        Look { now: self.say(p), men, play: Vec::new() }
     }
 
-    /// `None`: not the men of a position of one of the endings.
+    /// What becomes of a position that a move led to; a position that no
+    /// table holds is looked at for `depth` moves.
+    fn known(&self, q: &Atomic, depth: u8) -> Say {
+        let board = q.board();
+        for (color, say) in [(Color::White, Say::No), (Color::Black, Say::Wins)] {
+            if (board.kings() & board.by_color(color)).is_empty() {
+                return say;
+            }
+        }
+        if board.occupied().count() == 2 {
+            return Say::No;
+        }
+        // The tables know nothing of a pawn that can be taken in passing.
+        let passing = q.ep_square(EnPassantMode::Legal).is_some();
+        if !passing {
+            let p: Option<At> = Pos::read(&Fen::from_position(q, EnPassantMode::Legal).to_string());
+            match p.map_or(Say::NoTable, |p| self.say(&p)) {
+                Say::NoTable if depth > 0 => {}
+                say => return say,
+            }
+        }
+        let depth = if passing { depth } else { depth - 1 };
+        let (wanted, other) = if q.turn() == Color::White { (Say::Wins, Say::No) } else { (Say::No, Say::Wins) };
+        let (mut moves, mut unknown) = (0, false);
+        for m in q.legal_moves() {
+            let mut r = q.clone();
+            r.play_unchecked(m);
+            moves += 1;
+            match self.known(&r, depth) {
+                say if say == wanted => return say,
+                say => unknown |= say != other,
+            }
+        }
+        match (unknown, moves) {
+            (true, _) => Say::Unknown,
+            // Mated, or no move at all.
+            (_, 0) if q.turn() == Color::Black && q.is_check() => Say::Wins,
+            (_, 0) => Say::No,
+            _ => other,
+        }
+    }
+
+    /// The legal moves of a position of which `now` is the answer.
+    fn moves(&self, q: &Atomic, now: Say) -> Vec<Move> {
+        let white = q.turn() == Color::White;
+        let (wanted, other) = if white { (Say::Wins, Say::No) } else { (Say::No, Say::Wins) };
+        let mut best: BTreeMap<(u8, u8), ((u8, u8), Move)> = BTreeMap::new();
+        for m in q.legal_moves() {
+            let Some(from) = m.from() else { continue };
+            let mut r = q.clone();
+            r.play_unchecked(m);
+            let say = match self.known(&r, 1) {
+                Say::Wins => Say::Wins,
+                Say::No => Say::No,
+                _ => Say::Unknown,
+            };
+            let at = (u8::from(from), u8::from(m.to()));
+            let good = if say == wanted { 2 } else { u8::from(say != other) };
+            let rank = (good, m.promotion().map_or(0, |r| r as u8));
+            if best.get(&at).is_none_or(|b| rank > b.0) {
+                let fen = Fen::from_position(&r, EnPassantMode::Legal).to_string();
+                best.insert(at, (rank, Move { from: at.0, to: at.1, say, fen }));
+            }
+        }
+        let mut moves: Vec<Move> = best.into_values().map(|b| b.1).collect();
+        // What the answer for the position itself says of the moves that no
+        // table knows.
+        let open = moves.iter().filter(|m| m.say == Say::Unknown).count();
+        let rest = if now == other {
+            Some(other)
+        } else if now == wanted && open == 1 && moves.iter().all(|m| m.say != wanted) {
+            Some(wanted)
+        } else {
+            None
+        };
+        if let Some(rest) = rest {
+            moves.iter_mut().filter(|m| m.say == Say::Unknown).for_each(|m| m.say = rest);
+        }
+        moves
+    }
+
+    /// `None`: no position.
     pub fn look(&self, fen: &str) -> Option<Look> {
-        let p = Pos::read(fen)?;
-        self.ending(&p)?;
-        Some(self.around(&p))
+        let (men, rest) = fen.split_once(' ')?;
+        // A king is gone: the game is over.
+        if men.contains('k') != men.contains('K') {
+            return Some(Look { now: if men.contains('K') { Say::Wins } else { Say::No }, men: Vec::new(), play: Vec::new() });
+        }
+        let side = rest.split(' ').next()?;
+        let mut look = self.around(&Pos::read(&format!("{men} {side} - -"))?);
+        if let Some(q) = crate::atomic_position(fen).filter(|_| look.now != Say::Illegal) {
+            look.now = self.known(&q, 0);
+            look.play = self.moves(&q, look.now);
+        }
+        Some(look)
     }
 
     /// A position of an ending to begin with, White to move and winning:
@@ -280,7 +397,24 @@ mod tests {
         assert_eq!(queen.as_bytes()[0] == b'w', t.ask("4k3/8/8/8/8/8/8/Q5K1 w - - 0 1").unwrap());
         // A position the side to move wins by taking the king is none.
         assert_eq!(all.look("3k4/8/8/8/8/8/8/3Q2K1 w - - 0 1").unwrap().now, Say::Illegal);
-        assert!(all.look("4k3/8/8/8/8/8/8/3R2K1 w - - 0 1").is_none() && all.look("junk").is_none());
+        assert_eq!(all.look("4k3/8/8/8/8/8/8/3R2K1 w - - 0 1").unwrap().now, Say::NoTable);
+        assert!(all.look("junk").is_none() && all.look("4k3/8/8/8/8/8/8/3Q2K1").is_none());
+
+        // The moves: the queen takes the king's neighbour, or keeps the win.
+        assert!(l.play.iter().all(|m| [3, 6].contains(&m.from) && m.fen.contains(" b ")), "{:?}", l.play);
+        for m in &l.play {
+            let after = all.look(&m.fen).unwrap();
+            assert_eq!(after.now, m.say, "{}", m.fen);
+        }
+        if l.now == Say::Wins {
+            assert!(l.play.iter().any(|m| m.say == Say::Wins));
+        }
+        // A capture that takes the king along ends the game.
+        let end = all.look("3qk3/8/8/8/8/8/8/3Q2K1 w - - 0 1").unwrap();
+        assert_eq!(end.now, Say::NoTable);
+        let takes = end.play.iter().find(|m| (m.from, m.to) == (3, 59)).unwrap();
+        assert_eq!(takes.say, Say::Wins, "{}", takes.fen);
+        assert_eq!(all.look(&takes.fen).unwrap(), Look { now: Say::Wins, men: vec![], play: vec![] });
 
         let first = all.example(e, 0).unwrap();
         assert_eq!(all.look(&first).unwrap().now, Say::Wins, "{first}");

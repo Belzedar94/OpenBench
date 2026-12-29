@@ -24,7 +24,7 @@ const ILLEGAL: u8 = 255;
 /// Black to move has a capture or a pawn move that does not lose for sure.
 const NEVER: u8 = 254;
 const LONGEST: usize = 250;
-const SYZYGY_MEN: usize = 5;
+pub(crate) const SYZYGY_MEN: usize = 5;
 
 /// The results of the Syzygy probes of a slice: they repeat a lot.
 type Seen = RefCell<Vec<(u64, bool)>>;

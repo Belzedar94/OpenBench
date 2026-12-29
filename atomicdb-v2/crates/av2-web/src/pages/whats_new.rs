@@ -27,7 +27,7 @@ const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf982
 
 /// Newest first.
 const CHANGES: [Change; 21] = [
-    change("2026-12-30", "endgames", "/atomicdb/endgames/", "Endgames: solved endings on a board. Put a man anywhere and see if White still wins."),
+    change("2026-12-30", "endgames", "/atomicdb/endgames/", "Endgames: solved endings on a board. Put a man anywhere, or play the moves, and see if White still wins."),
     change("2026-12-30", "net-mark", "/atomicdb/roots/#main-line", "The record chart shows when the workers got the new net."),
     change("2026-12-29", "home-board", "/atomicdb/", "Play moves on the big board of the home page and see the eval of every reply."),
     change("2026-12-29", "description", NF3, "Openings can have a short description. Anyone can suggest one."),
