@@ -119,8 +119,8 @@ fn store(g: &mut TestGraph, t: &[P], i: usize) {
 /// The rule, word for word, with no order and no batches: follow the main
 /// line; then add positions until nothing changes.
 fn slow(t: &[P], root: usize, goal: Goal) -> HashSet<Ask> {
-    let limit = goal.limit;
     let open = |i: usize| !t[i].solved;
+    let weak = |v: Option<i32>| v.is_some_and(|v| goal.weak.is_some_and(|w| v < w));
     let known = |i: usize| t[i].searched && t[i].eval.is_some();
     let mut main: Vec<usize> = Vec::new();
     let mut at = Some(root);
@@ -139,48 +139,46 @@ fn slow(t: &[P], root: usize, goal: Goal) -> HashSet<Ask> {
             best
         };
     }
-    let mut on: HashSet<usize> = main.into_iter().collect();
-    loop {
+    let grow = |mut on: HashSet<usize>, below: Option<i32>| loop {
         let mut more = Vec::new();
         for &i in &on {
             if !t[i].black {
                 more.extend(t[i].top.filter(|&k| open(k)));
-            } else if let Some(l) = limit {
+            } else if let Some(l) = below {
                 more.extend(t[i].kids.iter().copied().filter(|&k| open(k) && known(k) && t[k].eval.unwrap() < l));
             }
         }
         let before = on.len();
         on.extend(more);
         if on.len() == before {
-            break;
+            break on;
         }
-    }
+    };
+    // Where the replies are asked for, and where the weak leaves are.
+    let near = grow(main.into_iter().collect(), goal.limit);
+    let on = grow(near.clone(), goal.limit.max(goal.weak));
     let mut asks = HashSet::new();
     for &i in &on {
         if !t[i].black {
             if t[i].top.is_none() {
                 asks.insert(Ask::Position(i as u64));
             }
-        } else if goal.replies && !t[i].expanded {
+        } else if goal.replies && near.contains(&i) && !t[i].expanded {
             asks.insert(Ask::RepliesOf(i as u64));
-        } else if goal.replies {
+        } else if goal.replies && near.contains(&i) {
             asks.extend(t[i].kids.iter().filter(|&&k| open(k) && !known(k)).map(|&k| Ask::Position(k as u64)));
         }
-        // The last position of a line with a search of its own.
-        let own = t[i].searched && !t[i].from_below;
-        if !own || goal.weak.is_none_or(|w| t[i].eval.is_none_or(|v| v >= w)) {
+        // The leaves below a position with a search of its own.
+        if !t[i].searched || t[i].from_below {
             continue;
         }
-        let next = if !t[i].black {
-            t[i].top.filter(|&k| open(k) && !t[k].searched)
-        } else if t[i].kids.iter().any(|&k| open(k) && known(k)) {
-            None
+        let leaf = |k: usize| open(k) && !t[k].searched;
+        let leaves: Vec<usize> = if t[i].black {
+            t[i].kids.iter().copied().filter(|&k| leaf(k) && weak(t[k].eval)).collect()
         } else {
-            // The first of the best replies with an eval from above.
-            let hoped = t[i].kids.iter().copied().filter(|&k| open(k) && t[k].eval.is_some());
-            hoped.min_by_key(|&k| t[k].eval)
+            t[i].top.filter(|&k| leaf(k) && weak(t[i].eval)).into_iter().collect()
         };
-        if let Some(k) = next {
+        for k in leaves {
             asks.insert(Ask::LineOf(i as u64, mv(t[i].kids.iter().position(|x| *x == k).unwrap())));
         }
     }
@@ -400,10 +398,11 @@ fn an_unsearched_top_move_is_still_played() {
     assert_eq!(run(&t), vec![Ask::RepliesOf(1)]);
 }
 
-/// The end of a line is where the searches stop, not where the tree does,
-/// and only a weak one is checked.
+/// A leaf is where the searches stop, not where the tree does, and only the
+/// weak ones are checked, on every line they are on (seaside_cliff,
+/// 29-Dec-2026).
 #[test]
-fn a_weak_end_is_the_last_searched_position() {
+fn weak_leaves_are_found_on_every_line() {
     let s = |black, eval, kids: &[usize]| P {
         black,
         searched: true,
@@ -418,22 +417,25 @@ fn a_weak_end_is_the_last_searched_position() {
     // are searched; White plays to 4 and 5, which nobody searched.
     let t = vec![s(false, 500, &[1]), s(true, 500, &[2, 3]), s(false, 510, &[4]), s(false, 700, &[5]), hope(true, 510), hope(true, 700)];
     let asks = |t: &[P], goal| walk(&graph(t), 0, goal, SWEEP_MAX_POSITIONS).into_asks();
-    let ends = |weak| Goal { limit: Some(1_000), replies: false, weak: Some(weak) };
+    let ends = |weak| Goal { limit: None, replies: false, weak: Some(weak) };
     assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(2, mv(0))]);
     assert_eq!(asks(&t, ends(800)), vec![Ask::LineOf(2, mv(0)), Ask::LineOf(3, mv(0))]);
     assert!(asks(&t, ends(510)).is_empty(), "+5.10 itself is not below +5.10");
-    assert_eq!(asks(&t, Goal { limit: None, ..ends(800) }), vec![Ask::LineOf(2, mv(0))], "without a limit: the main line");
-    // Both: each end, then the replies after it.
+    // Both: the replies only where their own limit goes.
+    let both = Goal { replies: true, ..ends(800) };
+    assert_eq!(asks(&t, both), vec![Ask::LineOf(2, mv(0)), Ask::RepliesOf(4), Ask::LineOf(3, mv(0))]);
     assert_eq!(
-        asks(&t, Goal { replies: true, ..ends(800) }),
+        asks(&t, Goal { limit: Some(1_000), ..both }),
         vec![Ask::LineOf(2, mv(0)), Ask::RepliesOf(4), Ask::LineOf(3, mv(0)), Ask::RepliesOf(5)]
     );
-    // Black 4 gets its own search: it is the end now, with the reply its
-    // search likes best among those still open.
+    // Black 4 gets its own search: every open reply below the eval is a leaf,
+    // also when another reply is searched.
     let mut t = t;
-    t[4] = P { black: true, searched: true, expanded: true, eval: Some(520), kids: vec![6, 7, 8], ..P::default() };
-    t.extend([hope(false, 560), P { solved: true, ..hope(false, 500) }, hope(false, 520)]);
-    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(4, mv(2))]);
+    t[4] = P { black: true, searched: true, expanded: true, eval: Some(520), kids: vec![6, 7, 8, 9], ..P::default() };
+    t.extend([hope(false, 560), P { solved: true, ..hope(false, 500) }, hope(false, 520), hope(false, 640)]);
+    assert_eq!(asks(&t, ends(600)), vec![Ask::LineOf(4, mv(0)), Ask::LineOf(4, mv(2))]);
+    t[8] = s(false, 700, &[]);
+    assert!(asks(&t, ends(600)).contains(&Ask::LineOf(4, mv(0))));
 }
 
 #[test]

@@ -1102,6 +1102,37 @@ fn a_line_sweep_goes_on_with_the_results() {
     assert!(s.new_line().is_none(), "a longer line is not another one");
 }
 
+/// Started again while the searches of a stopped one still wait: it asks for
+/// nothing twice, says how many it waits for, and goes on when they are back.
+#[test]
+fn a_line_sweep_waits_for_what_the_queue_already_has() {
+    let mut t = server();
+    let key = t.start();
+    let (sweeper, hand) = t.with_sweeps();
+    let path = format!("/atomicdb/line-sweep/{key}/");
+    let form = [("action", "start"), ("cap", "8"), ("route", "")];
+    assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    assert_eq!(t.tasks_of("ana").len(), 1);
+    assert!(sweeper.stop("ana", sweeper.of("ana")[0].id));
+    hand.on(30);
+    assert_eq!(t.send(&post(&path, &form, Some("ana-session"))).status, 200);
+    sweeper.tick();
+    let mut mine = get("/atomicdb/line-sweep/mine/", &[]);
+    mine.headers.push(("cookie".into(), cookies(Some("ana-session"))));
+    let s = body(&t.send(&mine))["sweeps"][0].clone();
+    let n = |k: &str| s[k].as_i64();
+    assert_eq!((s["state"].as_str(), n("asked"), n("open"), n("elsewhere")), (Some("running"), Some(0), Some(0), Some(1)), "{s}");
+    assert_eq!(t.tasks_of("ana").len(), 1);
+    t.work("g1f3");
+    hand.on(400);
+    sweeper.tick();
+    hand.on(30);
+    sweeper.tick();
+    let s = sweeper.of("ana")[0].clone();
+    assert_eq!((s.elsewhere, s.asked()), (0, 8), "{s:?}");
+}
+
 /// Only the ends (seaside_cliff, 28-Dec-2026): where a line stops it puts the
 /// engine line in the tree and asks for its positions, and goes on from the
 /// new end, until the eval there is not below the number.

@@ -87,10 +87,10 @@ pub struct Sweep {
     pub route: String,
     /// Centipawns from White's side; `None`: the main line alone.
     pub limit: Option<i32>,
-    /// The ends of the lines are verified when their eval is below this.
+    /// The PV of the leaves with an eval below this is verified.
     #[serde(default)]
     pub weak: Option<i32>,
-    /// Only the ends: no Black reply is asked for.
+    /// Only the leaves: no Black reply is asked for.
     #[serde(default)]
     pub ends_only: bool,
     pub cap: usize,
@@ -107,7 +107,8 @@ pub struct Sweep {
     pub passed: Vec<u64>,
     /// Positions whose missing replies it put in the tree.
     pub grown: Vec<u64>,
-    /// The ends whose line it has asked for, with the line's first move.
+    /// The leaves whose line it has asked for: a position with the first moves
+    /// of its lines, `e7e5,d7d5`.
     #[serde(default)]
     pub lined: BTreeMap<u64, String>,
     /// Of `open`, the positions of such lines, with the nodes each had: some
@@ -121,6 +122,10 @@ pub struct Sweep {
     /// The last walk ended early: more than `missing`.
     #[serde(default)]
     pub more: bool,
+    /// What it needs that the queue holds already, asked for by somebody else
+    /// or by a sweep before it: it goes on when they are back.
+    #[serde(default)]
+    pub elsewhere: usize,
     /// The account's queue has no room for more.
     pub full: bool,
     /// The last change: a request sent or a result seen.
@@ -144,7 +149,16 @@ impl Sweep {
         Goal { limit: self.limit, replies: !self.ends_only, weak: self.weak }
     }
     fn is_lined(&self, end: u64, first: Move) -> bool {
-        self.lined.get(&end).is_some_and(|m| *m == first.to_uci())
+        self.lined.get(&end).is_some_and(|m| m.split(',').any(|m| m == first.to_uci()))
+    }
+    fn line_done(&mut self, end: u64, first: Move) {
+        if !self.is_lined(end, first) {
+            let had = self.lined.entry(end).or_default();
+            if !had.is_empty() {
+                had.push(',');
+            }
+            had.push_str(&first.to_uci());
+        }
     }
     fn known(&self) -> HashSet<u64> {
         self.open.iter().chain(&self.done).chain(&self.passed).copied().collect()
@@ -167,6 +181,7 @@ impl Sweep {
             (self.missing, self.more) = (0, false);
         }
         self.full = false;
+        self.elsewhere = 0;
         self.grown = Vec::new();
         self.passed = Vec::new();
         self.lined = BTreeMap::new();
@@ -184,7 +199,7 @@ pub struct Preview {
     /// Searched Black replies below the limit.
     pub under: usize,
     pub positions: usize,
-    /// Line ends below the weak limit, and about how many searches their
+    /// Leaves below the weak limit, and about how many searches their
     /// lines miss.
     pub ends: usize,
     pub checks: usize,
@@ -746,6 +761,7 @@ impl Sweeper {
         let cap = s.cap + s.passed.len();
         let new = {
             let q = self.queue.read().unwrap_or_else(|e| e.into_inner());
+            s.elsewhere = asks.iter().filter(|&p| !sent.contains(p) && waited_for(&q.state, *p)).count();
             next_asks(&asks, &sent, |&p| waited_for(&q.state, p), cap)
         };
         (s.missing, s.under, s.positions) = (new.len(), w.under(), w.positions());
@@ -763,7 +779,7 @@ impl Sweeper {
         let known = s.known();
         for ((end, first), line) in &lines {
             if line.iter().all(|x| !x.ask || x.pos.is_some_and(|p| known.contains(&p))) {
-                s.lined.insert(*end, first.to_uci());
+                s.line_done(*end, *first);
             }
         }
         let left = new.len() > SEND_TURN || more || s.full || !w.complete();
