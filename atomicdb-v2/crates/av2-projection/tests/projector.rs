@@ -712,6 +712,50 @@ fn people_ops() {
     assert!(!rows.is_empty());
 }
 
+/// The descriptions of openings: one in force per position, and the pages
+/// that show them move when one is decided.
+#[test]
+fn one_description_is_in_force_per_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let send = |id: u64, k: u64, text: &str, by: &str, at: i64| {
+        let op = MetaOp::DescriptionSuggest {
+            id,
+            key: key(k),
+            text: text.into(),
+            link: String::new(),
+            suggested_by: by.into(),
+            ip: "1.2.3.4".into(),
+        };
+        meta(at, op)
+    };
+    let decide =
+        |id: u64, status: &str, at: i64| meta(at, MetaOp::DescriptionResolve { id, status: status.into(), resolved_by: "mod".into() });
+    apply_all(&mut p, &[vec![send(1, 1, "first", "eve", T0), send(2, 1, "second", "", T0 + 1), send(3, 2, "other", "eve", T0 + 2)]]);
+    let r = MetaReader::open(&db).unwrap();
+    let shown = |k: u64| r.description(&key(k)).unwrap().map(|d| d.text);
+    assert_eq!((shown(1), r.pending_descriptions_count().unwrap()), (None, 3));
+    assert_eq!(r.waiting_description(&key(1), "eve").unwrap().unwrap().text, "first");
+    assert_eq!(r.waiting_description(&key(1), "bob").unwrap(), None);
+    // Sent again by its author: the same row, written whole.
+    let before = r.names_epoch().unwrap();
+    apply_all(&mut p, &[vec![send(1, 1, "first, again", "eve", T0 + 5)]]);
+    assert_eq!(r.names_epoch().unwrap(), before, "what waits shows nowhere");
+    apply_all(&mut p, &[vec![decide(1, "APPROVED", T0 + 10), decide(3, "APPROVED", T0 + 11)]]);
+    assert_eq!((shown(1).as_deref(), shown(2).as_deref()), (Some("first, again"), Some("other")));
+    let first = r.names_epoch().unwrap();
+    assert_ne!(first, before);
+    apply_all(&mut p, &[vec![decide(2, "APPROVED", T0 + 12)]]);
+    assert_eq!((shown(1).as_deref(), shown(2).as_deref()), (Some("second"), Some("other")));
+    apply_all(&mut p, &[vec![decide(2, "REMOVED", T0 + 13)]]);
+    assert_eq!((shown(1), r.pending_descriptions_count().unwrap()), (None, 0));
+    assert_ne!(r.names_epoch().unwrap(), first);
+    let all = r.all_descriptions().unwrap();
+    assert_eq!(all.iter().map(|(d, _)| d.status.as_str()).collect::<Vec<_>>(), ["REPLACED", "REMOVED", "APPROVED"]);
+    assert_eq!((all[0].0.created, all[0].1.as_str()), (T0 + 5, "1.2.3.4"));
+}
+
 /// The mate lengths of a `root_extreme` op go to `root_mate`; a row without
 /// them (an older release's) leaves them unknown.
 #[test]

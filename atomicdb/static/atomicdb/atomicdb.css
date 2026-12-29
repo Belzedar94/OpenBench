@@ -2372,7 +2372,8 @@ h2 {
   font-size: .78rem;
 }
 
-.suggest-name input {
+.suggest-name input,
+.suggest-name textarea {
   padding: .4rem .6rem;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -2382,12 +2383,18 @@ h2 {
   font-size: .85rem;
 }
 
-.suggest-name input:focus {
+.suggest-name textarea { resize: vertical; line-height: 1.45; }
+.suggest-name .about-text { flex-basis: 100%; }
+.suggest-name .about-text > span { display: flex; justify-content: space-between; gap: .6rem; }
+
+.suggest-name input:focus,
+.suggest-name textarea:focus {
   border-color: var(--won);
   outline: none;
 }
 
-.suggest-name input:focus-visible {
+.suggest-name input:focus-visible,
+.suggest-name textarea:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -2429,6 +2436,12 @@ h2 {
 .pos-tools > .suggest-name > summary:hover {
   color: var(--accent-hover);
 }
+
+.pos-tools > .suggest-status { flex-basis: 100%; order: 1; margin: .2rem 0 0; }
+
+/* The description of an opening, under its name; and in the approvers' list. */
+.opening-about { max-width: 42rem; margin: .1rem 0 .45rem; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.description-cell { min-width: 16rem; max-width: 34rem; overflow-wrap: anywhere; }
 
 /* The tab buttons the row's script puts in place of the summaries: one
    pressed at a time, and its panel opens underneath. */

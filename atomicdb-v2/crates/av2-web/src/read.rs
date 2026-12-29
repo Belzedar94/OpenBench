@@ -360,6 +360,15 @@ pub struct ExplorerView {
     pub entropy_attacker: Option<bool>,
     /// The uploaded proof of the position (`api/proof?key=` serves it).
     pub proof_file: Option<ProofFile>,
+    /// The description of the opening, on the position its name belongs to.
+    pub description: Option<OpeningDescription>,
+}
+
+/// A description of an opening: its text, and a link or `''`.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct OpeningDescription {
+    pub text: String,
+    pub link: String,
 }
 
 /// An uploaded proof that the page offers for download.
@@ -1433,6 +1442,25 @@ pub struct NameVotes {
     pub min_votes: u32,
 }
 
+/// A description of an opening, waiting for review or shown, as the
+/// approvers' page lists it.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct DescriptionItem {
+    pub id: u64,
+    pub key: String,
+    /// The name of the position now, or `''`.
+    pub name: String,
+    pub text: String,
+    pub link: String,
+    /// What the position shows now, when this one would replace it.
+    pub replaces: String,
+    pub suggested_by: String,
+    pub ip: String,
+    /// Unix seconds: when it was sent, or approved.
+    pub at: i64,
+    pub by: String,
+}
+
 /// The moderation page (v1 `views.suggestions`).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct SuggestionsView {
@@ -1448,6 +1476,11 @@ pub struct SuggestionsView {
     pub routes_total: u64,
     /// v1 `SUGGESTION_NAME_MAX_CHARS`.
     pub name_max: u32,
+    /// The descriptions waiting (oldest first) and shown (newest first).
+    #[serde(default)]
+    pub descriptions: Vec<DescriptionItem>,
+    #[serde(default)]
+    pub described: Vec<DescriptionItem>,
 }
 
 // ---------------------------------------------------------------- viewer
@@ -1489,6 +1522,9 @@ pub struct ViewerExplorer {
     /// v1 `_suggest_pending_context`: the account's own pending suggestion
     /// here, `(name, comment, move order in SAN)`.
     pub suggestion: Option<(String, String, String)>,
+    /// The account's own description here that still waits for review.
+    #[serde(default)]
+    pub description: Option<OpeningDescription>,
     /// The account's default for "Request N unanalysed" (seaside_cliff,
     /// 9-Dec-2026): `None` asks for every reply.
     #[serde(default)]

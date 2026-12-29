@@ -15,6 +15,7 @@ pub mod api;
 pub mod bell;
 pub mod campaign_rotation;
 pub mod connections;
+pub mod descriptions;
 pub mod door;
 pub mod entropy_touch;
 pub mod explain;

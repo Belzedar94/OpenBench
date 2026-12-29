@@ -127,6 +127,10 @@ pub enum PeopleWrite {
     Suggest { key: String, name: String, comment: String, line: String, account: String, ip: String },
     /// `suggestions/` POST: `approve` / `reject`.
     Moderate { approver: String, suggestion: Option<u64>, action: String },
+    /// `describe/<key>/`: a description of the opening and its link.
+    Describe { key: String, text: String, link: String, account: String, ip: String },
+    /// `suggestions/description/`: `approve`, `reject` or `remove`.
+    ModerateDescription { approver: String, id: Option<u64>, action: String },
     /// `suggestions/flags/`.
     ReviewFlag { approver: String, ip: String, flag: Option<u64>, action: String, name: String },
     /// `suggestions/hide/` (`hide`, `show`); `position` as typed (a key or

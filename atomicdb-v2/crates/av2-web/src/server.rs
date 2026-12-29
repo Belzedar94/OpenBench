@@ -456,8 +456,10 @@ pub(crate) fn is_key(k: &str) -> bool {
 fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
     let k = r.param(0);
     let route = route_of(&r.query);
-    // The suggestion box's answer (`suggest/<key>/` comes back with it).
-    let suggested = r.query.get("suggested").map(String::as_str).unwrap_or("");
+    // What the page's boxes answered (`suggest/<key>/` and `describe/<key>/`
+    // come back with it).
+    let word = |name: &str| r.query.get(name).map(String::as_str).unwrap_or("");
+    let answers = pages::explore::Answers { suggested: word("suggested"), described: word("described") };
     match is_key(k).then(|| s.site.explorer(k, &route)).flatten() {
         Some(e) => {
             // v1 `active_ucis`: the links of the page (rows, board, goto,
@@ -468,7 +470,7 @@ fn render_explore(s: &AppState, r: &Req) -> (Page, StatusCode) {
             // carry a broken route, and `goto` then refused the move with
             // "move path contains an illegal Atomic move" (opabinia, 30-Nov).
             let route = active_route(&e);
-            render_explore_with(s, r, e, &route, suggested)
+            render_explore_with(s, r, e, &route, answers)
         }
         None => (pages::missing(None), StatusCode::NOT_FOUND),
     }
@@ -480,7 +482,13 @@ fn active_route(e: &crate::read::ExplorerView) -> Vec<String> {
     if e.line_from_root { e.line.iter().map(|s| s.uci.clone()).collect() } else { Vec::new() }
 }
 
-fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, route: &[String], suggested: &str) -> (Page, StatusCode) {
+fn render_explore_with(
+    s: &AppState,
+    r: &Req,
+    e: crate::read::ExplorerView,
+    route: &[String],
+    answers: pages::explore::Answers<'_>,
+) -> (Page, StatusCode) {
     let k = r.param(0);
     match &r.user {
         // A signed-in visitor's own parts (`pages::viewer`).
@@ -489,9 +497,9 @@ fn render_explore_with(s: &AppState, r: &Req, e: crate::read::ExplorerView, rout
                 v: s.site.viewer(k, &u.username, u.is_staff),
                 receipt: pages::contributor::queue_receipt(&r.query, true),
             };
-            (pages::explore::render_full(e, route, Some(&viewer), suggested), StatusCode::OK)
+            (pages::explore::render_full(e, route, Some(&viewer), answers), StatusCode::OK)
         }
-        None => (pages::explore::render_full(e, route, None, suggested), StatusCode::OK),
+        None => (pages::explore::render_full(e, route, None, answers), StatusCode::OK),
     }
 }
 

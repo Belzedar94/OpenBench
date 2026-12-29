@@ -107,7 +107,7 @@ pub fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn cut(s: &str, n: usize) -> String {
+pub(crate) fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
@@ -217,6 +217,8 @@ pub struct NameState {
     pub votes: BTreeMap<(String, String), VoteRow>,
     /// key -> line (comma-separated UCI).
     pub routes: BTreeMap<String, String>,
+    /// The descriptions of openings (`descriptions.rs`).
+    pub descriptions: BTreeMap<u64, crate::descriptions::Description>,
     /// `name_votes.min_votes()` (`ATOMICDB_NAME_REVIEW_MIN_VOTES`).
     pub min_votes: i64,
 }
@@ -229,6 +231,7 @@ impl Default for NameState {
             flags: BTreeMap::new(),
             votes: BTreeMap::new(),
             routes: BTreeMap::new(),
+            descriptions: BTreeMap::new(),
             min_votes: DEFAULT_MIN_VOTES,
         }
     }
@@ -242,6 +245,7 @@ impl PartialEq for NameState {
             && self.flags == o.flags
             && self.votes == o.votes
             && self.routes == o.routes
+            && self.descriptions == o.descriptions
             && self.min_votes == o.min_votes
     }
 }
@@ -423,12 +427,13 @@ impl NameState {
             MetaOp::RouteClear { key } => {
                 self.routes.remove(key);
             }
+            MetaOp::DescriptionSuggest { .. } | MetaOp::DescriptionResolve { .. } => self.change_description(at, op),
             _ => {}
         }
     }
 
     /// Apply `op` and queue its fact.
-    fn log(&mut self, d: &mut Decision, at: Ms, op: MetaOp) {
+    pub(crate) fn log(&mut self, d: &mut Decision, at: Ms, op: MetaOp) {
         self.change(at, &op);
         d.facts.push(Meta::new(at, op).to_fact());
     }

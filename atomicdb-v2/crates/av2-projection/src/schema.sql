@@ -414,6 +414,20 @@ CREATE TABLE IF NOT EXISTS name_suggestion (
 CREATE INDEX IF NOT EXISTS suggestion_state ON name_suggestion(status, created);
 CREATE INDEX IF NOT EXISTS suggestion_by ON name_suggestion(suggested_by, created);
 CREATE INDEX IF NOT EXISTS suggestion_key ON name_suggestion(key);
+-- The descriptions of openings: at most one APPROVED per position.
+CREATE TABLE IF NOT EXISTS opening_description (
+    id           INTEGER PRIMARY KEY,
+    key          TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    link         TEXT NOT NULL DEFAULT '',
+    suggested_by TEXT NOT NULL DEFAULT '',
+    ip           TEXT NOT NULL DEFAULT '',
+    created      INTEGER NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'PENDING',
+    resolved_by  TEXT NOT NULL DEFAULT '',
+    resolved_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS description_key ON opening_description(key);
 CREATE TABLE IF NOT EXISTS opening_route (
     key      TEXT PRIMARY KEY,
     line     TEXT NOT NULL,
