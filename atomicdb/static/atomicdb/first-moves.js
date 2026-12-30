@@ -25,7 +25,11 @@
   // The middle of a day; the oldest one is at the left edge.
   function left(ago) { return 100 * (DAYS - Math.min(ago, DAYS) + 0.5) / (DAYS + 1); }
   function top(v) { return 100 * (HI - Math.max(LO, Math.min(HI, v))) / (HI - LO); }
-  function pawns(v) { return (v > 0 ? "+" : v < 0 ? "\u2212" : "") + (Math.abs(v) / 100).toFixed(2); }
+  // 10,000 stands for a solved move.
+  function pawns(v) {
+    if (Math.abs(v) >= 10000) return v > 0 ? "White wins" : "Black wins";
+    return (v > 0 ? "+" : v < 0 ? "\u2212" : "") + (Math.abs(v) / 100).toFixed(2);
+  }
   function put(el, ago, v) { el.style.left = left(ago) + "%"; el.style.top = top(v) + "%"; el.hidden = false; }
   function light(line, ago) {
     if (lit && lit !== line) {
