@@ -996,6 +996,7 @@ impl Sweeper {
             route: String::new(),
             chosen: None,
             unsearched: Vec::new(),
+            then_verify: false,
             search: false,
         };
         self.svc.submit_wait(PipelineInput::Api(Box::new(DoorInput::SiteMoves(Box::new(site)))))?;

@@ -380,6 +380,8 @@ pub struct ExplorerView {
     pub proof_above: Option<ProofAbove>,
     /// The description of the opening, on the position its name belongs to.
     pub description: Option<OpeningDescription>,
+    /// The moves that follow the board's arrow down the tree.
+    pub best_line: Vec<LineStep>,
 }
 
 /// A description of an opening: its text, and a link or `''`.

@@ -96,6 +96,8 @@ pub struct SiteMoves {
     /// first search or nothing: one that landed after the page was loaded
     /// would else buy the next rung (math_god, 27-Dec-2026).
     pub unsearched: Vec<String>,
+    /// "After my searches: verify the line", for each of them.
+    pub then_verify: bool,
     /// `false`: put the moves in the tree and request nothing (jean_heibig,
     /// 22-Dec-2026: "Add all replies").
     pub search: bool,
@@ -526,7 +528,7 @@ impl PipelineRules {
                 one_search: true,
                 only_unexplored: false,
                 background: false,
-                then_verify: false,
+                then_verify: s.then_verify,
                 improve: false,
                 with_place: false,
             };

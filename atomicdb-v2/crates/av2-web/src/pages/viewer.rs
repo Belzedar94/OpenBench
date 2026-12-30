@@ -139,7 +139,7 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
     view! {
         <div class="reqrow" id="msbar" data-cap=MULTI_REQUEST_CAP.to_string() data-key=key.to_string() data-fen=fen.to_string()
             data-solved=solved.then_some("1")
-            style="display:none;bottom:0;z-index:2;margin:.6rem 0 0;padding:.45rem 0;background:var(--canvas)">
+            style="display:none">
             <button type="button" class="reqbtn go" id="msreq" disabled>"Request 0 selected"</button>" "
             {rungs}" "
             <span class="ms-picks">
@@ -160,10 +160,10 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
 
 /// Follow the position, or stop (Max, 27-Dec-2026), next to its opening.
 pub(super) fn follow_button(key: &str, play: &str, back: &str, following: bool) -> impl IntoView + use<> {
-    let (word, title) = if following {
-        ("\u{2605} Following", "Stop following this position")
+    let (star, word, title) = if following {
+        ("\u{2605}", " Following", "Stop following this position")
     } else {
-        ("\u{2606} Follow", "The bell tells you when its eval jumps or it is solved")
+        ("\u{2606}", " Follow", "The bell tells you when its eval jumps or it is solved")
     };
     view! {
         <form class="follow" method="post" action=format!("/atomicdb/follow/{key}/")>
@@ -171,7 +171,7 @@ pub(super) fn follow_button(key: &str, play: &str, back: &str, following: bool) 
             <input type="hidden" name="on" value=if following { "0" } else { "1" }/>
             <input type="hidden" name="play" value=play.to_string()/>
             <input type="hidden" name="back" value=back.to_string()/>
-            <button type="submit" class=if following { "reqbtn on" } else { "reqbtn" } title=title>{word}</button>
+            <button type="submit" class=if following { "reqbtn on" } else { "reqbtn" } title=title>{star}<span class="follow-word">{word}</span></button>
         </form>
     }
 }

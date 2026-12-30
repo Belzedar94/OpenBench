@@ -863,6 +863,8 @@ pub(super) fn prepare_moves(fen: &str, ucis: &[String]) -> Vec<PreparedMove> {
 /// solved position, seaside_cliff, 23-Dec-2026) asks for its moves all the
 /// same; a move that is solved itself still answers `already-solved`.
 /// `new`: the moves of `moves` that the page showed without a search.
+/// `then_verify=1`, as in `request/`: each move's line is walked after its
+/// search.
 fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
     if req.method != "POST" {
         return Resp::error(405, "POST only");
@@ -918,6 +920,7 @@ fn request_moves(st: &ApiState, req: &Req, key: &str) -> Resp {
         route,
         chosen,
         unsearched: f.str("new").split(',').map(|t| t.trim().to_string()).filter(|t| wanted.contains(t)).collect(),
+        then_verify: f.get("then_verify") == Some("1"),
         search,
     };
     let out = match door(st, DoorInput::SiteMoves(Box::new(site))) {
