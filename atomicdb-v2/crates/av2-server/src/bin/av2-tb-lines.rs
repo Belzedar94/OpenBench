@@ -8,7 +8,7 @@
 //!
 //! A line per position with White to move and a value of 9,000 to 9,500:
 //! key, id, men, what the best of its lines says, that line's plies and the
-//! men at its end.  `stands`: it closes as the rule is; `entry`: only with the
+//! men at its end, and the number of the stored showcase.  `stands`: it closes as the rule is; `entry`: only with the
 //! check at the tables' entry; `refused`: with neither; `against`: the tables
 //! say no win; `outside`: no line ends in the tables; `none`: no line.
 
@@ -100,7 +100,7 @@ fn main() {
                         *n.entry(word.into()).or_default() += 1;
                         let men = av2_chess::piece_count(&fen);
                         let key = av2_chess::key_of(&fen).to_hex();
-                        let _ = writeln!(out.lock().unwrap(), "{key} {id} {men} {word} {plies} {at_end}");
+                        let _ = writeln!(out.lock().unwrap(), "{key} {id} {men} {word} {plies} {at_end} {}", x.analysis.0);
                     }
                     done.fetch_add(1, Ordering::Relaxed);
                 }
