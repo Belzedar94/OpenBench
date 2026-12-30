@@ -101,6 +101,7 @@
       if (run !== r) { return; }
       r.phase = 'fail';
       r.why = error.message;
+      r.said = !!error.status;
     }
     draw();
   }
@@ -239,7 +240,8 @@
       }));
     } else {
       const why = el('span', r.phase === 'taken' ? 'A worker is searching it already'
-        : r.phase === 'back' ? 'Stopped. A worker will search it' : 'The engine did not finish', 'dim');
+        : r.phase === 'back' ? 'Stopped. A worker will search it'
+        : r.said ? 'Not searched: ' + r.why : 'The engine did not finish', 'dim');
       if (r.why) { why.title = r.why; }
       out.push(why);
       again();
