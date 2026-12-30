@@ -2,8 +2,7 @@
 
 // The browser's Alice Atomic rules against the vectors the server's rules
 // wrote (atomicdb/funquests/alice_atomic_vectors.json).  Run with
-// `node atomicdb/test_alice_atomic_rules.cjs`; the Python suite runs it too
-// when Node is installed (test_funquests_rules.py).
+// `node atomicdb/test_alice_atomic_rules.cjs`.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

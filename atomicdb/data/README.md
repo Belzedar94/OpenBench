@@ -1,9 +1,8 @@
 # Atomic opening catalogue
 
 `atomic_openings_v1.json` is a deterministic, static catalogue of factual
-Atomic opening name/position associations. It is deliberately not stored in a
-Django model: serving a name is a read-only position-key lookup and must not
-add load or migrations to AtomicDB.
+Atomic opening name/position associations. Serving a name is a read-only
+position-key lookup.
 
 The committed artifact contains:
 
@@ -27,28 +26,8 @@ label. Orthodox opening catalogues are not an authority: a name must be
 attested specifically for Atomic chess under
 [`docs/atomicdb-opening-authority.md`](../../docs/atomicdb-opening-authority.md).
 
-Build from audited source artifacts:
+The names people propose and vote for are not here: they live in the site's
+database.
 
-```powershell
-python Scripts\build_atomic_openings_catalog.py `
-  --eao <eao-openings.json> `
-  --modern <modern-confirmed-openings.json> `
-  --atomix <atomix-legacy-aliases.json> `
-  --check
-```
-
-Remove `--check` only when intentionally rebuilding the committed artifact.
-An unreviewed equal-precedence naming conflict fails the build; the three
-known equal-precedence historical conflicts have explicit primary-record overrides in
-`atomicdb.openings`, while all other names remain visible as aliases.
-
-Validate the committed catalogue by replaying every line under PyFFish Atomic
-rules and recalculating `atomicdb.logic.key_of()`:
-
-```powershell
-python manage.py validate_atomic_openings
-```
-
-Use `--no-deep` only for a fast structural/digest check. Runtime loading always
-checks schema, digest, audited baseline counts, position identities, aliases,
-and display precedence; it fails closed on drift.
+The program that built and checked this file (`atomicdb/openings.py`) left the
+repository on 30-Dec-2026; commit 9293d343 is the last one with it.

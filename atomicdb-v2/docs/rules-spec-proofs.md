@@ -1,5 +1,8 @@
 # AtomicDB v1 rules: proof numbers, mate proofs, tablebases, certificates, score bands
 
+> **v1's code left this branch on 30-Dec-2026.** The files under `atomicdb/`
+> named here are in the history: commit 9293d343 is the last one with them.
+
 Part of the v1 rules specification for the v2 port: see
 [`rules-spec.md`](rules-spec.md) for the conventions, the landing pipeline,
 the value rules, the determinism register and the port order, and

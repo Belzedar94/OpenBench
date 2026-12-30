@@ -27,15 +27,13 @@ on:
     paths:
       - ".github/workflows/atomicdb-v2-release.yml"
       - "atomicdb-v2/**"
-      - "atomicdb/management/commands/atomicdb_v2_replay.py"
-      - "atomicdb/test_v2_rollback_replay.py"
+      - "atomicdb/**"
   pull_request:
     branches: [atomicdb-v2]
     paths:
       - ".github/workflows/atomicdb-v2-release.yml"
       - "atomicdb-v2/**"
-      - "atomicdb/management/commands/atomicdb_v2_replay.py"
-      - "atomicdb/test_v2_rollback_replay.py"
+      - "atomicdb/**"
   workflow_dispatch:
 
 env:
@@ -212,78 +210,8 @@ jobs:
             systemd-analyze verify "$u" 2>&1 | grep -v -E "Failed to (resolve|load)|No such file|is not executable|Command .* is not executable|unit configures an IP firewall" || true
           done
 
-  rollback-replay:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - run: python manage.py migrate --noinput
-      - name: manage.py atomicdb_v2_replay (v1's side of the rollback)
-        run: python manage.py test atomicdb.test_v2_rollback_replay --noinput -v 2
-
-  # The cut-over import of the projection (docs/projection.md 7.1) end to
-  # end on v1's real schema: projection-import.sh bulk -> refresh -> delta ->
-  # install -> check against Django's migrations on Postgres 16.
-  projection-import:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: openbench_test
-          POSTGRES_USER: openbench
-          POSTGRES_PASSWORD: openbench
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U openbench -d openbench_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      OPENBENCH_POSTGRES_DB: openbench_test
-      OPENBENCH_POSTGRES_USER: openbench
-      OPENBENCH_POSTGRES_PASSWORD: openbench
-      OPENBENCH_POSTGRES_HOST: 127.0.0.1
-      OPENBENCH_POSTGRES_PORT: 5432
-      PGHOST: 127.0.0.1
-      PGPORT: 5432
-      PGUSER: openbench
-      PGPASSWORD: openbench
-      PGDATABASE: openbench_test
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - run: python manage.py migrate --noinput
-      - name: Toolchain
-        working-directory: atomicdb-v2
-        run: rustup show active-toolchain || rustup install
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            atomicdb-v2/target
-          key: av2-projection-${{ runner.os }}-${{ hashFiles('atomicdb-v2/Cargo.lock') }}
-          restore-keys: av2-projection-${{ runner.os }}-
-      - name: av2-projection
-        working-directory: atomicdb-v2
-        run: cargo build --locked -p av2-projection --bin av2-projection
-      - name: bulk, refresh, delta, install, check
-        run: AV2_PROJ_BIN=atomicdb-v2/target/debug/av2-projection bash atomicdb-v2/deploy/test/projection_import_check.sh
-
   package:
-    needs: [bins, site, ops-checks, rollback-replay, projection-import]
+    needs: [bins, site, ops-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

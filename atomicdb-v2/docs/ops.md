@@ -10,7 +10,7 @@ locally; nothing in this document has been applied to production.
 | Release build (CI) | `.github/workflows/atomicdb-v2-release.yml` |
 | systemd units (writer, site, backup, drill), env file, users, directories | `atomicdb-v2/deploy/{systemd,etc,sysusers,tmpfiles}/` |
 | nginx: upstreams, modes, proposed site file, test | `atomicdb-v2/deploy/nginx/` |
-| Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `rollback`) |
+| Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `publish-worker`) |
 | Operator's tools | `crates/av2-ops` (`rollback-export`, `restore-verify`, `explain`, `follow-cursor`, `inject`, `create`) |
 | Service listener: `/status`, `/explain`, `/admin/backup`, perf sink | `crates/av2-server` (`lib.rs`, `explain.rs`, `perf.rs`, `http.rs`) |
 | v1's side of the rollback | `atomicdb/management/commands/atomicdb_v2_replay.py`, test `atomicdb/test_v2_rollback_replay.py` |
@@ -27,7 +27,7 @@ bin/            static x86_64-unknown-linux-musl binaries (no interpreter, no NE
                 av2-projection (mimalloc, like av2-server)
 site/           the assembled site (av2-web assemble: v1's static files + v2's islands)
 deploy/         this directory's units, nginx files, env file and scripts
-sql/            the v1 export queries (projection-import.sh: projection_*.sql)
+sql/            the queries that exported v1's tables
 tests/golden/   normalize.json + v1-20261128/responses.jsonl.gz (av2-compat's live check)
 docs/ops.md     this file
 VERSION         commit and ref
@@ -230,6 +230,22 @@ Before the first start the store must exist: it is loaded from a restored
 backup (plan 8.1-8.3, `av2-load` and `av2-check`, never from the live
 database), then follows v1 (plan 7.4).
 
+### 4.1 The worker
+
+`Client/atomicdb_worker.py` is not part of the release archive. nginx serves
+it, with the engines and their manifests, from `/var/www/atomicdb-engines/`;
+people download it there and running workers update themselves from it.
+After the server release it needs is live, as root:
+
+```bash
+deploy/scripts/publish-worker.sh check   /root/atomicdb_worker.py   # old build -> new build
+deploy/scripts/publish-worker.sh publish /root/atomicdb_worker.py
+deploy/scripts/publish-worker.sh rollback                           # the file before it
+```
+
+A worker takes only a higher `ATOMICDB_WORKER_BUILD`: raise it with every
+change, or nobody gets the new file.
+
 ## 5. nginx
 
 Today every `/atomicdb/` request goes to gunicorn (`127.0.0.1:8000`)
@@ -425,7 +441,8 @@ has the original's digest).
 Done on 30-Nov-2026.  v1 is gone since 8-Dec-2026.  What brought its data over and compared the two
 (the follower, the shadow, the golden replays, the Python shim, the queue import
 and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
-the last one with it.
+the last one with it.  The way back to v1 (`rollback.sh`), the import of its tables
+and v1's own code followed on 30-Dec-2026; commit 9293d343 is the last one with them.
 
 ## 9. Observability
 
@@ -463,73 +480,8 @@ the last one with it.
 
 ## 10. Rollback
 
-Plan 8.6: v2's log holds every raw payload it accepted; switching nginx
-back and feeding those payloads into v1's `IngestJob` queue brings v1 up to
-date with its own code.
-
-```
-deploy/scripts/rollback.sh --record /var/lib/atomicdb-v2/cutover/latest.json            # checks
-deploy/scripts/rollback.sh --record /var/lib/atomicdb-v2/cutover/latest.json --execute  # [--inline]
-```
-
-1. nginx -> `maint-v2` (reads on v2, writes 503).
-2. v2 finishes its queue (`/status.queue_depth` 0) and stops.
-3. `av2-ops rollback-export --store $AV2_DB --after-seq <record v2_seq> --out
-   payloads.jsonl --others not-replayed.jsonl`: every `SearchLanded` after
-   the cut-over, in commit order, with the submit body, account, machine,
-   task, position key and FEN (from the graph), and the task's
-   `RequestQueued` fact when v2 created the task.
-4. v1's ingest units start.
-5. `manage.py atomicdb_v2_replay payloads.jsonl --v1-max-task-id <record
-   v1_marks.analysistask>`: per line, in one transaction, what
-   `views.api_submit` writes for the same form: the task claimed
-   (`COMPLETED`, machine, completion time = v2's receipt time, nodes,
-   elapsed, account, engine, net), the `IngestJob` with `api_submit`'s exact
-   payload (same parsing and clamps, imported constants), the machine's
-   `WorkerPing` counters. The ingest units apply the jobs in id order = v2's
-   order, with v1's code (`--inline` applies each one in the command).
-   - A task id up to the cut-over's max is v1's row, claimed. A larger id
-     is v2's: never looked up (v1's sequence reuses those numbers), a new
-     row is created of the kind its `RequestQueued` says (source, arm,
-     requester, route, budget, MultiPV), at the position's next generation.
-   - A position only v2 had appears in v1 when the job expanding its parent
-     is applied: the command waits for v1's queue to drain and looks again;
-     still missing, it is created from its FEN by
-     `ingest.get_or_create_position`.
-   - Idempotent: a state file records every line done; a `COMPLETED` v1 task
-     is a duplicate (as `api_submit` answers `dup`); a v2 task whose row
-     already exists (same position, account, machine, nodes, completion
-     time) is a duplicate. Rerunning the same command retries what failed.
-   - A form `api_submit` would have refused (malformed lines, bad `tb_wdl`)
-     is reported `malformed` and skipped.
-6. v1 drains; 7. nginx -> `v1`, checked; 8. v1's other units start,
-   `atomicdb-v2-web` stops; `rollback-<stamp>/rollback.json` sums it up.
-
-**Contract with v2's submit handler** (not written yet; phase 4): for the
-rollback to work, the `SearchLanded` fact must carry in `payload` the
-submit's form fields as a JSON object of strings (`task_id`, `lines`,
-`nodes`, `elapsed`, `machine`, `engine_sha`, `net_sha`, `tb_wdl`, `tb_dtz`,
-`searchmoves`), **without** `password` and `lease_token`, and fill
-`account` with the authenticated user and `received_unix_ms` with the
-receipt time. A payload whose `lines` is already a list is not handled
-(it would be v1's job format, not a form); the export of such a fact would
-be reported `malformed`.
-
-**What the rollback does not carry back** (counted in `export.json`, kept
-verbatim in `not-replayed.jsonl`): requests and queue actions made on v2
-(`request_queued` for tasks that never landed, `request_changed`), lease
-events, explorer clicks that created positions (`edges_added` with origin
-`click`), proofs v2 accepted from SOLVE submits, opaque facts (votes,
-names...). Leases held when v2 stops are lost as at any restart: the
-workers' submits for them get `stale-lease`/`not-leased` from v1 and the
-tasks are leased again. Searches and the closures they cause are the bulk
-of the work and are replayed; the rest is listed for the owner.
-
-**Searches on positions already closed** (EXP-2.7): the writer logs their
-`SearchLanded` fact too (nothing is written to the graph), so the rollback
-replays them; v1 applies such a job as it applies a submit on a closed
-position (task COMPLETED, job DONE, credit; test
-`test_a_search_on_an_already_closed_position_is_replayed`).
+A release goes back to the one before it: the `rollback.sh` that `install.sh`
+writes next to its backup (section 4). There is no way back to v1 (section 8).
 
 ## 11. Measured on the box
 
@@ -786,7 +738,3 @@ those merge points, and its hold-off of positions with an ingest in flight;
 all three answer READ COMMITTED races between v1's ingest writers.  The
 sweep's `--keys` mode (a person's request) and `recascade_proof` (PN-10.5,
 never on a timer in v1) are not wired.
-
-After the cut-over v1's own timers and cron line must stay off: `cutover.sh`
-stops the timers (`V1_OTHER_WRITERS`); the `recertify_mates` crontab line is
-root's and is not in that list.
