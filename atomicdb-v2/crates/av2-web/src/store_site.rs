@@ -339,15 +339,18 @@ const MATE_LINE_PLIES: usize = 80;
 /// plays the shortest win the tree has, the other side what lasts longest.
 /// Every step has fewer plies to mate than the one before, so it ends.  A
 /// position whose moves aren't stored goes on with the line that solved it.
-/// Empty without a mate length.
+/// Empty when nothing says how far the mate is.
 fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
     let (status, black_first) = (v.core(id).status(), v.core(id).black_to_move());
     let key = |fen: &str| Key::of_canonical_fen(&av2_chess::canonical_fen(fen)).to_hex();
     let (mut at, mut fen, mut out, mut es) = (id, v.fen(id).unwrap_or_default(), Vec::new(), Vec::new());
     while out.len() < MATE_LINE_PLIES && !fen.is_empty() {
         let c = v.core(at);
-        let Some(left) = c.mate().filter(|&m| m > 0 && !c.is_open()) else { break };
         let winner = (status == av2_model::Status::BlackWin) == (black_first ^ (out.len() % 2 == 1));
+        // A mate below that hasn't reached this position yet: the winner can
+        // play it, a loser without a length may have a longer reply.
+        let own = if winner { c.mate().or(Some(u16::MAX)) } else { c.mate() };
+        let Some(left) = own.filter(|&m| m > 0 && !c.is_open()) else { break };
         es.clear();
         v.children(at, &mut es);
         let kids = es.iter().filter_map(|e| {
@@ -2707,6 +2710,13 @@ pub(crate) mod tests {
         let after = site.mate_line(&nf3, "g1f3");
         assert_eq!((after.len(), after[0].num.as_str(), after[0].san.as_str()), (4, "1...", "b6"));
         assert_eq!(site.mate_line(&nf3, "")[0].url, format!("/atomicdb/explore/{}/", after[0].key));
+        // The mate below hasn't reached the start yet: the same line.
+        let mut b = s.batch();
+        let mut c = b.core(root);
+        c.mate_in = av2_model::record::NO_MATE;
+        b.put_core(root, c).unwrap();
+        s.commit(b, &[]).unwrap();
+        assert_eq!(site.mate_line(&site.root_key(), "").len(), 5);
         // Nothing to show on an open position or on one nobody knows.
         assert!(site.mate_line(&key_hex(&reader, kid(&k, "e2e3")), "").is_empty() && site.mate_line(&"0".repeat(64), "").is_empty());
         done((site, reader), s, dir);
