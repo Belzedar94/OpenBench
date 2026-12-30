@@ -847,7 +847,8 @@ fn start_maintenance(
             arg("--min-line-depth").as_deref(),
             std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref(),
         );
-        let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, ..Default::default() }));
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
+        let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, dir, ..Default::default() }));
         let metrics = Arc::new(m::JobMetrics::default());
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/own-mate-pass", Box::new(move |q: &str| m::own_mate::admin(&pass, &h, &s, &mm, q)));

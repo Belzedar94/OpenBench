@@ -19,6 +19,12 @@
 //!   INCONCLUSIVE proof closes nothing unless the run asks for it
 //!   (`inconclusive=1`, the trusted worker's gate).
 //!
+//! With `file=NAME` (jean, 30-Dec-2026) the proofs were made beforehand,
+//! beside the service, and the sender of each search looked up in the
+//! projection: the file lists the positions to close, with the line that was
+//! read.  Everything but the proof is checked again here, and a position
+//! whose line is another one by now is left alone.
+//!
 //! The candidates are found and proved on the job's thread; each closure is
 //! one [`MaintInput::OwnMate`], which the writer applies only if the position
 //! is still open with the same stored showcase and the rule is on, then
@@ -29,9 +35,11 @@ use super::{Ctx, JobMetrics, MaintInput, MaintOutput, hex_of};
 use av2_chess::mate::{PROOF_BUDGET_POSITIONS, Steps, Verdict, prove_forced_mate, verify_mate_pv};
 use av2_landing::apply::{PyNum, is_shallow};
 use av2_landing::showcase::Stored;
+use av2_model::key::Key;
 use av2_model::{BlobRef, Edge, GraphRead, Move, PosId, Status};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -49,7 +57,24 @@ pub struct OwnMateConfig {
     pub dry_run: bool,
     /// Stop after this many closures.
     pub limit: Option<u64>,
+    /// Where the lists are, and the one of this run ([`parse_list`]).
+    pub dir: PathBuf,
+    pub file: Option<String>,
 }
+
+/// A list of positions to close: `KEY LINE` on each line, the moves of the
+/// line from the position, joined by commas.
+pub fn parse_list(text: &str) -> Result<Vec<(Key, Vec<String>)>, String> {
+    let row = |(i, l): (usize, &str)| {
+        let (key, line) = l.split_once(' ').ok_or(format!("line {}: no moves", i + 1))?;
+        let key = Key::from_hex(key).map_err(|_| format!("line {}: not a key", i + 1))?;
+        Ok((key, line.split(',').map(str::to_string).collect()))
+    };
+    text.lines().enumerate().filter(|(_, l)| !l.is_empty()).map(row).collect()
+}
+
+/// The positions of a list per read.
+const LIST_READ: usize = 100;
 
 /// One position the rule would close, as read.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +220,25 @@ pub fn prove(c: &Candidate) -> Result<Option<Verdict>, String> {
     Ok(Some(p.verdict))
 }
 
+/// One closure through the writer: false when the row changed meanwhile.
+fn close(ctx: &Ctx, c: &Candidate) -> Result<bool, String> {
+    let input = MaintInput::OwnMate {
+        now: ctx.host.now_ms(),
+        pos: c.pos,
+        child: c.child,
+        line: c.line.clone(),
+        winner_white: c.winner_white,
+        analysis: c.analysis,
+    };
+    match ctx.submit(input)? {
+        MaintOutput::OwnMate(closed) => {
+            ctx.metrics.written.inc(u64::from(closed));
+            Ok(closed)
+        }
+        other => Err(format!("unexpected output {other:?}")),
+    }
+}
+
 pub struct OwnMatePass {
     pub cfg: OwnMateConfig,
     running: AtomicBool,
@@ -207,6 +251,48 @@ impl OwnMatePass {
 
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Relaxed)
+    }
+
+    /// Closes the positions of a list; the counts.
+    pub fn run_list(&self, ctx: &Ctx, cfg: &OwnMateConfig, rows: &[(Key, Vec<String>)]) -> Result<Value, String> {
+        let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+        let min = cfg.min_line_depth;
+        'all: for (n, part) in rows.chunks(LIST_READ).enumerate() {
+            if n > 0 && n % 100 == 0 {
+                eprintln!("av2-server: own_mate_pass: {}/{} of the list, {counts:?}", n * LIST_READ, rows.len());
+            }
+            let mut found: Vec<Result<Candidate, &'static str>> = Vec::new();
+            // A read may run again: it starts over.
+            ctx.host.read(&mut |g| {
+                let mut buf = Vec::new();
+                let mut one = |(key, line): &(Key, Vec<String>)| {
+                    let id = g.lookup(&key.fingerprint()).ok_or("unknown")?;
+                    let c = look(g, id, min, &mut buf).ok_or("not_open")?.map_err(Skip::word)?;
+                    if c.line == *line { Ok(c) } else { Err("another_line") }
+                };
+                found = part.iter().map(&mut one).collect();
+            });
+            for c in found {
+                if ctx.stopping() {
+                    return Err(format!("stopped, {counts:?}"));
+                }
+                let word = match c {
+                    Err(why) => why,
+                    Ok(_) if cfg.dry_run => "would_close",
+                    Ok(_) if cfg.limit.is_some_and(|l| counts.get("closed").copied().unwrap_or(0) >= l) => break 'all,
+                    Ok(c) => {
+                        if close(ctx, &c)? {
+                            "closed"
+                        } else {
+                            "changed_meanwhile"
+                        }
+                    }
+                };
+                *counts.entry(word).or_default() += 1;
+            }
+        }
+        ctx.metrics.checked.inc(rows.len() as u64);
+        Ok(json!({"dry_run": cfg.dry_run, "file": cfg.file, "listed": rows.len(), "lines": counts}))
     }
 
     /// One run with `cfg`: the counts (`report`) and, unless a dry run, the
@@ -256,22 +342,7 @@ impl OwnMatePass {
             if cfg.limit.is_some_and(|l| counts.get("closed").copied().unwrap_or(0) >= l) {
                 break;
             }
-            let input = MaintInput::OwnMate {
-                now: ctx.host.now_ms(),
-                pos: c.pos,
-                child: c.child,
-                line: c.line.clone(),
-                winner_white: c.winner_white,
-                analysis: c.analysis,
-            };
-            match ctx.submit(input)? {
-                MaintOutput::OwnMate(true) => {
-                    *counts.entry("closed").or_default() += 1;
-                    ctx.metrics.written.inc(1);
-                }
-                MaintOutput::OwnMate(false) => *counts.entry("changed_meanwhile").or_default() += 1,
-                other => return Err(format!("unexpected output {other:?}")),
-            }
+            *counts.entry(if close(ctx, &c)? { "closed" } else { "changed_meanwhile" }).or_default() += 1;
         }
         ctx.metrics.checked.inc(total as u64);
         Ok(json!({
@@ -293,9 +364,10 @@ fn value(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|kv| kv.strip_prefix(&format!("{name}=")).map(str::to_string))
 }
 
-/// `POST /admin/own-mate-pass[?dry_run=1][&inconclusive=1][&limit=N]`: start
-/// a run on its own thread (one at a time); its summary goes to the log and
-/// the job's metrics.  `?status=1`: the last run's summary.
+/// `POST /admin/own-mate-pass[?dry_run=1][&inconclusive=1][&limit=N]
+/// [&file=NAME]`: start a run on its own thread (one at a time); its summary
+/// goes to the log and the job's metrics.  `?status=1`: the last run's
+/// summary.
 pub fn admin(
     job: &Arc<OwnMatePass>,
     host: &Arc<dyn super::Host>,
@@ -310,41 +382,52 @@ pub fn admin(
     cfg.dry_run = flag(query, "dry_run") || flag(query, "dry");
     cfg.inconclusive = flag(query, "inconclusive");
     cfg.limit = value(query, "limit").and_then(|v| v.parse().ok());
+    cfg.file = value(query, "file");
+    let mut rows = Vec::new();
+    if let Some(name) = &cfg.file {
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err((400, "file must be a plain name inside the ladder-backfill directory".into()));
+        }
+        let path = cfg.dir.join(name);
+        let text = std::fs::read_to_string(&path).map_err(|e| (404, format!("{}: {e}", path.display())))?;
+        rows = parse_list(&text).map_err(|e| (400, e))?;
+    }
     if job.running.swap(true, Ordering::SeqCst) {
         return Err((409, "an own-mate pass is running".into()));
     }
     let (j, host, stop, m) = (job.clone(), host.clone(), stop.clone(), metrics.clone());
     let started = cfg.clone();
-    let spawned = std::thread::Builder::new()
-        .name("av2-maint-own-mate".into())
-        .spawn(move || {
-            m.running.store(true, Ordering::Relaxed);
-            m.last_start_ms.store(host.now_ms().max(0) as u64, Ordering::Relaxed);
-            let t = Instant::now();
-            eprintln!("av2-server: maintenance own_mate_pass: started ({cfg:?})");
-            let r = j.run(&Ctx { host: &*host, stop: &stop, metrics: &m }, &cfg);
-            m.last_seconds_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-            m.running.store(false, Ordering::Relaxed);
-            m.runs.inc(1);
-            match r {
-                Ok(v) => {
-                    let s = v.to_string();
-                    eprintln!("av2-server: maintenance own_mate_pass: {s}");
-                    *m.last_summary.lock().unwrap() = s;
-                }
-                Err(e) => {
-                    eprintln!("av2-server: maintenance own_mate_pass failed: {e}");
-                    m.failures.inc(1);
-                    *m.last_summary.lock().unwrap() = format!("failed: {e}");
-                }
+    let spawned = std::thread::Builder::new().name("av2-maint-own-mate".into()).spawn(move || {
+        m.running.store(true, Ordering::Relaxed);
+        m.last_start_ms.store(host.now_ms().max(0) as u64, Ordering::Relaxed);
+        let t = Instant::now();
+        eprintln!("av2-server: maintenance own_mate_pass: started ({cfg:?})");
+        let ctx = Ctx { host: &*host, stop: &stop, metrics: &m };
+        let r = if cfg.file.is_some() { j.run_list(&ctx, &cfg, &rows) } else { j.run(&ctx, &cfg) };
+        m.last_seconds_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        m.running.store(false, Ordering::Relaxed);
+        m.runs.inc(1);
+        match r {
+            Ok(v) => {
+                let s = v.to_string();
+                eprintln!("av2-server: maintenance own_mate_pass: {s}");
+                *m.last_summary.lock().unwrap() = s;
             }
-            j.running.store(false, Ordering::SeqCst);
-        });
+            Err(e) => {
+                eprintln!("av2-server: maintenance own_mate_pass failed: {e}");
+                m.failures.inc(1);
+                *m.last_summary.lock().unwrap() = format!("failed: {e}");
+            }
+        }
+        j.running.store(false, Ordering::SeqCst);
+    });
     if let Err(e) = spawned {
         job.running.store(false, Ordering::SeqCst);
         return Err((500, format!("could not start the run: {e}")));
     }
-    Ok(json!({"started": true, "job": "own_mate_pass", "dry_run": started.dry_run, "inconclusive": started.inconclusive, "limit": started.limit}))
+    Ok(
+        json!({"started": true, "job": "own_mate_pass", "dry_run": started.dry_run, "inconclusive": started.inconclusive, "limit": started.limit, "file": started.file}),
+    )
 }
 
 /// The run's last summary.
