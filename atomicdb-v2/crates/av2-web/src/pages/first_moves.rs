@@ -13,12 +13,14 @@ const H: f64 = 340.0;
 /// A verdict: no eval to draw a scale from.
 const VERDICT: i32 = 10_000;
 
-/// The days of a line; one that did not change is flat.
+/// The days of a line, today's with the value of now; a move that did not
+/// change is flat.
 fn days(r: &RootRow) -> Vec<(u32, i32)> {
-    match (r.days.len(), r.value) {
-        (0 | 1, Some(v)) => vec![(GRAPH_DAYS, v)],
-        _ => r.days.iter().map(|&(ago, v)| (ago.min(GRAPH_DAYS), v)).collect(),
+    let mut days: Vec<(u32, i32)> = r.days.iter().filter(|d| d.0 > 0).map(|&(ago, v)| (ago.min(GRAPH_DAYS), v)).collect();
+    if let Some(v) = r.value {
+        days.push((if days.is_empty() { GRAPH_DAYS } else { 0 }, v));
     }
+    days
 }
 
 /// The lowest and the highest value drawn, with some room.
@@ -35,8 +37,10 @@ fn ticks(lo: i32, hi: i32) -> Vec<i32> {
     (lo.div_euclid(step) + 1..=hi.div_euclid(step)).map(|i| i * step).collect()
 }
 
+/// Where a day starts, 0 to 1; today has a day's width too.
 fn left(ago: f64) -> f64 {
-    1.0 - ago.clamp(0.0, f64::from(GRAPH_DAYS)) / f64::from(GRAPH_DAYS)
+    let days = f64::from(GRAPH_DAYS);
+    (days - ago.clamp(0.0, days)) / (days + 1.0)
 }
 
 fn top((lo, hi): (i32, i32), v: i32) -> f64 {
@@ -215,13 +219,13 @@ mod tests {
         // The scale is -10 to +10 pawns with a twentieth more on each side.
         assert!(html.contains("data-lo=\"-1100\" data-hi=\"1100\""), "{html}");
         assert_eq!(html.matches("class=\"mv\"").count(), 3);
-        assert!(html.contains("d=\"M0 30.9H900V15.5H1000\" class=\"mv-start\""), "{html}");
-        assert!(html.contains("data-name=\"1. Nf3\" data-days=\"30:900,3:1000\""), "{html}");
+        assert!(html.contains("d=\"M0 30.9H871V15.5H967.7V15.5H1000\" class=\"mv-start\""), "{html}");
+        assert!(html.contains("data-name=\"1. Nf3\" data-days=\"30:900,3:1000,0:1000\""), "{html}");
         assert!(html.contains("data-name=\"1. c4\" data-days=\"30:-1000\""), "a flat line: {html}");
         assert!(html.contains("1. Nf3</a><span class=\"moves-replies\"><a href=\"/atomicdb/explore/1...f6/?play=g1f3,f7f6\" title=\"1... f6\">f6 +10.00</a>"), "{html}");
         assert_eq!((html.matches("<tr data-mv").count(), html.matches(">Move<").count()), (3, 2));
         // Three days ago, on the side with more room; the other is too old.
-        assert!(html.contains("style=\"right:10%;\">new net<") && !html.contains("old"), "{html}");
+        assert!(html.contains("style=\"right:12.9%;\">new net<") && !html.contains("old"), "{html}");
         assert!(html.contains(">+10<") && html.contains(">0<") && html.contains(">\u{2212}10<"), "{html}");
     }
 

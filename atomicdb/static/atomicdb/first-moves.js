@@ -22,7 +22,8 @@
     line.days.forEach(function (d) { if (d[0] >= ago) v = d[1]; });
     return v;
   }
-  function left(ago) { return 100 * (1 - Math.min(ago, DAYS) / DAYS); }
+  // The middle of a day; the oldest one is at the left edge.
+  function left(ago) { return 100 * (DAYS - Math.min(ago, DAYS) + 0.5) / (DAYS + 1); }
   function top(v) { return 100 * (HI - Math.max(LO, Math.min(HI, v))) / (HI - LO); }
   function pawns(v) { return (v > 0 ? "+" : v < 0 ? "\u2212" : "") + (Math.abs(v) / 100).toFixed(2); }
   function put(el, ago, v) { el.style.left = left(ago) + "%"; el.style.top = top(v) + "%"; el.hidden = false; }
@@ -58,7 +59,8 @@
   }
   function near(e) {
     var box = svg.getBoundingClientRect();
-    var ago = Math.max(0, Math.min(DAYS, Math.round(DAYS * (1 - (e.clientX - box.left) / box.width))));
+    var day = Math.floor((DAYS + 1) * (e.clientX - box.left) / box.width);
+    var ago = DAYS - Math.max(0, Math.min(DAYS, day));
     var y = 100 * (e.clientY - box.top) / box.height, found = null, least = 1e9;
     lines.forEach(function (l) {
       var v = at(l, ago);
