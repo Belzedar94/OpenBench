@@ -147,7 +147,16 @@ pub fn lease(st: &ApiState, req: &Req) -> Resp {
         Err(r) => return r,
     };
     match next_tasks(st, &f, &user) {
-        Ok(tasks) => Resp::json(200, &obj(vec![("tasks", Json::Arr(tasks))])),
+        Ok(tasks) => {
+            // Else a browser's worker would wait for a position that never
+            // comes; the others hear it at their next heartbeat.
+            let stop = tasks.is_empty() && told_to_stop(st, &f, &user);
+            let mut out = vec![("tasks", Json::Arr(tasks))];
+            if stop {
+                out.push(("stop", Json::Bool(true)));
+            }
+            Resp::json(200, &obj(out))
+        }
         Err(r) => r,
     }
 }

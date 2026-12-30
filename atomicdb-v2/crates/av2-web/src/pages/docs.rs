@@ -3,6 +3,7 @@
 //! print filled in here; the layout (side nav, pager) is v1's `_layout.html`.
 
 use super::Page;
+use crate::pages::explore::InBrowser;
 use crate::pages::shell::{Meta, esc};
 
 /// v1 `views.DOCS_PAGES`.
@@ -49,13 +50,16 @@ fn body(slug: &str, plain: bool) -> Option<&'static str> {
 /// The page without the parts about the rule that is not in use: lines between
 /// `<!--stored-->` and `<!--/stored-->` go with the evals of the database,
 /// lines between `<!--plain-->` and `<!--/plain-->` with the plain minimax.
-fn keep_rule(doc: &str, plain: bool) -> String {
+/// Those between `<!--browser-->` and `<!--/browser-->` stand only where the
+/// site has the engine's browser build.
+fn keep_rule(doc: &str, plain: bool, browser: bool) -> String {
     let (mut out, mut show) = (String::with_capacity(doc.len()), true);
     for line in doc.split_inclusive('\n') {
         match line.trim() {
             "<!--stored-->" => show = !plain,
             "<!--plain-->" => show = plain,
-            "<!--/stored-->" | "<!--/plain-->" => show = true,
+            "<!--browser-->" => show = browser,
+            "<!--/stored-->" | "<!--/plain-->" | "<!--/browser-->" => show = true,
             _ if show => out.push_str(line),
             _ => {}
         }
@@ -76,11 +80,14 @@ fn small_first_line(men: Option<(u32, u32)>) -> String {
 /// The docs page `slug` (`""` for the overview), or `None`.  `plain`: the
 /// site shows the evals of the plain minimax, so the guide explains those.
 /// `small_first`: the numbers of pieces whose first search is a small one.
-pub fn render(slug: &str, static_v: &str, plain: bool, small_first: Option<(u32, u32)>) -> Option<Page> {
+/// `engine`: the build that the worker in the browser runs.
+pub fn render(slug: &str, static_v: &str, plain: bool, small_first: Option<(u32, u32)>, engine: Option<&InBrowser>) -> Option<Page> {
     let raw = body(slug, plain)?;
     let (first, rest) = raw.split_once('\n').unwrap_or(("", raw));
     let title = first.trim().trim_start_matches("<!-- title:").trim_end_matches("-->").trim().to_string();
-    let doc = keep_rule(rest, plain)
+    let doc = keep_rule(rest, plain, engine.is_some())
+        .replace("__ENGINE_BASE__", &engine.map_or(String::new(), |e| esc(&e.base)))
+        .replace("__ENGINE_MB__", &engine.map_or(String::new(), |e| e.megabytes.to_string()))
         .replace("__SMALL_FIRST__\n", &small_first_line(small_first))
         .replace("__SMALL_SIZE__", if small_first.is_some() { "8M, " } else { "" })
         .replace("__SUBTREE_CAP__", &SUBTREE_CAP.to_string())
@@ -123,7 +130,8 @@ pub fn render(slug: &str, static_v: &str, plain: bool, small_first: Option<(u32,
             "<script>\n(function () {{\n  var pages = [{slugs}];\n  var hash = window.location.hash.slice(1);\n  if (hash && pages.indexOf(hash) !== -1) {{\n    window.location.replace(\"/atomicdb/docs/\" + hash + \"/\");\n  }}\n}}());\n</script>\n"
         );
     }
-    Some(Page { meta, main_class: "", body: nav, scripts: vec![] })
+    let scripts = if slug == "contributing" && engine.is_some() { vec!["search-here.js", "browser-worker.js"] } else { vec![] };
+    Some(Page { meta, main_class: "", body: nav, scripts })
 }
 
 #[cfg(test)]
@@ -132,9 +140,15 @@ mod tests {
 
     #[test]
     fn every_page_renders_without_placeholders() {
+        let web = InBrowser { base: "/atomicdb/engines/engine-web/1/".into(), megabytes: 98 };
         for slug in std::iter::once("").chain(PAGES.iter().map(|(s, _)| *s)) {
             for plain in [false, true] {
-                let p = render(slug, "?v=x", plain, plain.then_some((2, 12))).unwrap();
+                let p = render(slug, "?v=x", plain, plain.then_some((2, 12)), plain.then_some(&web)).unwrap();
+                assert_eq!(p.scripts.contains(&"browser-worker.js"), plain && slug == "contributing", "{slug}");
+                assert_eq!(
+                    p.body.contains("data-engine=\"/atomicdb/engines/engine-web/1/\" data-emb=\"98\""),
+                    plain && slug == "contributing"
+                );
                 assert!(!p.body.contains("__"), "{slug}: placeholder left");
                 assert!(!p.meta.title.is_empty());
                 assert!(!p.body.contains("<!--"), "{slug}: a mark left");
@@ -144,9 +158,9 @@ mod tests {
                 }
             }
         }
-        assert!(render("nope", "", false, None).is_none());
+        assert!(render("nope", "", false, None, None).is_none());
         // Each rule explains its own marks only.
-        let has = |slug: &str, plain: bool, text: &str| render(slug, "", plain, None).unwrap().body.contains(text);
+        let has = |slug: &str, plain: bool, text: &str| render(slug, "", plain, None, None).unwrap().body.contains(text);
         for (slug, stored, plain) in [
             ("reading", "Muted, italic numbers (floors)", "It counts like any other eval"),
             ("api", "should skip those rows", "always <code>false</code>"),
@@ -156,14 +170,14 @@ mod tests {
         }
         // The explorer's "Why?" goes to this section in both.
         for plain in [false, true] {
-            assert!(render("backing", "", plain, None).unwrap().body.contains("id=\"held\""));
+            assert!(render("backing", "", plain, None, None).unwrap().body.contains("id=\"held\""));
         }
-        assert!(render("queue", "?v=x", false, None).unwrap().body.contains("queue-page.webp?v=x"));
+        assert!(render("queue", "?v=x", false, None, None).unwrap().body.contains("queue-page.webp?v=x"));
     }
 
     #[test]
     fn a_small_first_search_is_said() {
-        let has = |slug: &str, men, text: &str| render(slug, "", false, men).unwrap().body.contains(text);
+        let has = |slug: &str, men, text: &str| render(slug, "", false, men, None).unwrap().body.contains(text);
         for slug in ["queue", "method"] {
             assert!(!has(slug, None, "quick one"), "{slug}");
             assert!(has(slug, Some((2, 12)), "with 12 pieces or fewer is a quick one, of 8M nodes"), "{slug}");

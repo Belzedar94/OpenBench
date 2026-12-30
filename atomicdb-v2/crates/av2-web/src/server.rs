@@ -1139,14 +1139,18 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 /// `docs/` and `docs/<slug>/`: static per deploy (version 0).
 async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals(), s.site.small_first()) {
+        let engine = pages::explore::search_here();
+        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals(), s.site.small_first(), engine) {
             Some(p) => (p, StatusCode::OK),
             None => (pages::missing(None), StatusCode::NOT_FOUND),
         }
     }
     let slug = slug.map(|Path(p)| p).unwrap_or_default();
+    // "Run a worker" in the browser: the engine's threads need it.
+    let threads = slug == "contributing" && pages::explore::search_here().is_some();
     let route = Route { kind: PageKind::Static, render, output: Output::Html, policy: Policy::Fresh };
-    serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]))
+    let page = serve(&s, &h, &uri, route, req(&uri, HashMap::new(), vec![slug]));
+    if threads { isolated(page) } else { page }
 }
 
 async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {

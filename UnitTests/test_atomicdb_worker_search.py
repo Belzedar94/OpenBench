@@ -117,6 +117,13 @@ class GoCommandTests(unittest.TestCase):
 
         self.assertEqual(engine.p.sent()[-1], 'go nodes 1000')
 
+    def test_the_line_says_how_large_the_hash_table_is(self):
+        engine = _engine('readyok\n' + _info(1, 1, ('cp', 12), 100, 'e2e4')
+                         + 'bestmove e2e4\n')
+        engine.hash_mb = 512
+        self.assertIn(' hashfull 1 hash 512MB tbhits 0 ',
+                      engine.analyse(START_FEN, 100, 1)[0]['raw'])
+
     def test_an_engine_that_dies_while_clearing_raises(self):
         engine = _engine('')          # no readyok: the process is gone
 

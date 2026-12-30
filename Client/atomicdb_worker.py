@@ -1648,6 +1648,7 @@ _INFO_PV = re.compile(
     r'(.*?) pv (.+)')
 _INFO_BOUND = re.compile(r'\b(?:lower|upper)bound\b')
 _INFO_NODES = re.compile(r' nodes (\d+)')
+_INFO_HASHFULL = re.compile(r' hashfull \d+')
 
 # The trail of a search: the eval and the best move it had at 8M nodes and at
 # every doubling below its budget, sent with the result (``trail``).  It says
@@ -1816,6 +1817,7 @@ class Engine:
     _budget = 0
     _last_fen = None
     trail = ()
+    hash_mb = 0
 
     def __init__(self, path, threads=1, hash_mb=256, syzygy=''):
         # Every write to the engine goes through this lock: the heartbeat
@@ -1824,6 +1826,7 @@ class Engine:
         self._io_lock = threading.RLock()
         self._stop_requested = False
         self._searching = False
+        self.hash_mb = hash_mb
         self.p = subprocess.Popen([path], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, bufsize=1,
                                   **_engine_process_options())
@@ -2041,6 +2044,13 @@ class Engine:
             self.last_nodes, self.trail, self._budget = kept
         return seen + [None] * (len(fens) - len(seen))
 
+    def _raw(self, line):
+        """The engine's line as the site keeps it: behind how full the hash
+        table is stands its size (Eclipsia, 30-Dec-2026)."""
+        if not self.hash_mb:
+            return line
+        return _INFO_HASHFULL.sub(rf'\g<0> hash {self.hash_mb}MB', line, count=1)
+
     def _read_search(self, stm_white, progress):
         """Read one ``go`` up to its ``bestmove`` (see ``analyse``)."""
         snapshots = []
@@ -2073,7 +2083,7 @@ class Engine:
                 pv = m.group(6).split()
                 entry = {'move': pv[0], 'pv': pv,
                          'eval_cp': None, 'mate': None,
-                         'raw': line.strip(),
+                         'raw': self._raw(line.strip()),
                          '_depth': depth, '_multipv': idx,
                          '_bound': bool(_INFO_BOUND.search(m.group(5)))}
                 if kind == 'cp':
