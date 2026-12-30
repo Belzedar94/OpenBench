@@ -675,7 +675,7 @@ fn a_lease_can_bring_a_win_to_prove() {
     let said = |w: av2_view::json::Json, word: &str| w.get(word).unwrap().as_str().unwrap().to_string();
     let next = || again.take(&reader, "token", 1, false).map(|w| said(w, "fen"));
     // A browser that asks again at once gets the same one, and who wins.
-    let browse = |now: i64| again.browse(&reader, "ana", now).map(|w| said(w, "attacker"));
+    let browse = |now: i64| again.browse(&reader, "ana", "", now).map(|w| said(w, "attacker"));
     assert_eq!((browse(10_000), browse(14_999), browse(15_000)), (Some("black".into()), Some("black".into()), None));
     assert_eq!(next(), None);
     std::fs::write(dir.join("list.txt"), key(&fens[0])).unwrap();

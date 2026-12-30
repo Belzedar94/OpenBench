@@ -143,10 +143,11 @@
   async function onwards(b) {
     const base = b.dataset.base, click = ++clicks;
     const mine = chain = {tried: 0, proved: 0, why: ''};
+    let after = '', unsaved = false;
     ended = null;
     draw();
     while (chain === mine) {
-      const win = await patient('prove-next', () => new URLSearchParams(), () => chain === mine);
+      const win = await patient('prove-next', () => new URLSearchParams({after: after}), () => chain === mine);
       if (chain !== mine) { break; }
       if (!win.fen) {
         mine.over = !win.reason;
@@ -156,14 +157,18 @@
       const r = await prove(base, {
         key: win.key, fen: win.fen, white: win.attacker !== 'black', signed: true,
         url: '/atomicdb/explore/' + win.key + '/', seconds: win.seconds, chain: mine});
+      after = win.key;
       if (r.phase === 'saved') { mine.proved += 1; }
       if (r.phase === 'saved' || (r.phase === 'none' && !r.stopped)) { mine.tried += 1; continue; }
       mine.why = r.phase === 'fail' ? 'provari ended with an error' : r.why || '';
+      unsaved = r.phase === 'won';
       break;
     }
     if (click !== clicks) { return; }
     chain = null;
-    if (mine.tried || mine.why) { ended = mine; }
+    // A proof that did not reach the site stays on the line, to save it again
+    // or to download it.
+    if (!unsaved && (mine.tried || mine.why)) { ended = mine; }
     draw();
   }
 
