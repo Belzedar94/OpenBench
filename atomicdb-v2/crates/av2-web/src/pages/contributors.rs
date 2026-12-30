@@ -185,12 +185,7 @@ pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, use
             }}
         }
     });
-    Page {
-        meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), suggestions_link: true, ..Default::default() },
-        main_class: "",
-        body,
-        scripts: vec![],
-    }
+    Page { meta: Meta { title: "Contributors \u{b7} AtomicDB".into(), ..Default::default() }, main_class: "", body, scripts: vec![] }
 }
 
 #[cfg(test)]

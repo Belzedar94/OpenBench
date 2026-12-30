@@ -1373,7 +1373,6 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     };
     Page {
         meta: Meta {
-            suggestions_link: true,
             title,
             description: Some(description),
             canonical: Some(format!("/atomicdb/explore/{}/", p.key)),

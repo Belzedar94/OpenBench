@@ -2227,6 +2227,13 @@ mod tests {
         ] {
             assert!(html.contains(needle), "settings: {needle}");
         }
+        // The moderators' link stands on every page (math_god, 30-Dec-2026).
+        for page in ["", "queue/", "docs/", "docs/queue/", "fun/", "roots/", "endgames/", "new/", "map/", "milestones/"] {
+            for (who, seen) in [("sessionid=mod", true), ("sessionid=plain", false)] {
+                let html = text(get(&app, &format!("/atomicdb/{page}"), &[("cookie", who)]).await).await;
+                assert_eq!(html.contains("href=\"/atomicdb/suggestions/\""), seen, "{page} {who}");
+            }
+        }
         // Moderation: approvers only.
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[]).await.headers()[header::LOCATION], "/login/");
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[("cookie", "sessionid=plain")]).await.headers()[header::LOCATION], "/index/");

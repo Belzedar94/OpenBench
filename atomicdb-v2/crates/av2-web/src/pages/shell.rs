@@ -40,10 +40,6 @@ pub struct Meta {
     pub extra_scripts: String,
     /// The page has islands: load the WASM bundle.
     pub islands: bool,
-    /// The nav carries the approvers' "Suggestions (N)" link (v1: the views
-    /// that merge `_suggestions_badge`): home, explorer, contributors,
-    /// clubs, milestones.
-    pub suggestions_link: bool,
 }
 
 /// Where the approvers' moderation link goes in the shared head: replaced
@@ -1010,13 +1006,10 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
     }
     head.push_str("</head>\n<body>\n");
     head.push_str(&HEADER_START.replace("{{newest}}", &super::whats_new::newest()));
-    // v1 base.html: the moderation link's line, filled per visitor
-    // (`Rendered::with_identity`) on the pages whose view passes
-    // `_suggestions_badge`.
+    // The moderation link's line, filled per visitor
+    // (`Rendered::with_identity`), on every page (math_god, 30-Dec-2026).
     head.push_str("    ");
-    if meta.suggestions_link {
-        head.push_str(SUGGESTIONS_MARK);
-    }
+    head.push_str(SUGGESTIONS_MARK);
     head.push('\n');
     head.push_str(HEADER_NAV_REST);
     let mut tail = String::with_capacity(main_html.len() + 8 * 1024);
@@ -1069,7 +1062,7 @@ mod tests {
 
     #[test]
     fn suggestions_link_per_visitor() {
-        let meta = Meta { title: "T".into(), suggestions_link: true, ..Default::default() };
+        let meta = Meta { title: "T".into(), ..Default::default() };
         let r = document(&meta, &Assets::default(), "", "");
         let anon = r.with_identity(&Identity::anonymous("/atomicdb/"));
         assert!(!anon.contains("Suggestions") && !anon.contains(SUGGESTIONS_MARK));
@@ -1084,9 +1077,6 @@ mod tests {
         );
         let none_waiting = Identity { suggestions_pending: Some(0), ..Identity::anonymous("/atomicdb/") };
         assert!(r.with_identity(&none_waiting).contains(">Suggestions</a>"));
-        // A page without the link never shows it.
-        let plain = document(&Meta { title: "T".into(), ..Default::default() }, &Assets::default(), "", "");
-        assert!(!plain.with_identity(&approver).contains("Suggestions"));
     }
 
     #[test]
