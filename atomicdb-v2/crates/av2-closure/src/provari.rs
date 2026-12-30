@@ -30,6 +30,12 @@ use av2_rules::conv::{closure_is_independent, mate_moves_to_plies};
 use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::{Value, json};
 
+/// The account of the operator's own proof files (`/admin/proof-file`).
+pub const OPERATOR: &str = "AtomicDB";
+/// `source` in the events of its proofs: they come by the ten thousand, and
+/// the page of everybody's uploads leaves them out.
+pub const OPERATOR_SOURCE: &str = "operator";
+
 /// One accepted proof as the writer receives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProvariProof<'a> {
@@ -74,6 +80,9 @@ fn payload(key: String, p: &ProvariProof, extra: Vec<(&str, Value)>) -> Value {
     m.insert("attacker".into(), json!(winner_word(r.attacker_white)));
     for (k, v) in provenance(p) {
         m.insert(k, v);
+    }
+    if p.account == OPERATOR {
+        m.insert("source".into(), json!(OPERATOR_SOURCE));
     }
     m.insert("won_positions".into(), json!(r.won_positions));
     m.insert("highest_counter".into(), r.highest_counter.map(Value::from).unwrap_or(Value::Null));

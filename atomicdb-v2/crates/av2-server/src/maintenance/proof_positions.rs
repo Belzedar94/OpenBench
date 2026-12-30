@@ -21,7 +21,7 @@
 //! walks that started and never ended (the server went down in them).  What fails for another reason
 //! (no tables, a writer that says no) is tried again after a restart.
 
-use super::{Ctx, MaintInput, MaintOutput, read};
+use super::{Ctx, EventLog, LoggedEvent, MaintInput, MaintOutput, read};
 use av2_closure::proof_rows::{ProofRow, RowsOut};
 use av2_expand::NewPosition;
 use av2_model::{BlobRef, Key, Move, PosId, Status};
@@ -178,8 +178,52 @@ fn blob_of(payload: &Value) -> Option<u64> {
     payload.get("proof_blob").and_then(Value::as_u64)
 }
 
+/// What the log says so far: each run reads only the events after the last
+/// one it saw, for the proofs come by the ten thousand.
+#[derive(Default)]
+struct Book {
+    /// The last event read of each kind.
+    seen: HashMap<&'static str, i64>,
+    /// Proofs with a receipt.
+    done: HashSet<u64>,
+    /// Accepted proofs, each once.
+    listed: HashSet<u64>,
+    /// Those without a receipt yet, oldest first.
+    waiting: Vec<(u64, LoggedEvent)>,
+    /// Walks that started and did not end.
+    started: HashMap<u64, i64>,
+}
+
+impl Book {
+    fn new_events(&mut self, log: &dyn EventLog, kind: &'static str, now: i64) -> Result<Vec<LoggedEvent>, String> {
+        let events = log.since(kind, self.seen.get(kind).copied(), 0, now)?;
+        if let Some(e) = events.last() {
+            self.seen.insert(kind, e.id);
+        }
+        Ok(events)
+    }
+
+    fn update(&mut self, log: &dyn EventLog, now: i64) -> Result<(), String> {
+        let receipts = self.new_events(log, EVENT, now)?;
+        let ours = receipts.iter().filter(|e| e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1));
+        self.done.extend(ours.filter_map(|e| blob_of(&e.payload)));
+        for e in self.new_events(log, "PROVARI_ACCEPTED", now)? {
+            if let Some(b) = blob_of(&e.payload).filter(|b| self.listed.insert(*b)) {
+                self.waiting.push((b, e));
+            }
+        }
+        self.waiting.retain(|(b, _)| !self.done.contains(b));
+        for e in self.new_events(log, STARTED, now)? {
+            let ended = e.payload.get("ended").and_then(Value::as_bool).unwrap_or(false);
+            *self.started.entry(blob_of(&e.payload).unwrap_or(0)).or_default() += if ended { -1 } else { 1 };
+        }
+        Ok(())
+    }
+}
+
 pub struct ProofPositions {
     pub cfg: Config,
+    book: std::sync::Mutex<Book>,
     /// Proofs that failed since the start of the server.
     failed: std::sync::Mutex<HashSet<u64>>,
     tables: Option<av2_tb::Tablebases>,
@@ -187,35 +231,20 @@ pub struct ProofPositions {
 
 impl ProofPositions {
     pub fn new(cfg: Config, tables: Option<av2_tb::Tablebases>) -> ProofPositions {
-        ProofPositions { cfg, failed: Default::default(), tables: tables.filter(|t| t.is_open()) }
+        ProofPositions { cfg, book: Default::default(), failed: Default::default(), tables: tables.filter(|t| t.is_open()) }
     }
 
     /// Write every accepted proof that has no receipt.
     pub fn run(&self, ctx: &Ctx) -> Result<String, String> {
         let Some(log) = ctx.host.log() else { return Ok("no event log".into()) };
-        let now = ctx.host.now_ms();
-        let mut done: HashSet<u64> = log
-            .since(EVENT, None, 0, now)?
-            .iter()
-            .filter(|e| e.payload.get(LIST.0).and_then(Value::as_i64) == Some(LIST.1))
-            .filter_map(|e| blob_of(&e.payload))
-            .collect();
-        let waiting: Vec<_> = log
-            .since("PROVARI_ACCEPTED", None, 0, now)?
-            .into_iter()
-            .filter_map(|e| blob_of(&e.payload).filter(|b| done.insert(*b)).map(|b| (b, e)))
-            .collect();
-        if waiting.is_empty() {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        book.update(log, ctx.host.now_ms())?;
+        if book.waiting.is_empty() {
             return Ok("0 proofs written".into());
         }
-        // Walks that started and did not end.
-        let mut started: HashMap<u64, i64> = HashMap::new();
-        for e in log.since(STARTED, None, 0, now)? {
-            let ended = e.payload.get("ended").and_then(Value::as_bool).unwrap_or(false);
-            *started.entry(blob_of(&e.payload).unwrap_or(0)).or_default() += if ended { -1 } else { 1 };
-        }
+        let started = &book.started;
         let (mut last, mut written) = (String::new(), 0);
-        for (blob, e) in &waiting {
+        for (blob, e) in &book.waiting {
             if ctx.stopping() {
                 return Err("stopping".into());
             }
