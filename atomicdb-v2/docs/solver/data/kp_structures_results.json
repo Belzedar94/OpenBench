@@ -1,0 +1,1842 @@
+{
+ "seed": 20261201,
+ "configs": 9960,
+ "errors": 0,
+ "secs": 1214,
+ "population": {
+  "2v1": {
+   "no-shared": 41328,
+   "ram": 1840,
+   "opposed": 3520,
+   "passed-by": 5200
+  },
+  "3v1_share_of_uniform_draws": {
+   "no-shared": 0.708,
+   "ram": 0.05,
+   "opposed": 0.0973,
+   "passed-by": 0.1446
+  }
+ },
+ "table": [
+  {
+   "material": "2v1",
+   "class": "ANY",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 6960,
+   "king_independent_pct": 67.8,
+   "placements_disagreeing_pct": 5.81,
+   "white_wdl_pct": [
+    82.0,
+    14.0,
+    4.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 19.4,
+    "bk_in_front_of_wp": 12.4,
+    "bk_next_to_pawn": 15.7,
+    "wk_next_to_bp": 9.0,
+    "other": 43.4
+   },
+   "white_winning": {
+    "configs": 5771,
+    "share_of_class_pct": 82.9,
+    "king_independent_pct": 78.5,
+    "at_least_99pct_wins_pct": 82.7,
+    "placements_not_won_pct": 3.26,
+    "not_won_tags_pct": {
+     "kings_touch": 28.5,
+     "bk_in_front_of_wp": 10.4,
+     "bk_next_to_pawn": 13.7,
+     "wk_next_to_bp": 5.3,
+     "other": 42.1
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ANY",
+   "files": "all",
+   "stm": "btm",
+   "configs": 6960,
+   "king_independent_pct": 68.6,
+   "placements_disagreeing_pct": 7.01,
+   "white_wdl_pct": [
+    74.4,
+    17.7,
+    7.9
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 17.8,
+    "bk_in_front_of_wp": 10.4,
+    "bk_next_to_pawn": 22.1,
+    "wk_next_to_bp": 6.2,
+    "other": 43.5
+   },
+   "white_winning": {
+    "configs": 5208,
+    "share_of_class_pct": 74.8,
+    "king_independent_pct": 85.6,
+    "at_least_99pct_wins_pct": 87.0,
+    "placements_not_won_pct": 3.19,
+    "not_won_tags_pct": {
+     "kings_touch": 26.6,
+     "bk_in_front_of_wp": 9.6,
+     "bk_next_to_pawn": 20.0,
+     "wk_next_to_bp": 4.4,
+     "other": 39.5
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 800,
+   "king_independent_pct": 7.8,
+   "placements_disagreeing_pct": 18.72,
+   "white_wdl_pct": [
+    68.0,
+    16.2,
+    15.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 22.2,
+    "bk_in_front_of_wp": 11.6,
+    "bk_next_to_pawn": 16.7,
+    "wk_next_to_bp": 8.7,
+    "other": 40.8
+   },
+   "white_winning": {
+    "configs": 596,
+    "share_of_class_pct": 74.5,
+    "king_independent_pct": 10.4,
+    "at_least_99pct_wins_pct": 30.5,
+    "placements_not_won_pct": 14.25,
+    "not_won_tags_pct": {
+     "kings_touch": 27.5,
+     "bk_in_front_of_wp": 12.3,
+     "bk_next_to_pawn": 14.2,
+     "wk_next_to_bp": 4.0,
+     "other": 41.9
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "all",
+   "stm": "btm",
+   "configs": 800,
+   "king_independent_pct": 3.4,
+   "placements_disagreeing_pct": 23.83,
+   "white_wdl_pct": [
+    48.2,
+    21.7,
+    30.1
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 20.4,
+    "bk_in_front_of_wp": 10.1,
+    "bk_next_to_pawn": 21.8,
+    "wk_next_to_bp": 5.7,
+    "other": 42.0
+   },
+   "white_winning": {
+    "configs": 428,
+    "share_of_class_pct": 53.5,
+    "king_independent_pct": 5.8,
+    "at_least_99pct_wins_pct": 15.4,
+    "placements_not_won_pct": 19.93,
+    "not_won_tags_pct": {
+     "kings_touch": 25.2,
+     "bk_in_front_of_wp": 11.8,
+     "bk_next_to_pawn": 20.0,
+     "wk_next_to_bp": 4.7,
+     "other": 38.3
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 111,
+   "king_independent_pct": 7.2,
+   "placements_disagreeing_pct": 20.39,
+   "white_wdl_pct": [
+    62.4,
+    24.3,
+    13.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 21.4,
+    "bk_in_front_of_wp": 9.3,
+    "bk_next_to_pawn": 14.4,
+    "wk_next_to_bp": 9.6,
+    "other": 45.4
+   },
+   "white_winning": {
+    "configs": 77,
+    "share_of_class_pct": 69.4,
+    "king_independent_pct": 10.4,
+    "at_least_99pct_wins_pct": 28.6,
+    "placements_not_won_pct": 17.21,
+    "not_won_tags_pct": {
+     "kings_touch": 27.9,
+     "bk_in_front_of_wp": 8.9,
+     "bk_next_to_pawn": 11.5,
+     "wk_next_to_bp": 5.1,
+     "other": 46.5
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 111,
+   "king_independent_pct": 5.4,
+   "placements_disagreeing_pct": 25.22,
+   "white_wdl_pct": [
+    38.0,
+    32.5,
+    29.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 19.0,
+    "bk_in_front_of_wp": 8.6,
+    "bk_next_to_pawn": 18.7,
+    "wk_next_to_bp": 6.7,
+    "other": 47.0
+   },
+   "white_winning": {
+    "configs": 47,
+    "share_of_class_pct": 42.3,
+    "king_independent_pct": 8.5,
+    "at_least_99pct_wins_pct": 19.1,
+    "placements_not_won_pct": 23.64,
+    "not_won_tags_pct": {
+     "kings_touch": 24.6,
+     "bk_in_front_of_wp": 8.4,
+     "bk_next_to_pawn": 14.9,
+     "wk_next_to_bp": 5.3,
+     "other": 46.9
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 689,
+   "king_independent_pct": 7.8,
+   "placements_disagreeing_pct": 18.45,
+   "white_wdl_pct": [
+    68.9,
+    15.0,
+    16.1
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 22.4,
+    "bk_in_front_of_wp": 12.0,
+    "bk_next_to_pawn": 17.1,
+    "wk_next_to_bp": 8.5,
+    "other": 40.0
+   },
+   "white_winning": {
+    "configs": 519,
+    "share_of_class_pct": 75.3,
+    "king_independent_pct": 10.4,
+    "at_least_99pct_wins_pct": 30.8,
+    "placements_not_won_pct": 13.81,
+    "not_won_tags_pct": {
+     "kings_touch": 27.4,
+     "bk_in_front_of_wp": 13.0,
+     "bk_next_to_pawn": 14.7,
+     "wk_next_to_bp": 3.8,
+     "other": 41.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "no-shared",
+   "files": "split",
+   "stm": "btm",
+   "configs": 689,
+   "king_independent_pct": 3.0,
+   "placements_disagreeing_pct": 23.6,
+   "white_wdl_pct": [
+    49.9,
+    20.0,
+    30.2
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 20.6,
+    "bk_in_front_of_wp": 10.4,
+    "bk_next_to_pawn": 22.3,
+    "wk_next_to_bp": 5.6,
+    "other": 41.1
+   },
+   "white_winning": {
+    "configs": 381,
+    "share_of_class_pct": 55.3,
+    "king_independent_pct": 5.5,
+    "at_least_99pct_wins_pct": 15.0,
+    "placements_not_won_pct": 19.47,
+    "not_won_tags_pct": {
+     "kings_touch": 25.3,
+     "bk_in_front_of_wp": 12.3,
+     "bk_next_to_pawn": 20.8,
+     "wk_next_to_bp": 4.6,
+     "other": 37.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 3520,
+   "king_independent_pct": 85.0,
+   "placements_disagreeing_pct": 0.87,
+   "white_wdl_pct": [
+    86.5,
+    13.5,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 6.1,
+    "bk_in_front_of_wp": 32.1,
+    "bk_next_to_pawn": 11.8,
+    "wk_next_to_bp": 12.7,
+    "other": 37.4
+   },
+   "white_winning": {
+    "configs": 3020,
+    "share_of_class_pct": 85.8,
+    "king_independent_pct": 95.4,
+    "at_least_99pct_wins_pct": 95.4,
+    "placements_not_won_pct": 0.12,
+    "not_won_tags_pct": {
+     "kings_touch": 3.3,
+     "bk_in_front_of_wp": 7.2,
+     "bk_next_to_pawn": 12.7,
+     "wk_next_to_bp": 76.7,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "all",
+   "stm": "btm",
+   "configs": 3520,
+   "king_independent_pct": 88.3,
+   "placements_disagreeing_pct": 1.19,
+   "white_wdl_pct": [
+    82.6,
+    17.0,
+    0.4
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.6,
+    "bk_in_front_of_wp": 24.2,
+    "bk_next_to_pawn": 29.0,
+    "wk_next_to_bp": 9.5,
+    "other": 31.7
+   },
+   "white_winning": {
+    "configs": 2880,
+    "share_of_class_pct": 81.8,
+    "king_independent_pct": 99.7,
+    "at_least_99pct_wins_pct": 100.0,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 100.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 1000,
+   "king_independent_pct": 47.2,
+   "placements_disagreeing_pct": 3.06,
+   "white_wdl_pct": [
+    52.4,
+    47.6,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 6.1,
+    "bk_in_front_of_wp": 32.1,
+    "bk_next_to_pawn": 11.8,
+    "wk_next_to_bp": 12.7,
+    "other": 37.4
+   },
+   "white_winning": {
+    "configs": 500,
+    "share_of_class_pct": 50.0,
+    "king_independent_pct": 72.0,
+    "at_least_99pct_wins_pct": 72.4,
+    "placements_not_won_pct": 0.69,
+    "not_won_tags_pct": {
+     "kings_touch": 3.3,
+     "bk_in_front_of_wp": 7.2,
+     "bk_next_to_pawn": 12.7,
+     "wk_next_to_bp": 76.7,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 1000,
+   "king_independent_pct": 58.8,
+   "placements_disagreeing_pct": 4.2,
+   "white_wdl_pct": [
+    38.8,
+    59.9,
+    1.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.6,
+    "bk_in_front_of_wp": 24.2,
+    "bk_next_to_pawn": 29.0,
+    "wk_next_to_bp": 9.5,
+    "other": 31.7
+   },
+   "white_winning": {
+    "configs": 360,
+    "share_of_class_pct": 36.0,
+    "king_independent_pct": 97.8,
+    "at_least_99pct_wins_pct": 100.0,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 100.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 2520,
+   "king_independent_pct": 100.0,
+   "placements_disagreeing_pct": 0.0,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.0,
+    "bk_in_front_of_wp": 0.0,
+    "bk_next_to_pawn": 0.0,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 2520,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 100.0,
+    "at_least_99pct_wins_pct": 100.0,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 0.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "opposed",
+   "files": "split",
+   "stm": "btm",
+   "configs": 2520,
+   "king_independent_pct": 100.0,
+   "placements_disagreeing_pct": 0.0,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.0,
+    "bk_in_front_of_wp": 0.0,
+    "bk_next_to_pawn": 0.0,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 2520,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 100.0,
+    "at_least_99pct_wins_pct": 100.0,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 0.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 800,
+   "king_independent_pct": 5.8,
+   "placements_disagreeing_pct": 24.5,
+   "white_wdl_pct": [
+    59.5,
+    21.8,
+    18.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 21.6,
+    "bk_in_front_of_wp": 9.7,
+    "bk_next_to_pawn": 16.2,
+    "wk_next_to_bp": 8.4,
+    "other": 44.1
+   },
+   "white_winning": {
+    "configs": 529,
+    "share_of_class_pct": 66.1,
+    "king_independent_pct": 8.7,
+    "at_least_99pct_wins_pct": 28.7,
+    "placements_not_won_pct": 18.01,
+    "not_won_tags_pct": {
+     "kings_touch": 30.9,
+     "bk_in_front_of_wp": 9.0,
+     "bk_next_to_pawn": 13.5,
+     "wk_next_to_bp": 2.7,
+     "other": 44.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "all",
+   "stm": "btm",
+   "configs": 800,
+   "king_independent_pct": 2.9,
+   "placements_disagreeing_pct": 27.99,
+   "white_wdl_pct": [
+    38.8,
+    24.8,
+    36.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 19.8,
+    "bk_in_front_of_wp": 7.5,
+    "bk_next_to_pawn": 21.2,
+    "wk_next_to_bp": 5.8,
+    "other": 45.6
+   },
+   "white_winning": {
+    "configs": 344,
+    "share_of_class_pct": 43.0,
+    "king_independent_pct": 6.7,
+    "at_least_99pct_wins_pct": 13.1,
+    "placements_not_won_pct": 22.51,
+    "not_won_tags_pct": {
+     "kings_touch": 28.5,
+     "bk_in_front_of_wp": 7.3,
+     "bk_next_to_pawn": 20.4,
+     "wk_next_to_bp": 4.0,
+     "other": 39.8
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 206,
+   "king_independent_pct": 5.3,
+   "placements_disagreeing_pct": 24.3,
+   "white_wdl_pct": [
+    60.6,
+    22.6,
+    16.8
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 22.4,
+    "bk_in_front_of_wp": 7.8,
+    "bk_next_to_pawn": 12.1,
+    "wk_next_to_bp": 9.0,
+    "other": 48.7
+   },
+   "white_winning": {
+    "configs": 141,
+    "share_of_class_pct": 68.4,
+    "king_independent_pct": 7.8,
+    "at_least_99pct_wins_pct": 26.2,
+    "placements_not_won_pct": 18.6,
+    "not_won_tags_pct": {
+     "kings_touch": 31.2,
+     "bk_in_front_of_wp": 7.5,
+     "bk_next_to_pawn": 9.7,
+     "wk_next_to_bp": 3.2,
+     "other": 48.4
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 206,
+   "king_independent_pct": 2.4,
+   "placements_disagreeing_pct": 29.19,
+   "white_wdl_pct": [
+    38.8,
+    26.8,
+    34.4
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 19.4,
+    "bk_in_front_of_wp": 6.9,
+    "bk_next_to_pawn": 16.0,
+    "wk_next_to_bp": 6.3,
+    "other": 51.5
+   },
+   "white_winning": {
+    "configs": 92,
+    "share_of_class_pct": 44.7,
+    "king_independent_pct": 5.4,
+    "at_least_99pct_wins_pct": 9.8,
+    "placements_not_won_pct": 25.2,
+    "not_won_tags_pct": {
+     "kings_touch": 28.2,
+     "bk_in_front_of_wp": 6.5,
+     "bk_next_to_pawn": 14.1,
+     "wk_next_to_bp": 4.7,
+     "other": 46.5
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 594,
+   "king_independent_pct": 5.9,
+   "placements_disagreeing_pct": 24.56,
+   "white_wdl_pct": [
+    59.1,
+    21.5,
+    19.4
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 21.3,
+    "bk_in_front_of_wp": 10.4,
+    "bk_next_to_pawn": 17.6,
+    "wk_next_to_bp": 8.2,
+    "other": 42.6
+   },
+   "white_winning": {
+    "configs": 388,
+    "share_of_class_pct": 65.3,
+    "king_independent_pct": 9.0,
+    "at_least_99pct_wins_pct": 29.6,
+    "placements_not_won_pct": 17.8,
+    "not_won_tags_pct": {
+     "kings_touch": 30.8,
+     "bk_in_front_of_wp": 9.5,
+     "bk_next_to_pawn": 14.9,
+     "wk_next_to_bp": 2.4,
+     "other": 42.3
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "passed-by",
+   "files": "split",
+   "stm": "btm",
+   "configs": 594,
+   "king_independent_pct": 3.0,
+   "placements_disagreeing_pct": 27.58,
+   "white_wdl_pct": [
+    38.8,
+    24.0,
+    37.2
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 20.0,
+    "bk_in_front_of_wp": 7.8,
+    "bk_next_to_pawn": 23.1,
+    "wk_next_to_bp": 5.6,
+    "other": 43.5
+   },
+   "white_winning": {
+    "configs": 252,
+    "share_of_class_pct": 42.4,
+    "king_independent_pct": 7.1,
+    "at_least_99pct_wins_pct": 14.3,
+    "placements_not_won_pct": 21.53,
+    "not_won_tags_pct": {
+     "kings_touch": 28.5,
+     "bk_in_front_of_wp": 7.7,
+     "bk_next_to_pawn": 23.1,
+     "wk_next_to_bp": 3.7,
+     "other": 36.9
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 1840,
+   "king_independent_pct": 88.2,
+   "placements_disagreeing_pct": 1.5,
+   "white_wdl_pct": [
+    89.4,
+    10.6,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 4.3,
+    "bk_in_front_of_wp": 14.1,
+    "bk_next_to_pawn": 11.5,
+    "wk_next_to_bp": 11.2,
+    "other": 58.9
+   },
+   "white_winning": {
+    "configs": 1626,
+    "share_of_class_pct": 88.4,
+    "king_independent_pct": 94.8,
+    "at_least_99pct_wins_pct": 95.7,
+    "placements_not_won_pct": 0.27,
+    "not_won_tags_pct": {
+     "kings_touch": 14.5,
+     "bk_in_front_of_wp": 6.1,
+     "bk_next_to_pawn": 10.3,
+     "wk_next_to_bp": 31.0,
+     "other": 38.1
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "all",
+   "stm": "btm",
+   "configs": 1840,
+   "king_independent_pct": 88.0,
+   "placements_disagreeing_pct": 1.71,
+   "white_wdl_pct": [
+    85.6,
+    14.1,
+    0.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 4.7,
+    "bk_in_front_of_wp": 14.0,
+    "bk_next_to_pawn": 21.1,
+    "wk_next_to_bp": 6.7,
+    "other": 53.5
+   },
+   "white_winning": {
+    "configs": 1556,
+    "share_of_class_pct": 84.6,
+    "king_independent_pct": 99.0,
+    "at_least_99pct_wins_pct": 99.1,
+    "placements_not_won_pct": 0.21,
+    "not_won_tags_pct": {
+     "kings_touch": 17.4,
+     "bk_in_front_of_wp": 6.0,
+     "bk_next_to_pawn": 8.4,
+     "wk_next_to_bp": 5.9,
+     "other": 62.3
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 580,
+   "king_independent_pct": 62.8,
+   "placements_disagreeing_pct": 4.75,
+   "white_wdl_pct": [
+    66.4,
+    33.6,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 4.3,
+    "bk_in_front_of_wp": 14.0,
+    "bk_next_to_pawn": 11.6,
+    "wk_next_to_bp": 11.3,
+    "other": 58.9
+   },
+   "white_winning": {
+    "configs": 366,
+    "share_of_class_pct": 63.1,
+    "king_independent_pct": 77.6,
+    "at_least_99pct_wins_pct": 81.4,
+    "placements_not_won_pct": 1.21,
+    "not_won_tags_pct": {
+     "kings_touch": 14.6,
+     "bk_in_front_of_wp": 5.5,
+     "bk_next_to_pawn": 10.3,
+     "wk_next_to_bp": 31.2,
+     "other": 38.3
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 580,
+   "king_independent_pct": 62.8,
+   "placements_disagreeing_pct": 5.4,
+   "white_wdl_pct": [
+    54.3,
+    44.7,
+    1.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 4.7,
+    "bk_in_front_of_wp": 13.9,
+    "bk_next_to_pawn": 21.0,
+    "wk_next_to_bp": 6.7,
+    "other": 53.7
+   },
+   "white_winning": {
+    "configs": 296,
+    "share_of_class_pct": 51.0,
+    "king_independent_pct": 95.9,
+    "at_least_99pct_wins_pct": 96.6,
+    "placements_not_won_pct": 1.08,
+    "not_won_tags_pct": {
+     "kings_touch": 18.1,
+     "bk_in_front_of_wp": 4.3,
+     "bk_next_to_pawn": 6.9,
+     "wk_next_to_bp": 6.1,
+     "other": 64.6
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 1260,
+   "king_independent_pct": 99.8,
+   "placements_disagreeing_pct": 0.0,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.0,
+    "bk_in_front_of_wp": 100.0,
+    "bk_next_to_pawn": 0.0,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 1260,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 99.8,
+    "at_least_99pct_wins_pct": 99.8,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 100.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "2v1",
+   "class": "ram",
+   "files": "split",
+   "stm": "btm",
+   "configs": 1260,
+   "king_independent_pct": 99.7,
+   "placements_disagreeing_pct": 0.01,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.0,
+    "bk_in_front_of_wp": 52.2,
+    "bk_next_to_pawn": 47.8,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 1260,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 99.7,
+    "at_least_99pct_wins_pct": 99.7,
+    "placements_not_won_pct": 0.01,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 52.2,
+     "bk_next_to_pawn": 47.8,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ANY",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 3000,
+   "king_independent_pct": 80.6,
+   "placements_disagreeing_pct": 2.71,
+   "white_wdl_pct": [
+    95.5,
+    0.6,
+    4.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 9.9,
+    "bk_in_front_of_wp": 18.1,
+    "bk_next_to_pawn": 21.6,
+    "wk_next_to_bp": 8.2,
+    "other": 42.1
+   },
+   "white_winning": {
+    "configs": 2896,
+    "share_of_class_pct": 96.5,
+    "king_independent_pct": 83.4,
+    "at_least_99pct_wins_pct": 88.4,
+    "placements_not_won_pct": 1.88,
+    "not_won_tags_pct": {
+     "kings_touch": 1.9,
+     "bk_in_front_of_wp": 20.3,
+     "bk_next_to_pawn": 24.3,
+     "wk_next_to_bp": 4.6,
+     "other": 48.9
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ANY",
+   "files": "all",
+   "stm": "btm",
+   "configs": 3000,
+   "king_independent_pct": 68.1,
+   "placements_disagreeing_pct": 5.41,
+   "white_wdl_pct": [
+    89.4,
+    1.0,
+    9.6
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 12.4,
+    "bk_in_front_of_wp": 14.2,
+    "bk_next_to_pawn": 25.0,
+    "wk_next_to_bp": 6.9,
+    "other": 41.6
+   },
+   "white_winning": {
+    "configs": 2721,
+    "share_of_class_pct": 90.7,
+    "king_independent_pct": 75.0,
+    "at_least_99pct_wins_pct": 80.5,
+    "placements_not_won_pct": 3.44,
+    "not_won_tags_pct": {
+     "kings_touch": 2.5,
+     "bk_in_front_of_wp": 16.8,
+     "bk_next_to_pawn": 25.9,
+     "wk_next_to_bp": 7.8,
+     "other": 47.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 500,
+   "king_independent_pct": 51.0,
+   "placements_disagreeing_pct": 6.79,
+   "white_wdl_pct": [
+    88.8,
+    1.3,
+    9.9
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 10.7,
+    "bk_in_front_of_wp": 17.8,
+    "bk_next_to_pawn": 22.3,
+    "wk_next_to_bp": 8.1,
+    "other": 41.0
+   },
+   "white_winning": {
+    "configs": 455,
+    "share_of_class_pct": 91.0,
+    "king_independent_pct": 56.0,
+    "at_least_99pct_wins_pct": 71.0,
+    "placements_not_won_pct": 4.74,
+    "not_won_tags_pct": {
+     "kings_touch": 2.4,
+     "bk_in_front_of_wp": 20.1,
+     "bk_next_to_pawn": 25.2,
+     "wk_next_to_bp": 4.4,
+     "other": 47.9
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "all",
+   "stm": "btm",
+   "configs": 500,
+   "king_independent_pct": 28.8,
+   "placements_disagreeing_pct": 11.98,
+   "white_wdl_pct": [
+    74.9,
+    2.2,
+    22.9
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 14.7,
+    "bk_in_front_of_wp": 14.1,
+    "bk_next_to_pawn": 26.1,
+    "wk_next_to_bp": 6.1,
+    "other": 39.0
+   },
+   "white_winning": {
+    "configs": 377,
+    "share_of_class_pct": 75.4,
+    "king_independent_pct": 38.2,
+    "at_least_99pct_wins_pct": 53.6,
+    "placements_not_won_pct": 7.39,
+    "not_won_tags_pct": {
+     "kings_touch": 2.9,
+     "bk_in_front_of_wp": 18.4,
+     "bk_next_to_pawn": 27.2,
+     "wk_next_to_bp": 6.7,
+     "other": 44.8
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 51,
+   "king_independent_pct": 64.7,
+   "placements_disagreeing_pct": 5.14,
+   "white_wdl_pct": [
+    90.6,
+    1.0,
+    8.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 11.9,
+    "bk_in_front_of_wp": 13.2,
+    "bk_next_to_pawn": 14.8,
+    "wk_next_to_bp": 9.6,
+    "other": 50.5
+   },
+   "white_winning": {
+    "configs": 47,
+    "share_of_class_pct": 92.2,
+    "king_independent_pct": 70.2,
+    "at_least_99pct_wins_pct": 76.6,
+    "placements_not_won_pct": 3.38,
+    "not_won_tags_pct": {
+     "kings_touch": 2.7,
+     "bk_in_front_of_wp": 17.4,
+     "bk_next_to_pawn": 19.4,
+     "wk_next_to_bp": 6.4,
+     "other": 54.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 51,
+   "king_independent_pct": 37.3,
+   "placements_disagreeing_pct": 12.02,
+   "white_wdl_pct": [
+    77.6,
+    1.7,
+    20.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 13.2,
+    "bk_in_front_of_wp": 11.4,
+    "bk_next_to_pawn": 20.2,
+    "wk_next_to_bp": 9.1,
+    "other": 46.1
+   },
+   "white_winning": {
+    "configs": 40,
+    "share_of_class_pct": 78.4,
+    "king_independent_pct": 47.5,
+    "at_least_99pct_wins_pct": 50.0,
+    "placements_not_won_pct": 7.51,
+    "not_won_tags_pct": {
+     "kings_touch": 3.2,
+     "bk_in_front_of_wp": 13.9,
+     "bk_next_to_pawn": 20.4,
+     "wk_next_to_bp": 12.2,
+     "other": 50.3
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 449,
+   "king_independent_pct": 49.4,
+   "placements_disagreeing_pct": 6.97,
+   "white_wdl_pct": [
+    88.5,
+    1.3,
+    10.1
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 10.6,
+    "bk_in_front_of_wp": 18.2,
+    "bk_next_to_pawn": 23.0,
+    "wk_next_to_bp": 7.9,
+    "other": 40.2
+   },
+   "white_winning": {
+    "configs": 408,
+    "share_of_class_pct": 90.9,
+    "king_independent_pct": 54.4,
+    "at_least_99pct_wins_pct": 70.3,
+    "placements_not_won_pct": 4.9,
+    "not_won_tags_pct": {
+     "kings_touch": 2.3,
+     "bk_in_front_of_wp": 20.3,
+     "bk_next_to_pawn": 25.6,
+     "wk_next_to_bp": 4.2,
+     "other": 47.5
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "no-shared",
+   "files": "split",
+   "stm": "btm",
+   "configs": 449,
+   "king_independent_pct": 27.8,
+   "placements_disagreeing_pct": 11.97,
+   "white_wdl_pct": [
+    74.6,
+    2.3,
+    23.1
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 14.9,
+    "bk_in_front_of_wp": 14.4,
+    "bk_next_to_pawn": 26.7,
+    "wk_next_to_bp": 5.8,
+    "other": 38.2
+   },
+   "white_winning": {
+    "configs": 337,
+    "share_of_class_pct": 75.1,
+    "king_independent_pct": 37.1,
+    "at_least_99pct_wins_pct": 54.0,
+    "placements_not_won_pct": 7.37,
+    "not_won_tags_pct": {
+     "kings_touch": 2.9,
+     "bk_in_front_of_wp": 18.9,
+     "bk_next_to_pawn": 28.0,
+     "wk_next_to_bp": 6.1,
+     "other": 44.1
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 1000,
+   "king_independent_pct": 99.4,
+   "placements_disagreeing_pct": 0.0,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.8,
+    "bk_in_front_of_wp": 64.5,
+    "bk_next_to_pawn": 4.1,
+    "wk_next_to_bp": 30.6,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 1000,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 99.4,
+    "at_least_99pct_wins_pct": 99.8,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.8,
+     "bk_in_front_of_wp": 64.5,
+     "bk_next_to_pawn": 4.1,
+     "wk_next_to_bp": 30.6,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "all",
+   "stm": "btm",
+   "configs": 1000,
+   "king_independent_pct": 90.8,
+   "placements_disagreeing_pct": 0.7,
+   "white_wdl_pct": [
+    99.3,
+    0.0,
+    0.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.9,
+    "bk_in_front_of_wp": 12.1,
+    "bk_next_to_pawn": 20.4,
+    "wk_next_to_bp": 20.5,
+    "other": 41.1
+   },
+   "white_winning": {
+    "configs": 1000,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 90.8,
+    "at_least_99pct_wins_pct": 92.4,
+    "placements_not_won_pct": 0.7,
+    "not_won_tags_pct": {
+     "kings_touch": 5.9,
+     "bk_in_front_of_wp": 12.1,
+     "bk_next_to_pawn": 20.4,
+     "wk_next_to_bp": 20.5,
+     "other": 41.1
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 146,
+   "king_independent_pct": 98.6,
+   "placements_disagreeing_pct": 0.01,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 2.1,
+    "bk_in_front_of_wp": 8.5,
+    "bk_next_to_pawn": 10.6,
+    "wk_next_to_bp": 78.7,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 146,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 98.6,
+    "at_least_99pct_wins_pct": 99.3,
+    "placements_not_won_pct": 0.01,
+    "not_won_tags_pct": {
+     "kings_touch": 2.1,
+     "bk_in_front_of_wp": 8.5,
+     "bk_next_to_pawn": 10.6,
+     "wk_next_to_bp": 78.7,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 146,
+   "king_independent_pct": 78.1,
+   "placements_disagreeing_pct": 1.82,
+   "white_wdl_pct": [
+    98.2,
+    0.0,
+    1.8
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 6.0,
+    "bk_in_front_of_wp": 7.4,
+    "bk_next_to_pawn": 16.4,
+    "wk_next_to_bp": 23.0,
+    "other": 47.2
+   },
+   "white_winning": {
+    "configs": 146,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 78.1,
+    "at_least_99pct_wins_pct": 80.8,
+    "placements_not_won_pct": 1.82,
+    "not_won_tags_pct": {
+     "kings_touch": 6.0,
+     "bk_in_front_of_wp": 7.4,
+     "bk_next_to_pawn": 16.4,
+     "wk_next_to_bp": 23.0,
+     "other": 47.2
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 854,
+   "king_independent_pct": 99.5,
+   "placements_disagreeing_pct": 0.0,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.0,
+    "bk_in_front_of_wp": 100.0,
+    "bk_next_to_pawn": 0.0,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 854,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 99.5,
+    "at_least_99pct_wins_pct": 99.9,
+    "placements_not_won_pct": 0.0,
+    "not_won_tags_pct": {
+     "kings_touch": 0.0,
+     "bk_in_front_of_wp": 100.0,
+     "bk_next_to_pawn": 0.0,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "opposed",
+   "files": "split",
+   "stm": "btm",
+   "configs": 854,
+   "king_independent_pct": 93.0,
+   "placements_disagreeing_pct": 0.51,
+   "white_wdl_pct": [
+    99.5,
+    0.0,
+    0.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.9,
+    "bk_in_front_of_wp": 14.8,
+    "bk_next_to_pawn": 22.8,
+    "wk_next_to_bp": 19.0,
+    "other": 37.5
+   },
+   "white_winning": {
+    "configs": 854,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 93.0,
+    "at_least_99pct_wins_pct": 94.4,
+    "placements_not_won_pct": 0.51,
+    "not_won_tags_pct": {
+     "kings_touch": 5.9,
+     "bk_in_front_of_wp": 14.8,
+     "bk_next_to_pawn": 22.8,
+     "wk_next_to_bp": 19.0,
+     "other": 37.5
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 500,
+   "king_independent_pct": 36.8,
+   "placements_disagreeing_pct": 9.42,
+   "white_wdl_pct": [
+    84.4,
+    1.7,
+    13.9
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 9.4,
+    "bk_in_front_of_wp": 18.1,
+    "bk_next_to_pawn": 21.1,
+    "wk_next_to_bp": 8.4,
+    "other": 43.0
+   },
+   "white_winning": {
+    "configs": 443,
+    "share_of_class_pct": 88.6,
+    "king_independent_pct": 41.5,
+    "at_least_99pct_wins_pct": 56.2,
+    "placements_not_won_pct": 7.39,
+    "not_won_tags_pct": {
+     "kings_touch": 1.6,
+     "bk_in_front_of_wp": 20.2,
+     "bk_next_to_pawn": 23.8,
+     "wk_next_to_bp": 4.7,
+     "other": 49.7
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "all",
+   "stm": "btm",
+   "configs": 500,
+   "king_independent_pct": 18.2,
+   "placements_disagreeing_pct": 17.93,
+   "white_wdl_pct": [
+    64.5,
+    3.2,
+    32.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 11.9,
+    "bk_in_front_of_wp": 14.1,
+    "bk_next_to_pawn": 25.3,
+    "wk_next_to_bp": 6.0,
+    "other": 42.8
+   },
+   "white_winning": {
+    "configs": 346,
+    "share_of_class_pct": 69.2,
+    "king_independent_pct": 26.3,
+    "at_least_99pct_wins_pct": 41.0,
+    "placements_not_won_pct": 15.27,
+    "not_won_tags_pct": {
+     "kings_touch": 1.5,
+     "bk_in_front_of_wp": 16.4,
+     "bk_next_to_pawn": 27.1,
+     "wk_next_to_bp": 6.3,
+     "other": 48.7
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 58,
+   "king_independent_pct": 34.5,
+   "placements_disagreeing_pct": 10.78,
+   "white_wdl_pct": [
+    86.8,
+    2.7,
+    10.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.4,
+    "bk_in_front_of_wp": 11.4,
+    "bk_next_to_pawn": 19.8,
+    "wk_next_to_bp": 9.0,
+    "other": 54.4
+   },
+   "white_winning": {
+    "configs": 55,
+    "share_of_class_pct": 94.8,
+    "king_independent_pct": 36.4,
+    "at_least_99pct_wins_pct": 54.5,
+    "placements_not_won_pct": 9.72,
+    "not_won_tags_pct": {
+     "kings_touch": 2.0,
+     "bk_in_front_of_wp": 12.3,
+     "bk_next_to_pawn": 21.8,
+     "wk_next_to_bp": 7.3,
+     "other": 56.6
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 58,
+   "king_independent_pct": 17.2,
+   "placements_disagreeing_pct": 19.19,
+   "white_wdl_pct": [
+    64.4,
+    4.9,
+    30.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 14.7,
+    "bk_in_front_of_wp": 14.0,
+    "bk_next_to_pawn": 16.2,
+    "wk_next_to_bp": 7.1,
+    "other": 48.0
+   },
+   "white_winning": {
+    "configs": 39,
+    "share_of_class_pct": 67.2,
+    "king_independent_pct": 25.6,
+    "at_least_99pct_wins_pct": 41.0,
+    "placements_not_won_pct": 14.14,
+    "not_won_tags_pct": {
+     "kings_touch": 2.3,
+     "bk_in_front_of_wp": 17.4,
+     "bk_next_to_pawn": 18.4,
+     "wk_next_to_bp": 9.1,
+     "other": 52.8
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 442,
+   "king_independent_pct": 37.1,
+   "placements_disagreeing_pct": 9.25,
+   "white_wdl_pct": [
+    84.1,
+    1.6,
+    14.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 10.0,
+    "bk_in_front_of_wp": 19.1,
+    "bk_next_to_pawn": 21.3,
+    "wk_next_to_bp": 8.3,
+    "other": 41.2
+   },
+   "white_winning": {
+    "configs": 388,
+    "share_of_class_pct": 87.8,
+    "king_independent_pct": 42.3,
+    "at_least_99pct_wins_pct": 56.4,
+    "placements_not_won_pct": 7.06,
+    "not_won_tags_pct": {
+     "kings_touch": 1.6,
+     "bk_in_front_of_wp": 21.7,
+     "bk_next_to_pawn": 24.2,
+     "wk_next_to_bp": 4.2,
+     "other": 48.4
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "passed-by",
+   "files": "split",
+   "stm": "btm",
+   "configs": 442,
+   "king_independent_pct": 18.3,
+   "placements_disagreeing_pct": 17.77,
+   "white_wdl_pct": [
+    64.5,
+    2.9,
+    32.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 11.5,
+    "bk_in_front_of_wp": 14.1,
+    "bk_next_to_pawn": 26.6,
+    "wk_next_to_bp": 5.8,
+    "other": 42.1
+   },
+   "white_winning": {
+    "configs": 307,
+    "share_of_class_pct": 69.5,
+    "king_independent_pct": 26.4,
+    "at_least_99pct_wins_pct": 41.0,
+    "placements_not_won_pct": 15.42,
+    "not_won_tags_pct": {
+     "kings_touch": 1.4,
+     "bk_in_front_of_wp": 16.3,
+     "bk_next_to_pawn": 28.2,
+     "wk_next_to_bp": 6.0,
+     "other": 48.2
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "all",
+   "stm": "wtm",
+   "configs": 1000,
+   "king_independent_pct": 98.5,
+   "placements_disagreeing_pct": 0.01,
+   "white_wdl_pct": [
+    99.8,
+    0.2,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 1.0,
+    "bk_in_front_of_wp": 98.3,
+    "bk_next_to_pawn": 0.7,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 998,
+    "share_of_class_pct": 99.8,
+    "king_independent_pct": 98.5,
+    "at_least_99pct_wins_pct": 99.3,
+    "placements_not_won_pct": 0.01,
+    "not_won_tags_pct": {
+     "kings_touch": 1.0,
+     "bk_in_front_of_wp": 98.3,
+     "bk_next_to_pawn": 0.7,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "all",
+   "stm": "btm",
+   "configs": 1000,
+   "king_independent_pct": 90.1,
+   "placements_disagreeing_pct": 0.58,
+   "white_wdl_pct": [
+    99.2,
+    0.2,
+    0.5
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.6,
+    "bk_in_front_of_wp": 18.4,
+    "bk_next_to_pawn": 14.6,
+    "wk_next_to_bp": 11.7,
+    "other": 49.7
+   },
+   "white_winning": {
+    "configs": 998,
+    "share_of_class_pct": 99.8,
+    "king_independent_pct": 90.1,
+    "at_least_99pct_wins_pct": 92.4,
+    "placements_not_won_pct": 0.58,
+    "not_won_tags_pct": {
+     "kings_touch": 5.6,
+     "bk_in_front_of_wp": 18.4,
+     "bk_next_to_pawn": 14.6,
+     "wk_next_to_bp": 11.7,
+     "other": 49.7
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "contiguous",
+   "stm": "wtm",
+   "configs": 154,
+   "king_independent_pct": 96.1,
+   "placements_disagreeing_pct": 0.02,
+   "white_wdl_pct": [
+    98.7,
+    1.3,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 0.9,
+    "bk_in_front_of_wp": 98.3,
+    "bk_next_to_pawn": 0.9,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 152,
+    "share_of_class_pct": 98.7,
+    "king_independent_pct": 96.1,
+    "at_least_99pct_wins_pct": 98.0,
+    "placements_not_won_pct": 0.02,
+    "not_won_tags_pct": {
+     "kings_touch": 0.9,
+     "bk_in_front_of_wp": 98.3,
+     "bk_next_to_pawn": 0.9,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "contiguous",
+   "stm": "btm",
+   "configs": 154,
+   "king_independent_pct": 74.7,
+   "placements_disagreeing_pct": 1.84,
+   "white_wdl_pct": [
+    96.9,
+    1.4,
+    1.7
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.3,
+    "bk_in_front_of_wp": 16.7,
+    "bk_next_to_pawn": 13.2,
+    "wk_next_to_bp": 12.1,
+    "other": 52.8
+   },
+   "white_winning": {
+    "configs": 152,
+    "share_of_class_pct": 98.7,
+    "king_independent_pct": 74.3,
+    "at_least_99pct_wins_pct": 77.6,
+    "placements_not_won_pct": 1.86,
+    "not_won_tags_pct": {
+     "kings_touch": 5.3,
+     "bk_in_front_of_wp": 16.7,
+     "bk_next_to_pawn": 13.2,
+     "wk_next_to_bp": 12.1,
+     "other": 52.8
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "split",
+   "stm": "wtm",
+   "configs": 846,
+   "king_independent_pct": 98.9,
+   "placements_disagreeing_pct": 0.01,
+   "white_wdl_pct": [
+    100.0,
+    0.0,
+    0.0
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 1.1,
+    "bk_in_front_of_wp": 98.4,
+    "bk_next_to_pawn": 0.5,
+    "wk_next_to_bp": 0.0,
+    "other": 0.0
+   },
+   "white_winning": {
+    "configs": 846,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 98.9,
+    "at_least_99pct_wins_pct": 99.5,
+    "placements_not_won_pct": 0.01,
+    "not_won_tags_pct": {
+     "kings_touch": 1.1,
+     "bk_in_front_of_wp": 98.4,
+     "bk_next_to_pawn": 0.5,
+     "wk_next_to_bp": 0.0,
+     "other": 0.0
+    }
+   }
+  },
+  {
+   "material": "3v1",
+   "class": "ram",
+   "files": "split",
+   "stm": "btm",
+   "configs": 846,
+   "king_independent_pct": 92.9,
+   "placements_disagreeing_pct": 0.35,
+   "white_wdl_pct": [
+    99.6,
+    0.0,
+    0.3
+   ],
+   "minority_tags_pct": {
+    "kings_touch": 5.9,
+    "bk_in_front_of_wp": 20.0,
+    "bk_next_to_pawn": 16.0,
+    "wk_next_to_bp": 11.3,
+    "other": 46.8
+   },
+   "white_winning": {
+    "configs": 846,
+    "share_of_class_pct": 100.0,
+    "king_independent_pct": 92.9,
+    "at_least_99pct_wins_pct": 95.0,
+    "placements_not_won_pct": 0.35,
+    "not_won_tags_pct": {
+     "kings_touch": 5.9,
+     "bk_in_front_of_wp": 20.0,
+     "bk_next_to_pawn": 16.0,
+     "wk_next_to_bp": 11.3,
+     "other": 46.8
+    }
+   }
+  }
+ ]
+}
