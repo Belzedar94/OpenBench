@@ -142,6 +142,7 @@
 
   // ---- the bar and the sheet of "More"
   function press(css, otherwise) {
+    sheet(false);
     const b = $$(css).find(one => !one.disabled);
     if (b) { b.click(); return; }
     say(otherwise, 4000);
@@ -261,6 +262,11 @@
       if (![top, keep].includes(c) && !c.matches('.ph-moves, .ph-sheet, script, noscript, #provehere')) { s.append(c); }
     });
     s.append(panel, links());
+    // The title's menu is part of the list.
+    $$('.pos-more', s).forEach(d => { const tools = $('.pos-tools', d); if (tools) { d.replaceWith(tools); } });
+    s.addEventListener('click', function (e) {
+      if (e.target.closest('.act-main .reqbtn, #pvbtn, #play-best, #play-random')) { sheet(false); }
+    });
     col.append(s);
 
     const view = $('#ph-dock') ? null : $('meta[name=viewport]');

@@ -5476,11 +5476,15 @@ html.ph-pos .ph-sheet .pos-actions .act-main { position: static; padding: 0; bor
 .ph-sheet .moves-panel > :is(.pos-head, .moves-tabs, .cq, .table-scroll, h2, style, #msbar), .ph-sheet :is(#play-random, .keys-hint, .opening-by), .ph-sheet .act-main > #reqbtn:first-child:last-child { display: none; }
 .ph-sheet .moves-panel { padding: 0; border: 0; background: none; }
 .ph-sheet :is(.pos-actions, .act-main, .act-more, .act-side, .playrow, .name-row) { display: block; margin: 0; }
-.ph-sheet :is(.reqbtn, #proofup > summary, .pvlinechoice, #ph) { display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: 48px; margin: 0; padding: 0 2px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: var(--ink); font-size: 16px; font-weight: 500; text-align: left; list-style: none; }
+.ph-sheet :is(.reqbtn, #proofup > summary, .suggest-name > summary, .pvlinechoice, #ph) { display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: 48px; margin: 0; padding: 0 2px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: var(--ink); font-size: 16px; font-weight: 500; text-align: left; list-style: none; }
 .ph-sheet .pvlinechoice > :is(.reqbtn, #ph) { flex: 1 1 auto; width: auto; border: 0; }
 .ph-sheet .pvlinechoice > :is(.pvline, #ph) { flex: none; max-width: 46%; border: 0; background: none; color: var(--ink-muted); font-size: 15px; }
 .ph-sheet .follow .follow-word { position: static; width: auto; height: auto; clip-path: none; white-space: pre; }
 .ph-sheet .follow > button { gap: 6px; }
+.ph-sheet .pos-tools:is(*, #ph) { position: static; display: block; width: auto; max-width: none; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.ph-sheet .suggest-name:is(*, #ph) { display: block; margin: 0; padding: 0; border: 0; }
+.ph-sheet .pos-tab { display: none; }
+.ph-sheet .suggest-name form .reqbtn:is(*, #ph) { width: auto; min-height: 44px; margin: 10px 0 14px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--surface-2); }
 .ph-sheet .under-text { margin: 12px 0 0; font-size: 13px; }
 .ph-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 14px; border-top: 1px solid var(--border); padding-top: 8px; }
 .ph-links a { overflow: hidden; padding: 12px 0; color: var(--ink); font-size: 15px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
