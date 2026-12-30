@@ -4854,6 +4854,43 @@ html cg-board {
   }
 }
 
+/* The first moves on the openings page: one chart for all of them, and a
+   row each (Max, 30-Dec-2026).  Labels and dots are HTML: the box stretches. */
+.moves-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .8rem; margin-bottom: .6rem; }
+.moves-head h2 { margin: 0; }
+.moves-now { color: var(--ink-strong); font-size: 2rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.moves-chart { margin-bottom: 1.3rem; padding-left: 2.6rem; }
+.moves-plot { position: relative; cursor: pointer; touch-action: pan-y; }
+.moves-plot svg { display: block; width: 100%; height: 340px; overflow: visible; }
+.moves-ticks { position: absolute; inset: 0 auto 0 -2.6rem; width: 2.2rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.moves-ticks span { position: absolute; right: 0; transform: translateY(-50%); }
+.moves-plot path { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.moves-plot .mv { stroke: var(--ink-muted); stroke-width: 1.5; }
+.moves-plot .mv-start { stroke: var(--ink); stroke-width: 3; }
+.moves-plot.lit .mv { opacity: .6; }
+.moves-plot .mv.on { stroke: var(--accent); stroke-width: 2.5; opacity: 1; }
+.moves-dot, .moves-tip { position: absolute; pointer-events: none; }
+.moves-dot { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border: 2px solid var(--accent); border-radius: 50%; background: var(--canvas); }
+.moves-tip { padding: .1rem .45rem; transform: translate(-50%, calc(-100% - 10px)); border: 1px solid var(--border); border-radius: 5px; background: var(--surface-2); color: var(--ink-strong); font-size: .85rem; font-variant-numeric: tabular-nums; white-space: pre; }
+.moves-tip.left { transform: translate(-100%, calc(-100% - 10px)); }
+.moves-tip.below { transform: translate(-50%, 12px); }
+.moves-tip.left.below { transform: translate(-100%, 12px); }
+.moves-dot[hidden], .moves-tip[hidden] { display: none; }
+.moves-mark { position: absolute; bottom: 2px; padding: 0 6px; color: var(--ink-muted); font-size: .75rem; white-space: nowrap; pointer-events: none; }
+.moves-foot { display: flex; justify-content: space-between; margin-top: .35rem; font-size: .75rem; }
+.moves-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2.6rem; align-items: start; }
+.moves-lists .lb-table { width: 100%; }
+.moves-lists .n { width: 5.5rem; }
+.moves-lists tr[data-mv] { cursor: pointer; }
+.moves-lists tr.on > td { background: var(--surface-2); }
+.moves-head .up, .moves-lists .up { color: var(--accent); }
+.moves-replies { margin-left: .9rem; color: var(--ink-muted); font-size: .85rem; }
+.lb-table .moves-replies a { display: inline-block; margin-right: .7rem; color: inherit; font-weight: 400; white-space: nowrap; }
+@media (max-width: 760px) {
+  .moves-plot svg { height: 230px; }
+  .moves-lists { grid-template-columns: 1fr; }
+  .moves-lists table + table tr:first-child { display: none; }
+}
 /* Explorer columns a visitor switched off in the settings panel (BManBJ,
    11-Nov-2026).  The hook class sits on the table's wrapper. */
 :root[data-hidecols~="pn"] .movecols table tr > :nth-child(4) { display: none; }
