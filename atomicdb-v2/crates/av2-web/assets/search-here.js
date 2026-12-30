@@ -194,7 +194,7 @@
     const asked = await request(r, () => stopped);
     if (!WAITS.includes(asked.status)) { r.phase = 'old'; return; }
     if (stopped) { r.phase = 'back'; return; }
-    const task = await lease(e, {only: r.key}, 80, () => true);
+    const task = (await lease(e, {only: r.key}, 80, () => true)).task;
     if (!task) { r.phase = 'taken'; return; }
     if (stopped || task.fen !== r.fen) { await release(); r.phase = 'back'; return; }
     await play(r, e, task);
@@ -206,7 +206,7 @@
     const got = await patient('api/lease', Object.assign({lease_session: hex(16)}, which, WHO, shas(e)), wait, over);
     const task = got.tasks && got.tasks[0];
     if (task) { held = {task_id: task.id, lease_token: task.lease_token}; }
-    return task;
+    return {task: task, stop: got.stop};
   }
 
   async function play(r, e, task) {
@@ -226,8 +226,8 @@
     r.halt = () => end('stopped');
     const beat = setInterval(function () {
       const nps = Math.round(1000 * read.nodes / (performance.now() - r.since));
-      door('api/heartbeat', Object.assign({nps: nps}, WHO, held)).then(
-        a => { if (a.stop) { end('stopped'); } },
+      door('api/heartbeat', Object.assign({nps: nps}, r.age ? {age: r.age()} : {}, WHO, held)).then(
+        a => { if (a.stop) { r.told = true; end('stopped'); } },
         error => { if (error.status === 409) { end('lost'); } });
     }, 60000);
     try {
@@ -254,6 +254,8 @@
   // `w.job` is the search of the moment; `w.done`, `w.nodes` and `w.mates` count.
   search.work = async function (w, base) {
     let over = false, failed = 0;
+    // The Stop of the workers page is for what began before it.
+    const since = performance.now(), age = () => Math.floor((performance.now() - since) / 1000);
     w.stop = function () {
       over = true;
       if (w.job && w.job.halt) { w.job.halt(); }
@@ -262,16 +264,19 @@
       for (; seconds > 0 && !over; seconds--) { await new Promise(next => setTimeout(next, 1000)); }
     };
     while (!over) {
-      const r = w.job = {phase: 'load', share: 0, nodes: 0, budget: 0, best: null};
+      const r = w.job = {phase: 'load', share: 0, nodes: 0, budget: 0, best: null, age: age};
       try {
         const e = await loaded(base, r);
         r.halt = null;
         r.phase = 'ask';
-        const task = await lease(e, {max_budget: WORK_NODES}, 1, () => over);
+        const {task, stop} = await lease(e, {max_budget: WORK_NODES, age: age()}, 1, () => over);
+        if (stop) { w.why = 'stopped on the workers page'; break; }
         if (!task) { r.phase = 'idle'; await pause(30); continue; }
         if (over) { await release(); break; }
         r.fen = task.fen;
         await play(r, e, task);
+        if (r.told) { w.why = 'stopped on the workers page'; break; }
+        if (r.phase === 'back' && !over) { throw new Error('the engine found no move'); }
         failed = 0;
         if (r.phase === 'searched') {
           w.done += 1;

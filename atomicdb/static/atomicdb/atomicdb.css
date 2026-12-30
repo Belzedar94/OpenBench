@@ -1021,6 +1021,14 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 /* The worker's commands, with one button for the block. */
 .worker-os { display: flex; align-items: center; justify-content: space-between; margin: .8rem 0 .3rem; color: var(--ink-muted); font-size: .85rem; }
 .worker-cmd .rawline { padding: .3rem 0; }
+
+/* The worker of the page: the position it searches, and how far it is. */
+.browserwork { display: flex; flex-wrap: wrap; align-items: center; gap: 1.1rem; margin: .8rem 0; }
+.browserwork .cq-board { flex: none; width: 208px; }
+.browserwork p { margin: 0; }
+.browserwork b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.bw-side { display: flex; flex-wrap: wrap; flex: 1 1 15rem; align-items: center; gap: .6rem .7rem; }
+.bw-side > .dim { flex: 1 0 100%; }
 .worker-copy.worker-copy { padding: .2rem .6rem; font-size: .75rem; }
 
 /* The openings: the tiny graph of a row and its last 7 days. */

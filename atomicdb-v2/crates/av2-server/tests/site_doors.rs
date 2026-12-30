@@ -1547,6 +1547,12 @@ fn a_worker_is_stopped_by_its_owner() {
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("boss-session")));
     let now = t.st.now();
     assert!(t.st.stops.told("ana", "pc#1", None, now) && !t.st.stops.told("ana", "pc#2", None, now));
+    let lease = |machine| {
+        let form = [("machine", machine), ("worker_build", "2147483647"), ("lease_session", "s")];
+        body(&t.send(&post("/atomicdb/api/lease", &form, Some("ana-session"))))
+    };
+    assert_eq!(lease("pc#1"), serde_json::json!({"tasks": [], "stop": true}));
+    assert!(lease("pc#2").get("stop").is_none());
     t.send(&post(path, &[("machine", "pc#1"), ("action", "go")], Some("ana-session")));
     assert!(!t.st.stops.told("ana", "pc#1", None, now) && mine("ana-session").as_array().unwrap().is_empty());
 }
