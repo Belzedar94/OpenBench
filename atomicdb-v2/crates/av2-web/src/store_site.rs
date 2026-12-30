@@ -339,7 +339,8 @@ const MATE_LINE_PLIES: usize = 80;
 /// plays the shortest win the tree has, the other side what lasts longest.
 /// Every step has fewer plies to mate than the one before, so it ends.  A
 /// position whose moves aren't stored goes on with the line that solved it.
-/// Empty when nothing says how far the mate is.
+/// Empty when nothing says how far the mate is.  A move of that line whose
+/// position the tree doesn't have comes without a key.
 fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
     let (status, black_first) = (v.core(id).status(), v.core(id).black_to_move());
     let key = |fen: &str| Key::of_canonical_fen(&av2_chess::canonical_fen(fen)).to_hex();
@@ -371,7 +372,7 @@ fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
         if text.split_whitespace().count() == usize::from(left) {
             for uci in text.split_whitespace() {
                 let Ok(after) = av2_chess::apply_move(&fen, uci) else { break };
-                let k = key(&after);
+                let k = Some(key(&after)).filter(|k| StoreSite::lookup(v, k).is_some()).unwrap_or_default();
                 out.push((std::mem::replace(&mut fen, after), uci.to_string(), k));
             }
         }
@@ -381,7 +382,7 @@ fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
 }
 
 /// Those moves as links that carry the route on, numbered when the route
-/// comes from the start position (`base`, its moves).
+/// comes from the start position (`base`, its moves).  Without a key, no link.
 fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Vec<LineStep> {
     let mut route = base.unwrap_or_default().to_vec();
     steps
@@ -396,7 +397,8 @@ fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Ve
             };
             route.push(uci.clone());
             let play = if base.is_some() { format!("?play={}", crate::format::query_value(&route.join(","))) } else { String::new() };
-            LineStep { num, san: san(fen, uci), uci: uci.clone(), key: key.clone(), url: format!("/atomicdb/explore/{key}/{play}") }
+            let url = if key.is_empty() { String::new() } else { format!("/atomicdb/explore/{key}/{play}") };
+            LineStep { num, san: san(fen, uci), uci: uci.clone(), key: key.clone(), url }
         })
         .collect()
 }
@@ -2705,6 +2707,8 @@ pub(crate) mod tests {
         assert_eq!(line.iter().map(|l| l.uci.as_str()).collect::<Vec<_>>(), ["g1f3", "b7b6", "f3e5", "a7a6", "e5f7"]);
         assert_eq!(line.iter().map(|l| l.num.as_str()).collect::<Vec<_>>(), ["1.", "", "2.", "", "3."]);
         assert_eq!(line[1].url, format!("/atomicdb/explore/{}/?play=g1f3%2Cb7b6", line[1].key));
+        // The tree doesn't have the last three: moves to read, not links to a page that isn't there.
+        assert!(line[2..].iter().all(|l| l.key.is_empty() && l.url.is_empty() && !l.san.is_empty()));
         // From inside the line, with and without the moves that lead there.
         let nf3 = key_hex(&reader, kid(&k, "g1f3"));
         let after = site.mate_line(&nf3, "g1f3");

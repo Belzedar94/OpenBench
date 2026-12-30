@@ -8,11 +8,13 @@
   const root = document.documentElement;
   const TILES = 3;
   const HOLD_MS = 420;
+  const STEP_MS = 900;
   const ICON = {
     back: 'M15 5l-7 7 7 7',
     forward: 'M9 5l7 7-7 7',
     search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L20 20',
     play: 'M8 5l11 7-11 7z',
+    stop: 'M7 7h10v10H7z',
     prove: 'M5 12.5l4.5 4.5L19 7.5',
     improve: 'M5 17l5-5 3 3 6-7M14 8h5v5',
     more: 'M5 12h.01M12 12h.01M19 12h.01',
@@ -38,8 +40,11 @@
     if (!ev) { return ''; }
     if (ev.dataset.white) { return ev.dataset.white; }
     if (ev.dataset.cp === undefined) { return words(ev); }
-    const cp = Number(ev.dataset.cp) * (ev.dataset.stm === 'b' ? -1 : 1);
-    return (cp < 0 ? '\u2212' : '+') + (Math.abs(cp) / 100).toFixed(2);
+    const black = ev.dataset.stm === 'b';
+    const cp = Number(ev.dataset.cp) * (black ? -1 : 1);
+    // A move without an eval has only its limit (explore.rs no_eval).
+    const limit = ev.dataset.limit === undefined ? '' : black ? '>' : '<';
+    return limit + (cp < 0 ? '\u2212' : cp > 0 ? '+' : '') + (Math.abs(cp) / 100).toFixed(2);
   }
 
   // ---- the moves
@@ -54,7 +59,7 @@
     if (about.length) { about.unshift('entropy ' + (cell('.estcol') || '\u2013')); }
     return {
       href: link ? link.getAttribute('href') : '', san: words(move), enters: words($('.opening-enters', row)),
-      eval: value($('.evval', row)), solved: !!$('.ev-proven', row), about: about.join(' \u00b7 ') || 'not searched yet',
+      eval: value($('.evval', row)), limit: !!$('.eval-limit', row), solved: !!$('.ev-proven', row), about: about.join(' \u00b7 ') || 'not searched yet',
     };
   }
 
@@ -112,7 +117,8 @@
       box.append(...fold('Other moves', all.slice(1)));
       return box;
     }
-    const open = all.filter(m => !m.solved && m.eval);
+    const known = m => m.eval && !m.limit;
+    const open = all.filter(m => !m.solved && known(m));
     const tiles = el('div', 'ph-tiles');
     open.slice(0, TILES).forEach((m, i) => {
       const a = el('a', i ? '' : 'best');
@@ -124,7 +130,7 @@
     if (tiles.children.length) { box.append(tiles); }
     box.append(...open.slice(TILES).map(rowOf));
     const done = all.filter(m => m.solved);
-    const rest = all.filter(m => !m.solved && !m.eval);
+    const rest = all.filter(m => !m.solved && !known(m));
     box.append(...fold(done.length === 1 ? '1 solved move' : done.length + ' solved moves', done));
     box.append(...fold(rest.length === 1 ? '1 move not searched yet' : rest.length + ' moves not searched yet', rest));
     return box;
@@ -162,6 +168,23 @@
   document.addEventListener('contextmenu', function (e) {
     if (e.target.closest && e.target.closest('.ph-moves a[data-about]')) { e.preventDefault(); }
   });
+
+  // ---- "Play the win": the moves to mate one after another, until the end
+  // or until a tap anywhere.
+  let playing = false;
+  let next = null;
+  function play(on) {
+    clearTimeout(next);
+    playing = on;
+    const step = () => $('.ph-win a');
+    if (!on || !step()) { playing = false; }
+    face('main', playing ? 'stop' : 'play', playing ? 'Stop' : 'Play the win', step() && (() => { if (play(!playing)) { step().click(); } }));
+    return playing;
+  }
+  function onward() { next = setTimeout(() => { const a = $('.ph-win a'); if (a) { a.click(); } else { play(false); } }, STEP_MS); }
+  document.addEventListener('pointerdown', function (e) {
+    if (playing && !(e.target.closest && e.target.closest('#ph-main'))) { play(false); }
+  }, {passive: true});
 
   // ---- one line above the bar: what a button has just done
   let fading = null;
@@ -337,9 +360,10 @@
     face('back', 'back', 'Back', back && (() => back.click()));
     face('forward', 'forward', 'Forward', ahead && (() => ahead.click()));
     if (solved) {
-      face('main', 'play', 'Play the win', ahead && (() => press('#play-best', 'No moves to play from here')));
+      if (play(playing)) { onward(); }
       face('second', 'improve', 'Improve', $('.improve-distance button', s) && (() => press('.improve-distance button', '')));
     } else {
+      playing = false;
       face('main', 'search', 'Search', () => press('#reqbtn, #msmain', 'Sign in to ask for a search'));
       face('second', 'prove', 'Prove', () => press('#provehere button', 'provari does not run in this browser'));
     }
