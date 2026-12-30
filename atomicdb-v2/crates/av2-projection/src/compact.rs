@@ -217,9 +217,41 @@ fn prefix(key: &[u8; 32]) -> u64 {
     u64::from_be_bytes(key[..8].try_into().expect("eight bytes"))
 }
 
+/// What was closed, by the kind of the closing (which names the account) and
+/// the hour.
+type SolvedHours = HashMap<(i64, i64), closing::Solved>;
+
+/// `solved_hour` again from every closing: a build that packed closings
+/// without counting them leaves none out.
+fn count_solved(c: &Connection, mut solved: SolvedHours, pace: &Pace) -> Result<u64> {
+    let mut st = c.prepare("SELECT kind, ts, key, mate_in FROM src.closing")?;
+    let mut rows = st.query([])?;
+    let mut n = 0;
+    while let Some(r) = rows.next()? {
+        n += 1;
+        pace.row(n)?;
+        let hour = r.get::<_, i64>(1)?.div_euclid(crate::query::HOUR_MS);
+        solved.entry((r.get(0)?, hour)).or_default().add(r.get(2)?, r.get(3)?);
+    }
+    let mut account = c.prepare("SELECT account FROM main.closing_kind WHERE id = ?1")?;
+    for ((kind, hour), s) in &solved {
+        let account: String = account.query_row([kind], |r| r.get(0))?;
+        if !account.is_empty() {
+            s.save(c, &account, *hour)?;
+        }
+    }
+    Ok(c.query_row("SELECT COUNT(*) FROM main.solved_hour", [], |r| r.get::<_, i64>(0))? as u64)
+}
+
 /// `db_event`, `closure_provenance` and `closing`: the closings packed, the
 /// rest as it is.
-fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut impl FnMut(&str, u64)) -> Result<()> {
+fn copy_events(
+    c: &Connection,
+    pace: &Pace,
+    rep: &mut Report,
+    solved: &mut SolvedHours,
+    progress: &mut impl FnMut(&str, u64),
+) -> Result<()> {
     let mut kinds = Kinds::default();
     let mut old = Provenances::read(c, &mut kinds)?;
     progress("closure_provenance (read)", old.key.len() as u64);
@@ -228,8 +260,6 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     let mut st = c.prepare("SELECT id, ts, kind, key, source, payload FROM src.db_event ORDER BY id")?;
     let mut rows = st.query([])?;
     let (mut kept, mut n) = (0, 0);
-    // What each account closed, by the kind of the closing and the hour.
-    let mut solved: HashMap<(i64, i64), closing::Solved> = HashMap::new();
     while let Some(r) = rows.next()? {
         n += 1;
         pace.row(n)?;
@@ -245,7 +275,7 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
         let (kind, task) = match old.of(&x, ts, &kinds) {
             Some(found) => {
                 rep.with_provenance += 1;
-                solved.entry((found.0, ts.div_euclid(crate::query::HOUR_MS))).or_default().add(&x);
+                solved.entry((found.0, ts.div_euclid(crate::query::HOUR_MS))).or_default().add(x.key, x.mate_in);
                 found
             }
             None => (kinds.id(c, &x, &By::default())?, None),
@@ -256,12 +286,6 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     progress("db_event", kept);
     rep.tables.push(("db_event".into(), kept));
     progress("closing (packed)", rep.packed);
-    for ((kind, hour), s) in &solved {
-        let account = &kinds.words[kind][4];
-        if !account.is_empty() {
-            s.save(c, account, *hour)?;
-        }
-    }
 
     let mut keep = c.prepare(
         "INSERT OR IGNORE INTO main.closure_provenance SELECT * FROM src.closure_provenance WHERE key >= ?1 AND key < ?1 || 'g'",
@@ -399,13 +423,17 @@ pub fn compact(
     };
     copy("closing_kind", &mut rep, &mut progress)?;
     for name in &theirs {
-        if !matches!(*name, "pos_key" | "db_event" | "closure_provenance" | "closing" | "closing_kind") {
+        if !matches!(*name, "pos_key" | "db_event" | "closure_provenance" | "closing" | "closing_kind" | "solved_hour") {
             copy(name, &mut rep, &mut progress)?;
         }
     }
-    copy_events(&c, &pace, &mut rep, &mut progress)?;
+    let mut solved = SolvedHours::new();
+    copy_events(&c, &pace, &mut rep, &mut solved, &mut progress)?;
     // Newer than those just packed: their ids follow.
     copy("closing", &mut rep, &mut progress)?;
+    if theirs.contains(&"closing") {
+        progress("solved_hour", count_solved(&c, solved, &pace)?);
+    }
     // The triggers last: the rows they keep are copied, not counted again.
     for (name, sql, _) in all("index")?.into_iter().chain(all("trigger")?) {
         c.execute_batch(&sql)?;

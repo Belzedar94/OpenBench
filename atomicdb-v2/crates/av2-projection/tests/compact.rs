@@ -17,10 +17,6 @@ fn key(i: u64) -> String {
     format!("{:016x}{i:048x}", i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
-fn closing_key(i: u64) -> [u8; 32] {
-    av2_projection::closing::key_bytes(&key(i)).unwrap()
-}
-
 /// Frame `i`: a new position, a request on it and an event about it.
 fn frame(i: u64) -> Vec<Fact> {
     let now = T0 + i as i64;
@@ -244,15 +240,20 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
     // packed, those of the projector are not counted again.
     let solved = |db: &Path| {
         let (by, first) = MetaReader::open(db).unwrap().solved(0).unwrap();
-        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.mate, s.key == closing_key(2))).collect();
+        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.longest)).collect();
         by.sort();
         (by, first)
     };
     let hour = Some(t0.div_euclid(3_600_000) * 3_600_000);
-    let row = |who: &str, mate, second| (who.to_string(), 1, mate, second);
-    assert_eq!(solved(&db), (vec![row("fay", 0, true)], hour));
-    let all = vec![row("ann", 0, false), row("bob", 21, true), row("cat", 0, false), row("fay", 0, true)];
+    let row = |who: &str, longest| (who.to_string(), 1, longest);
+    assert_eq!(solved(&db), (vec![row("fay", vec![])], hour));
+    let all = vec![row("ann", vec![]), row("bob", vec![(21, key(2))]), row("cat", vec![]), row("fay", vec![])];
     assert_eq!(solved(&out), (all.clone(), hour));
+    // Nor are those of a build that packed without counting left out.
+    live.conn().execute("DELETE FROM solved_hour", []).unwrap();
+    let again = d.path().join("again.sqlite");
+    compact(&db, &again, &|id| Some(key(id)), 50, 0, |_, _| {}).unwrap();
+    assert_eq!(solved(&again), (all.clone(), hour));
 
     // Compacting twice changes nothing, and both go on alike.
     let twice = d.path().join("twice.sqlite");

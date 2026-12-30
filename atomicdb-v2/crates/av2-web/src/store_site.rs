@@ -1781,16 +1781,15 @@ impl SiteRead for StoreSite {
     }
 
     /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`,
-    /// the week included); the fixture without one.  Every board gets up to
-    /// 500 rows (v1 cut the last 24 hours at ten): the page shows
-    /// ten and folds the rest behind "Show N more".
+    /// the week included); the fixture without one.  Every board has every
+    /// account: the page orders them, shows ten and folds the rest behind
+    /// "Show N more".
     fn leaderboard(&self) -> Leaderboard {
-        use av2_projection::query::FULL_LEADERBOARD_ROWS;
-        self.boards(self.meta.as_ref().map(|m| m.leaderboard(now_ms(), FULL_LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)))
+        self.boards(self.meta.as_ref().map(|m| m.leaderboard(now_ms(), usize::MAX, None, true)))
     }
 
     fn leaderboard_at_hand(&self) -> Leaderboard {
-        self.boards(self.meta.as_ref().map(|m| m.leaderboard_at_hand(now_ms(), av2_projection::query::FULL_LEADERBOARD_ROWS)))
+        self.boards(self.meta.as_ref().map(|m| m.leaderboard_at_hand(now_ms(), usize::MAX)))
     }
 
     /// Projection (`MetaReader::solved`), each mate named and measured from
@@ -1808,17 +1807,25 @@ impl SiteRead for StoreSite {
         let Ok((solved, first)) = m.solved(from) else { return SolvedBoard::default() };
         let discreet = self.discreet_set();
         let by = self.reader.read(|v| {
-            let best = |key: String| {
-                let mate = v.core(Self::lookup(v, &key)?).mate()?;
-                let l = self.label_cached(v, &key, "", "the start position");
+            let best = |longest: &[(u64, String)]| {
+                let now = |key: &str| Some(u64::from(v.core(Self::lookup(v, key)?).mate()?));
+                let mut best: Option<(u64, &String)> = None;
+                for (then, key) in longest {
+                    // The rest were shorter from the start.
+                    if best.is_some_and(|b| b.0 >= *then) {
+                        break;
+                    }
+                    best = best.max(now(key).map(|m| (m, key)));
+                }
+                let (mate, key) = best?;
+                let l = self.label_cached(v, key, "", "the start position");
                 let name = if l.opening.is_empty() { l.full } else { l.opening };
-                Some(BestSolve { key, name, mate: u64::from(mate).div_ceil(2) })
+                Some(BestSolve { key: key.clone(), name, mate: mate.div_ceil(2) })
             };
             solved
                 .iter()
                 .map(|(user, s)| {
-                    let shown = s.mate > 0 && !discreet.contains(user);
-                    let best = if shown { best(s.key_hex()) } else { None };
+                    let best = if discreet.contains(user) { None } else { best(&s.longest) };
                     (user.clone(), SolvedRow { n: s.n, best })
                 })
                 .collect()
@@ -2938,7 +2945,9 @@ pub(crate) mod tests {
         s.commit(b, &[]).unwrap();
         let (db, c) = meta_db(&dir);
         let hour = now_ms() / 3_600_000;
-        for (who, ago, n, mate, id) in [("eve", 0, 7, 49, nf3), ("eve", 90, 5, 3, e3), ("bob", 1, 2, 49, nf3), ("amy", 2, 1, 9, e3)] {
+        for (who, ago, n, mate, id) in
+            [("eve", 0, 6, 55, e3), ("eve", 1, 1, 49, nf3), ("eve", 90, 5, 3, e3), ("bob", 1, 2, 49, nf3), ("amy", 2, 1, 9, e3)]
+        {
             let key = av2_projection::closing::key_bytes(&key_hex(&reader, id)).unwrap();
             c.execute("INSERT INTO solved_hour VALUES (?1, ?2, ?3, ?4, ?5)", (who, hour - ago, n, mate, key)).unwrap();
         }
@@ -2947,7 +2956,7 @@ pub(crate) mod tests {
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let day = site.solved("");
         let best = BestSolve { key: key_hex(&reader, nf3), name: "1. Nf3".into(), mate: 21 };
-        assert_eq!(day.by["eve"], SolvedRow { n: 7, best: Some(best) });
+        assert_eq!(day.by["eve"], SolvedRow { n: 7, best: Some(best) }, "1. e3 is open again: the next one, as long as it is now");
         assert_eq!(day.by["bob"], SolvedRow { n: 2, best: None }, "discreet");
         assert_eq!(day.by["amy"], SolvedRow { n: 1, best: None }, "open again");
         assert_eq!(day.note, None);

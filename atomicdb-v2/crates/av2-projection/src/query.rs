@@ -150,6 +150,19 @@ pub struct Board {
     pub unclaimed: u64,
 }
 
+/// How many of the longest mates of an account are given: a mate gets shorter
+/// when somebody improves it, and then the next one is the longest.
+const LONGEST_KEPT: usize = 12;
+
+/// What the searches of an account closed since some time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolvedSince {
+    pub n: u64,
+    /// The longest mates when they were found, in plies, the longest first
+    /// (one an hour), with their positions.
+    pub longest: Vec<(u64, String)>,
+}
+
 /// `contributors._rank`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Rank {
@@ -978,16 +991,29 @@ impl MetaReader {
 
     /// What the searches of each account closed since `from_ms`, in whole
     /// hours, and the hour (Unix ms) of the first closing counted at all.
-    pub fn solved(&self, from_ms: i64) -> Result<(HashMap<String, crate::closing::Solved>, Option<i64>)> {
+    pub fn solved(&self, from_ms: i64) -> Result<(HashMap<String, SolvedSince>, Option<i64>)> {
         self.with(|c| {
             let first: Option<i64> = c.query_row("SELECT MIN(hour) FROM solved_hour", [], |r| r.get(0))?;
-            // `key` is the one of the row with the longest mate.
-            let mut st = c.prepare_cached("SELECT account, SUM(n), MAX(mate), key FROM solved_hour WHERE hour >= ?1 GROUP BY account")?;
-            let rows = st.query_map([(from_ms + HOUR_MS - 1).div_euclid(HOUR_MS)], |r| {
-                let solved = crate::closing::Solved { n: r.get::<_, i64>(1)? as u64, mate: r.get::<_, i64>(2)? as u64, key: r.get(3)? };
-                Ok((r.get(0)?, solved))
-            })?;
-            Ok((rows.collect::<rusqlite::Result<_>>()?, first.map(|h| h * HOUR_MS)))
+            let mut st =
+                c.prepare_cached("SELECT account, n, mate, key FROM solved_hour WHERE hour >= ?1 ORDER BY mate DESC, hour DESC")?;
+            let mut rows = st.query([(from_ms + HOUR_MS - 1).div_euclid(HOUR_MS)])?;
+            let mut out: HashMap<String, SolvedSince> = HashMap::new();
+            while let Some(r) = rows.next()? {
+                let account = r.get_ref(0)?.as_str()?;
+                if !out.contains_key(account) {
+                    out.insert(account.to_string(), SolvedSince::default());
+                }
+                let of = out.get_mut(account).expect("just added");
+                of.n += r.get::<_, i64>(1)? as u64;
+                let mate = r.get::<_, i64>(2)? as u64;
+                if mate > 0 && of.longest.len() < LONGEST_KEPT {
+                    let key = hex::encode(r.get::<_, [u8; 32]>(3)?);
+                    if of.longest.iter().all(|(_, k)| *k != key) {
+                        of.longest.push((mate, key));
+                    }
+                }
+            }
+            Ok((out, first.map(|h| h * HOUR_MS)))
         })
     }
 

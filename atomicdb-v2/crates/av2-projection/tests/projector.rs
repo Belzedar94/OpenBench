@@ -733,13 +733,13 @@ fn solved_positions_by_account() {
     let of = |from: i64| {
         let (by, first) = r.solved(from).unwrap();
         assert_eq!(first, Some(t0));
-        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.mate, hex::encode(s.key))).collect();
+        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.longest)).collect();
         by.sort();
         by
     };
-    assert_eq!(of(0), [("ann".to_string(), 5, 21, key(6)), ("bob".to_string(), 1, 3, key(5))]);
+    assert_eq!(of(0), [("ann".to_string(), 5, vec![(21, key(6)), (9, key(2))]), ("bob".to_string(), 1, vec![(3, key(5))])]);
     // Whole hours: none before the time asked for.
-    assert_eq!(of(t0 + 1), [("ann".to_string(), 2, 21, key(6))]);
+    assert_eq!(of(t0 + 1), [("ann".to_string(), 2, vec![(21, key(6))])]);
     assert!(of(t0 + HOUR + 1).is_empty());
 }
 

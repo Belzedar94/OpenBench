@@ -108,16 +108,12 @@ pub struct Solved {
 }
 
 impl Solved {
-    pub fn add(&mut self, x: &Closing) {
-        let mate = x.mate_in.unwrap_or(0).unsigned_abs();
+    pub fn add(&mut self, key: [u8; 32], mate_in: Option<i64>) {
+        let mate = mate_in.unwrap_or(0).unsigned_abs();
         if self.n == 0 || mate > self.mate {
-            (self.mate, self.key) = (mate, x.key);
+            (self.mate, self.key) = (mate, key);
         }
         self.n += 1;
-    }
-
-    pub fn key_hex(&self) -> String {
-        hex::encode(self.key)
     }
 
     /// Adds these to the hour's row of the account.
