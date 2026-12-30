@@ -1,0 +1,291 @@
+// The site as an app on a phone (Max and jean_heibig, 30-Dec-2026): opened
+// from the home screen, a position fills the screen: name and eval, the board
+// from edge to edge, the line, the three best moves and one bar at the bottom.
+// Everything here is made from the page that is already there, so the links,
+// the buttons and their rules stay the same; in a browser tab nothing changes.
+(function () {
+  'use strict';
+  const root = document.documentElement;
+  const TILES = 3;
+  const HOLD_MS = 420;
+  const ICON = {
+    back: 'M15 5l-7 7 7 7',
+    forward: 'M9 5l7 7-7 7',
+    search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L20 20',
+    play: 'M8 5l11 7-11 7z',
+    prove: 'M5 12.5l4.5 4.5L19 7.5',
+    improve: 'M5 17l5-5 3 3 6-7M14 8h5v5',
+    more: 'M5 12h.01M12 12h.01M19 12h.01',
+  };
+
+  const $ = (css, from) => (from || document).querySelector(css);
+  const $$ = (css, from) => [...(from || document).querySelectorAll(css)];
+  const words = e => (e ? e.textContent.replace(/\s+/g, ' ').trim() : '');
+
+  function el(tag, css, text) {
+    const e = document.createElement(tag);
+    if (css) { e.className = css; }
+    if (text !== undefined) { e.textContent = text; }
+    return e;
+  }
+
+  // From White's side, always.
+  function value(cell) {
+    const ev = cell && $('.ev, .ev-proven', cell);
+    if (!ev) { return ''; }
+    if (ev.dataset.white) { return ev.dataset.white; }
+    if (ev.dataset.cp === undefined) { return words(ev); }
+    const cp = Number(ev.dataset.cp) * (ev.dataset.stm === 'b' ? -1 : 1);
+    return (cp < 0 ? '\u2212' : '+') + (Math.abs(cp) / 100).toFixed(2);
+  }
+
+  // ---- the moves
+  function read(row) {
+    const link = $('td:nth-child(2) a[href]', row);
+    const move = $('td:nth-child(2) strong', row);
+    if (!move) { return null; }
+    const cell = n => { const t = words($(n, row)); return t === '-' ? '' : t; };
+    const about = [];
+    if (cell('.estcol')) { about.push('entropy ' + cell('.estcol')); }
+    if (cell('.depthcol')) { about.push('depth ' + cell('.depthcol')); }
+    if ($('.backed-mark', row)) { about.push(words($('.backed-mark', row))); }
+    return {
+      href: link ? link.getAttribute('href') : '', san: words(move), enters: words($('.opening-enters', row)),
+      eval: value($('.evval', row)), solved: !!$('.ev-proven', row), about: about.join(' \u00b7 ') || 'not searched yet',
+    };
+  }
+
+  function rowOf(m) {
+    const a = el('a', 'ph-row');
+    a.href = m.href;
+    a.dataset.about = m.about;
+    const name = el('span');
+    name.append(el('b', '', m.san));
+    if (m.enters) { name.append(el('em', '', m.enters)); }
+    a.append(name, el('span', 'ph-ev', m.eval || '\u2013'));
+    return a;
+  }
+
+  function fold(title, list) {
+    if (!list.length) { return []; }
+    const d = el('details', 'ph-fold');
+    d.append(el('summary', '', title), ...list.map(rowOf));
+    return [d];
+  }
+
+  function moves(panel, solved) {
+    const all = $$('.movecols tbody tr', panel).map(read).filter(Boolean);
+    const box = el('div', 'ph-moves');
+    if (solved) {
+      const best = all[0];
+      const line = words($('.pos-head .best-line p', panel));
+      if (best || line) {
+        const a = el(best && best.href ? 'a' : 'div', 'ph-win');
+        if (best && best.href) { a.href = best.href; }
+        a.append(el('b', '', line || best.san), el('span', 'ph-ev', best ? best.eval : ''));
+        box.append(a);
+      }
+      box.append(...fold('Other moves', all.slice(1)));
+      return box;
+    }
+    const open = all.filter(m => !m.solved && m.eval);
+    const tiles = el('div', 'ph-tiles');
+    open.slice(0, TILES).forEach((m, i) => {
+      const a = el('a', i ? '' : 'best');
+      a.href = m.href;
+      a.dataset.about = m.about;
+      a.append(el('b', '', m.san), el('span', 'ph-ev', m.eval));
+      tiles.append(a);
+    });
+    if (tiles.children.length) { box.append(tiles); }
+    box.append(...open.slice(TILES).map(rowOf));
+    const done = all.filter(m => m.solved);
+    const rest = all.filter(m => !m.solved && !m.eval);
+    box.append(...fold(done.length === 1 ? '1 solved move' : done.length + ' solved moves', done));
+    box.append(...fold(rest.length === 1 ? '1 move not searched yet' : rest.length + ' moves not searched yet', rest));
+    return box;
+  }
+
+  // Holding a move shows what the table of the site has besides the eval.
+  let held = null;
+  let holding = null;
+  function let_go() { clearTimeout(holding); holding = null; }
+  document.addEventListener('pointerdown', function (e) {
+    const a = e.target.closest && e.target.closest('.ph-moves a[data-about]');
+    held = null;
+    if (!a) { return; }
+    holding = setTimeout(() => { held = a; say(words($('b', a)) + ': ' + a.dataset.about, 4000); }, HOLD_MS);
+  }, {passive: true});
+  ['pointerup', 'pointercancel', 'pointermove'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (type !== 'pointermove' || Math.abs(e.movementX) + Math.abs(e.movementY) > 6) { let_go(); }
+    }, {passive: true});
+  });
+  document.addEventListener('click', function (e) {
+    if (held && held.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
+    held = null;
+  }, true);
+  document.addEventListener('contextmenu', function (e) {
+    if (e.target.closest && e.target.closest('.ph-moves a[data-about]')) { e.preventDefault(); }
+  });
+
+  // ---- one line above the bar: what a button has just done
+  let fading = null;
+  function say(text, ms) {
+    const note = $('#ph-note');
+    clearTimeout(fading);
+    if (!note) { return; }
+    note.textContent = text;
+    note.hidden = !text;
+    if (text && ms) { fading = setTimeout(() => { note.hidden = true; }, ms); }
+  }
+
+  // ---- the bar and the sheet of "More"
+  function press(css, otherwise) {
+    const b = $$(css).find(one => !one.disabled);
+    if (b) { b.click(); return; }
+    say(otherwise, 4000);
+  }
+
+  function sheet(open) {
+    root.classList.toggle('ph-open', open);
+    const more = $('#ph-more');
+    if (more) { more.setAttribute('aria-expanded', String(open)); }
+  }
+
+  function dock() {
+    let d = $('#ph-dock');
+    if (d) { return d; }
+    const note = el('p', 'ph-note');
+    note.id = 'ph-note';
+    note.hidden = true;
+    note.setAttribute('role', 'status');
+    d = el('nav', 'ph-dock');
+    d.id = 'ph-dock';
+    d.setAttribute('aria-label', 'This position');
+    for (const name of ['back', 'forward', 'main', 'second', 'more']) {
+      const b = el('button', name === 'main' ? 'go' : '');
+      b.type = 'button';
+      b.id = 'ph-' + name;
+      d.append(b);
+    }
+    const shade = el('div', 'ph-shade');
+    shade.addEventListener('click', () => sheet(false));
+    document.body.append(note, d, shade);
+    return d;
+  }
+
+  function face(id, icon, word, act) {
+    const b = $('#ph-' + id);
+    const svg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[icon] + '"/></svg>';
+    b.innerHTML = svg;
+    b.append(el('span', '', word));
+    b.disabled = !act;
+    b.onclick = act || null;
+  }
+
+  function links() {
+    const box = el('div', 'ph-links');
+    const seen = new Set();
+    $$('#site-nav a[href]').forEach(function (a) {
+      const word = words(a);
+      if (!word || seen.has(word)) { return; }
+      seen.add(word);
+      const c = el('a', '', word);
+      c.href = a.getAttribute('href');
+      box.append(c);
+    });
+    return box;
+  }
+
+  function flip() {
+    const b = el('button', 'reqbtn', 'Flip the board');
+    b.type = 'button';
+    b.addEventListener('click', function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); sheet(false); });
+    return b;
+  }
+
+  // What the site's own buttons answer goes to the line above the bar.
+  let watch = null;
+  function follow() {
+    if (watch) { watch.disconnect(); }
+    const notes = $$('#reqnote, #msmainnote, #msaddnote, #playnote');
+    const here = $('#provehere');
+    watch = new MutationObserver(function (list) {
+      for (const change of list) {
+        const at = change.target.nodeType === 3 ? change.target.parentElement : change.target;
+        if (!at) { continue; }
+        if (here && here.contains(at)) { proving(here); continue; }
+        const note = notes.find(n => n.contains(at));
+        if (note && !note.hidden && words(note)) { say(words(note), 7000); }
+      }
+    });
+    notes.concat(here || []).forEach(n => watch.observe(n, {childList: true, characterData: true, attributes: true, subtree: true}));
+    if (here) { proving(here); }
+  }
+
+  function proving(here) {
+    const busy = !here.hidden && !!here.children.length && !words(here).startsWith('On this computer');
+    here.classList.toggle('ph-live', busy);
+  }
+
+  window.atomicdbPhone = function () {
+    const main = $('main.pos-page');
+    say('');
+    root.classList.toggle('ph-pos', !!main && root.classList.contains('phone-app'));
+    if (!root.classList.contains('ph-pos') || $('.ph-top')) { return; }
+    const panel = $('.moves-panel', main);
+    const keep = $('.board-keep', main);
+    const verdict = $('.pos-head .verdict', panel);
+    const solved = !!verdict;
+
+    const top = el('div', 'ph-top');
+    const title = $('#opening-name', main);
+    const steps = $$('.linebox a', main);
+    const last = words(steps[steps.length - 1]);
+    const plain = !$('a', title || top) && /^Position$/.test(words(title));
+    top.append(el('b', '', plain && last ? last : words(title)));
+    top.append(el('span', solved ? 'ph-verdict' : 'ph-ev', solved ? words(verdict).split(' \u00b7 ')[0] : value($('.pos-eval', panel)) || '\u2013'));
+    keep.before(top);
+    const share = $('.evalbar > span', keep);
+    if (share) { share.style.setProperty('--share', share.style.height); }
+    keep.after(moves(panel, solved));
+
+    const s = el('div', 'ph-sheet');
+    const act = $('.pos-actions', main);
+    const col = $('.board-col', main);
+    s.append(el('i', 'ph-grip'));
+    if (act) { s.append(act); }
+    s.append(flip());
+    [...col.children].forEach(function (c) {
+      if (![top, keep].includes(c) && !c.matches('.ph-moves, .ph-sheet, script, noscript, #provehere')) { s.append(c); }
+    });
+    s.append(panel, links());
+    col.append(s);
+
+    const view = $('#ph-dock') ? null : $('meta[name=viewport]');
+    // Under the notch and down to the edge, only here.
+    if (view) { view.content += ', viewport-fit=cover'; }
+    dock();
+    const ends = $$('.line-strip > a.line-go', keep);
+    const back = ends.find(a => /back/i.test(a.title));
+    const ahead = ends.find(a => a !== back);
+    face('back', 'back', 'Back', back && (() => back.click()));
+    face('forward', 'forward', 'Forward', ahead && (() => ahead.click()));
+    if (solved) {
+      face('main', 'play', 'Play the win', ahead && (() => press('#play-best', 'No moves to play from here')));
+      face('second', 'improve', 'Improve', $('.improve-distance button', s) && (() => press('.improve-distance button', '')));
+    } else {
+      face('main', 'search', 'Search', () => press('#reqbtn, #msmain', 'Sign in to ask for a search'));
+      face('second', 'prove', 'Prove', () => press('#provehere button', 'provari does not run in this browser'));
+    }
+    face('more', 'more', 'More', () => sheet(!root.classList.contains('ph-open')));
+    sheet(false);
+    follow();
+    const cur = $('.linebox .cur', keep);
+    if (cur) { cur.scrollIntoView({block: 'nearest', inline: 'center'}); }
+    window.scrollTo(0, 0);
+    window.dispatchEvent(new Event('resize'));
+  };
+}());
+window.atomicdbPhone();

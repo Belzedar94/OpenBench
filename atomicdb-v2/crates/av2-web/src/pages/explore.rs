@@ -1415,6 +1415,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             if super::notes::on() {
                 s.push("notes.js");
             }
+            // After the others: it takes the page as they left it.
+            if super::shell::phone_app() {
+                s.push("phone.js");
+            }
             s
         },
     }

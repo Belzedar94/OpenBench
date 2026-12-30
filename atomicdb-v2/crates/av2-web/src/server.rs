@@ -1879,6 +1879,7 @@ pub fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
+        "webmanifest" => "application/manifest+json",
         "wasm" => "application/wasm",
         "webp" => "image/webp",
         "png" => "image/png",
@@ -2433,6 +2434,7 @@ mod tests {
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),
             ("notes.js", include_str!("../assets/notes.js")),
+            ("phone.js", include_str!("../assets/phone.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
