@@ -77,6 +77,11 @@ fn the_next_win_to_prove() {
     let (status, said) = ask(&t, Some("ana-session"));
     assert!(status == 200 && said.contains(&T::key_of(START)) && said.contains("\"white\""), "{said}");
     assert_eq!(wins.place().given, 1);
+    // The same one again when the answer got lost, the next one when the
+    // browser is done with it.
+    assert_eq!(ask(&t, Some("ana-session")).1, said);
+    let done = t.send(&post("/atomicdb/api/prove-next", &[("after", &T::key_of(START))], Some("ana-session")));
+    assert_eq!((done.status, done.body), (200, b"{}".to_vec()));
     let mut elsewhere = post("/atomicdb/api/prove-next", &[], Some("ana-session"));
     elsewhere.headers.retain(|(k, _)| k != "x-csrftoken");
     assert_eq!(t.send(&elsewhere).status, 403);

@@ -36,8 +36,8 @@ const MEMORY_MB: i64 = 300;
 /// The last ones given are kept: a worker whose answer got lost asks for the
 /// same lease again.
 const SENT_MOST: usize = 256;
-/// An account's browser gets another one after this long, in milliseconds;
-/// sooner it gets the same one again.
+/// A browser that asks again within this long, in milliseconds, without saying
+/// that it is done with the last one gets the same one: an answer got lost.
 const NEXT_MS: i64 = 5_000;
 
 #[derive(Clone)]
@@ -141,10 +141,10 @@ impl Wins {
         Some(self.said(&win))
     }
 
-    /// A position for the browser of an account.
-    pub fn browse(&self, reader: &Reader, account: &str, now: i64) -> Option<Json> {
+    /// A position for the browser of an account, which is done with `after`.
+    pub fn browse(&self, reader: &Reader, account: &str, after: &str, now: i64) -> Option<Json> {
         let mut st = locked(&self.state);
-        if let Some((_, _, win)) = st.browsers.iter().find(|b| b.0 == account && now - b.1 < NEXT_MS) {
+        if let Some((_, _, win)) = st.browsers.iter().find(|b| b.0 == account && b.2.key != after && now - b.1 < NEXT_MS) {
             return Some(self.said(win));
         }
         let win = self.next(reader, &mut st)?;
@@ -253,7 +253,7 @@ impl Wins {
 }
 
 /// `POST /atomicdb/api/prove-next`: the next one for the browser of somebody
-/// signed in, `{}` when none waits.
+/// signed in, `{}` when none waits.  `after` is the key of the one it had.
 pub fn next(st: &ApiState, req: &Req) -> Resp {
     let Some(wins) = &st.wins else { return Resp::error(404, "there is no list of wins to prove") };
     if req.method != "POST" {
@@ -263,7 +263,11 @@ pub fn next(st: &ApiState, req: &Req) -> Resp {
         return refused;
     }
     match super::site::session_user(st, req) {
-        Some(user) => Resp::json(200, &wins.browse(&st.reader, &user.username, st.now()).unwrap_or_else(|| obj(Vec::new()))),
+        Some(user) => {
+            let f = req.form();
+            let win = wins.browse(&st.reader, &user.username, f.get("after").unwrap_or(""), st.now());
+            Resp::json(200, &win.unwrap_or_else(|| obj(Vec::new())))
+        }
         None => Resp::error(403, "sign in first"),
     }
 }
