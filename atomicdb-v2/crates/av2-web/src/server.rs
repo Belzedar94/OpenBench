@@ -2139,7 +2139,7 @@ mod tests {
             ("/atomicdb/contributors/?since=all&sort=solved", "<b>M25</b>"),
             ("/atomicdb/map/", "id=\"conquest\""),
             ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
-            ("/atomicdb/", "Other openings"),
+            ("/atomicdb/", "class=\"home-move\""),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;

@@ -420,6 +420,45 @@ impl SiteRead for FixtureSite {
         })
     }
 
+    /// One ply of the map (the home page's board), of the positions here.
+    fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
+        let (line, end) = self.line(route)?;
+        let p = self.positions.get(if key == "line" { end.as_str() } else { key })?;
+        let side = if p.fen.split(' ').nth(1) == Some("b") { -1 } else { 1 };
+        let won = |s: Status| match s {
+            Status::Unknown => "",
+            Status::WhiteWin => "white",
+            Status::BlackWin => "black",
+            Status::Draw => "draw",
+        };
+        let kid = |m: &FxMove| {
+            Some(HomeNode {
+                uci: m.uci.clone(),
+                san: m.san.clone(),
+                key: m.key.clone(),
+                fen: self.positions.get(&m.key)?.fen.clone(),
+                won: won(m.status).into(),
+                cp: m.score.filter(|_| !m.status.is_closed()).map(|s| s * side),
+                mate: m.mate.as_ref().and_then(|v| v.as_i64()).map(|n| n.unsigned_abs() as u32),
+                name: self.opening_of(&m.key),
+                ..Default::default()
+            })
+        };
+        let at = HomeNode {
+            key: p.key.clone(),
+            fen: p.fen.clone(),
+            won: won(p.status).into(),
+            cp: p.score.filter(|_| !p.status.is_closed()).map(|s| s * side),
+            name: self.opening_of(&p.key),
+            kids: p.moves.iter().filter_map(kid).collect(),
+            ..Default::default()
+        };
+        let mut v = serde_json::to_value(at).ok()?;
+        let step = |s: &LineStep| serde_json::json!({"uci": s.uci, "san": s.san, "key": s.key, "name": self.opening_of(&s.key)});
+        v["line"] = line.iter().map(step).collect();
+        Some(v)
+    }
+
     fn roots(&self) -> RootsView {
         RootsView {
             since: self.roots.since.clone(),
@@ -487,6 +526,7 @@ impl SiteRead for FixtureSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.home.clone();
+        h.start = HomeNode::start(self);
         h.set_solved(&self.roots.openings);
         let r = self.roots();
         h.today = TodayNews::pick(r.positions.iter().chain(&r.openings));

@@ -1269,10 +1269,51 @@ pub const MAIN_OPENINGS: [(&str, &str, &str); 9] = [
     ("e4", "e2e4", "1. e4"),
 ];
 
-/// The home page's own sections (v1 `views.home`); the board and the first
-/// moves come from `explorer(root)`, the boards from `leaderboard()`.
+/// The start position of the home page with its moves, as the map gives them
+/// (`SiteRead::conquest`); every value is from White's side.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeNode {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uci: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub san: String,
+    pub key: String,
+    pub fen: String,
+    /// `white`, `black` (who wins) or `draw`; empty while open.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub won: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cp: Option<i32>,
+    /// Mate length, in moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Legal moves that are not in the tree yet.
+    pub missing: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kids: Vec<HomeNode>,
+}
+
+impl HomeNode {
+    /// The start position and its moves: one ply, for the page carries it.
+    #[cfg(feature = "ssr")]
+    pub fn start(site: &impl SiteRead) -> Option<HomeNode> {
+        let mut n: HomeNode = serde_json::from_value(site.conquest(&site.root_key(), &[])?).ok()?;
+        n.kids.iter_mut().for_each(|k| k.kids.clear());
+        Some(n)
+    }
+}
+
+/// The home page's own sections (v1 `views.home`).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct HomeView {
+    /// The big board; `None` until the tree has the start position.
+    #[serde(default)]
+    pub start: Option<HomeNode>,
     /// The main openings, best for White first.
     #[serde(default)]
     pub main_lines: Vec<MainOpening>,

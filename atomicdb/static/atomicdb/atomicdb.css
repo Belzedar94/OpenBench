@@ -2215,188 +2215,107 @@ table[aria-labelledby="moves-heading"] td strong {
 .news img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; }
 @media (max-width: 560px) { .news li > * { grid-template-columns: 6.5rem minmax(0, 1fr); gap: .7rem; } }
 
-/* Home page (Max and seaside_cliff, 27-Dec-2026): one screen, the best
-   opening, the next ones, the solved ones and a tile per page. */
-.home-top { display: grid; grid-template-columns: 21.5rem minmax(0, 1fr); gap: 1.8rem; }
-.home-best .mini-board { margin: 0; }
-.home-number { margin: 0; }
-
-.home-number strong {
-  display: block;
-  color: var(--ink-strong);
-  font-size: 2.5rem;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
+/* Home page (vote of 30-Dec-2026): the start position on a board to play on;
+   beside it one panel with its moves, the openings, a line each for today,
+   the solved openings and the people, and a number for every page. */
+main.home-page {
+  --board: clamp(320px, min(100vh - 190px, 46vw), 568px);
+  max-width: 1264px;
+  margin-top: .7rem;
 }
+.home-cols { display: grid; grid-template-columns: var(--board) minmax(0, 1fr); gap: 28px; }
+.home-title { display: flex; align-items: center; gap: 12px; min-height: 46px; color: var(--ink-strong); font-size: 1.25rem; font-weight: 600; letter-spacing: -.01em; }
+.home-title h1 { flex: 1 1 auto; overflow: hidden; min-width: 0; margin: 0; font: inherit; letter-spacing: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.home-title a { color: inherit; }
+.home-title a:hover { color: var(--accent); text-decoration: none; }
+.home-value { flex: none; font-size: 1.75rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-best { display: block; }
+.home-best .mini-board { margin: 0; border-radius: 0; }
+.home-go { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.home-go .reqbtn { flex: none; margin: 0; padding: 12px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.home-go .home-analyze { padding: 12px 20px; background: var(--accent); color: var(--accent-contrast); font-size: 15px; }
+.home-go .home-analyze:hover { background: var(--accent-hover); color: var(--accent-contrast); }
+.home-go a.reqbtn:hover { text-decoration: none; }
+.home-go .fenbox { display: flex; flex: 1 1 auto; gap: 8px; min-width: 0; margin: 0; }
+.home-go .fenbox input[name="fen"] { flex: 1 1 auto; width: auto; min-width: 0; height: 40px; border-color: transparent; border-radius: 8px; background: var(--surface-1); font: inherit; font-size: 14px; }
 
-.home-go { display: flex; align-items: center; gap: .7rem; margin: .8rem 0 0; }
-.home-go .fenbox { flex: 0 1 22rem; margin: 0; }
-
-.home-analyze {
-  padding: .5rem 1.3rem;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 600;
-}
-
-.home-analyze:hover { background: var(--accent-hover); color: var(--accent-contrast); text-decoration: none; }
-
-.home-top h2,
-.home-solved h2,
-.home-people h2 { margin: 1rem 0 .5rem; font-size: 1.05rem; }
-
-.home-top h2 a,
-.home-solved h2 a,
-.home-people h2 a { margin-left: .3rem; font-size: .85rem; font-weight: 400; }
-
-.home-openings {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: .8rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.home-opening {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: baseline;
-  padding: .5rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-1);
-  color: var(--ink);
-}
-
-.home-opening:hover,
-.home-tile:hover { border-color: var(--border-strong); background: var(--surface-hover); text-decoration: none; }
-.home-opening .mini-board { grid-column: 1 / -1; }
-.home-opening strong { color: var(--ink-strong); }
-.home-opening-ev { font-variant-numeric: tabular-nums; }
-.home-opening.won { border-color: var(--won); }
-.home-opening.lost { border-color: var(--lost); }
-.home-opening.draw { border-color: var(--draw); }
-
-.home-solved .solved-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin: 0; }
-.home-solved .solved-card { grid-template: "board name" 1fr "board result" 1fr / 4.6rem minmax(0, 1fr); gap: .1rem .7rem; padding: .45rem; font-size: .9rem; }
-.home-solved .mini-board { grid-area: board; margin: 0; }
-.home-solved .solved-name { align-self: end; }
-.home-solved .solved-day { display: none; }
-
-.home-best[hidden] { display: none; }
-.home-number a { color: inherit; }
-/* The line under the big board: today's opening and the steps of the board
-   to play on (Max, 29-Dec-2026). */
-.home-under { display: flex; align-items: center; gap: .4rem; margin: .6rem 0 0; }
-.home-steps { display: flex; gap: .2rem; margin-left: auto; }
-.home-steps[hidden],
-.home-moves[hidden],
-.home-others[hidden] { display: none; }
-
-.home-steps button,
-.home-moves h2 button {
-  display: grid;
-  place-items: center;
-  min-width: 1.75rem;
-  min-height: 2rem;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-1);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-
-.home-steps button:hover:not(:disabled),
-.home-moves h2 button:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.home-panel { display: flex; flex-direction: column; min-width: 0; border-radius: 14px; background: var(--surface-1); }
+.home-head { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 18px 0; color: var(--ink-muted); font-size: 12.5px; }
+.home-head h2 { margin: 0; color: inherit; font: inherit; }
+.home-head > a { margin-left: auto; color: inherit; }
+.home-head > a::after { content: " \203a"; }
+.home-head > a:hover { color: var(--ink-strong); text-decoration: none; }
+.home-where { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.home-hint { margin-left: auto; }
+.home-steps { display: flex; flex: none; gap: 2px; margin-left: auto; }
+.home-hint[hidden], .home-steps[hidden] { display: none; }
+.home-steps button { display: grid; place-items: center; width: 34px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink); cursor: pointer; }
+.home-steps button:hover:not(:disabled) { background: var(--btn); color: var(--ink-strong); }
 .home-steps button:disabled { opacity: .35; cursor: default; }
-.home-steps svg { width: 1.1rem; height: 1.1rem; }
+.home-steps svg { width: 18px; height: 18px; }
 
-/* The whole list, without a box that scrolls (Max, 29-Dec-2026): a list
-   shorter than the board leaves the page as tall as the board. */
-.home-moves { min-height: 14rem; }
-.home-moves h2 { display: flex; align-items: center; }
-.home-moves h2 button { margin-left: auto; }
-.home-list > div { columns: 2 16rem; column-gap: 1.6rem; }
-.home-list > .bare { columns: 3 9rem; }
-/* Under the board until a move is on it (Max, 29-Dec-2026). */
-.home-hint { visibility: hidden; margin: .35rem 0 0; font-size: .88rem; text-align: center; }
-.home-hint.on { visibility: visible; }
-.home-hint + .home-under { margin-top: .35rem; }
-
-.home-move {
-  display: grid;
-  grid-template-columns: 3.4rem minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: .5rem;
-  width: 100%;
-  padding: .26rem .3rem;
-  border: 0;
-  border-top: 1px solid var(--border);
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  break-inside: avoid;
-}
-
-.bare .home-move { grid-template-columns: 1fr auto; }
-
-.home-move:hover,
-.home-move:focus-visible { background: var(--surface-2); }
+/* Ten lines at least: a shorter list leaves what is below in its place.  A
+   longer one is whole, without a box that scrolls (Max, 29-Dec-2026). */
+.home-list { min-height: 306px; padding: 0 10px 6px; columns: 2; column-gap: 10px; transition: opacity .15s; }
+.home-list.bare { columns: 3; }
+.home-list.wait { opacity: .55; }
+.home-move { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-bottom: 1px solid var(--border); color: var(--ink); font-size: 14px; break-inside: avoid; }
+.home-move:hover, .home-move:focus-visible { background: var(--surface-2); color: var(--ink); text-decoration: none; }
 .home-move strong { color: var(--ink-strong); font-weight: 600; }
-.home-move span { overflow: hidden; color: var(--ink-muted); font-size: .85rem; text-overflow: ellipsis; white-space: nowrap; }
+.home-move > span { overflow: hidden; color: var(--ink-muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .home-move b { font-weight: 400; font-variant-numeric: tabular-nums; }
-.home-list p { margin: .4rem .5rem 0; font-size: .85rem; }
+.home-list p { column-span: all; margin: 0; padding: 6px 8px 0; color: var(--ink-muted); font-size: 12.5px; }
 
-.home-today {
-  display: block;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: .45rem .6rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-1);
-  color: var(--ink);
-  font: inherit;
-  font-size: .92rem;
-  font-variant-numeric: tabular-nums;
-  text-align: left;
-  cursor: pointer;
+.home-list + .home-head { border-top: 1px solid var(--border); }
+.home-openings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 14px; margin: 0; padding: 0 18px 14px; list-style: none; }
+.home-openings a { display: grid; grid-template-columns: 1fr auto; align-items: baseline; color: var(--ink); font-size: 13.5px; }
+.home-openings a:hover { color: var(--ink-strong); text-decoration: none; }
+.home-openings a:hover strong { color: var(--accent); }
+.home-openings .mini-board { grid-column: 1 / -1; margin-bottom: 7px; }
+.home-openings strong { color: var(--ink-strong); font-weight: 600; }
+.home-openings a > span:last-child { font-variant-numeric: tabular-nums; }
+
+.home-lines:not(:empty) { padding: 8px 18px; border-top: 1px solid var(--border); font-size: 13.5px; }
+.home-line { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: baseline; gap: 10px; margin: 0; line-height: 28px; }
+.home-line > :first-child, .home-line > a { color: var(--ink-muted); font-size: 12.5px; }
+.home-line > a::after { content: " \203a"; }
+.home-line > a:hover { color: var(--ink-strong); text-decoration: none; }
+/* What does not fit in one line is left out whole. */
+.home-line > :nth-child(2) { display: flex; flex-wrap: wrap; gap: 0 14px; overflow: hidden; height: 28px; font-variant-numeric: tabular-nums; }
+.home-line > span a { color: var(--ink-strong); }
+.home-line > span a:hover { color: var(--accent); text-decoration: none; }
+
+.home-numbers { display: flex; justify-content: space-between; gap: 10px; margin-top: auto; padding: 12px 18px 13px; border-top: 1px solid var(--border); }
+.home-numbers a { color: var(--ink-muted); font-size: 12.5px; }
+.home-numbers strong { display: block; color: var(--ink-strong); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-numbers a:hover { text-decoration: none; }
+.home-numbers a:hover strong { color: var(--accent); }
+.home-page .proof-health { margin-top: 1rem; font-size: .84rem; }
+
+@media (max-width: 1100px) {
+  .home-list.bare { columns: 2; }
+  .home-go { flex-wrap: wrap; }
+  .home-go .fenbox { flex-basis: 100%; }
 }
-.home-today:hover { border-color: var(--border-strong); background: var(--surface-hover); }
-.home-today[aria-pressed="true"] { border-color: var(--accent); }
-.home-today strong { color: var(--ink-strong); }
-.home-people ol { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: 0; padding: 0; list-style: none; }
-.home-people li { display: flex; gap: .45rem; }
-.home-people li span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-
-.home-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0 0; }
-
-.home-tile {
-  display: grid;
-  align-content: start;
-  padding: .55rem .7rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-1);
-  color: var(--accent);
-  font-size: .85rem;
+@media (max-width: 820px) {
+  main.home-page { --board: 100%; max-width: none; margin-top: 0; padding: 0 8px 12px; }
+  .home-cols { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .home-board, .home-best { width: min(100%, 100vh - 230px); margin: 0 auto; }
+  .home-go .reqbtn { flex: 1 1 auto; padding: 15px 14px; text-align: center; }
+  .home-go .fenbox .reqbtn { flex: none; }
+  .home-go .fenbox input[name="fen"] { height: 45px; font-size: 16px; }
+  .home-list { min-height: 0; }
+  .home-move { height: 42px; }
+  .home-line { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 5px 0; line-height: 1.6; }
+  .home-line > :nth-child(2) { height: auto; }
 }
-
-.home-tile strong { color: var(--ink-strong); font-size: 1.25rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
-
-@media (max-width: 860px) {
-  .home-top { grid-template-columns: minmax(0, 1fr); }
-  .home-openings,
-  .home-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-solved .solved-cards { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 560px) {
+  .home-list, .home-list.bare { columns: 2; column-gap: 0; padding: 0 6px 6px; }
+  .home-move { grid-template-columns: 1fr auto; padding: 0 10px; font-size: 15px; }
+  .home-move > span { display: none; }
+  .home-openings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+  .home-numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 }
-
 /* Milestones (Max and seaside_cliff, 27-Dec-2026): solved openings as cards
    with a small board, the start position's chart, the latest by line. */
 .page-title { margin-top: 0; font-size: 1.6rem; }
