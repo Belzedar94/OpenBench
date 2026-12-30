@@ -2355,13 +2355,15 @@ impl SiteRead for StoreSite {
                 .suggestions
                 .iter()
                 .map(|s| {
-                    let l = self.label_cached(v, &s.key, "", "the start position");
+                    // The moves it was sent with, as on the review page (new_life14).
+                    let l = self.label_cached(v, &s.key, &s.line, "the start position");
                     ProfileSuggestion {
                         name: s.proposed_name.clone(),
                         previous: s.previous_name.clone(),
                         edit: s.kind == "EDIT",
                         status: s.status.to_lowercase(),
                         key: s.key.clone(),
+                        play: l.play,
                         san: l.san,
                         full: l.full,
                         when: crate::time::ago(s.created / 1000, now),
@@ -3673,7 +3675,7 @@ pub(crate) mod tests {
                     kind: kind.into(),
                     previous_name: previous.into(),
                     comment: "why".into(),
-                    suggested_by: String::new(),
+                    suggested_by: "dagger".into(),
                     ip: "10.0.0.7".into(),
                     line: line.into(),
                 },
@@ -3761,6 +3763,10 @@ pub(crate) mod tests {
         );
         assert_eq!(v.routes.len(), 1);
         assert_eq!((v.routes[0].name.as_str(), v.routes[0].line_san.as_str()), ("Test Opening", "1. e3"));
+        // On the page of who sent it: with its own moves, else the tree's.
+        let c = site.contributor("dagger", false).unwrap();
+        let own = |name: &str| c.suggestions.iter().find(|s| s.name == name).map(|s| (s.san.as_str(), s.play.as_str())).unwrap();
+        assert_eq!((own("Zukertort"), own("Newer Name")), (("1. Nf3", "g1f3"), ("1. e3", "")));
         // The page renders them.
         let page = crate::pages::suggestions::render(v, &std::collections::HashMap::new());
         assert!(page.body.contains("Zukertort") && page.body.contains("Test Opening") && page.body.contains("Old Name"));
