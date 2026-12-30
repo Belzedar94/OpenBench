@@ -331,7 +331,7 @@ xxh3 of every 1 MiB chunk of the live part of every file, for chunks no batch
 touched after the checkpoint's sequence number (the writer marks the chunks a
 frame touches *before* applying it; the checkpoint re-checks after hashing).
 Unchanged chunks keep their previous checksum. **Scrubber**
-(`Store::scrub`, `av2-check --scrub`): recompute every chunk the manifest
+(`Store::scrub`, `av2-ops restore-verify`): recompute every chunk the manifest
 covers and nothing touched since; a mismatch is a page that changed without
 a frame. On the first full manifest of a 200M store this is about 15 GB of
 hashing on the checkpoint thread (seconds); afterwards only changed chunks.

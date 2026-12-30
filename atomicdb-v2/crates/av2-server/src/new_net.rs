@@ -13,7 +13,7 @@
 //! record only if nothing wrote it since, in an earlier batch or in the same
 //! one.  A second pass marks nothing.
 
-use crate::ladder_backfill::parse_query;
+use crate::admin_file::parse_query;
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::record::{F_NEW_LINES, F_NEW_NET};
 use av2_model::{BlobRef, Core, GraphRead, GraphWrite, PosId};

@@ -1,5 +1,5 @@
 //! av2-text: what the text in a store's blob arena is made of, and how much
-//! storing mate lines once would save (docs/fullscale.md section 7).
+//! storing mate lines once would save (docs/fullscale.md section 7, in commit dfd6781f).
 //!
 //! ```text
 //! av2-text --db DIR [--json OUT] [--sample-every 1000]

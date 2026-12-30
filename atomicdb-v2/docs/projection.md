@@ -451,22 +451,10 @@ the last digits (summation order).
   its extremes row started then.
 ## 7. Migration import
 
-1. On a **restored backup** (never the live box), run
-   `psql -d atomicdb -f atomicdb-v2/sql/export.sql`. This PR adds every
-   AnalysisTask (without lease tokens), DBEvent, the first request of each position (RequestLog), RequestNotification, the
-   name tables, backlog, snapshots, root tables and AliceGame.
-2. `av2-projection import --csv DIR --db meta.sqlite --seq N`, where `N` is
-   the sequence number of the v2 log's genesis frame. The import:
-   - finds columns by name;
-   - parses Postgres booleans and `timestamptz` text;
-   - recomputes the per-account totals from the tasks;
-   - copies event keys and sources out of the payloads;
-   - sets `applied_seq = N`.
-3. The projector continues from `N + 1`.
-
-The cut-over of 30-Nov-2026 took the tables from the live v1 instead, in two
-parts: a bulk before the pause and a delta in it (`projection-import.sh`,
-commit 9293d343 is the last one with it).
+The tables of v1 came in on 30-Nov-2026, in two parts: a bulk before the pause and
+a delta in it. Commit dfd6781f is the last one with the import
+(`av2-projection import`, `sql/export.sql`), commit 9293d343 the last one with the
+delta's scripts.
 
 ## 8. Numbers
 

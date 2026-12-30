@@ -4,7 +4,7 @@
 //! av2-proof-bench --src STORE --work DIR [--b1 2000] [--b32 200] [--seed 7] [--json out.jsonl] [--id-order]
 //! ```
 //!
-//! `--src` (a store built by `av2-load` from the production slice) is copied
+//! `--src` (a store) is copied
 //! to `--work` with an online backup; everything runs on the copy.
 //!
 //! 1. `rebuild`: proof numbers of the default campaign from scratch over the

@@ -60,11 +60,6 @@ acknowledged (or `R` per second). `--fsync-delay-ms` sleeps after every
 fsync to simulate production's md RAID1 (16.4 ms median per `fdatasync`,
 phase 0). Numbers are in the PR and `docs/store.md`.
 
-## The v1 follower's input (`mirror`)
-
-`mirror::MirrorRules` applies one poll of `av2-follow` (v1's new edges with positions they reach, ingest jobs, events, and the follower's cursor) as input, so a poll and its cursor share a log frame.  See
-`docs/fullscale.md` section 4.
-
 ## Proof tables at start (the startup rebuild of D5)
 
 Proof numbers live only in memory (D5).  The writer keeps them current from

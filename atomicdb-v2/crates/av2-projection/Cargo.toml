@@ -1,6 +1,6 @@
 [package]
 name = "av2-projection"
-description = "AtomicDB v2: the relational projection (meta.sqlite) of the log: projector, queries for the site and the API, import of v1's tables"
+description = "AtomicDB v2: the relational projection (meta.sqlite) of the log: projector, queries for the site and the API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,8 +17,6 @@ av2-queue = { path = "../av2-queue" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
-csv.workspace = true
-sha2.workspace = true
 hex.workspace = true
 crc32fast.workspace = true
 # The release's allocator for the whole binary (feature mimalloc-override).

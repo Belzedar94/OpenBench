@@ -165,7 +165,7 @@ go to an older id of another account).
 ## 5. Numbers
 
 Windows 10, Ryzen 9 5950X, release build, `av2-queue-bench` on the
-production slice (1,560,369 positions, `av2-load --root b1791d7fc9ae3d38966568c2`),
+production slice (1,560,369 positions, loaded from its export),
 stored v1 priorities read from the slice export (`--pos-csv`).
 
 | Measure | Result |
@@ -206,9 +206,8 @@ is exact (property test) and 16x faster.
 
 ## 7. Owner decisions of 28-Nov (applied)
 
-1. **Stored v1 priority:** a read-only column. `sql/export.sql` exports
-   `priority`; `av2-load` writes `<store>/v1prio.col` (f64 LE per id,
-   `av2_model::record::V1PRIO_FILE`); `env::V1Priority` maps it and
+1. **Stored v1 priority:** a read-only column, `<store>/v1prio.col` (f64 LE per id,
+   `av2_model::record::V1PRIO_FILE`), written by the load of November; `env::V1Priority` maps it and
    `GraphEnv { priority: Some(&v1prio) }` feeds `QueueState::queue_rank`.
    Tombstones and revivals stay queue state. 1,217,498 of the slice's
    1,560,369 positions carry a non-zero value (124 tombstones).
@@ -226,10 +225,7 @@ is exact (property test) and 16x faster.
    store format 2). Retention (`Input::Tick`) folds a row into them and
    returns the write in `Applied::ladder`; the writer stores it with
    `Ladder::store_in` in the same batch, before the next input. The queue
-   reads them through `QueueEnv::ladder`. `export.sql` computes them for the
-   rows the queue does not import (COMPLETED, generation < visits) and exports
-   the rows it does (`analysistask_queue.csv`), plus every SolveTask and the
-   people tables the queue reads.
+   reads them through `QueueEnv::ladder`.
 3. **Queue facts:** `av2_facts::Fact::Queue`, kind 11 (payload unchanged;
    `fact::decode` still reads the earlier `Opaque "queue.v1"`).
 4. **D8 wire answer:** see 6b.
@@ -280,8 +276,7 @@ order (D3).
 `deep25` arms forever, but retention folds such rows out after an hour.
 Retention now records `(position, arm)` for those two arms
 (`state::REMEMBERED_ARMS`, `Delta::ArmSearched`, snapshot field
-`arm_searched`); migration: `export.sql` must list the v1 rows of those arms
-that are not imported (`QueueState::import_arm_searched`).
+`arm_searched`).
 
 **Snapshot.** The new fields (`backlog_items`, `backlog_subs`,
 `arm_searched`, `config.limits`, and §9's `arms`) are format 3; a format-2
@@ -573,26 +568,6 @@ default False): breadth swap stays off by default (`QueueConfig::breadth_swap
 quality raise that demotes a pending USER request to FILL is ported as is.
 (4) The cut-over seeds the arms' history (below).
 
-**What is seeded** (`av2_tools::queue_seed::seed_arms`, called by the load
-path after the queue rows are imported; each piece optional):
-
-| Source | Hook | Without it |
-|---|---|---|
-| `arm_searched.csv` (`export.sql`): searched COMPLETED rows of `repair` / `deep25` | `import_arm_searched` | positions repaired or deep-searched before cut-over would be bought again |
-| `arm_created.csv`: rows of any arm created in v1's last hour, AnalysisTask and SolveTask, oldest first | `import_arm_created` | every hourly ceiling starts empty (Q-8.3) |
-| `sweep16.json` + `sweep16_cursor.json` (`ATOMICDB_STATE_DIR`) | `import_sweep` | sweep16 off until the next rebuild |
-| `idle_repair.json`, `autosolve.json` | `import_walk_cursor` | the history walks restart from the newest search |
-
-Mapping rules: keys are mapped to v2 ids with the store's lookup; an unknown
-key is dropped and counted (`SeedReport`).  A sweep key dropped before the
-cursor moves the cursor back by one, so the next key served is the one v1
-would serve.  The sweep cursor is used only when its `build_id` matches the
-plan (`_load_cursor`); a walk cursor that is missing, not an int or not
-positive means "from the top" (as v1 reads it).  `built_at` is parsed from
-v1's ISO string.  `export.sql` also exports `backlogitem.csv` and
-`backlogsubscription.csv` (rows for `import_backlog_item` /
-`import_backlog_sub`; mapping those CSV rows is the full load path's).
-
 **Dependency note.** `av2-tools` now depends on `av2-queue` (which depends
 on `av2-proof`).  The av2-proof bench binaries used to depend on
 `av2-tools` for four command-line helpers, which made a cycle that cargo
@@ -619,8 +594,6 @@ except the blob).  As
 in v1 `apply_solve_result`: advisory and telemetry (when non-empty) are
 written on every submission; the certificate fields only when it verifies;
 the survival fields only for a verified `DISPROVED_WHITE_WIN`.
-`export.sql` already exports every SolveTask column (`certificate` as
-bytea: the load path stores it as a blob).
 
 **`SOLVE_REJECTED`** is written once, by the queue, with v1's payload keys
 `{task, key, reason[:500], machine}` (`key` is the position id, mapped to
@@ -727,33 +700,13 @@ turns it off):
 
 Not wired yet: v1's other timers outside the queue.
 
-## 17. The v1 ladder backfill of 30-Nov-2026 (`ladder_backfill.rs`)
+## 17. The covered requests door
 
-The ext ladder (`ladder_bought`, `ladder_searched`, `searched_exact`, Q-6.2) is
-how the queue remembers the COMPLETED rows it no longer holds. The CSV export
-derives it (`sql/export.sql`). `av2-load --pgdump` reads `atomicdb_position`,
-which has no such columns, and the cut-over imported only v1's live queue
-(section 15). So every position v1 had searched came over with an empty ladder.
-The explorer's DEPTH column, `only_if_missing`, the next rung and the exhausted
-ladder then read "never searched", and the doors queued those positions again
-(prod, 30-Nov: 6.57M positions; about 2,900 USER searches between 17:21 and
-23:00 repeated a v1 search).
-
-Repair, on the service listener (loopback only), with files under
-`<home>/ladder-backfill/`:
-
-- `POST /admin/ladder-backfill?file=NAME[&dry=1][&chunk=2000][&pause_ms=20]`:
-  each line is one v1 COMPLETED task (`key, generation, budget_nodes,
-  searched`). Rows with `generation < visits` are folded by the export's rule
-  and merged into the ext ladder by max. A ladder only grows, and a second
-  pass writes nothing. Only ext records change, and the queue reads them.
-- `POST /admin/absorb-covered?file=NAME`: task ids, one per line.
-  `Input::AbsorbCovered` absorbs (Q-1.11) the ones that are still PENDING
-  (USER, AUTO or FILL) and that a search covers (`searched_budget >= budget`). Run it
-  after the backfill; it rechecks every row, so a stale list is harmless.
-
-A future `--pgdump` load must derive the ladder from `atomicdb_analysistask`
-(or run this backfill afterwards).
+`POST /admin/absorb-covered?file=NAME` (loopback only; the file under
+`<home>/ladder-backfill/`): task ids, one per line. `Input::AbsorbCovered` absorbs
+(Q-1.11) the ones that are still PENDING (USER, AUTO or FILL) and that a search
+covers (`searched_budget >= budget`). It rechecks every row, so a stale list is
+harmless.
 
 ## 18. The "improve distance" request (owner, 1-Dec-2026; extended 3-Dec-2026)
 

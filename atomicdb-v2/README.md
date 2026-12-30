@@ -13,11 +13,11 @@ The Rust workspace of AtomicDB v2 (plan: `docs/atomicdb/v2-plan.md`).
 | `crates/av2-prepare` | Stage (a) preparers: mate-line verification and AND/OR proofs on a step budget (MPV-2.4, D1), TB validation and TB lines (TB-2.2, TB-2.3, TB-3.1), the engine zeroing oracle; see `docs/stage-a.md` | stage (a) |
 | `crates/av2-closure` | Stage (a) closure doors the landing calls: mate-line writes, won-line chains, revocation and trust, tablebase closures, solver results (MPV-2.6..5, REV, TB-2.4/5.1, SOL-2); see `docs/stage-a.md` section 0 | stage (a) |
 | `crates/av2-expand` | Creating positions, expansion and reachability over the graph traits (POS-2.1, POS-5.1, EXP-1.1) | stage (a) |
-| `crates/av2-tools` | `av2-load`, `av2-check`, `av2-replay`, `av2-crashtest`, `av2-perf` | core |
+| `crates/av2-tools` | `av2-replay`, `av2-crashtest`, `av2-perf`, `av2-impact` (what a rule change would do), `av2-shown` (the shown evals) | core |
 | `crates/av2-compat` | The outside contract (`docs/api-contract.md`): replays v1's golden answers (`tests/golden/`) against a base URL and diffs them field by field; runs the worker protocol scenarios against a test instance | api-golden |
 | `crates/av2-server` | The writer service skeleton: single writer, group commit, stub rules, Prometheus `/metrics` | core |
 | `crates/av2-web` | The website: Leptos pages rendered on the server (same URLs and look as v1), WASM islands for the board and the request row, page cache keyed on page versions, precompressed static files, Django session bridge. `SiteRead` is the trait the store implements for it; a fixture implements it today. Build and design: `docs/web.md` | web |
-| `crates/av2-ops` | Operations: the rollback export of accepted worker payloads, restore verification, `explain` on a stopped store, rehearsal injection; deployment files in `deploy/`, runbooks in `docs/ops.md` | ops |
+| `crates/av2-ops` | Operations: restore verification, `explain` on a stopped store; deployment files in `deploy/`, runbooks in `docs/ops.md` | ops |
 | `bench` | The storage race behind the plan (`docs/atomicdb/v2-storage-benchmark.md`), kept as the regression benchmark | |
 
 ```
@@ -28,9 +28,8 @@ cargo build --release -p atomicdb-v2-bench   # the bench: needs libclang, see be
 ```
 
 Docs: `docs/store.md` (storage design, protocol, measurements),
-`docs/server.md` (writer service). Export SQL for the loader:
-`sql/export.sql`. Power-cut test (Linux): `scripts/powercut/`. Core
-measurements on the production box: `scripts/prod/run_core_prod.sh`.
+`docs/server.md` (writer service). Power-cut test (Linux):
+`scripts/powercut/`.
 
 Builds on this tower: keep to `-j 12` (an OpenBench worker uses 8 threads).
 `av2-chess` compiles the vendored Fairy-Stockfish sources: it needs a C++17
