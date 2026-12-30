@@ -43,7 +43,7 @@ use av2_queue::gate::GateFiles;
 use av2_store::Reader;
 use http::{Req, Resp, SECURITY_HEADERS};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub type Svc = Service<PipelineInput, PipelineOutput>;
@@ -62,7 +62,7 @@ impl Default for QueueCopy {
     }
 }
 
-pub type SharedQueue = Arc<RwLock<QueueCopy>>;
+pub type SharedQueue = Arc<av2_queue::Published<QueueCopy>>;
 
 /// How often the queue copy is refreshed at most: a clone of the queue per
 /// commit would cost the writer.  A commit inside the window marks the copy
@@ -93,7 +93,7 @@ pub fn publish_every_from(v: Option<&str>) -> Duration {
 /// Install the queue publisher on the rules before the service starts.
 /// Returns the shared copy and the flag the flusher watches.
 pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicBool>) {
-    let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
+    let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: rules.queue.clone(), generation: 0 }));
     let stale = Arc::new(AtomicBool::new(false));
     let (copy, flag) = (queue.clone(), stale.clone());
     let mut last: Option<Instant> = None;
@@ -109,10 +109,7 @@ pub fn install_publisher(rules: &mut PipelineRules) -> (SharedQueue, Arc<AtomicB
         }
         last = Some(Instant::now());
         flag.store(false, Ordering::Relaxed);
-        if let Ok(mut c) = copy.write() {
-            c.state = q.clone();
-            c.generation = seq;
-        }
+        copy.set(QueueCopy { state: q.clone(), generation: seq });
     }));
     (queue, stale)
 }

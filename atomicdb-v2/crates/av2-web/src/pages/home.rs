@@ -249,12 +249,7 @@ pub fn render(h: HomeView) -> Page {
         }
     });
     Page {
-        meta: Meta {
-            suggestions_link: true,
-            title: "AtomicDB, the Atomic Chess conquest map".into(),
-            canonical: Some("/atomicdb/".into()),
-            ..Default::default()
-        },
+        meta: Meta { title: "AtomicDB, the Atomic Chess conquest map".into(), canonical: Some("/atomicdb/".into()), ..Default::default() },
         main_class: "home-page",
         body,
         scripts: vec!["home-board.js"],

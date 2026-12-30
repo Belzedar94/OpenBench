@@ -18,7 +18,7 @@ use av2_queue::{Ping, QueueState, Source, TState, Task};
 use av2_web::read::SiteRead;
 use av2_web::store_site::*;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn arg(name: &str) -> Option<String> {
@@ -199,7 +199,7 @@ fn main() {
         q.import_task(t);
         id += 1;
     }
-    let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+    let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
 
     // ---------------------------------------------------------- projection
     let t = Instant::now();
