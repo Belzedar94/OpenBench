@@ -156,10 +156,12 @@ impl Days {
 
 /// What is left of a position, in bits; 0 when it is solved.  A position
 /// where no proof is expected (`+inf`) has none.
-fn bits_of(v: &dyn GraphRead, proofs: Option<&av2_proof::Proofs>, id: PosId, won: Status) -> Option<f32> {
+fn bits_of(v: &dyn GraphRead, proofs: Option<&av2_proof::SharedProofs>, id: PosId, won: Status) -> Option<f32> {
     match won {
         Status::WhiteWin => Some(0.0),
-        Status::Unknown => proofs.and_then(|p| p.entropy_for(v, id)).filter(|h| h.is_finite()).map(|h| (h * 100.0).round() as f32 / 100.0),
+        Status::Unknown => {
+            av2_proof::look_up(proofs, |p| p.entropy_for(v, id)).filter(|h| h.is_finite()).map(|h| (h * 100.0).round() as f32 / 100.0)
+        }
         _ => None,
     }
 }
@@ -218,7 +220,7 @@ impl StoreSite {
                 if r.is_empty() || !routed { *on.entry(t.pos).or_default() += 1 } else { routes.push(r) }
             }
         });
-        let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
+        let proofs = self.proofs.as_ref();
         let mut view = self.reader.read(|v| {
             let id = StoreSite::lookup(v, key)?;
             let node = |id: PosId, uci: String, before: &str, path: &[String]| -> Option<MapNode> {
@@ -235,7 +237,7 @@ impl StoreSite {
                         Status::Draw => "draw",
                     },
                     cp: core_value(&c).filter(|_| c.is_open()),
-                    bits: bits_of(v, proofs.as_deref(), id, c.status()),
+                    bits: bits_of(v, proofs, id, c.status()),
                     mate: c.mate().filter(|_| !c.is_open()).map(|p| u32::from(p).div_ceil(2)),
                     busy: through(&routes, path) + on.get(&id.0).copied().unwrap_or(0),
                     fen,
@@ -299,7 +301,7 @@ impl StoreSite {
         for _ in 0..KEEP_PLIES {
             let mut next = Vec::new();
             for id in std::mem::take(&mut level) {
-                let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
+                let proofs = self.proofs.as_ref();
                 let (black, mut kids) = self.reader.read(|v| {
                     let mut es = Vec::new();
                     v.children(id, &mut es);
@@ -308,7 +310,7 @@ impl StoreSite {
                         .map(|e| {
                             let c = v.core(e.child);
                             let key = v.fen(e.child).map(|f| short(&Key::of_canonical_fen(&f).to_hex()));
-                            (e.child, key, bits_of(v, proofs.as_deref(), e.child, c.status()), c.is_open())
+                            (e.child, key, bits_of(v, proofs, e.child, c.status()), c.is_open())
                         })
                         .collect();
                     (v.core(id).black_to_move(), kids)
