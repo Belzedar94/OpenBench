@@ -193,7 +193,7 @@ html[data-theme="light"] {
   --scroll-thumb: #b7ada0;
 }
 
-/* Settings > "Won / lost colours" > "Blue / orange" (rhaxier, 25-Dec-2026):
+/* Settings > "Won and lost" > "Blue / orange" (rhaxier, 25-Dec-2026):
    won, lost and draw without red against green. */
 :root[data-palette="cb"] {
   --won: #4aa3f0;
@@ -338,13 +338,6 @@ body > header > h1 {
 
 .atomicdb-brand {
   color: inherit;
-}
-
-.brand-mark {
-  width: .95em;
-  height: .95em;
-  margin-right: .32em;
-  vertical-align: -.12em;
 }
 
 .atomicdb-brand:hover {
@@ -1103,7 +1096,7 @@ html.theme-js .settings-wrap {
   top: calc(100% + .55rem);
   right: -.4rem;
   z-index: 900;
-  width: 20rem;
+  width: 25rem;
   max-width: calc(100vw - 1.6rem);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -1116,12 +1109,43 @@ html.theme-js .settings-wrap {
   display: none;
 }
 
-.settings-panel-head {
-  padding: .55rem .8rem;
+.settings-tabs {
+  display: flex;
+  gap: 1.2rem;
+  padding: 0 .8rem;
   border-bottom: 1px solid var(--border);
+}
+
+.settings-tabs button {
+  margin-bottom: -1px;
+  padding: .65rem 0 .55rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-muted);
+  font-size: .88rem;
+  cursor: pointer;
+}
+
+.settings-tabs button:hover {
+  color: var(--ink);
+}
+
+.settings-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
   color: var(--ink-strong);
-  font-size: .84rem;
-  font-weight: 600;
+}
+
+.settings-group[hidden] {
+  display: none;
+}
+
+.settings-group > .settings-row:last-child {
+  border-bottom: 0;
+}
+
+.settings-group ~ .settings-link {
+  border-top: 1px solid var(--border);
 }
 
 .settings-row {
@@ -1386,7 +1410,7 @@ main {
   background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(0, 0, 0, .45) 3px 5px);
 }
 :root[data-palette="cb"][data-eval="white"] .wdl[data-stm="b"] .wdl-l { background-image: none; }
-/* Switched off from Settings > Explorer columns > "Bars under evals". */
+/* Switched off from Settings > Moves > Columns > "Bars". */
 :root[data-hidecols~="wdl"] .wdl { display: none; }
 :root[data-eval="white"] .wdl[data-stm="b"] { flex-direction: row-reverse; }
 :root[data-eval="white"] .wdl[data-stm="b"] .wdl-w { background: var(--lost); }
@@ -4865,7 +4889,8 @@ html cg-board {
 :root[data-hidecols~="pn"] .movecols table tr > :nth-child(4) { display: none; }
 .settings-cp { display: inline-flex; align-items: center; gap: .3rem; }
 .settings-cp input { width: 3.6rem; }
-.settings-cols { display: flex; flex-wrap: wrap; gap: .2rem .9rem; }
+.settings-cols { display: grid; grid-template-columns: auto auto; justify-content: end; gap: .3rem 1.2rem; }
+.settings-cols:not(:has(label:nth-child(4))) { grid-auto-flow: column; grid-template-columns: none; }
 .settings-cols label { display: inline-flex; align-items: center; gap: .3rem; cursor: pointer; }
 
 /* Opening-name votes on the Openings page (/atomicdb/roots/#openings). */

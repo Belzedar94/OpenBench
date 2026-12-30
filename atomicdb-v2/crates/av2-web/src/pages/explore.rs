@@ -30,7 +30,7 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
-/// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
+/// place.  The "Proof" tick of "Columns" hides whichever of the
 /// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
 /// hidden by class here (`.depthcol`).
 pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
