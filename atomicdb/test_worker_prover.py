@@ -62,12 +62,12 @@ class WhenTests(SimpleTestCase):
 
 class ProverTests(SimpleTestCase):
     def setUp(self):
-        self.sent, self.replies = [], []
+        self.sent, self.replies, self.command = [], [], None
+        self.stop, self.drain = threading.Event(), threading.Event()
         self.prover = worker.Prover(
             'https://server/', {'username': 'u', 'password': 'p', 'x': 1},
-            'tables')
+            self.stop, self.drain, 'tables')
         self.prover._files = ('provari', 'net', 'model')
-        self.prover._fetching = threading.current_thread()
         popen = subprocess.Popen
 
         def start(command, **kwargs):
@@ -89,129 +89,120 @@ class ProverTests(SimpleTestCase):
                                   lambda: SimpleNamespace(post=post)),
                 mock.patch.object(worker, 'memory_mb',
                                   lambda: (16_000, 8_000)),
-                mock.patch.object(worker.time, 'sleep', lambda s: None)):
+                mock.patch.object(worker.random, 'uniform',
+                                  lambda low, high: 0.001)):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def _run(self, how, threads=1, stop=None, wait=True):
+    def _ask(self, how, fen=BLACK):
         out = io.StringIO()
         with mock.patch.dict(os.environ, FAKE_PROVARI=how), \
                 redirect_stdout(out):
-            self.prover.run(BLACK, ASKED, threads, stop or threading.Event())
-            if wait:
-                self.prover._sender.wait(threading.Event())
+            self.prover.ask(fen, ASKED)
+            self.prover.finish()
         return out.getvalue()
 
     def test_a_proof_is_sent_with_the_account(self):
         self.replies = [_reply(status='accepted', outcome='closed')]
-        said = self._run('found', threads=4)
+        said = self._ask('found')
         self.assertIn('position solved', said)
         self.assertEqual(self.sent, [(
             'https://server/atomicdb/api/proof',
             {'username': 'u', 'password': 'p', 'fen': BLACK, 'worker': '1'},
             b'proof')])
-        # The same work whatever the threads.
         given = dict(zip(self.command[3::2], self.command[4::2]))
         self.assertEqual((given['--attacker'], given['--seconds'],
                           given['--threads'], given['--memory']),
-                         ('white', '2.5', '4', '150'))
+                         ('white', '10', '1', '150'))
         self.assertEqual(self.command[-3:],
                          ['--tablebases', 'tables', '--tablebase-wins'])
 
     def test_nothing_is_sent_without_a_proof(self):
-        self.assertEqual(self._run('none'), '')
+        self.assertEqual(self._ask('none'), '')
         self.assertEqual(self.sent, [])
 
     def test_a_busy_server_is_asked_again(self):
         self.replies = [_reply(503, {'Retry-After': '30'}), _reply(429),
                         requests.ConnectionError('gone'),
                         _reply(status='accepted', outcome='unchanged')]
-        self.assertIn('proved the win', self._run('found'))
+        self.assertIn('proved the win', self._ask('found'))
         self.assertEqual(len(self.sent), 4)
-        self.assertEqual(self.prover._waiting, 0)
 
     def test_a_refused_proof_is_not_sent_again(self):
         self.replies = [_reply(status='rejected', reason='not this position')]
-        self.assertIn('not accepted: not this position', self._run('found'))
+        self.assertIn('not accepted: not this position', self._ask('found'))
         self.assertEqual(len(self.sent), 1)
 
-    def test_it_stops_after_three_failures(self):
+    def test_it_ends_after_three_failures(self):
         for _ in range(worker.PROVER_FAILURES):
-            said = self._run('broken')
+            said = self._ask('broken')
         self.assertIn('will not run again', said)
         self.command = None
-        self._run('found')
+        self._ask('found')
         self.assertIsNone(self.command)
 
     def test_a_stop_ends_it_at_once(self):
-        stop = threading.Event()
-        timer = threading.Timer(0.3, stop.set)
+        timer = threading.Timer(0.5, self.stop.set)
         timer.start()
         self.addCleanup(timer.cancel)
         started = worker.time.monotonic()
-        self.assertEqual(self._run('slow', stop=stop), '')
+        self.assertEqual(self._ask('slow'), '')
+        self.prover._searches.wait(threading.Event())
         self.assertLess(worker.time.monotonic() - started, 20)
         self.assertEqual(self.sent, [])
 
-    def test_a_busy_one_takes_the_next_position_too(self):
+    def test_the_jobs_do_not_wait_and_a_drain_sends_what_it_has(self):
         begun, go, fens = threading.Event(), threading.Event(), []
 
-        def prove(fen, seconds, memory, threads, stop):
+        def prove(fen, seconds, memory):
             fens.append(fen)
             begun.set()
             self.assertTrue(go.wait(20))
-            return None
+            return b'proof'
 
         self.prover._prove = prove
-        stop = threading.Event()
-        first = threading.Thread(target=self.prover.run,
-                                 args=(WHITE, ASKED, 1, stop))
-        first.start()
-        self.assertTrue(begun.wait(20))
-        # The second job goes back to its searches at once.
-        self.prover.run(BLACK, ASKED, 1, stop)
+        self.replies = [_reply(status='accepted', outcome='closed')]
+        with redirect_stdout(io.StringIO()):
+            self.prover.ask(WHITE, ASKED)
+            self.assertTrue(begun.wait(20))
+            for _ in range(2 * worker.PROVER_KEEP):
+                self.prover.ask(BLACK, ASKED)
+            self.assertEqual(self.prover._searches.waiting(),
+                             worker.PROVER_KEEP)
+            self.drain.set()
+            go.set()
+            self.prover.finish()
         self.assertEqual(fens, [WHITE])
-        go.set()
-        first.join(20)
-        self.assertEqual(fens, [WHITE, BLACK])
-        # A worker that is about to stop begins no other.
-        drain = threading.Event()
-        drain.set()
-        self.prover.run(WHITE, ASKED, 1, stop, drain=drain)
-        self.assertEqual(len(fens), 2)
+        self.assertEqual([data['fen'] for _, data, _ in self.sent], [WHITE])
+
+    def test_a_drain_does_not_wait_for_a_busy_server(self):
+        self.replies = [_reply(503, {'Retry-After': '30'})]
+        self.prover._prove = lambda *a: self.drain.set() or b'proof'
+        self.assertIn('not sent', self._ask('found'))
+        self.assertEqual(len(self.sent), 1)
 
     def test_it_leaves_the_machine_its_memory(self):
-        self.command = None
         with mock.patch.object(worker, 'memory_mb', lambda: (8_000, 600)):
-            self._run('found')
+            self._ask('found')
         self.assertIsNone(self.command)
 
-    def test_too_many_waiting_proofs_are_dropped(self):
-        self.prover._waiting = worker.PROVER_KEEP
-        self._run('found')
-        self.assertEqual(self.sent, [])
-        self.assertEqual(self.prover._waiting, worker.PROVER_KEEP)
-
-
-class DownloadTests(SimpleTestCase):
-    def _fetch(self, folder, manifest, fetched):
-        prover = worker.Prover('https://server', {}, directory=folder)
+    def _fetch(self, folder, manifest):
+        self.prover._files, fetched = None, []
+        self.prover._directory = Path(folder)
 
         def download(server, entry, path):
             fetched.append(entry['file'])
             Path(path).write_bytes(b'x')
 
-        out = io.StringIO()
         with mock.patch.object(worker, '_download_verified', download), \
                 mock.patch.object(worker, '_engine_platform_key',
                                   lambda: 'linux-x86_64'), \
                 mock.patch.object(worker, '_http_session', lambda: (
                     SimpleNamespace(get=lambda url, timeout: _reply(
                         **manifest)))), \
-                mock.patch.object(worker.subprocess, 'run') as run, \
-                redirect_stdout(out):
-            prover._fetch()
-        return prover, run, out.getvalue()
+                mock.patch.object(worker.subprocess, 'run') as run:
+            said = self._ask('none')
+        return fetched, run, said
 
     def test_the_program_and_its_files_are_checked(self):
         def entry(name):
@@ -220,14 +211,14 @@ class DownloadTests(SimpleTestCase):
         manifest = {'binaries': {'linux-x86_64': entry('provari-l')},
                     'network': entry('n.nnue'), 'model': entry('m.json')}
         with tempfile.TemporaryDirectory() as folder:
-            fetched = []
-            prover, run, _ = self._fetch(folder, manifest, fetched)
+            fetched, run, said = self._fetch(folder, manifest)
             self.assertEqual(fetched, ['provari-l', 'n.nnue', 'm.json'])
             self.assertEqual(run.call_args.args[0],
-                             [prover._files[0], 'version'])
-            self.assertEqual(len(prover._files), 3)
+                             [self.prover._files[0], 'version'])
+            self.assertEqual(self.command[0], self.prover._files[0])
+            self.assertEqual(said, '')
             # A platform without one goes on without it, and says so once.
-            prover, _, said = self._fetch(folder, {'binaries': {}}, [])
-            self.assertIsNone(prover._files)
-            self.assertEqual(prover._failures, worker.PROVER_FAILURES)
-            self.assertIn('does not run here', said)
+            fetched, _, said = self._fetch(folder, {'binaries': {}})
+            self.assertIn('there is none for linux-x86_64; it will not run',
+                          said)
+            self.assertEqual(self._ask('found'), '')
