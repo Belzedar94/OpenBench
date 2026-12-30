@@ -539,11 +539,12 @@ async fn explore(
 ) -> Response<Body> {
     let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
     let page = serve(&s, &h, &uri, route, r);
-    if crate::pages::explore::prove_here().is_some() { isolated(page) } else { page }
+    let threads = crate::pages::explore::prove_here().is_some() || crate::pages::explore::search_here().is_some();
+    if threads { isolated(page) } else { page }
 }
 
-/// The page may share memory with its workers, which provari's threads need
-/// (prove-here.js).  In exchange the browser refuses what other sites do not
+/// The page may share memory with its workers, which the threads of provari and
+/// of the engine need (prove-here.js).  In exchange the browser refuses what other sites do not
 /// offer on purpose, and the position page asks other sites for nothing.
 fn isolated(mut page: Response<Body>) -> Response<Body> {
     let h = page.headers_mut();
@@ -1138,7 +1139,7 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 /// `docs/` and `docs/<slug>/`: static per deploy (version 0).
 async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals()) {
+        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals(), s.site.small_first()) {
             Some(p) => (p, StatusCode::OK),
             None => (pages::missing(None), StatusCode::NOT_FOUND),
         }

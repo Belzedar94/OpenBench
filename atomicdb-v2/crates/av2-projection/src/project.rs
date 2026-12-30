@@ -770,7 +770,8 @@ impl Projector {
     /// one unread notice for all of them.  A computer is told once each time
     /// it stops: `workers_told` is the last heartbeat already looked at.  Its
     /// jobs are `name#0`, `name#1`...: while one of them runs, the others
-    /// were taken away and not lost (celierra, 29-Dec-2026).
+    /// were taken away and not lost (celierra, 29-Dec-2026).  A page of the
+    /// site that searched here (`browser-…`) is closed and not lost either.
     fn stopped_workers(&mut self) -> Result<()> {
         let minute = self.clock.div_euclid(60_000);
         if minute == self.minute {
@@ -797,7 +798,7 @@ impl Projector {
         let stopped: Vec<(String, i64, String)> = c
             .prepare_cached(
                 "WITH ping AS (SELECT user, last_seen, substr(machine, 1, instr(machine || '#', '#') - 1) AS computer
-                               FROM worker_ping WHERE last_seen > ?1 AND user <> '')
+                               FROM worker_ping WHERE last_seen > ?1 AND user <> '' AND machine NOT LIKE 'browser-%')
                  SELECT user, COUNT(DISTINCT computer), MIN(computer) FROM ping AS p WHERE last_seen <= ?2 AND NOT EXISTS
                      (SELECT 1 FROM ping AS o WHERE o.user = p.user AND o.computer = p.computer AND o.last_seen > ?2)
                  GROUP BY user ORDER BY user",

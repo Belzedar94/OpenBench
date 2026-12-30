@@ -58,6 +58,10 @@ pub struct LeaseReq {
     /// give one.
     #[serde(default)]
     pub batch: usize,
+    /// Only a search of this position: a browser that searches the page it
+    /// shows ("Search here").
+    #[serde(default)]
+    pub only: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

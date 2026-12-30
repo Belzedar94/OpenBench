@@ -1810,6 +1810,7 @@ details summary {
 .provehere .dim { font-size: .8rem; }
 .provehere b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .provehere > .reqbtn:last-child, .provehere > .dim:last-child { margin-left: auto; }
+.provehere > .reqbtn + .reqbtn:last-child { margin-left: 0; }
 .provehere > .dim:last-child { padding-right: .5rem; }
 /* The line sweep: its form and how far it is (line-sweep.js). */
 .sweepbox {
@@ -5181,6 +5182,7 @@ span.line-go { opacity: .35; }
 .pos-page .pos-small { margin: .7rem 0 0 var(--edge); font-size: .78rem; }
 .pos-page .board-col > details.under-text { margin: .4rem 0 0 var(--edge); color: var(--ink-muted); font-size: .84rem; }
 .pos-page .board-col > .reqrow, .pos-page .board-col > .provehere, .pos-page .board-col > .queue-receipt { margin-left: var(--edge); }
+.pos-page .board-col > .provehere { max-width: none; }
 
 /* The panel of the moves. */
 .moves-panel { padding-bottom: 8px; border-radius: 14px; background: var(--surface-1); }

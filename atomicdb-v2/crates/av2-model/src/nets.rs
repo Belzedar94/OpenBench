@@ -34,6 +34,7 @@ pub const ENGINES: &[(&str, &str)] = &[
     ("24de3ba41232", FT5),    // Windows 1122
     ("c59c0bebe8a2", NEWEST), // Linux 1226
     ("cf9b6062580a", NEWEST), // Windows 1226
+    ("6d416333249d", NEWEST), // the browser's, 1230
 ];
 /// A build of a person, with the net of its day.
 const OWN_OLD: &str = "3aeef2a3";

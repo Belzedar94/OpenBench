@@ -1491,6 +1491,10 @@ impl SiteRead for StoreSite {
         self.reader.read(|v| v.plain_evals())
     }
 
+    fn small_first(&self) -> Option<(u32, u32)> {
+        av2_queue::budget::small_first()
+    }
+
     fn epoch(&self) -> u64 {
         self.reader.applied_seq()
     }

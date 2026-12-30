@@ -271,6 +271,8 @@ fn the_bell_tells_that_workers_stopped() {
     apply_all(&mut p, &[vec![meta(T0, off)]]);
     let all = [("a", "alice"), ("b#0", "alice"), ("b#1", "alice"), ("c", "alice"), ("d", "dan"), ("e", "eve")];
     run(&mut p, 0, 40, &all);
+    // A closed page of the site is no computer that stopped.
+    apply_all(&mut p, &[beat(39, &[("browser-1f2e", "eve")])]);
     assert_eq!(rows(&p), [], "all alive");
     // One of alice's stops, and dan's; another one runs one job less.
     run(&mut p, 40, 69, &[all[0], all[1], all[5]]);
