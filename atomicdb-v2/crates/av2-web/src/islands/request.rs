@@ -92,8 +92,9 @@ pub struct RequestProps {
     /// (Black to move, signed in).
     #[serde(default)]
     pub add_missing: usize,
-    /// "Upload a proof" stands in the row.
-    pub proof: bool,
+    /// "Add all replies" stands in the menu, not in the row.
+    #[serde(default)]
+    pub add_in_menu: bool,
     /// "Sweep line" (`line-sweep.js`).
     #[serde(default)]
     pub sweep: bool,
@@ -119,12 +120,28 @@ pub fn close_lines(losses: &[(u32, i64)], within: Option<i64>) -> Vec<u32> {
     if close.len() > 1 { close } else { vec![] }
 }
 
-/// The words beside "Request N unanalysed" on a lost position.
-pub const UNEXPLORED_ONLY_NOTE: &str = "searches each unanalysed defence so its mate distance can be measured";
-
 /// The button that searches the position itself (vote of 30-Dec-2026).
 pub fn idle_label(p: &RequestProps) -> String {
-    if p.exhausted { format!("Search {} lines below", p.subtree_cap) } else { search_label(&p.due_label) }
+    if p.exhausted { "Search below".into() } else { search_label(&p.due_label) }
+}
+
+const VERIFY: &str = "Verify PV";
+
+/// What the button of "Verify PV" says: the line picked beside it.
+fn verify_label(text: String, line: &str) -> String {
+    if text == VERIFY && line != "0" { format!("Verify line {line}") } else { text }
+}
+
+/// How many of the row's buttons stand in the menu, for the room that
+/// atomicdb.css keeps for each of them.
+pub fn menu_rooms(p: &RequestProps) -> String {
+    let on = |b: bool| u8::from(b);
+    format!(
+        "--sweep:{};--all:{};--add:{};",
+        on(p.sweep),
+        on(p.unexplored > 0 && !p.unexplored_only),
+        on(p.add_missing > 0 && p.add_in_menu)
+    )
 }
 
 fn search_label(depth: &str) -> String {
@@ -262,9 +279,9 @@ const PROOF_MAX_BYTES: usize = 4 << 20;
 /// this position, sent by `proof-upload.js` to `POST /atomicdb/api/proof`.
 pub fn proof_box(fen: &str) -> impl IntoView + use<> {
     view! {
-        <details id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
-            <summary>"Upload a proof"</summary>
-            <p class="dim" style="font-size:.8rem;margin:.4rem 0">
+        <details class="suggest-name" id="proofup" data-fen=fen.to_string() data-max=PROOF_MAX_BYTES.to_string()>
+            <summary title="Send a provari proof of this position">"Upload a proof"</summary>
+            <p class="dim">
                 "A .pvr file that "<a href="https://github.com/aiorla/provari" rel="noopener">"provari"</a>
                 " made for this position. The server checks the whole proof. If it is correct, the position closes. "
                 <a href="/atomicdb/docs/method/#upload-proof">"How it works"</a>" \u{b7} "
@@ -284,8 +301,8 @@ fn busy(words: &str) -> Option<&'static str> {
     words.ends_with("...").then_some("true")
 }
 
-/// The request row: the big button and "Search position", then the quiet
-/// ones (vote of 30-Dec-2026).
+/// The request row: the big button and "Search", then what this position
+/// takes, and the rest in the menu at its end (Max, 30-Dec-2026).
 #[island]
 pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let idle = idle_label(&props);
@@ -293,7 +310,7 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     let req_disabled = RwSignal::new(false);
     let all_text = RwSignal::new(format!("Request {} unanalysed", unanalysed_shown(&props)));
     let all_disabled = RwSignal::new(false);
-    let pv_text = RwSignal::new("Verify PV".to_string());
+    let pv_text = RwSignal::new(VERIFY.to_string());
     let pv_disabled = RwSignal::new(false);
     let note = RwSignal::new(String::new());
     let note_spent = RwSignal::new(false);
@@ -380,13 +397,22 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
     } else {
         "Queues one engine search for each move that no engine has searched yet, the moves not in the tree included. Press U, or U twice for two clicks"
     };
-    let missing = props.add_missing;
+    let (missing, add_in_menu) = (props.add_missing, props.add_in_menu);
+    let add = move || {
+        view! {
+            // By the poll of 25-Dec-2026 beside the request.  `multiselect.js`
+            // sends it, as it does the ticked moves.
+            <button type="button" class="reqbtn" id="msadd"
+                title=format!("Puts every legal reply in the tree, {missing} are missing. It requests no search and uses no worker")>"Add all replies"</button>
+        }
+    };
+    let (add_here, add_there) = ((missing > 0 && !add_in_menu).then(add), (missing > 0 && add_in_menu).then(add));
     let (sweep, sweep_key) = (props.sweep, props.key.clone());
     let all = props.all.clone();
     // One big button: the moves, or the position when there are none to ask.
     let req_class = if all.is_some() { "reqbtn" } else { "reqbtn main" };
     let all_button = show_all.then(|| view! {
-        <button class=if only { "reqbtn main" } else { "reqbtn ghost" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
+        <button class=if only { "reqbtn main" } else { "reqbtn" } class:sent=move || all_disabled.get() id="allbtn" title=all_title
             aria-busy=move || busy(&all_text.get()) disabled=move || all_disabled.get() on:click=on_all>{move || all_text.get()}</button>
     });
     let (first, second) = if only { (all_button, None) } else { (None, all_button) };
@@ -403,12 +429,13 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
             })}
             {first}
         </div>
-        <div class="act-more">
-            // In sight (math_god, 28-Dec-2026); the settings can hide each button.
+        <div class="act-side">
+            {add_here}
+            // In sight (math_god, 28-Dec-2026); the settings can hide it.
             {show_pv.then(|| view! {
-                <span class="pvlinechoice">
-                    <button class="reqbtn ghost" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only. Press V"
-                        aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || pv_text.get()}</button>
+                <span class="pvlinechoice" class:two=show_lines>
+                    <button class="reqbtn" class:sent=move || pv_disabled.get() id="pvbtn" title="Walks down a line and queues engine analysis where it is still missing, skipping what is already verified. With no line picked it moves on to the next one when a line is covered end to end; pick a line and it walks that one only. Press V"
+                        aria-busy=move || busy(&pv_text.get()) disabled=move || pv_disabled.get() on:click=on_pv>{move || verify_label(pv_text.get(), &pv_line.get())}</button>
                     {show_lines.then(|| view! {
                         <select id="pvline" class="pvline" aria-label="Verify PV line" title="Which line of the engine output to walk. The default buys the nearest gap, moving on when a line is covered end to end; pick a line to walk that one and no other"
                             on:change=move |ev| pv_line.set(event_target_value(&ev))>
@@ -418,19 +445,14 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
                     })}
                 </span>
             })}
+        </div>
+        <div class="act-more">
             {sweep.then(|| view! {
-                <button type="button" class="reqbtn ghost" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
+                <button type="button" class="reqbtn" id="sweepbtn" aria-expanded="false" aria-controls="sweepbox"
                     title="Asks for every search that is missing down the line from here, and goes on as results come in. Press S">"Sweep line"</button>
             })}
-            // Beside the request, by the poll of 25-Dec-2026.  `multiselect.js`
-            // sends it, as it does the ticked moves.
-            {(missing > 0).then(|| view! {
-                <button type="button" class="reqbtn ghost" id="msadd"
-                    title="Puts every legal reply in the tree. It requests no search and uses no worker">{format!("Add all replies ({missing} missing)")}</button>
-            })}
             {second}
-            {only.then(|| view! { <span class="dim unexplored-only">{UNEXPLORED_ONLY_NOTE}</span> })}
-            {props.proof.then(|| proof_box(&props.fen))}
+            {add_there}
         </div>
         {depth.map(|d| {
             let max = d.rungs.len().saturating_sub(1).to_string();
@@ -1136,6 +1158,22 @@ mod tests {
         let mut p = RequestProps { due_label: "128M".into(), subtree_cap: 78, ..Default::default() };
         assert_eq!(idle_label(&p), "Search 128M");
         p.exhausted = true;
-        assert_eq!(idle_label(&p), "Search 78 lines below");
+        assert_eq!(idle_label(&p), "Search below");
+        assert_eq!(verify_label("Verify PV".into(), "0"), "Verify PV");
+        assert_eq!(verify_label("Verify PV".into(), "3"), "Verify line 3");
+        assert_eq!(verify_label("Queued 4 analyses".into(), "3"), "Queued 4 analyses");
+    }
+
+    /// Max, 30-Dec-2026: one row, the rest in the menu, which keeps a line
+    /// for each button of the row that stands in it.
+    #[test]
+    fn the_menu_keeps_room_for_its_buttons() {
+        let mut p = RequestProps { sweep: true, unexplored: 4, add_missing: 2, ..Default::default() };
+        assert_eq!(menu_rooms(&p), "--sweep:1;--all:1;--add:0;");
+        p.add_in_menu = true;
+        assert_eq!(menu_rooms(&p), "--sweep:1;--all:1;--add:1;");
+        // On a lost position "Request N unanalysed" is the big button.
+        let p = RequestProps { unexplored: 4, unexplored_only: true, ..Default::default() };
+        assert_eq!(menu_rooms(&p), "--sweep:0;--all:0;--add:0;");
     }
 }
