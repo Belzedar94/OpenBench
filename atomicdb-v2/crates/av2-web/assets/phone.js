@@ -327,8 +327,10 @@
     const plain = !$('a', title || top) && /^Position$/.test(words(title));
     top.append(el('b', '', plain && last ? last : words(title)));
     // "White wins · M3 · MATE_PV": how it was closed is for the site.
+    // On the board of the mate itself, "M0" says nothing.
     const won = words(verdict).split(' \u00b7 ');
-    top.append(el('span', solved ? 'ph-verdict' : 'ph-ev', solved ? won.slice(0, Math.max(1, won.length - 1)).join(' \u00b7 ') : value($('.pos-eval', panel)) || '\u2013'));
+    const says = won.slice(0, Math.max(1, won.length - 1)).filter(w => w !== 'M0').join(' \u00b7 ');
+    top.append(el('span', solved ? 'ph-verdict' : 'ph-ev', solved ? says : value($('.pos-eval', panel)) || '\u2013'));
     keep.before(top);
     const share = $('.evalbar > span', keep);
     if (share) { share.style.setProperty('--share', share.style.height); }
