@@ -5272,6 +5272,7 @@ span.line-go { opacity: .35; }
 .note-more > span, .note-more > label { padding-top: 8px; color: var(--ink-muted); font-size: 12.5px; line-height: 1.2; }
 .note-more textarea { width: 100%; padding: 8px 10px; border-radius: 8px; font: inherit; font-size: 14px; line-height: 1.45; resize: vertical; }
 .note-more .reqbtn { padding: 9px 16px; border-radius: 8px; font-size: 14px; line-height: 1; }
+.note-more [hidden] { display: none; }
 .note-more .reqbtn.main { background: var(--accent); color: var(--accent-contrast); }
 .note-more .reqbtn.main:hover { background: var(--accent-hover); color: var(--accent-contrast); }
 /* One orange button at a time. */
