@@ -254,6 +254,15 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
     let again = d.path().join("again.sqlite");
     compact(&db, &again, &|id| Some(key(id)), 50, 0, |_, _| {}).unwrap();
     assert_eq!(solved(&again), (all.clone(), hour));
+    // Nor when the file is older than the packed form.
+    let (old, new) = (d.path().join("old.sqlite"), d.path().join("new.sqlite"));
+    live.conn().execute("VACUUM INTO ?1", [old.to_str().unwrap()]).unwrap();
+    let c = Connection::open(&old).unwrap();
+    c.execute_batch("DROP TABLE closing; DROP TABLE closing_kind; DROP TABLE solved_hour").unwrap();
+    drop(c);
+    compact(&old, &new, &|id| Some(key(id)), 50, 0, |_, _| {}).unwrap();
+    let text: Vec<_> = all.iter().filter(|r| r.0 != "fay").cloned().collect();
+    assert_eq!(solved(&new), (text, hour));
 
     // Compacting twice changes nothing, and both go on alike.
     let twice = d.path().join("twice.sqlite");

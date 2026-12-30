@@ -221,17 +221,20 @@ fn prefix(key: &[u8; 32]) -> u64 {
 /// the hour.
 type SolvedHours = HashMap<(i64, i64), closing::Solved>;
 
-/// `solved_hour` again from every closing: a build that packed closings
-/// without counting them leaves none out.
-fn count_solved(c: &Connection, mut solved: SolvedHours, pace: &Pace) -> Result<u64> {
-    let mut st = c.prepare("SELECT kind, ts, key, mate_in FROM src.closing")?;
-    let mut rows = st.query([])?;
-    let mut n = 0;
-    while let Some(r) = rows.next()? {
-        n += 1;
-        pace.row(n)?;
-        let hour = r.get::<_, i64>(1)?.div_euclid(crate::query::HOUR_MS);
-        solved.entry((r.get(0)?, hour)).or_default().add(r.get(2)?, r.get(3)?);
+/// `solved_hour` again from every closing: those just packed (`solved`) and,
+/// when the file has them (`packed`), those of `closing`, so that a build that
+/// packed closings without counting them leaves none out.
+fn count_solved(c: &Connection, mut solved: SolvedHours, packed: bool, pace: &Pace) -> Result<u64> {
+    if packed {
+        let mut st = c.prepare("SELECT kind, ts, key, mate_in FROM src.closing")?;
+        let mut rows = st.query([])?;
+        let mut n = 0;
+        while let Some(r) = rows.next()? {
+            n += 1;
+            pace.row(n)?;
+            let hour = r.get::<_, i64>(1)?.div_euclid(crate::query::HOUR_MS);
+            solved.entry((r.get(0)?, hour)).or_default().add(r.get(2)?, r.get(3)?);
+        }
     }
     let mut account = c.prepare("SELECT account FROM main.closing_kind WHERE id = ?1")?;
     for ((kind, hour), s) in &solved {
@@ -431,9 +434,7 @@ pub fn compact(
     copy_events(&c, &pace, &mut rep, &mut solved, &mut progress)?;
     // Newer than those just packed: their ids follow.
     copy("closing", &mut rep, &mut progress)?;
-    if theirs.contains(&"closing") {
-        progress("solved_hour", count_solved(&c, solved, &pace)?);
-    }
+    progress("solved_hour", count_solved(&c, solved, theirs.contains(&"closing"), &pace)?);
     // The triggers last: the rows they keep are copied, not counted again.
     for (name, sql, _) in all("index")?.into_iter().chain(all("trigger")?) {
         c.execute_batch(&sql)?;
