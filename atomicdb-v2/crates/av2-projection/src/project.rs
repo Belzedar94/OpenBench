@@ -17,6 +17,7 @@
 //!   facts the writer logged, not computed here.  What only pages read
 //!   (notifications, claim resolutions, the per-account totals) is derived.
 
+use crate::closing::{self, By, Closing, NODE_CLOSED};
 use crate::schema;
 use av2_facts::meta::{Meta, MetaOp, Row};
 use av2_facts::{Fact, RawJson};
@@ -1047,8 +1048,8 @@ impl Projector {
         let key = payload.get("key").and_then(|v| v.as_str()).map(str::to_string);
         let source = payload.get("source").and_then(|v| v.as_str()).map(str::to_string);
         self.conn
-            .prepare_cached("INSERT INTO db_event(ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-            .execute(params![self.clock, kind, key, source, payload.to_string(), seq as i64])?;
+            .prepare_cached("INSERT INTO db_event(id, ts, kind, key, source, payload, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .execute(params![closing::next_event(&self.conn)?, self.clock, kind, key, source, payload.to_string(), seq as i64])?;
         self.stats.events += 1;
         Ok(())
     }
@@ -1081,34 +1082,25 @@ impl Projector {
         Ok(())
     }
 
-    /// CAS-7.1 on the projection side: the `NODE_CLOSED` event, the
-    /// provenance row (latest closure wins) and the resolution of the open
-    /// claims on the position (`CONFIRMED` for the claimed winner,
-    /// `CONTRADICTED` otherwise).
+    /// CAS-7.1 on the projection side: the `NODE_CLOSED` event with its
+    /// provenance, in one row, and the resolution of the open claims on the
+    /// position (`CONFIRMED` for the claimed winner, `CONTRADICTED`
+    /// otherwise).
     fn closure(&mut self, seq: u64, c: &av2_facts::Closure) -> Result<()> {
         let mut payload = serde_json::json!({"key": c.key, "status": c.status, "closure": c.closure, "source": c.source});
         for (k, v) in &c.extra {
             payload[k.as_str()] = v.clone();
         }
-        self.event(seq, "NODE_CLOSED", payload)?;
-        self.conn
-            .prepare_cached(
-                "INSERT INTO closure_provenance(key, closed_at, status, closure, proof, source, task_id, account, engine_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(key) DO UPDATE SET closed_at = ?2, status = ?3, closure = ?4, proof = ?5, source = ?6, task_id = ?7,
-                     account = ?8, engine_sha = ?9",
-            )?
-            .execute(params![
-                c.key,
-                self.clock,
-                c.status,
-                c.closure,
-                c.proof,
-                c.source,
-                c.task.map(|t| t as i64),
-                c.account,
-                c.engine_sha
-            ])?;
+        let Some(row) = Closing::of(payload) else { return self.skip(seq, NODE_CLOSED) };
+        let by = By { proof: &c.proof, account: &c.account, engine_sha: &c.engine_sha };
+        let kind = closing::kind_of(&self.conn, &row, &by)?;
+        row.insert(&self.conn, closing::next_event(&self.conn)?, self.clock, kind, c.task.map(|t| t as i64))?;
+        if !c.account.is_empty() {
+            let mut one = closing::Solved::default();
+            one.add(row.key, row.mate_in);
+            one.save(&self.conn, &c.account, self.clock.div_euclid(crate::query::HOUR_MS))?;
+        }
+        self.stats.events += 1;
         let winner = match c.status.as_str() {
             "WHITE_WIN" => "WHITE",
             "BLACK_WIN" => "BLACK",

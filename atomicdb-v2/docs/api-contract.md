@@ -244,6 +244,18 @@ Success, **200**:
   ones of the queue while they are searches of 8M nodes or less. They share
   `lease_token` and `lease_session`; a heartbeat for one keeps all, a replay
   returns those not done yet, and each result is submitted on its own.
+- **v2 only:** with `AV2_LOOK_BLOCKS` set (off by default) a worker that says
+  `look_blocks=1` and whose `engine_sha` is an engine with the newest net gets
+  `"looks": {"block": 7, "nodes": 10000, "fens": ["<fen>", ...]}` in the task
+  of a search of 64M nodes or more: positions that nobody searched, for a few
+  nodes each. The answer goes with that search's result (2.4, `looks`); a
+  worker may leave it out.
+- **v2 only:** with `AV2_WORKER_PROVARI` set (off by default) a worker that
+  says `prover=1` gets `"prove": {"seconds": 10, "memory_mb": 150}` in the
+  task. When the search ends with a win for White in the tables, or with a
+  mate and Black to move, the worker may give provari that many
+  thread-seconds and send the proof to `api/proof` with `worker=1`: checked
+  like any upload, and left out of the page of everybody's uploads.
 - Otherwise `tasks` holds **zero or one** task. An empty list means "nothing for you
   now, ask again later": no work, the machine already holds
   `LEASES_PER_MACHINE = 32` slots with a live analysis lease, or a live
@@ -304,6 +316,7 @@ Request: 2.1 plus
 | `searchmoves` | space separated UCI, optional | the restriction the search ran with; non-empty marks the pass `restricted` |
 | `lease_token` | string | must equal the task's token (constant-time compare) when it has one |
 | `machine` | string | must equal the task's `machine` (here **not** defaulted to the username) |
+| `looks` | JSON text, optional | **v2 only:** what the worker saw of the task's `looks` (2.2): `{"block": 7, "seen": [735, "d1d7", null, ...]}`, one entry a position in the same order: centipawns from White's side, the moves of a mate to the end of the game in UCI, or null. At most 128 KiB; a block of another account, of another length or older than an hour is dropped, and the result counts in every case |
 | `next` | `1`, optional | **v2 only:** the worker asks for its next task too; the fields of `api/lease` (`lease_session`, `max_budget`, ...) go in the same form |
 
 Errors and answers, in the order v1 checks them:
@@ -622,7 +635,9 @@ descent or subtree counters below; `saturated` has a `reason`),
 `subtree_plies`, `subtree_stop`, `positions_scanned`, `searches_queued`,
 `searches_waiting`, `positions_searched`, `positions_others`, and `message`.
 Reasons: `already-requested` "this address already has a live request on
-this position; wait for it to land"; `queue-full-account` "you already have
+this position; wait for it to land", or, for the caller's own waiting request
+that is already the first at its level, a sentence that says so (and names
+`priority=normal` for a low one); `queue-full-account` "you already have
 the maximum number of requests waiting; let some land or clear your queue";
 `saturated` "nothing left to buy here or below it". `moves_ignored`
 sentences: `the line is longer than 150 plies` (64 until 23-Dec-2026), `ply N (<uci>) is not a UCI move`,
@@ -762,6 +777,32 @@ my-workers: `{"account": str, "online": int, "workers": [...]}`. Row:
 (bool), `last_seen` (ISO or null), `seen` (text), `nodes_24h`, `tasks_24h`,
 `nodes_all`, `tasks_all`, `nps`, `searches_last_hour`, `searching`
 (`null` or `{"task_id", "position", "line", "moves", "budget_nodes"}`).
+
+### 4.5 `GET|POST /atomicdb/api/my-results` (with or without slash; v2 only, added 31-Dec-2026)
+
+The account's requests that finished after `since`, for scripts that wait for
+their own (math_god, 29-Dec-2026). Credentials and refusals as 4.4. Parameters
+(query string, or the form on a POST): `since`, the `until` of the last answer
+or a Unix time in milliseconds of the last 6 hours (default: one hour ago;
+anything else, seconds included, 400 `since must be the until of the last
+answer, or a Unix time in milliseconds of the last 6 hours`), and `limit`
+(default 200, clamped to 1-1000).
+
+`{"account": str, "results": [...], "until": str, "more": bool}`. `until` is
+the `since` of the next call. It is `<Unix ms>-<number of the log>`: send it
+back as it is. No request is missed or told twice, and a listed result is
+already in the tree; one that still waits to be written comes in a later
+answer. `more` is true when the answer was cut by `limit`: call again at once.
+An answer can be longer than `limit` when one search ended many requests.
+
+Row: `task_id` (the `task` of `api/request`), `completed` (Unix ms),
+`budget_nodes`, `nodes_searched` (`0` when the position was solved, or searched
+at that budget by another request, before this one started), `backed` (another
+account's request that this account shares), `moves`, then `fen`, `key`,
+`status`, `closure`, `score`, `point`, `visits`, `nodes` and `best_move` as
+`api/query` gives them now, not when the search ended. Withdrawn requests are
+not listed. 503 `the finished requests are not available now` without the
+projection.
 
 ## 5. Endpoints outside this contract
 

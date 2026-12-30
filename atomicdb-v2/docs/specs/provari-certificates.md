@@ -97,9 +97,11 @@ on a land thread.
 ## What the tree gets
 
 - The position closes as `closure = SOLVE` with a new proof kind
-  `PROVARI`. The goal is the win for the side to move.
-- A proof whose `attacker` field names the side not to move is accepted
-  only if it matches the node's status.
+  `PROVARI`, won for the proof's attacker.
+- The attacker may be the side not to move (the `attacker` field): the proof
+  then answers every legal move of the other side, and closes an open position
+  like any other (30-Dec-2026; until then only a position already won for that
+  side took it).
 - With `tablebases = 0` the mate distance is `M<=moves`. Like every mate on
   the site, it is the shortest proven mate, an upper bound and not an exact
   DTM. A later proof with a lower bound replaces it.
@@ -170,6 +172,13 @@ the loser to move counts as expanded only with every reply in the tree.
   40 minutes an hour. A check costs at least one second, and a rejected proof
   costs its time like an accepted one. (Until 23-Dec: 20 and 100 uploads an
   hour, which small proofs used up in minutes.)
+- Workers (`AV2_WORKER_PROVARI=<seconds>`, off by default; Max, 30-Dec-2026):
+  after a search that ends with a win which the site cannot check by itself,
+  the worker runs provari for that many thread-seconds and sends the proof
+  through the same door with `worker=1`. Its event has `source: "worker"`, so
+  `/proofs/` leaves it out; the account's own page lists it. The program and
+  its files come from `/atomicdb/engines/provari.json` (`binaries` by
+  platform, `network`, `model`: `file`, `url`, `sha256`).
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.

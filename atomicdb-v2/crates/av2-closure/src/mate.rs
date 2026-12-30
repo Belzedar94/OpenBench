@@ -171,6 +171,37 @@ pub fn close_by_own_line(
     Ok(true)
 }
 
+/// A mate that nobody's search brought here, proven for every defence: one a
+/// quick look saw (jean_heibig, 29-Dec-2026).  The position closes `MATE_PV`,
+/// grade `AND_OR`, as a landing closes a line's child (MPV-2.6), but the
+/// line's own positions are not made (MPV-5.1): millions of positions close
+/// this way, and the line stays readable on the position itself.
+pub fn close_by_proven_line(
+    g: &mut dyn GraphWrite,
+    env: &mut ClimbEnv,
+    pos: PosId,
+    line: &[String],
+    winner_white: bool,
+    worst_run: Option<u32>,
+) -> Result<bool> {
+    let mut c = g.core(pos);
+    if !c.is_open() || line.is_empty() {
+        return Ok(false);
+    }
+    let n = line.len() as i64;
+    c.set_status(winner_status(winner_white), Closure::MatePv, Proof::AndOr);
+    c.mate_in = n.min(i64::from(u16::MAX) - 1) as u16;
+    c.clock_slack = match worst_run {
+        Some(run) => slack_from_run(Some(i64::from(run))).unwrap_or(0),
+        None => slack_from_witness_length(n),
+    };
+    c.best_move = mv(&line[0]);
+    g.put_core(pos, c)?;
+    crate::set_won_line(g, pos, Some(&line.join(" ")))?;
+    emit_closure(g, env, pos, vec![]);
+    Ok(true)
+}
+
 /// MPV-3.1 `_revoke_contradicted_mate`: an exhaustive search refuted the
 /// witness of an already closed child, and covers its stored distance.
 fn revoke_contradicted_mate(

@@ -253,6 +253,11 @@ pub struct ChildRow {
     /// The number comes from a very short last search here; the page sets it.
     #[serde(default)]
     pub shallow: bool,
+    /// Only a quick look of a few thousand nodes saw this move (jean_heibig
+    /// and Max, 29-Dec-2026): its eval or its mate, from the parent's side to
+    /// move.  Never next to a `score`.
+    #[serde(default)]
+    pub look: Option<i32>,
     pub repetition: bool,
     /// v1 `blocked`: the move repeats a position of the route.
     pub blocked: bool,
@@ -375,6 +380,8 @@ pub struct ExplorerView {
     pub proof_above: Option<ProofAbove>,
     /// The description of the opening, on the position its name belongs to.
     pub description: Option<OpeningDescription>,
+    /// The moves that follow the board's arrow down the tree.
+    pub best_line: Vec<LineStep>,
 }
 
 /// A description of an opening: its text, and a link or `''`.
@@ -686,6 +693,33 @@ pub struct Leaderboard {
     pub last_24h: Vec<ContributorRow>,
     pub week: Vec<ContributorRow>,
     pub all_time: Vec<ContributorRow>,
+}
+
+/// What the searches of an account solved (Max, 30-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SolvedRow {
+    /// Positions closed.
+    pub n: u64,
+    /// The longest mate among them; none for an account with "Discreet
+    /// requests" on.
+    pub best: Option<BestSolve>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct BestSolve {
+    pub key: String,
+    /// The opening's name, or the line without one.
+    pub name: String,
+    /// In moves.
+    pub mate: u64,
+}
+
+/// [`SolvedRow`] by account, for one of the times of the contributors page.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SolvedBoard {
+    pub by: std::collections::HashMap<String, SolvedRow>,
+    /// Said under the table when the count began within that time.
+    pub note: Option<String>,
 }
 
 /// What a live worker is searching (v1 `active_workers._task_rows`): the
@@ -1235,10 +1269,51 @@ pub const MAIN_OPENINGS: [(&str, &str, &str); 9] = [
     ("e4", "e2e4", "1. e4"),
 ];
 
-/// The home page's own sections (v1 `views.home`); the board and the first
-/// moves come from `explorer(root)`, the boards from `leaderboard()`.
+/// The start position of the home page with its moves, as the map gives them
+/// (`SiteRead::conquest`); every value is from White's side.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeNode {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uci: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub san: String,
+    pub key: String,
+    pub fen: String,
+    /// `white`, `black` (who wins) or `draw`; empty while open.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub won: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cp: Option<i32>,
+    /// Mate length, in moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Legal moves that are not in the tree yet.
+    pub missing: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kids: Vec<HomeNode>,
+}
+
+impl HomeNode {
+    /// The start position and its moves: one ply, for the page carries it.
+    #[cfg(feature = "ssr")]
+    pub fn start(site: &impl SiteRead) -> Option<HomeNode> {
+        let mut n: HomeNode = serde_json::from_value(site.conquest(&site.root_key(), &[])?).ok()?;
+        n.kids.iter_mut().for_each(|k| k.kids.clear());
+        Some(n)
+    }
+}
+
+/// The home page's own sections (v1 `views.home`).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct HomeView {
+    /// The big board; `None` until the tree has the start position.
+    #[serde(default)]
+    pub start: Option<HomeNode>,
     /// The main openings, best for White first.
     #[serde(default)]
     pub main_lines: Vec<MainOpening>,
@@ -1651,6 +1726,15 @@ pub trait SiteRead: Send + Sync {
         BacklogViewer::default()
     }
     fn leaderboard(&self) -> Leaderboard;
+    /// The same with totals some minutes old, for a page somebody waits for.
+    fn leaderboard_at_hand(&self) -> Leaderboard {
+        self.leaderboard()
+    }
+    /// What each account's searches solved: `since` as in the page's address
+    /// (`""` a day, `week`, `all`).  Default: nothing.
+    fn solved(&self, _since: &str) -> SolvedBoard {
+        SolvedBoard::default()
+    }
     fn workers(&self) -> WorkersView;
     fn totals(&self) -> TreeTotals;
     fn home(&self) -> HomeView;

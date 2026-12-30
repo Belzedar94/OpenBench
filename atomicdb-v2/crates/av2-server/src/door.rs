@@ -154,6 +154,8 @@ pub enum DoorOutput {
 pub struct DoorProof {
     pub now: av2_queue::Ms,
     pub account: String,
+    /// Made by a worker of the account after a search.
+    pub worker: bool,
     pub ip: String,
     /// The position the proof is for, and its legal moves (to seed it).
     pub new: NewPosition,
@@ -279,12 +281,13 @@ impl PipelineRules {
             Verdict::Accepted(r) => r,
             Verdict::Rejected(reason) => {
                 let reason: String = reason.chars().take(500).collect();
-                facts.push(opaque(
-                    "PROVARI_REJECTED",
-                    serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
-                                       "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
-                                       "provari_sha256": p.sha256, "bytes": p.blob.len()}),
-                ));
+                let mut event = serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
+                                                   "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
+                                                   "provari_sha256": p.sha256, "bytes": p.blob.len()});
+                if let Some(source) = av2_closure::provari::source_of(&p.account, p.worker) {
+                    event["source"] = source.into();
+                }
+                facts.push(opaque("PROVARI_REJECTED", event));
                 let summary = av2_closure::provari::ProvariSummary { rejected: Some(reason), ..Default::default() };
                 return Ok(DoorProofOut { pos: None, seeded: false, summary });
             }
@@ -306,7 +309,7 @@ impl PipelineRules {
             }
         };
         let blob = g.put_blob(&p.blob)?;
-        let proof = av2_closure::provari::ProvariProof { pos, report, blob, account: &p.account };
+        let proof = av2_closure::provari::ProvariProof { pos, report, blob, account: &p.account, worker: p.worker };
         let attribution = Attribution { source: ClosureSource::Solve, provenance: None };
         let mut rec = Recorder::default();
         let mut out = av2_closure::Out::default();

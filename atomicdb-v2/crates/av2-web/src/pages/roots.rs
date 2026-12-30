@@ -20,7 +20,7 @@ pub fn value_h(value: Option<i32>, status: Option<Status>) -> String {
 }
 
 /// [`value_h`] with the mate length of a win (`mate`, plies): `+M30`.
-fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
+pub(super) fn solved_h(value: Option<i32>, status: Option<Status>, mate: Option<u32>) -> String {
     match status {
         Some(s) if s.is_closed() => crate::format::solved_text(s, mate),
         _ => value_h(value, status),
@@ -80,16 +80,21 @@ fn graph(r: &RootRow) -> Option<String> {
     Some(path)
 }
 
+/// The change of the last 7 days and its colour.
+pub(super) fn week_words(r: &RootRow) -> (String, &'static str) {
+    match week(r) {
+        Some(0) => ("0.00".to_string(), "dim"),
+        Some(m) => (pawns_white(m), if m > 0 { "up" } else { "down" }),
+        None => ("\u{2014}".to_string(), "dim"),
+    }
+}
+
 /// The graph and the 7 days of a row, a column each (Max, 28-Dec-2026).
 fn week_cell(r: &RootRow) -> impl IntoView + use<> {
     let line = graph(r).map(|d| {
         view! { <svg class="row-graph" viewBox=format!("0 0 {GRAPH_W} {GRAPH_H}") width=GRAPH_W height=GRAPH_H aria-hidden="true"><path d=d/></svg> }
     });
-    let (words, css) = match week(r) {
-        Some(0) => ("0.00".to_string(), "dim"),
-        Some(m) => (pawns_white(m), if m > 0 { "up" } else { "down" }),
-        None => ("\u{2014}".to_string(), "dim"),
-    };
+    let (words, css) = week_words(r);
     view! {
         <td class="n">{line}</td>
         <td class="n week-cell" title=r.changes.map(|c| format!("The value has changed {c} times"))><span class=css>{words}</span></td>
@@ -231,7 +236,6 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
     let (openings, column, descending) = sort_openings(v.openings.clone(), sort);
     // What the vote buttons send back (v1 `context['sort']`).
     let sort = if SORTS.iter().any(|(k, _)| *k == sort.trim_start_matches('-')) { sort.to_string() } else { "name".to_string() };
-    let since = v.since.as_deref().map(day);
     // v1: each header sorts by its column; the column in force flips.
     let link = |k: &str, default_descending: bool| {
         if k != column {
@@ -250,24 +254,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
     let head = SORTS.map(|(k, d)| (link(k, d), arrow(k)));
     let n_openings = openings.len();
     let body = html(move || {
-        let rows = v
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let indent = (r.route.len() >= 2).then_some("padding-left:1.6rem");
-                let label = if i == 0 { view! { <strong>{r.label.clone()}</strong> }.into_any() } else { r.label.clone().into_any() };
-                view! {
-                    <tr>
-                        <td style=indent><a href=url(r)>{label}</a></td>
-                        <td class="n">{solved_h(r.value, r.status, r.mate)}</td>
-                        {at_cell(solved_h(r.best_value, r.best_status, r.best_mate), &r.best_at)}
-                        {at_cell(solved_h(r.worst_value, r.worst_status, r.worst_mate), &r.worst_at)}
-                        {week_cell(r)}
-                    </tr>
-                }
-            })
-            .collect_view();
+        let first_moves = super::first_moves::view(&v);
         let main_line = match &v.main_line {
             Some(l) => view! {
                 <p>
@@ -370,26 +357,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
                 <a href="#openings">"Named openings"</a>
             </nav>
             <script inner_html=TABS_JS></script>
-            <section id="first-moves">
-            <div class="with-help">
-                <h2>"Start position and first moves"</h2>
-                {help("About these values", view! {
-                    <p>"In pawns, from White's side. M30 is mate in 30."</p>
-                    <p>{match since {
-                        Some(d) => format!("Best and worst are the highest and lowest value since {d}, with the day."),
-                        None => "Best and worst start with the first values recorded.".to_string(),
-                    }}</p>
-                    <p>"For a solved position they are its shortest and longest mate."</p>
-                    <p>"The graph shows the value over the last 30 days. The last column is the change in the last 7 days."</p>
-                })}
-            </div>
-            <div class="contrib-scroll">
-                <table class="lb-table"><tbody>
-                    <tr><th>"Position"</th><th class="n">"Now"</th><th class="n">"Best"</th><th class="n">"Worst"</th><th class="n">"30 days"</th><th class="n">"7 days"</th></tr>
-                    {rows}
-                </tbody></table>
-            </div>
-            </section>
+            {first_moves}
             <section id="main-line">
             <div class="with-help">
                 <h2>"Main line"</h2>
@@ -408,7 +376,8 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
             <div class="with-help">
                 <h2>"Named openings"</h2>
                 {help("About the named openings", view! {
-                    <p>{format!("The {n_openings} positions with a name, from the opening catalogue or from the community. The values work as in \u{201c}First moves\u{201d}.")}</p>
+                    <p>{format!("The {n_openings} positions with a name, from the opening catalogue or from the community. In pawns, from White's side. M30 is mate in 30.")}</p>
+                    <p>"Best and worst are the highest and lowest value so far, with the day; for a solved position, its shortest and longest mate. The last column is the change in the last 7 days."</p>
                 })}
                 <details class="help" name="help" id="name-votes">
                     <summary>"How votes work"</summary>
@@ -444,7 +413,7 @@ pub fn render_voted(v: RootsView, sort: &str, voted: &str) -> Page {
         main_class: "",
         body,
         // v1 loads name-votes.js on this page.
-        scripts: vec!["/static/atomicdb/name-votes.js"],
+        scripts: vec!["/static/atomicdb/name-votes.js", "/static/atomicdb/first-moves.js"],
     }
 }
 

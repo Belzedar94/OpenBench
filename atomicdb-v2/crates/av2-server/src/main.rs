@@ -59,7 +59,10 @@
 //!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
+//!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
+//!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
+//!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
@@ -141,6 +144,7 @@ fn restored_rules(
     // The losing side's own mate (the 17-Dec-2026 poll): on unless `AV2_LOSER_OWN_MATE=0`.
     rules.own_mate = std::env::var("AV2_LOSER_OWN_MATE").map(|v| v.trim() != "0").unwrap_or(true);
     eprintln!("av2-server: the losing side's own mate closes the position: {}", rules.own_mate);
+    rules.tables = server_tables();
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
@@ -534,17 +538,11 @@ fn shown_evals() -> Option<Arc<av2_store::shown::Shown>> {
                     s.stamped().1
                 );
                 let s = Arc::new(s);
-                let seen = s.clone();
                 // `av2-shown` puts another file there when its rule changes.
-                let renew = move || {
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(5));
-                        if seen.renew(file.as_ref()).unwrap_or(false) {
-                            eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", seen.now().old_counts());
-                        }
-                    }
+                let told = |s: &av2_store::shown::Shown| {
+                    eprintln!("av2-server: another file of shown evals (an old net's eval counts as {})", s.old_counts());
                 };
-                if let Err(e) = std::thread::Builder::new().name("av2-shown-file".into()).spawn(renew) {
+                if let Err(e) = s.follow(file.as_ref(), std::time::Duration::from_secs(5), told) {
                     eprintln!("av2-server: nobody looks for another file of shown evals: {e}");
                 }
                 Some(s)
@@ -698,6 +696,41 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
         .clone()
 }
 
+/// The server's own tables (TB-2.2, TB-2.3), memory-mapped and opened once:
+/// v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
+/// The landings' preparers probe them, and the writer at the end of a line
+/// that ends in them (MPV-5.4).
+fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_prepare::tb::ServerTables>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let tb = av2_tb::Tablebases::open_list_with(&arg("--tb-paths")?, av2_tb::Access::Mmap);
+            let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+            eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
+            // Second opinion, finding 2(a) (approved by jean, 21-Dec-2026):
+            // a TB closure's clock margin comes from the server's own DTZ
+            // tables up to five men, and is none beyond them.
+            // `AV2_SERVER_DTZ=0` takes the worker's DTZ as sent, as v1.
+            let server_dtz = std::env::var("AV2_SERVER_DTZ").map(|v| v.trim() != "0").unwrap_or(true);
+            eprintln!(
+                "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
+                av2_prepare::tb::SERVER_DTZ_MEN
+            );
+            // TB-3.1 at the tables' entry (jean's fifty-move question,
+            // 21-Dec-2026): off until decided; the rejection events say
+            // what it would find either way.
+            let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
+            eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
+            if !tb.is_open() {
+                return None;
+            }
+            let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
+            let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
+            Some(Arc::new(tables.with_lengths(table_lengths()).with_own(own_tables().map(|t| t.0))))
+        })
+        .clone()
+}
+
 /// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
 /// on its own thread, on v1's schedule.  On by default: the stale-backed
 /// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
@@ -724,6 +757,9 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
 /// The mate lengths of the positions provari proofs closed, where a shorter
 /// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
 /// the same way.
+///
+/// The stored lines that end in the tables (`maintenance::table_lines`), by
+/// hand only: `POST /admin/table-lines?file=NAME`, `?dry_run=1` counts.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -855,7 +891,8 @@ fn start_maintenance(
             arg("--min-line-depth").as_deref(),
             std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref(),
         );
-        let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, ..Default::default() }));
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
+        let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, dir, ..Default::default() }));
         let metrics = Arc::new(m::JobMetrics::default());
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/own-mate-pass", Box::new(move |q: &str| m::own_mate::admin(&pass, &h, &s, &mm, q)));
@@ -866,6 +903,13 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
+    }
+    if let Some(tables) = server_tables() {
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
+        let (job, metrics) = (Arc::new(m::table_lines::TableLines::new(tables, dir)), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/table-lines", Box::new(move |q: &str| m::table_lines::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lines", metrics.clone())])));
     }
     if let Some((own, dir)) = own_tables() {
         // Beyond Syzygy's 6 men only our own tables answer.
@@ -881,6 +925,20 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/proof-lengths", Box::new(move |q: &str| m::proof_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("proof_lengths", metrics.clone())])));
+    }
+    // The mates of the quick looks (`api/looks.rs` writes them, next to the store).
+    let a_second: u64 = std::env::var("AV2_LOOK_MATES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    if a_second > 0
+        && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+    {
+        let dir = db.with_file_name("looks");
+        let metrics = Arc::new(m::JobMetrics::default());
+        match m::look_mates::LookMates::open(&dir)
+            .and_then(|job| m::look_mates::spawn(job, host.clone(), stop.clone(), metrics.clone(), a_second))
+        {
+            Ok(_) => svc.add_metrics(Box::new(move || m::metrics_text(&[("look_mates", metrics.clone())]))),
+            Err(e) => eprintln!("av2-server: look mates: {}: {e}", dir.display()),
+        }
     }
     let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
     if projection.is_none() {
@@ -1505,6 +1563,13 @@ mod web {
         if let Some(db) = arg("--db").map(std::path::PathBuf::from) {
             site = site.with_looks(db.with_file_name("trails").join("look-today.json"));
             site = site.with_map_days(db.with_file_name("map-days"));
+            // The API opened it before, if the quick looks are on.
+            if std::env::var("AV2_LOOK_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0usize) > 0 {
+                match av2_store::looks::Looks::open(&db.with_file_name("looks").join("looks.bin")) {
+                    Ok(looks) => site = site.with_quick_looks(Arc::new(looks)),
+                    Err(e) => eprintln!("av2-server: website without the quick looks ({e})"),
+                }
+            }
         }
         let site = Arc::new(site);
         av2_web::conquest::keep_days(site.clone());
@@ -1693,6 +1758,7 @@ mod api_main {
         st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
         st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
+        st.prove_seconds = std::env::var("AV2_WORKER_PROVARI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
         eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
         st.people = Some(people.clone());
@@ -1785,6 +1851,26 @@ mod api_main {
                 Err(e) => eprintln!("av2-server: trails: {}: {e}", dir.display()),
             }
         }
+        // Quick looks at the replies nobody searched (`api/looks.rs`):
+        // `looks/`, next to the store; off until AV2_LOOK_BLOCKS says how many
+        // positions go together.
+        let block = std::env::var("AV2_LOOK_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if block > 0
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("looks");
+            let nodes = if st.look_nodes > 0 { st.look_nodes } else { 10_000 };
+            match api::looks::LookBlocks::open(&dir, block, nodes) {
+                Ok(b) => {
+                    let b = Arc::new(b);
+                    match api::looks::spawn(b.clone(), svc.reader(), Arc::new(api::time::now_ms)) {
+                        Ok(_) => st.look_blocks = Some(b),
+                        Err(e) => eprintln!("av2-server: no thread for the quick looks ({e})"),
+                    }
+                }
+                Err(e) => eprintln!("av2-server: quick looks: {}: {e}", dir.display()),
+            }
+        }
         // "Verify PV" one move at a time with Black to move
         // (`api/verify_steps.rs`): `verify-steps/`, next to the store; off
         // until AV2_VERIFY_STEPS=1.
@@ -1838,32 +1924,7 @@ mod api_main {
             // REV-2.1 / TB-2.2 trust from the writer's people tables, read at
             // every preparation (a trust change is seen by the next landing).
             let mut lander = av2_server::landing::Lander::new(svc.reader()).with_people(people);
-            // The server's own tables (TB-2.2, TB-2.3), memory-mapped:
-            // v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
-            if let Some(paths) = arg("--tb-paths") {
-                let tb = av2_tb::Tablebases::open_list_with(&paths, av2_tb::Access::Mmap);
-                let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
-                eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
-                // Second opinion, finding 2(a) (approved by jean, 21-Dec-2026):
-                // a TB closure's clock margin comes from the server's own DTZ
-                // tables up to five men, and is none beyond them.
-                // `AV2_SERVER_DTZ=0` takes the worker's DTZ as sent, as v1.
-                let server_dtz = std::env::var("AV2_SERVER_DTZ").map(|v| v.trim() != "0").unwrap_or(true);
-                eprintln!(
-                    "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
-                    av2_prepare::tb::SERVER_DTZ_MEN
-                );
-                // TB-3.1 at the tables' entry (jean's fifty-move question,
-                // 21-Dec-2026): off until decided; the rejection events say
-                // what it would find either way.
-                let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
-                eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
-                if tb.is_open() {
-                    let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
-                    let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
-                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths()).with_own(super::own_tables().map(|t| t.0))));
-                }
-            }
+            lander.tables = super::server_tables();
             // A search writes the positions of its best line (MoKy's idea,
             // approved by jean, 22-Dec-2026, as a trial below one position):
             // off unless `AV2_WRITE_LINES_BELOW` names that position's FEN

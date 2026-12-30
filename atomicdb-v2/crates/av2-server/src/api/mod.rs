@@ -20,6 +20,7 @@ pub mod fixture;
 pub mod http;
 pub mod landing;
 pub mod line_sweep;
+pub mod looks;
 pub mod verify_steps;
 pub mod map;
 pub mod openings;
@@ -289,9 +290,16 @@ pub struct ApiState {
     /// Nodes of the quick look at every reply a search with Black to move
     /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
     pub look_nodes: u32,
+    /// Quick looks at the replies nobody searched (`looks.rs`): `None` gives
+    /// none (`AV2_LOOK_BLOCKS`, off).
+    pub look_blocks: Option<Arc<looks::LookBlocks>>,
     /// The most small searches a worker that can hold them gets at once
     /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
     pub lease_batch: usize,
+    /// Seconds of provari that a worker gives a search that ends with a win
+    /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
+    /// 30-Dec-2026).  0 asks for none.
+    pub prove_seconds: u32,
 }
 
 /// Which open positions are searched with a line for every legal move, so
@@ -371,7 +379,9 @@ impl ApiState {
             provari: None,
             all_lines: AllLines::default(),
             look_nodes: 0,
+            look_blocks: None,
             lease_batch: 1,
+            prove_seconds: 0,
         }
     }
 

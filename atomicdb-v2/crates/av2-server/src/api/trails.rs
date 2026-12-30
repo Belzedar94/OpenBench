@@ -67,7 +67,7 @@ fn clean_look(raw: &str) -> Option<[u64; 3]> {
 }
 
 /// `[[move, "cp" | "mate", value from White's side], ...]`, one a reply.
-fn clean_evals(raw: &str) -> Option<Vec<Value>> {
+pub(super) fn clean_evals(raw: &str) -> Option<Vec<Value>> {
     if raw.len() > 10_000 {
         return None;
     }

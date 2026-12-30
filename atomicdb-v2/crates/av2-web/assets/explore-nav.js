@@ -111,6 +111,7 @@
     if (window.atomicdbProofUpload) { window.atomicdbProofUpload(); }
     if (window.atomicdbLineSweep) { window.atomicdbLineSweep(); }
     if (window.atomicdbConquest) { window.atomicdbConquest(); }
+    if (window.atomicdbProveHere) { window.atomicdbProveHere(); }
     loadBest();
     return true;
   }
@@ -153,6 +154,13 @@
   window.atomicdbNavigate = function (href) {
     href = tableLink(href);
     return go(href, true).then(done => { if (!done) { location.assign(href); } });
+  };
+
+  // The same position again, in place: a setting that the server's page or an
+  // island reads only once (shell.rs renew()).
+  window.atomicdbRenew = function () {
+    cache.delete(location.pathname + location.search);
+    return go(location.href, false);
   };
 
   document.addEventListener('click', function (e) {

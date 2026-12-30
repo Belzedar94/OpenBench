@@ -1000,6 +1000,30 @@ fn the_own_mate_pass_needs_the_child_closed_for_the_winner() {
     assert!(host.g().core(lost).is_open());
 }
 
+/// jean, 30-Dec-2026: the positions of a list close without a proof here;
+/// one whose line is another by now, a closed one and an unknown one do not.
+#[test]
+fn the_own_mate_pass_closes_the_positions_of_a_list() {
+    let (f, top, lost, _) = own_mate_graph(Some(FULL_PASS));
+    let (key, closed) = (hex_of(&f.g, lost), hex_of(&f.g, top));
+    let host = TestHost::new(f.g, true);
+    let run = |text: &str, dry_run| {
+        let cfg = own_mate::OwnMateConfig { dry_run, file: Some("list".into()), ..Default::default() };
+        let rows = own_mate::parse_list(text).unwrap();
+        let ctx = Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() };
+        own_mate::OwnMatePass::new(cfg.clone()).run_list(&ctx, &cfg, &rows).unwrap()
+    };
+    let good = format!("{key} a6a5,g5f7\n");
+    assert_eq!(run(&format!("{key} a6a5,g5e6\n"), false)["lines"], json!({"another_line": 1}));
+    assert_eq!(run(&good, true)["lines"], json!({"would_close": 1}));
+    assert!(host.g().core(lost).is_open());
+    let rep = run(&format!("{} a6a5\n{good}", "ab".repeat(32)), false);
+    assert_eq!(rep["lines"], json!({"unknown": 1, "closed": 1}), "{rep}");
+    assert_eq!((host.g().core(lost).status(), host.g().core(lost).mate()), (Status::WhiteWin, Some(2)));
+    assert_eq!(run(&format!("{good}{closed} f3g5\n"), false)["lines"], json!({"not_open": 2}));
+    assert!(own_mate::parse_list("xyz a6a5").is_err() && own_mate::parse_list(&key).is_err());
+}
+
 #[test]
 fn the_own_mate_writer_checks_the_row_and_the_rule() {
     let (f, _, lost, into) = own_mate_graph(Some(FULL_PASS));
@@ -1118,6 +1142,29 @@ fn an_accepted_proof_writes_the_positions_the_tree_has() {
     let g = host.g();
     assert_eq!(json!(check_proof(&g, root)), r["winner_positions"]);
     assert_eq!((g.len(), g.core(root).mate()), (n, Some(31)));
+}
+
+/// The job reads each event once: a proof that comes after its first run is
+/// written by the next one, and one with a receipt is not written again.
+#[test]
+fn a_later_proof_is_written_by_the_same_job() {
+    let (host, _, _) = proved();
+    let first = host.log().since("PROVARI_ACCEPTED", None, 0, i64::MAX).unwrap()[0].payload.clone();
+    let job = proof_positions::ProofPositions::new(Default::default(), None);
+    let metrics = JobMetrics::default();
+    let run = || job.run(&Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
+    let written = || host.log().of_kind(proof_positions::EVENT).len();
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 1));
+    let mut again = first.clone();
+    let mut blob = av2_model::BlobRef(0);
+    host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+    again["proof_blob"] = json!(blob.0);
+    assert_ne!(first["proof_blob"], again["proof_blob"]);
+    host.log().push(T0, "PROVARI_ACCEPTED", first);
+    host.log().push(T0, "PROVARI_ACCEPTED", again);
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 2));
 }
 
 /// Of the positions the tree lacks, only the longest line to the mate is
@@ -1512,6 +1559,117 @@ fn the_own_tables_close_their_open_positions() {
     assert_eq!((g.core(before).status(), g.core(before).closure()), (Status::WhiteWin, Closure::Minimax));
     drop(g);
     drop((job, own));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------- stored lines into the tables
+
+/// A stored search that wins by a line into the tables closes its position
+/// when the line stands, and the line's last position closes too.  This one
+/// has no fifty-move margin at its end (a quiet move of the king) and stands
+/// only where it enters the tables: after Rd4xd7, which leaves three men.
+#[test]
+fn stored_lines_into_the_tables_close_their_positions() {
+    let win = |fen: &str, _: usize| Some(if fen.split_whitespace().nth(1) == Some("w") { 2 } else { -2 });
+    let tables = |entry| std::sync::Arc::new(av2_prepare::tb::ServerTables::new(win, 3).with_tb_line_entry(entry));
+    let mut f = Fixture::new();
+    let top = f.pos("6k1/3p4/8/8/R7/8/8/KQ6 w - - 0 1");
+    let fen = f.g.fen(top).unwrap();
+    let play = |fen: &str, m: &str| av2_chess::apply_move(fen, m).unwrap();
+    let after = play(&fen, "a4d4");
+    let child = f.pos(&after);
+    f.edge(top, "a4d4", child);
+    let line = r#"[{"move": "a4d4", "eval_cp": 9400, "mate": null, "pv": ["a4d4", "g8h8", "d4d7", "h8g8"], "_budget": 64000000}]"#;
+    f.set_analysis(top, line);
+    f.set(top, |c| c.eval_cp = 9400);
+    let bare = f.pos("6k1/3p4/8/8/8/8/8/KQ6 w - - 0 1");
+    let entry_fen = play(&play(&after, "g8h8"), "d4d7");
+    assert_eq!(av2_chess::piece_count(&entry_fen), 3, "{entry_fen}");
+    let seen = f.ext(top).analysis;
+    let list = [&fen, &f.g.fen(bare).unwrap(), &after].map(|x| format!("{} {}\n", Key::of_canonical_fen(x).to_hex(), seen.0)).concat();
+    let list = table_lines::parse_list(&list).unwrap();
+    assert!(table_lines::parse_list(&Key::of_canonical_fen(&fen).to_hex()).is_err(), "a key alone is not enough");
+    let host = TestHost::new(f.g, true);
+    let run = |entry: bool, dry: bool| {
+        host.state.lock().unwrap().1.tables = Some(tables(entry));
+        let job = table_lines::TableLines::new(tables(entry), std::path::PathBuf::new());
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, &list, dry, None, Duration::ZERO).unwrap()["positions"].clone()
+    };
+    assert_eq!(run(false, false), json!({"no_line_stands": 1, "no_lines": 2}));
+    assert_eq!(run(true, true), json!({"would_apply": 1, "no_lines": 2}));
+    assert!(host.g().core(child).is_open(), "a dry run writes nothing");
+    // Another search came after the list was made: its lines are not taken.
+    host.edit(|g| {
+        let mut e = g.ext(top).unwrap();
+        e.analysis = g.put_blob(line.as_bytes()).unwrap();
+        g.put_ext(top, e).unwrap();
+    });
+    assert_eq!(run(true, false), json!({"another_search": 1, "no_lines": 2}));
+    host.edit(|g| {
+        let mut e = g.ext(top).unwrap();
+        e.analysis = seen;
+        g.put_ext(top, e).unwrap();
+    });
+    assert_eq!(run(true, false), json!({"closed": 1, "only_a_move": 0, "changed_meanwhile": 0, "no_lines": 2}));
+    let g = host.g();
+    assert_eq!((g.core(child).status(), g.core(child).proof()), (Status::WhiteWin, Proof::TbLine));
+    assert_eq!((g.core(top).status(), g.core(top).closure()), (Status::WhiteWin, Closure::Minimax));
+    let end = g.lookup(&Key::of_canonical_fen(&entry_fen).fingerprint()).expect("the line is written");
+    assert_eq!((g.core(end).status(), g.core(end).closure()), (Status::WhiteWin, Closure::Tb));
+    drop(g);
+    assert_eq!(run(true, false), json!({"no_lines": 1, "not_open": 2}));
+}
+
+// ------------------------------------------------- the quick looks' mates
+
+/// jean_heibig, 29-Dec-2026: a mate that a quick look saw closes its position
+/// once it is proven, without a position for each move of the line, and the
+/// position before it closes when all its replies are done.
+#[test]
+fn the_mates_of_the_quick_looks_close_their_positions() {
+    let mut f = Fixture::new();
+    // Every reply loses to Qxh7, which explodes next to the king.
+    let top = f.pos("7k/p6p/7P/8/8/8/8/KQ6 b - - 0 1");
+    f.expand_with(top, &av2_chess::legal_moves(&f.g.fen(top).unwrap()).unwrap());
+    let mut kids = Vec::new();
+    f.g.children(top, &mut kids);
+    assert_eq!(kids.len(), 3, "a6, a5 and Kg8");
+    // The same the other way round, with White to move: a mate in 2 plies.
+    let lost = f.pos("kq6/8/8/8/8/7p/P6P/7K w - - 0 1");
+    let dir = std::env::temp_dir().join(format!("av2-look-mates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mates.txt");
+    let host = TestHost::new(f.g, true);
+    let before = host.g().len();
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    let step = |job: &mut look_mates::LookMates| {
+        let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
+        job.step(&Ctx { host: &host, stop: &stop, metrics: &metrics }, Duration::ZERO).unwrap()
+    };
+    assert_eq!(step(&mut job), None, "no file yet");
+    let [a, b, c] = [kids[0].child.0, kids[1].child.0, kids[2].child.0];
+    // A mate, a move that is none, a position that does not exist, and a line
+    // that is still being written.
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h")).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 3, closed: 1, not_open: 1, not_proven: 1 }));
+    assert_eq!(step(&mut job), None, "the last line has no end yet");
+    let g = host.g();
+    let won = g.core(PosId(a));
+    assert_eq!((won.status(), won.closure(), won.proof(), won.mate()), (Status::WhiteWin, Closure::MatePv, Proof::AndOr, Some(1)));
+    assert_eq!((won.best_move, av2_closure::won_line_text(&g, PosId(a))), (Move::parse("b1h7").unwrap(), "b1h7".to_string()));
+    assert!([PosId(b), PosId(c), top].iter().all(|p| g.core(*p).is_open()));
+    drop(g);
+    std::fs::write(&file, format!("{a} b1h7\n{b} b1b2\n999999 b1h7\n{c} b1h7\n{a} b1h7\n{b} b1h7\n{} a2a3 b8h2\n", lost.0)).unwrap();
+    // It goes on where it was, also after a restart.
+    let mut job = look_mates::LookMates::open(&dir).unwrap();
+    assert_eq!(step(&mut job), Some(look_mates::Step { lines: 4, closed: 3, not_open: 1, not_proven: 0 }));
+    assert_eq!(step(&mut job), None);
+    let g = host.g();
+    assert_eq!((g.core(top).status(), g.core(top).closure(), g.core(top).mate()), (Status::WhiteWin, Closure::Minimax, Some(2)));
+    assert_eq!((g.core(lost).status(), g.core(lost).proof(), g.core(lost).mate()), (Status::BlackWin, Proof::AndOr, Some(2)));
+    assert_eq!(g.len(), before, "no position for the moves of a line");
+    drop(g);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

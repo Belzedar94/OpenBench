@@ -30,7 +30,7 @@ const CAMPAIGN_NAME_MAX: u32 = 64;
 
 /// The proof column switch (Settings, "Proof column"): pn / dn by default;
 /// with `data-proofcol="est"` the entropy column, right after it, takes its
-/// place.  The "pn" checkbox of "Explorer columns" hides whichever of the
+/// place.  The "Proof" tick of "Columns" hides whichever of the
 /// two is shown.  `atomicdb.css` hides pn / dn by position (4), depth is
 /// hidden by class here (`.depthcol`).
 pub const EST_COL_CSS: &str = ".movecols table tr > .estcol{display:none}:root[data-hidecols~=\"depth\"] .movecols table tr > .depthcol{display:none}:root[data-proofcol=\"est\"] .movecols table tr > :nth-child(4){display:none}:root[data-proofcol=\"est\"]:not([data-hidecols~=\"pn\"]) .movecols table tr > .estcol{display:table-cell}";
@@ -185,6 +185,31 @@ fn lost_limit(cp: i32, stm: &str) -> Option<(String, String)> {
     Some((own, white))
 }
 
+/// What only a quick look saw (jean_heibig and Max, 29-Dec-2026): its eval,
+/// darker than the others, or its mate with the "?" of a mate that is not
+/// proven yet.  The depth column says how short the look was.
+fn look_eval(cp: i32, stm: &'static str) -> AnyView {
+    if cp.abs() <= TB_TOP {
+        let own = cp.to_string();
+        return view! {
+            <span class="dim eval-look" title="a quick look of a few thousand nodes; nobody has searched this move yet">
+                <span class="ev" data-cp=own.clone() data-stm=stm data-orig=own.clone()>{own.clone()}</span>
+            </span>
+        }
+        .into_any();
+    }
+    let sign = |wins: bool| if wins { "" } else { "-" };
+    let mate = format!("M{}?", MATE_BASE - cp.abs());
+    let own = format!("{}{mate}", sign(cp > 0));
+    let white = format!("{}{mate}", sign((cp > 0) == (stm == "w")));
+    view! {
+        <span class="dim eval-look" title="a quick look saw this mate; it is not proven yet">
+            <span class="ev" data-cp=cp.to_string() data-stm=stm data-orig=own.clone() data-limit="" data-white=white>{own.clone()}</span>
+        </span>
+    }
+    .into_any()
+}
+
 /// The tooltip of a [`lost_limit`].
 const LOST_LIMIT_TITLE: &str = "no eval yet. In the last search of this position the last of the best lines already loses for the side to move, and every other move is not better than that line. This comes from the engine and is not proven";
 
@@ -216,7 +241,10 @@ fn eval_cell(
                 None => ev.into_any(),
             }
         }
-        (false, None) => no_eval(&r.uci, limit, stm, "not analysed"),
+        (false, None) => match r.look {
+            Some(cp) => look_eval(cp, stm),
+            None => no_eval(&r.uci, limit, stm, "not analysed"),
+        },
     };
     let has_value = r.status.is_closed() || r.score.is_some();
     let backed = r.backed.filter(|_| has_value).map(|b| {
@@ -234,7 +262,7 @@ fn eval_cell(
         view! { <span class="backed-mark light leftover-mark" title=leftover_title(h)>"leftover"</span> }
     });
     let line_chip = has_value.then(|| line_chip(r)).flatten();
-    view! { <td>{value}{backed}{leftover}{borrowed}{line_chip}{marks}{wdl}</td> }
+    view! { <td class="evcell"><span class="evc">{wdl}<span class="evmarks">{backed}{leftover}{borrowed}{line_chip}{marks}</span><span class="evval">{value}</span></span></td> }
 }
 
 /// A search that ended below this many nodes says little of the moves it did
@@ -367,6 +395,16 @@ fn chip_cell(css: &'static str, ticks: Ticks, pick: Option<(&str, &str, bool)>) 
     }
 }
 
+/// Who wins after a solved move that loses for the side that plays it: such
+/// moves stand together at the end of the table (explore.js).
+fn lost_to(status: Status, win: Status) -> Option<&'static str> {
+    match status {
+        Status::WhiteWin if win != status => Some("White"),
+        Status::BlackWin if win != status => Some("Black"),
+        _ => None,
+    }
+}
+
 fn tree_row(
     r: ChildRow,
     win: Status,
@@ -391,8 +429,12 @@ fn tree_row(
     });
     let proof = r.proof.map(|(pn, dn)| format!("{} / {}", proof_number(Some(pn)), proof_number(Some(dn)))).unwrap_or_default();
     // An estimate (solver PLAN section 3): it orders and closes nothing.
-    let est = r.est_bits.map(est_proof_log10).unwrap_or_else(|| "-".to_string());
-    let est_title = r.est_bits.map(|h| {
+    // No entropy next to a quick look: the number would not come from it, and
+    // twenty of those rows would show the same one (Max, 29-Dec-2026).
+    let looked = r.look.is_some() && r.score.is_none() && !r.status.is_closed();
+    let est_bits = r.est_bits.filter(|_| !looked);
+    let est = est_bits.map(est_proof_log10).unwrap_or_else(|| "-".to_string());
+    let est_title = est_bits.map(|h| {
         if h.is_finite() {
             format!("{EST_PROOF_TITLE} \u{b7} precisely: log10 nodes {:.3}, entropy {h:.3} bits", est_proof_log10_exact(h))
         } else {
@@ -401,7 +443,7 @@ fn tree_row(
     });
     // jean / bmanbj, 3-Dec: a value from an eval rather than from the moves
     // below shows apart ("~", muted italic); it counts like any other.
-    let guess = if r.est_estimate { r.est_bits.filter(|h| h.is_finite()) } else { None };
+    let guess = if r.est_estimate { est_bits.filter(|h| h.is_finite()) } else { None };
     let (est, est_title, est_class, est_style) = match guess {
         Some(h) => (
             format!("~{}", est_proof_log10(h)),
@@ -415,11 +457,12 @@ fn tree_row(
     // The client-side sort compares the true entropy (the bits), ties by
     // the score; the cell's title gives the precise value (jean, 2-Dec).
     // An estimate sorts with the finite values, by its number.
-    let est_attr = r.est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
+    let est_attr = est_bits.map(|h| if h.is_finite() { format!("{h}") } else { "inf".to_string() });
     let guess_attr = guess.map(|_| "1");
     let score_attr = r.score.map(|s| s.to_string());
     let (depth, depth_title) = match r.searched_nodes {
         Some(n) => (budget_label(n), Some(format!("searched to {} nodes \u{b7} visits {}", budget_label(n), r.visits))),
+        None if looked => ("10k".to_string(), Some("only a quick look of 10,000 nodes".to_string())),
         None => ("-".to_string(), r.unexplored.then(|| "no engine has searched this position itself yet".to_string())),
     };
     let enters = r.enters_opening.clone();
@@ -434,7 +477,7 @@ fn tree_row(
         view! { <a href=url title=link_title><strong data-uci=r.uci.clone() title=san_title>{r.san.clone()}</strong></a> }.into_any()
     };
     view! {
-        <tr data-est=est_attr data-est-guess=guess_attr data-score=score_attr>
+        <tr data-est=est_attr data-est-guess=guess_attr data-score=score_attr data-lost=lost_to(r.status, win)>
             {chip}
             <td>
                 {move_link}
@@ -465,7 +508,7 @@ fn offtree_row(
         <tr>
             {chip}
             <td><a href=url><strong data-uci=m.uci.clone() title=san_title>{m.san}</strong></a></td>
-            <td>{eval}</td>
+            <td class="evcell"><span class="evc"><span class="evval">{eval}</span></span></td>
             <td class="dim proofnums"></td>
             <td class="dim estproof estcol"></td>
             <td class="dim depthcol">"-"</td>
@@ -488,11 +531,33 @@ fn col_head_class(label: &'static str, col: &'static str, title: Option<&'static
 /// The start position's key.
 const START_KEY: &str = "b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879";
 
-/// Where the line above the board starts, for the J key (explore.js);
+/// Where the line under the board starts, for the J key (explore.js);
 /// `None` when the move order is not known.
 fn line_start(e: &ExplorerView) -> Option<String> {
     let key = if e.line_from_root { Some(START_KEY) } else { e.line_top_key.as_deref() };
     key.map(|k| format!("/atomicdb/explore/{k}/"))
+}
+
+/// The game in one line under the board, between "one move back" and "the
+/// best move" (vote of 30-Dec-2026).  `ahead`: where the best move leads,
+/// also on a solved position.
+fn line_strip(e: &ExplorerView, ahead: Option<String>) -> impl IntoView + use<> {
+    let back = match e.line.len() {
+        0 => None,
+        1 => line_start(e),
+        n => Some(e.line[n - 2].url.clone()),
+    };
+    let go = |url: Option<String>, word: &'static str, sign: &'static str| match url {
+        Some(u) => view! { <a class="line-go" href=u title=word aria-label=word>{sign}</a> }.into_any(),
+        None => view! { <span class="line-go" aria-hidden="true">{sign}</span> }.into_any(),
+    };
+    view! {
+        <div class="line-strip">
+            {go(back, "One move back", "\u{2039}")}
+            {line_box(e)}
+            {go(ahead, "Play the best move", "\u{203a}")}
+        </div>
+    }
 }
 
 fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
@@ -501,6 +566,11 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
         let top = e.line_top_key.clone().unwrap_or_default();
         view! { <a class="line-more" href=format!("/atomicdb/explore/{top}/") title="Earlier moves: open the position this line starts from" aria-label="Earlier moves">"\u{2026}"</a>" " }
     });
+    let none = e.line.is_empty().then(|| {
+        let words = if e.line_from_root { "No moves yet" } else { "Move order unknown" };
+        view! { <span class="dim">{words}</span> }
+    });
+    let more = more.filter(|_| !e.line.is_empty());
     let steps = e
         .line
         .iter()
@@ -514,42 +584,41 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
             }
         })
         .collect_view();
-    view! { <div class="linebox">{more}{steps}</div> }
+    view! { <div class="linebox">{more}{steps}{none}</div> }
 }
 
-fn opening_line(e: &ExplorerView) -> Option<AnyView> {
-    const BOX: &str = "padding:.1rem .45rem;display:table;max-width:100%;box-sizing:border-box;background:var(--opening-fill);border-radius:6px;line-height:1.45";
-    const H2: &str = "display:inline;margin:0;font-size:.95rem;color:var(--opening-ink)";
-    if let Some(o) = &e.opening {
-        let margin = if e.line.is_empty() { "0" } else { "-.45rem" };
-        let style = format!("margin:{margin} 0 .2rem;{BOX};overflow-wrap:anywhere");
-        let previously = o.catalog_name.as_ref().map(|c| format!(" \u{b7} previously \u{201c}{c}\u{201d}")).unwrap_or_default();
-        let name = match (&o.url, &o.position_key) {
-            // An inherited name (v1 `opening_url`): the position it belongs to.
-            (Some(url), _) => {
-                let title = format!("Open the position this name belongs to{previously}");
-                view! { <a href=url.clone() style="color:inherit" title=title>{o.name.clone()}</a> }.into_any()
-            }
-            (None, Some(k)) => {
-                let title = format!("This opening on the start position and openings page: its value now, best and worst{previously}");
-                view! { <a href=format!("/atomicdb/roots/#op-{k}") style="color:inherit" title=title>{o.name.clone()}</a> }.into_any()
-            }
-            (None, None) => o.name.clone().into_any(),
-        };
-        let credit = o.community.then(|| {
-            let by = o.named_by.clone().unwrap_or_default();
-            view! { <span class="dim opening-credit" style="margin-left:.35rem;font-size:.78rem" title=format!("A community name, proposed by {by}")>{format!("\u{b7} named by {by}")}</span> }
-        });
-        let reference = o
-            .reference_line_san
-            .clone()
-            .map(|r| view! { <span class="dim" style="margin-left:.35rem;font-size:.78rem">{format!("\u{b7} {r}")}</span> });
-        Some(view! { <div class="opening-line" style=style><h2 id="opening-name" style=H2>{name}</h2>{reference}{credit}</div> }.into_any())
-    } else if e.line.is_empty() && e.line_from_root {
-        Some(view! { <div class="opening-line" style=format!("margin:0 0 .2rem;{BOX}")><h2 id="opening-name" style=H2>"Starting position"</h2></div> }.into_any())
-    } else {
-        None
-    }
+/// The page's title: the opening's name.
+fn opening_title(e: &ExplorerView) -> AnyView {
+    let Some(o) = &e.opening else {
+        let words = if e.line.is_empty() && e.line_from_root { "Starting position" } else { "Position" };
+        return view! { <h2 id="opening-name">{words}</h2> }.into_any();
+    };
+    let previously = o.catalog_name.as_ref().map(|c| format!(" \u{b7} previously \u{201c}{c}\u{201d}")).unwrap_or_default();
+    let name = match (&o.url, &o.position_key) {
+        // An inherited name (v1 `opening_url`): the position it belongs to.
+        (Some(url), _) => {
+            let title = format!("Open the position this name belongs to{previously}");
+            view! { <a href=url.clone() title=title>{o.name.clone()}</a> }.into_any()
+        }
+        (None, Some(k)) => {
+            let title = format!("This opening on the start position and openings page: its value now, best and worst{previously}");
+            view! { <a href=format!("/atomicdb/roots/#op-{k}") title=title>{o.name.clone()}</a> }.into_any()
+        }
+        (None, None) => o.name.clone().into_any(),
+    };
+    view! { <h2 id="opening-name">{name}</h2> }.into_any()
+}
+
+/// Under the title, in small: the opening's reference line and who named it.
+fn opening_by(e: &ExplorerView) -> Option<impl IntoView + use<>> {
+    let o = e.opening.as_ref()?;
+    let by = o.community.then(|| o.named_by.clone()).flatten().map(|by| {
+        let title = format!("A community name, proposed by {by}");
+        view! { <span class="opening-credit" title=title>{format!("named by {by}")}</span> }
+    });
+    let line = o.reference_line_san.clone();
+    let sep = (by.is_some() && line.is_some()).then_some(" \u{b7} ");
+    (by.is_some() || line.is_some()).then(|| view! { <p class="opening-by">{line}{sep}{by}</p> })
 }
 
 /// The FEN box's icons (v1 explore.html).  Constants, not literals: the view
@@ -645,6 +714,8 @@ fn describe_box(e: &ExplorerView, play: &str, waiting: Option<OpeningDescription
     )
 }
 
+/// The "\u{22ef}" menu beside the title: what few visitors need, each one
+/// opening its panel in the menu.
 fn pos_tools(
     e: &ExplorerView,
     play: &str,
@@ -657,42 +728,8 @@ fn pos_tools(
     let suggest_message = suggestion_message(suggested);
     let suggest_ok = matches!(suggested, "ok" | "hide-ok" | "updated");
     let open_box = suggest_message.is_some() && !suggest_ok;
+    let open_menu = open_box || described_message(answers.described).is_some_and(|(_, ok)| !ok);
     let p = &e.pos;
-    let white = p.white_to_move();
-    let stm_char = if white { "w" } else { "b" };
-    let open = p.status == Status::Unknown;
-    let eval = p.score.filter(|_| open).map(|s| {
-        let s_str = cp_signed(s);
-        let backed = p.backed.map(|b| {
-            let class = if b.light { "backed-mark light" } else { "backed-mark" };
-            let label = format!("{} {}", if b.light { "walked" } else { "backed" }, b.plies);
-            let aria = format!("jump to the position this value comes from, {} {} below", b.plies, plies_word(b.plies));
-            view! { " "<a class=class href=format!("/atomicdb/backed-source/{}/?play={play}", p.key) aria-label=aria title=backed_title(b, None)>{label}</a> }
-        });
-        view! {
-            <span class="crumb pos-eval" title=format!("the value of this position for the side to move ({})", stm_name(white))>
-                "eval "<strong class="ev" data-cp=s.to_string() data-stm=stm_char data-orig=s_str.clone()>{s_str.clone()}</strong>{backed}
-            </span>
-        }
-    });
-    let state = open.then(|| {
-        if p.score.is_none() {
-            Some(view! { <span class="crumb pos-state" title="No engine has searched this position yet. Request analysis to get a value">"unanalysed"</span> }.into_any())
-        } else if p.walked && p.backed.is_none() {
-            Some(view! { <span class="crumb pos-state walked" title="The value comes from a line that passes through here, not from a search of this position">"walked"</span> }.into_any())
-        } else {
-            None
-        }
-    });
-    let crumb = e.line.is_empty().then(|| {
-        if !e.line_from_root {
-            Some(view! { <span class="crumb">"\u{2026} move order unknown"</span> }.into_any())
-        } else if e.opening.is_some() {
-            Some(view! { <span class="crumb">"root position"</span> }.into_any())
-        } else {
-            None
-        }
-    });
     let n = e.parents.len();
     let transpositions = (n > 1).then(|| {
         let links = e
@@ -709,8 +746,8 @@ fn pos_tools(
             .collect_view();
         view! {
             <details class="suggest-name transpositions">
-                <summary title="The moves that lead here from other positions">{format!("transpositions ({n})")}</summary>
-                <p class="crumb" style="margin:.4rem 0 0">"from: "{links}</p>
+                <summary title="The moves that lead here from other positions">{format!("Other ways here ({n})")}</summary>
+                <p>{links}</p>
             </details>
         }
     });
@@ -774,12 +811,81 @@ fn pos_tools(
         </details>
     };
     let describe = describe_box(e, play, waiting, answers.described);
-    // A thank-you stands in the row: the box it answers is closed.
-    let thanks = suggest_message
-        .filter(|_| suggest_ok)
-        .or_else(|| described_message(answers.described).filter(|(_, ok)| *ok).map(|(m, _)| m))
-        .map(|m| view! { <p class="suggest-status ok">{m}</p> });
-    view! { <div class="pos-tools" data-line-start=line_start(e)>{eval}{state}{crumb}{transpositions}{suggest}{describe}{campaign}{thanks}</div> }
+    view! {
+        <details class="pos-more" open=open_menu>
+            <summary class="reqbtn" title="More for this position" aria-label="More for this position">"\u{22ef}"</summary>
+            <div class="pos-tools" data-line-start=line_start(e)>
+                {suggest}{describe}{campaign}{transpositions}
+                <a class="pos-tab" href=format!("/atomicdb/lite/?key={}", p.key) title="This position without JavaScript, for e-readers">"Lite view"</a>
+            </div>
+        </details>
+    }
+}
+
+/// The thank-you for a name or a description: its box is closed.
+fn thanks(answers: Answers<'_>) -> Option<impl IntoView + use<>> {
+    let named = suggestion_message(answers.suggested).filter(|_| matches!(answers.suggested, "ok" | "hide-ok" | "updated"));
+    let m = named.or_else(|| described_message(answers.described).filter(|(_, ok)| *ok).map(|(m, _)| m))?;
+    Some(view! { <p class="suggest-status ok">{m}</p> })
+}
+
+/// White's share of the bar beside the board, in percent: how often White
+/// wins from the eval, all or none of it on a solved position.
+fn white_share(p: &PositionView) -> u32 {
+    match (p.status, p.score) {
+        (Status::WhiteWin, _) => 100,
+        (Status::BlackWin, _) => 0,
+        (Status::Unknown, Some(s)) => {
+            let w = Wdl::estimate(s);
+            let mover = (w.w + w.d / 2).min(100);
+            if p.white_to_move() { mover } else { 100 - mover }
+        }
+        _ => 50,
+    }
+}
+
+/// The top of the moves' panel: the position's value and the line it
+/// comes from.
+fn hero(e: &ExplorerView, play: &str) -> impl IntoView + use<> {
+    let p = &e.pos;
+    if p.status.is_closed() {
+        return view! { <div class="pos-head">{verdict(e)}{won_line(e, play)}</div> }.into_any();
+    }
+    let stm = if p.white_to_move() { "w" } else { "b" };
+    let value = match p.score {
+        Some(s) => {
+            let text = cp_signed(s);
+            view! { <strong class="ev" data-cp=s.to_string() data-stm=stm data-orig=text.clone()>{text.clone()}</strong> }.into_any()
+        }
+        None => view! { <span class="pos-state" title="No engine has searched this position yet. Request analysis to get a value">"Not searched yet"</span> }
+            .into_any(),
+    };
+    let from = match p.backed.filter(|_| p.score.is_some()) {
+        Some(b) => {
+            let class = if b.light { "backed-mark light" } else { "backed-mark" };
+            let label = format!("{} {}", if b.light { "walked" } else { "backed" }, b.plies);
+            let aria = format!("jump to the position this value comes from, {} {} below", b.plies, plies_word(b.plies));
+            Some(view! { <a class=class href=format!("/atomicdb/backed-source/{}/?play={play}", p.key) aria-label=aria title=backed_title(b, None)>{label}</a> }.into_any())
+        }
+        None if p.walked && p.score.is_some() => Some(
+            view! { <span class="backed-mark light" title="The value comes from a line that passes through here, not from a search of this position">"walked"</span> }
+                .into_any(),
+        ),
+        None => None,
+    };
+    let line = (!e.best_line.is_empty()).then(|| {
+        let steps = e
+            .best_line
+            .iter()
+            .map(|s| {
+                let num = (!s.num.is_empty()).then(|| format!("{} ", s.num));
+                view! { <a href=s.url.clone()>{num}<span data-uci=s.uci.clone()>{s.san.clone()}</span></a>" " }
+            })
+            .collect_view();
+        view! { <div class="best-line"><span class="dim">"Best line"</span><p>{steps}</p></div> }
+    });
+    let title = format!("the value of this position for the side to move ({})", stm_name(p.white_to_move()));
+    view! { <div class="pos-head"><div class="pos-eval" title=title>{value}{from}</div>{line}</div> }.into_any()
 }
 
 /// Why the eval is not the best move's (math_god, 23-Dec-2026): above the
@@ -800,7 +906,7 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
         None => view! { "All moves known lose." }.into_any(),
     };
     Some(view! {
-        <p class="dim held-note under-text" style="font-size:.8rem;margin:.45rem 0">
+        <p class="dim held-note under-text">
             "The eval stays at "{p.score.map(ev)}" because "{why}" "{best}" "
             <a href="/atomicdb/docs/backing/#held">"Why?"</a>
         </p>
@@ -833,19 +939,19 @@ fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
         let attrs = (!p.won_line_san.is_empty()).then(|| uci.clone());
         return Some(
             view! {
-                <p style="font-size:.85rem"><span class="dim">"winning line:"</span>" "
-                    <strong title=attrs.clone() data-uci=attrs>{shown}</strong>" "
+                <div class="best-line"><span class="dim">"Winning line "</span>
                     <a class="backed-mark" href=format!("/atomicdb/proven-line-end/{}/?play={play}", p.key)
                         aria-label=format!("jump to the last position of this winning line, {n} {} below", plies_word(n))
                         title=format!("Follow this line to its end and land on the position it finishes at, {n} {} below", plies_word(n))>{format!("end of line \u{b7}{n}")}</a>
-                </p>
+                    <p><span title=attrs.clone() data-uci=attrs>{shown}</span></p>
+                </div>
             }
             .into_any(),
         );
     }
     if p.status.is_closed() && p.closure.as_deref() == Some("MATE_PV") {
         return Some(
-            view! { <p class="dim" style="font-size:.8rem">"closed before line recording was added; the mate was verified move by move at closure time"</p> }.into_any(),
+            view! { <div class="best-line"><span class="dim">"closed before line recording was added; the mate was verified move by move at closure time"</span></div> }.into_any(),
         );
     }
     None
@@ -997,6 +1103,26 @@ pub fn request_offer(p: &PositionView, unexplored: u32, signed_in: bool) -> Requ
     RequestOffer::Nothing
 }
 
+/// What the big button of an open position searches: with Black to move
+/// every open reply, since a win has to answer them all, and with White to
+/// move the three best moves (vote of 30-Dec-2026).  None with White to move
+/// while no move has a value: "Search" comes first there.
+fn main_pick(white: bool, rows: &[ChildRow], offtree: usize) -> Option<(String, u32)> {
+    let open: Vec<_> = rows.iter().filter(|r| r.status == Status::Unknown && !r.blocked).collect();
+    if white && !open.iter().any(|r| r.score.is_some()) {
+        return None;
+    }
+    let n = open.len() + offtree;
+    let cap = super::viewer::MULTI_REQUEST_CAP as usize;
+    match (white, n) {
+        (_, 0) => None,
+        (_, 1) => Some((if white { "Analyze the open move" } else { "Analyze the open reply" }.into(), 1)),
+        (true, n) => Some((format!("Analyze top {} moves", n.min(3)), n.min(3) as u32)),
+        (false, n) if n > cap => Some((format!("Analyze {cap} of {n} open replies"), cap as u32)),
+        (false, n) => Some((format!("Analyze all {n} open replies"), n as u32)),
+    }
+}
+
 fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answers: Answers<'_>) -> Page {
     let p = e.pos.clone();
     let white = p.white_to_move();
@@ -1045,13 +1171,15 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             })
             .collect(),
     };
+    let ahead = playline.rows.iter().find(|r| Some(r.uci) == playline.best).map(|r| r.url.clone());
+    let ahead = ahead.or_else(|| e.best_line.first().map(|s| s.url.clone()));
     let playline_json = serde_json::to_string(&playline).unwrap_or_default();
 
     // Signed in, the moves that are not in the tree yet count too: the click
     // adds them (seaside_cliff, 26-Dec-2026).
     let unexplored = e.request.unexplored_count + if viewer.is_some() { offtree.len() as u32 } else { 0 };
     let offer = request_offer(&p, unexplored, viewer.is_some());
-    // In the request row's "Advanced", or by itself where there is no row.
+    // In the request row, or by itself where there is none.
     let proof_row = viewer.is_some() && !terminal;
     let request = (offer != RequestOffer::Nothing).then(|| {
         let props = RequestProps {
@@ -1076,6 +1204,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
             proof: proof_row,
             sweep: open && viewer.is_some() && line_sweeps(),
+            all: if open && viewer.is_some() { main_pick(white, &e.rows, offtree.len()) } else { None },
         };
         view! { <RequestRow props=props/> }
     });
@@ -1139,6 +1268,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     };
 
     let map_play = route_str.clone();
+    // A bar in every row says nothing when all of them are as long.
+    let bars: Vec<u32> =
+        e.rows.iter().filter(|r| r.status == Status::Unknown && r.score.is_some()).map(|r| best_bar(r, win, best)).collect();
+    let flat = bars.iter().all(|&b| b >= 97);
     let board_props = BoardData {
         key: p.key.clone(),
         fen: p.fen.clone(),
@@ -1148,56 +1281,66 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         legal: e.legal.iter().map(|m| m.uci.clone()).collect(),
     };
     let body = view! {
-        {(!e.line.is_empty()).then(|| line_box(&e))}
-        <div class="name-row">{opening_line(&e)}{follow}</div>
-        {e.description.as_ref().map(opening_about)}
-        {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), viewer.and_then(|v| v.v.description.clone()), answers)}
-        <div class="cols" style="column-gap:1.1rem">
+        <div class="cols">
             <div class="board-col">
-                <Board props=board_props/>
+                <div class="name-row">
+                    {opening_title(&e)}
+                    {follow}
+                    {pos_tools(&e, &play, viewer.and_then(|v| v.v.suggestion.clone()), viewer.and_then(|v| v.v.description.clone()), answers)}
+                </div>
+                {thanks(answers)}
+                {opening_by(&e)}
+                {e.description.as_ref().map(opening_about)}
+                <div class="board-keep">
+                    <div class="board-row">
+                        <span class="evalbar" aria-hidden="true"><span style=format!("height:{}%", white_share(&p))></span></span>
+                        <Board props=board_props/>
+                    </div>
+                    {line_strip(&e, ahead)}
+                </div>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
-                {held_note(&p)}
-                {request}
+                <div class="pos-actions">
+                    {request}
+                    <div class="reqrow playrow" id="playrow" hidden=true>
+                        <button type="button" class="reqbtn" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Best line"</button>
+                        <button type="button" class="reqbtn ghost" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Random line"</button>
+                        <button type="button" class="reqbtn" id="fen-open" aria-expanded="false" aria-controls="fen-here">"FEN"</button>
+                        <span class="keys-hint">{super::help("Keyboard shortcuts", view! {
+                            <p><kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back and forward"</p>
+                            <p><kbd data-key-of="back">"J"</kbd>" one move back"</p>
+                            <p><kbd data-key-of="best">"L"</kbd>" play the arrow's move"</p>
+                            <p><kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down and up the table"</p>
+                            <p><kbd data-key-of="source">"G"</kbd>" go to where the eval of the arrow's move comes from"</p>
+                            <p><kbd data-key-of="flip">"F"</kbd>" flip the board"</p>
+                            {open.then(|| view! {
+                                <p><kbd data-key-of="request">"Q"</kbd>" search this position"</p>
+                                <p><kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed"</p>
+                                <p><kbd data-key-of="verify">"V"</kbd>" verify PV"</p>
+                                <p><kbd data-key-of="sweep">"S"</kbd>" open the line sweep"</p>
+                            })}
+                            <p><kbd>"Esc"</kbd>" stop the line"</p>
+                            <p><button type="button" id="keysedit" data-keysedit>"change keys"</button></p>
+                        })}</span>
+                        <span class="reqnote" id="playnote" hidden=true></span>
+                    </div>
+                    <div class="fen-here" id="fen-here">{fen_box(&p.fen)}</div>
+                </div>
                 {own_row}
                 {receipt}
-                {open.then(|| view! { <p class="dim under-text" id="cascade" style="font-size:.8rem;margin:.45rem 0 0" hidden=true></p> })}
-                {verdict(&e)}
-                {won_line(&e, &play)}
+                {prove_here().map(|web| prove_line(&p, web, viewer.is_some()))}
+                {open.then(|| view! { <p class="dim under-text pos-small" id="cascade" hidden=true></p> })}
                 {proof_link(&e)}
-                <div class="reqrow playrow" id="playrow" hidden=true>
-                    <button type="button" class="reqbtn ghost" id="play-best" title="Step forward along the best stored move at each position, the move the arrow shows">"Play best line"</button>
-                    <button type="button" class="reqbtn ghost" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Play random line"</button>
-                    <span class="reqnote" id="playnote" hidden=true></span>" "
-                    <span class="keys-hint">{super::help("Keyboard shortcuts", view! {
-                        <p><kbd data-key-of="before">"\u{2190}"</kbd>" "<kbd data-key-of="after">"\u{2192}"</kbd>" back and forward"</p>
-                        <p><kbd data-key-of="back">"J"</kbd>" one move back"</p>
-                        <p><kbd data-key-of="best">"L"</kbd>" play the arrow's move"</p>
-                        <p><kbd data-key-of="down">"K"</kbd>" "<kbd data-key-of="up">"I"</kbd>" arrow down and up the table"</p>
-                        <p><kbd data-key-of="source">"G"</kbd>" go to where the eval of the arrow's move comes from"</p>
-                        <p><kbd data-key-of="flip">"F"</kbd>" flip the board"</p>
-                        {open.then(|| view! {
-                            <p><kbd data-key-of="request">"Q"</kbd>" request analysis"</p>
-                            <p><kbd data-key-of="unanalysed">"U"</kbd>" request unanalysed"</p>
-                            <p><kbd data-key-of="verify">"V"</kbd>" verify PV"</p>
-                            <p><kbd data-key-of="sweep">"S"</kbd>" open the line sweep"</p>
-                        })}
-                        <p><kbd>"Esc"</kbd>" stop the line"</p>
-                        <p><button type="button" id="keysedit" data-keysedit>"change keys"</button></p>
-                    })}</span>
-                </div>
-                // Below the verdict with the other "play best" buttons
-                // (bmanbj, 1-Dec-2026).
                 {improve}
                 <script type="application/json" id="atomicdb-playline" inner_html=json_script(&playline_json)></script>
-                {fen_box(&p.fen)}
                 {(proof_row && offer == RequestOffer::Nothing).then(|| crate::islands::request::proof_box(&p.fen))}
-                <p class="dim under-text" style="font-size:.8rem"><a href=format!("/atomicdb/lite/?key={}", p.key)>"Lite view"</a>": this position without JavaScript, for e-readers"</p>
-                <p class="dim under-text" style="font-size:.8rem">
+                <p class="dim under-text pos-small">
                     {format!("visits {} \u{b7} nodes {} \u{b7} {}", p.visits, human(p.nodes_invested), seconds(p.time_invested))}{summary}
                 </p>
                 {raw}
             </div>
-            <div>
+            <div class="moves-panel">
+                {hero(&e, &play)}
+                {held_note(&p)}
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
                 {(!terminal).then(|| view! {
@@ -1208,10 +1351,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     <div class="cq" data-conquest=p.key.clone() data-play=map_play></div>
                 })}
                 <div class="table-scroll movecols">
-                    <table aria-labelledby="moves-heading" data-entropy-sort=entropy_sort>
+                    <table class=flat.then_some("flat-bars") aria-labelledby="moves-heading" data-entropy-sort=entropy_sort data-open=open.then_some("1")>
                         <tbody>
                             <tr>
-                                <th style=(ticks == Ticks::Open).then_some("min-width:3rem;box-sizing:content-box")></th>
+                                <th></th>
                                 <th>"move"</th>
                                 {col_head("eval", "eval", None)}
                                 {col_head("pn / dn", "pndn", Some("Estimated proof / disproof effort for the active campaign. Not a probability."))}
@@ -1235,18 +1378,63 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             islands: true,
             ..Default::default()
         },
-        main_class: "",
+        main_class: "pos-page",
         body: body.to_html(),
         // multiselect.js for every signed-in visitor, not only on an open
         // position: the in-place navigation (explore-nav.js) can move from a
         // closed position to an open one, whose bar must then come to life.
         // On a page without a bar it does nothing.  proof-upload.js and
         // line-sweep.js the same.
-        scripts: if viewer.is_some() {
-            vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
-        } else {
-            vec!["explore.js", "explore-nav.js", "conquest.js"]
+        scripts: {
+            let mut s = if viewer.is_some() {
+                vec!["explore.js", "explore-nav.js", "multiselect.js", "proof-upload.js", "line-sweep.js", "conquest.js"]
+            } else {
+                vec!["explore.js", "explore-nav.js", "conquest.js"]
+            };
+            if prove_here().is_some() {
+                s.push("prove-here.js");
+            }
+            s
         },
+    }
+}
+
+/// provari's browser build, which the position page may run (jean_heibig and
+/// Max, 29-Dec-2026): where it is served, and the megabytes a first visit
+/// downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProveHere {
+    pub base: String,
+    pub megabytes: u32,
+}
+
+impl ProveHere {
+    /// `AV2_PROVE_HERE`: `/atomicdb/engines/provari-web/0.10.0/ 70`.
+    fn parse(v: &str) -> Option<ProveHere> {
+        let (base, mb) = v.trim().split_once(' ')?;
+        let ours = base.starts_with("/atomicdb/") && base.ends_with('/') && !base.contains("..");
+        ours.then_some(())?;
+        Some(ProveHere { base: base.into(), megabytes: mb.trim().parse().ok()? })
+    }
+}
+
+/// "Prove here" is on: the server's own switch, read once.
+pub fn prove_here() -> Option<&'static ProveHere> {
+    static ON: std::sync::OnceLock<Option<ProveHere>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| std::env::var("AV2_PROVE_HERE").ok().and_then(|v| ProveHere::parse(&v))).as_ref()
+}
+
+/// The line under the buttons that proves the position in the browser:
+/// empty and hidden, prove-here.js fills it.  It is there on a solved
+/// position too, where it only says how the search of another one goes.
+fn prove_line(p: &PositionView, web: &ProveHere, signed: bool) -> impl IntoView + use<> {
+    // The side the eval prefers, White when it prefers none.
+    let black = p.score.is_some_and(|s| (s < 0) == p.white_to_move() && s != 0);
+    view! {
+        <div class="provehere" id="provehere" hidden=true
+            data-key=p.key.clone() data-fen=p.fen.clone() data-open=(p.status == Status::Unknown).then_some("1")
+            data-attacker=if black { "black" } else { "white" } data-signed=signed.then_some("1")
+            data-base=web.base.clone() data-mb=web.megabytes.to_string()></div>
     }
 }
 
@@ -1280,6 +1468,24 @@ mod row_chip_tests {
         // The table shows an old net's +8.72 as +7.27.
         let old = [crate::read::RawLine { divided: Some(120), ..raw(1853) }];
         assert!(mark_shallow(ChildRow { score: Some(727), ..row.clone() }, &old).shallow && !mark_shallow(row, &old).shallow);
+    }
+
+    #[test]
+    fn a_quick_look_says_how_short_it_was_and_its_mate_wears_a_question_mark() {
+        let html = |look: i32, stm: &'static str| {
+            let r = ChildRow { uci: "d6c6".into(), look: Some(look), est_bits: Some(20.0), est_estimate: true, ..Default::default() };
+            tree_row(r, Status::WhiteWin, stm, &[], Ticks::None, None, None).to_html().replace("<!>", "")
+        };
+        let h = html(-544, "b");
+        assert!(h.contains("><span data-cp=\"-544\" data-stm=\"b\"") && !h.contains("data-fold"), "{h}");
+        assert!(!h.contains('~') && h.contains(">10k</td>") && !h.contains("data-est="), "no entropy that does not know the look: {h}");
+        // White mates in 5, seen from Black's side to move and from White's.
+        let h = html(-9_995, "b");
+        assert!(!h.contains('~') && h.contains("data-orig=\"-M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "w");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"M5?\""), "{h}");
+        let h = html(9_995, "b");
+        assert!(h.contains("data-orig=\"M5?\"") && h.contains("data-white=\"-M5?\""), "{h}");
     }
 
     #[test]
@@ -1549,20 +1755,82 @@ mod lost_to_move_tests {
         };
         let row = |m: &str| ChildRow { uci: m.into(), key: m.into(), ..Default::default() };
         let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
-        let (add, search) = (html.find("Add all replies (2 missing)").unwrap(), html.find("Search 128M").unwrap());
-        assert!(search < add && !html[search..add].contains("</p>"), "one row: {html}");
-        // The rest is in "Advanced" (Max, 28-Dec-2026).
-        let more = html.find("id=\"reqmore\"").unwrap();
-        assert!(add < more && more < html.find("id=\"thenverify\"").unwrap() && more < html.find("id=\"proofup\"").unwrap());
+        // The big button first (vote of 30-Dec-2026): every open reply.
+        let at = |w: &str| html.find(w).unwrap_or_else(|| panic!("{w} in {html}"));
+        assert!(at("data-pick=\"3\"") < at(">Analyze all 3 open replies<") && at(">Analyze all 3 open replies<") < at(">Search 128M<"));
+        assert!(at(">Search 128M<") < at(">Add all replies (2 missing)<") && at(">Add all replies") < at("id=\"proofup\""));
+        assert_eq!(html.matches("reqbtn main").count(), 1, "one big button: {html}");
         assert_eq!(html.matches("id=\"proofup\"").count(), 1);
         assert_eq!(html.matches("id=\"msadd\"").count(), 1);
         let full = ["e8d8", "e8f8", "e8d7"].map(row).into();
         let html = render_for(view("b", full), &[], Some(&signed_in())).body;
-        assert!(!html.contains("msadd") && html.contains("Search 128M"), "nothing missing: {html}");
+        assert!(!html.contains("id=\"msadd\"") && html.contains("Search 128M"), "nothing missing: {html}");
         let html = render(view("b", vec![]), &[]).body;
-        assert!(!html.contains("msadd") && html.contains("Search 128M"), "signed out: {html}");
+        assert!(!html.contains("id=\"msadd\"") && !html.contains("msmain\"") && html.contains("Search 128M"), "signed out: {html}");
         let html = render_for(view("w", vec![]), &[], Some(&signed_in())).body;
-        assert!(!html.contains("msadd") && html.contains("Request 128M"), "White to move: {html}");
+        assert!(!html.contains("id=\"msadd\"") && !html.contains("Analyze") && html.contains("Search 128M"), "no value yet: {html}");
+        let html = render_for(view("w", vec![ChildRow { score: Some(210), ..row("e8d8") }]), &[], Some(&signed_in())).body;
+        assert!(!html.contains("id=\"msadd\"") && html.contains("Analyze top 3 moves"), "White to move: {html}");
+    }
+
+    #[test]
+    fn the_big_button_counts_what_it_searches() {
+        let row = |status, blocked| ChildRow { status, blocked, score: Some(300), ..Default::default() };
+        let open = |n| vec![row(Status::Unknown, false); n];
+        assert_eq!(main_pick(false, &open(5), 2), Some(("Analyze all 7 open replies".into(), 7)));
+        assert_eq!(main_pick(false, &open(60), 9), Some(("Analyze 64 of 69 open replies".into(), 64)));
+        assert_eq!(main_pick(true, &open(5), 30), Some(("Analyze top 3 moves".into(), 3)));
+        assert_eq!(main_pick(true, &open(2), 0), Some(("Analyze top 2 moves".into(), 2)));
+        assert_eq!(main_pick(true, &[], 20), None, "no move has a value yet: the position itself comes first");
+        // Solved moves and a move back onto the line are not asked for.
+        let mixed = [row(Status::WhiteWin, false), row(Status::Unknown, true), row(Status::Unknown, false)];
+        assert_eq!(main_pick(false, &mixed, 0), Some(("Analyze the open reply".into(), 1)));
+        assert_eq!(main_pick(false, &mixed[..2], 0), None);
+    }
+
+    /// A draw is good for Black, so it stays among the open moves.
+    #[test]
+    fn only_moves_that_lose_go_to_the_end() {
+        assert_eq!(lost_to(Status::WhiteWin, Status::BlackWin), Some("White"));
+        assert_eq!(lost_to(Status::BlackWin, Status::WhiteWin), Some("Black"));
+        for s in [Status::Draw, Status::Unknown, Status::BlackWin] {
+            assert_eq!(lost_to(s, Status::BlackWin), None);
+        }
+    }
+
+    #[test]
+    fn the_value_the_line_and_the_bar() {
+        let step =
+            |num: &str, san: &str| LineStep { num: num.into(), san: san.into(), uci: "a1a2".into(), key: "k".into(), url: "/u/".into() };
+        let e = ExplorerView {
+            pos: PositionView {
+                key: "a".repeat(64),
+                fen: "4k3/8/8/8/8/8/8/R3K3 b - - 0 1".into(),
+                score: Some(-1101),
+                backed: Some(Backed { plies: 10, light: false }),
+                ..Default::default()
+            },
+            line: vec![step("1.", "Nf3"), step("", "f6")],
+            best_line: vec![step("2...", "Ng4"), step("3.", "f3")],
+            line_from_root: true,
+            ..Default::default()
+        };
+        assert!(white_share(&e.pos) >= 97, "White is winning: {}", white_share(&e.pos));
+        let html = render(e.clone(), &[]).body.replace("<!>", "");
+        assert!(html.contains("data-cp=\"-1101\" data-stm=\"b\"") && html.contains(">backed 10</a>"), "{html}");
+        assert!(html.contains("2... <span data-uci=\"a1a2\">Ng4</span></a> <a href=\"/u/\">3. "), "{html}");
+        assert!(html.contains("title=\"One move back\"") && html.contains("title=\"Play the best move\""), "{html}");
+        // Solved: the bar is all White's, and there is no best line.
+        let mut won = e;
+        (won.pos.status, won.pos.closure) = (Status::WhiteWin, Some("MINIMAX".into()));
+        assert_eq!(white_share(&won.pos), 100);
+        assert!(!render(won.clone(), &[]).body.contains(">Best line</span>"));
+        // The sign after the line still plays the move that wins.
+        won.best_line = vec![];
+        won.pos.best_move = Some("e8d8".into());
+        won.rows = vec![ChildRow { uci: "e8d8".into(), san: "Kd8".into(), key: "d8".into(), ..Default::default() }];
+        let html = render(won, &["g1f3".to_string(), "f7f6".to_string()]).body;
+        assert!(html.contains("href=\"/atomicdb/explore/d8/?play=g1f3%2Cf7f6%2Ce8d8\" title=\"Play the best move\""), "{html}");
     }
 
     /// Max, 28-Dec-2026: no state column, the result in the place of the
@@ -1620,11 +1888,12 @@ mod lost_to_move_tests {
         mine.v.description = Some(OpeningDescription { text: "My own words.".into(), link: String::new() });
         let html = page(named(None, "Shown words.", ""), Some(&mine), "");
         assert!(html.contains(">My own words.</textarea>") && html.contains("Sending again replaces it"), "{html}");
-        // A refusal opens the box; a thank-you stands in the row.
+        // A refusal opens the box, and the menu it is in; a thank-you stands
+        // under the title.
         let html = page(named(None, "", ""), None, "bad-link");
         assert!(html.contains("starts with https://</p>") && html.contains("<details open"), "{html}");
         let html = page(named(None, "", ""), None, "ok");
-        assert!(html.contains("queued for review.</p></div>") && !html.contains("<details open"), "{html}");
+        assert!(html.contains("queued for review.</p>") && !html.contains("<details open"), "{html}");
     }
 
     #[test]
@@ -1658,6 +1927,35 @@ mod lost_to_move_tests {
 
     fn signed_in() -> Viewer {
         Viewer::default()
+    }
+
+    #[test]
+    fn the_line_that_proves_in_the_browser() {
+        let web = ProveHere::parse("/atomicdb/engines/provari-web/0.10.0/ 70").unwrap();
+        assert_eq!((web.base.as_str(), web.megabytes), ("/atomicdb/engines/provari-web/0.10.0/", 70));
+        for bad in
+            ["", "/atomicdb/engines/x/", "https://example.org/atomicdb/ 7", "/atomicdb/../x/ 7", "/atomicdb/x 7", "/atomicdb/x/ seven"]
+        {
+            assert_eq!(ProveHere::parse(bad), None, "{bad}");
+        }
+        // Black to move and winning, by a search of its own.
+        let mut p = lost(0).pos;
+        (p.status, p.score) = (Status::Unknown, Some(250));
+        let html = prove_line(&p, &web, true).to_html();
+        assert!(html.contains("id=\"provehere\"") && html.contains("hidden"), "{html}");
+        for has in ["data-open=\"1\"", "data-attacker=\"black\"", "data-signed=\"1\"", "data-mb=\"70\""] {
+            assert!(html.contains(has), "{has}: {html}");
+        }
+        p.score = Some(-250);
+        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        p.score = None;
+        assert!(prove_line(&p, &web, false).to_html().contains("data-attacker=\"white\""));
+        // On a solved position the line only speaks of another one.
+        p.status = Status::WhiteWin;
+        let html = prove_line(&p, &web, false).to_html();
+        assert!(!html.contains("data-open") && !html.contains("data-signed"), "{html}");
+        // Off, the page has none of it.
+        assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
     }
 
     #[test]

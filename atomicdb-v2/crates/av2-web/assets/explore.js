@@ -51,7 +51,7 @@ window.atomicdbExploreInit = function () {
   paint();
 }());
 
-// ---- explore.html 312-331: stale-page reload helper; the cascade line under the FEN box
+// ---- explore.html 312-331: stale-page reload helper
     // A click refused because the page is out of date (the position was
     // searched, solved or changed since it loaded) reloads the page by
     // itself (cz_eclipsia, 16-Nov-2026).  At most once a minute per page, so
@@ -67,11 +67,6 @@ window.atomicdbExploreInit = function () {
       setTimeout(function () { location.reload(); }, 900);
       return true;
     };
-    document.addEventListener('DOMContentLoaded', function () {
-      const row = document.querySelector('.fenbox-here');
-      const line = document.getElementById('cascade');
-      if (row && line) { row.after(line); }
-    });
 
 // ---- explore.html 860-998: play a line
     (function () {
@@ -263,37 +258,86 @@ window.atomicdbExploreInit = function () {
       });
     }());
 
-// ---- explore.html 1287-1313: fold the moves with no analysis
+// ---- The end of the table (vote of 30-Dec-2026): the moves no engine has
+// searched, and on an open position the solved ones that lose, each group
+// under one line that opens it.  `data-tail` keeps them there when the table
+// is sorted (shell.rs).
     (function () {
-      const rows = Array.from(document.querySelectorAll('span[data-fold]'), function (s) { return s.closest('tr'); });
-      if (rows.length < 6) return;
-      const KEY = 'atomicdb.showUnexplored';
-      let open = false;
-      try { open = localStorage.getItem(KEY) === '1'; } catch (e) {}
-      const row = document.createElement('tr');
-      const cell = document.createElement('td');
-      const btn = document.createElement('button');
-      cell.colSpan = 6;
-      btn.type = 'button';
-      btn.className = 'reqbtn';
-      cell.appendChild(btn);
-      row.appendChild(cell);
-      rows[0].parentNode.insertBefore(row, rows[0]);
-      function show(v) {
-        open = v;
-        rows.forEach(function (r) { r.style.display = v ? '' : 'none'; });
-        btn.textContent = (v ? 'Hide the ' : 'Show the ') + rows.length + ' moves with no analysis yet';
+      const table = document.querySelector('.movecols table');
+      const body = table && table.tBodies[0];
+      if (!body) { return; }
+      function fold(rows, least, tail, key, words) {
+        if (rows.length < least) { return; }
+        let open = false;
+        try { open = localStorage.getItem(key) === '1'; } catch (e) {}
+        const head = document.createElement('tr');
+        const cell = document.createElement('td');
+        const button = document.createElement('button');
+        head.className = 'fold-row';
+        head.dataset.ord = '-1';
+        head.dataset.tail = tail;
+        cell.colSpan = 6;
+        button.type = 'button';
+        words(button);
+        cell.append(button);
+        head.append(cell);
+        rows.forEach(function (row) { row.dataset.tail = tail; });
+        body.append(head, ...rows);
+        function show(on) {
+          open = on;
+          rows.forEach(function (row) { row.style.display = on ? '' : 'none'; });
+          button.setAttribute('aria-expanded', on ? 'true' : 'false');
+        }
+        button.addEventListener('click', function () {
+          show(!open);
+          try { localStorage.setItem(key, open ? '1' : '0'); } catch (e) {}
+        });
+        show(open);
+      }
+      const all = Array.from(body.rows);
+      fold(all.filter(row => row.querySelector('span[data-fold]')), 6, '1', 'atomicdb.showUnexplored', function (button) {
+        button.textContent = 'Not searched yet (' + all.filter(row => row.querySelector('span[data-fold]')).length + ')';
         // What the last search says of them, in the page's own units.
         const limit = document.querySelector('.eval-limit > .ev');
-        if (limit) { btn.append(' (', limit.cloneNode(true), ')'); }
-        btn.setAttribute('aria-expanded', v ? 'true' : 'false');
-      }
-      btn.addEventListener('click', function () {
-        show(!open);
-        try { localStorage.setItem(KEY, open ? '1' : '0'); } catch (e) {}
+        if (limit) { button.append(' ', limit.cloneNode(true)); }
       });
-      show(open);
+      if (!table.dataset.open) { return; }
+      const lost = all.filter(row => row.dataset.lost);
+      fold(lost, 2, '2', 'atomicdb.showSolved', function (button) {
+        const wins = document.createElement('span');
+        wins.className = 'dim';
+        wins.textContent = lost.length && lost[0].dataset.lost + ' wins';
+        button.append(lost.length + ' solved ', wins);
+      });
     })();
+
+// ---- The line of moves under the board shows its end; what does not fit
+// goes out on the left.
+    (function () {
+      const line = document.querySelector('.line-strip .linebox');
+      if (!line) { return; }
+      line.scrollLeft = line.scrollWidth;
+      const paint = () => line.classList.toggle('more-left', line.scrollLeft > 2);
+      line.addEventListener('scroll', paint, {passive: true});
+      paint();
+    }());
+
+// ---- The FEN box opens under its button and stays as it was left.
+    (function () {
+      const button = document.getElementById('fen-open');
+      if (!button) { return; }
+      const root = document.documentElement;
+      const paint = () => button.setAttribute('aria-expanded', root.dataset.fenbox ? 'true' : 'false');
+      button.addEventListener('click', function () {
+        if (root.dataset.fenbox) { delete root.dataset.fenbox; } else { root.dataset.fenbox = '1'; }
+        try {
+          if (root.dataset.fenbox) { localStorage.setItem('atomicdb-fenbox', '1'); } else { localStorage.removeItem('atomicdb-fenbox'); }
+        } catch (e) {}
+        paint();
+        if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
+      });
+      paint();
+    }());
     if (window.atomicdbKeysHint) { window.atomicdbKeysHint(); }
     if (window.atomicdbFitColumn) { window.atomicdbFitColumn(); }
 };
@@ -319,6 +363,23 @@ window.atomicdbExploreInit = function () {
       };
       window.addEventListener('resize', () => window.atomicdbFitColumn());
     }());
+
+// ---- A click on a line of the table plays its move (vote of 30-Dec-2026);
+// the first cell ticks it.  The menu beside the title closes on a click
+// elsewhere and on Escape.
+    document.addEventListener('click', function (event) {
+      const at = event.target;
+      if (!at.closest) { return; }
+      document.querySelectorAll('.pos-more[open]').forEach(menu => { if (!menu.contains(at)) { menu.open = false; } });
+      if (event.defaultPrevented || event.button !== 0 || at.closest('a, button, input, label, summary')) { return; }
+      const cell = at.closest('.pos-page .movecols td');
+      const move = cell && cell.cellIndex > 0 && cell.parentNode.querySelector('a > strong[data-uci]');
+      if (move && !String(window.getSelection())) { move.parentNode.click(); }
+    });
+    document.addEventListener('keydown', function (event) {
+      const menu = event.key === 'Escape' && document.querySelector('.pos-more[open]');
+      if (menu) { menu.open = false; menu.querySelector('summary').focus(); }
+    });
 
 // ---- J and L: one move back, and the top move (seaside_cliff,
 // 26-Dec-2026).  J counts moves, not the pages visited: however the reader
@@ -355,6 +416,14 @@ window.atomicdbExploreInit = function () {
         }
         return '';
       };
+      // The sign after the line under the board plays the same move as L.
+      const forward = function () {
+        const link = document.querySelector('.line-strip > a.line-go:last-child');
+        const href = window.atomicdbTopMove();
+        if (link && href) { link.href = href; }
+      };
+      window.addEventListener('atomicdb-arrow-move', forward);
+      forward();
       // The position `n` moves back on the line above the board.
       function back(n) {
         const start = document.querySelector('[data-line-start]');

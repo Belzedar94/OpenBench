@@ -10,12 +10,13 @@
 //! also its moves that nobody searched and that these lines name with the
 //! number they still have.
 //! What to mark is worked out on the committed graph; the writer marks a
-//! record only if nothing wrote it since.  A second pass marks nothing.
+//! record only if nothing wrote it since, in an earlier batch or in the same
+//! one.  A second pass marks nothing.
 
 use crate::ladder_backfill::parse_query;
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::record::{F_NEW_LINES, F_NEW_NET};
-use av2_model::{GraphRead, GraphWrite, PosId};
+use av2_model::{BlobRef, Core, GraphRead, GraphWrite, PosId};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -33,10 +34,19 @@ pub struct Counts {
     pub marked_moves: u64,
 }
 
-/// A record to mark: the position, the version it had, and the flags to add.
-pub type Mark = (PosId, u64, u16);
+/// A record to mark, and what it was marked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub id: PosId,
+    /// The flags to add.
+    pub flags: u16,
+    /// The record as it was.
+    pub core: Core,
+    /// The searches that say so, those of this position, as they were.
+    pub by: (PosId, BlobRef),
+}
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     pub of: Vec<Mark>,
     pub counts: Counts,
@@ -89,7 +99,7 @@ pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
         let lines_too = ours(nodes_of_lines(&passes));
         let flags = (if eval_too { F_NEW_NET } else { 0 } | if lines_too { F_NEW_LINES } else { 0 }) & !c.flags;
         if flags != 0 {
-            m.of.push((id, c.version, flags));
+            m.of.push(Mark { id, flags, core: c, by: (id, ext.passes) });
             m.counts.marked_positions += u64::from(flags & F_NEW_NET != 0);
             m.counts.marked_lines += u64::from(flags & F_NEW_LINES != 0);
         }
@@ -108,7 +118,7 @@ pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
                 && k.eval().map(i64::from) == Some(number)
                 && g.ext(e.child).is_none_or(|x| x.nodes_invested == 0)
             {
-                m.of.push((e.child, k.version, F_NEW_NET));
+                m.of.push(Mark { id: e.child, flags: F_NEW_NET, core: k, by: (id, ext.passes) });
                 m.counts.marked_moves += 1;
             }
         }
@@ -119,9 +129,11 @@ pub fn find(g: &dyn GraphRead, rows: &[Row]) -> Marks {
 /// The writer's side: how many it marked.
 pub fn apply(g: &mut dyn GraphWrite, of: &[Mark]) -> Result<u64, av2_rules::RulesError> {
     let mut n = 0;
-    for &(id, version, flags) in of {
+    for &Mark { id, flags, core, by } in of {
         let mut c = g.core(id);
-        if c.version == version && c.flags & flags != flags {
+        // A batch keeps the version until its end, so all of the record; and a
+        // search that changed nothing in it still adds itself to `passes`.
+        if c == core && g.ext(by.0).is_some_and(|x| x.passes == by.1) && c.flags & flags != flags {
             c.flags |= flags;
             g.put_core(id, c)?;
             n += 1;
@@ -202,14 +214,23 @@ mod tests {
         let none = find(&f.g, &[(p, 64, vec![59, 62])]);
         assert_eq!((none.of.len(), none.counts.eval_of_another), (0, 1));
         // The search it keeps the lines of is somebody else's: only the eval.
-        assert_eq!(find(&f.g, &[(p, 64, vec![60, 62])]).of, [(p, f.g.core(p).version, F_NEW_NET)]);
+        assert_eq!(find(&f.g, &[(p, 64, vec![60, 62])]).of.iter().map(|m| (m.id, m.flags)).collect::<Vec<_>>(), [(p, F_NEW_NET)]);
         let m = find(&f.g, &[(p, 64, vec![60, 61]), (PosId(99), 1, vec![1])]);
-        assert_eq!(m.of.iter().map(|x| x.0).collect::<Vec<_>>(), [p, a]);
+        assert_eq!(m.of.iter().map(|x| x.id).collect::<Vec<_>>(), [p, a]);
         assert_eq!((m.counts.marked_positions, m.counts.marked_lines, m.counts.marked_moves, m.counts.no_search), (1, 1, 1, 1));
 
         // One that changed meanwhile is left to the search that changed it.
-        let stale = [m.of[0], (a, m.of[1].1 + 1, F_NEW_NET)];
-        assert_eq!(apply(&mut f.g, &stale).unwrap(), 1);
+        let version = Core { version: m.of[1].core.version + 1, ..m.of[1].core };
+        assert_eq!(apply(&mut f.g, &[Mark { core: version, ..m.of[1] }]).unwrap(), 0);
+        // In the same batch the version is still the same: another eval, and
+        // another search that gave the same one.
+        f.set(a, |c| c.eval_cp = 650);
+        assert_eq!(apply(&mut f.g, &m.of[1..]).unwrap(), 0);
+        f.set(a, |c| c.eval_cp = 700);
+        f.set_ext(p, |e| e.passes = blob);
+        assert_eq!(apply(&mut f.g, &m.of).unwrap(), 0);
+        f.set_ext(p, |e| e.passes = passes);
+        assert_eq!(apply(&mut f.g, &m.of[..1]).unwrap(), 1);
         let left = find(&f.g, &[(p, 64, vec![61])]).of;
         assert_eq!(apply(&mut f.g, &left).unwrap(), 1);
         assert!(find(&f.g, &[(p, 64, vec![61])]).of.is_empty() && f.g.core(p).flag(F_NEW_LINES), "a second pass marks nothing");

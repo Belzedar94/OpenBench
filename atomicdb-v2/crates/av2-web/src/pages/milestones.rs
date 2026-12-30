@@ -13,7 +13,7 @@ use leptos::prelude::*;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// `26 Dec 2026`.
-fn day(ts: i64) -> String {
+pub fn day(ts: i64) -> String {
     let (y, m, d, ..) = civil(ts);
     format!("{d} {} {y}", MONTHS[(m - 1) as usize])
 }

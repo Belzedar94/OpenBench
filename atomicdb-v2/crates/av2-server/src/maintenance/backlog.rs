@@ -23,7 +23,8 @@
 //! - `last-replies.keys`, the same kind of file: replies that are the only
 //!   open one of their position, from a pass over the whole tree
 //!   (`av2-tree-sizes --never`).  The `held` list offers those that nobody has
-//!   searched yet after its own, in the order of the file.
+//!   searched yet, and those that White wins by what the site shows after one
+//!   search ([`second_look`]), after its own, in the order of the file.
 //! - `POST /admin/backlog-refill` starts a run now (409 while one runs);
 //!   `?dry_run=1` reads only and answers what a run would write.
 
@@ -31,6 +32,7 @@ use super::{Ctx, Host, JobMetrics};
 use crate::selector::{HistoryLook, QueueLook};
 use av2_model::key::Key;
 use av2_model::{GraphRead, PosId};
+use av2_queue::backlog::second_look;
 use av2_queue::backlog_refill::{self as refill, RefillConfig, RefillIo, RefillReport, RefillState};
 use av2_queue::history_walk::HistoryRow;
 use av2_queue::{GraphEnv, Input, Ms, Output, QueueEnv, QueueState, StoredPriority, V1Priority};
@@ -267,7 +269,10 @@ impl RefillIo for CtxIo<'_> {
     }
 
     fn last(&mut self) -> Vec<u64> {
-        self.listed(LAST_FILE, |g, id| g.core(id).is_open() && g.ext(id).is_none_or(|x| x.visits == 0))
+        self.listed(LAST_FILE, |g, id| {
+            let (c, visits) = (g.core(id), g.ext(id).map_or(0, |x| x.visits));
+            c.is_open() && (visits == 0 || second_look(!c.black_to_move(), visits, c.backed().or(c.eval()).map(i32::from)))
+        })
     }
 
     fn history(&mut self, floor: u64, cursor: u64) -> Result<Vec<HistoryRow>, String> {

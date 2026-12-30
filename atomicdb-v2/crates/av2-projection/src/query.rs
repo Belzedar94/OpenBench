@@ -11,6 +11,7 @@
 //! Times are passed in (`now_ms`) rather than read, so a page and a test see
 //! the same numbers.
 
+use crate::closing::{self, NODE_CLOSED};
 use crate::schema;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
@@ -147,6 +148,19 @@ pub struct Board {
     pub fleet_nodes: u64,
     /// Nodes no account can claim (0: none).
     pub unclaimed: u64,
+}
+
+/// How many of the longest mates of an account are given: a mate gets shorter
+/// when somebody improves it, and then the next one is the longest.
+const LONGEST_KEPT: usize = 12;
+
+/// What the searches of an account closed since some time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolvedSince {
+    pub n: u64,
+    /// The longest mates when they were found, in plies, the longest first
+    /// (one an hour), with their positions.
+    pub longest: Vec<(u64, String)>,
 }
 
 /// `contributors._rank`.
@@ -579,6 +593,33 @@ pub struct Event {
     pub payload: serde_json::Value,
 }
 
+/// The newest `limit` of the events of both tables.
+fn newest(mut all: Vec<Event>, limit: usize) -> Vec<Event> {
+    all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
+    all.truncate(limit);
+    all
+}
+
+type BySource = HashMap<Option<String>, u64>;
+
+/// The closings since `from`, and since `late` among them, by source.
+fn closed_by_source(c: &Connection, from: i64, late: i64) -> Result<(BySource, BySource)> {
+    let mut st = c.prepare_cached(
+        "SELECT source, COUNT(*), SUM(ts >= ?2) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source
+         UNION ALL
+         SELECT k.source, n, m FROM (SELECT kind, COUNT(*) AS n, SUM(ts >= ?2) AS m FROM closing WHERE ts >= ?1 GROUP BY kind) c
+         CROSS JOIN closing_kind k ON k.id = c.kind",
+    )?;
+    let rows = st.query_map([from, late], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+    let (mut all, mut since) = (BySource::new(), BySource::new());
+    for row in rows {
+        let (source, n, m) = row?;
+        *all.entry(source.clone()).or_default() += n as u64;
+        *since.entry(source).or_default() += m as u64;
+    }
+    Ok((all, since))
+}
+
 fn event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let payload: String = r.get(4)?;
     Ok(Event {
@@ -941,6 +982,41 @@ impl MetaReader {
         Ok(leaderboard_of(&f, now_ms, limit, all_time_limit, with_today))
     }
 
+    /// The same from totals up to five minutes old, for a page that a person
+    /// waits for.
+    pub fn leaderboard_at_hand(&self, now_ms: i64, limit: usize) -> Result<Vec<Board>> {
+        let f = self.with(|c| self.fleet_snapshot(c, now_ms))?;
+        Ok(leaderboard_of(&f, now_ms, limit, Some(limit), true))
+    }
+
+    /// What the searches of each account closed since `from_ms`, in whole
+    /// hours, and the hour (Unix ms) of the first closing counted at all.
+    pub fn solved(&self, from_ms: i64) -> Result<(HashMap<String, SolvedSince>, Option<i64>)> {
+        self.with(|c| {
+            let first: Option<i64> = c.query_row("SELECT MIN(hour) FROM solved_hour", [], |r| r.get(0))?;
+            let mut st =
+                c.prepare_cached("SELECT account, n, mate, key FROM solved_hour WHERE hour >= ?1 ORDER BY mate DESC, hour DESC")?;
+            let mut rows = st.query([(from_ms + HOUR_MS - 1).div_euclid(HOUR_MS)])?;
+            let mut out: HashMap<String, SolvedSince> = HashMap::new();
+            while let Some(r) = rows.next()? {
+                let account = r.get_ref(0)?.as_str()?;
+                if !out.contains_key(account) {
+                    out.insert(account.to_string(), SolvedSince::default());
+                }
+                let of = out.get_mut(account).expect("just added");
+                of.n += r.get::<_, i64>(1)? as u64;
+                let mate = r.get::<_, i64>(2)? as u64;
+                if mate > 0 && of.longest.len() < LONGEST_KEPT {
+                    let key = hex::encode(r.get::<_, [u8; 32]>(3)?);
+                    if of.longest.iter().all(|(_, k)| *k != key) {
+                        of.longest.push((mate, key));
+                    }
+                }
+            }
+            Ok((out, first.map(|h| h * HOUR_MS)))
+        })
+    }
+
     /// `contributors.clubs` (each account in its highest club only).
     pub fn clubs(&self, now_ms: i64) -> Result<Vec<Club>> {
         self.with(|c| {
@@ -1123,7 +1199,10 @@ impl MetaReader {
         self.with(|c| {
             let analyses: i64 = c.query_row("SELECT COALESCE(SUM(tasks), 0) FROM contrib_total", [], |r| r.get(0))?;
             let closed: i64 = c
-                .prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1")?
+                .prepare_cached(
+                    "SELECT (SELECT COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1)
+                          + (SELECT COUNT(*) FROM closing WHERE ts >= ?1)",
+                )?
                 .query_row([now_ms - DAY_MS], |r| r.get(0))?;
             let nodes: i64 = c
                 .prepare_cached("SELECT COALESCE(SUM(nodes_searched), 0) FROM task WHERE state = 'COMPLETED' AND completed >= ?1")?
@@ -1147,22 +1226,8 @@ impl MetaReader {
     /// last 7 days.
     pub fn attribution(&self, now_ms: i64) -> Result<Attribution> {
         self.with(|c| {
-            let day = now_ms - DAY_MS;
-            let mut week_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut day_by: HashMap<Option<String>, u64> = HashMap::new();
-            let mut st = c.prepare_cached(
-                "SELECT source, COUNT(*), SUM(CASE WHEN ts >= ?2 THEN 1 ELSE 0 END) FROM db_event
-                 WHERE kind = 'NODE_CLOSED' AND ts >= ?1 GROUP BY source",
-            )?;
-            let rows = st.query_map(params![now_ms - 7 * DAY_MS, day], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-            })?;
-            for row in rows {
-                let (s, n, d) = row?;
-                week_by.insert(s.clone(), n as u64);
-                day_by.insert(s, d as u64);
-            }
-            Ok(Attribution { day: window(24, &day_by), week: window(24 * 7, &week_by) })
+            let (week, day) = closed_by_source(c, now_ms - 7 * DAY_MS, now_ms - DAY_MS)?;
+            Ok(Attribution { day: window(24, &day), week: window(24 * 7, &week) })
         })
     }
 
@@ -1216,12 +1281,48 @@ impl MetaReader {
         self.with(|c| c.prepare_cached(&format!("SELECT {TASK_COLS} FROM task WHERE id = ?1"))?.query_row([id as i64], task_row).optional())
     }
 
+    /// The requests of an account that ended at `from` or later, its own and
+    /// the ones it shares with others, in the order the log has them: the
+    /// frames after `after`, up to `upto`.  Also the last frame the list
+    /// covers, before `upto` when there are more than `limit`.  The requests
+    /// of one frame are never split.
+    pub fn finished_of(&self, account: &str, from: i64, after: u64, upto: u64, limit: usize) -> Result<(Vec<TaskRow>, u64)> {
+        self.with(|c| {
+            let mut q = c.prepare_cached(&format!(
+                "SELECT {TASK_COLS}, seq FROM task
+                 WHERE state = 'COMPLETED' AND completed >= ?2 AND seq > ?3 AND seq <= ?4 AND source = 'USER'
+                   AND (requested_by = ?1 OR (backers > 0 AND EXISTS (SELECT 1 FROM json_each(also_requested_by) WHERE value = ?1)))
+                 ORDER BY seq, id LIMIT ?5"
+            ))?;
+            let mut ask = |after: u64, upto: u64, limit: i64| -> Result<Vec<(TaskRow, u64)>> {
+                q.query_map(params![account, from, after as i64, upto as i64, limit], |r| Ok((task_row(r)?, r.get::<_, i64>(22)? as u64)))?
+                    .collect()
+            };
+            let mut rows = ask(after, upto, limit as i64 + 1)?;
+            let end = match rows.get(limit).map(|r| r.1) {
+                None => upto,
+                Some(cut) if rows[0].1 == cut => {
+                    rows = ask(cut - 1, cut, -1)?;
+                    cut
+                }
+                Some(cut) => {
+                    rows.retain(|r| r.1 < cut);
+                    cut - 1
+                }
+            };
+            Ok((rows.into_iter().map(|r| r.0).collect(), end))
+        })
+    }
+
     /// The events that name a position, newest first.
     pub fn events_of(&self, key: &str, limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
-            c.prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
+            let mut all: Vec<Event> = c
+                .prepare_cached("SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?
                 .query_map(params![key, limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            all.extend(closing::of_key(c, key, limit)?);
+            Ok(newest(all, limit))
         })
     }
 
@@ -1234,23 +1335,29 @@ impl MetaReader {
         for kind in MILESTONE_KINDS {
             all.extend(self.events(&[kind], limit)?);
         }
-        all.sort_by_key(|e| std::cmp::Reverse((e.ts, e.id)));
-        all.truncate(limit);
-        Ok(all)
+        Ok(newest(all, limit))
     }
 
     /// The latest events of some kinds, newest first.
     pub fn events(&self, kinds: &[&str], limit: usize) -> Result<Vec<Event>> {
         self.with(|c| {
             let ks = kinds.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
-            c.prepare(&format!("SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"))?
+            let mut all: Vec<Event> = c
+                .prepare(&format!(
+                    "SELECT id, ts, kind, key, payload FROM db_event WHERE kind IN ({ks}) ORDER BY ts DESC, id DESC LIMIT ?1"
+                ))?
                 .query_map([limit as i64], event_row)?
-                .collect()
+                .collect::<Result<_>>()?;
+            if kinds.contains(&NODE_CLOSED) {
+                all.extend(closing::latest(c, limit)?);
+            }
+            Ok(newest(all, limit))
         })
     }
 
     /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
-    /// one account, or of everybody, `limit` positions after the first
+    /// one account, or of everybody but the operator and the workers
+    /// (`source`, in the index: theirs are not read), `limit` positions after the first
     /// `skip`.  A position with several proofs is there once, with the
     /// smallest one, and the others beside it, the smallest first (Max,
     /// 29-Dec-2026).  `sort`: `size` (positions in the proof) or `mate` (its length), the
@@ -1275,6 +1382,7 @@ impl MetaReader {
                        SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
                               ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
                        FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                       AND (?1 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
                        AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
                        WINDOW same AS (PARTITION BY {one}))
                      WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
@@ -1285,6 +1393,7 @@ impl MetaReader {
                 .collect::<rusqlite::Result<_>>()?;
             let mut others = c.prepare_cached(&format!(
                 "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
+                 AND (?3 IS NOT NULL OR COALESCE(source, '') NOT IN ('operator', 'worker'))
                  AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
             ))?;
             rows.into_iter()
@@ -1322,10 +1431,13 @@ impl MetaReader {
         })
     }
 
-    /// The positions with an accepted proof upload.
-    pub fn accepted_proof_keys(&self) -> Result<Vec<String>> {
+    /// The positions of the accepted proof uploads after event `after`, with
+    /// their events.
+    pub fn accepted_proof_keys(&self, after: i64) -> Result<Vec<(i64, String)>> {
         self.with(|c| {
-            c.prepare_cached("SELECT DISTINCT key FROM db_event WHERE kind = 'PROVARI_ACCEPTED'")?.query_map([], |r| r.get(0))?.collect()
+            c.prepare_cached("SELECT id, key FROM db_event WHERE kind = 'PROVARI_ACCEPTED' AND +id > ?1 AND key IS NOT NULL")?
+                .query_map([after], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
         })
     }
 
@@ -1340,9 +1452,12 @@ impl MetaReader {
         })
     }
 
+    /// Who closed a position last.
     pub fn provenance(&self, key: &str) -> Result<Option<Provenance>> {
         self.with(|c| {
-            c.prepare_cached(
+            let new = closing::provenance(c, key)?;
+            let old = c
+                .prepare_cached(
                 "SELECT key, closed_at, status, closure, proof, source, task_id, account, engine_sha FROM closure_provenance WHERE key = ?1",
             )?
             .query_row([key], |r| {
@@ -1358,7 +1473,14 @@ impl MetaReader {
                     engine_sha: r.get(8)?,
                 })
             })
-            .optional()
+            .optional()?;
+            // `compact` leaves a provenance it finds no closing for in the old
+            // table, and those closings without one.
+            let blank = |p: &Provenance| p.task_id.is_none() && p.proof.is_empty() && p.account.is_empty() && p.engine_sha.is_empty();
+            Ok(match (new, old) {
+                (Some(new), Some(old)) if blank(&new) && old.closed_at >= new.closed_at => Some(old),
+                (new, old) => new.or(old),
+            })
         })
     }
 
@@ -2118,18 +2240,19 @@ impl MetaReader {
     /// `DBEvent.objects.filter(kind=kind).count()`.
     pub fn event_count(&self, kind: &str) -> Result<u64> {
         self.with(|c| {
-            Ok(c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get::<_, i64>(0))? as u64)
+            let n: i64 = c.prepare_cached("SELECT COUNT(*) FROM db_event WHERE kind = ?1")?.query_row([kind], |r| r.get(0))?;
+            let packed: i64 = match kind {
+                NODE_CLOSED => c.query_row("SELECT COUNT(*) FROM closing", [], |r| r.get(0))?,
+                _ => 0,
+            };
+            Ok((n + packed) as u64)
         })
     }
 
     /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
     /// `payload.source` (`None`: no source), all time.
     pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
-        self.with(|c| {
-            c.prepare_cached("SELECT source, COUNT(*) FROM db_event WHERE kind = 'NODE_CLOSED' GROUP BY source")?
-                .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)? as u64)))?
-                .collect()
-        })
+        self.with(|c| Ok(closed_by_source(c, i64::MIN, i64::MAX)?.0))
     }
 
     /// `metrics.human_close_latency(now)`: the median of the seconds from the
@@ -2143,7 +2266,10 @@ impl MetaReader {
             let mut closed: HashMap<String, i64> = HashMap::new();
             {
                 let mut st = c.prepare_cached(
-                    "SELECT key, ts FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+                    "SELECT * FROM (SELECT key, ts, id FROM db_event WHERE kind = 'NODE_CLOSED' AND ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     UNION ALL
+                     SELECT * FROM (SELECT lower(hex(key)), ts, id FROM closing WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2)
+                     ORDER BY ts DESC, id DESC LIMIT ?2",
                 )?;
                 let rows = st.query_map(params![now_ms - HUMAN_CLOSE_WINDOW_DAYS * DAY_MS, HUMAN_CLOSE_MAX_EVENTS], |r| {
                     Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))

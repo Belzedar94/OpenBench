@@ -123,7 +123,9 @@ mod client {
         fn set_arrow(ground: &JsValue, colour: &str, best_move: &str);
     }
 
-    const ARROW_DEFAULT: &str = "#15781b";
+    const ARROW_DEFAULT: &str = "#ff9d2e";
+    /// With the colours that the site had before (Settings, "Classic").
+    const ARROW_CLASSIC: &str = "#15781b";
     const ORIENTATION_KEY: &str = "atomicdb-orientation";
 
     fn is_colour(s: &str) -> bool {
@@ -131,12 +133,13 @@ mod client {
     }
 
     fn arrow_colour(w: &web_sys::Window) -> String {
-        w.local_storage()
-            .ok()
-            .flatten()
-            .and_then(|s| s.get_item("atomicdb-arrow").ok().flatten())
-            .filter(|c| is_colour(c))
-            .unwrap_or_else(|| ARROW_DEFAULT.to_string())
+        w.local_storage().ok().flatten().and_then(|s| s.get_item("atomicdb-arrow").ok().flatten()).filter(|c| is_colour(c)).unwrap_or_else(
+            || {
+                let root = w.document().and_then(|d| d.document_element());
+                let classic = root.and_then(|r| r.get_attribute("data-look")).as_deref() == Some("classic");
+                (if classic { ARROW_CLASSIC } else { ARROW_DEFAULT }).to_string()
+            },
+        )
     }
 
     /// The arrow to draw: the move the sorted table puts on top when the

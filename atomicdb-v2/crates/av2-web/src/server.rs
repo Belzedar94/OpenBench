@@ -188,8 +188,8 @@ pub struct Req {
     pub query: HashMap<String, String>,
     /// Path parameters in order (`<key>`, `<username>`...).
     pub params: Vec<String>,
-    /// The visitor, for the few pages that differ by account (their cache
-    /// key carries the account id).
+    /// The visitor, for the few pages that differ by account: the cache key
+    /// carries the account id.
     pub user: Option<User>,
 }
 
@@ -375,7 +375,7 @@ fn serve(state: &Shared, h: &HeaderMap, uri: &Uri, route: Route, req: Req) -> Re
         Output::Nav => format!("nav:{}", req.path),
         Output::Standalone => format!("raw:{}", req.path),
     };
-    if route.policy == Policy::PerAccount {
+    if route.policy == Policy::PerAccount || req.user.is_some() {
         ckey.push_str(&format!("#u{}", req.user.as_ref().map(|u| u.id).unwrap_or(0)));
     }
     let version_ms = ms(started.elapsed());
@@ -538,7 +538,18 @@ async fn explore(
     uri: Uri,
 ) -> Response<Body> {
     let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
-    serve(&s, &h, &uri, route, r)
+    let page = serve(&s, &h, &uri, route, r);
+    if crate::pages::explore::prove_here().is_some() { isolated(page) } else { page }
+}
+
+/// The page may share memory with its workers, which provari's threads need
+/// (prove-here.js).  In exchange the browser refuses what other sites do not
+/// offer on purpose, and the position page asks other sites for nothing.
+fn isolated(mut page: Response<Body>) -> Response<Body> {
+    let h = page.headers_mut();
+    h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+    h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+    page
 }
 
 /// `nav/explore/<key>/`: the explorer page as JSON, for explore-nav.js.
@@ -1139,11 +1150,21 @@ async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap,
 
 async fn contributors(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        let since = r.query.get("since").map(String::as_str).unwrap_or("");
-        (pages::contributors::render(s.site.leaderboard(), since), StatusCode::OK)
+        let get = |name: &str| r.query.get(name).map(String::as_str).unwrap_or("");
+        // The page everybody shares is kept ready and measures the totals.
+        let boards = if r.user.is_some() { s.site.leaderboard_at_hand() } else { s.site.leaderboard() };
+        (pages::contributors::render(boards, s.site.solved(get("since")), get("since"), get("sort"), r.user.as_ref()), StatusCode::OK)
     }
+    // The reader's own row is always on the page: one copy per account.
+    let mut r = req(&uri, q, vec![]);
+    r.user = account(&s, &h);
     let route = Route { kind: PageKind::Contributors, render, output: Output::Html, policy: Policy::StaleWhileRevalidate };
-    serve(&s, &h, &uri, route, req(&uri, q, vec![]))
+    serve(&s, &h, &uri, route, r)
+}
+
+/// The name people guess for `roots/` (Max, 30-Dec-2026).
+async fn openings() -> Response<Body> {
+    redirect(StatusCode::MOVED_PERMANENTLY, "/atomicdb/roots/")
 }
 
 async fn map(State(s): State<Shared>, h: HeaderMap) -> Response<Body> {
@@ -1689,6 +1710,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/explore/{key}/", get(explore))
         .route("/atomicdb/nav/explore/{key}/", get(nav_explore))
         .route("/atomicdb/roots/", get(roots))
+        .route("/atomicdb/openings/", get(openings))
         .route("/atomicdb/queue/", get(queue))
         .route("/atomicdb/queue/anonymous/", get(account_queue))
         .route("/atomicdb/queue/{user}/", get(account_queue))
@@ -1999,7 +2021,9 @@ mod tests {
         for needle in [
             "<h2 id=\"opening-name\"",
             "Starting position",
-            "class=\"crumb pos-eval\"",
+            "class=\"pos-eval\"",
+            "class=\"evalbar\"",
+            "<span class=\"dim\">No moves yet</span>",
             "data-orig=\"+1184cp\"",
             "id=\"board\"",
             "class=\"atomic-board cg-wrap brown cburnett\"",
@@ -2108,14 +2132,14 @@ mod tests {
     async fn other_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/roots/", "Start position and first moves"),
+            ("/atomicdb/roots/", "id=\"moves-plot\""),
             ("/atomicdb/roots/?sort=-now", "Named openings"),
             ("/atomicdb/queue/", "nodes searched in the last hour"),
-            ("/atomicdb/contributors/", "lb-medal first"),
-            ("/atomicdb/contributors/?since=all", "lb-medal first"),
+            ("/atomicdb/contributors/", "lead-row lead-head"),
+            ("/atomicdb/contributors/?since=all&sort=solved", "<b>M25</b>"),
             ("/atomicdb/map/", "id=\"conquest\""),
             ("/atomicdb/endgames/", "<h1>Endgames</h1>"),
-            ("/atomicdb/", "Other openings"),
+            ("/atomicdb/", "class=\"home-move\""),
             ("/atomicdb/campaigns/", "campaign-cards"),
         ] {
             let r = get(&app, uri, &[]).await;
@@ -2303,6 +2327,7 @@ mod tests {
             ("proof-upload.js", include_str!("../assets/proof-upload.js")),
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
+            ("prove-here.js", include_str!("../assets/prove-here.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =

@@ -67,6 +67,9 @@ v1's replay command test on SQLite, and packages only when all pass.
 | Graph copies | `/var/lib/atomicdb-v2/backup/graph-<UTC stamp>/` (+ `backup.json`) |
 | Cut-over records | `/var/lib/atomicdb-v2/cutover/` (`cutover-*.json`, `latest.json`, `rollback-*/`) |
 | Drill verdicts | `/var/lib/atomicdb-v2/drills/drills.jsonl`, scratch `/var/lib/atomicdb-v2/drill/` |
+| "Prove here" | `AV2_PROVE_HERE="/atomicdb/engines/provari-web/<version>/ <MB>"`: the folder with provari's browser build (`web/build.sh` of its release) and what a first visit downloads. Unset, the position page has no such line. nginx must send that folder with `Cross-Origin-Embedder-Policy: require-corp`, or the browser refuses the worker; the position page gets its two headers from the server. A proof found there comes in through `api/proof` like any uploaded file. |
+| provari in the workers | `AV2_WORKER_PROVARI=10`: thread-seconds after a search that ends with a win (`docs/specs/provari-certificates.md`, Doors). Before it is set, `/atomicdb/engines/provari.json` and the files it names must be there |
+| Quick looks | `/var/lib/atomicdb-v2/looks/` (`AV2_LOOK_BLOCKS`): `looks.bin` (sparse, two bytes a position), `mates.txt`, `state.json`; no rule reads them and they are not in the backup. The replies below positions whose own search shows a mate go first (`first` in `state.json`; 18446744073709551615: that round is over). With `AV2_LOOK_MATES=N` the mates in `mates.txt` close their positions once proven, at most N a second; `mates.at` says how far that came |
 | Perf events | `/var/lib/atomicdb-perf/events-YYYYMMDD.jsonl`; past days `.jsonl.zst`, 30 days (`backup.sh`, `AV2_PERF_DAYS`) |
 | Logs | journald (`journalctl -u atomicdb-v2`); `/var/log/atomicdb-v2/` for script output |
 | Service listener | `127.0.0.1:9187` (never proxied) |
@@ -106,7 +109,7 @@ connection, at most 16 at once):
 | `POST /admin/trust-remove?username=NAME` | removes NAME from the trusted accounts; loopback peers only; see below |
 | `POST /admin/clear-queue?username=NAME[&apply=1]` | counts (without `apply=1`) or withdraws the waiting requests of one account, as its own "Clear my queue" does: a request that others asked for too goes to them, running searches go on. For an account the owner blocks (`auth_user.is_active = 0` in Django's database, which stops new requests only) |
 | `POST /admin/reland-lost?since_ms=A&until_ms=B[&limit=N][&apply=1]` | lists (dry run) or re-lands COMPLETED results that never landed; loopback peers only; needs `--meta`; section 3.3 |
-| `POST /admin/proof-file?file=NAME` | checks `NAME.pvr` for the position in `NAME.fen` (both in `proof-files/`, next to the store) and applies it as an upload by `AtomicDB`; loopback peers only; needs `AV2_PROVARI=1` |
+| `POST /admin/proof-file?file=NAME` | checks `NAME.pvr` for the position in `NAME.fen` (both in `proof-files/`, next to the store) and applies it as an upload by `AtomicDB`, without the limit of checks an hour; loopback peers only; needs `AV2_PROVARI=1` |
 
 ### 3.1 The trusted accounts
 
@@ -395,7 +398,8 @@ readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
 `restore-drill.sh --from restic` (monthly timer) or `--from DIR`:
 
 1. restores the newest `av2-graph` and `av2-archive` snapshots into a
-   scratch directory (refuses without 1.2x the restore size free);
+   scratch directory (each one only with 1.1x its size free, at
+   `AV2_RESTIC_LIMIT_DOWNLOAD`, 40000 KiB/s);
 2. `av2-ops restore-verify --db COPY --expect-seq <backup.json
    checkpoint_seq> --structure [--digest]`: opens the copy (recovery
    replays its log), scrubs the page checksums against the manifest, walks
@@ -406,7 +410,8 @@ readable (`av2-replay dump --log db.broken/log --from <copy's last_seq>`).
    would rebuild everything;
 4. checks the live service is not behind the copy (`/status`);
 5. checks the `meta.sqlite` copy (restored with the graph copy, or the newest
-   `av2-meta` snapshot) with SQLite's `quick_check`;
+   `av2-meta` snapshot, once the graph and the archive are deleted) with
+   SQLite's `quick_check`; a piece restic does not have is a failure;
 6. appends one JSON verdict to `drills/drills.jsonl`, deletes the scratch.
 
 `av2-ops restore-verify` exits 1 on any problem; its report gives the

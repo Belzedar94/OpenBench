@@ -210,6 +210,38 @@ fn my_queue_reports_the_account_cap() {
     assert_eq!(cap_of(&mut t, TRUSTED_USER), serde_json::json!(av2_queue::consts::REQUEST_QUEUE_MAX));
 }
 
+/// Your own waiting request asked again: a script's is low, so it can be the
+/// first of the low ones and still wait behind the normal ones.  The answer
+/// says so, and `priority=normal` moves it (math_god, 29-Dec-2026).
+#[test]
+fn asking_again_says_why_a_low_request_stays() {
+    let s = server(false);
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    let mut ask = |fen: &str, normal: bool| -> serde_json::Value {
+        let mut form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        if normal {
+            form.push(("priority".into(), "normal".into()));
+        }
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        serde_json::from_str(&r.text()).unwrap()
+    };
+    let (other, low) =
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    assert_eq!(ask(other, true)["status"], "queued");
+    assert_eq!(ask(low, false)["status"], "queued");
+    let again = ask(low, false);
+    assert_eq!((&again["status"], &again["priority"]), (&"already-requested".into(), &"low".into()));
+    assert!(again["reason"].as_str().unwrap().contains("send priority=normal"), "{again}");
+    let lifted = ask(low, true);
+    assert_eq!((&lifted["status"], &lifted["priority"], lifted.get("reason")), (&"moved-to-front".into(), &"normal".into(), None));
+    let first = ask(low, true);
+    assert_eq!(
+        (&first["status"], &first["reason"]),
+        (&"already-requested".into(), &"it is already the first of your waiting requests".into())
+    );
+}
+
 /// `my-queue`'s places come from a shared merge kept `PLACES_TTL` (v1's 20 s
 /// cache): a request made after that merge has no place (`ahead` null) until
 /// the next one, instead of a merge of the service order on every call.
@@ -571,6 +603,33 @@ fn a_black_search_is_asked_for_a_quick_look() {
     }
 }
 
+/// `AV2_WORKER_PROVARI` (Max, 30-Dec-2026): only a worker that can run
+/// provari is asked to, and never when it is off.
+#[test]
+fn a_worker_with_provari_is_asked_for_a_proof() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    for (seconds, asked) in [(0, None), (10, Some(10))] {
+        let s = server_with(false, |st, _| st.prove_seconds = seconds);
+        let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+        let mut call = |door: &str, extra: &[(&str, &str)]| {
+            let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+            f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()
+        };
+        for (machine, prover, fen, wanted) in
+            [("m1", "", after("P7/1PPPPPPP/RNBQKBNR"), None), ("m2", "1", after("1P6/P1PPPPPP/RNBQKBNR"), asked)]
+        {
+            assert_eq!(call("request", &[("fen", &fen)])["status"], "queued");
+            let v = call(
+                "lease",
+                &[("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine), ("prover", prover)],
+            );
+            assert_eq!(v["tasks"][0]["prove"]["seconds"].as_i64(), wanted, "{v}");
+        }
+    }
+}
+
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
 /// lease, the same one when the submit is sent again; without the word the
 /// answer has no `tasks`.
@@ -891,6 +950,120 @@ fn roots_from_the_projection() {
     assert_eq!(r.headers.get("x-frame-options").map(String::as_str), Some("DENY"));
 }
 
+/// Landings where the test says what still waits.
+#[derive(Default)]
+struct Waits(std::sync::Mutex<Option<(u64, i64)>>);
+
+impl av2_server::api::landing::Landings for Waits {
+    fn accepted(&self, _: av2_server::api::landing::AcceptedSearch) {}
+    fn oldest(&self) -> Option<(u64, i64)> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// math_god, 29-Dec-2026: a script asks which of its requests finished since
+/// the last time, with what the site says of them, and keeps its own.
+#[test]
+fn a_script_asks_which_requests_finished() {
+    const T: i64 = 1_798_500_000_000;
+    let start = av2_chess::start_fen();
+    let key = av2_model::Key::of_canonical_fen(&start).to_hex();
+    let (k, k2) = (key.clone(), key.clone());
+    let waits = Arc::new(Waits::default());
+    let landings = waits.clone();
+    let meta = Arc::new(std::sync::Mutex::new(None));
+    let kept = meta.clone();
+    let drain = Arc::new(std::sync::Mutex::new(None));
+    let kept_drain = drain.clone();
+    let row = |c: &rusqlite::Connection, id: i64, key: &str, who: &str, at: i64, seq: i64| {
+        c.execute(
+            "INSERT INTO task (id, key, state, source, budget_nodes, nodes_searched, route, requested_by, completed, seq)
+             VALUES (?1, ?2, 'COMPLETED', 'USER', 64000000, 64000123, 'e2e4', ?3, ?4, ?5)",
+            rusqlite::params![id, key, who, at, seq],
+        )
+        .unwrap();
+    };
+    let reach = |c: &rusqlite::Connection, clock: i64, seq: i64| {
+        av2_projection::schema::set(c, "clock_ms", &clock.to_string()).unwrap();
+        av2_projection::schema::set(c, "applied_seq", &seq.to_string()).unwrap();
+    };
+    let s = server_with(false, move |st, dir| {
+        let path = dir.join("meta.sqlite");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        av2_projection::schema::migrate(&c).unwrap();
+        for (id, who, at, seq) in
+            [(7, USER, T, 107), (8, USER, T + 5_000, 108), (9, "somebody", T + 5_000, 109), (10, USER, T + 59_500, 110)]
+        {
+            row(&c, id, &k, who, at, seq);
+        }
+        reach(&c, T + 60_000, 112);
+        *kept.lock().unwrap() = Some(c);
+        st.meta = Some(Arc::new(av2_projection::MetaReader::open(&path).unwrap()));
+        st.clock = Arc::new(|| T + 90_000);
+        st.landings = landings;
+        *kept_drain.lock().unwrap() = Some(st.drain.clone());
+    });
+    let drain = drain.lock().unwrap().take().unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30));
+    // The request puts the position in the tree.
+    let form = vec![("fen".into(), start.clone()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+    assert_eq!(t.send(&Request::post("/atomicdb/api/request", form)).unwrap().status, 200);
+    let mut ask = |more: &[(&str, &str)]| {
+        let mut form = vec![("username".to_string(), USER.to_string()), ("password".into(), PASSWORD.into())];
+        form.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post("/atomicdb/api/my-results", form)).unwrap();
+        let v = serde_json::from_str::<serde_json::Value>(&r.text()).unwrap();
+        let ids: Vec<i64> = v["results"].as_array().into_iter().flatten().map(|r| r["task_id"].as_i64().unwrap()).collect();
+        (r.status, ids, v["until"].as_str().unwrap_or_default().to_string(), v)
+    };
+    // The search of frame 110 is in the log and nobody has it to land yet.
+    let pass = drain.enter(110, T + 59_600);
+    let (status, ids, until, all) = ask(&[]);
+    assert_eq!((status, ids, &all["more"]), (200, vec![7, 8], &serde_json::json!(false)), "the last hour: {all}");
+    assert_eq!(until, format!("{}-109", T + 59_600));
+    let row7 = &all["results"][0];
+    assert_eq!((&row7["completed"], &row7["nodes_searched"], &row7["backed"]), (&T.into(), &64_000_123.into(), &false.into()));
+    // The same values as the query door.
+    let q = HttpTransport::new(&s.base, 0.0, Duration::from_secs(30))
+        .send(&Request { query: vec![("fen".into(), start.clone())], ..Request::get("/atomicdb/api/query") })
+        .unwrap();
+    let q: serde_json::Value = serde_json::from_str(&q.text()).unwrap();
+    for name in ["fen", "key", "status", "closure", "score", "point", "visits", "nodes", "best_move"] {
+        assert_eq!(row7[name], q[name], "{name}");
+    }
+    assert_eq!(row7["key"], key.as_str());
+    // Now it waits to be written into the tree.
+    *waits.0.lock().unwrap() = Some((110, T + 59_600));
+    drop(pass);
+    let (_, ids, same, _) = ask(&[("since", &until)]);
+    assert_eq!((ids, &same), (vec![], &until), "nothing new yet, and the same place");
+    // It lands, and ends a request of the same position with the time the
+    // search came in: earlier than what the last answer covered.
+    {
+        let c = meta.lock().unwrap();
+        let c = c.as_ref().unwrap();
+        row(c, 11, &k2, USER, T + 59_000, 113);
+        reach(c, T + 70_000, 114);
+    }
+    *waits.0.lock().unwrap() = None;
+    let (_, ids, until, _) = ask(&[("since", &until)]);
+    assert_eq!((ids, until), (vec![10, 11], format!("{}-114", T + 70_000)));
+    // One at a time.
+    let mut since = (T - 1).to_string();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let (_, ids, until, v) = ask(&[("since", &since), ("limit", "1")]);
+        assert_eq!(v["more"], seen.len() < 3, "{v}");
+        seen.extend(ids);
+        since = until;
+    }
+    assert_eq!(seen, [7, 8, 10, 11]);
+    for bad in ["1798500000", "yesterday", "-5", "1798500000000-x", "1798500000000000"] {
+        let (status, _, _, no) = ask(&[("since", bad)]);
+        assert!(status == 400 && no["error"].as_str().unwrap().contains("milliseconds"), "{bad}: {no}");
+    }
+}
+
 /// Every FEN from the public goes through `av2_chess::checked_fen` first
 /// (#417): inputs that crashed Fairy-Stockfish's own validator (the fuzz
 /// corpus of `av2-chess/tests/public_fen.rs`) are refused with v1's answers
@@ -923,4 +1096,76 @@ fn fens_that_crashed_the_library_are_refused_at_every_door() {
         ..Request::default()
     };
     assert_eq!(t.send(&q).unwrap().status, 404, "the server still answers");
+}
+
+/// `AV2_LOOK_BLOCKS`: a block goes with a big search to a worker that says it
+/// runs the newest net, and comes back with that search's result.
+#[test]
+fn a_big_search_brings_a_block_of_quick_looks() {
+    // The first letters say which engine it is (`av2_model::nets`).
+    let [newest, older] = ["c59c0bebe8a2", "e273e31ff99d"].map(|s| format!("{s:0<64}"));
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let mut blocks = None;
+    let s = server_with(false, |st, dir| {
+        let b = Arc::new(api::looks::LookBlocks::open(&dir.join("looks"), 1, 10_000).unwrap());
+        st.look_blocks = Some(b.clone());
+        blocks = Some(b);
+    });
+    let blocks = blocks.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let ask = |t: &mut HttpTransport, fen: &str| {
+        let form = vec![("fen".into(), fen.into()), ("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        let r = t.send(&Request::post("/atomicdb/api/request", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+    };
+    ask(&mut t, start);
+    // 1.e4 e5: White to move, never searched, below 1.e4, which is open.
+    let e4 = av2_chess::apply_move(start, "e2e4").unwrap();
+    let e5 = av2_chess::apply_move(&e4, "e7e5").unwrap();
+    for (fen, mv) in [(start, "e2e4"), (e4.as_str(), "e7e5")] {
+        let r = t.send(&Request::get(&format!("/atomicdb/goto/{}/{mv}/", av2_chess::key_of(fen).to_hex()))).unwrap();
+        assert_eq!(r.status, 302, "{}", r.text());
+    }
+    ask(&mut t, &e4);
+    let reader = s.svc.reader();
+    while blocks.step(&reader, 0) {}
+
+    let lease = |t: &mut HttpTransport, machine: &str, engine: &str| -> serde_json::Value {
+        let form = vec![
+            ("username".into(), USER.into()),
+            ("password".into(), PASSWORD.into()),
+            ("machine".into(), machine.into()),
+            ("worker_build".into(), "2147483647".into()),
+            ("lease_session".into(), format!("session-{machine}")),
+            ("look_blocks".into(), "1".into()),
+            ("engine_sha".into(), engine.into()),
+        ];
+        let r = t.send(&Request::post("/atomicdb/api/lease", form)).unwrap();
+        assert_eq!(r.status, 200, "{}", r.text());
+        serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()["tasks"][0].clone()
+    };
+    let old = lease(&mut t, "old-net", &older);
+    assert!(old["id"].is_u64() && old.get("looks").is_none(), "an old net's evals are of no use: {old}");
+    let task = lease(&mut t, "new-net", &newest);
+    let block = task["looks"]["block"].as_u64().unwrap();
+    assert_eq!(task["looks"], serde_json::json!({ "block": block, "nodes": 10_000, "fens": [e5] }), "{task}");
+    let line = serde_json::json!([{ "move": "e7e6", "eval_cp": 20, "mate": null, "pv": ["e7e6"], "raw": "info depth 20" }]);
+    let line = if task["fen"] == start { line.to_string().replace("e7e6", "e2e4") } else { line.to_string() };
+    let form = vec![
+        ("username".into(), USER.into()),
+        ("password".into(), PASSWORD.into()),
+        ("machine".into(), "new-net".into()),
+        ("worker_build".into(), "2147483647".into()),
+        ("task_id".into(), task["id"].to_string()),
+        ("lease_token".into(), task["lease_token"].as_str().unwrap().into()),
+        ("lines".into(), line),
+        ("nodes".into(), "64000000".into()),
+        ("engine_sha".into(), newest),
+        ("looks".into(), serde_json::json!({ "block": block, "seen": [77] }).to_string()),
+    ];
+    let r = t.send(&Request::post("/atomicdb/api/submit", form)).unwrap();
+    assert_eq!(r.status, 200, "{}", r.text());
+    let id = reader.read(|v| av2_model::GraphRead::lookup(v, &av2_chess::key_of(&e5).fingerprint())).unwrap();
+    assert_eq!(blocks.looks().get(id.0), Some(av2_store::looks::Look::Eval(77)));
+    assert_eq!((blocks.counts().given, blocks.counts().answered), (1, 1));
 }

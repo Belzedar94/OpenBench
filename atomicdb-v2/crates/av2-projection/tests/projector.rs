@@ -155,6 +155,59 @@ fn totals_follow_the_completed_rows_including_revival() {
 }
 
 /// Max, 27-Dec-2026: the account's queue by batch.
+/// math_god, 29-Dec-2026: a script asks which of its requests ended since
+/// the last time, and misses none.
+#[test]
+fn an_account_asks_what_ended_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&path, resolver()).unwrap();
+    // Alice's 1, 2 and 3 (the last two in the same millisecond), bob's 4, and
+    // carol's 5, which alice shares.
+    let mut frames = Vec::new();
+    for (id, who, at) in [(1, "alice", T0), (2, "alice", T0 + 1_000), (3, "alice", T0 + 1_000), (4, "bob", T0 + 2_000)] {
+        frames.extend(lifecycle(id, 10 + id, who, "m", "w", 64_000_000, at));
+    }
+    let mut shared = Task::new(5, 15, 0, 64_000_000, T0);
+    (shared.source, shared.requested_by, shared.also) = (Source::User, "carol".into(), vec!["alice".into()]);
+    (shared.state, shared.completed) = (TState::Completed, Some(T0 + 3_000));
+    frames.push(vec![queue(T0 + 3_000, "submit", vec![task_delta(&shared)])]);
+    apply_all(&mut p, &frames);
+    let r = av2_projection::MetaReader::open(&path).unwrap();
+    let all = r.applied_seq().unwrap();
+    let ask = |who: &str, from: i64, after: u64, upto: u64, limit: usize| {
+        let (rows, end) = r.finished_of(who, from, after, upto, limit).unwrap();
+        (rows.iter().map(|t| t.id).collect::<Vec<_>>(), end)
+    };
+    assert_eq!(ask("alice", T0, 0, all, 10), (vec![1, 2, 3, 5], all));
+    assert_eq!(ask("alice", T0 + 1, 0, all, 10), (vec![2, 3, 5], all), "from a time");
+    // One at a time, also the two of the same millisecond; the last covered
+    // frame is where the next answer starts.
+    let mut seen = Vec::new();
+    let mut after = 0;
+    while after < all {
+        let (ids, end) = ask("alice", T0, after, all, 1);
+        assert!(ids.len() == 1 && end > after, "{ids:?} {after} {end}");
+        seen.extend(ids);
+        after = end;
+    }
+    assert_eq!(seen, [1, 2, 3, 5]);
+    // What the log has later waits, whatever its time says.
+    assert_eq!(ask("alice", T0, 0, all - 1, 10), (vec![1, 2, 3], all - 1));
+    assert_eq!(ask("alice", T0, all - 1, all, 10), (vec![5], all));
+    // Requests that end in one frame come together, also past the limit.
+    let one = |id| {
+        let mut t = Task::new(id, 20 + id, 0, 64_000_000, T0);
+        (t.source, t.requested_by, t.state, t.completed) = (Source::User, "dan".into(), TState::Completed, Some(T0 + 500));
+        task_delta(&t)
+    };
+    p.apply_frame(all + 1, &[queue(T0 + 4_000, "land", vec![one(6), one(7), one(8)])]).unwrap();
+    p.commit().unwrap();
+    assert_eq!(ask("dan", T0, all, all + 1, 2), (vec![6, 7, 8], all + 1));
+    assert_eq!(ask("bob", T0, 0, all, 10), (vec![4], all));
+    assert_eq!(ask("nobody", T0, 0, all, 10), (vec![], all));
+}
+
 #[test]
 fn a_batch_counts_what_waits_runs_and_is_done() {
     let dir = tempfile::tempdir().unwrap();
@@ -632,27 +685,62 @@ fn closures_events_provenance_and_claims() {
         .map(|(i, s)| (i, s.to_string()))
         .collect();
     assert_eq!(res, want);
-    let ev: (i64, String, String, String) = c
-        .query_row("SELECT ts, key, source, payload FROM db_event WHERE kind = 'NODE_CLOSED'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .unwrap();
-    assert_eq!((ev.0, ev.1.as_str(), ev.2.as_str()), (T0 + 20, key(5).as_str(), "USER"));
-    let payload: serde_json::Value = serde_json::from_str(&ev.3).unwrap();
-    assert_eq!(payload["dtz"], 12);
-    assert_eq!(payload["closure"], "TB");
-    let prov: (String, i64, String) = c
-        .query_row("SELECT engine_sha, task_id, closure FROM closure_provenance WHERE key = ?1", [key(5)], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .unwrap();
-    assert_eq!(prov, ("abc".into(), 9, "TB".into()));
+    // One row for the closing and who made it, its number in db_event's count.
+    let ev = av2_projection::closing::of_key(c, &key(5), 9).unwrap();
+    assert_eq!((ev.len(), ev[0].id, ev[0].ts, ev[0].key.clone()), (1, 1, T0 + 20, Some(key(5))));
+    assert_eq!(ev[0].payload, serde_json::json!({"key": key(5), "status": "WHITE_WIN", "closure": "TB", "source": "USER", "dtz": 12}));
+    let p = av2_projection::closing::provenance(c, &key(5)).unwrap().unwrap();
+    assert_eq!((p.engine_sha.as_str(), p.account.as_str(), p.task_id, p.closure.as_str()), ("abc", "x", Some(9), "TB"));
     // The queue's event named the position by id: the projection names it by key.
     let vc: String = c.query_row("SELECT payload FROM db_event WHERE kind = 'VALUE_CASCADE'", [], |r| r.get(0)).unwrap();
     assert_eq!(serde_json::from_str::<serde_json::Value>(&vc).unwrap(), serde_json::json!({"key": key(7), "queued": 2}));
     let skipped: i64 = c.query_row("SELECT count FROM skipped WHERE name = 'opaque:lowercase-not-an-event'", [], |r| r.get(0)).unwrap();
     assert_eq!(skipped, 1);
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM db_event", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    let ids: (i64, i64) = c.query_row("SELECT COUNT(*), MAX(id) FROM db_event", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(ids, (2, 3));
+}
+
+/// Max, 30-Dec-2026: how many positions the searches of an account closed,
+/// by hour, and the longest mate among them.
+#[test]
+fn solved_positions_by_account() {
+    const HOUR: i64 = 3_600_000;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let t0 = T0.div_euclid(HOUR) * HOUR;
+    let closed = |i: u64, account: &str, mate: Option<i64>| {
+        Fact::Closure(Closure {
+            key: key(i),
+            status: "WHITE_WIN".into(),
+            closure: "MATE_PV".into(),
+            source: "USER".into(),
+            account: account.into(),
+            extra: mate.map(|m| ("mate_in".to_string(), serde_json::json!(m))).into_iter().collect(),
+            ..Default::default()
+        })
+    };
+    apply_all(
+        &mut p,
+        &[
+            vec![Fact::Clock(Clock { ms: t0 + 5 }), closed(1, "ann", None), closed(2, "ann", Some(9)), closed(3, "", Some(99))],
+            vec![Fact::Clock(Clock { ms: t0 + 9 }), closed(4, "ann", Some(9)), closed(5, "bob", Some(3))],
+            vec![Fact::Clock(Clock { ms: t0 + HOUR }), closed(6, "ann", Some(21)), closed(7, "ann", Some(20))],
+        ],
+    );
+    drop(p);
+    let r = av2_projection::query::MetaReader::open(&db).unwrap();
+    let of = |from: i64| {
+        let (by, first) = r.solved(from).unwrap();
+        assert_eq!(first, Some(t0));
+        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.longest)).collect();
+        by.sort();
+        by
+    };
+    assert_eq!(of(0), [("ann".to_string(), 5, vec![(21, key(6)), (9, key(2))]), ("bob".to_string(), 1, vec![(3, key(5))])]);
+    // Whole hours: none before the time asked for.
+    assert_eq!(of(t0 + 1), [("ann".to_string(), 2, vec![(21, key(6))])]);
+    assert!(of(t0 + HOUR + 1).is_empty());
 }
 
 fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {
