@@ -508,7 +508,10 @@ mod tests {
     #[test]
     fn what_runs_now_is_a_tab_of_the_contributors() {
         let html = render(WorkersView { workers: vec![w("ann", "a1", 100, None)], quiet: vec![], now: 0 }).body.replace("<!>", "");
-        assert!(html.contains(">Contributors</h2>") && html.contains("<a href=\"/atomicdb/workers/\" aria-current=\"true\">Now</a>"), "{html}");
+        assert!(
+            html.contains(">Contributors</h2>") && html.contains("<a href=\"/atomicdb/workers/\" aria-current=\"true\">Now</a>"),
+            "{html}"
+        );
         assert!(html.contains("<a href=\"/atomicdb/contributors/\">24 hours</a>") && html.contains("?since=week\">7 days<"), "{html}");
         assert_eq!(html.matches("aria-current").count(), 1, "{html}");
     }
