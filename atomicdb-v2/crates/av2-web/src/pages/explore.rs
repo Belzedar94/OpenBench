@@ -1231,7 +1231,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     let unexplored = e.request.unexplored_count + if viewer.is_some() { offtree.len() as u32 } else { 0 };
     let offer = request_offer(&p, unexplored, viewer.is_some());
     let proof_row = viewer.is_some() && !terminal;
-    let prove = prove_here().filter(|_| win_close(&p));
+    let prove = prove_here().filter(|_| provable(&p));
     let props = (offer != RequestOffer::Nothing).then(|| {
         RequestProps {
             key: p.key.clone(),
@@ -1535,13 +1535,10 @@ fn browser_line(
     }
 }
 
-/// The eval says that a win is close, so "Prove here" is worth a click (Max,
-/// 30-Dec-2026): a mate or a table win is shown, or it is a pawn ending with
-/// 5 pawns or more for one side, where provari proved 84 of 100 in 5 seconds.
-fn win_close(p: &PositionView) -> bool {
-    let pawns_only = p.fen.split(' ').next().unwrap_or("").chars().all(|c| !c.is_ascii_alphabetic() || matches!(c, 'k' | 'K' | 'p' | 'P'));
-    let least = if pawns_only { 500 } else { TB_LOW };
-    p.status == Status::Unknown && p.score.is_some_and(|s| s.abs() >= least)
+/// "Prove here" stands on every open position, whatever its eval: someone who
+/// lets provari run for long enough may prove it (jean_heibig, 30-Dec-2026).
+fn provable(p: &PositionView) -> bool {
+    p.status == Status::Unknown
 }
 
 /// Line sweeps are on: the server's own switch (`AV2_LINE_SWEEP=1`,
@@ -2075,18 +2072,14 @@ mod lost_to_move_tests {
         assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
     }
 
-    /// Max, 30-Dec-2026: "only show it when the eval says a win is close".
+    /// jean_heibig, 30-Dec-2026: "prove here should stay on all positions".
     #[test]
-    fn prove_here_only_where_a_win_is_close() {
-        let at = |fen: &str, score: Option<i32>| PositionView { fen: fen.into(), score, ..Default::default() };
-        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        assert!(!win_close(&at(start, Some(1_082))) && !win_close(&at(start, None)));
-        assert!(!win_close(&at(start, Some(9_000))), "a high eval is not a win yet");
-        assert!(win_close(&at(start, Some(9_988))) && win_close(&at(start, Some(-9_400))), "a mate, or a table win");
-        let pawns = "8/6P1/8/p7/P4P2/1Pk4p/8/5K2 b - - 0 1";
-        assert!(win_close(&at(pawns, Some(-520))) && !win_close(&at(pawns, Some(-480))));
-        let solved = PositionView { status: Status::WhiteWin, ..at(pawns, Some(-520)) };
-        assert!(!win_close(&solved));
+    fn prove_here_on_every_open_position() {
+        let at = |score: Option<i32>, status| PositionView { score, status, ..Default::default() };
+        for score in [None, Some(0), Some(1_082), Some(-9_400)] {
+            assert!(provable(&at(score, Status::Unknown)), "{score:?}");
+        }
+        assert!(!provable(&at(Some(9_988), Status::WhiteWin)));
     }
 
     #[test]
