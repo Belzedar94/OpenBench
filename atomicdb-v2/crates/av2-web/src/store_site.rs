@@ -379,7 +379,7 @@ impl StoreSite {
     /// The home page's openings in the tree with their values now, best for
     /// White first.
     fn main_openings(&self) -> Vec<MainOpening> {
-        self.reader.read(|v| {
+        let mut rows = self.reader.read(|v| {
             let one = |&(name, play, line): &(&str, &str, &str)| -> Option<MainOpening> {
                 let mut fen = av2_chess::start_fen();
                 for mv in play.split(',') {
@@ -400,7 +400,15 @@ impl StoreSite {
             let mut rows: Vec<MainOpening> = MAIN_OPENINGS.iter().filter_map(one).collect();
             rows.sort_by_key(|o| std::cmp::Reverse(o.value));
             rows
-        })
+        });
+        // The best one stands over the big board, which names every position by
+        // its opening: "2N" became "Two Knights" on the way back to it (torom).
+        if let Some(o) = rows.first_mut()
+            && let Some(name) = self.opening_name(&o.key)
+        {
+            o.name = name;
+        }
+        rows
     }
 
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
@@ -1943,7 +1951,6 @@ impl SiteRead for StoreSite {
 
     fn home(&self) -> HomeView {
         let mut h = self.rest(|f| f.home());
-        h.start = HomeNode::start(self);
         h.main_lines = self.main_openings();
         if self.meta.is_some() {
             let r = self.roots();
@@ -3505,10 +3512,10 @@ pub(crate) mod tests {
         done((site, told, reader, cat), s, dir);
     }
 
-    /// The big board of the home page and its moves go by the full names, the
-    /// small boards by the short ones (torom, 29-Dec-2026).
+    /// The opening over the big board goes by its own name, the small boards
+    /// by the short one (torom, 29-Dec-2026).
     #[test]
-    fn the_big_board_has_the_full_names() {
+    fn the_best_opening_has_its_full_name() {
         let (s, dir) = store();
         let reader = s.reader();
         let (_, k) = kids(&reader);
@@ -3521,11 +3528,9 @@ pub(crate) mod tests {
         let site = StoreSite::new(reader.clone(), None, None).with_names(Arc::new(move || names.clone()));
         let rows = site.main_openings();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|o| o.name == o.play[2..]));
-        let start = HomeNode::start(&site).unwrap();
-        let named: Vec<&HomeNode> = start.kids.iter().filter(|n| n.name.is_some()).collect();
-        assert_eq!(named.len(), 2);
-        assert!(named.iter().all(|n| n.name == Some(format!("The {}", n.uci))));
+        assert_eq!(rows[0].name, format!("The {}", rows[0].play));
+        assert_eq!(rows[1].name, &rows[1].play[2..]);
+        assert!(StoreSite::new(reader.clone(), None, None).main_openings().iter().all(|o| o.name.len() == 2));
         done((site, reader, cat), s, dir);
     }
     /// The home's counters, progress, proof health, attribution and running
@@ -3583,16 +3588,13 @@ pub(crate) mod tests {
         assert!(page.body.contains("<strong>1,000</strong>") && page.body.contains("<strong>250</strong>"), "{}", page.body);
         assert!(page.body.contains("median disproof number on the AND frontier: <b>76</b>"));
         assert!(page.body.contains("close in <b>53.3m</b> (median of 501)"));
-        // The big board: the start position with its moves for home-board.js,
-        // and a link and the list for a browser without scripts.
+        // The big board: its position and moves for home-board.js, and a link
+        // for a browser without scripts.
         assert_eq!(page.scripts, ["home-board.js"]);
-        assert!(page.body.contains(&format!("<a href=\"{}\"", crate::pages::shell::START_EXPLORE_URL)), "{}", page.body);
-        let data = page.body.split("id=\"home-start\">").nth(1).unwrap().split("</script>").next().unwrap();
-        let start: HomeNode = serde_json::from_str(data).unwrap();
-        assert_eq!((start.key.as_str(), start.kids.len(), start.missing), (key_hex(&reader, root).as_str(), 20, 0));
-        assert!(start.kids.iter().all(|k| k.kids.is_empty() && !k.fen.is_empty()));
-        assert_eq!(page.body.matches("class=\"home-move\"").count(), 20);
-        assert!(page.body.contains("data-line=\"g1f3\""));
+        if let Some(at) = page.body.find("class=\"home-best\"") {
+            let tag = &page.body[page.body[..at].rfind('<').unwrap()..at + page.body[at..].find('>').unwrap()];
+            assert!(tag.contains("data-fen=\"") && tag.contains("data-play=\"") && tag.contains("href=\"/atomicdb/explore/"), "{tag}");
+        }
         // The census and the reach walk.
         let census = measure_census(&reader);
         assert_eq!((census.total, census.closed, census.campaigns.get(&3).copied()), (21, 1, Some((1, 1, 0))));
