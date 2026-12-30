@@ -98,6 +98,12 @@
 //! gets the tops, `key group fen` a line.  `--won-moves` says for each key on
 //! standard input which open replies show the win: `key` and their keys.
 //!
+//! With `--known DIR` (Max, 30-Dec-2026: "send the solved positions below that
+//! position") standard input has `key` or `key b` (Black wins) a line; the
+//! file `DIR/key.txt` gets the solved positions below it that its side wins,
+//! the nearest first, a FEN a line, from the first `--cap` positions there; a
+//! line for each: how many it looked at and whether that was all.
+//!
 //! With `--any` (Max, 29-Dec-2026) open positions at random, whatever they
 //! are, until there are `--want` of each number of men up to `--max-men`,
 //! from `--min-men` on: a line each, and how many open positions of each
@@ -1353,6 +1359,36 @@ fn tops(v: &View<'_>, root: PosId, skip: Option<&str>, list: Option<&str>) {
     println!("{}", json!({"lines": lines, "sources": sources.len(), "show_a_win": wins.len(), "tops": by, "the_rest": rest}));
 }
 
+/// `--known`.
+fn known(v: &View<'_>, dir: &std::path::Path, cap: usize) {
+    use std::io::Write;
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        let (key, side) = l.trim().split_once(' ').unwrap_or((l.trim(), "w"));
+        let Some(root) = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)) else { continue };
+        let win = if side.starts_with('b') { Status::BlackWin } else { Status::WhiteWin };
+        let mut out =
+            std::io::BufWriter::new(std::fs::File::create(dir.join(format!("{key}.txt"))).unwrap_or_else(|e| die(&e.to_string())));
+        let (mut seen, mut line, mut at, mut won) = (HashSet::from([root]), vec![root], 0, 0u64);
+        while at < line.len() {
+            let id = line[at];
+            at += 1;
+            if at > 1
+                && v.core(id).status() == win
+                && let Some(fen) = v.fen(id)
+            {
+                won += 1;
+                let _ = writeln!(out, "{fen}");
+            }
+            for e in replies(v, id) {
+                if line.len() < cap && seen.insert(e.child) {
+                    line.push(e.child);
+                }
+            }
+        }
+        println!("{}", json!({"key": key, "open": v.core(root).is_open(), "looked": line.len(), "won": won, "all": line.len() < cap}));
+    }
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -1404,6 +1440,9 @@ fn main() {
     }
     if a.flag("pawns") {
         return pawns(&v);
+    }
+    if let Some(dir) = a.get("known") {
+        return known(&v, std::path::Path::new(dir), a.n("cap", 20_000) as usize);
     }
     if a.flag("any") {
         return any(&v, &a);
