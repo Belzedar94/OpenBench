@@ -2130,7 +2130,7 @@ mod tests {
     async fn other_pages_render() {
         let (app, _) = app();
         for (uri, needle) in [
-            ("/atomicdb/roots/", "Start position and first moves"),
+            ("/atomicdb/roots/", "id=\"moves-plot\""),
             ("/atomicdb/roots/?sort=-now", "Named openings"),
             ("/atomicdb/queue/", "nodes searched in the last hour"),
             ("/atomicdb/contributors/", "lead-row lead-head"),

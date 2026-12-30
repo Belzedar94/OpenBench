@@ -14,6 +14,7 @@ pub mod docs;
 pub mod endgames;
 pub mod explore;
 pub mod feeds;
+mod first_moves;
 pub mod fun;
 pub mod home;
 mod line_row;
