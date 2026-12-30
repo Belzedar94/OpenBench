@@ -124,7 +124,7 @@ pub const UNEXPLORED_ONLY_NOTE: &str = "searches each unanalysed defence so its 
 
 /// The button that searches the position itself (vote of 30-Dec-2026).
 pub fn idle_label(p: &RequestProps) -> String {
-    if p.exhausted { format!("Search {}\u{d7}64M", p.subtree_cap) } else { search_label(&p.due_label) }
+    if p.exhausted { format!("Search {} lines below", p.subtree_cap) } else { search_label(&p.due_label) }
 }
 
 fn search_label(depth: &str) -> String {
@@ -363,7 +363,10 @@ pub fn RequestRow(props: RequestProps) -> impl IntoView {
 
     let exhausted = props.exhausted;
     let req_title = exhausted.then(|| {
-        format!("Searched to the top of the ladder already: this queues up to {} searches of 64M on the lines below it", props.subtree_cap)
+        format!(
+            "This position had its deepest search already. This asks for up to {} searches of 64M nodes on the lines below it. Press Q",
+            props.subtree_cap
+        )
     });
     let req_title = req_title.unwrap_or_else(|| "Queues one engine search of this position itself. Press Q".into());
     let only = props.unexplored_only;
@@ -1133,6 +1136,6 @@ mod tests {
         let mut p = RequestProps { due_label: "128M".into(), subtree_cap: 78, ..Default::default() };
         assert_eq!(idle_label(&p), "Search 128M");
         p.exhausted = true;
-        assert_eq!(idle_label(&p), "Search 78\u{d7}64M");
+        assert_eq!(idle_label(&p), "Search 78 lines below");
     }
 }

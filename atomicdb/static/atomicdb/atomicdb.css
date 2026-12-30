@@ -330,6 +330,13 @@ body > header > h1 {
   color: inherit;
 }
 
+.brand-mark {
+  width: .95em;
+  height: .95em;
+  margin-right: .32em;
+  vertical-align: -.12em;
+}
+
 .atomicdb-brand:hover {
   color: inherit;
   text-decoration: none;
@@ -5259,6 +5266,7 @@ span.line-go { opacity: .35; }
 :root[data-bars="best"] .flat-bars .evc > .wdl, tr[data-lost] .evc > .wdl { visibility: hidden; }
 .evmarks { display: inline-flex; justify-content: flex-end; gap: 4px; white-space: nowrap; }
 .evmarks .backed-mark { margin: 0; padding: 2px 5px; border-radius: 4px; font-size: 11px; line-height: 1.3; }
+.evmarks a.backed-mark { padding: 0; border: 0; font-size: 12px; }
 .evval { min-width: 54px; font-size: 14.5px; text-align: right; font-variant-numeric: tabular-nums; }
 .evval .ev-proven, .evval strong { font-size: inherit; font-weight: 400; }
 
