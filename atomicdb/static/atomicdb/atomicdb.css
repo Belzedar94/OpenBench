@@ -754,6 +754,15 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   font-size: .84rem;
 }
 
+/* Between a phone and a wide window the bell stands so far to the left that
+   21rem beside it leave the screen (new_life14, 30-Dec-2026): the panel hangs
+   from the bar, as on a phone. */
+@media (max-width: 820px) {
+  header { position: relative; }
+  .bell-wrap { position: static; }
+  .bell-panel { top: calc(100% + .3rem); right: .75rem; max-width: calc(100% - 1.5rem); }
+}
+
 .bell-panel[hidden] {
   display: none;
 }
