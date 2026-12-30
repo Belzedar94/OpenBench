@@ -3,7 +3,8 @@
 // file does the search the way a worker does (Client/atomicdb_worker.py): it
 // queues the search of the position, takes that one, says once a minute that it
 // is alive, and brings the result.  The doors are the workers' own, with the
-// session of the page instead of a password.
+// session of the page instead of a password.  `search.work` is the worker of the
+// page "Run a worker" (browser-worker.js): one search after another.
 (function () {
   'use strict';
   // The engine's build has eight threads at most.
@@ -14,6 +15,8 @@
   // Any mate ends the search, for either side, as in the worker.
   const MATE_STOP_MOVES = 250;
   const TRAIL_FIRST_NODES = 8e6;
+  // The biggest search that `work` takes: a few minutes on a slow computer.
+  const WORK_NODES = 128e6;
   let engine = null;                // {worker, engine_sha, net_sha, line, broken}
   let held = null;                  // the lease, while there is one
 
@@ -186,17 +189,28 @@
   // `phase`, `share`, `nodes`, `budget`, `best`, and `halt`, the way to end it.
   async function search(r, b) {
     const e = await loaded(b.dataset.engine, r);
-    const net = {engine_sha: e.engine_sha, net_sha: e.net_sha};
-    let why = '';                   // the search was ended before its time
-    r.halt = () => { why = why || 'stopped'; };
-    const asked = await request(r, () => why);
+    let stopped = false;
+    r.halt = () => { stopped = true; };
+    const asked = await request(r, () => stopped);
     if (!WAITS.includes(asked.status)) { r.phase = 'old'; return; }
-    if (why) { r.phase = 'back'; return; }
-    const got = await door('api/lease', Object.assign({lease_session: hex(16), only: r.key}, WHO, net));
-    const task = got.tasks && got.tasks[0];
+    if (stopped) { r.phase = 'back'; return; }
+    const task = await lease(e, {only: r.key}, 80, () => true);
     if (!task) { r.phase = 'taken'; return; }
-    held = {task_id: task.id, lease_token: task.lease_token};
-    if (why || task.fen !== r.fen) { await release(); r.phase = 'back'; return; }
+    if (stopped || task.fen !== r.fen) { await release(); r.phase = 'back'; return; }
+    await play(r, e, task);
+  }
+
+  const shas = e => ({engine_sha: e.engine_sha, net_sha: e.net_sha});
+
+  async function lease(e, which, wait, over) {
+    const got = await patient('api/lease', Object.assign({lease_session: hex(16)}, which, WHO, shas(e)), wait, over);
+    const task = got.tasks && got.tasks[0];
+    if (task) { held = {task_id: task.id, lease_token: task.lease_token}; }
+    return task;
+  }
+
+  async function play(r, e, task) {
+    let why = '';                   // the search was ended before its time
     const read = reader(task.fen.split(' ')[1] === 'w', task.budget_nodes, r);
     r.budget = task.budget_nodes;
     r.since = performance.now();
@@ -230,11 +244,51 @@
     try {
       await patient('api/submit', Object.assign({
         machine: WHO.machine, lines: JSON.stringify(lines), elapsed: (r.ms / 1000).toFixed(2), nodes: read.nodes,
-        searchmoves: (task.searchmoves || []).join(' '), trail: JSON.stringify(read.trail)}, net, held), 5, () => false);
+        searchmoves: (task.searchmoves || []).join(' '), trail: JSON.stringify(read.trail)}, shas(e), held), 5, () => false);
     } finally { held = null; }
     r.best = lines[0].mate === null ? ['cp', lines[0].eval_cp] : ['mate', lines[0].mate];
     r.phase = 'searched';
   }
+
+  // One search after another, the ones a browser can finish, until `w.stop()`.
+  // `w.job` is the search of the moment; `w.done`, `w.nodes` and `w.mates` count.
+  search.work = async function (w, base) {
+    let over = false, failed = 0;
+    w.stop = function () {
+      over = true;
+      if (w.job && w.job.halt) { w.job.halt(); }
+    };
+    const pause = async function (seconds) {
+      for (; seconds > 0 && !over; seconds--) { await new Promise(next => setTimeout(next, 1000)); }
+    };
+    while (!over) {
+      const r = w.job = {phase: 'load', share: 0, nodes: 0, budget: 0, best: null};
+      try {
+        const e = await loaded(base, r);
+        r.halt = null;
+        r.phase = 'ask';
+        const task = await lease(e, {max_budget: WORK_NODES}, 1, () => over);
+        if (!task) { r.phase = 'idle'; await pause(30); continue; }
+        if (over) { await release(); break; }
+        r.fen = task.fen;
+        await play(r, e, task);
+        failed = 0;
+        if (r.phase === 'searched') {
+          w.done += 1;
+          w.nodes += r.nodes;
+          if (r.best[0] === 'mate') { w.mates += 1; }
+        }
+      } catch (error) {
+        if (over) { break; }
+        // A busy site is asked again for as long as it takes; an engine that
+        // ends three times in a row, or a session that ended, is the end.
+        const site = error.status ? error.status >= 500 || error.status === 409 : error instanceof TypeError;
+        if (!site && (error.status || ++failed === 3)) { throw error; }
+        r.phase = 'idle';
+        await pause(site ? 60 : 5);
+      }
+    }
+  };
 
   // The memory goes to provari when that one starts.
   search.close = () => { if (engine) { engine.close(); } };
