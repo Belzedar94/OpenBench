@@ -5182,6 +5182,7 @@ span.line-go { opacity: .35; }
 .pos-page .pos-small { margin: .7rem 0 0 var(--edge); font-size: .78rem; }
 .pos-page .board-col > details.under-text { margin: .4rem 0 0 var(--edge); color: var(--ink-muted); font-size: .84rem; }
 .pos-page .board-col > .reqrow, .pos-page .board-col > .provehere, .pos-page .board-col > .queue-receipt { margin-left: var(--edge); }
+.pos-page .board-col > .provehere { max-width: none; }
 
 /* The panel of the moves. */
 .moves-panel { padding-bottom: 8px; border-radius: 14px; background: var(--surface-1); }

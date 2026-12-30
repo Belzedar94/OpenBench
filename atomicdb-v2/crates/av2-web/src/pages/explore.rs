@@ -1441,11 +1441,13 @@ pub fn search_here() -> Option<&'static InBrowser> {
 }
 
 /// The engine and the size of its search, where "Search here" is offered:
-/// signed in, on an open position whose own search comes next.  With six men
-/// or fewer the engine needs the tables, which a browser does not have.
+/// signed in, on an open position whose own search comes next (after the 2B
+/// one a request searches the lines below).  With six men or fewer the engine
+/// needs the tables, which a browser does not have.
 fn search_offer<'a>(p: &PositionView, web: &'a InBrowser, due: &'a str, exhausted: bool, signed: bool) -> Option<(&'a InBrowser, &'a str)> {
     let men = p.fen.split(' ').next().unwrap_or("").chars().filter(char::is_ascii_alphabetic).count();
-    (signed && p.status == Status::Unknown && !exhausted && !due.is_empty() && men > 6).then_some((web, due))
+    let own = !exhausted && !due.is_empty() && due != crate::format::budget_label(super::viewer::SUBTREE_REQUEST_NODES);
+    (signed && p.status == Status::Unknown && own && men > 6).then_some((web, due))
 }
 
 /// The line under the buttons for what runs in the browser: empty and hidden,
@@ -1999,6 +2001,8 @@ mod lost_to_move_tests {
         // Signed out, or when the next request searches the lines below.
         assert_eq!(search_offer(&p, &web, "64M", false, false), None);
         assert_eq!(search_offer(&p, &web, "64M", true, true), None);
+        assert_eq!(search_offer(&p, &web, "10B", false, true), None);
+        assert!(search_offer(&p, &web, "2B", false, true).is_some());
         // Six men: the workers have the tables.
         p.fen = "8/8/p7/P5Pp/1P6/3k4/8/7K b - - 0 1".into();
         assert!(search_offer(&p, &web, "64M", false, true).is_some());
