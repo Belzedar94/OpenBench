@@ -566,7 +566,7 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
         view! { <a class="line-more" href=format!("/atomicdb/explore/{top}/") title="Earlier moves: open the position this line starts from" aria-label="Earlier moves">"\u{2026}"</a>" " }
     });
     let none = e.line.is_empty().then(|| {
-        let words = if e.line_from_root { "Starting position" } else { "Move order unknown" };
+        let words = if e.line_from_root { "No moves yet" } else { "Move order unknown" };
         view! { <span class="dim">{words}</span> }
     });
     let more = more.filter(|_| !e.line.is_empty());
@@ -1754,8 +1754,8 @@ mod lost_to_move_tests {
         let html = render_for(view("b", vec![row("e8d8")]), &[], Some(&signed_in())).body;
         // The big button first (vote of 30-Dec-2026): every open reply.
         let at = |w: &str| html.find(w).unwrap_or_else(|| panic!("{w} in {html}"));
-        assert!(at("data-pick=\"3\"") < at("Analyze all 3 open replies") && at("Analyze all 3 open replies") < at("Search 128M"));
-        assert!(at("Search 128M") < at("Add all replies (2 missing)") && at("Add all replies") < at("id=\"proofup\""));
+        assert!(at("data-pick=\"3\"") < at(">Analyze all 3 open replies<") && at(">Analyze all 3 open replies<") < at(">Search 128M<"));
+        assert!(at(">Search 128M<") < at(">Add all replies (2 missing)<") && at(">Add all replies") < at("id=\"proofup\""));
         assert_eq!(html.matches("reqbtn main").count(), 1, "one big button: {html}");
         assert_eq!(html.matches("id=\"proofup\"").count(), 1);
         assert_eq!(html.matches("id=\"msadd\"").count(), 1);

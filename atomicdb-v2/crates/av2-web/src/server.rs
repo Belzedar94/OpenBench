@@ -2023,7 +2023,7 @@ mod tests {
             "Starting position",
             "class=\"pos-eval\"",
             "class=\"evalbar\"",
-            "<div class=\"linebox\"><span class=\"dim\">Starting position</span></div>",
+            "<span class=\"dim\">No moves yet</span>",
             "data-orig=\"+1184cp\"",
             "id=\"board\"",
             "class=\"atomic-board cg-wrap brown cburnett\"",

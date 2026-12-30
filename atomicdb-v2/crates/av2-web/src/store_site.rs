@@ -3374,7 +3374,7 @@ pub(crate) mod tests {
             let page = crate::pages::explore::render(e, &route);
             assert!(
                 page.body.contains(&format!(
-                    "<a href=\"{want}\" title=\"Open the position this name belongs to\" style=\"color:inherit;\">Zed Opening</a>"
+                    "<a href=\"{want}\" title=\"Open the position this name belongs to\">Zed Opening</a>"
                 )),
                 "{}",
                 page.body
