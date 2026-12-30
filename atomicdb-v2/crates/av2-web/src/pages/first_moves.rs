@@ -103,8 +103,7 @@ pub fn view(v: &RootsView) -> impl IntoView + use<> {
             let side = if x < 0.7 { format!("left:{}", percent(x)) } else { format!("right:{}", percent(1.0 - x)) };
             view! { <span class="moves-mark" style=side>{words.clone()}</span> }
         }).collect_view();
-        let lines = moves.iter().enumerate().map(|(i, (r, _))| {
-            let d = days(r);
+        let lines = moves.iter().map(|(r, _)| (r, days(r))).enumerate().filter(|(_, (_, d))| !d.is_empty()).map(|(i, (r, d))| {
             view! { <path class="mv" d=path(&d, s) data-mv=i data-name=r.label.clone() data-days=words(&d)></path> }
         }).collect_view();
         view! {
@@ -206,6 +205,8 @@ mod tests {
                 row("1. Nf3", &["g1f3"], 1_000, &[(40, 900), (3, 1_000)]),
                 row("1... f6", &["g1f3", "f7f6"], 1_000, &[]),
                 row("1. c4", &["c2c4"], -1_000, &[]),
+                // Nobody has searched it: a row without a line.
+                RootRow { value: None, ..row("1. a3", &["a2a3"], 0, &[]) },
                 row("1. e4", &["e2e4"], 10_000, &[(9, 700), (1, 10_000)]),
             ],
             chart: Some(RootChartData {
@@ -223,7 +224,7 @@ mod tests {
         assert!(html.contains("data-name=\"1. Nf3\" data-days=\"30:900,3:1000,0:1000\""), "{html}");
         assert!(html.contains("data-name=\"1. c4\" data-days=\"30:-1000\""), "a flat line: {html}");
         assert!(html.contains("1. Nf3</a><span class=\"moves-replies\"><a href=\"/atomicdb/explore/1...f6/?play=g1f3,f7f6\" title=\"1... f6\">f6 +10.00</a>"), "{html}");
-        assert_eq!((html.matches("<tr data-mv").count(), html.matches(">Move<").count()), (3, 2));
+        assert_eq!((html.matches("<tr data-mv").count(), html.matches(">Move<").count()), (4, 2));
         // Three days ago, on the side with more room; the other is too old.
         assert!(html.contains("style=\"right:12.9%;\">new net<") && !html.contains("old"), "{html}");
         assert!(html.contains(">+10<") && html.contains(">0<") && html.contains(">\u{2212}10<"), "{html}");
