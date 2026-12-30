@@ -192,7 +192,10 @@
     const note = $('#ph-note');
     clearTimeout(fading);
     if (!note) { return; }
-    note.textContent = text;
+    const login = /^Sign in /.test(text) && $('header a.identity-link[href^="/login/"]');
+    const word = login ? el('a', '', text) : text;
+    if (login) { word.href = login.getAttribute('href'); }
+    note.replaceChildren(word);
     note.hidden = !text;
     if (text && ms) { fading = setTimeout(() => { note.hidden = true; }, ms); }
   }
@@ -245,7 +248,8 @@
   function links() {
     const box = el('div', 'ph-links');
     const seen = new Set();
-    $$('#site-nav a[href]').forEach(function (a) {
+    // "Sign in" and "Register" first: the site's own top bar is not here.
+    $$('header a.identity-link').concat($$('#site-nav a[href]')).forEach(function (a) {
       const word = words(a);
       if (!word || seen.has(word)) { return; }
       seen.add(word);
