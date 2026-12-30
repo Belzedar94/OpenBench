@@ -3152,6 +3152,7 @@ pub(crate) mod tests {
         assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
         assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
+        assert_eq!((meta.proof_upload_counts("eve").unwrap(), meta.proof_upload_counts("Bob").unwrap()), ((1, 2), (1, 1)), "each once");
         // The operator's proofs and the workers' come by the ten thousand: on
         // the account's own page only.
         let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
@@ -3160,6 +3161,11 @@ pub(crate) mod tests {
             c.execute(add, (key, source, ok("AtomicDB", "closed", 0, 9, 5).to_string())).unwrap();
         }
         assert_eq!((ts(None, "", 0, 9), ts(Some("AtomicDB"), "", 0, 9)), (vec![3_000, 2_000, 1_000], vec![7_000, 7_000]));
+        assert_eq!(
+            (meta.proof_upload_counts("AtomicDB").unwrap(), meta.proof_upload_counts("eve").unwrap()),
+            ((2, 2), (1, 2)),
+            "the new ones"
+        );
         assert!(meta.proof_uploads(None, "size", 0, 9).unwrap().iter().all(|(_, more)| more.is_empty()));
         c.execute("DELETE FROM db_event WHERE source IN ('operator', 'worker')", []).unwrap();
         drop(c);
