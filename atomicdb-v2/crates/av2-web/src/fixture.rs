@@ -393,6 +393,7 @@ impl SiteRead for FixtureSite {
         Some(ExplorerView {
             proof_file: None,
             proof_above: None,
+            best_line: vec![],
             description: None,
             opening: p.opening.as_ref().map(|name| Opening { name: name.clone(), position_key: Some(p.key.clone()), ..Default::default() }),
             parents: self.parents.get(key).cloned().unwrap_or_default(),

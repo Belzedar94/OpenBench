@@ -296,6 +296,56 @@ struct Raw {
     /// position (a partial history, shown after "…"); `None` for a line
     /// from the start.
     line_top: Option<String>,
+    /// Where the arrow's move leads ([`best_line`]).
+    best: Vec<(String, String, String)>,
+}
+
+/// The longest "Best line" of a position's page.
+const BEST_LINE_PLIES: usize = 14;
+
+/// The moves after `first`, the board's arrow, each position's best move
+/// next: `(FEN before, UCI, key after)`.  It stops at a solved position and
+/// before it comes back to where it began.
+fn best_line(v: &dyn GraphRead, id: PosId, first: Option<&str>) -> Vec<(String, String, String)> {
+    let mut es = Vec::new();
+    v.children(id, &mut es);
+    let Some((first, child)) = first.and_then(|f| Some((f, es.iter().find(|e| e.mv.to_uci() == f)?.child))) else {
+        return vec![];
+    };
+    let rest = av2_view::roots::walk_main_line(v, child, BEST_LINE_PLIES - 1);
+    let mut fen = v.fen(id).unwrap_or_default();
+    let start = Key::of_canonical_fen(&av2_chess::canonical_fen(&fen)).to_hex();
+    let mut out = Vec::new();
+    for uci in std::iter::once(first).chain(rest.moves.iter().map(String::as_str)) {
+        let Ok(next) = av2_chess::apply_move(&fen, uci) else { break };
+        let key = Key::of_canonical_fen(&av2_chess::canonical_fen(&next)).to_hex();
+        if key == start {
+            break;
+        }
+        out.push((std::mem::replace(&mut fen, next), uci.to_string(), key));
+    }
+    out
+}
+
+/// Those moves as links that carry the route on, numbered when the route
+/// comes from the start position (`base`, its moves).
+fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Vec<LineStep> {
+    let mut route = base.unwrap_or_default().to_vec();
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, (fen, uci, key))| {
+            let (white, full) = (fen.split(' ').nth(1) != Some("b"), route.len() / 2 + 1);
+            let num = match (base.is_some(), white, i) {
+                (true, true, _) => format!("{full}."),
+                (true, false, 0) => format!("{full}..."),
+                _ => String::new(),
+            };
+            route.push(uci.clone());
+            let play = if base.is_some() { format!("?play={}", crate::format::query_value(&route.join(","))) } else { String::new() };
+            LineStep { num, san: san(fen, uci), uci: uci.clone(), key: key.clone(), url: format!("/atomicdb/explore/{key}/{play}") }
+        })
+        .collect()
 }
 
 /// Closed by a provari proof, its own or one above it.
@@ -918,6 +968,7 @@ impl StoreSite {
                 Some(steps)
             });
             let analysis = (!ext.analysis.is_none()).then(|| v.blob(ext.analysis)).flatten();
+            let best = if core.is_open() { best_line(v, id, table.arrow.as_deref()) } else { vec![] };
             Some(Raw {
                 id,
                 fen: v.fen(id)?,
@@ -934,6 +985,7 @@ impl StoreSite {
                 parents,
                 line,
                 line_top,
+                best,
             })
         })
     }
@@ -1651,6 +1703,8 @@ impl SiteRead for StoreSite {
             (Some(steps), Some(top)) => (partial(steps), false, Some(top.clone())),
             (None, _) => (vec![], key == self.root_key(), None),
         };
+        let base = line_from_root.then(|| line.iter().map(|s| s.uci.clone()).collect::<Vec<_>>());
+        let best_line = next_steps(&raw.best, base.as_deref());
         let entropy_attacker = self
             .proofs
             .as_ref()
@@ -1672,6 +1726,7 @@ impl SiteRead for StoreSite {
             proof_file,
             proof_above,
             description,
+            best_line,
             pos: PositionView {
                 key: key.to_string(),
                 fen: raw.fen.clone(),

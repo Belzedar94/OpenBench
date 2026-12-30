@@ -165,7 +165,15 @@ const PREPAINT: &str = r##"<script>
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   document.getElementById("atomicdb-theme-color").content =
-    theme === "light" ? "#f5f2ea" : "#161512";
+    theme === "light" ? "#f4f3f1" : "#0e0f11";
+  try {
+    if (window.localStorage.getItem("atomicdb-look") === "classic") {
+      root.dataset.look = "classic";
+    }
+    if (window.localStorage.getItem("atomicdb-fenbox") === "1") {
+      root.dataset.fenbox = "1";
+    }
+  } catch (_error) {}
   try {
     if (window.localStorage.getItem("atomicdb-notation") === "uci") {
       root.dataset.notation = "uci";
@@ -198,7 +206,7 @@ const PREPAINT: &str = r##"<script>
     }
   } catch (_error) {}
   try {
-    if (window.localStorage.getItem("atomicdb-proofcol") === "est") {
+    if (window.localStorage.getItem("atomicdb-proofcol") !== "pn") {
       root.dataset.proofcol = "est";
     }
     if (window.localStorage.getItem("atomicdb-movesort") === "est") {
@@ -296,10 +304,17 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-theme" value="light"><span>Light</span></label>
           </div>
         </fieldset>
+        <fieldset class="settings-row" title="The colours of the site: black and orange, or the brown and green it had until 2026">
+          <legend>Colours</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-look" value="new" checked><span>Black and orange</span></label>
+            <label><input type="radio" name="settings-look" value="classic"><span>Classic</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row" id="settings-tint-row" title="The colour of links, buttons and light backgrounds. Won and lost keep their own" hidden>
           <legend>Site colour</legend>
           <div class="settings-colours">
-            <label><input type="color" id="settings-tint" value="#7fa650"><span>Links and buttons</span></label>
+            <label><input type="color" id="settings-tint" value="#ff9d2e"><span>Links and buttons</span></label>
             <button type="button" class="settings-reset" id="settings-tint-reset">Reset</button>
           </div>
         </fieldset>
@@ -334,8 +349,8 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated number of positions in the finished proof (display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-proofcol" value="pn" checked><span>pn / dn</span></label>
-            <label><input type="radio" name="settings-proofcol" value="est"><span>entropy</span></label>
+            <label><input type="radio" name="settings-proofcol" value="est" checked><span>entropy</span></label>
+            <label><input type="radio" name="settings-proofcol" value="pn"><span>pn / dn</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
@@ -360,10 +375,17 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           </div>
           <label class="settings-cp"><input type="number" id="settings-pvwithin-cp" min="0" max="1000" step="5" value="50" aria-label="Centipawns behind the best line"> cp</label>
         </fieldset>
+        <fieldset class="settings-row" title="When a search that you ask for lands, also request analysis along the line it finds, so the whole line gets checked">
+          <legend>After my searches</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-then-verify" value="0" checked><span>Nothing more</span></label>
+            <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
+          </div>
+        </fieldset>
         <fieldset class="settings-row" title="Columns shown in the explorer's move table">
           <legend>Explorer columns</legend>
           <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="pn" checked><span>pn / dn</span></label>
+            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Entropy or pn / dn</span></label>
             <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
             <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
           </div>
@@ -398,9 +420,9 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <fieldset class="settings-row settings-board">
           <legend>Board</legend>
           <div class="settings-colours">
-            <label><input type="color" id="settings-board-l" value="#f0d9b5"><span>Light</span></label>
-            <label><input type="color" id="settings-board-d" value="#b58863"><span>Dark</span></label>
-            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#15781b"><span>Arrow</span></label>
+            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
+            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
+            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
             <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
           </div>
         </fieldset>
@@ -722,16 +744,35 @@ const COLUMNS_SCRIPT: &str = r##"<script>
       if (document.getElementById("pvbtn")) window.location.reload();
     }
   })();
-  // The explorer's proof column: pn / dn (default) or the display-only
-  // estimate of the proof work left ("entropy").
+  // The site's colours, and "verify the line" of the explorer's requests.
+  function choice(name, value, change) {
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="' + name + '"]'), function (input) {
+      input.checked = input.value === value;
+      input.addEventListener("change", function () { if (input.checked) change(input.value); });
+    });
+  }
+  function keep(key, value) {
+    try {
+      if (value) window.localStorage.setItem(key, value);
+      else window.localStorage.removeItem(key);
+    } catch (_error) {}
+  }
+  choice("settings-look", root.dataset.look === "classic" ? "classic" : "new", function (look) {
+    keep("atomicdb-look", look === "classic" ? look : "");
+    window.location.reload();
+  });
+  var verify = "0";
+  try { if (window.localStorage.getItem("atomicdb-then-verify") === "1") verify = "1"; } catch (_error) {}
+  choice("settings-then-verify", verify, function (on) { keep("atomicdb-then-verify", on === "1" ? on : ""); });
+  // The explorer's proof column: the display-only estimate of the proof work
+  // left ("entropy", since the vote of 30-Dec-2026) or pn / dn.
   var proofcol = document.querySelectorAll('input[name="settings-proofcol"]');
   Array.prototype.forEach.call(proofcol, function (input) {
     input.checked = input.value === (root.dataset.proofcol === "est" ? "est" : "pn");
     input.addEventListener("change", function () {
       if (!input.checked) return;
       try {
-        if (input.value === "est") window.localStorage.setItem("atomicdb-proofcol", "est");
-        else window.localStorage.removeItem("atomicdb-proofcol");
+        window.localStorage.setItem("atomicdb-proofcol", input.value);
       } catch (_error) {}
       if (input.value === "est") root.dataset.proofcol = "est";
       else delete root.dataset.proofcol;
@@ -772,6 +813,10 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         group[r.dataset.ord] = g;
       });
       rows.sort(function (a, b) {
+        // The groups at the end of the table (explore.js) stay there.
+        var ta = Number(a.dataset.tail || 0), tz = Number(b.dataset.tail || 0);
+        if (ta !== tz) return ta - tz;
+        if (ta) return Number(a.dataset.ord) - Number(b.dataset.ord);
         if (mode === "eval") {
           var ga = group[a.dataset.ord], gb = group[b.dataset.ord];
           if (ga !== gb) return ga - gb;
@@ -930,7 +975,7 @@ pub fn identity_zone(id: &Identity) -> String {
 pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str) -> Rendered {
     let v = assets.v();
     let mut head = String::with_capacity(16 * 1024 + main_html.len());
-    head.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"dark light\">\n<meta name=\"theme-color\" id=\"atomicdb-theme-color\" content=\"#161512\">\n");
+    head.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"dark light\">\n<meta name=\"theme-color\" id=\"atomicdb-theme-color\" content=\"#0e0f11\">\n");
     head.push_str(&format!("<title>{}</title>\n", esc(&meta.title)));
     let description = meta.description.as_deref().unwrap_or(
         "AtomicDB, a community effort to practically solve Atomic Chess: explore the opening tree, engine evaluations, proven lines and named openings.",

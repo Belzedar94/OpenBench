@@ -366,7 +366,7 @@ script. It ports:
 - the live line polled from `api/live-request/` (every 20 s, at most 200
   times, paused while the tab is hidden);
 - the cascade line from `api/frontier/`;
-- the "then verify its line" box.
+- `then_verify`, a choice of the settings since the page of 30-Dec-2026.
 
 **Legal moves.** The server keeps sending them, exactly as v1 does. The
 owner's brief named ffish.js, but nothing in v1's user experience needs

@@ -2021,7 +2021,9 @@ mod tests {
         for needle in [
             "<h2 id=\"opening-name\"",
             "Starting position",
-            "class=\"crumb pos-eval\"",
+            "class=\"pos-eval\"",
+            "class=\"evalbar\"",
+            "<div class=\"linebox\"><span class=\"dim\">Starting position</span></div>",
             "data-orig=\"+1184cp\"",
             "id=\"board\"",
             "class=\"atomic-board cg-wrap brown cburnett\"",

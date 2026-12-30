@@ -144,6 +144,7 @@ window.atomicdbMultiSelect = function () {
     // Always in the row, so the buttons beside it never move; it is
     // only greyed out with nothing to clear (cz_eclipsia, 3-Nov-2026).
     clear.disabled = !live;
+    bar.classList.toggle('live', live);
     bar.style.position = live ? 'sticky' : '';
     bar.style.borderTop = live ? '1px solid var(--border)' : '';
   }
@@ -192,6 +193,9 @@ window.atomicdbMultiSelect = function () {
   };
   const IN_FLIGHT = ['queued', 'already-queued', 'moved-to-front',
                      'already-requested'];
+  function inFlight(moves) {
+    return moves.filter(m => IN_FLIGHT.includes(m.status)).map(m => m.uci);
+  }
   function finish(d, offline) {
     sending = false;
     leftOut = 0;   // the next click of the button counts afresh
@@ -203,8 +207,7 @@ window.atomicdbMultiSelect = function () {
         if (handled.has(box.dataset.ms)) { box.checked = false; }
       });
       say(receipt(d.counts || {}));
-      const waiting = moves.filter(m => IN_FLIGHT.includes(m.status))
-                           .map(m => m.uci);
+      const waiting = inFlight(moves);
       if (waiting.length) { watch(waiting); }
     } else if (d) {
       say(REFUSED[d.status] || 'Something went wrong');
@@ -265,6 +268,52 @@ window.atomicdbMultiSelect = function () {
     refresh();
     send(key, new URLSearchParams(body).toString(), 0, button, finish);
   });
+  // The big button under the board (vote of 30-Dec-2026): the open moves
+  // from the top of the table, all of Black's or White's best three, each at
+  // its own next depth.  It leaves the ticks alone.
+  const main = document.getElementById('msmain');
+  if (main) {
+    const label = main.textContent;
+    const beside = document.getElementById('msmainnote');
+    main.addEventListener('click', function () {
+      const top = boxes().slice(0, Math.min(CAP, Number(main.dataset.pick)));
+      if (!top.length || sending || main.disabled) { return; }
+      const uci = list => list.map(box => box.dataset.ms).join(',');
+      const body = {moves: uci(top),
+                    new: uci(top.filter(box => box.hasAttribute('data-unanalysed'))),
+                    route: new URLSearchParams(location.search).get('play') || ''};
+      const tell = function (text, went) {
+        beside.textContent = text;
+        beside.hidden = false;
+        beside.classList.toggle('went', went);
+      };
+      sending = true;
+      main.disabled = true;
+      main.textContent = 'Requesting...';
+      beside.hidden = true;
+      refresh();
+      send(key, new URLSearchParams(body).toString(), 0, main, function (d, offline) {
+        sending = false;
+        main.textContent = label;
+        const ok = d && (d.status === 'done' || d.status === 'partial');
+        main.disabled = false;
+        refresh();
+        if (ok) {
+          tell(receipt(d.counts || {}), true);
+          const waiting = inFlight(d.moves || []);
+          if (waiting.length) { watch(waiting); }
+          return;
+        }
+        const why = d ? REFUSED[d.status] || 'Something went wrong'
+          : offline ? 'Network error, try again' : 'Server error, try again';
+        tell(why, false);
+        if (d && ['already-solved', 'unknown-position'].includes(d.status)
+            && window.atomicdbReloadStale) {
+          window.atomicdbReloadStale(text => tell(text, false));
+        }
+      });
+    });
+  }
   // "Replies down the line" (seaside_cliff, 24-Dec-2026): from each ticked
   // move down the line its eval comes from, the Black replies no engine has
   // searched.  The first click counts them, the second one requests them.

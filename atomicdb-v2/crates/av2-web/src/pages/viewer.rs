@@ -139,7 +139,7 @@ pub fn multi_bar(key: &str, fen: &str, may_choose: bool, solved: bool) -> AnyVie
     view! {
         <div class="reqrow" id="msbar" data-cap=MULTI_REQUEST_CAP.to_string() data-key=key.to_string() data-fen=fen.to_string()
             data-solved=solved.then_some("1")
-            style="display:none;bottom:0;z-index:2;margin:.6rem 0 0;padding:.45rem 0;background:var(--canvas)">
+            style="display:none">
             <button type="button" class="reqbtn go" id="msreq" disabled>"Request 0 selected"</button>" "
             {rungs}" "
             <span class="ms-picks">
