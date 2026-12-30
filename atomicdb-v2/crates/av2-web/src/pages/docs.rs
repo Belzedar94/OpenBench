@@ -63,13 +63,26 @@ fn keep_rule(doc: &str, plain: bool) -> String {
     out
 }
 
+/// The line on the first search of a position, where it is a small one
+/// (`AV2_SMALL_FIRST`: the numbers of pieces it is for).
+fn small_first_line(men: Option<(u32, u32)>) -> String {
+    match men {
+        None => String::new(),
+        Some((_, hi)) if hi >= 32 => "<li>The first search of a position is a quick one, of 8M nodes.</li>\n".into(),
+        Some((_, hi)) => format!("<li>The first search of a position with {hi} pieces or fewer is a quick one, of 8M nodes.</li>\n"),
+    }
+}
+
 /// The docs page `slug` (`""` for the overview), or `None`.  `plain`: the
 /// site shows the evals of the plain minimax, so the guide explains those.
-pub fn render(slug: &str, static_v: &str, plain: bool) -> Option<Page> {
+/// `small_first`: the numbers of pieces whose first search is a small one.
+pub fn render(slug: &str, static_v: &str, plain: bool, small_first: Option<(u32, u32)>) -> Option<Page> {
     let raw = body(slug, plain)?;
     let (first, rest) = raw.split_once('\n').unwrap_or(("", raw));
     let title = first.trim().trim_start_matches("<!-- title:").trim_end_matches("-->").trim().to_string();
     let doc = keep_rule(rest, plain)
+        .replace("__SMALL_FIRST__\n", &small_first_line(small_first))
+        .replace("__SMALL_SIZE__", if small_first.is_some() { "8M, " } else { "" })
         .replace("__SUBTREE_CAP__", &SUBTREE_CAP.to_string())
         .replace("__MULTI_REQUEST_CAP__", &MULTI_REQUEST_CAP.to_string())
         .replace("__LINE_REPLIES_MAX__", &LINE_REPLIES_MAX.to_string())
@@ -121,7 +134,7 @@ mod tests {
     fn every_page_renders_without_placeholders() {
         for slug in std::iter::once("").chain(PAGES.iter().map(|(s, _)| *s)) {
             for plain in [false, true] {
-                let p = render(slug, "?v=x", plain).unwrap();
+                let p = render(slug, "?v=x", plain, plain.then_some((2, 12))).unwrap();
                 assert!(!p.body.contains("__"), "{slug}: placeholder left");
                 assert!(!p.meta.title.is_empty());
                 assert!(!p.body.contains("<!--"), "{slug}: a mark left");
@@ -131,9 +144,9 @@ mod tests {
                 }
             }
         }
-        assert!(render("nope", "", false).is_none());
+        assert!(render("nope", "", false, None).is_none());
         // Each rule explains its own marks only.
-        let has = |slug: &str, plain: bool, text: &str| render(slug, "", plain).unwrap().body.contains(text);
+        let has = |slug: &str, plain: bool, text: &str| render(slug, "", plain, None).unwrap().body.contains(text);
         for (slug, stored, plain) in [
             ("reading", "Muted, italic numbers (floors)", "It counts like any other eval"),
             ("api", "should skip those rows", "always <code>false</code>"),
@@ -143,8 +156,19 @@ mod tests {
         }
         // The explorer's "Why?" goes to this section in both.
         for plain in [false, true] {
-            assert!(render("backing", "", plain).unwrap().body.contains("id=\"held\""));
+            assert!(render("backing", "", plain, None).unwrap().body.contains("id=\"held\""));
         }
-        assert!(render("queue", "?v=x", false).unwrap().body.contains("queue-page.webp?v=x"));
+        assert!(render("queue", "?v=x", false, None).unwrap().body.contains("queue-page.webp?v=x"));
+    }
+
+    #[test]
+    fn a_small_first_search_is_said() {
+        let has = |slug: &str, men, text: &str| render(slug, "", false, men).unwrap().body.contains(text);
+        for slug in ["queue", "method"] {
+            assert!(!has(slug, None, "quick one"), "{slug}");
+            assert!(has(slug, Some((2, 12)), "with 12 pieces or fewer is a quick one, of 8M nodes"), "{slug}");
+            assert!(has(slug, Some((2, 32)), "The first search of a position is a quick one, of 8M nodes"), "{slug}");
+        }
+        assert!(has("reading", None, "(requests are\n64M, 128M") && has("reading", Some((2, 32)), "(requests are\n8M, 64M, 128M"));
     }
 }

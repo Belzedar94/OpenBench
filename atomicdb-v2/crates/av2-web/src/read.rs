@@ -1665,6 +1665,11 @@ pub trait SiteRead: Send + Sync {
     fn plain_evals(&self) -> bool {
         false
     }
+    /// The numbers of pieces whose first search is a small one
+    /// (`av2_queue::budget::small_first`): the guide says so.
+    fn small_first(&self) -> Option<(u32, u32)> {
+        None
+    }
     /// The start position's key.
     fn root_key(&self) -> String;
     /// The explorer page of `key` reached by `route` (UCI moves from the
