@@ -28,7 +28,7 @@ use crate::read::*;
 use av2_model::{GraphRead, Key, PosId};
 pub use av2_projection::MetaReader;
 use av2_queue::{QueueState, TState};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// The workers page, the home's live sections, the roots page and the
 /// campaigns' reach from their real sources.
@@ -94,7 +94,7 @@ pub struct QueueCopy {
     pub generation: u64,
 }
 
-pub type SharedQueue = Arc<RwLock<QueueCopy>>;
+pub type SharedQueue = Arc<av2_queue::Published<QueueCopy>>;
 
 /// The one thing `QueueState::searched_budget` / `completed_max_budget` read
 /// of the graph: the rungs folded out of the queue into the position's
@@ -889,7 +889,6 @@ impl StoreSite {
 
     fn read_raw(&self, key: &str, route: &[String]) -> Option<Raw> {
         let root = av2_chess::root_key().to_hex();
-        let proofs = self.proofs.as_ref().and_then(|p| p.read().ok());
         let queue = self.queue.as_ref().and_then(|q| q.read().ok());
         self.reader.read(|v| {
             let id = Self::lookup(v, key)?;
@@ -908,7 +907,8 @@ impl StoreSite {
                 let l = lineage.as_ref().filter(|l| l.from_root())?;
                 Some(std::iter::once(l.top).chain(l.steps.iter().map(|s| s.1)).collect())
             });
-            let src = SiteSource { g: v, proofs: proofs.as_deref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
+            let src =
+                SiteSource { g: v, proofs: self.proofs.as_ref(), queue: queue.as_ref().map(|q| &q.state), claims: self.claims.as_ref() };
             let table =
                 av2_view::explorer::explorer_table(&src, id, route_ids.as_deref(), None, &mut av2_view::lines::LineBudget::default());
             let white_moves = !core.black_to_move();
@@ -1017,14 +1017,14 @@ impl StoreSite {
     ) -> (Vec<ProfileTask>, Vec<ProfileTask>, Vec<ProfileTask>) {
         let now = now_ms / 1000;
         let ago = |ms: Option<i64>| ms.map(|t| crate::time::ago(t / 1000, now)).unwrap_or_default();
-        let cat = self.names.as_ref().map(|n| n());
+        let rows = lists.leased.iter().chain(&lists.pending).chain(&lists.done);
+        self.label_ahead(&rows.map(|t| (t.key.as_deref().unwrap_or(""), t.route.as_str())).collect::<Vec<_>>());
         self.reader.read(|v| {
             let q = self.queue.as_ref().and_then(|q| q.read().ok());
             let env = av2_queue::GraphEnv::new(v);
-            let names = cat.as_deref().map(|c| c as &dyn av2_view::openings::OpeningNames);
             let base = |t: &av2_projection::query::TaskRow| {
                 let key = t.key.clone().unwrap_or_default();
-                let l = label(v, &key, &t.route, "the start position", names);
+                let l = self.label_cached(v, &key, &t.route, "the start position");
                 ProfileTask {
                     key,
                     play: l.play,
@@ -1303,6 +1303,8 @@ fn label(v: &dyn GraphRead, key: &str, route: &str, fallback: &str, names: Optio
 const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// Labels kept at most (the live workers, their tasks and the queue pages).
 const LABEL_CAP: usize = 8192;
+/// Lines looked up at the same time for a long list.
+const LABEL_THREADS: usize = 8;
 
 impl StoreSite {
     fn boards(&self, boards: Option<av2_projection::query::Result<Vec<av2_projection::query::Board>>>) -> Leaderboard {
@@ -1343,6 +1345,24 @@ impl StoreSite {
         l
     }
 
+    /// Look up the lines `(key, route)` of a long list, several at a time, so
+    /// that [`label_cached`](Self::label_cached) has them: one after another,
+    /// the 150 lines of a busy account took 11 to 15 s (30-Dec-2026).
+    fn label_ahead(&self, lines: &[(&str, &str)]) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            while let Some((key, route)) = lines.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                self.reader.read(|v| self.label_cached(v, key, route, "the start position"));
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..LABEL_THREADS.min(lines.len()) {
+                s.spawn(work);
+            }
+            work();
+        });
+    }
+
     /// Labels computed so far and still kept (tests).
     #[cfg(test)]
     fn labels_kept(&self) -> usize {
@@ -1358,7 +1378,7 @@ impl StoreSite {
 /// source yet.
 struct SiteSource<'a> {
     g: &'a dyn GraphRead,
-    proofs: Option<&'a av2_proof::Proofs>,
+    proofs: Option<&'a av2_proof::SharedProofs>,
     queue: Option<&'a QueueState>,
     claims: Option<&'a OpenClaims>,
 }
@@ -1371,20 +1391,20 @@ impl av2_view::source::ViewSource for SiteSource<'_> {
         self.queue.and_then(|q| q.searched_budget(id.0, &av2_queue::GraphEnv::new(self.g)))
     }
     fn proof_numbers(&self, id: PosId) -> Option<(u64, u64)> {
-        self.proofs.and_then(|p| p.numbers_for(&[id]).into_iter().next().flatten())
+        av2_proof::look_up(self.proofs, |p| p.numbers_for(&[id]).into_iter().next().flatten())
     }
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+        av2_proof::look_up(self.proofs, |p| p.entropy_for(self.g, id))
     }
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+        av2_proof::look_up(self.proofs, |p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
     fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        let s = av2_proof::look_up(self.proofs, |p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        let s = av2_proof::look_up(self.proofs, |p| p.entropy_with_source(self.g, id));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
@@ -2843,7 +2863,7 @@ pub(crate) mod tests {
     #[test]
     fn no_sample_rows_without_the_fixture() {
         let (s, dir) = store();
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy::default()));
         let site = StoreSite::new(s.reader(), None, Some(queue));
         assert!(site.explorer(&site.root_key(), &[]).is_some());
         assert!(site.roots().openings.is_empty() && site.roots().positions.is_empty());
@@ -3165,7 +3185,7 @@ pub(crate) mod tests {
         q.import_task(t);
         // A token lease silent for ten minutes is not current.
         q.import_task(leased(12, kid(&k, "d2d4"), "box#10", "x", Some(now - 600_000)));
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
         let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
         let w = site.workers();
         let rows: Vec<(&str, &str)> = w.workers.iter().map(|w| (w.owner.as_str(), w.machine.as_str())).collect();
@@ -3201,6 +3221,20 @@ pub(crate) mod tests {
         done((site, reader), s, dir);
     }
 
+    /// The lines of a list are looked up ahead, each of them once.
+    #[test]
+    fn a_long_list_is_labelled_ahead() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let site = StoreSite::new(reader.clone(), None, None).inline_snapshots();
+        let keys: Vec<String> = kids(&reader).1.iter().map(|k| key_hex(&reader, k.1)).collect();
+        let lines: Vec<(&str, &str)> = keys.iter().chain(&keys).map(|k| (k.as_str(), "")).collect();
+        site.label_ahead(&[]);
+        site.label_ahead(&lines);
+        assert_eq!(site.labels_kept(), keys.len());
+        done(site, s, dir);
+    }
+
     /// torom, 1-Dec-2026: `workers/` took 18 to 50 s to render on production,
     /// nearly all of it in the lineage walk behind each live worker's task
     /// label.  With 300 live workers on 20 positions, a render computes each
@@ -3230,7 +3264,7 @@ pub(crate) mod tests {
             t.token = "tok".into();
             q.import_task(t);
         }
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy { state: q, generation: 1 }));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy { state: q, generation: 1 }));
         let site = StoreSite::new(reader.clone(), None, Some(queue)).inline_snapshots();
         let t0 = std::time::Instant::now();
         let w = site.workers();
