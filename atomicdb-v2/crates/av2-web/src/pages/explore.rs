@@ -590,6 +590,9 @@ fn line_box(e: &ExplorerView) -> impl IntoView + use<> {
 /// The page's title: the opening's name.
 fn opening_title(e: &ExplorerView) -> AnyView {
     let Some(o) = &e.opening else {
+        if let Some(n) = e.notes.as_ref().filter(|n| !n.ending.is_empty()) {
+            return view! { <h2 id="opening-name">{n.ending.clone()}<small>{n.tags.join(", ")}</small></h2> }.into_any();
+        }
         let words = if e.line.is_empty() && e.line_from_root { "Starting position" } else { "Position" };
         return view! { <h2 id="opening-name">{words}</h2> }.into_any();
     };
@@ -1025,6 +1028,8 @@ fn fen_box(fen: &str) -> impl IntoView + use<> {
 #[derive(Clone, Debug, Default)]
 pub struct Viewer {
     pub v: ViewerExplorer,
+    pub name: String,
+    pub staff: bool,
     /// The receipt of a queue button (`views._queue_receipt`) and the task
     /// its Undo puts back.
     pub receipt: Option<(String, Option<String>)>,
@@ -1267,6 +1272,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         view! { {tree}{off} }.into_any()
     };
 
+    let notes = e.notes.as_ref();
     let map_play = route_str.clone();
     // A bar in every row says nothing when all of them are as long.
     let bars: Vec<u32> =
@@ -1291,6 +1297,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 {thanks(answers)}
                 {opening_by(&e)}
                 {e.description.as_ref().map(opening_about)}
+                {notes.filter(|_| e.opening.is_some()).and_then(super::notes::kind)}
                 <div class="board-keep">
                     <div class="board-row">
                         <span class="evalbar" aria-hidden="true"><span style=format!("height:{}%", white_share(&p))></span></span>
@@ -1298,6 +1305,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     {line_strip(&e, ahead)}
                 </div>
+                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 <div class="pos-actions">
                     {request}
@@ -1340,6 +1348,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             </div>
             <div class="moves-panel">
                 {hero(&e, &play)}
+                {notes.and_then(super::notes::levels)}
                 {held_note(&p)}
                 <h2 class="visually-hidden" id="moves-heading">"Moves"</h2>
                 <style inner_html=EST_COL_CSS></style>
@@ -1366,6 +1375,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </table>
                 </div>
                 {multi_bar}
+                {notes.and_then(|n| super::notes::list(n, &p.key, &back, viewer.map(|v| (v.name.as_str(), v.staff))))}
             </div>
         </div>
     };
@@ -1393,6 +1403,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             };
             if prove_here().is_some() {
                 s.push("prove-here.js");
+            }
+            // With the notes on, the next position may take one.
+            if super::notes::on() {
+                s.push("notes.js");
             }
             s
         },

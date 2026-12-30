@@ -108,7 +108,13 @@ impl<T: Send + Sync + 'static> Snap<T> {
     /// background thread rebuilds it; without one, `required` measures it
     /// inline and otherwise the caller gets `None` until the thread is done.
     /// `background = false` (tests) measures every miss inline.
-    fn get(&self, fresh: Duration, required: bool, background: bool, build: impl FnOnce() -> T + Send + 'static) -> Option<Arc<T>> {
+    pub(super) fn get(
+        &self,
+        fresh: Duration,
+        required: bool,
+        background: bool,
+        build: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Arc<T>> {
         self.get_within(fresh, Duration::MAX, required, background, build)
     }
 
@@ -299,6 +305,7 @@ pub(super) struct Live {
     attribution: Snap<Option<av2_projection::query::Attribution>>,
     reach: Snap<HashMap<u64, ReachRow>>,
     roots: Snap<RootsView>,
+    pub(super) notes: Snap<super::notes::Said>,
 }
 
 /// One catalogue entry in catalogue order (`roots._catalogue_rows`).

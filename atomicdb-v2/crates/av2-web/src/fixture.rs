@@ -8,6 +8,7 @@
 //! simplest faithful way and says so (request ladder, summaries).
 
 use crate::format::thousands;
+use crate::pages::notes::{MAX_MEN, ending, men, own_tags};
 use crate::read::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -184,6 +185,31 @@ pub struct FixtureSite {
     notices_read: AtomicU64,
     /// `AV2_ENDGAMES_DIR`, to look at the page.
     endings: Option<av2_tb::endings::Endings>,
+}
+
+/// The endgame of the sample, with the notes of two players.
+fn sample_notes(fen: &str) -> Option<NotesView> {
+    let row = |account: &str, result, sure, right, why: &str| NoteRow {
+        account: account.into(),
+        result,
+        sure,
+        tags: vec!["Pawn race".into()],
+        why: why.into(),
+        right: Some(right),
+    };
+    (men(fen) <= MAX_MEN).then(|| NotesView {
+        ask: true,
+        next: true,
+        ending: ending(fen),
+        tags: own_tags(fen),
+        levels: Some([Status::Unknown, Status::Draw, Status::Draw]),
+        flag: false,
+        visitors: [3, 1, 0],
+        rows: vec![
+            row("Rookie", Status::Draw, 2, (14, 12), "Only ...h4 holds. Both sides get a queen, and every other move loses the race."),
+            row("Fusebox", Status::WhiteWin, 1, (5, 3), "White gets the queen one move earlier."),
+        ],
+    })
 }
 
 impl FixtureSite {
@@ -391,6 +417,7 @@ impl SiteRead for FixtureSite {
             })
             .collect();
         Some(ExplorerView {
+            notes: sample_notes(&p.fen),
             proof_file: None,
             proof_above: None,
             best_line: vec![],
@@ -821,6 +848,23 @@ impl SiteRead for FixtureSite {
             r.fen = f.into();
         }
         rows
+    }
+
+    fn takes_note(&self, key: &str) -> bool {
+        self.positions.get(key).is_some_and(|p| !p.status.is_closed() && men(&p.fen) <= MAX_MEN)
+    }
+
+    fn noted(&self, _key: &str, account: &str) -> bool {
+        account == "t:oldvisitor-0123456789"
+    }
+
+    fn next_note(&self, after: &str, _user: &str) -> Option<String> {
+        self.positions.keys().find(|k| *k != after && self.takes_note(k)).cloned()
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        let shown = self.positions.iter().filter(|(k, _)| crate::pages::notes::on() && self.takes_note(k));
+        shown.take(1).map(|(k, p)| (k.clone(), ending(&p.fen))).collect()
     }
 
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {

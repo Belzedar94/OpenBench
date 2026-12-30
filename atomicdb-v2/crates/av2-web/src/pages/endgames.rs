@@ -75,7 +75,8 @@ fn percent(e: &Ending) -> u32 {
 
 const ABOUT: &str = "Solved atomic chess endings: how many positions of each White wins, and a board to try them on.";
 
-pub fn list(all: Option<&Endings>) -> Page {
+/// `flags`: the positions where the notes of players disagree, key and men.
+pub fn list(all: Option<&Endings>, flags: &[(String, String)]) -> Page {
     let mut names: Vec<&str> = all.map(|a| a.list.iter().map(|e| e.name.as_str()).collect()).unwrap_or_default();
     names.dedup();
     let mut groups: Vec<(&str, Vec<&Ending>)> =
@@ -99,8 +100,17 @@ pub fn list(all: Option<&Endings>) -> Page {
             view! { <section><h2>{title(name)}</h2><ul class="eg-list">{rows}</ul></section> }
         })
         .collect_view();
+    let flags = (!flags.is_empty()).then(|| {
+        let rows = flags
+            .iter()
+            .take(24)
+            .map(|(key, men)| view! { <li><a href=format!("/atomicdb/explore/{key}/")><span>{men.clone()}</span></a></li> })
+            .collect_view();
+        view! { <div class="eg-flags"><h2>"Players disagree: who wins?"</h2><ul class="eg-list">{rows}</ul></div> }
+    });
     let Some(first) = first else {
-        return page("Endgames", ABOUT, view! { <h1>"Endgames"</h1><p class="dim">"No table is finished yet."</p> }.to_html(), vec![]);
+        let body = view! { <h1>"Endgames"</h1><p class="dim">"No table is finished yet."</p>{flags} };
+        return page("Endgames", ABOUT, body.to_html(), vec![]);
     };
     let body = view! {
         <div class="eg eg-all" id="endgames">
@@ -112,6 +122,7 @@ pub fn list(all: Option<&Endings>) -> Page {
             <div>
                 <h1>"Endgames"</h1>
                 <p class="dim">"Solved endings by the files of their pawns, and how many of the positions White wins."</p>
+                {flags}
                 {groups}
                 <p class="dim" id="endgames-none" hidden>"No ending with these pawns is finished yet."</p>
             </div>
@@ -195,7 +206,10 @@ mod tests {
 
     #[test]
     fn without_tables_the_page_says_so() {
-        let html = list(None).body;
+        let html = list(None, &[("ab".into(), "KPP v KP".into())]).body;
+        assert!(html.contains("Players disagree") && html.contains("href=\"/atomicdb/explore/ab/\""), "{html}");
+        let html = list(None, &[]).body;
+        assert!(!html.contains("Players disagree"), "{html}");
         assert!(html.contains("No table is finished yet.") && !html.contains("eg-list"), "{html}");
     }
 }

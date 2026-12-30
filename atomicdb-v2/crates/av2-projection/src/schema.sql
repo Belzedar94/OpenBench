@@ -415,6 +415,18 @@ CREATE TABLE IF NOT EXISTS follow (
     PRIMARY KEY (account, key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS follow_key ON follow(key);
+-- What players say of endgames (jean_heibig, 29-Dec-2026; `MetaOp::Note`).
+CREATE TABLE IF NOT EXISTS note (
+    key     TEXT NOT NULL,
+    account TEXT NOT NULL,
+    result  TEXT NOT NULL,
+    sure    INTEGER NOT NULL,
+    tags    TEXT NOT NULL DEFAULT '',
+    why     TEXT NOT NULL DEFAULT '',
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    PRIMARY KEY (key, account)
+) WITHOUT ROWID;
 -- The requests an account made on the site one after another, while any of
 -- them waits or runs, and which batch each of those requests is in.
 CREATE TABLE IF NOT EXISTS batch (

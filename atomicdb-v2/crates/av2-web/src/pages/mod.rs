@@ -21,6 +21,7 @@ mod line_row;
 pub mod lite;
 pub mod map;
 pub mod milestones;
+pub mod notes;
 pub mod queue;
 pub mod root_chart;
 pub mod roots;
