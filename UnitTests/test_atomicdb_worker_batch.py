@@ -21,7 +21,7 @@ def _tasks(*ids):
 
 
 class BatchTests(unittest.TestCase):
-    def _run(self, leases, submit, analyse=None, drain=None):
+    def _run(self, leases, submit, analyse=None, drain=None, prover=None):
         stop, held = threading.Event(), worker.HeldLeases()
         self.asked, self.released, self.searched = 0, [], []
         self.looked, self.asked_with = [], None
@@ -70,7 +70,8 @@ class BatchTests(unittest.TestCase):
                 mock.patch.object(worker, '_heartbeat_loop', lambda *a, **k: None), \
                 redirect_stdout(io.StringIO()):
             worker._analysis_slot(0, a, None, {'machine': 'box'},
-                                  {'engine_sha': 'abc'}, 1, stop, False, held=held, drain=drain)
+                                  {'engine_sha': 'abc'}, 1, stop, False, held=held, drain=drain,
+                                  prover=prover)
         return held
 
     def test_the_engine_goes_on_while_a_result_is_sent(self):
@@ -135,6 +136,25 @@ class BatchTests(unittest.TestCase):
 
         self._run([_tasks(1, 2)], submit)
         self.assertEqual(sent, [1, 2])
+
+    def test_a_win_to_prove_comes_with_a_task(self):
+        sent, idle, given = {}, [True, False, True], []
+
+        def submit(server, payload, task_id):
+            sent[task_id] = payload.get('wins')
+            return SimpleNamespace(status_code=200, text='',
+                                   json=lambda: {'ok': True})
+
+        prover = SimpleNamespace(
+            spare=lambda: {'wins': '1'} if idle.pop(0) else {},
+            ask=lambda fen, asked, prefix: given.append((fen, asked)),
+            finish=lambda: None)
+        task, = _tasks(1)
+        win = {'fen': 'a position', 'seconds': 60, 'memory_mb': 300}
+        self._run([[{**task, 'win': win}]], submit, prover=prover)
+        # Both ways to ask for a task say whether provari has time.
+        self.assertEqual((sent, self.asked_with['wins']), ({1: None}, '1'))
+        self.assertEqual(given, [('a position', win)])
 
     def test_a_block_of_looks_goes_back_with_its_search(self):
         sent = {}
