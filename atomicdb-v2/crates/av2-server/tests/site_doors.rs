@@ -293,7 +293,8 @@ fn a_browser_searches_its_position() {
     let (start, key) = (t.start(), t.walk(&["g1f3"]));
     let boss = Some("boss-session");
     for k in [&start, &key] {
-        assert_eq!(t.send(&post(&format!("/atomicdb/request/{k}/"), &[("budget", "8000000")], Some("ana-session"))).status, 200);
+        let asked = body(&t.send(&post(&format!("/atomicdb/request/{k}/"), &[], Some("ana-session"))));
+        assert_eq!(asked["status"].as_str(), Some("queued"), "{asked}");
     }
     let lease = |k: &str| {
         let f = [("machine", "browser-1f2e"), ("worker_build", "2026123199"), ("lease_session", "s"), ("only", k)];
