@@ -5,16 +5,20 @@
 //! also takes off the list what is only reached through it.  With
 //! `AV2_PROVE_WINS="60 20"` one lease in 20 brings one of them to a worker
 //! that can: provari gets 60 seconds of one thread beside the search, and a
-//! proof comes in through `api/proof` like any other.
+//! proof comes in through `api/proof` like any other.  `api/prove-next` hands
+//! them out too, to somebody signed in whose browser goes on from one to the
+//! next ("Prove the next one", Max).
 //!
 //! `prove-wins/`, next to the store:
-//! - `list.txt`: one position a line, its key first (what `av2-tree-sizes
-//!   --tops` writes).  Another file in its place starts from its top.
+//! - `list.txt`: one position a line, its key and its group (what
+//!   `av2-tree-sizes --tops` writes): Black is the one who wins in a group
+//!   `b-…`.  Another file in its place starts from its top.
 //! - `given.txt`: the key of every position given.  Those that stay open are
 //!   what the next list leaves out, and what stands below them comes instead.
 //! - `state.json`: how far the list is.
 
-use super::http::obj;
+use super::ApiState;
+use super::http::{Req, Resp, obj};
 use av2_model::{GraphRead, PosId};
 use av2_store::Reader;
 use av2_view::json::Json;
@@ -32,12 +36,17 @@ const MEMORY_MB: i64 = 300;
 /// The last ones given are kept: a worker whose answer got lost asks for the
 /// same lease again.
 const SENT_MOST: usize = 256;
+/// An account's browser gets another one after this long, in milliseconds;
+/// sooner it gets the same one again.
+const NEXT_MS: i64 = 5_000;
 
 #[derive(Clone)]
 struct Win {
     id: PosId,
     key: String,
     fen: String,
+    /// Black is the one who wins.
+    black: bool,
     /// The list goes on here after it.
     end: u64,
 }
@@ -58,6 +67,8 @@ struct State {
     ready: VecDeque<Win>,
     /// Lease token and task, and what went with them.
     sent: VecDeque<(String, u64, Win)>,
+    /// Account and when, and what its browser got.
+    browsers: VecDeque<(String, i64, Win)>,
     /// Read up to here.
     read: u64,
     place: Place,
@@ -119,33 +130,55 @@ impl Wins {
             let st = locked(&self.state);
             return st.sent.iter().find(|s| s.0 == token && s.1 == task).map(|s| self.said(&s.2));
         }
-        let win = {
-            let mut st = locked(&self.state);
-            st.leases += 1;
-            if !st.leases.is_multiple_of(self.every) {
-                return None;
-            }
-            // Another proof may have closed it, or what led to it.
-            let win = loop {
-                let win = st.ready.pop_front()?;
-                if reader.read(|v| wanted(v, win.id, &mut Vec::new())) {
-                    break win;
-                }
-            };
-            st.place.at = win.end;
-            st.place.given += 1;
-            st.sent.truncate(SENT_MOST - 1);
-            st.sent.push_front((token.to_string(), task, win.clone()));
-            win
-        };
-        if let Err(e) = locked(&self.given).write_all(format!("{}\n", win.key).as_bytes()) {
-            eprintln!("av2-server: wins to prove: given.txt: {e}");
+        let mut st = locked(&self.state);
+        st.leases += 1;
+        if !st.leases.is_multiple_of(self.every) {
+            return None;
         }
+        let win = self.next(reader, &mut st)?;
+        st.sent.truncate(SENT_MOST - 1);
+        st.sent.push_front((token.to_string(), task, win.clone()));
         Some(self.said(&win))
     }
 
+    /// A position for the browser of an account.
+    pub fn browse(&self, reader: &Reader, account: &str, now: i64) -> Option<Json> {
+        let mut st = locked(&self.state);
+        if let Some((_, _, win)) = st.browsers.iter().find(|b| b.0 == account && now - b.1 < NEXT_MS) {
+            return Some(self.said(win));
+        }
+        let win = self.next(reader, &mut st)?;
+        st.browsers.retain(|b| b.0 != account);
+        st.browsers.truncate(SENT_MOST - 1);
+        st.browsers.push_front((account.to_string(), now, win.clone()));
+        Some(self.said(&win))
+    }
+
+    /// The next one of the list, noted as given.
+    fn next(&self, reader: &Reader, st: &mut State) -> Option<Win> {
+        // Another proof may have closed it, or what led to it.
+        let win = loop {
+            let win = st.ready.pop_front()?;
+            if reader.read(|v| wanted(v, win.id, &mut Vec::new())) {
+                break win;
+            }
+        };
+        st.place.at = win.end;
+        st.place.given += 1;
+        if let Err(e) = locked(&self.given).write_all(format!("{}\n", win.key).as_bytes()) {
+            eprintln!("av2-server: wins to prove: given.txt: {e}");
+        }
+        Some(win)
+    }
+
     fn said(&self, win: &Win) -> Json {
-        obj(vec![("fen", Json::str(&win.fen)), ("seconds", Json::Int(i64::from(self.seconds))), ("memory_mb", Json::Int(MEMORY_MB))])
+        obj(vec![
+            ("key", Json::str(&win.key)),
+            ("fen", Json::str(&win.fen)),
+            ("attacker", Json::str(if win.black { "black" } else { "white" })),
+            ("seconds", Json::Int(i64::from(self.seconds))),
+            ("memory_mb", Json::Int(MEMORY_MB)),
+        ])
     }
 
     /// Reads on in the list when few wait; whether it read something.
@@ -179,20 +212,21 @@ impl Wins {
         let mut at = from;
         for line in raw[..whole].split_inclusive(|b| *b == b'\n') {
             at += line.len() as u64;
-            if let Some(key) = std::str::from_utf8(line).ok().and_then(|l| l.split_whitespace().next()) {
-                lines.push((key.to_string(), at));
+            let mut words = std::str::from_utf8(line).unwrap_or("").split_whitespace();
+            if let Some(key) = words.next() {
+                lines.push((key.to_string(), words.next().is_some_and(|group| group.starts_with("b-")), at));
             }
         }
         let mut found = Vec::new();
         reader.read(|v| {
             found.clear();
             let mut up = Vec::new();
-            for (key, end) in &lines {
+            for (key, black, end) in &lines {
                 if let Some(id) = super::public::by_key(v, key)
                     && wanted(v, id, &mut up)
                     && let Some(fen) = v.fen(id)
                 {
-                    found.push(Win { id, key: key.clone(), fen, end: *end });
+                    found.push(Win { id, key: key.clone(), fen, black: *black, end: *end });
                 }
             }
         });
@@ -215,6 +249,22 @@ impl Wins {
         let (path, tmp) = (self.dir.join("state.json"), self.dir.join("state.tmp"));
         std::fs::write(&tmp, serde_json::to_string(&place).expect("numbers"))?;
         std::fs::rename(&tmp, &path)
+    }
+}
+
+/// `POST /atomicdb/api/prove-next`: the next one for the browser of somebody
+/// signed in, `{}` when none waits.
+pub fn next(st: &ApiState, req: &Req) -> Resp {
+    let Some(wins) = &st.wins else { return Resp::error(404, "there is no list of wins to prove") };
+    if req.method != "POST" {
+        return Resp::error(405, "POST only");
+    }
+    if let Some(refused) = super::site::csrf_check(st, req) {
+        return refused;
+    }
+    match super::site::session_user(st, req) {
+        Some(user) => Resp::json(200, &wins.browse(&st.reader, &user.username, st.now()).unwrap_or_else(|| obj(Vec::new()))),
+        None => Resp::error(403, "sign in first"),
     }
 }
 

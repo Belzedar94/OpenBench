@@ -3817,8 +3817,8 @@ class Prover:
         if (self._failures < PROVER_FAILURES
                 and self._searches.waiting() < PROVER_KEEP):
             self._searches.put(functools.partial(
-                self._search, fen, int(asked['seconds']),
-                int(asked['memory_mb']), prefix))
+                self._search, fen, asked.get('attacker', 'white'),
+                int(asked['seconds']), int(asked['memory_mb']), prefix))
 
     def spare(self):
         """The words of a lease that say provari has nothing to do: the
@@ -3838,7 +3838,7 @@ class Prover:
     def _leaving(self):
         return self._stop.is_set() or self._drain.is_set()
 
-    def _search(self, fen, seconds, memory, prefix):
+    def _search(self, fen, attacker, seconds, memory, prefix):
         if self._leaving() or self._failures >= PROVER_FAILURES:
             return
         try:
@@ -3847,7 +3847,7 @@ class Prover:
             free = memory_mb()[1]
             if free is not None and free < memory + PROVER_FREE_MB:
                 return
-            proof = self._prove(fen, seconds, memory)
+            proof = self._prove(fen, attacker, seconds, memory)
             self._failures = 0
         except Exception as exc:                     # noqa: BLE001
             self._failures += 1
@@ -3881,12 +3881,12 @@ class Prover:
                        stderr=subprocess.DEVNULL)
         self._files = files
 
-    def _prove(self, fen, seconds, memory):
-        """The bytes of a proof that White wins, or None."""
+    def _prove(self, fen, attacker, seconds, memory):
+        """The bytes of a proof that this side wins, or None."""
         program, network, model = self._files
         with tempfile.TemporaryDirectory(prefix='atomicdb-') as folder:
             proof = Path(folder) / 'proof.pvr'
-            command = [program, 'prove', fen, '--attacker', 'white',
+            command = [program, 'prove', fen, '--attacker', attacker,
                        '--seconds', str(seconds), '--threads', '1',
                        '--memory', str(memory), '--network', network,
                        '--model', model, '--json', '--proofs', str(proof)]

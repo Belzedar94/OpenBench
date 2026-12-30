@@ -118,11 +118,11 @@ class ProverTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def _ask(self, how, fen=BLACK):
+    def _ask(self, how, fen=BLACK, asked=ASKED):
         out = io.StringIO()
         with mock.patch.dict(os.environ, FAKE_PROVARI=how), \
                 redirect_stdout(out):
-            self.prover.ask(fen, ASKED)
+            self.prover.ask(fen, asked)
             self.prover.finish()
         return out.getvalue()
 
@@ -140,6 +140,10 @@ class ProverTests(unittest.TestCase):
                          ('white', '10', '1', '150'))
         self.assertEqual(self.command[-3:],
                          ['--tablebases', 'tables', '--tablebase-wins'])
+
+    def test_the_server_says_when_black_wins(self):
+        self._ask('none', asked={**ASKED, 'attacker': 'black'})
+        self.assertEqual(self.command[3:5], ['--attacker', 'black'])
 
     def test_nothing_is_sent_without_a_proof(self):
         self.assertEqual(self._ask('none'), '')
@@ -178,7 +182,7 @@ class ProverTests(unittest.TestCase):
     def test_the_jobs_do_not_wait_and_a_drain_sends_what_it_has(self):
         begun, go, fens = threading.Event(), threading.Event(), []
 
-        def prove(fen, seconds, memory):
+        def prove(fen, attacker, seconds, memory):
             fens.append(fen)
             begun.set()
             self.assertTrue(go.wait(20))
