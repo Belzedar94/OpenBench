@@ -702,7 +702,8 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (window.atomicdbMultiSelect) window.atomicdbMultiSelect();
       } else {
         delete root.dataset.ticks;
-        if (document.querySelector('#msbar[data-solved="1"]')) renew();
+        // The boxes stand in the moves of a solved position.
+        if (document.querySelector(".ms-host")) renew();
       }
     });
   });
