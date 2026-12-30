@@ -1000,6 +1000,30 @@ fn the_own_mate_pass_needs_the_child_closed_for_the_winner() {
     assert!(host.g().core(lost).is_open());
 }
 
+/// jean, 30-Dec-2026: the positions of a list close without a proof here;
+/// one whose line is another by now, a closed one and an unknown one do not.
+#[test]
+fn the_own_mate_pass_closes_the_positions_of_a_list() {
+    let (f, top, lost, _) = own_mate_graph(Some(FULL_PASS));
+    let (key, closed) = (hex_of(&f.g, lost), hex_of(&f.g, top));
+    let host = TestHost::new(f.g, true);
+    let run = |text: &str, dry_run| {
+        let cfg = own_mate::OwnMateConfig { dry_run, file: Some("list".into()), ..Default::default() };
+        let rows = own_mate::parse_list(text).unwrap();
+        let ctx = Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() };
+        own_mate::OwnMatePass::new(cfg.clone()).run_list(&ctx, &cfg, &rows).unwrap()
+    };
+    let good = format!("{key} a6a5,g5f7\n");
+    assert_eq!(run(&format!("{key} a6a5,g5e6\n"), false)["lines"], json!({"another_line": 1}));
+    assert_eq!(run(&good, true)["lines"], json!({"would_close": 1}));
+    assert!(host.g().core(lost).is_open());
+    let rep = run(&format!("{} a6a5\n{good}", "ab".repeat(32)), false);
+    assert_eq!(rep["lines"], json!({"unknown": 1, "closed": 1}), "{rep}");
+    assert_eq!((host.g().core(lost).status(), host.g().core(lost).mate()), (Status::WhiteWin, Some(2)));
+    assert_eq!(run(&format!("{good}{closed} f3g5\n"), false)["lines"], json!({"not_open": 2}));
+    assert!(own_mate::parse_list("xyz a6a5").is_err() && own_mate::parse_list(&key).is_err());
+}
+
 #[test]
 fn the_own_mate_writer_checks_the_row_and_the_rule() {
     let (f, _, lost, into) = own_mate_graph(Some(FULL_PASS));
