@@ -98,24 +98,6 @@ pub fn set_walked_one_ply(on: bool) {
     WALKED_ONE_PLY.store(on, std::sync::atomic::Ordering::Relaxed)
 }
 
-static LINE_STANDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// math_god's and Eclipsia's cases, approved by jean on 20-Dec-2026 (BKD-1.5,
-/// v2 only): a move heading one of the parent's current lines is valued at
-/// that line while the child's own search is shallower than the line by more
-/// than one ply (`backed::lines_stand`), and the child is bought a deeper
-/// search.  Off since 23-Dec-2026 (Belzedar, asked by math_god: it kept the
-/// old value of a move after new searches below it); the server reads
-/// `AV2_LINE_STANDS` (`1` turns it on) once at startup.
-pub fn line_stands() -> bool {
-    LINE_STANDS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Set [`line_stands`] (server startup only).
-pub fn set_line_stands(on: bool) {
-    LINE_STANDS.store(on, std::sync::atomic::Ordering::Relaxed)
-}
-
 static REPLIES_SEARCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// jean, 22-Dec-2026 (BKD-3.5, v2 only): "as soon as all replies are searched,

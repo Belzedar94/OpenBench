@@ -66,8 +66,7 @@ pub const MAX_SUBMIT_LINES_BYTES: usize = 512 * 1024;
 /// `views.MAX_SUBMIT_PV_PLIES`.
 pub const MAX_SUBMIT_PV_PLIES: usize = 512;
 ///
-/// 32 in v1; a search may list every legal move since 23-Dec-2026
-/// (`AV2_ALL_LINES`), and no position has 256.
+/// 32 in v1; since 23-Dec-2026 room for every legal move (no position has 256).
 pub const MAX_SUBMIT_LINES: usize = 256;
 pub const MAX_SUBMIT_MOVE_LEN: usize = 16;
 pub const MAX_SUBMIT_RAW_LEN: usize = 65_536;
