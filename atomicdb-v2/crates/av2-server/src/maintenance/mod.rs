@@ -44,6 +44,7 @@ pub mod recascade;
 pub mod recertify;
 pub mod sweep;
 pub mod table_lengths;
+pub mod table_lines;
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +100,9 @@ pub enum MaintInput {
     TableLengths { now: Ms, rows: Vec<(PosId, u16)> },
     /// Open positions that our own tables decide ([`own_tables`]).
     OwnTables { now: Ms, rows: Vec<(PosId, av2_prepare::tb::PreparedTb)> },
+    /// Positions with lines of their stored search that end in the tables
+    /// ([`table_lines`]).
+    TableLines { now: Ms, rows: Vec<table_lines::Row> },
     /// Positions with a mate that a quick look saw, proven ([`look_mates`]).
     LookMates { now: Ms, rows: Vec<look_mates::Proven> },
     /// Positions of provari proofs with a shorter mate below them, and
@@ -121,6 +125,7 @@ impl MaintInput {
             | MaintInput::ProofRows { now, .. }
             | MaintInput::TableLengths { now, .. }
             | MaintInput::OwnTables { now, .. }
+            | MaintInput::TableLines { now, .. }
             | MaintInput::LookMates { now, .. }
             | MaintInput::ProofLengths { now, .. } => *now,
         }
@@ -151,6 +156,11 @@ pub enum MaintOutput {
     Lengths(u64),
     /// How many positions our own tables closed.
     OwnTables(u64),
+    /// The positions that closed, and those where only a move did.
+    TableLines {
+        closed: u64,
+        only_a_move: u64,
+    },
     /// How many positions the quick looks' mates closed.
     LookMates(u64),
 }
@@ -329,6 +339,30 @@ impl PipelineRules {
                     Ok(k)
                 })?;
                 Ok(MaintOutput::OwnTables(k))
+            }
+            MaintInput::TableLines { now, rows } => {
+                let mut out = av2_closure::Out::default();
+                let tables = self.tables.clone();
+                let (closed, only_a_move) = self.with_door(g, *now, facts, calls, &mut out, |g, env, out| {
+                    let (mut closed, mut only) = (0, 0);
+                    for r in rows.iter().filter(|r| r.pos.0 < n) {
+                        // The compare-and-swap: only the row the pass read.
+                        if !g.core(r.pos).is_open() || g.ext(r.pos).unwrap_or_default().analysis != r.analysis {
+                            continue;
+                        }
+                        let mut keys = Vec::new();
+                        for (child, line) in &r.lines {
+                            let o = av2_closure::mate::apply_prepared_line(g, env, out, r.pos, *child, line, true, tables.as_deref())?;
+                            keys.extend(o.closed_keys);
+                        }
+                        if !keys.is_empty() {
+                            av2_rules::climb::climb(g, &keys, &keys, env)?;
+                        }
+                        if g.core(r.pos).is_open() { only += 1 } else { closed += 1 }
+                    }
+                    Ok((closed, only))
+                })?;
+                Ok(MaintOutput::TableLines { closed, only_a_move })
             }
             MaintInput::LookMates { now, rows } => {
                 let mut out = av2_closure::Out::default();
