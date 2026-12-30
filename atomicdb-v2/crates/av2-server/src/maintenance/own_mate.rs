@@ -185,12 +185,17 @@ fn candidate(g: &dyn GraphRead, id: PosId, stm_white: bool, min_line_depth: u32,
 /// bounded proof (`prepare_mate_proofs`' arguments).  `None`: it does not
 /// verify.
 pub fn prove(c: &Candidate) -> Result<Option<Verdict>, String> {
+    prove_within(c, PROOF_BUDGET_POSITIONS)
+}
+
+/// [`prove`] with another number of positions.
+pub fn prove_within(c: &Candidate, budget: u64) -> Result<Option<Verdict>, String> {
     let rest: Vec<&str> = c.line[1..].iter().map(String::as_str).collect();
     if !verify_mate_pv(&c.child_fen, &rest, c.winner_white, &mut Steps::unlimited()).map_err(|e| e.to_string())? {
         return Ok(None);
     }
     let plies = rest.len() as u32 + 2;
-    let p = prove_forced_mate(&c.child_fen, c.winner_white, plies, PROOF_BUDGET_POSITIONS, &rest, true, &mut Steps::unlimited())
+    let p = prove_forced_mate(&c.child_fen, c.winner_white, plies, budget, &rest, true, &mut Steps::unlimited())
         .map_err(|e| e.to_string())?;
     Ok(Some(p.verdict))
 }
