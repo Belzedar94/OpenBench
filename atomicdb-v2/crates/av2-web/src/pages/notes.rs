@@ -226,7 +226,7 @@ pub fn list(n: &NotesView, key: &str, back: &str, viewer: Option<(&str, bool)>) 
                 view! { <i title="Notes on positions that are solved now">{format!("right in {right} of {all}")}</i> }
             });
             let why = (!r.why.is_empty()).then(|| view! { <p>{r.why.clone()}</p> });
-            let page = super::shell::quote_path(&format!("/atomicdb/contributors/{}/", r.account));
+            let page = super::shell::quote_path(&format!("/atomicdb/user/{}/", r.account));
             view! {
                 <li><div><a href=page>{who}</a><b>{word(r.result)}</b><span>{how.join(", ")}</span>{right}{gone}</div>{why}</li>
             }
@@ -299,7 +299,7 @@ mod tests {
         let h = html(list(&n, "ab", "/", Some(("Rookie", false))).unwrap().into_any());
         assert!(h.contains("Without an account</span><b>White 2, Black 1</b>"), "{h}");
         assert!(h.contains(">You</a><b>Draw</b><span>confident, pawn race</span>") && h.contains("right in 12 of 14"), "{h}");
-        assert!(h.contains("href=\"/atomicdb/contributors/Fusebox/\""), "{h}");
+        assert!(h.contains("href=\"/atomicdb/user/Fusebox/\""), "{h}");
         assert!(!h.contains(">Delete<"), "{h}");
         let h = html(list(&n, "ab", "/", Some(("Rookie", true))).unwrap().into_any());
         assert_eq!(h.matches(">Delete<").count(), 1, "a moderator, on the notes of others: {h}");
