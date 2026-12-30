@@ -215,13 +215,13 @@ mod tests {
         // The scale is -10 to +10 pawns with a twentieth more on each side.
         assert!(html.contains("data-lo=\"-1100\" data-hi=\"1100\""), "{html}");
         assert_eq!(html.matches("class=\"mv\"").count(), 3);
-        assert!(html.contains("class=\"mv-start\" d=\"M0 30.9H900V15.5H1000\""), "{html}");
+        assert!(html.contains("d=\"M0 30.9H900V15.5H1000\" class=\"mv-start\""), "{html}");
         assert!(html.contains("data-name=\"1. Nf3\" data-days=\"30:900,3:1000\""), "{html}");
         assert!(html.contains("data-name=\"1. c4\" data-days=\"30:-1000\""), "a flat line: {html}");
         assert!(html.contains("1. Nf3</a><span class=\"moves-replies\"><a href=\"/atomicdb/explore/1...f6/?play=g1f3,f7f6\" title=\"1... f6\">f6 +10.00</a>"), "{html}");
         assert_eq!((html.matches("<tr data-mv").count(), html.matches(">Move<").count()), (3, 2));
         // Three days ago, on the side with more room; the other is too old.
-        assert!(html.contains("style=\"right:10%\">new net<") && !html.contains("old"), "{html}");
+        assert!(html.contains("style=\"right:10%;\">new net<") && !html.contains("old"), "{html}");
         assert!(html.contains(">+10<") && html.contains(">0<") && html.contains(">\u{2212}10<"), "{html}");
     }
 
