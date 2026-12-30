@@ -1296,7 +1296,8 @@ impl Rules for PipelineRules {
         if let Some(b) = &self.bell {
             b.committed(seq, finished);
         }
-        if !calls.is_empty() || !touched.is_empty() {
+        let lost = self.rebuild.as_ref().is_some_and(crate::proof_rebuild::replaced_soon);
+        if !lost && (!calls.is_empty() || !touched.is_empty()) {
             let mut p = self.proofs.write().unwrap();
             p.after_batch(committed, &calls, seq, now as f64 / 1000.0);
             p.touch_entropy(committed, &touched);
