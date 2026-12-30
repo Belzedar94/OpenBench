@@ -248,6 +248,11 @@ window.atomicdbMultiSelect = function () {
       })
       .catch(() => end(null, true));
   }
+  // Settings > "After my searches": verify the line of each (as the single
+  // request does, islands/request.rs).
+  function thenVerify() {
+    try { return localStorage.getItem('atomicdb-then-verify') === '1'; } catch (_e) { return false; }
+  }
   button.addEventListener('click', function () {
     const picked = ticked();
     const moves = picked.map(box => box.dataset.ms);
@@ -262,6 +267,7 @@ window.atomicdbMultiSelect = function () {
     const rung = pickedRung();
     if (rung) { body.budget = rung.nodes; }
     if (solved) { body.solved = '1'; }
+    if (thenVerify()) { body.then_verify = '1'; }
     sending = true;
     button.textContent = 'Requesting...';
     say('');
@@ -282,6 +288,7 @@ window.atomicdbMultiSelect = function () {
       const body = {moves: uci(top),
                     new: uci(top.filter(box => box.hasAttribute('data-unanalysed'))),
                     route: new URLSearchParams(location.search).get('play') || ''};
+      if (thenVerify()) { body.then_verify = '1'; }
       const tell = function (text, went) {
         beside.textContent = text;
         beside.hidden = false;

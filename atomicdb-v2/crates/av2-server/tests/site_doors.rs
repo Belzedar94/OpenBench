@@ -573,6 +573,13 @@ fn the_multi_select() {
     // A chosen depth is a target: the same moves at 128M are already waiting.
     let r = t.send(&post(&path, &[("moves", "e2e4"), ("budget", "128000000")], Some("boss-session")));
     assert_eq!(body(&r)["moves"][0]["status"], "already-queued");
+    assert!(t.live_tasks(&t.edge(&start, "g1f3").unwrap()).iter().all(|k| !k.then_verify));
+    // "After my searches: verify the line" goes with each of them.
+    let r = t.send(&post(&path, &[("moves", "d2d4,e2e3"), ("then_verify", "1")], Some("ana-session")));
+    assert_eq!(body(&r)["counts"], serde_json::json!({"queued": 2}), "{}", text(&r));
+    for m in ["d2d4", "e2e3"] {
+        assert!(t.live_tasks(&t.edge(&start, m).unwrap())[0].then_verify, "{m}");
+    }
     // A move back into the page's line is blocked (the knights' dance).
     let back = t.walk(&["g1f3", "g8f6", "f3g1"]);
     let r =

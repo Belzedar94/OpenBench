@@ -416,6 +416,14 @@ window.atomicdbExploreInit = function () {
         }
         return '';
       };
+      // The sign after the line under the board plays the same move as L.
+      const forward = function () {
+        const link = document.querySelector('.line-strip > a.line-go:last-child');
+        const href = window.atomicdbTopMove();
+        if (link && href) { link.href = href; }
+      };
+      window.addEventListener('atomicdb-arrow-move', forward);
+      forward();
       // The position `n` moves back on the line above the board.
       function back(n) {
         const start = document.querySelector('[data-line-start]');
