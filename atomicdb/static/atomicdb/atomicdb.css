@@ -5442,12 +5442,16 @@ html.ph-pos .evalbar > span { position: static; display: block; width: var(--sha
 html.ph-pos .line-strip { height: 42px; margin: 0; border-radius: 0; border-bottom: 1px solid var(--border); background: none; }
 html.ph-pos .line-strip .linebox { overflow-x: auto; padding: 0 14px; line-height: 42px; white-space: nowrap; scrollbar-width: none; }
 .ph-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 14px 6px; }
-.ph-tiles a, .ph-win { padding: 11px 4px 10px; border-radius: 10px; background: var(--surface-1); color: var(--ink); text-align: center; text-decoration: none; }
+.ph-tiles a { padding: 11px 4px 10px; border-radius: 10px; background: var(--surface-1); color: var(--ink); text-align: center; text-decoration: none; }
 .ph-tiles .best { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .ph-tiles b { display: block; font-size: 19px; font-weight: 600; line-height: 1.25; }
 .ph-ev { color: var(--ink); font-size: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ph-win { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 12px 14px 6px; padding: 14px; text-align: left; }
-.ph-win > b { font-size: 16px; font-weight: 600; line-height: 1.5; }
+.ph-win { display: flex; flex-wrap: wrap; margin: 8px 8px 6px; }
+.ph-win > * { padding: 9px 6px; border-radius: 8px; color: var(--ink); font-size: 17px; font-weight: 500; line-height: 24px; text-decoration: none; white-space: nowrap; }
+.ph-win > :first-child { color: var(--ink-strong, #dcdfe4); font-weight: 700; }
+.ph-win > a:active, .ph-moves .held { background: var(--surface-2); }
+.ph-about { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 14px; padding: 9px 12px; border-radius: 8px; background: var(--surface-2); color: var(--ink); font-size: 14px; line-height: 1.5; }
+.ph-tiles + .ph-about { margin-bottom: 6px; }
 .ph-moves { user-select: none; -webkit-touch-callout: none; }
 .ph-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 46px; margin: 0 14px; border-bottom: 1px solid var(--border); color: var(--ink); text-decoration: none; }
 .ph-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -5473,11 +5477,11 @@ html.ph-open .ph-sheet { transform: none; visibility: visible; transition: trans
 .ph-grip { display: block; width: 38px; height: 4px; margin: 2px auto 14px; border-radius: 2px; background: var(--border); }
 html.ph-pos .ph-sheet .pos-actions .act-main { position: static; padding: 0; border: 0; background: none; }
 /* The sheet is a list: one thing under the other, nothing coloured. */
-.ph-sheet .moves-panel > :is(.pos-head, .moves-tabs, .cq, .table-scroll, h2, style, #msbar), .ph-sheet :is(#play-random, .keys-hint, .opening-by), .ph-sheet .act-main > #reqbtn:first-child:last-child { display: none; }
+.ph-sheet .moves-panel > :is(.pos-head, .moves-tabs, .cq, .table-scroll, h2, style, #msbar), html .ph-sheet :is(#play-random, .keys-hint, .opening-by, .under-text:has(> .raw)), .ph-sheet .act-main > #reqbtn:first-child:last-child { display: none; }
 .ph-sheet .moves-panel { padding: 0; border: 0; background: none; }
 .ph-sheet :is(.pos-actions, .act-main, .act-more, .act-side, .playrow, .name-row) { display: block; margin: 0; }
 .ph-sheet :is(.reqbtn, #proofup > summary, .suggest-name > summary, .pvlinechoice, #ph) { display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: 48px; margin: 0; padding: 0 2px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; color: var(--ink); font-size: 16px; font-weight: 500; text-align: left; list-style: none; }
-.ph-sheet .pvlinechoice > :is(.reqbtn, #ph) { flex: 1 1 auto; width: auto; border: 0; }
+.ph-sheet .pvlinechoice > :is(.reqbtn, #ph) { flex: 1 1 auto; width: auto; padding-left: 0; border: 0; }
 .ph-sheet .pvlinechoice > :is(.pvline, #ph) { flex: none; max-width: 46%; border: 0; background: none; color: var(--ink-muted); font-size: 15px; }
 .ph-sheet .follow .follow-word { position: static; width: auto; height: auto; clip-path: none; white-space: pre; }
 .ph-sheet .follow > button { gap: 6px; }
@@ -5486,6 +5490,9 @@ html.ph-pos .ph-sheet .pos-actions .act-main { position: static; padding: 0; bor
 .ph-sheet .pos-tab { display: none; }
 .ph-sheet .suggest-name form .reqbtn:is(*, #ph) { width: auto; min-height: 44px; margin: 10px 0 14px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--surface-2); }
 .ph-sheet .under-text { margin: 12px 0 0; font-size: 13px; }
+.ph-first { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 10px; }
+.ph-first button { margin: 0; padding: 11px 4px 9px; border: 0; border-radius: 10px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 14px; }
+.ph-first svg { display: block; width: 22px; height: 22px; margin: 0 auto 5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .ph-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 14px; border-top: 1px solid var(--border); padding-top: 8px; }
 .ph-links a { overflow: hidden; padding: 12px 0; color: var(--ink); font-size: 15px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .ph-sheet { transition: none !important; } }

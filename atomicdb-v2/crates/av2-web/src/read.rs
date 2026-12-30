@@ -1714,6 +1714,11 @@ pub trait SiteRead: Send + Sync {
     /// The explorer page of `key` reached by `route` (UCI moves from the
     /// start position, v1 `?play=`); `None` when the position is unknown.
     fn explorer(&self, key: &str, route: &[String]) -> Option<ExplorerView>;
+    /// The moves from a solved position to mate; empty when it has no mate
+    /// length.  `play` is the `?play=` that leads to it.
+    fn mate_line(&self, _key: &str, _play: &str) -> Vec<LineStep> {
+        vec![]
+    }
     /// The conquest map below a position (`conquest::MapView`).
     fn conquest(&self, _key: &str, _route: &[String]) -> Option<serde_json::Value> {
         None

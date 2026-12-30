@@ -16,6 +16,9 @@
     prove: 'M5 12.5l4.5 4.5L19 7.5',
     improve: 'M5 17l5-5 3 3 6-7M14 8h5v5',
     more: 'M5 12h.01M12 12h.01M19 12h.01',
+    flip: 'M7 4v15M3.5 7.5L7 4l3.5 3.5M17 20V5M13.5 16.5L17 20l3.5-3.5',
+    copy: 'M9 9h10v11H9zM5 15V4h10',
+    share: 'M12 15V4M8 7.5L12 4l4 3.5M6 11v9h12v-9',
   };
 
   const $ = (css, from) => (from || document).querySelector(css);
@@ -46,9 +49,9 @@
     if (!move) { return null; }
     const cell = n => { const t = words($(n, row)); return t === '-' ? '' : t; };
     const about = [];
-    if (cell('.estcol')) { about.push('entropy ' + cell('.estcol')); }
     if (cell('.depthcol')) { about.push('depth ' + cell('.depthcol')); }
     if ($('.backed-mark', row)) { about.push(words($('.backed-mark', row))); }
+    if (about.length) { about.unshift('entropy ' + (cell('.estcol') || '\u2013')); }
     return {
       href: link ? link.getAttribute('href') : '', san: words(move), enters: words($('.opening-enters', row)),
       eval: value($('.evval', row)), solved: !!$('.ev-proven', row), about: about.join(' \u00b7 ') || 'not searched yet',
@@ -73,18 +76,35 @@
     return [d];
   }
 
+  // A solved position: every move to mate, each one opens its position.
+  // Until the line is there, and without a mate length, the best move alone.
+  function toMate(best) {
+    const box = el('div', 'ph-win');
+    const add = function (text, href) {
+      const a = el(href ? 'a' : 'b', '', text);
+      if (href) { a.href = href; }
+      box.append(a);
+    };
+    add(best.san, best.href);
+    const here = location.pathname.match(/\/explore\/([0-9a-f]{64})/);
+    if (!here) { return box; }
+    const play = new URLSearchParams(location.search).get('play') || '';
+    fetch('/atomicdb/mate-line/' + here[1] + '/?play=' + encodeURIComponent(play), {credentials: 'same-origin'})
+      .then(r => (r.ok ? r.json() : null))
+      .then(function (d) {
+        if (!d || !d.line.length || !box.isConnected) { return; }
+        box.replaceChildren();
+        d.line.forEach(s => add(s.num ? s.num + '\u00a0' + s.san : s.san, s.url));
+      })
+      .catch(function () { /* the best move stays */ });
+    return box;
+  }
+
   function moves(panel, solved) {
     const all = $$('.movecols tbody tr', panel).map(read).filter(Boolean);
     const box = el('div', 'ph-moves');
     if (solved) {
-      const best = all[0];
-      const line = words($('.pos-head .best-line p', panel));
-      if (best || line) {
-        const a = el(best && best.href ? 'a' : 'div', 'ph-win');
-        if (best && best.href) { a.href = best.href; }
-        a.append(el('b', '', line || best.san), el('span', 'ph-ev', best ? best.eval : ''));
-        box.append(a);
-      }
+      if (all[0]) { box.append(toMate(all[0])); }
       box.append(...fold('Other moves', all.slice(1)));
       return box;
     }
@@ -106,7 +126,17 @@
     return box;
   }
 
-  // Holding a move shows what the table of the site has besides the eval.
+  // Holding a move shows, right under it, what the table of the site has
+  // besides the eval; a tap anywhere closes it.
+  function about(a) {
+    $$('.ph-about').forEach(e => e.remove());
+    $$('.ph-moves .held').forEach(e => e.classList.remove('held'));
+    if (!a) { return; }
+    const box = el('p', 'ph-about');
+    box.append(el('b', '', words($('b', a))), ...a.dataset.about.split(' \u00b7 ').map(t => el('span', '', t)));
+    a.classList.add('held');
+    (a.closest('.ph-tiles') || a).after(box);
+  }
   let held = null;
   let holding = null;
   function let_go() { clearTimeout(holding); holding = null; }
@@ -114,7 +144,7 @@
     const a = e.target.closest && e.target.closest('.ph-moves a[data-about]');
     held = null;
     if (!a) { return; }
-    holding = setTimeout(() => { held = a; say(words($('b', a)) + ': ' + a.dataset.about, 4000); }, HOLD_MS);
+    holding = setTimeout(() => { held = a; about(a); }, HOLD_MS);
   }, {passive: true});
   ['pointerup', 'pointercancel', 'pointermove'].forEach(function (type) {
     document.addEventListener(type, function (e) {
@@ -122,7 +152,7 @@
     }, {passive: true});
   });
   document.addEventListener('click', function (e) {
-    if (held && held.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
+    if (held && held.contains(e.target)) { e.preventDefault(); e.stopPropagation(); } else { about(null); }
     held = null;
   }, true);
   document.addEventListener('contextmenu', function (e) {
@@ -199,11 +229,34 @@
     return box;
   }
 
-  function flip() {
-    const b = el('button', 'reqbtn', 'Flip the board');
-    b.type = 'button';
-    b.addEventListener('click', function () { window.dispatchEvent(new CustomEvent('atomicdb-flip')); sheet(false); });
-    return b;
+  function copy(text, done) {
+    const failed = () => say('This browser does not let the page copy', 4000);
+    if (!navigator.clipboard) { failed(); return; }
+    navigator.clipboard.writeText(text).then(() => say(done, 2500), failed);
+  }
+
+  // What people need most on a phone (Max): on top of the sheet.
+  function first() {
+    const row = el('div', 'ph-first');
+    const add = function (icon, word, act) {
+      const b = el('button', '');
+      b.type = 'button';
+      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[icon] + '"/></svg>';
+      b.append(el('span', '', word));
+      b.addEventListener('click', function () { sheet(false); act(); });
+      row.append(b);
+    };
+    add('flip', 'Flip', () => window.dispatchEvent(new CustomEvent('atomicdb-flip')));
+    const fen = $('.fenbox-here input[name="fen"]');
+    if (fen) { add('copy', 'Copy FEN', () => copy(fen.value.trim(), 'FEN copied')); }
+    add('share', 'Share', function () {
+      if (navigator.share) {
+        navigator.share({title: document.title, url: location.href}).catch(function () { /* closed without sharing */ });
+      } else {
+        copy(location.href, 'Link copied');
+      }
+    });
+    return row;
   }
 
   // What the site's own buttons answer goes to the line above the bar.
@@ -246,7 +299,9 @@
     const last = words(steps[steps.length - 1]);
     const plain = !$('a', title || top) && /^Position$/.test(words(title));
     top.append(el('b', '', plain && last ? last : words(title)));
-    top.append(el('span', solved ? 'ph-verdict' : 'ph-ev', solved ? words(verdict).split(' \u00b7 ')[0] : value($('.pos-eval', panel)) || '\u2013'));
+    // "White wins · M3 · MATE_PV": how it was closed is for the site.
+    const won = words(verdict).split(' \u00b7 ');
+    top.append(el('span', solved ? 'ph-verdict' : 'ph-ev', solved ? won.slice(0, Math.max(1, won.length - 1)).join(' \u00b7 ') : value($('.pos-eval', panel)) || '\u2013'));
     keep.before(top);
     const share = $('.evalbar > span', keep);
     if (share) { share.style.setProperty('--share', share.style.height); }
@@ -255,15 +310,14 @@
     const s = el('div', 'ph-sheet');
     const act = $('.pos-actions', main);
     const col = $('.board-col', main);
-    s.append(el('i', 'ph-grip'));
+    s.append(el('i', 'ph-grip'), first());
     if (act) { s.append(act); }
-    s.append(flip());
     [...col.children].forEach(function (c) {
       if (![top, keep].includes(c) && !c.matches('.ph-moves, .ph-sheet, script, noscript, #provehere')) { s.append(c); }
     });
     s.append(panel, links());
-    // The title's menu is part of the list.
-    $$('.pos-more', s).forEach(d => { const tools = $('.pos-tools', d); if (tools) { d.replaceWith(tools); } });
+    // Names, descriptions and campaigns: the end of the list.
+    $$('.pos-more', s).forEach(d => { const tools = $('.pos-tools', d); if (tools) { s.append(tools); } d.remove(); });
     s.addEventListener('click', function (e) {
       if (e.target.closest('.act-main .reqbtn, #pvbtn, #play-best, #play-random')) { sheet(false); }
     });

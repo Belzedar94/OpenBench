@@ -1195,6 +1195,15 @@ async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Qu
     r
 }
 
+/// The moves to mate from a solved position as links, for the phone app;
+/// `?play=` names the line that leads to it.
+async fn mate_line(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let line = s.site.mate_line(&key, q.get("play").map_or("", String::as_str));
+    let mut r = json_response(StatusCode::OK, serde_json::json!({"line": line}));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+    r
+}
+
 /// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
 async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
@@ -1829,6 +1838,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/mate-line/{key}/", get(mate_line))
         .route("/atomicdb/endgames/", get(endgames))
         .route("/atomicdb/endgames/look/", get(endgames_look))
         .route("/atomicdb/endgames/{ending}/", get(endgames))

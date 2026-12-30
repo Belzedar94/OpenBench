@@ -332,6 +332,51 @@ fn best_line(v: &dyn GraphRead, id: PosId, first: Option<&str>) -> Vec<(String, 
     out
 }
 
+/// The longest line [`mate_line`] walks.
+const MATE_LINE_PLIES: usize = 80;
+
+/// The moves from a solved position to mate, as `best_line`'s: the winner
+/// plays the shortest win the tree has, the other side what lasts longest.
+/// Every step has fewer plies to mate than the one before, so it ends.  A
+/// position whose moves aren't stored goes on with the line that solved it.
+/// Empty without a mate length.
+fn mate_line(v: &dyn GraphRead, id: PosId) -> Vec<(String, String, String)> {
+    let (status, black_first) = (v.core(id).status(), v.core(id).black_to_move());
+    let key = |fen: &str| Key::of_canonical_fen(&av2_chess::canonical_fen(fen)).to_hex();
+    let (mut at, mut fen, mut out, mut es) = (id, v.fen(id).unwrap_or_default(), Vec::new(), Vec::new());
+    while out.len() < MATE_LINE_PLIES && !fen.is_empty() {
+        let c = v.core(at);
+        let Some(left) = c.mate().filter(|&m| m > 0 && !c.is_open()) else { break };
+        let winner = (status == av2_model::Status::BlackWin) == (black_first ^ (out.len() % 2 == 1));
+        es.clear();
+        v.children(at, &mut es);
+        let kids = es.iter().filter_map(|e| {
+            let k = v.core(e.child);
+            let m = k.mate().filter(|&m| m < left && k.status() == status)?;
+            Some((m, e.mv == c.best_move, e))
+        });
+        let next = if winner { kids.min_by_key(|&(m, best, _)| (m, !best)) } else { kids.max_by_key(|&(m, best, _)| (m, best)) };
+        if let Some((_, _, e)) = next {
+            let Some(after) = v.fen(e.child) else { break };
+            out.push((std::mem::replace(&mut fen, after), e.mv.to_uci(), String::new()));
+            out.last_mut().unwrap().2 = key(&fen);
+            at = e.child;
+            continue;
+        }
+        let text = v.ext(at).filter(|x| !x.won_line.is_none()).and_then(|x| v.blob(x.won_line)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        if text.split_whitespace().count() == usize::from(left) {
+            for uci in text.split_whitespace() {
+                let Ok(after) = av2_chess::apply_move(&fen, uci) else { break };
+                let k = key(&after);
+                out.push((std::mem::replace(&mut fen, after), uci.to_string(), k));
+            }
+        }
+        break;
+    }
+    out
+}
+
 /// Those moves as links that carry the route on, numbered when the route
 /// comes from the start position (`base`, its moves).
 fn next_steps(steps: &[(String, String, String)], base: Option<&[String]>) -> Vec<LineStep> {
@@ -1590,6 +1635,11 @@ impl SiteRead for StoreSite {
     fn endings(&self) -> Option<&av2_tb::endings::Endings> {
         self.endings.as_ref()
     }
+    fn mate_line(&self, key: &str, play: &str) -> Vec<LineStep> {
+        let steps = self.reader.read(|v| Self::lookup(v, key).map(|id| mate_line(v, id))).unwrap_or_default();
+        let from_start = (key == self.root_key()).then(Vec::new);
+        next_steps(&steps, self.validated_play(key, play).or(from_start).as_deref())
+    }
     fn conquest(&self, key: &str, route: &[String]) -> Option<serde_json::Value> {
         serde_json::to_value(self.map_below(key, route)?).ok()
     }
@@ -2612,6 +2662,55 @@ impl SiteRead for StoreSite {
 pub(crate) mod tests {
     use super::*;
     use av2_model::{Core, Edge, Fingerprint, GraphWrite, Move, Status as MStatus};
+
+    /// The line to mate: the winner's shortest move, the longest reply, and
+    /// where the tree ends the line that solved the position.
+    #[test]
+    fn the_line_to_mate() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (root, k) = kids(&reader);
+        let mut b = s.batch();
+        let won = |c: &mut Core, plies: u16| {
+            c.set_status(MStatus::WhiteWin, av2_model::Closure::Minimax, av2_model::Proof::Engine);
+            c.mate_in = plies;
+        };
+        for (id, plies) in [(root, 5), (kid(&k, "g1f3"), 4), (kid(&k, "e2e4"), 6)] {
+            let mut c = b.core(id);
+            won(&mut c, plies);
+            b.put_core(id, c).unwrap();
+        }
+        let nf3 = b.fen(kid(&k, "g1f3")).unwrap();
+        let mut edges = Vec::new();
+        for (uci, plies) in [("a7a6", 1), ("b7b6", 3), ("e7e5", 0)] {
+            let fen = av2_chess::canonical_fen(&av2_chess::apply_move(&nf3, uci).unwrap());
+            let mut c = Core::default();
+            if plies > 0 {
+                won(&mut c, plies);
+            }
+            let id = b.create(av2_chess::key_of(&fen).fingerprint(), Some(&fen), c).unwrap();
+            if uci == "b7b6" {
+                let line = b.put_blob(b"f3e5 a7a6 e5f7").unwrap();
+                b.put_ext(id, av2_model::Ext { won_line: line, ..Default::default() }).unwrap();
+            }
+            edges.push(Edge { child: id, mv: Move::parse(uci).unwrap() });
+        }
+        b.set_children(kid(&k, "g1f3"), &edges).unwrap();
+        s.commit(b, &[]).unwrap();
+        let site = StoreSite::new(s.reader(), None, None);
+        let line = site.mate_line(&site.root_key(), "");
+        assert_eq!(line.iter().map(|l| l.uci.as_str()).collect::<Vec<_>>(), ["g1f3", "b7b6", "f3e5", "a7a6", "e5f7"]);
+        assert_eq!(line.iter().map(|l| l.num.as_str()).collect::<Vec<_>>(), ["1.", "", "2.", "", "3."]);
+        assert_eq!(line[1].url, format!("/atomicdb/explore/{}/?play=g1f3%2Cb7b6", line[1].key));
+        // From inside the line, with and without the moves that lead there.
+        let nf3 = key_hex(&reader, kid(&k, "g1f3"));
+        let after = site.mate_line(&nf3, "g1f3");
+        assert_eq!((after.len(), after[0].num.as_str(), after[0].san.as_str()), (4, "1...", "b6"));
+        assert_eq!(site.mate_line(&nf3, "")[0].url, format!("/atomicdb/explore/{}/", after[0].key));
+        // Nothing to show on an open position or on one nobody knows.
+        assert!(site.mate_line(&key_hex(&reader, kid(&k, "e2e3")), "").is_empty() && site.mate_line(&"0".repeat(64), "").is_empty());
+        done((site, reader), s, dir);
+    }
 
     /// The page's moves are a line only when a declared one could be them.
     #[test]
