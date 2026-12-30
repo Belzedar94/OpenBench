@@ -206,9 +206,7 @@
   // listens for 'atomicdb-arrow' to repaint the arrow while the picker moves.
   const arrowKey = 'atomicdb-arrow';
   const arrowPicker = document.getElementById('settings-board-arrow');
-  function arrowDefault() {
-    return root.dataset.look === 'classic' ? '#15781b' : '#ff9d2e';
-  }
+  const ARROW_DEFAULT = root.dataset.look === 'classic' ? '#15781b' : '#ff9d2e';
 
   function storedArrow() {
     try {
@@ -222,11 +220,11 @@
 
   function announceArrow(colour) {
     window.dispatchEvent(new CustomEvent('atomicdb-arrow',
-      {detail: colour || arrowDefault()}));
+      {detail: colour || ARROW_DEFAULT}));
   }
 
   if (arrowPicker) {
-    arrowPicker.value = storedArrow() || arrowDefault();
+    arrowPicker.value = storedArrow() || ARROW_DEFAULT;
     arrowPicker.addEventListener('input', function () {
       try {
         window.localStorage.setItem(arrowKey, arrowPicker.value);
@@ -247,17 +245,10 @@
         // Nothing stored to forget.
       }
       syncBoard();
-      if (arrowPicker) arrowPicker.value = arrowDefault();
+      if (arrowPicker) arrowPicker.value = ARROW_DEFAULT;
       announceArrow(null);
     });
   }
-
-  // The other colours of the site (shell.rs): the defaults change with them.
-  window.addEventListener('atomicdb-look', function () {
-    syncBoard();
-    if (arrowPicker) arrowPicker.value = storedArrow() || arrowDefault();
-    announceArrow(storedArrow());
-  });
 
   window.addEventListener('storage', function (event) {
     if (event.key === boardKey) {
@@ -267,7 +258,7 @@
     }
     if (event.key === arrowKey) {
       const colour = storedArrow();
-      if (arrowPicker) arrowPicker.value = colour || arrowDefault();
+      if (arrowPicker) arrowPicker.value = colour || ARROW_DEFAULT;
       announceArrow(colour);
       return;
     }

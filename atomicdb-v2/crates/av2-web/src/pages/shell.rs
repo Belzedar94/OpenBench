@@ -482,22 +482,9 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
   };
   // Display-only: with check marks hidden, the + / # after a SAN move goes
   // from the page (data-san keeps the marked SAN; the API is unchanged).
-  // Shown again, the text that lost a mark gets it back.
-  var bared = [];
   var SAN_MARK = /((?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h](?:x[a-h])?[1-8](?:=[QRBN])?|O-O(?:-O)?))[+#](?=$|[^\w])/g;
   window.atomicdbMarks = function () {
-    if (root.dataset.checkmarks !== "off") {
-      bared.forEach(function (b) { if (b[0].nodeValue === b[2]) b[0].nodeValue = b[1]; });
-      bared = [];
-      if (root.dataset.notation !== "uci") {
-        Array.prototype.forEach.call(document.querySelectorAll("[data-san]"), function (node) {
-          var san = node.getAttribute("data-san");
-          if (node.textContent !== san) node.textContent = san;
-        });
-      }
-      return;
-    }
-    bared = bared.filter(function (b) { return b[0].isConnected; });
+    if (root.dataset.checkmarks !== "off") return;
     if (root.dataset.notation !== "uci") {
       Array.prototype.forEach.call(document.querySelectorAll("[data-san]"), function (node) {
         var bare = node.getAttribute("data-san").replace(/[+#]$/, "");
@@ -512,9 +499,7 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       var v = t.nodeValue;
       if (v.indexOf("+") < 0 && v.indexOf("#") < 0) continue;
       var bare2 = v.replace(SAN_MARK, "$1");
-      if (bare2 === v) continue;
-      t.nodeValue = bare2;
-      bared.push([t, v, bare2]);
+      if (bare2 !== v) t.nodeValue = bare2;
     }
   };
   window.atomicdbNotation(root.dataset.notation === "uci" ? "uci" : "san");
@@ -636,12 +621,6 @@ const COLUMNS_SCRIPT: &str = r##"<script>
     });
   }
   apply(hidden());
-  // A setting shows on the page behind the panel at once, without a reload
-  // (Max, 30-Dec-2026).  This one is read when the position is drawn.
-  function renew() {
-    if (window.atomicdbRenew) window.atomicdbRenew();
-    else window.location.reload();
-  }
   // seaside_cliff, 28-Dec-2026: which buttons stand under the board.
   var btns = document.querySelectorAll(".settings-btn");
   Array.prototype.forEach.call(btns, function (box) {
@@ -666,9 +645,13 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (input.value === "off") window.localStorage.setItem("atomicdb-checkmarks", "off");
         else window.localStorage.removeItem("atomicdb-checkmarks");
       } catch (_error) {}
-      if (input.value === "off") root.dataset.checkmarks = "off";
-      else delete root.dataset.checkmarks;
-      if (window.atomicdbMarks) window.atomicdbMarks();
+      if (input.value === "off") {
+        root.dataset.checkmarks = "off";
+        if (window.atomicdbMarks) window.atomicdbMarks();
+      } else {
+        // The marks were taken out of the page's text: put them back.
+        window.location.reload();
+      }
     });
   });
   // The tick boxes of a solved position.
@@ -697,8 +680,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         root.dataset.ticks = "always";
         if (window.atomicdbMultiSelect) window.atomicdbMultiSelect();
       } else {
-        delete root.dataset.ticks;
-        if (document.querySelector('#msbar[data-solved="1"]')) renew();
+        window.location.reload();
       }
     });
   });
@@ -778,8 +760,8 @@ const COLUMNS_SCRIPT: &str = r##"<script>
         if (close) window.localStorage.setItem("atomicdb-pvwithin", String(n));
         else window.localStorage.removeItem("atomicdb-pvwithin");
       } catch (_error) {}
-      // The button names its number of lines when the position is drawn.
-      if (document.getElementById("pvbtn")) renew();
+      // The button names its number of lines when the page loads.
+      if (document.getElementById("pvbtn")) window.location.reload();
     }
   })();
   // The site's colours, and "verify the line" of the explorer's requests.
@@ -797,10 +779,7 @@ const COLUMNS_SCRIPT: &str = r##"<script>
   }
   choice("settings-look", root.dataset.look === "classic" ? "classic" : "new", function (look) {
     keep("atomicdb-look", look === "classic" ? look : "");
-    if (look === "classic") root.dataset.look = look;
-    else delete root.dataset.look;
-    // The pickers and the board's arrow have their own colour in each.
-    window.dispatchEvent(new CustomEvent("atomicdb-look"));
+    window.location.reload();
   });
   var verify = "0";
   try { if (window.localStorage.getItem("atomicdb-then-verify") === "1") verify = "1"; } catch (_error) {}
