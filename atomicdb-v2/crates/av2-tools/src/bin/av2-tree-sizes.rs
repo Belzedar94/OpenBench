@@ -109,6 +109,14 @@
 //! With `--gain` the same number for the keys on standard input, with the ids
 //! of the open replies; `--won` says which ids on standard input White wins.
 //!
+//! With `--as-of DIR` (jean_heibig, 30-Dec-2026: which entropy tells best what
+//! is solved soon?) the tree as it stood at an earlier moment, and what
+//! happened since.  DIR has `closed` (sorted, the first eight bytes of the key
+//! of every position solved since, little-endian), `searched` (sorted, the id
+//! of every search finished since, the same way) and `max` (the last id of
+//! that moment).  Standard input: ids searched since; a line for the position
+//! up to `--up` moves before each, open at that moment.
+//!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
@@ -431,6 +439,137 @@ fn below(v: &View<'_>, root: PosId, cap: usize, least: usize) -> Option<serde_js
         out.push(json!([u8::from(c.black_to_move()), 0, c.eval(), known, pieces, visits, missing, fallback, moves, material, id.0]));
     }
     (searched >= least).then(|| json!({"fen": v.fen(root), "nodes": out}))
+}
+
+/// What `--as-of` knows of the time since the moment it looks at.
+struct Since {
+    closed: Vec<u64>,
+    searched: Vec<u64>,
+    max: u64,
+}
+
+impl Since {
+    fn read(dir: &std::path::Path) -> Since {
+        let words = |f: &str| -> Vec<u64> {
+            let b = std::fs::read(dir.join(f)).unwrap_or_else(|e| die(&format!("{f}: {e}")));
+            b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().expect("eight bytes"))).collect()
+        };
+        let max = std::fs::read_to_string(dir.join("max")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or_else(|| die("no `max`"));
+        Since { closed: words("closed"), searched: words("searched"), max }
+    }
+
+    /// Whether the position was solved since; for one that is solved now.
+    fn solved(&self, v: &View<'_>, id: PosId) -> bool {
+        let first = v.fen(id).and_then(|f| u64::from_str_radix(&Key::of_canonical_fen(&f).to_hex()[..16], 16).ok());
+        first.is_some_and(|k| self.closed.binary_search(&k).is_ok())
+    }
+
+    fn open(&self, v: &View<'_>, id: PosId) -> bool {
+        id.0 <= self.max && (v.core(id).is_open() || self.solved(v, id))
+    }
+
+    fn searches(&self, id: PosId) -> usize {
+        let from = self.searched.partition_point(|x| *x < id.0);
+        self.searched[from..].iter().take_while(|x| **x == id.0).count()
+    }
+}
+
+/// Everything below `root`, through what was solved since: a row each,
+/// `[Black to move, state, own eval, pieces, searches, of them since, moves
+/// missing in the tree, eval of the last line, [moves]]`.  State: 0 open, 1 White
+/// wins, 2 other, as it is now; +3 when it was solved at the moment already;
+/// +6 when it was not in the tree yet.  `None` over `cap` positions.
+fn as_of(v: &View<'_>, s: &Since, root: PosId, cap: usize) -> Option<serde_json::Value> {
+    let (mut ids, mut at) = (vec![root], std::collections::HashMap::from([(root, 0usize)]));
+    let (mut out, mut kids) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < ids.len() {
+        let id = ids[i];
+        i += 1;
+        let c = v.core(id);
+        let now = match c.status() {
+            Status::Unknown => 0,
+            Status::WhiteWin => 1,
+            _ => 2,
+        };
+        let (new, then) = (id.0 > s.max, now == 0 || s.solved(v, id));
+        let state = now
+            + if new {
+                6
+            } else if then {
+                0
+            } else {
+                3
+            };
+        if !then {
+            out.push(json!([u8::from(c.black_to_move()), state]));
+            continue;
+        }
+        kids.clear();
+        v.children(id, &mut kids);
+        kids.retain(|e| e.child.0 < v.len());
+        let mut moves = Vec::with_capacity(kids.len());
+        for e in &kids {
+            let n = ids.len();
+            let k = *at.entry(e.child).or_insert(n);
+            if k == n {
+                ids.push(e.child);
+            }
+            moves.push(k);
+        }
+        if ids.len() > cap {
+            return None;
+        }
+        let fen = v.fen(id);
+        let pieces = fen.as_ref().map(|f| f.bytes().take_while(|b| *b != b' ').filter(u8::is_ascii_alphabetic).count());
+        let missing = if c.expanded() || kids.is_empty() {
+            0
+        } else {
+            fen.as_ref().and_then(|f| av2_chess::legal_moves(f).ok()).map_or(0, |m| m.len().saturating_sub(kids.len()))
+        };
+        let visits = v.ext(id).map_or(0, |x| x.visits);
+        let last = c.black_to_move().then(|| last_line(v, id)).flatten();
+        out.push(json!([u8::from(c.black_to_move()), state, c.eval(), pieces, visits, s.searches(id), missing, last, moves]));
+    }
+    Some(json!({"id": root.0, "fen": v.fen(root), "nodes": out}))
+}
+
+/// `--as-of`: see the top of the file.
+fn then(v: &View<'_>, a: &Args) {
+    let s = Since::read(&a.path("as-of"));
+    let (want, cap, up) = (a.n("want", 1_000), a.n("cap", 12_000) as usize, a.n("up", 8));
+    let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 6));
+    let (mut seen, mut got, mut over, mut none) = (HashSet::new(), 0u64, 0u64, 0u64);
+    for (n, id) in std::io::stdin().lines().map_while(Result::ok).filter_map(|l| l.trim().parse::<u64>().ok()).enumerate() {
+        if got >= want || Instant::now() >= end {
+            break;
+        }
+        let (mut at, mut z) = (PosId(id), (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut best = (id < v.len() && s.open(v, at)).then_some(at);
+        for _ in 0..(z >> 32) % (up + 1) {
+            let mut parents = Vec::new();
+            v.parents(at, &mut parents);
+            parents.retain(|p| p.0 < v.len() && s.open(v, *p));
+            if parents.is_empty() {
+                break;
+            }
+            z = (z ^ (z >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            at = parents[(z >> 33) as usize % parents.len()];
+            best = Some(at);
+        }
+        let Some(root) = best.filter(|r| seen.insert(*r)) else {
+            none += 1;
+            continue;
+        };
+        match as_of(v, &s, root, cap) {
+            Some(line) => {
+                got += 1;
+                println!("{line}");
+            }
+            None => over += 1,
+        }
+    }
+    eprintln!("{}", json!({"positions": got, "over_the_cap": over, "none_or_twice": none}));
 }
 
 /// What a walk with these windows meets, and what it would send.
@@ -1141,6 +1280,9 @@ fn main() {
             }
         }
         return;
+    }
+    if a.get("as-of").is_some() {
+        return then(&v, &a);
     }
     if a.flag("pawns") {
         return pawns(&v);
