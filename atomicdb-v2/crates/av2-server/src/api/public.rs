@@ -172,7 +172,7 @@ fn frontier(st: &ApiState, key: &str) -> Resp {
         let (mut running, mut queued, mut done) = (0i64, 0i64, 0i64);
         // One join row per (edge, task): a child reached by two edges counts twice.
         for e in &edges {
-            for t in q.state.tasks().filter(|t| t.pos == e.child.0 && t.source == Source::User) {
+            for t in q.state.tasks_of(e.child.0).filter(|t| t.source == Source::User) {
                 match t.state {
                     TState::Leased => running += 1,
                     TState::Pending => queued += 1,
@@ -970,13 +970,12 @@ fn my_queue(st: &ApiState, req: &Req) -> Resp {
     let (offset, limit) = my_queue_page(req);
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
-    let live = |t: &&av2_queue::Task| matches!(t.state, TState::Pending | TState::Leased);
-    let mut own: Vec<&av2_queue::Task> = q.state.tasks().filter(live).filter(|t| t.requested_by == account).collect();
+    let mut own: Vec<&av2_queue::Task> = q.state.live_tasks().filter(|t| t.requested_by == account).collect();
     let total_own = own.len();
     own.sort_by_key(|t| (t.state != TState::Leased, t.background, t.queue_seq, t.id));
     let own: Vec<&av2_queue::Task> = own.into_iter().skip(offset).take(limit).collect();
     let mut backed: Vec<&av2_queue::Task> =
-        q.state.tasks().filter(live).filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
+        q.state.live_tasks().filter(|t| t.requested_by != account && t.also.iter().any(|a| a == &account)).collect();
     let total_backed = backed.len();
     // Backed rows fill the first page only, after the own rows (offset 0 and
     // the default limit: v1's 200 rows, byte for byte).
@@ -1190,9 +1189,17 @@ fn my_workers(st: &ApiState, req: &Req) -> Resp {
     let q = &*guard;
     let now = st.now();
     let mut rows: Vec<(bool, i64, String, Json)> = Vec::new();
+    // One walk over the queue for all the machines, not one for each.
+    let mut finished: std::collections::HashMap<&str, Vec<&av2_queue::Task>> =
+        q.state.pings().filter(|((_, u), _)| u == &account).map(|((m, _), _)| (m.as_str(), Vec::new())).collect();
+    for t in q.state.tasks().filter(|t| t.state == TState::Completed) {
+        if let Some(v) = finished.get_mut(t.machine.as_str()) {
+            v.push(t);
+        }
+    }
     for ((machine, user), p) in q.state.pings().filter(|((_, u), _)| u == &account) {
         let _ = user;
-        let done: Vec<&av2_queue::Task> = q.state.tasks().filter(|t| t.state == TState::Completed && &t.machine == machine).collect();
+        let done: Vec<&av2_queue::Task> = finished.remove(machine.as_str()).unwrap_or_default();
         let day: Vec<&&av2_queue::Task> = done.iter().filter(|t| t.completed.is_some_and(|c| c >= now - 86_400_000)).collect();
         let hour: Vec<&&av2_queue::Task> = done
             .iter()

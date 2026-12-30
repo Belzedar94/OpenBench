@@ -621,6 +621,40 @@ fn the_unexplored_button() {
     assert_eq!(body(&r)["status"], "queued");
 }
 
+/// "Analyzing beneath this position" (`api/frontier/`) counts the searches of
+/// the replies, and the queue's lookups say the same as a walk over all of it.
+#[test]
+fn the_searches_beneath_a_position() {
+    let t = server();
+    t.walk(&["e2e4"]);
+    t.walk(&["d2d4"]);
+    let start = T::key_of(START);
+    let beneath = |wanted: [i64; 5]| {
+        let mut seen = [0; 5];
+        for _ in 0..60 {
+            let b = body(&t.send(&get(&format!("/atomicdb/api/frontier/{start}/"), &[])));
+            seen = ["children_total", "children_solved", "running", "queued", "done"].map(|k| b[k].as_i64().unwrap());
+            if seen == wanted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(seen, wanted);
+    };
+    beneath([2, 0, 0, 0, 0]);
+    let r = t.send(&post(&format!("/atomicdb/request-unexplored/{start}/"), &[("route", "")], Some("ana-session")));
+    assert_eq!(body(&r)["queued"], 2);
+    beneath([2, 0, 0, 2, 0]);
+    t.work_by(|fen| (vec![if fen.contains("4P3") { "e7e5" } else { "d7d5" }.to_string()], 20));
+    beneath([2, 0, 0, 1, 1]);
+    let q = t.st.queue.read().unwrap();
+    let ids = |v: Vec<&av2_queue::Task>| v.iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(ids(q.state.live_tasks().collect()), ids(q.state.tasks().filter(|x| x.state.charged()).collect()));
+    for pos in q.state.tasks().map(|x| x.pos) {
+        assert_eq!(ids(q.state.tasks_of(pos).collect()), ids(q.state.tasks().filter(|x| x.pos == pos).collect()));
+    }
+    assert_eq!(t.send(&get("/atomicdb/api/frontier/ffff/", &[])).status, 404);
+}
 // ------------------------------------------------------------ request-moves/
 
 /// `test_multi_request.py`.
