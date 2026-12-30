@@ -1337,9 +1337,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 </div>
                 {own_row}
                 {receipt}
-                {(prove_here().is_some() || search_here().is_some()).then(|| {
+                {(prove_here().is_some() || search_on_page().is_some()).then(|| {
                     let offer = |web| search_offer(&p, web, &e.request.due_label, e.request.frontier_exhausted, viewer.is_some());
-                    browser_line(&p, prove_here(), search_here().and_then(offer), viewer.is_some(), prove_next())
+                    browser_line(&p, prove_here(), search_on_page().and_then(offer), viewer.is_some(), prove_next())
                 })}
                 {open.then(|| view! { <p class="dim under-text pos-small" id="cascade" hidden=true></p> })}
                 {proof_link(&e)}
@@ -1405,10 +1405,10 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             } else {
                 vec!["explore.js", "explore-nav.js", "conquest.js"]
             };
-            if search_here().is_some() && viewer.is_some() {
+            if search_on_page().is_some() && viewer.is_some() {
                 s.push("search-here.js");
             }
-            if prove_here().is_some() || search_here().is_some() {
+            if prove_here().is_some() || search_on_page().is_some() {
                 s.push("prove-here.js");
             }
             // With the notes on, the next position may take one.
@@ -1455,6 +1455,13 @@ pub fn search_here() -> Option<&'static InBrowser> {
     ON.get_or_init(|| InBrowser::switch("AV2_SEARCH_HERE")).as_ref()
 }
 
+/// "Search here" stands on the position page too (`AV2_SEARCH_ON_PAGE=1`).  Off
+/// until the admins say yes to one more button there (30-Dec-2026); the worker
+/// of the page "Run a worker" does not need it.
+fn search_on_page() -> Option<&'static InBrowser> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    search_here().filter(|_| *ON.get_or_init(|| std::env::var("AV2_SEARCH_ON_PAGE").is_ok_and(|v| v == "1")))
+}
 /// The site hands out shown wins to prove (`AV2_PROVE_WINS`, av2-server's
 /// `api/wins.rs`): after a proof the line offers the next one.
 pub fn prove_next() -> bool {
