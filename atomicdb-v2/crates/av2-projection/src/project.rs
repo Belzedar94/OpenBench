@@ -1336,6 +1336,16 @@ impl Projector {
             MetaOp::Follow { account, key, on: false, .. } => {
                 c.prepare_cached("DELETE FROM follow WHERE account = ?1 AND key = ?2")?.execute([account, key])?;
             }
+            MetaOp::Note { account, key, result, sure, tags, why } => {
+                c.prepare_cached(
+                    "INSERT INTO note(key, account, result, sure, tags, why, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT(key, account) DO UPDATE SET result = ?3, sure = ?4, tags = ?5, why = ?6, updated = ?7",
+                )?
+                .execute(params![key, account, result, sure, tags.join(","), why, at])?;
+            }
+            MetaOp::NoteGone { account, key } => {
+                c.prepare_cached("DELETE FROM note WHERE key = ?1 AND account = ?2")?.execute([key, account])?;
+            }
             MetaOp::FollowNews { key, value, status } => self.follow_news(&key, value, &status)?,
             MetaOp::SweepEnded { account, key, route, state, searches, solved } => {
                 self.sweep_ended(&account, (&key, &route, &state), searches, solved)?

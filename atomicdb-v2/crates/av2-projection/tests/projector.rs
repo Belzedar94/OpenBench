@@ -1324,6 +1324,36 @@ fn the_request_default_and_the_account_names() {
     assert_eq!(r.account_names().unwrap(), vec!["alice".to_string(), "Torom".to_string()]);
 }
 
+/// jean_heibig, 29-Dec-2026: one note per account and position, written again
+/// when it changes, gone when it is taken back.
+#[test]
+fn a_note_is_kept_changed_and_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let note = |a: &str, k: u64, result: &str, sure: u8, why: &str| {
+        let (account, result, tags) = (a.into(), result.into(), vec!["Pawn race".into(), "Zugzwang".into()]);
+        meta(T0 + i64::from(sure), MetaOp::Note { account, key: key(k), result, sure, tags, why: why.into() })
+    };
+    apply_all(
+        &mut p,
+        &[
+            vec![note("jean", 7, "DRAW", 1, "")],
+            vec![note("bob", 7, "WHITE_WIN", 2, "one move earlier")],
+            vec![note("jean", 7, "WHITE_WIN", 3, "h4 loses too")],
+            vec![note("bob", 8, "DRAW", 1, "")],
+            vec![meta(T0 + 9, MetaOp::NoteGone { account: "bob".into(), key: key(8) })],
+        ],
+    );
+    drop(p);
+    let r = MetaReader::open(&db).unwrap();
+    let rows = r.notes(Some(&key(7))).unwrap();
+    let short: Vec<_> = rows.iter().map(|n| (n.account.as_str(), n.result.as_str(), n.sure, n.why.as_str())).collect();
+    assert_eq!(short, [("jean", "WHITE_WIN", 3, "h4 loses too"), ("bob", "WHITE_WIN", 2, "one move earlier")]);
+    assert_eq!(rows[0].tags, ["Pawn race", "Zugzwang"]);
+    assert_eq!(r.notes(None).unwrap(), rows);
+}
+
 /// "Discreet requests" (jean_heibig, 21-Dec-2026): on, off, on again.
 #[test]
 fn discreet_accounts_follow_the_setting() {

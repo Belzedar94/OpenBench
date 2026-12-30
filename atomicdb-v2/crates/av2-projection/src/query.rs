@@ -534,6 +534,18 @@ pub struct Follow {
     pub status: String,
 }
 
+/// What a player says of an endgame (a row of `note`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub key: String,
+    pub account: String,
+    pub result: String,
+    pub sure: u8,
+    pub tags: Vec<String>,
+    pub why: String,
+    pub updated: i64,
+}
+
 /// What one account was last told about a position it follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
@@ -1620,6 +1632,29 @@ impl MetaReader {
     pub fn is_following(&self, account: &str, key: &str) -> Result<bool> {
         self.with(|c| {
             c.prepare_cached("SELECT EXISTS(SELECT 1 FROM follow WHERE account = ?1 AND key = ?2)")?.query_row([account, key], |r| r.get(0))
+        })
+    }
+
+    /// The notes on one position (`None`: every note), the oldest first.
+    pub fn notes(&self, key: Option<&str>) -> Result<Vec<Note>> {
+        self.with(|c| {
+            // Two statements: the notes of one position come from the index.
+            let one = if key.is_some() { "WHERE key = ?1" } else { "" };
+            let sql = format!("SELECT key, account, result, sure, tags, why, updated FROM note {one} ORDER BY created, account");
+            c.prepare_cached(&sql)?
+                .query_map(rusqlite::params_from_iter(key), |r| {
+                    let tags: String = r.get(4)?;
+                    Ok(Note {
+                        key: r.get(0)?,
+                        account: r.get(1)?,
+                        result: r.get(2)?,
+                        sure: r.get(3)?,
+                        tags: tags.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
+                        why: r.get(5)?,
+                        updated: r.get(6)?,
+                    })
+                })?
+                .collect()
         })
     }
 

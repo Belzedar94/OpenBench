@@ -382,6 +382,41 @@ pub struct ExplorerView {
     pub description: Option<OpeningDescription>,
     /// The moves that follow the board's arrow down the tree.
     pub best_line: Vec<LineStep>,
+    /// What players say of the endgame; `None` while the notes are off.
+    pub notes: Option<NotesView>,
+}
+
+/// The notes of players on a position (`pages::notes`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NotesView {
+    /// The position takes notes.
+    pub ask: bool,
+    /// There is a list of positions that wait for one.
+    pub next: bool,
+    /// Its men and the tags of the board, when they are few.
+    pub ending: String,
+    pub tags: Vec<String>,
+    /// The result with the provable notes, with the confident ones too, and
+    /// with all of them.
+    pub levels: Option<[Status; 3]>,
+    /// Two notes of the group that speaks differ.
+    pub flag: bool,
+    /// How many visitors without an account say White, draw and Black.
+    pub visitors: [u32; 3],
+    pub rows: Vec<NoteRow>,
+}
+
+/// One player's note.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct NoteRow {
+    pub account: String,
+    pub result: Status,
+    /// 3 provable, 2 confident, 1 intuition.
+    pub sure: u8,
+    pub tags: Vec<String>,
+    pub why: String,
+    /// The player's notes on positions solved since, and the right ones.
+    pub right: Option<(u32, u32)>,
 }
 
 /// A description of an opening: its text, and a link or `''`.
@@ -1681,6 +1716,7 @@ pub enum PageKind {
     Workers,
     Contributor,
     Clubs,
+    Endgames,
     /// Pages that change only with a deploy (docs).
     Static,
 }
@@ -1776,6 +1812,22 @@ pub trait SiteRead: Send + Sync {
     }
     /// The positions `user` follows, the latest first.
     fn follows(&self, _user: &str) -> Vec<Followed> {
+        Vec::new()
+    }
+    /// The position takes the notes of players (`pages::notes`).
+    fn takes_note(&self, _key: &str) -> bool {
+        false
+    }
+    /// The next position of the notes' list, after `after`, for `user`.
+    fn next_note(&self, _after: &str, _user: &str) -> Option<String> {
+        None
+    }
+    /// `account` has a note on the position.
+    fn noted(&self, _key: &str, _account: &str) -> bool {
+        false
+    }
+    /// The positions where notes of one group differ: key and ending.
+    fn note_flags(&self) -> Vec<(String, String)> {
         Vec::new()
     }
     /// The value (White's side) and status a position shows; `None` when it
