@@ -56,6 +56,30 @@
     show(!open());
   });
 
+  // One group of settings at a time; the arrow keys go from tab to tab.
+  const tabs = Array.from(panel.querySelectorAll('[data-settingstab]'));
+  function pick(tab) {
+    tabs.forEach(function (other) {
+      const on = other === tab;
+      other.setAttribute('aria-selected', on ? 'true' : 'false');
+      other.tabIndex = on ? 0 : -1;
+      document.getElementById(other.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener('click', function () { pick(tab); });
+    tab.addEventListener('keydown', function (event) {
+      const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
+      if (!step) return;
+      event.preventDefault();
+      // The arrow keys also walk the line of a position.
+      event.stopPropagation();
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      pick(next);
+      next.focus();
+    });
+  });
+
   themeInputs.forEach(function (input) {
     input.addEventListener('change', function () {
       if (!input.checked || root.dataset.theme === input.value) return;
