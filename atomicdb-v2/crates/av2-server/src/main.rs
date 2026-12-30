@@ -1502,6 +1502,9 @@ mod web {
         // The relational projection (--meta FILE): the people pages,
         // leaderboards, clubs, milestones and campaigns.
         if let Some(meta) = meta {
+            // The first count reads every proof upload: not while somebody waits.
+            let count = meta.clone();
+            std::thread::spawn(move || count.proof_upload_counts("").map(|_| ()));
             site = site.with_meta(meta);
         }
         if let Some(endings) = av2_tb::endings::Endings::from_env() {

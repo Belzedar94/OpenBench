@@ -907,11 +907,24 @@ pub struct MetaReader {
     /// The shared fleet snapshot (`contributors.fleet`: fresh for
     /// `FLEET_CACHE_SECONDS`).
     fleet_cache: Mutex<Option<Arc<Fleet>>>,
+    /// The proof uploads counted so far (`proof_upload_counts`).
+    uploads: Mutex<Uploads>,
+}
+
+/// The proof uploads of each account, up to an event.
+#[derive(Default)]
+struct Uploads {
+    /// The last event counted, and the latest time of one.
+    id: i64,
+    ts: i64,
+    /// Accepted ones and all.
+    by: HashMap<String, (u64, u64)>,
 }
 
 impl MetaReader {
     pub fn open(path: &Path) -> Result<MetaReader> {
-        let r = MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None) };
+        let r =
+            MetaReader { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), fleet_cache: Mutex::new(None), uploads: Mutex::default() };
         let c = r.connect()?;
         r.pool.lock().unwrap().push(c);
         Ok(r)
@@ -1454,14 +1467,27 @@ impl MetaReader {
     }
 
     /// How many proofs an account uploaded: `(accepted, all)`.
+    ///
+    /// The count is kept and each call reads only the events since the last
+    /// one: they come by the ten thousand, and every person's page waited one
+    /// to seven seconds for all of them (30-Dec-2026).
     pub fn proof_upload_counts(&self, account: &str) -> Result<(u64, u64)> {
-        self.with(|c| {
+        let mut up = self.uploads.lock().unwrap();
+        // Numbers only go up; times may step back a little, never a day.
+        let new: Vec<(i64, i64, bool, Option<String>)> = self.with(|c| {
             c.prepare_cached(
-                "SELECT COALESCE(SUM(kind = 'PROVARI_ACCEPTED'), 0), COUNT(*) FROM db_event
-                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND json_extract(payload, '$.account') = ?1",
+                "SELECT id, ts, kind = 'PROVARI_ACCEPTED', json_extract(payload, '$.account') FROM db_event
+                 WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED') AND ts >= ?1 AND id > ?2",
             )?
-            .query_row([account], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
-        })
+            .query_map([up.ts - DAY_MS, up.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect()
+        })?;
+        for (id, ts, accepted, who) in new {
+            (up.id, up.ts) = (up.id.max(id), up.ts.max(ts));
+            let n = up.by.entry(who.unwrap_or_default()).or_default();
+            (n.0, n.1) = (n.0 + u64::from(accepted), n.1 + 1);
+        }
+        Ok(up.by.get(account).copied().unwrap_or_default())
     }
 
     /// Who closed a position last.
