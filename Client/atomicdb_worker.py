@@ -78,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026123102
+ATOMICDB_WORKER_BUILD = 2026123103
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -3785,7 +3785,8 @@ class Prover:
     30-Dec-2026).
 
     It gets a few seconds, and what comes out is a complete proof, which the
-    server checks like an upload.  One runs at a time, whatever the jobs.
+    server checks like an upload.  One runs at a time, whatever the jobs: a
+    job that finds it busy leaves its position to the one that runs it.
     The program is downloaded the first time the server asks for it, with
     the same checks as the engine; the searches go on meanwhile.
     """
@@ -3801,10 +3802,12 @@ class Prover:
         self._files = None
         self._failures = 0
         self._waiting = 0
+        self._asked = queue.Queue(PROVER_KEEP)
         self._sender = _Sender('atomicdb-proofs')
 
-    def run(self, fen, asked, threads, stop, prefix=''):
-        """Search a proof for as long as the server said, and send it."""
+    def run(self, fen, asked, threads, stop, prefix='', drain=None):
+        """Search a proof for as long as the server said, and send it; then
+        those that came meanwhile, unless the worker is about to stop."""
         if self._failures >= PROVER_FAILURES:
             return
         with self._lock:
@@ -3814,11 +3817,27 @@ class Prover:
                 self._fetching.start()
         if self._files is None:
             return
+        try:
+            self._asked.put_nowait((fen, asked))
+        except queue.Full:
+            return
+        while (not self._asked.empty() and not stop.is_set()
+               and self._failures < PROVER_FAILURES
+               and (drain is None or not drain.is_set())
+               and self._turn.acquire(blocking=False)):
+            try:
+                self._next(threads, stop, prefix)
+            finally:
+                self._turn.release()
+
+    def _next(self, threads, stop, prefix):
+        try:
+            fen, asked = self._asked.get_nowait()
+        except queue.Empty:
+            return
         seconds, memory = int(asked['seconds']), int(asked['memory_mb'])
         free = memory_mb()[1]
         if free is not None and free < memory + PROVER_FREE_MB:
-            return
-        if not self._turn.acquire(timeout=seconds):
             return
         try:
             proof = self._prove(fen, seconds, memory, threads, stop)
@@ -3829,8 +3848,6 @@ class Prover:
                   + ('; it will not run again until the worker restarts'
                      if self._failures >= PROVER_FAILURES else ''), flush=True)
             return
-        finally:
-            self._turn.release()
         with self._lock:
             if proof is None or self._waiting >= PROVER_KEEP:
                 return
@@ -4421,7 +4438,8 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             if (prover is not None and t.get('prove') and not t.get('improve')
                     and (drain is None or not drain.is_set())
                     and leaves_a_win(t['fen'], lines)):
-                prover.run(t['fen'], t['prove'], engine_threads, stop, prefix)
+                prover.run(t['fen'], t['prove'], engine_threads, stop, prefix,
+                           drain)
         sender.wait(stop)
         if a.once:
             break

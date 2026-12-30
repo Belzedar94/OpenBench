@@ -153,6 +153,33 @@ class ProverTests(SimpleTestCase):
         self.assertLess(worker.time.monotonic() - started, 20)
         self.assertEqual(self.sent, [])
 
+    def test_a_busy_one_takes_the_next_position_too(self):
+        begun, go, fens = threading.Event(), threading.Event(), []
+
+        def prove(fen, seconds, memory, threads, stop):
+            fens.append(fen)
+            begun.set()
+            self.assertTrue(go.wait(20))
+            return None
+
+        self.prover._prove = prove
+        stop = threading.Event()
+        first = threading.Thread(target=self.prover.run,
+                                 args=(WHITE, ASKED, 1, stop))
+        first.start()
+        self.assertTrue(begun.wait(20))
+        # The second job goes back to its searches at once.
+        self.prover.run(BLACK, ASKED, 1, stop)
+        self.assertEqual(fens, [WHITE])
+        go.set()
+        first.join(20)
+        self.assertEqual(fens, [WHITE, BLACK])
+        # A worker that is about to stop begins no other.
+        drain = threading.Event()
+        drain.set()
+        self.prover.run(WHITE, ASKED, 1, stop, drain=drain)
+        self.assertEqual(len(fens), 2)
+
     def test_it_leaves_the_machine_its_memory(self):
         self.command = None
         with mock.patch.object(worker, 'memory_mb', lambda: (8_000, 600)):
