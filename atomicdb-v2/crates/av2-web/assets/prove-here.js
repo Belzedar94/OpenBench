@@ -20,6 +20,7 @@
   let engine = null;                // {worker, stop, asked, last, channel}
   let run = null;                   // the search, and how it ended
   let ticking = null;
+  let asking = '';                  // the position whose click waits for a yes to the download
 
   // ------------------------------------------------------------ the worker
 
@@ -84,7 +85,22 @@
 
   // ------------------------------------------------------------ the search
 
+  // The first click on this computer says how much it downloads and asks
+  // (Max, 30-Dec-2026); later the files are in the browser's cache.
+  const KNOWN = 'atomicdb-provari-here';
+  function known(b) {
+    if (engine) { return true; }
+    try { return localStorage.getItem(KNOWN) === b.dataset.base; } catch (error) { return false; }
+  }
+
+  function press(b) {
+    if (known(b)) { start(b); return; }
+    asking = b.dataset.key;
+    draw();
+  }
+
   async function start(b) {
+    asking = '';
     const r = run = {
       key: b.dataset.key, fen: b.dataset.fen, white: b.dataset.attacker !== 'black',
       signed: b.dataset.signed === '1', url: location.pathname + location.search,
@@ -92,7 +108,9 @@
     if (!ticking) { ticking = setInterval(tick, 1000); }
     draw();
     try {
-      const e = await loaded(b.dataset.base, r);
+      const base = b.dataset.base;
+      const e = await loaded(base, r);
+      try { localStorage.setItem(KNOWN, base); } catch (error) { /* asks again */ }
       if (run !== r) { return; }
       Atomics.store(e.stop, 0, 0);
       r.phase = 'run';
@@ -197,7 +215,7 @@
     const side = x => x.white ? 'White' : 'Black';
     const out = [];
     const go = text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
-      + ' wins, on this computer, with half of its cores', () => start(b));
+      + ' wins, on this computer, with half of its cores', () => press(b));
     // The position the line is about, when it is not the one on the page.
     const where = () => {
       if (here) { return; }
@@ -205,15 +223,18 @@
       a.href = r.url;
       out.push(a);
     };
-    if (!r) {
+    if (!busy && open && asking === b.dataset.key) {
+      out.push(el('span', 'Downloads ' + b.dataset.mb + ' MB, only once'), button('Start', '', () => start(b)),
+        button('Cancel', '', () => { asking = ''; draw(); }));
+    } else if (!r) {
       out.push(el('span', 'On this computer'), go('Prove here'));
-      if (!engine) { out.push(el('span', 'first time: ' + b.dataset.mb + ' MB', 'dim')); }
     } else if (r.phase === 'load') {
       out.push(el('span', 'Loading provari'), el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
     } else if (r.phase === 'run') {
       out.push(el('span', r.stopped ? 'Stopping' : 'Proving'));
       where();
-      out.push(el('b', clock(performance.now() - r.since)), el('span', count(r.nodes), 'dim'));
+      out.push(el('b', clock(performance.now() - r.since)));
+      if (r.nodes >= 1000) { out.push(el('span', count(r.nodes), 'dim')); }
       if (!r.stopped) { out.push(button('Stop', '', stop)); }
     } else if (r.phase === 'fail') {
       const why = el('span', 'provari does not run in this browser', 'dim');
@@ -221,7 +242,7 @@
       out.push(why);
       if (open) { out.push(go('Try again')); }
     } else if (r.phase === 'none') {
-      out.push(el('span', 'No win found'));
+      out.push(el('span', r.stopped ? 'Stopped' : 'No win found'));
       where();
       out.push(el('b', clock(r.ms)), el('span', count(r.nodes), 'dim'));
       if (open) { out.push(go('Prove here')); }

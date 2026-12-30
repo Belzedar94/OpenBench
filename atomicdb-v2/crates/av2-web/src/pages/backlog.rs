@@ -30,7 +30,7 @@ pub const BACKLOGS: [(&str, &str, &str, u32); 6] = [
     ("clear-wins", "Clear wins", "Searched once, one side ahead by 33 to 90 pawns. Again, to find the mate.", 1),
     ("deep-wins", "Deep wins", "Searched twice, one side ahead by 25 pawns or more. Again at 512M, which takes 4 places.", 4),
     ("best-line", "White's best line", "On White's best line, never searched deep. Again at 128M.", 1),
-    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines. 64M each.", 1),
+    ("held-replies", "Replies that hold evals back", "Black replies nobody searched, on White's best lines.", 1),
 ];
 
 /// What the short line of a backlog leaves out, behind its "more".
@@ -46,7 +46,7 @@ pub fn more_of(name: &str) -> Option<&'static str> {
             "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
         }
         "held-replies" => {
-            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here, at 64M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day."
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day."
         }
         _ => return None,
     })

@@ -1138,7 +1138,7 @@ async fn queue(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 /// `docs/` and `docs/<slug>/`: static per deploy (version 0).
 async fn docs(State(s): State<Shared>, slug: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
-        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals()) {
+        match pages::docs::render(r.param(0), &s.assets.v(), s.site.plain_evals(), s.site.small_first()) {
             Some(p) => (p, StatusCode::OK),
             None => (pages::missing(None), StatusCode::NOT_FOUND),
         }
@@ -2227,6 +2227,13 @@ mod tests {
         ] {
             assert!(html.contains(needle), "settings: {needle}");
         }
+        // The moderators' link stands on every page (math_god, 30-Dec-2026).
+        for page in ["", "queue/", "docs/", "docs/queue/", "fun/", "roots/", "endgames/", "new/", "map/", "milestones/"] {
+            for (who, seen) in [("sessionid=mod", true), ("sessionid=plain", false), ("", false)] {
+                let html = text(get(&app, &format!("/atomicdb/{page}"), &[("cookie", who)]).await).await;
+                assert_eq!(html.contains("href=\"/atomicdb/suggestions/\""), seen, "{page} {who}");
+            }
+        }
         // Moderation: approvers only.
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[]).await.headers()[header::LOCATION], "/login/");
         assert_eq!(get(&app, "/atomicdb/suggestions/", &[("cookie", "sessionid=plain")]).await.headers()[header::LOCATION], "/index/");
@@ -2474,12 +2481,6 @@ mod tests {
         assert!(page.contains("Adopted <strong>25</strong> positions from Deep wins"), "receipt");
         let page = text(get(&app, "/atomicdb/queue/?adopt=adopted&backlog=deep-wins&n=25&dropped=2", &[]).await).await;
         assert!(!page.contains("queue-receipt"), "no receipt for anonymous visitors");
-        // The approvers' moderation link: on the home for the approver only,
-        // never on the queue page (v1 passes it on six pages).
-        let link = "<a href=\"/atomicdb/suggestions/\"\n      >Suggestions";
-        assert!(text(get(&app, "/atomicdb/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/", &[]).await).await.contains(link));
-        assert!(!text(get(&app, "/atomicdb/queue/", &[("cookie", "sessionid=mod")]).await).await.contains(link));
     }
 
     /// The explorer loads the best move before anybody clicks it: that marks

@@ -913,6 +913,8 @@ fn held_note(p: &PositionView) -> Option<impl IntoView + use<>> {
     })
 }
 
+/// The words stand here only (cz_eclipsia, 30-Dec-2026): a move and every
+/// other result is `+M5`.
 fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let p = &e.pos;
     if !p.status.is_closed() {
@@ -925,9 +927,9 @@ fn verdict(e: &ExplorerView) -> Option<impl IntoView + use<>> {
         Some(t) => format!("practical verdict, closed via {closure}. {t}"),
         None => format!("practical verdict, closed via {closure}"),
     };
-    let title = format!("{}: {title}", result_words(p.status.v1()));
-    let who = solved_text(p.status, p.mate_in);
-    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who} \u{b7} {closure}")}</span></div> })
+    let who = result_words(p.status.v1());
+    let mate = p.mate_in.map(|m| format!(" \u{b7} {}", crate::format::verdict_mate(m))).unwrap_or_default();
+    Some(view! { <div class=format!("verdict {css}")><span title=title>{format!("{who}{mate} \u{b7} {closure}")}</span></div> })
 }
 
 fn won_line(e: &ExplorerView, play: &str) -> Option<AnyView> {
@@ -1371,7 +1373,6 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     };
     Page {
         meta: Meta {
-            suggestions_link: true,
             title,
             description: Some(description),
             canonical: Some(format!("/atomicdb/explore/{}/", p.key)),
@@ -2095,14 +2096,17 @@ mod lost_to_move_tests {
             let mut e = won("MINIMAX", None);
             e.pos.trust = Some(t.into());
             let html = render(e, &[]).body;
-            let want = format!("<span title=\"White wins: practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
+            let want = format!("<span title=\"practical verdict, closed via {word}. {tip}\">White wins \u{b7} {word}</span>");
             assert!(html.contains(&want), "{want} in {html}");
             assert!(!html.contains("trust-label") && !html.contains("MINIMAX \u{b7} "), "{html}");
         }
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("<span title=\"White wins: practical verdict, closed via MATE_PV\">+M5 \u{b7} MATE_PV</span>"), "{html}");
+        assert!(
+            html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} M5 \u{b7} MATE_PV</span>"),
+            "{html}"
+        );
         // The move row says it in the tooltip of the result.
         let title = |closure: &str, trust: Option<&str>| {
             let row = ChildRow {
