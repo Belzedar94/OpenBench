@@ -253,7 +253,20 @@
       c.href = a.getAttribute('href');
       box.append(c);
     });
+    // Only who tries it in a browser tab needs a way back (/atomicdb/app/).
+    if (trying()) {
+      const b = el('button', '', 'Leave the app');
+      b.type = 'button';
+      b.addEventListener('click', function () { localStorage.removeItem('atomicdb-app'); location.reload(); });
+      box.append(b);
+    }
     return box;
+  }
+
+  function trying() {
+    try {
+      return localStorage.getItem('atomicdb-app') === '1' && navigator.standalone !== true && !matchMedia('(display-mode: standalone)').matches;
+    } catch (_error) { return false; }
   }
 
   function copy(text, done) {
@@ -363,7 +376,11 @@
     face('forward', 'forward', 'Forward', ahead && (() => ahead.click()));
     if (solved) {
       if (play(playing)) { onward(); }
-      face('second', 'improve', 'Improve', $('.improve-distance button', s) && (() => press('.improve-distance button', '')));
+      const how = won[won.length - 1];
+      face('second', 'improve', 'Improve', () => press('.improve-distance button',
+        how === 'TERMINAL' ? 'The game is over here' :
+          how === 'TB' ? 'This comes from the endgame tables, a search has nothing to add' :
+            /^M[01]$/.test(won[1] || '') ? 'There is no shorter mate' : 'Sign in to search for a shorter mate'));
     } else {
       playing = false;
       face('main', 'search', 'Search', () => press('#reqbtn, #msmain', 'Sign in to ask for a search'));

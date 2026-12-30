@@ -3,7 +3,7 @@
   "name": "AtomicDB",
   "short_name": "AtomicDB",
   "description": "Solving Atomic Chess together: every position, its eval and its moves.",
-  "start_url": "/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/",
+  "start_url": "/atomicdb/app/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#0e0f11",

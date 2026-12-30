@@ -1712,13 +1712,17 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` and `new/`: static per
-/// deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `new/` and `app/`: static
+/// per deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
             "/atomicdb/new/" => pages::whats_new::render(&v),
+            "/atomicdb/app/" if pages::shell::phone_app() == pages::shell::PhoneApp::Off => {
+                return (pages::missing(None), StatusCode::NOT_FOUND);
+            }
+            "/atomicdb/app/" => pages::app::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1833,6 +1837,7 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
         .route("/atomicdb/new/", get(fun))
+        .route("/atomicdb/app/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
@@ -2372,6 +2377,8 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
+        // Its switch is off.
+        assert_eq!(get(&app, "/atomicdb/app/", &[]).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
