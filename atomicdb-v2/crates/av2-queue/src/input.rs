@@ -659,6 +659,8 @@ pub enum Input {
     /// rows no longer needed.
     BacklogHeld {
         now: Ms,
+        /// Inputs logged before `MAIN_LINES` came do not name their list.
+        #[serde(default = "held_replies")]
         backlog: String,
         rows: Vec<crate::held::HeldRow>,
         gone: Vec<u64>,
@@ -748,6 +750,10 @@ pub enum Input {
         now: Ms,
         tasks: Vec<u64>,
     },
+}
+
+fn held_replies() -> String {
+    crate::backlog::HELD_REPLIES.into()
 }
 
 impl Input {
