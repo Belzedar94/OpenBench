@@ -1144,6 +1144,29 @@ fn an_accepted_proof_writes_the_positions_the_tree_has() {
     assert_eq!((g.len(), g.core(root).mate()), (n, Some(31)));
 }
 
+/// The job reads each event once: a proof that comes after its first run is
+/// written by the next one, and one with a receipt is not written again.
+#[test]
+fn a_later_proof_is_written_by_the_same_job() {
+    let (host, _, _) = proved();
+    let first = host.log().since("PROVARI_ACCEPTED", None, 0, i64::MAX).unwrap()[0].payload.clone();
+    let job = proof_positions::ProofPositions::new(Default::default(), None);
+    let metrics = JobMetrics::default();
+    let run = || job.run(&Ctx { host: &host, stop: &AtomicBool::new(false), metrics: &metrics }).unwrap();
+    let written = || host.log().of_kind(proof_positions::EVENT).len();
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 1));
+    let mut again = first.clone();
+    let mut blob = av2_model::BlobRef(0);
+    host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+    again["proof_blob"] = json!(blob.0);
+    assert_ne!(first["proof_blob"], again["proof_blob"]);
+    host.log().push(T0, "PROVARI_ACCEPTED", first);
+    host.log().push(T0, "PROVARI_ACCEPTED", again);
+    assert!(run().starts_with("1 proofs written"));
+    assert_eq!((run().as_str(), written()), ("0 proofs written", 2));
+}
+
 /// Of the positions the tree lacks, only the longest line to the mate is
 /// created.
 #[test]
