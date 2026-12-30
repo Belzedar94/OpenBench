@@ -1307,7 +1307,6 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     {line_strip(&e, ahead)}
                 </div>
-                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 <div class="pos-actions">
                     {request}
@@ -1335,6 +1334,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     <div class="fen-here" id="fen-here">{fen_box(&p.fen)}</div>
                 </div>
+                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 {own_row}
                 {receipt}
                 {(prove_here().is_some() || search_on_page().is_some()).then(|| {
