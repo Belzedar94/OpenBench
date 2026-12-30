@@ -5124,7 +5124,7 @@ main.pos-page {
 }
 .pos-page .cols { grid-template-columns: calc(var(--board) + var(--edge)) minmax(0, 1fr); gap: 28px; }
 .pos-page .cols > .board-col { width: auto; }
-.pos-page .name-row { position: relative; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 46px; }
+.pos-page .name-row { position: relative; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 46px; box-sizing: border-box; padding-block: 4px; }
 .pos-page .name-row h2 { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--ink-strong); font-size: 1.25rem; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .pos-page .name-row h2 a { color: inherit; }
 .pos-page .name-row h2 a:hover { color: var(--accent); text-decoration: none; }
