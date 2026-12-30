@@ -2896,6 +2896,15 @@ pub(crate) mod tests {
             assert_eq!(shown.pos.score, Some(545), "the eval stays");
             assert_eq!(version(true) != before, who == "jean");
         }
+        // bob's record: a note of theirs on a position that is solved.
+        let e = site(true).explorer(&start, &[]).unwrap();
+        let solved = e.rows.iter().find(|r| r.status == Status::Draw).unwrap().key.clone();
+        let of = |k: &str| site(true).page_version(PageKind::Explorer, Some(k));
+        let below_before = of(&below);
+        let op = MetaOp::Note { account: "bob".into(), key: solved, result: "DRAW".into(), sure: 1, tags: vec![], why: "".into() };
+        p.apply_frame(3, &[Meta::new(2, op).to_fact()]).unwrap();
+        p.commit().unwrap();
+        assert_ne!(of(&below), below_before, "a page with a note of bob's shows the new record");
         // Too many men for a note of its own; and the switch off.
         let (page, below) = (site(true).explorer(&start, &[]).unwrap().notes.unwrap(), site(true).takes_note(&below));
         assert!(!page.ask && page.rows.is_empty() && page.ending.is_empty() && !below);

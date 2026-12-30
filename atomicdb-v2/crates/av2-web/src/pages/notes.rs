@@ -174,7 +174,8 @@ pub fn levels(n: &NotesView) -> Option<impl IntoView + use<>> {
 }
 
 /// The notes of the position, below its moves.  `viewer`: the account, and
-/// whether it moderates.
+/// whether it moderates.  Its own note is deleted here once the position is
+/// solved and has no line under the board.
 pub fn list(n: &NotesView, key: &str, back: &str, viewer: Option<(&str, bool)>) -> Option<impl IntoView + use<>> {
     if n.rows.is_empty() {
         return None;
@@ -186,7 +187,7 @@ pub fn list(n: &NotesView, key: &str, back: &str, viewer: Option<(&str, bool)>) 
         .map(|r| {
             let mine = viewer.is_some_and(|v| v.0 == r.account);
             let who = if mine { "You".to_string() } else { r.account.clone() };
-            let gone = viewer.filter(|v| v.1 && !mine).map(|_| {
+            let gone = viewer.filter(|v| if mine { !n.ask } else { v.1 }).map(|_| {
                 view! {
                     <form method="post" action=format!("/atomicdb/note/{key}/")>
                         <input type="hidden" name="csrfmiddlewaretoken" value=""/>
@@ -262,6 +263,9 @@ mod tests {
         assert!(!h.contains(">Delete<"), "{h}");
         let h = html(list(&n, "ab", "/", Some(("Rookie", true))).unwrap().into_any());
         assert_eq!(h.matches(">Delete<").count(), 1, "a moderator, on the notes of others: {h}");
+        let solved = NotesView { ask: false, levels: None, ..n };
+        let h = html(list(&solved, "ab", "/", Some(("Rookie", false))).unwrap().into_any());
+        assert!(h.matches(">Delete<").count() == 1 && h.contains("name=\"account\" value=\"Rookie\""), "its own: {h}");
         assert!(list(&view(false), "ab", "/", None).is_none());
     }
 }

@@ -164,10 +164,13 @@ impl StoreSite {
         let Some(m) = self.meta.as_ref().filter(|_| self.notes.is_some()) else { return 0 };
         let mix = |h: u64, x: u64| (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let rows = m.notes(Some(key)).unwrap_or_default();
-        let h = rows.iter().fold(rows.len() as u64, |h, n| mix(h, n.updated as u64));
-        let id = self.reader.read(|v| Self::lookup(v, key));
-        let levels = id.and_then(|id| self.said()?.at.get(&id).copied());
-        levels.map_or(h, |l| l.iter().fold(h, |h, s| mix(h, 1 + *s as u64)))
+        let mut h = rows.iter().fold(rows.len() as u64, |h, n| mix(h, n.updated as u64));
+        let (Some(said), Some(id)) = (self.said(), self.reader.read(|v| Self::lookup(v, key))) else { return h };
+        // "right in 12 of 14" moves when a position elsewhere is solved.
+        for (all, right) in rows.iter().filter_map(|n| said.right.get(&n.account)) {
+            h = mix(h, u64::from(*all) << 32 | u64::from(*right));
+        }
+        said.at.get(&id).map_or(h, |l| l.iter().fold(h, |h, s| mix(h, 1 + *s as u64)))
     }
 
     /// The position takes notes: open, in the tree, with few men.
