@@ -4865,9 +4865,9 @@ html cg-board {
 .moves-ticks { position: absolute; inset: 0 auto 0 -2.6rem; width: 2.2rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .moves-ticks span { position: absolute; right: 0; transform: translateY(-50%); }
 .moves-plot path { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.moves-plot .mv { stroke: var(--ink-muted); stroke-width: 1.25; opacity: .55; }
+.moves-plot .mv { stroke: var(--ink-muted); stroke-width: 1.5; }
 .moves-plot .mv-start { stroke: var(--ink); stroke-width: 3; }
-.moves-plot.lit .mv { opacity: .3; }
+.moves-plot.lit .mv { opacity: .6; }
 .moves-plot .mv.on { stroke: var(--accent); stroke-width: 2.5; opacity: 1; }
 .moves-dot, .moves-tip { position: absolute; pointer-events: none; }
 .moves-dot { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border: 2px solid var(--accent); border-radius: 50%; background: var(--canvas); }
