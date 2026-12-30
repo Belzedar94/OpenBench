@@ -152,7 +152,14 @@ pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, use
         } else {
             let mine = |r: &Row| me.as_deref() == Some(&*r.user);
             rows.sort_by(|a, b| b.nodes.cmp(&a.nodes).then_with(|| a.user.cmp(&b.user)));
-            let bar = super::queue::share_bar(rows.iter().map(|r| (r.user.clone(), profile(&r.user), r.nodes, mine(r))).collect());
+            // Forty slivers say nothing: what is below 1 % is one piece.
+            let (big, small): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| r.nodes >= fleet / 100 || mine(r));
+            let (big, small) = if small.len() > 1 { (big, small) } else { (rows.iter().collect(), Vec::new()) };
+            let mut parts: Vec<_> = big.iter().map(|r| (r.user.clone(), profile(&r.user), r.nodes, mine(r))).collect();
+            if !small.is_empty() {
+                parts.push((format!("{} others", small.len()), String::new(), small.iter().map(|r| r.nodes).sum(), false));
+            }
+            let bar = super::queue::share_bar(parts);
             rows.sort_by_key(|r| std::cmp::Reverse(by.value(r)));
             let one = |i: usize| row(&rows, i, by, fleet, mine(&rows[i]));
             let more = (n > SHOWN).then(|| {
@@ -241,6 +248,24 @@ mod tests {
         );
         assert!(p.contains("<b>M25</b><span>Lesha Spam</span>") && p.contains(&format!("/atomicdb/explore/{}/", "ab".repeat(32))), "{p}");
         assert!(p.contains("counted since 31 December"));
+    }
+
+    /// What is below 1 % is one piece of the bar, but for the reader's own.
+    #[test]
+    fn small_accounts_share_a_piece_of_the_bar() {
+        let row = |(user, nodes): (&str, u64)| ContributorRow { user: user.into(), nodes, tasks: 1, machines: 0 };
+        let bar = |me: &str| {
+            let rows: Vec<_> = [("big", 9_000), ("amy", 30), ("bob", 20), ("cat", 10)].map(row).into();
+            let lb = Leaderboard { last_24h: rows.clone(), week: vec![], all_time: rows };
+            let user = User { id: 1, username: me.into(), is_staff: false, approver: false };
+            let body = render(lb, SolvedBoard::default(), "", "", Some(&user)).body.replace("<!>", "");
+            let from = body.find("class=\"queue-bar\"").unwrap();
+            body[from..from + body[from..].find("</div>").unwrap()].to_string()
+        };
+        let (all, own) = (bar("someone"), bar("bob"));
+        assert!(all.matches("<a ").count() == 2 && all.contains("title=\"3 others: 60 nodes, 0.7%\""), "{all}");
+        assert!(all.matches("href=").count() == 1, "the others have no page: {all}");
+        assert!(own.matches("<a ").count() == 3 && own.contains("2 others") && own.contains("/atomicdb/user/bob/"), "{own}");
     }
 
     #[test]

@@ -870,19 +870,24 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   border-radius: .45rem;
 }
 
+/* A name that does not fit goes to a second line, out of sight. */
 .queue-bar a {
+  display: flex;
   flex: 1 1 0;
+  flex-wrap: wrap;
+  justify-content: center;
   min-width: 3px;
+  height: 2.75rem;
   overflow: hidden;
   background: color-mix(in srgb, var(--ink-muted) 22%, var(--surface-1));
   color: var(--ink);
   font-size: .88rem;
   line-height: 2.75rem;
-  text-align: center;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.queue-bar a::before { content: ""; width: 1px; height: 100%; }
+.queue-bar a > span { padding: 0 .35rem; }
 .queue-bar a:nth-child(1) { background: color-mix(in srgb, var(--ink-muted) 52%, var(--surface-1)); color: var(--ink-strong); }
 .queue-bar a:nth-child(2) { background: color-mix(in srgb, var(--ink-muted) 42%, var(--surface-1)); }
 .queue-bar a:nth-child(3) { background: color-mix(in srgb, var(--ink-muted) 32%, var(--surface-1)); }
@@ -3885,12 +3890,12 @@ tr.fleet-quiet-row td {
 .lead-more[open] + .lead-own { display: none; }
 
 @media (max-width: 700px) {
-  .lead-row { grid-template-columns: 1.5rem minmax(0, 1fr) 4.2rem 5rem; gap: .5rem; padding: 0 .4rem; }
+  .lead-row { grid-template-columns: 1.5rem minmax(0, 1fr) 4.2rem 5rem; gap: .1rem .5rem; padding: .45rem .4rem; }
   .lead-row > :nth-child(4),
   .lead-row > :nth-child(5),
   .lead-head > :nth-child(7) { display: none; }
   .lead-row > :nth-child(2) { white-space: normal; }
-  .lead-row > :nth-child(7) { grid-column: 2 / -1; padding: 0 0 .6rem; font-size: .88rem; }
+  .lead-row > :nth-child(7) { grid-column: 2 / -1; padding: 0; font-size: .88rem; }
   .lead-next { display: block; margin: 0; }
 }
 

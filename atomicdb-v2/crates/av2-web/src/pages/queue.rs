@@ -87,7 +87,8 @@ fn hour_bar(rows: &[QueueRow], own: Option<&str>) -> AnyView {
 }
 
 /// Accounts with their nodes as one bar, in the order given: the name, its
-/// page, the nodes, and whether it is the reader's own.
+/// page (empty: none), the nodes, and whether it is the reader's own.  A name
+/// that does not fit is left out, not cut (atomicdb.css).
 pub fn share_bar(parts: Vec<(String, String, u64, bool)>) -> AnyView {
     let all: u64 = parts.iter().map(|p| p.2).sum();
     let parts = parts
@@ -96,8 +97,14 @@ pub fn share_bar(parts: Vec<(String, String, u64, bool)>) -> AnyView {
             let share = 100.0 * nodes as f64 / all.max(1) as f64;
             let title = format!("{name}: {} nodes, {share:.1}%", human(nodes));
             view! {
-                <a href=page class=own.then_some("own") style=format!("flex-grow:{share:.3}") title=title.clone() aria-label=title>
-                    {(share >= 7.0).then_some(name)}
+                <a
+                    href=(!page.is_empty()).then_some(page)
+                    class=own.then_some("own")
+                    style=format!("flex-grow:{share:.3}")
+                    title=title.clone()
+                    aria-label=title
+                >
+                    {(share >= 2.0).then(|| view! { <span>{name}</span> })}
                 </a>
             }
         })
