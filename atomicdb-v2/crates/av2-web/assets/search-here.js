@@ -46,7 +46,7 @@
       const pv = m[6].trim().split(/\s+/);
       const bound = /\b(?:lower|upper)bound\b/.test(m[5]);
       const value = white ? +m[4] : -m[4];
-      const entry = {move: pv[0], pv: pv, eval_cp: null, mate: null, raw: line.trim()};
+      const entry = {move: pv[0], pv: pv, eval_cp: null, mate: null, raw: line.trim().replace(/ hashfull \d+/, '$& hash ' + HASH + 'MB')};
       if (m[3] === 'cp') {
         entry.eval_cp = Math.max(-9500, Math.min(9500, value));
       } else {
