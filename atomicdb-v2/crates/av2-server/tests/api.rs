@@ -603,6 +603,33 @@ fn a_black_search_is_asked_for_a_quick_look() {
     }
 }
 
+/// `AV2_WORKER_PROVARI` (Max, 30-Dec-2026): only a worker that can run
+/// provari is asked to, and never when it is off.
+#[test]
+fn a_worker_with_provari_is_asked_for_a_proof() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    for (seconds, asked) in [(0, None), (10, Some(10))] {
+        let s = server_with(false, |st, _| st.prove_seconds = seconds);
+        let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+        let mut call = |door: &str, extra: &[(&str, &str)]| {
+            let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+            f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()
+        };
+        for (machine, prover, fen, wanted) in
+            [("m1", "", after("P7/1PPPPPPP/RNBQKBNR"), None), ("m2", "1", after("1P6/P1PPPPPP/RNBQKBNR"), asked)]
+        {
+            assert_eq!(call("request", &[("fen", &fen)])["status"], "queued");
+            let v = call(
+                "lease",
+                &[("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine), ("prover", prover)],
+            );
+            assert_eq!(v["tasks"][0]["prove"]["seconds"].as_i64(), wanted, "{v}");
+        }
+    }
+}
+
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
 /// lease, the same one when the submit is sent again; without the word the
 /// answer has no `tasks`.

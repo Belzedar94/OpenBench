@@ -32,9 +32,17 @@ use serde_json::{Value, json};
 
 /// The account of the operator's own proof files (`/admin/proof-file`).
 pub const OPERATOR: &str = "AtomicDB";
-/// `source` in the events of its proofs: they come by the ten thousand, and
-/// the page of everybody's uploads leaves them out.
+/// `source` in the events of its proofs and of those the workers make after a
+/// search: they come by the ten thousand, and the page of everybody's uploads
+/// leaves them out.
 pub const OPERATOR_SOURCE: &str = "operator";
+pub const WORKER_SOURCE: &str = "worker";
+
+/// The `source` of a proof sent by `account`; none for one that somebody
+/// uploaded.
+pub fn source_of(account: &str, worker: bool) -> Option<&'static str> {
+    if account == OPERATOR { Some(OPERATOR_SOURCE) } else { worker.then_some(WORKER_SOURCE) }
+}
 
 /// One accepted proof as the writer receives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +52,8 @@ pub struct ProvariProof<'a> {
     /// The `.pvr` bytes in the blob arena.
     pub blob: BlobRef,
     pub account: &'a str,
+    /// Made by a worker of the account after a search.
+    pub worker: bool,
 }
 
 /// What the proof did to the tree.
@@ -81,8 +91,8 @@ fn payload(key: String, p: &ProvariProof, extra: Vec<(&str, Value)>) -> Value {
     for (k, v) in provenance(p) {
         m.insert(k, v);
     }
-    if p.account == OPERATOR {
-        m.insert("source".into(), json!(OPERATOR_SOURCE));
+    if let Some(source) = source_of(p.account, p.worker) {
+        m.insert("source".into(), json!(source));
     }
     m.insert("won_positions".into(), json!(r.won_positions));
     m.insert("highest_counter".into(), r.highest_counter.map(Value::from).unwrap_or(Value::Null));

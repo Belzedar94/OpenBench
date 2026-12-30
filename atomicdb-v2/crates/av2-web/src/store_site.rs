@@ -2887,15 +2887,16 @@ pub(crate) mod tests {
         assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
         assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
-        // The operator's proofs come by the ten thousand: on its own page only.
+        // The operator's proofs and the workers' come by the ten thousand: on
+        // the account's own page only.
         let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
-        let add = "INSERT INTO db_event(ts, kind, key, source, payload) VALUES (7000, 'PROVARI_ACCEPTED', ?1, 'operator', ?2)";
-        for key in [&nf3, &root_key] {
-            c.execute(add, (key, ok("AtomicDB", "closed", 0, 9, 5).to_string())).unwrap();
+        let add = "INSERT INTO db_event(ts, kind, key, source, payload) VALUES (7000, 'PROVARI_ACCEPTED', ?1, ?2, ?3)";
+        for (key, source) in [(&nf3, "operator"), (&root_key, "worker")] {
+            c.execute(add, (key, source, ok("AtomicDB", "closed", 0, 9, 5).to_string())).unwrap();
         }
         assert_eq!((ts(None, "", 0, 9), ts(Some("AtomicDB"), "", 0, 9)), (vec![3_000, 2_000, 1_000], vec![7_000, 7_000]));
         assert!(meta.proof_uploads(None, "size", 0, 9).unwrap().iter().all(|(_, more)| more.is_empty()));
-        c.execute("DELETE FROM db_event WHERE source = 'operator'", []).unwrap();
+        c.execute("DELETE FROM db_event WHERE source IN ('operator', 'worker')", []).unwrap();
         drop(c);
         assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
         let page = crate::pages::feeds::proofs(all, None, "size", 1).body;

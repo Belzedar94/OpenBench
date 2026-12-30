@@ -267,13 +267,16 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
     let trusted =
         user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
     let limits = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
-    let from = Sender { account: &user.username, limits, ip: req.client_ip(), now: st.now() };
+    let worker = f.get("worker") == Some("1");
+    let from = Sender { account: &user.username, worker, limits, ip: req.client_ip(), now: st.now() };
     check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from, &fen, blob)
 }
 
 /// Who sends a proof, and when.
 struct Sender<'a> {
     account: &'a str,
+    /// One of the account's workers, after a search (`AV2_WORKER_PROVARI`).
+    worker: bool,
     limits: Limits,
     ip: String,
     now: i64,
@@ -292,9 +295,10 @@ fn check_and_apply(
         return Resp::error(400, "that FEN could not be read");
     };
     let now = from.now;
-    // The operator's proofs may come by the ten thousand, a fraction of a
-    // second each: an upload waits for its turn between them.
-    let mut waits = if from.account == OPERATOR { 0 } else { 50 };
+    // The operator's proofs and the workers' may come by the ten thousand, a
+    // fraction of a second each, and are sent again: an upload waits for its
+    // turn between them.
+    let mut waits = if from.worker || from.account == OPERATOR { 0 } else { 50 };
     let slot = loop {
         match door.admit(from.account, from.limits, now) {
             Ok(s) => break s,
@@ -310,6 +314,7 @@ fn check_and_apply(
     let input = DoorProof {
         now,
         account: from.account.to_string(),
+        worker: from.worker,
         ip: from.ip,
         new: new.clone(),
         moves,
@@ -382,7 +387,7 @@ pub fn admin_files(
     }
     let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
     let write = |i| svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")));
-    let from = Sender { account: OPERATOR, limits: OPERATOR_LIMITS, ip: String::new(), now };
+    let from = Sender { account: OPERATOR, worker: false, limits: OPERATOR_LIMITS, ip: String::new(), now };
     let r = check_and_apply(door, &write, from, &fen, &blob);
     let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
     if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
