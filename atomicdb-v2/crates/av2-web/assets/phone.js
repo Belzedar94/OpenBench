@@ -86,15 +86,19 @@
       box.append(a);
     };
     add(best.san, best.href);
-    const here = location.pathname.match(/\/explore\/([0-9a-f]{64})/);
-    if (!here) { return box; }
-    const play = new URLSearchParams(location.search).get('play') || '';
-    fetch('/atomicdb/mate-line/' + here[1] + '/?play=' + encodeURIComponent(play), {credentials: 'same-origin'})
+    // From the page and not from the address, which changes after this runs
+    // on a move in place (explore-nav.js).
+    const data = $('#atomicdb-playline');
+    if (!data || !best.href) { return box; }
+    const moves = (new URL(best.href, location.href).searchParams.get('play') || '').split(',').slice(0, -1);
+    fetch('/atomicdb/mate-line/' + JSON.parse(data.textContent).key + '/?play=' + encodeURIComponent(moves.join(',')), {credentials: 'same-origin'})
       .then(r => (r.ok ? r.json() : null))
       .then(function (d) {
         if (!d || !d.line.length || !box.isConnected) { return; }
         box.replaceChildren();
         d.line.forEach(s => add(s.num ? s.num + '\u00a0' + s.san : s.san, s.url));
+        // The rest is in the proof and not in the tree.
+        if (!/#$/.test(d.line[d.line.length - 1].san)) { box.append(el('span', '', '\u2026')); }
       })
       .catch(function () { /* the best move stays */ });
     return box;
