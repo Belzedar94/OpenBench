@@ -269,9 +269,16 @@ fn main() {
     let t0 = Instant::now();
     let hours = |k: &str, d: f64| Duration::from_secs_f64(a.f(k, d) * 3600.0);
     let (life, every, hour) = (hours("hours", 24.0), hours("check-hours", 6.0), hours("report-hours", 1.0));
-    // Room for 2^30 positions (the tree has 0.7 of that); the file is sparse.
+    // Room for the tree and half as much again (the file is sparse).  It had
+    // 2^30 positions, two weeks from full on 30-Dec-2026.  A page keeps the
+    // room of the file it opened: start this before the site when it grows.
+    let room = {
+        let maps = Maps::open_read_only(&graph).unwrap_or_else(|e| die(&e.to_string()));
+        let n = View::new(&maps).len();
+        (n + n / 2).max(1 << 31)
+    };
     let percent = a.n("old-counts", 100) as i32;
-    let create = |p: &Path| Shown::create(p, 1 << 30).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
+    let create = |p: &Path| Shown::create(p, room).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
     // With another rule than the file's, a new one: the readers keep the old
     // evals, all of one rule, until every new one is there.
     let place = a.get("values").map(PathBuf::from);

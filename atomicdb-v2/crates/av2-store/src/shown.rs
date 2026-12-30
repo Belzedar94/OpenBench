@@ -246,6 +246,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_grows_and_keeps_its_evals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shown");
+        let e = |eval| Some(Entry { eval, mv: Move(7), plies: 1 });
+        let w = Shown::create(&path, 100).unwrap();
+        w.put(99, e(5));
+        w.stamp(12, 34);
+        w.complete();
+        drop(w);
+        // As at a start: with more room, and later with less.
+        for room in [1_000, 10] {
+            let w = Shown::create(&path, room).unwrap();
+            assert_eq!((w.capacity(), w.get(99), w.stamped(), w.is_complete()), (1_000, e(5), (12, 34), true));
+            w.put(900, e(6));
+        }
+        let r = Shown::open(&path).unwrap();
+        assert_eq!((r.get(99), r.get(900), r.get(901), r.get(1_000)), (e(5), e(6), None, None));
+    }
+
+    #[test]
     fn a_reader_goes_on_with_the_file_that_took_its_place() {
         let dir = tempfile::tempdir().unwrap();
         let (one, two) = (dir.path().join("one"), dir.path().join("two"));
