@@ -23,6 +23,7 @@
   let engine = null;                // {worker, stop, asked, last, channel}
   let run = null;                   // the search, and how it ended
   let ticking = null;
+  let asking = null;                // {key, kind}: a click that waits for a yes to the download
 
   // ------------------------------------------------------------ the worker
 
@@ -87,9 +88,27 @@
 
   // ------------------------------------------------------------ the search
 
+  // The first click on this computer says how much it downloads and asks
+  // (Max, 30-Dec-2026); later the files are in the browser's cache.
+  const KNOWN = {prove: 'atomicdb-provari-here', search: 'atomicdb-engine-here'};
+  function known(kind, base) {
+    try { return localStorage.getItem(KNOWN[kind]) === base; } catch (error) { return false; }
+  }
+
+  function press(kind, b) {
+    if (known(kind, kind === 'search' ? b.dataset.engine : b.dataset.base)) { begun(kind, b); return; }
+    asking = {key: b.dataset.key, kind: kind};
+    draw();
+  }
+
+  function begun(kind, b) {
+    asking = null;
+    if (kind === 'search') { search(b); } else { start(b); }
+  }
+
   async function search(b) {
     const r = run = {
-      kind: 'search', key: b.dataset.key, fen: b.dataset.fen, depth: b.dataset.search,
+      kind: 'search', base: b.dataset.engine, key: b.dataset.key, fen: b.dataset.fen, depth: b.dataset.search,
       url: location.pathname + location.search,
       phase: 'load', share: 0, nodes: 0, budget: 0, ms: 0, since: performance.now(), stopped: false};
     if (engine) { shut(engine, 'closed'); }
@@ -109,13 +128,13 @@
   async function start(b) {
     if (window.atomicdbSearchHere) { window.atomicdbSearchHere.close(); }
     const r = run = {
-      key: b.dataset.key, fen: b.dataset.fen, white: b.dataset.attacker !== 'black',
+      kind: 'prove', base: b.dataset.base, key: b.dataset.key, fen: b.dataset.fen, white: b.dataset.attacker !== 'black',
       signed: b.dataset.signed === '1', url: location.pathname + location.search,
       phase: 'load', share: 0, nodes: 0, ms: 0, since: performance.now(), stopped: false};
     if (!ticking) { ticking = setInterval(tick, 1000); }
     draw();
     try {
-      const e = await loaded(b.dataset.base, r);
+      const e = await loaded(r.base, r);
       if (run !== r) { return; }
       Atomics.store(e.stop, 0, 0);
       r.phase = 'run';
@@ -261,10 +280,10 @@
     const side = x => x.white ? 'White' : 'Black';
     const out = [];
     const again = b.dataset.base ? [text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
-      + ' wins, on this computer, with half of its cores', () => start(b))] : [];
+      + ' wins, on this computer, with half of its cores', () => press('prove', b))] : [];
     if (b.dataset.search && window.atomicdbSearchHere) {
       again.push(() => button('Search here', 'the engine searches this position for ' + b.dataset.search
-        + ' nodes on this computer, with half of its cores, and the site keeps the result', () => search(b)));
+        + ' nodes on this computer, with half of its cores, and the site keeps the result', () => press('search', b)));
     }
     const go = text => again.map(one => one(text));
     // The position the line is about, when it is not the one on the page.
@@ -274,10 +293,16 @@
       a.href = r.url;
       out.push(a);
     };
-    if (!r) {
-      const mb = [b.dataset.mb, b.dataset.search && b.dataset.emb].filter(Boolean).join(' / ');
+    if (r && r.phase === 'run' && !r.kept) {
+      r.kept = true;
+      try { localStorage.setItem(KNOWN[r.kind], r.base); } catch (error) { /* asks again */ }
+    }
+    if (!busy && open && asking && asking.key === b.dataset.key) {
+      const kind = asking.kind;
+      out.push(el('span', 'Downloads ' + (kind === 'search' ? b.dataset.emb : b.dataset.mb) + ' MB, only once'),
+        button('Start', '', () => begun(kind, b)), button('Cancel', '', () => { asking = null; draw(); }));
+    } else if (!r) {
       out.push(el('span', 'On this computer'), ...go('Prove here'));
-      if (!engine) { out.push(el('span', 'first time: ' + mb + ' MB', 'dim')); }
     } else if (r.phase === 'load') {
       out.push(el('span', r.kind === 'search' ? 'Loading the engine' : 'Loading provari'),
         el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
