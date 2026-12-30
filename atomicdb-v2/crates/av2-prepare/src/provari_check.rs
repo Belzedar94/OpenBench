@@ -245,13 +245,18 @@ impl Checker {
     /// Check `blob` as a proof of a win from `fen` (the position's FEN; the
     /// proof's root must be the same position, counters aside).
     pub fn check(&self, blob: &[u8], fen: &str) -> Verdict {
-        match self.check_inner(blob, fen) {
+        self.check_within(blob, fen, self.limits.wall)
+    }
+
+    /// [`Checker::check`] with another wall clock than its own.
+    pub fn check_within(&self, blob: &[u8], fen: &str, wall: Duration) -> Verdict {
+        match self.check_inner(blob, fen, wall) {
             Ok(r) => Verdict::Accepted(r),
             Err(reason) => Verdict::Rejected(reason),
         }
     }
 
-    fn check_inner(&self, blob: &[u8], fen: &str) -> Result<Report, String> {
+    fn check_inner(&self, blob: &[u8], fen: &str, wall: Duration) -> Result<Report, String> {
         if blob.is_empty() {
             return Err("the proof file is empty".into());
         }
@@ -280,7 +285,7 @@ impl Checker {
             return Err(format!("the proof's root ({}) is not this position", h.root));
         }
         let started = Instant::now();
-        let line = self.run(blob, h.tablebases > 0)?;
+        let line = self.run(blob, h.tablebases > 0, wall)?;
         let seconds = started.elapsed().as_secs_f64();
         let error = line.get("error").and_then(Value::as_str).unwrap_or("").to_string();
         match line.get("valid") {
@@ -318,7 +323,7 @@ impl Checker {
     }
 
     /// One `provari check` run: its JSON verdict line.
-    fn run(&self, blob: &[u8], tables: bool) -> Result<Value, String> {
+    fn run(&self, blob: &[u8], tables: bool, wall: Duration) -> Result<Value, String> {
         self.verify_binary()?;
         #[cfg(unix)]
         if unsafe { libc::geteuid() } == 0 {
@@ -361,14 +366,14 @@ impl Checker {
                 return Err(format!("cannot cap provari's memory: {e}"));
             }
         };
-        let deadline = Instant::now() + self.limits.wall;
+        let deadline = Instant::now() + wall;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
                 Ok(None) if Instant::now() >= deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("provari did not finish within {} s", self.limits.wall.as_secs_f64()));
+                    return Err(format!("provari did not finish within {} s", wall.as_secs_f64()));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) => {

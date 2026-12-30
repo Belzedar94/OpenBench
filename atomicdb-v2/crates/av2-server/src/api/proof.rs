@@ -49,6 +49,9 @@ pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
 /// The operator's files ([`admin_files`]) come one after the other, at the
 /// pace of whoever sends them.
 const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
+/// How long the check of one of them may take: nginx does not wait for it.
+/// MoKy1978's proof of 42 million positions takes 500 s (30-Dec-2026).
+const OPERATOR_WALL: Duration = Duration::from_secs(1_800);
 /// What a check costs at least: the upload has a price beyond its check (the
 /// writer's part, the stored file), and this caps the number of uploads.
 const MIN_COST_MS: u64 = 1_000;
@@ -307,7 +310,8 @@ fn check_and_apply(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let verdict = door.checker.check(blob, &new.fen);
+    let wall = if from.account == OPERATOR { OPERATOR_WALL } else { door.checker.limits.wall };
+    let verdict = door.checker.check_within(blob, &new.fen, wall);
     drop(slot);
     let key = new.key.to_hex();
     let accepted = matches!(verdict, Verdict::Accepted(_));

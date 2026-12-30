@@ -133,6 +133,8 @@ fn the_wall_clock_is_enforced() {
     let e = rejected(c.check(&fixture("jean-m84.pvr"), M84_FEN));
     assert!(e.contains("did not finish within 0.5 s"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    // Another one for a single check, as the operator's files have it.
+    accepted(c.check_within(&fixture("jean-m84.pvr"), M84_FEN, Duration::from_secs(120)));
 }
 
 #[test]
