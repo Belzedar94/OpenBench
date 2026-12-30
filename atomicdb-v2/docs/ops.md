@@ -493,6 +493,10 @@ that; commit dfd6781f is the last one with them.
 A release goes back to the one before it: the `rollback.sh` that `install.sh`
 writes next to its backup (section 4). There is no way back to v1 (section 8).
 
+Going back to a release from before 31-Dec-2026: `systemctl stop`, then
+`start`, not `restart`. Those releases cannot take over the port that systemd
+holds over a restart (section 3.2) and would not start.
+
 ## 11. Measured on the box
 
 ### 11.2 Preparers on Linux
