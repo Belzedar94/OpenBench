@@ -116,7 +116,9 @@
 //! of every search finished since, the same way) and `max` (the last id of
 //! that moment).  Standard input: ids searched since; a line for the position
 //! up to `--up` moves before each, open at that moment.  With `--solved`: a
-//! position of White that was solved since, with two moves or more to choose from.
+//! position of White that was solved since, with two moves or more to choose from;
+//! with `--two` one that is open now.  `ids` are the ids of the rows, to put two
+//! readings of the same tree together.
 //!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
@@ -532,18 +534,20 @@ fn as_of(v: &View<'_>, s: &Since, root: PosId, cap: usize) -> Option<serde_json:
         let last = c.black_to_move().then(|| last_line(v, id)).flatten();
         out.push(json!([u8::from(c.black_to_move()), state, c.eval(), pieces, visits, s.searches(id), missing, last, moves]));
     }
-    Some(json!({"id": root.0, "fen": v.fen(root), "nodes": out}))
+    let all: Vec<u64> = ids.iter().map(|x| x.0).collect();
+    Some(json!({"id": root.0, "fen": v.fen(root), "nodes": out, "ids": all}))
 }
 
 /// `--as-of`: see the top of the file.
 fn then(v: &View<'_>, a: &Args) {
     let s = Since::read(&a.path("as-of"));
     let (want, cap, up) = (a.n("want", 1_000), a.n("cap", 12_000) as usize, a.n("up", 8));
-    // Only White's positions that were solved since, with two or more moves searched then: which move was the one?
-    let solved = a.get("solved").is_some();
+    // Only White's positions with two or more moves to choose from: those that were solved since, or with `--two` those that are open now.
+    let two = a.get("two").is_some();
+    let solved = two || a.get("solved").is_some();
     let fits = |id: PosId| {
         let c = v.core(id);
-        if c.black_to_move() || c.status() != Status::WhiteWin || !s.solved(v, id) {
+        if c.black_to_move() || if two { !c.is_open() } else { c.status() != Status::WhiteWin || !s.solved(v, id) } {
             return false;
         }
         let mut kids = Vec::new();
