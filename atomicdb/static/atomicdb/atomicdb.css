@@ -1028,7 +1028,8 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
 .browserwork p { flex: 1 0 100%; margin: 0; }
 .browserwork b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .bw-side { display: flex; flex-wrap: wrap; flex: 1 1 14rem; align-items: center; gap: .9rem .8rem; }
-.bw-side .reqbtn.bw-start { justify-content: center; min-width: min(100%, 15rem); min-height: 3.6rem; padding: .8rem 2.2rem; font-size: 1.3rem; text-align: center; text-decoration: none; }
+.bw-side .reqbtn.main.bw-start { justify-content: center; min-width: min(100%, 15rem); min-height: 3.6rem; padding: .8rem 2.2rem; font-size: 1.3rem; text-align: center; text-decoration: none; background: var(--accent); color: var(--accent-contrast); }
+.bw-side .reqbtn.main.bw-start:hover { background: var(--accent-hover); color: var(--accent-contrast); }
 .bw-sum a { display: inline-block; margin-top: .4rem; }
 .worker-other { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: .85rem; cursor: pointer; }
 .worker-other:hover { text-decoration: underline; }
