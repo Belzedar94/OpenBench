@@ -402,6 +402,17 @@ pub fn progress_row(bucket: Ms, captured_at: Ms, counts: &Counts, full: bool, o:
     row
 }
 
+/// The frontier statistics of a stored progress row, `None` when it has none.
+pub fn frontier_of(row: &Value) -> Option<frontier::DnStats> {
+    let n = |k: &str| row.get(k).and_then(Value::as_u64);
+    Some(frontier::DnStats {
+        and_nodes: n("frontier_and_nodes").filter(|&n| n > 0)?,
+        dn_median: n("frontier_dn_median")?,
+        thin: n("frontier_dn_thin")?,
+        saturated: n("frontier_saturated")?,
+    })
+}
+
 /// `roots.walk_main_line()` as the `main_line` op's row.
 pub fn main_line_row(bucket: Ms, captured_at: Ms, m: &av2_view::roots::MainLine) -> Row {
     let mut row = Row::new();
@@ -597,12 +608,25 @@ impl Measurer {
     }
 
     /// Everything of the row but the positions, observed at `now`.
-    pub fn other_values(&self, now: Ms) -> Result<Other, String> {
+    ///
+    /// The frontier statistics are measured with the full breakdown, once a
+    /// day, and the hours between repeat them: they read 10 of the 16 million
+    /// open rows, 200 MB/s for ten minutes of every hour, with slow pages all
+    /// that time (30-Dec-2026), for a line behind "More numbers".
+    pub fn other_values(&self, now: Ms, full: bool) -> Result<Other, String> {
+        let last = if full { None } else { self.meta.progress_latest().map_err(err)?.as_ref().and_then(frontier_of) };
+        let proof = match last {
+            Some(f) => {
+                let (root_pn, root_dn) = self.reader.read(|v| self.proofs.read().unwrap_or_else(|e| e.into_inner()).headline_numbers(v));
+                ProofHeadline { root_pn, root_dn, frontier: Some(f) }
+            }
+            None => proof_headline(&self.reader, &self.proofs),
+        };
         Ok(Other {
             tasks: self.meta.task_totals().map_err(err)?,
             rejections: self.meta.event_count("TB_REJECTED").map_err(err)?,
             workers: self.meta.worker_metrics(now).map_err(err)?,
-            proof: proof_headline(&self.reader, &self.proofs),
+            proof,
             closures: self.meta.closures_by_source().map_err(err)?,
             human_close: self.meta.human_close_latency(now).map_err(err)?,
         })
@@ -611,7 +635,7 @@ impl Measurer {
     /// `_snapshot_values(observed_at, full=full)` with the row's bucket.
     pub fn measure_progress(&self, now: Ms, full: bool) -> Result<Row, String> {
         let counts = count_positions(&self.reader, full);
-        let other = self.other_values(now)?;
+        let other = self.other_values(now, full)?;
         Ok(progress_row(utc_hour(now), (self.clock)(), &counts, full, &other))
     }
 
