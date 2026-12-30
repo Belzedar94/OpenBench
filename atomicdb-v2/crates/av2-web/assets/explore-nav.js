@@ -113,6 +113,8 @@
     if (window.atomicdbConquest) { window.atomicdbConquest(); }
     if (window.atomicdbProveHere) { window.atomicdbProveHere(); }
     if (window.atomicdbNotes) { window.atomicdbNotes(); }
+    // Last: the app takes the page as the others left it.
+    if (window.atomicdbPhone) { window.atomicdbPhone(); }
     loadBest();
     return true;
   }

@@ -163,6 +163,16 @@ const PREPAINT: &str = r##"<script>
   document.getElementById("atomicdb-theme-color").content =
     theme === "light" ? "#f4f3f1" : "#0e0f11";
   try {
+    // Opened from a phone's home screen, or with /atomicdb/app/ (phone.js).
+    if ((((window.navigator.standalone === true ||
+           window.matchMedia("(display-mode: standalone)").matches) &&
+          document.querySelector("link[rel=manifest]")) ||
+         window.localStorage.getItem("atomicdb-app") === "1") &&
+        window.matchMedia("(max-width: 820px)").matches) {
+      root.classList.add("phone-app");
+    }
+  } catch (_error) {}
+  try {
     if (window.localStorage.getItem("atomicdb-look") === "classic") {
       root.dataset.look = "classic";
     }
@@ -981,6 +991,43 @@ pub fn identity_zone(id: &Identity) -> String {
     s
 }
 
+/// Who gets the site as an app on a phone (Max and jean_heibig, 30-Dec-2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneApp {
+    Off,
+    /// `AV2_PHONE_APP=try`: who opens its link, `/atomicdb/app/`, until it has
+    /// its icon.
+    Link,
+    /// `AV2_PHONE_APP=1`: every page offers it to a phone.
+    Everybody,
+}
+
+pub fn phone_app() -> PhoneApp {
+    static WHO: std::sync::OnceLock<PhoneApp> = std::sync::OnceLock::new();
+    *WHO.get_or_init(|| phone_app_of(&std::env::var("AV2_PHONE_APP").unwrap_or_default()))
+}
+
+fn phone_app_of(v: &str) -> PhoneApp {
+    match v.trim() {
+        "1" => PhoneApp::Everybody,
+        "try" => PhoneApp::Link,
+        _ => PhoneApp::Off,
+    }
+}
+
+/// What a phone reads before it adds the site to the home screen.  Safari has
+/// its own words for it.
+pub(super) fn app_links(v: &str) -> String {
+    [
+        format!("<link rel=\"manifest\" href=\"/static/atomicdb/app.webmanifest{v}\">\n"),
+        format!("<link rel=\"apple-touch-icon\" href=\"/static/atomicdb/app-180.png{v}\">\n"),
+        "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-title\" content=\"AtomicDB\">\n".into(),
+        "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black\">\n".into(),
+    ]
+    .concat()
+}
+
 /// Render the document around `main_html` (the content of `<main>`).
 pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str) -> Rendered {
     let v = assets.v();
@@ -995,6 +1042,9 @@ pub fn document(meta: &Meta, assets: &Assets, main_class: &str, main_html: &str)
         head.push_str(&format!("<link rel=\"canonical\" href=\"{}{}\">\n", esc(&assets.origin), esc(c)));
     }
     head.push_str(&format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/atomicdb/favicon.svg{v}\">\n"));
+    if phone_app() == PhoneApp::Everybody {
+        head.push_str(&app_links(&v));
+    }
     head.push_str(PREPAINT);
     head.push('\n');
     head.push_str(&format!(
@@ -1043,6 +1093,24 @@ mod tests {
     #[test]
     fn escapes() {
         assert_eq!(esc(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#x27;");
+    }
+
+    /// The app's files are there, and the manifest names them.
+    #[test]
+    fn the_phone_app_has_its_files() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../atomicdb/static/atomicdb/");
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}app.webmanifest")).unwrap()).unwrap();
+        assert_eq!(m["display"], "standalone");
+        assert_eq!(m["start_url"], "/atomicdb/app/");
+        assert_eq!([phone_app_of("1"), phone_app_of("try"), phone_app_of("")], [PhoneApp::Everybody, PhoneApp::Link, PhoneApp::Off]);
+        for i in m["icons"].as_array().unwrap() {
+            let name = i["src"].as_str().unwrap().strip_prefix("/static/atomicdb/").unwrap();
+            assert!(std::path::Path::new(&format!("{dir}{name}")).exists(), "{name}");
+        }
+        let links = app_links("?v=1");
+        assert!(links.contains("/static/atomicdb/app.webmanifest?v=1") && links.contains("/static/atomicdb/app-180.png?v=1"));
+        assert!(std::path::Path::new(&format!("{dir}app-180.png")).exists());
+        assert!(PREPAINT.contains("display-mode: standalone") && PREPAINT.contains("phone-app"));
     }
 
     #[test]
