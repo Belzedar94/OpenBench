@@ -289,6 +289,9 @@ pub struct ApiState {
     /// Nodes of the quick look at every reply a search with Black to move
     /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
     pub look_nodes: u32,
+    /// The most small searches a worker that can hold them gets at once
+    /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
+    pub lease_batch: usize,
 }
 
 /// Which open positions are searched with a line for every legal move, so
@@ -368,6 +371,7 @@ impl ApiState {
             provari: None,
             all_lines: AllLines::default(),
             look_nodes: 0,
+            lease_batch: 1,
         }
     }
 

@@ -226,6 +226,7 @@ fn main() {
                     token: token.clone(),
                     max_budget: None,
                     tb: true,
+                    batch: 0,
                 };
                 let input = Input::Lease(r);
                 let t = Instant::now();
