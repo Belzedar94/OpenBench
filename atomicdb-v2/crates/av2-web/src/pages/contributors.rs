@@ -67,11 +67,6 @@ fn profile(user: &str) -> String {
     format!("/atomicdb/user/{}/", query_value(user))
 }
 
-fn share_text(nodes: u64, fleet: u64) -> String {
-    let share = if fleet > 0 { 100.0 * nodes as f64 / fleet as f64 } else { 0.0 };
-    if nodes > 0 && share < 0.05 { "<0.1%".into() } else { format!("{share:.1}%") }
-}
-
 /// What row `i` still needs for the place above it.
 fn missing(rows: &[Row], i: usize, by: By) -> Option<String> {
     let above = by.value(rows.get(i.checked_sub(1)?)?);
@@ -85,7 +80,7 @@ fn missing(rows: &[Row], i: usize, by: By) -> Option<String> {
     (left > 0).then(|| format!("{} {what} to #{i}", human(left)))
 }
 
-fn row(rows: &[Row], i: usize, by: By, fleet: u64, mine: bool) -> AnyView {
+fn row(rows: &[Row], i: usize, by: By, mine: bool) -> AnyView {
     let r = &rows[i];
     let next = mine.then(|| missing(rows, i, by)).flatten().map(|t| view! { <span class="lead-next">{t}</span> });
     let best = match &r.solved.best {
@@ -100,7 +95,6 @@ fn row(rows: &[Row], i: usize, by: By, fleet: u64, mine: bool) -> AnyView {
             <span>{i + 1}</span>
             <span><a class="lead-name" href=profile(&r.user)>{r.user.clone()}</a>{next}</span>
             <span>{human(r.nodes)}</span>
-            <span>{share_text(r.nodes, fleet)}</span>
             <span>{thousands(r.searches)}</span>
             <span class="lead-solved">{human(r.solved.n)}</span>
             {best}
@@ -119,7 +113,6 @@ fn head(since: &str, by: By) -> impl IntoView + use<> {
             <span>"#"</span>
             <span>"Contributor"</span>
             {col(By::Nodes, "Nodes", "Engine nodes that the workers of the account searched")}
-            <span>"Share"</span>
             {col(By::Searches, "Searches", "Searches that the workers of the account finished")}
             {col(By::Solved, "Solved", "Positions that these searches closed: the whole line to a mate counts")}
             {col(By::Mate, "Longest mate", "The longest mate among the solved positions")}
@@ -161,7 +154,7 @@ pub fn render(lb: Leaderboard, solved: SolvedBoard, since: &str, sort: &str, use
             }
             let bar = super::queue::share_bar(parts);
             rows.sort_by_key(|r| std::cmp::Reverse(by.value(r)));
-            let one = |i: usize| row(&rows, i, by, fleet, mine(&rows[i]));
+            let one = |i: usize| row(&rows, i, by, mine(&rows[i]));
             let more = (n > SHOWN).then(|| {
                 view! { <details class="lead-more"><summary>{format!("Show {} more", n - SHOWN)}</summary>{(SHOWN..n).map(one).collect_view()}</details> }
             });
@@ -266,10 +259,5 @@ mod tests {
         assert!(all.matches("<a ").count() == 2 && all.contains("title=\"3 others: 60 nodes, 0.7%\""), "{all}");
         assert!(all.matches("href=").count() == 1, "the others have no page: {all}");
         assert!(own.matches("<a ").count() == 3 && own.contains("2 others") && own.contains("/atomicdb/user/bob/"), "{own}");
-    }
-
-    #[test]
-    fn small_shares_are_not_zero() {
-        assert_eq!([share_text(0, 9), share_text(1, 10_000), share_text(1, 3)], ["0.0%", "<0.1%", "33.3%"]);
     }
 }
