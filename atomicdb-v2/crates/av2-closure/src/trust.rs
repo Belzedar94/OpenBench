@@ -73,6 +73,15 @@ impl TrustSet {
         self.staff.contains(username) || self.tb_trusted.contains(username)
     }
 
+    /// May this account submit analysis from an engine the reference-engine
+    /// gate does not know?  Staff and listed `TrustedAccount`s only.  Unlike
+    /// [`TrustSet::account_trusted`] this ignores the closure trust gate:
+    /// with that gate off every account may close, but a custom engine still
+    /// needs an account somebody vouched for.
+    pub fn custom_engine_trusted(&self, username: &str) -> bool {
+        !username.is_empty() && (self.staff.contains(username) || self.accounts.contains(username))
+    }
+
     pub fn apply(&mut self, change: &TrustChange) {
         match change {
             TrustChange::Add { username } => {
@@ -144,5 +153,18 @@ mod tests {
         assert!(t.trusted_submitter("solver"));
         t.apply(&TrustChange::TbTrusted { usernames: vec![" a ".into(), String::new()] });
         assert!(t.trusted_submitter("a") && !t.trusted_submitter("belzedar"));
+    }
+
+    /// A custom engine needs a listed or staff account, whatever the closure gate says.
+    #[test]
+    fn custom_engines_need_a_vouched_account() {
+        let mut t = TrustSet { gate: false, ..TrustSet::default() };
+        assert!(t.account_trusted("stranger") && !t.custom_engine_trusted("stranger"));
+        t.apply(&TrustChange::Add { username: "jean_heibig".into() });
+        t.apply(&TrustChange::Staff { username: "admin".into(), staff: true });
+        assert!(t.custom_engine_trusted("jean_heibig") && t.custom_engine_trusted("admin"));
+        assert!(!t.custom_engine_trusted("Jean_heibig") && !t.custom_engine_trusted(""));
+        t.apply(&TrustChange::Remove { username: "jean_heibig".into() });
+        assert!(!t.custom_engine_trusted("jean_heibig"));
     }
 }
