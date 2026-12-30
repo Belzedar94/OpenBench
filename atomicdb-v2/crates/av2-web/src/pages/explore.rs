@@ -1231,7 +1231,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
     let unexplored = e.request.unexplored_count + if viewer.is_some() { offtree.len() as u32 } else { 0 };
     let offer = request_offer(&p, unexplored, viewer.is_some());
     let proof_row = viewer.is_some() && !terminal;
-    let prove = prove_here().filter(|_| provable(&p));
+    let prove = prove_here().and_then(|_| prove_place(&p));
     let props = (offer != RequestOffer::Nothing).then(|| {
         RequestProps {
             key: p.key.clone(),
@@ -1254,7 +1254,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             // every Black reply, so it is offered with Black to move.
             add_missing: if white || !open || viewer.is_none() { 0 } else { offtree.len() },
             // The row holds one more button at most.
-            add_in_menu: prove.is_some(),
+            add_in_menu: prove == Some(ProvePlace::Row),
             sweep: open && viewer.is_some() && line_sweeps(),
             all: if open && viewer.is_some() { main_pick(white, &e.rows, offtree.len()) } else { None },
         }
@@ -1310,6 +1310,9 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
         {proof_row.then(|| crate::islands::request::proof_box(&p.fen))}
         {open.then(|| view! {
             <button type="button" class="pos-tab" id="play-random" title="Step forward along a random stored move at each position, among those within 30cp of the best">"Random line"</button>
+        })}
+        {(prove == Some(ProvePlace::Menu)).then(|| view! {
+            <button type="button" class="pos-tab" id="provebtn" hidden=true>"Prove here"</button>
         })}
         {search.map(|(_, depth)| view! {
             <button type="button" class="pos-tab" id="searchhere" hidden=true title="The engine searches this position in this tab with half of the cores, and the site keeps the result">{format!("Search {depth} on this computer")}</button>
@@ -1371,7 +1374,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 <div class="pos-actions" style=rooms>
                     {request}
-                    {prove.map(|_| view! {
+                    {(prove == Some(ProvePlace::Row)).then(|| view! {
                         <button type="button" class="reqbtn" id="provebtn" hidden=true>"Prove here"</button>
                     })}
                     {improve}
@@ -1535,10 +1538,23 @@ fn browser_line(
     }
 }
 
-/// "Prove here" stands on every open position, whatever its eval: someone who
-/// lets provari run for long enough may prove it (jean_heibig, 30-Dec-2026).
-fn provable(p: &PositionView) -> bool {
-    p.status == Status::Unknown
+/// Where "Prove here" stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProvePlace {
+    Row,
+    Menu,
+}
+
+/// Every open position has "Prove here": who lets provari run for long enough
+/// may prove any of them (jean_heibig, 30-Dec-2026).  It is a button of the
+/// row where a win is close and stands in the menu elsewhere (Max, the same
+/// day): a mate or a table win is shown, or it is a pawn ending with 5 pawns
+/// or more for one side, where provari proved 84 of 100 in 5 seconds.
+fn prove_place(p: &PositionView) -> Option<ProvePlace> {
+    let pawns_only = p.fen.split(' ').next().unwrap_or("").chars().all(|c| !c.is_ascii_alphabetic() || matches!(c, 'k' | 'K' | 'p' | 'P'));
+    let least = if pawns_only { 500 } else { TB_LOW };
+    let close = p.score.is_some_and(|s| s.abs() >= least);
+    (p.status == Status::Unknown).then_some(if close { ProvePlace::Row } else { ProvePlace::Menu })
 }
 
 /// Line sweeps are on: the server's own switch (`AV2_LINE_SWEEP=1`,
@@ -2072,14 +2088,20 @@ mod lost_to_move_tests {
         assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
     }
 
-    /// jean_heibig, 30-Dec-2026: "prove here should stay on all positions".
+    /// jean_heibig, 30-Dec-2026: "prove here should stay on all positions";
+    /// Max: "a button when a win is close, in the ... menu everywhere else".
     #[test]
     fn prove_here_on_every_open_position() {
-        let at = |score: Option<i32>, status| PositionView { score, status, ..Default::default() };
-        for score in [None, Some(0), Some(1_082), Some(-9_400)] {
-            assert!(provable(&at(score, Status::Unknown)), "{score:?}");
-        }
-        assert!(!provable(&at(Some(9_988), Status::WhiteWin)));
+        let at = |fen: &str, score: Option<i32>| PositionView { fen: fen.into(), score, ..Default::default() };
+        let (row, menu) = (Some(ProvePlace::Row), Some(ProvePlace::Menu));
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!([prove_place(&at(start, Some(1_082))), prove_place(&at(start, None))], [menu, menu]);
+        assert_eq!(prove_place(&at(start, Some(9_000))), menu, "a high eval is not a win yet");
+        assert_eq!([prove_place(&at(start, Some(9_988))), prove_place(&at(start, Some(-9_400)))], [row, row], "a mate, or a table win");
+        let pawns = "8/6P1/8/p7/P4P2/1Pk4p/8/5K2 b - - 0 1";
+        assert_eq!([prove_place(&at(pawns, Some(-520))), prove_place(&at(pawns, Some(-480)))], [row, menu]);
+        let solved = PositionView { status: Status::WhiteWin, ..at(pawns, Some(-520)) };
+        assert_eq!(prove_place(&solved), None);
     }
 
     #[test]
