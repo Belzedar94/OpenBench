@@ -158,6 +158,11 @@ pub const C_CLAIM_TAIL: usize = 112;
 /// The claim mode (D4): 0 = v1 (the claim is the child's `eval_cp`), 1 =
 /// claims on edges.  `GraphRead::claims_on_edges` reads it.
 pub const C_CLAIM_MODE: usize = 120;
+/// How many positions opened less how many closed, in every batch since the
+/// field exists (30-Dec-2026; wrapping).  Only the difference between two
+/// readings means something: the field starts at zero in a graph that already
+/// has positions, and a release without it leaves it alone.
+pub const C_OPEN: usize = 128;
 /// Bytes of shard regions moved per commit by a running compaction (at
 /// least one shard): about 0.4 ms of copying on the tower.
 pub const MOVE_BUDGET: u64 = 1 << 20;

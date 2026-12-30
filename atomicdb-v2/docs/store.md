@@ -112,6 +112,11 @@ format 6 into `ctl` (a format-5 build then refuses it instead of ignoring
 the claims).  Tests: `claims_match_the_model_across_reopens_and_pipelining`,
 `a_format_5_graph_takes_claims_and_the_mode_switches_every_reader`.
 
+`ctl` offset 128 counts the positions that opened less those that closed, in
+every frame since 30-Dec-2026 (`View::open_counter`).  Only the difference
+between two readings means something.  The hourly progress row uses it, so
+that it reads every position once a day and not every hour.
+
 ## 3. Commit, apply, checkpoint, recovery
 
 **Commit** (`Store::commit`): the writer's `Batch` (an overlay on the

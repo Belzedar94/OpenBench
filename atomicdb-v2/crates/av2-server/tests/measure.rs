@@ -4,9 +4,9 @@
 //! Ported from `test_progress_capture.py` and `test_roots.py`.
 
 use av2_facts::meta::MetaOp;
-use av2_model::{Core, Edge, GraphWrite, Key, Move, PosId};
+use av2_model::{Closure, Core, Edge, GraphWrite, Key, Move, PosId, Proof, Status};
 use av2_projection::query::MetaReader;
-use av2_server::measure::{CAPTURE_OFFSET_MS, HOUR_MS, Measurer, Submit};
+use av2_server::measure::{CAPTURE_OFFSET_MS, Counts, HOUR_MS, Measurer, Submit, census, counts_since};
 use av2_server::people::{PeopleInput, PeopleState, SharedPeople};
 use av2_server::pipeline::{PipelineInput, PipelineOutput, PipelineRules};
 use av2_server::projection::{Projection, ProjectionConfig};
@@ -152,7 +152,8 @@ fn the_hourly_capture_lands_in_the_projection() {
     let next = m.capture(now + HOUR_MS).unwrap().progress.unwrap();
     assert_eq!(next["bucket_start"], H + HOUR_MS);
     assert!(next["positions_expanded"].is_null() && next["closure_tb"].is_null());
-    assert_eq!(next["positions_total"].as_u64(), Some(2));
+    assert_eq!((next["positions_total"].as_u64(), next["positions_unknown"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(next["open_counter"], p["open_counter"]);
     // The frontier statistics are measured with the breakdown: the hours
     // between repeat the last row's.
     let mut row = next.clone();
@@ -171,6 +172,38 @@ fn the_hourly_capture_lands_in_the_projection() {
     drop(m);
     drop(projection);
     svc.shutdown();
+}
+
+/// The hours between two full counts go by the store's open counter: a
+/// stored row and the counter now give what counting every position gives.
+#[test]
+fn a_row_and_the_open_counter_give_the_count_of_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = av2_store::Store::create(&dir.path().join("store"), cfg()).unwrap();
+    let (start, nf3, ..) = build(&mut store);
+    let r = store.reader();
+    let (c, open) = census(&r, false);
+    assert_eq!(c, Counts { total: 2, unknown: 2, ..Counts::default() });
+    let row = serde_json::json!({ "positions_unknown": c.unknown, "open_counter": open });
+    // One closes, one is made open and one closed.
+    let mut b = store.batch();
+    let mut won = Core::default();
+    won.set_status(Status::WhiteWin, Closure::Minimax, Proof::AndOr);
+    b.put_core(nf3, won).unwrap();
+    for (fen, core) in [("8/8/8/8/8/8/8/K6k w - - 0 1", Core::default()), ("8/8/8/8/8/8/P7/K6k w - - 0 1", won)] {
+        b.create(key_of(fen).fingerprint(), Some(fen), core).unwrap();
+    }
+    store.commit(b, &[]).unwrap();
+    let now = Counts { total: 4, unknown: 2, ..Counts::default() };
+    assert_eq!((counts_since(&r, &row).map(|c| c.0), census(&r, false).0), (Some(now), now));
+    // And opens again.
+    set_eval(&mut store, start, 10);
+    let mut b = store.batch();
+    b.put_core(nf3, Core::default()).unwrap();
+    store.commit(b, &[]).unwrap();
+    assert_eq!(counts_since(&r, &row).map(|c| c.0), Some(Counts { unknown: 3, ..now }));
+    // A row of a release without the counter: every position is read.
+    assert_eq!(counts_since(&r, &serde_json::json!({ "positions_unknown": 2 })), None);
 }
 
 /// A measurer whose writer is the people state itself (the door without

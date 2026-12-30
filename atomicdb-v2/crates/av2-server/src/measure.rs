@@ -206,6 +206,24 @@ pub fn count_positions(reader: &Reader, full: bool) -> Counts {
     c
 }
 
+/// [`count_positions`] of every position, and the store's open counter
+/// halfway through: the positions change while they are counted.
+pub fn census(reader: &Reader, full: bool) -> (Counts, i64) {
+    let before = reader.read(|v| v.open_counter());
+    let c = count_positions(reader, full);
+    let after = reader.read(|v| v.open_counter());
+    (c, before + (after - before) / 2)
+}
+
+/// The total and the open positions now, from a stored row and the store's
+/// open counter: `None` for a row without the counter.
+pub fn counts_since(reader: &Reader, row: &Value) -> Option<(Counts, i64)> {
+    let (unknown, then) = (row.get("positions_unknown")?.as_i64()?, row.get("open_counter")?.as_i64()?);
+    let (total, now) = reader.read(|v| (v.len(), v.open_counter()));
+    let unknown = u64::try_from(unknown + (now - then)).ok().filter(|&u| u <= total)?;
+    Some((Counts { total, unknown, ..Counts::default() }, now))
+}
+
 // ----------------------------------------------------------- proof numbers
 
 /// A graph whose frontier tie-break is v1's `position_id` (the hex key):
@@ -633,10 +651,17 @@ impl Measurer {
     }
 
     /// `_snapshot_values(observed_at, full=full)` with the row's bucket.
+    ///
+    /// Every position is read once a day, with the breakdown: 50 GB, which
+    /// cost the pages their place in memory every hour (30-Dec-2026).  The
+    /// hours between go by the store's open counter.
     pub fn measure_progress(&self, now: Ms, full: bool) -> Result<Row, String> {
-        let counts = count_positions(&self.reader, full);
+        let last = if full { None } else { self.meta.progress_latest().map_err(err)? };
+        let (counts, open) = last.and_then(|row| counts_since(&self.reader, &row)).unwrap_or_else(|| census(&self.reader, full));
         let other = self.other_values(now, full)?;
-        Ok(progress_row(utc_hour(now), (self.clock)(), &counts, full, &other))
+        let mut row = progress_row(utc_hour(now), (self.clock)(), &counts, full, &other);
+        row.insert("open_counter".into(), open.into());
+        Ok(row)
     }
 
     /// `capture_progress(now, full)`: this hour once.  `full: None`

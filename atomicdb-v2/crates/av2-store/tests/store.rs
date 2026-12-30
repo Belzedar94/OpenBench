@@ -2,7 +2,7 @@
 //! group commit, scrubbing and the bulk loader.
 
 use av2_facts::Fact;
-use av2_model::{Core, Edge, GraphRead, GraphWrite, Move, PosId, Rng};
+use av2_model::{Core, Edge, GraphRead, GraphWrite, Move, PosId, Rng, Status};
 use av2_store::digest::digest;
 use av2_store::group::Writer;
 use av2_store::loader::BulkLoader;
@@ -44,6 +44,16 @@ fn store_digest(s: &Store) -> u128 {
         v.key_pairs(&mut pairs);
         digest(v, pairs)
     })
+}
+
+/// The open counter of a graph that had no positions before it: the open
+/// positions, whatever closed, opened again or was replayed on the way.
+fn check_open_counter(s: &Store) {
+    s.reader().read(|v| {
+        let open = (0..v.len()).filter(|&i| v.core(PosId(i)).status() == Status::Unknown).count();
+        assert!(open > 0 && open < v.len() as usize, "{open} of {}", v.len());
+        assert_eq!(v.open_counter(), open as i64);
+    });
 }
 
 fn model_digest(m: &MemGraph) -> u128 {
@@ -88,6 +98,7 @@ fn store_matches_model_across_reopens() {
             s = Store::open(d.path(), small_cfg(false)).unwrap();
             assert_eq!(s.last_seq(), seq);
             assert_eq!(store_digest(&s), model_digest(&m), "digest differs after reopen at {seq}");
+            check_open_counter(&s);
         }
     }
     let st = s.stats();
@@ -292,10 +303,12 @@ fn pipelined_commits_match_the_model() {
     assert_eq!(s.commit_finish(flight.take().unwrap()).unwrap(), 300);
     let want = model_digest(&model_at(300));
     assert_eq!(store_digest(&s), want);
+    check_open_counter(&s);
     drop(s);
     let s = Store::open(d.path(), cfg).unwrap();
     assert_eq!(s.last_seq(), 300);
     assert_eq!(store_digest(&s), want);
+    check_open_counter(&s);
 }
 
 /// Prepared segments: every log file is a zero-filled `seg_bytes` file
