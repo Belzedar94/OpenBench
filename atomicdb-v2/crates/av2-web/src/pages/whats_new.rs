@@ -26,7 +26,19 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 35] = [
+const CHANGES: [Change; 37] = [
+    change(
+        "2026-12-31",
+        "new-position",
+        START,
+        "The position page has a new look, with the best line on top. The old colours are in Settings: \"Classic\".",
+    ),
+    change(
+        "2026-12-31",
+        "first-moves",
+        "/atomicdb/roots/",
+        "The openings page starts with the 20 first moves: their evals today and in the last 30 days.",
+    ),
     change(
         "2026-12-31",
         "contributors",
