@@ -21,7 +21,6 @@
 //!
 //! `backed_eval` and every value here are White's point of view.
 
-use crate::bands::PLAIN_MAX;
 use crate::config::BACKED_ECHO_PLIES;
 use crate::conv::{MATE_BAND, PROVEN_QUALITY, TB_CLAMP_CEILING, better_for_mover, status_eval, stm_white, uci_order};
 use av2_model::{Core, Ext, GraphRead, Move, PosId, Status};
