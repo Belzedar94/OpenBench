@@ -291,6 +291,17 @@ pub fn adopt_multipv(backlog: &str, visits: i32) -> u32 {
     }
 }
 
+/// White's value from which the search saw a mate or a win in the tables.
+const SHOWN_WIN_CP: i32 = 9_000;
+
+/// White is to move and wins by what the site shows, and one search has been
+/// there: a second one often finds the moves that prove it (Max, 30-Dec-2026:
+/// 11 of 60 such last replies closed with 16M nodes, 1 of the 140 others).
+/// `shown` is the backed value, or the position's own.
+pub fn second_look(white_to_move: bool, visits: i32, shown: Option<i32>) -> bool {
+    white_to_move && visits == 1 && shown.is_some_and(|e| e >= SHOWN_WIN_CP)
+}
+
 /// `ingest._still_reachable(pos)`: no parents, or an open one.
 pub fn still_reachable(pos: u64, env: &dyn QueueEnv) -> bool {
     let parents = env.parents(pos);
@@ -686,7 +697,8 @@ impl QueueState {
                 return None;
             }
             HELD_REPLIES => {
-                if row.info.visits > 0 {
+                let i = &row.info;
+                if i.visits > 0 && !second_look(i.white_to_move, i.visits, i.backed_eval.or(i.eval_cp)) {
                     return Some(DONE);
                 }
                 if !still_reachable(row.pos, env) {

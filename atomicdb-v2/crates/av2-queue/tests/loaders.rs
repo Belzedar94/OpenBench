@@ -1055,6 +1055,33 @@ fn the_held_list_ends_with_the_last_open_replies() {
     assert_eq!(held_run(&mut h, &t.g.g, &cfg, &mut state).held_gone, 3);
 }
 
+/// Max, 30-Dec-2026: a last open reply that White wins by what the site shows
+/// gets one more search, at 64M; any other searched one is done.
+#[test]
+fn a_shown_win_gets_a_second_search() {
+    let mut t = held_tree();
+    let mut at = |black, value, visits| t.g.pos(P { black, eval: Some(value), visits, nodes: ONCE, ..Default::default() });
+    let win = at(false, 9_491, 1);
+    let others = [at(false, 8_999, 1), at(false, 9_997, 2), at(true, 9_997, 1)];
+    let mut h = H::new();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 1, ..Default::default() };
+    let mut state = RefillState::default();
+    let last = [others[0], win, others[1], others[2]];
+    held_run_with(&mut h, &t.g.g, &cfg, &mut state, &[], &last);
+    for p in [win, others[0], others[1], others[2]] {
+        let (c, i) = (t.g.g.core(PosId(p)), h.env.info(p));
+        (i.eval_cp, i.backed_eval, i.white_to_move) = (Some(c.eval_cp.into()), None, !c.black_to_move());
+    }
+    let adopt = Input::BacklogAdopt { now: h.now, account: "max".into(), backlog: HELD_REPLIES.into(), size: 25 };
+    let Output::Adoption(o) = h.apply(adopt).output else { panic!() };
+    let got: Vec<_> = o.task_ids.iter().map(|id| h.t(*id).clone()).collect();
+    assert_eq!(got.len(), 6, "the five of the list and the win");
+    let task = got.iter().find(|t| t.pos == win).expect("the win is searched again");
+    assert_eq!((task.budget, task.generation), (B64, 1));
+    assert!(others.iter().all(|&p| state_of(&h, HELD_REPLIES, p) == ItemState::Dropped));
+    h.q.check_invariants().unwrap();
+}
+
 /// Made again: a searched reply leaves the list, one whose request was
 /// withdrawn comes back, and a row only moves when its place changed.
 #[test]
