@@ -62,6 +62,7 @@
 //!   AV2_LOOK_MATES=100                     (the mates that those looks saw close their positions once proven, at most this many a second; off by default)
 //!   AV2_LEASE_BATCH=4                      (a worker that says it can hold them gets up to 4 searches of 8M nodes or less at once; off by default)
 //!   AV2_WORKER_PROVARI=10                  (after a search that ends with a win the site cannot check by itself, a worker that can gives provari this many seconds and sends the proof; off by default)
+//!   AV2_PROVE_WINS="60 20"                 (one lease in 20 brings a worker that can a shown win from prove-wins/list.txt, next to the store, and provari 60 seconds for it; off by default)
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
@@ -1815,6 +1816,21 @@ mod api_main {
                     }
                 }
                 Err(e) => eprintln!("av2-server: quick looks: {}: {e}", dir.display()),
+            }
+        }
+        // Shown wins that the workers' provari tries to prove (`api/wins.rs`):
+        // `prove-wins/`, next to the store; off until AV2_PROVE_WINS says for
+        // how long and how often.
+        if let Some(said) = std::env::var("AV2_PROVE_WINS").ok().and_then(|v| api::wins::parse(&v))
+            && let Some(db) = arg("--db").map(std::path::PathBuf::from)
+        {
+            let dir = db.with_file_name("prove-wins");
+            match api::wins::Wins::open(&dir, said).map(Arc::new) {
+                Ok(w) => match api::wins::spawn(w.clone(), svc.reader()) {
+                    Ok(_) => st.wins = Some(w),
+                    Err(e) => eprintln!("av2-server: no thread for the wins to prove ({e})"),
+                },
+                Err(e) => eprintln!("av2-server: wins to prove: {}: {e}", dir.display()),
             }
         }
         // "Verify PV" one move at a time with Black to move

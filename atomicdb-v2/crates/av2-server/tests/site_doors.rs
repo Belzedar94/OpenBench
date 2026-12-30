@@ -56,6 +56,37 @@ fn server() -> T {
     T { st, _dir: dir }
 }
 
+/// "Prove the next one" (Max, 30-Dec-2026): only for somebody signed in, on a
+/// page of the site, and `{}` when nothing waits.
+#[test]
+fn the_next_win_to_prove() {
+    let mut t = server();
+    let ask = |t: &T, session| {
+        let r = t.send(&post("/atomicdb/api/prove-next", &[], session));
+        (r.status, String::from_utf8(r.body).unwrap())
+    };
+    assert_eq!(ask(&t, Some("ana-session")).0, 404);
+    let dir = t._dir.path().join("wins");
+    let wins = Arc::new(api::wins::Wins::open(&dir, (60, 20)).unwrap());
+    t.st.wins = Some(wins.clone());
+    assert_eq!(ask(&t, None).0, 403);
+    assert_eq!(ask(&t, Some("ana-session")), (200, "{}".into()));
+    t.start();
+    std::fs::write(dir.join("list.txt"), format!("{} w-own\n", T::key_of(START))).unwrap();
+    assert!(wins.step(&t.st.reader).unwrap());
+    let (status, said) = ask(&t, Some("ana-session"));
+    assert!(status == 200 && said.contains(&T::key_of(START)) && said.contains("\"white\""), "{said}");
+    assert_eq!(wins.place().given, 1);
+    // The same one again when the answer got lost, the next one when the
+    // browser is done with it.
+    assert_eq!(ask(&t, Some("ana-session")).1, said);
+    let done = t.send(&post("/atomicdb/api/prove-next", &[("after", &T::key_of(START))], Some("ana-session")));
+    assert_eq!((done.status, done.body), (200, b"{}".to_vec()));
+    let mut elsewhere = post("/atomicdb/api/prove-next", &[], Some("ana-session"));
+    elsewhere.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&elsewhere).status, 403);
+}
+
 fn urlencode(pairs: &[(&str, &str)]) -> Vec<u8> {
     let mut s = form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {

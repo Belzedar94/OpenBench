@@ -1331,7 +1331,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 {receipt}
                 {(prove_here().is_some() || search_here().is_some()).then(|| {
                     let offer = |web| search_offer(&p, web, &e.request.due_label, e.request.frontier_exhausted, viewer.is_some());
-                    browser_line(&p, prove_here(), search_here().and_then(offer), viewer.is_some())
+                    browser_line(&p, prove_here(), search_here().and_then(offer), viewer.is_some(), prove_next())
                 })}
                 {open.then(|| view! { <p class="dim under-text pos-small" id="cascade" hidden=true></p> })}
                 {proof_link(&e)}
@@ -1442,6 +1442,13 @@ pub fn search_here() -> Option<&'static InBrowser> {
     ON.get_or_init(|| InBrowser::switch("AV2_SEARCH_HERE")).as_ref()
 }
 
+/// The site hands out shown wins to prove (`AV2_PROVE_WINS`, av2-server's
+/// `api/wins.rs`): after a proof the line offers the next one.
+pub fn prove_next() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AV2_PROVE_WINS").is_ok_and(|v| !v.trim().is_empty()))
+}
+
 /// The engine and the size of its search, where "Search here" is offered:
 /// signed in, on an open position whose own search comes next (after the 2B
 /// one a request searches the lines below).  With six men or fewer the engine
@@ -1455,7 +1462,13 @@ fn search_offer<'a>(p: &PositionView, web: &'a InBrowser, due: &'a str, exhauste
 /// The line under the buttons for what runs in the browser: empty and hidden,
 /// prove-here.js fills it.  It is there on a solved position too, where it
 /// only says how the search of another one goes.
-fn browser_line(p: &PositionView, prove: Option<&InBrowser>, engine: Option<(&InBrowser, &str)>, signed: bool) -> impl IntoView + use<> {
+fn browser_line(
+    p: &PositionView,
+    prove: Option<&InBrowser>,
+    engine: Option<(&InBrowser, &str)>,
+    signed: bool,
+    next: bool,
+) -> impl IntoView + use<> {
     // The side the eval prefers, White when it prefers none.
     let black = p.score.is_some_and(|s| (s < 0) == p.white_to_move() && s != 0);
     view! {
@@ -1464,7 +1477,7 @@ fn browser_line(p: &PositionView, prove: Option<&InBrowser>, engine: Option<(&In
             data-attacker=if black { "black" } else { "white" } data-signed=signed.then_some("1")
             data-base=prove.map(|w| w.base.clone()) data-mb=prove.map(|w| w.megabytes.to_string())
             data-engine=engine.map(|(w, _)| w.base.clone()) data-emb=engine.map(|(w, _)| w.megabytes.to_string())
-            data-search=engine.map(|(_, depth)| depth.to_string())></div>
+            data-search=engine.map(|(_, depth)| depth.to_string()) data-next=(signed && next).then_some("1")></div>
     }
 }
 
@@ -1971,18 +1984,22 @@ mod lost_to_move_tests {
         // Black to move and winning, by a search of its own.
         let mut p = lost(0).pos;
         (p.status, p.score) = (Status::Unknown, Some(250));
-        let html = browser_line(&p, Some(&web), None, true).to_html();
+        let html = browser_line(&p, Some(&web), None, true, true).to_html();
+        assert!(html.contains("data-next=\"1\""), "{html}");
+        assert!(!browser_line(&p, Some(&web), None, true, false).to_html().contains("data-next"));
         assert!(html.contains("id=\"provehere\"") && html.contains("hidden"), "{html}");
         for has in ["data-open=\"1\"", "data-attacker=\"black\"", "data-signed=\"1\"", "data-mb=\"70\""] {
             assert!(html.contains(has), "{has}: {html}");
         }
         p.score = Some(-250);
-        assert!(browser_line(&p, Some(&web), None, false).to_html().contains("data-attacker=\"white\""));
+        assert!(browser_line(&p, Some(&web), None, false, false).to_html().contains("data-attacker=\"white\""));
         p.score = None;
-        assert!(browser_line(&p, Some(&web), None, false).to_html().contains("data-attacker=\"white\""));
+        assert!(browser_line(&p, Some(&web), None, false, false).to_html().contains("data-attacker=\"white\""));
         // On a solved position the line only speaks of another one.
         p.status = Status::WhiteWin;
-        let html = browser_line(&p, Some(&web), None, false).to_html();
+        // Only a signed-in visitor's proofs are saved.
+        let html = browser_line(&p, Some(&web), None, false, true).to_html();
+        assert!(!html.contains("data-next"), "{html}");
         assert!(!html.contains("data-open") && !html.contains("data-signed"), "{html}");
         // Off, the page has none of it.
         assert!(!render_for(lost(3), &[], Some(&signed_in())).body.contains("provehere"));
@@ -1995,7 +2012,7 @@ mod lost_to_move_tests {
         p.fen = "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 0 1".into();
         p.status = Status::Unknown;
         let offer = search_offer(&p, &web, "64M", false, true);
-        let html = browser_line(&p, None, offer, true).to_html();
+        let html = browser_line(&p, None, offer, true, false).to_html();
         for has in ["data-engine=\"/atomicdb/engines/engine-web/1/\"", "data-emb=\"98\"", "data-search=\"64M\""] {
             assert!(html.contains(has), "{has}: {html}");
         }

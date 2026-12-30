@@ -32,6 +32,7 @@ pub mod site;
 pub mod time;
 pub mod worker;
 pub mod trails;
+pub mod wins;
 pub mod worker_stop;
 
 use crate::metrics::{Family, Histogram};
@@ -298,6 +299,9 @@ pub struct ApiState {
     /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
     /// 30-Dec-2026).  0 asks for none.
     pub prove_seconds: u32,
+    /// Shown wins that the workers' provari tries to prove (`wins.rs`):
+    /// `None` gives none (`AV2_PROVE_WINS`, off).
+    pub wins: Option<Arc<wins::Wins>>,
 }
 
 impl ApiState {
@@ -336,6 +340,7 @@ impl ApiState {
             look_blocks: None,
             lease_batch: 1,
             prove_seconds: 0,
+            wins: None,
         }
     }
 

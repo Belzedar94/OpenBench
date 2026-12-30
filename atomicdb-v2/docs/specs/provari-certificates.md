@@ -179,6 +179,12 @@ the loser to move counts as expanded only with every reply in the tree.
   `/proofs/` leaves it out; the account's own page lists it. The program and
   its files come from `/atomicdb/engines/provari.json` (`binaries` by
   platform, `network`, `model`: `file`, `url`, `sha256`).
+- Shown wins (`AV2_PROVE_WINS="<seconds> <N>"`, off by default; Max and jean,
+  30-Dec-2026): one lease in N of the workers that say `wins=1` also brings an
+  open position that shows a win, `win: {key, fen, attacker, seconds,
+  memory_mb}`. Their provari tries it beside the search; the proof comes the
+  same way. `POST /atomicdb/api/prove-next` hands the same list to the browser
+  of somebody signed in ("Prove the next one"), `{}` when none waits.
 - A proof for a position not yet in the tree creates the node (decided by
   jean, 15-Dec), attached the same way a manual request attaches a new
   position, then closes it.

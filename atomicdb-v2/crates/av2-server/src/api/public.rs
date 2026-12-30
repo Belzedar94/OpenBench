@@ -35,6 +35,7 @@ pub fn route(st: &ApiState, req: &Req) -> Option<Resp> {
         "my-results" | "my-results/" => my_results(st, req),
         "proof" | "proof/" if matches!(req.method.as_str(), "GET" | "HEAD") => super::proof::download(st, req),
         "proof" | "proof/" => super::proof::upload(st, req),
+        "prove-next" => super::wins::next(st, req),
         _ => {
             if let Some(key) = p.strip_prefix("frontier/").and_then(|k| k.strip_suffix('/')).filter(|k| !k.is_empty() && !k.contains('/')) {
                 return Some(csrf(req).unwrap_or_else(|| frontier(st, key)));

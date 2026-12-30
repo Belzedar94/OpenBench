@@ -628,6 +628,61 @@ fn a_worker_with_provari_is_asked_for_a_proof() {
     }
 }
 
+/// `AV2_PROVE_WINS` (Max, 30-Dec-2026): one lease in two brings the next
+/// position of the list that is open, to a worker that says it has time.
+#[test]
+fn a_lease_can_bring_a_win_to_prove() {
+    let after = |m: &str| format!("rnbqkbnr/pppppppp/8/8/8/{m} b KQkq - 0 1");
+    let fens = [after("P7/1PPPPPPP/RNBQKBNR"), after("1P6/P1PPPPPP/RNBQKBNR"), after("2P5/PP1PPPPP/RNBQKBNR")];
+    let mut made = None;
+    let s = server_with(false, |st, dir| {
+        let w = Arc::new(api::wins::Wins::open(&dir.join("wins"), (60, 2)).unwrap());
+        st.wins = Some(w.clone());
+        made = Some((w, dir.join("wins")));
+    });
+    let (wins, dir) = made.unwrap();
+    let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
+    let mut call = |door: &str, extra: &[(&str, &str)]| {
+        let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let r = t.send(&Request::post(&format!("/atomicdb/api/{door}"), f)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&r.text()).unwrap()
+    };
+    for fen in &fens {
+        assert_eq!(call("request", &[("fen", fen)])["status"], "queued");
+    }
+    let reader = s.svc.reader();
+    assert!(!wins.step(&reader).unwrap(), "no list yet");
+    let key = |fen: &str| av2_chess::key_of(fen).to_hex();
+    // A key the tree does not have is passed over.
+    let list = format!("{} w-below x\n{} w-own y\n{} b-tables-own z\n", key(&after("8/PPPPPPPP/RNBQKBNR")), key(&fens[1]), key(&fens[2]));
+    std::fs::write(dir.join("list.txt"), &list).unwrap();
+    assert!(wins.step(&reader).unwrap() && !wins.step(&reader).unwrap());
+    let mut lease = |machine: &str, says: &str| {
+        let form = [("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine), ("wins", says)];
+        call("lease", &form)["tasks"][0].clone()
+    };
+    // The last one asks again, as after an answer that got lost.
+    let given = [lease("m1", "1"), lease("m2", ""), lease("m3", "1"), lease("m3", "1")];
+    let given = given.map(|t| (t["id"].is_u64(), t.get("win").cloned()));
+    let win = serde_json::json!({ "key": key(&fens[1]), "fen": fens[1], "attacker": "white", "seconds": 60, "memory_mb": 300 });
+    assert_eq!(given, [(true, None), (true, None), (true, Some(win.clone())), (true, Some(win))]);
+    assert_eq!(std::fs::read_to_string(dir.join("given.txt")).unwrap(), format!("{}\n", key(&fens[1])));
+    // It goes on there after a restart, and at the top of another list.
+    wins.save().unwrap();
+    let again = api::wins::Wins::open(&dir, (60, 1)).unwrap();
+    assert!(again.step(&reader).unwrap());
+    let said = |w: av2_view::json::Json, word: &str| w.get(word).unwrap().as_str().unwrap().to_string();
+    let next = || again.take(&reader, "token", 1, false).map(|w| said(w, "fen"));
+    // A browser that asks again at once gets the same one, and who wins.
+    let browse = |now: i64| again.browse(&reader, "ana", "", now).map(|w| said(w, "attacker"));
+    assert_eq!((browse(10_000), browse(14_999), browse(15_000)), (Some("black".into()), Some("black".into()), None));
+    assert_eq!(next(), None);
+    std::fs::write(dir.join("list.txt"), key(&fens[0])).unwrap();
+    assert!(again.step(&reader).unwrap());
+    assert_eq!((next(), again.place().given), (Some(fens[0].clone()), 1));
+}
+
 /// `next=1` in a submit (celierra, 29-Dec-2026): the answer brings the next
 /// lease, the same one when the submit is sent again; without the word the
 /// answer has no `tasks`.
