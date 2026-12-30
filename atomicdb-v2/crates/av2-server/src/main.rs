@@ -1541,8 +1541,11 @@ mod web {
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
                 rt.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind --web");
-                    eprintln!("av2-server: website on http://{addr}/atomicdb/");
+                    let (listener, kept) = av2_server::listen::listen(&addr).expect("bind --web");
+                    listener.set_nonblocking(true).expect("--web");
+                    let listener = tokio::net::TcpListener::from_std(listener).expect("--web");
+                    let how = if kept { ", its port open since before the restart" } else { "" };
+                    eprintln!("av2-server: website on http://{addr}/atomicdb/{how}");
                     let site = av2_web::server::router(state);
                     tokio::spawn(av2_web::server::keep_ready(site.clone()));
                     let app = match api {

@@ -44,6 +44,10 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60
 KillSignal=SIGTERM
+# systemd holds the website's port over a restart: visitors wait for the new
+# process and see no error (crates/av2-server/src/listen.rs).
+NotifyAccess=main
+FileDescriptorStoreMax=1
 
 # Resources.  The graph is memory-mapped: its pages are page cache charged to
 # this unit, so MemoryHigh reclaims cold pages instead of killing anything.

@@ -155,6 +155,12 @@ that accepted it also logged it for recovery (`landing_accepted.v1`), and
 the next start re-lands it before the API serves (`re-landed N accepted
 claims`).
 
+While one process ends and the next one opens the store (about 35 s), systemd
+holds the website's port (`src/listen.rs`; `NotifyAccess=main` and
+`FileDescriptorStoreMax=1` in the unit): up to 4,096 connections wait for the
+new process instead of failing. The journal then says `its port open since
+before the restart`. `systemctl stop` lets go of the port.
+
 ### 3.3 Re-landing lost results (one-off, 4-Dec-2026)
 
 Before the fix above, a restart lost the results accepted in about the last
