@@ -222,6 +222,10 @@
 
   // The line while the engine searches, and after it.
   function searched(r, out, where, here, again) {
+    const show = () => button('Show it', '', function () {
+      run = null;
+      if (window.atomicdbRenew) { window.atomicdbRenew(); } else { location.reload(); }
+    });
     if (r.phase === 'run' || r.phase === 'save') {
       const part = Math.min(100, Math.floor(100 * r.nodes / r.budget));
       out.push(el('span', r.stopped ? 'Stopping' : 'Searching'));
@@ -233,13 +237,12 @@
       out.push(el('span', 'Searched'));
       where();
       out.push(el('b', pawns(r.best)), el('span', 'saved', 'dim'));
-      if (!here) { again(); return; }
-      out.push(button('Show it', '', function () {
-        run = null;
-        if (window.atomicdbRenew) { window.atomicdbRenew(); } else { location.reload(); }
-      }));
+      if (here) { out.push(show()); } else { again(); }
+    } else if (r.phase === 'old' && here) {
+      out.push(el('span', 'The site has a newer search', 'dim'), show());
     } else {
       const why = el('span', r.phase === 'taken' ? 'A worker is searching it already'
+        : r.phase === 'old' ? 'The site had a newer search'
         : r.phase === 'back' ? 'Stopped. A worker will search it'
         : r.said ? 'Not searched: ' + r.why : 'The engine did not finish', 'dim');
       if (r.why) { why.title = r.why; }

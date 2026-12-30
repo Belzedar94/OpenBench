@@ -160,14 +160,24 @@
     if (held) { navigator.sendBeacon('/atomicdb/api/release', new URLSearchParams(Object.assign(giveBack(), {csrfmiddlewaretoken: token()}))); }
   });
 
-  async function submit(fields) {
-    for (let wait = 5; ; wait *= 2) {
-      try { return await door('api/submit', fields); } catch (error) {
-        // The site restarts, or the connection is gone for a moment.
-        if ((error.status && error.status !== 503) || wait > 80) { throw error; }
+  // Again while the site is busy or restarts, or the connection is gone for a
+  // moment; `over` ends it.
+  async function patient(path, fields, wait, over) {
+    for (; ; wait *= 2) {
+      try { return await door(path, fields); } catch (error) {
+        if ((error.status && error.status !== 503) || wait > 80 || over()) { throw error; }
       }
       await new Promise(next => setTimeout(next, wait * 1000));
     }
+  }
+
+  // The answers of the "Search" button's door after which a search waits.
+  const WAITS = ['queued', 'already-queued', 'moved-to-front', 'already-requested'];
+
+  function request(r, over) {
+    return patient('request/' + r.key + '/', {
+      expect: parseFloat(r.depth) * (r.depth.endsWith('B') ? 1e9 : 1e6),
+      route: new URL(r.url, location).searchParams.get('play') || ''}, 1, over);
   }
 
   // ------------------------------------------------------------ one search
@@ -179,7 +189,8 @@
     const net = {engine_sha: e.engine_sha, net_sha: e.net_sha};
     let why = '';                   // the search was ended before its time
     r.halt = () => { why = why || 'stopped'; };
-    await door('request/' + r.key + '/', {expect: r.depth});
+    const asked = await request(r, () => why);
+    if (!WAITS.includes(asked.status)) { r.phase = 'old'; return; }
     if (why) { r.phase = 'back'; return; }
     const got = await door('api/lease', Object.assign({lease_session: hex(16), only: r.key}, WHO, net));
     const task = got.tasks && got.tasks[0];
@@ -190,7 +201,11 @@
     r.budget = task.budget_nodes;
     r.since = performance.now();
     r.phase = 'run';
+    // A heartbeat's answer may come after its search, when the engine already
+    // runs another one.
+    let running = true;
     const end = function (reason) {
+      if (!running) { return; }
       why = why || reason;
       e.worker.postMessage({type: 'command', command: 'stop'});
     };
@@ -203,16 +218,19 @@
     }, 60000);
     try {
       await run(e, task, read);
-    } catch (error) { await release(); throw error; } finally { clearInterval(beat); }
+    } catch (error) { await release(); throw error; } finally {
+      running = false;
+      clearInterval(beat);
+    }
     const lines = read.lines();
     r.ms = performance.now() - r.since;
     if (why === 'lost') { held = null; r.phase = 'taken'; return; }
     if (why || !lines.length) { await release(); r.phase = 'back'; return; }
     r.phase = 'save';
     try {
-      await submit(Object.assign({
+      await patient('api/submit', Object.assign({
         machine: WHO.machine, lines: JSON.stringify(lines), elapsed: (r.ms / 1000).toFixed(2), nodes: read.nodes,
-        searchmoves: (task.searchmoves || []).join(' '), trail: JSON.stringify(read.trail)}, net, held));
+        searchmoves: (task.searchmoves || []).join(' '), trail: JSON.stringify(read.trail)}, net, held), 5, () => false);
     } finally { held = null; }
     r.best = lines[0].mate === null ? ['cp', lines[0].eval_cp] : ['mate', lines[0].mate];
     r.phase = 'searched';

@@ -1810,6 +1810,7 @@ details summary {
 .provehere .dim { font-size: .8rem; }
 .provehere b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .provehere > .reqbtn:last-child, .provehere > .dim:last-child { margin-left: auto; }
+.provehere > .reqbtn + .reqbtn:last-child { margin-left: 0; }
 .provehere > .dim:last-child { padding-right: .5rem; }
 /* The line sweep: its form and how far it is (line-sweep.js). */
 .sweepbox {
