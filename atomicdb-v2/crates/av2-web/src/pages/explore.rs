@@ -2104,7 +2104,10 @@ mod lost_to_move_tests {
         let mut e = won("MATE_PV", Some(9));
         e.pos.trust = Some("ENGINE".into());
         let html = render(e, &[]).body;
-        assert!(html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} M5 \u{b7} MATE_PV</span>"), "{html}");
+        assert!(
+            html.contains("<span title=\"practical verdict, closed via MATE_PV\">White wins \u{b7} M5 \u{b7} MATE_PV</span>"),
+            "{html}"
+        );
         // The move row says it in the tooltip of the result.
         let title = |closure: &str, trust: Option<&str>| {
             let row = ChildRow {
