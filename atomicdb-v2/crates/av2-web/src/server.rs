@@ -496,6 +496,8 @@ fn render_explore_with(
             let viewer = pages::explore::Viewer {
                 v: s.site.viewer(k, &u.username, u.is_staff),
                 receipt: pages::contributor::queue_receipt(&r.query, true),
+                name: u.username.clone(),
+                staff: u.is_staff,
             };
             (pages::explore::render_full(e, route, Some(&viewer), answers), StatusCode::OK)
         }
@@ -1367,6 +1369,50 @@ async fn follow_post(State(s): State<Shared>, Path(key): Path<String>, h: Header
     redirect(StatusCode::FOUND, back)
 }
 
+/// `note/<key>/`: what the player says of an endgame; `gone=1` takes the note
+/// back, and `account` names somebody else's for a moderator.  `quick=1`
+/// (notes.js, the first click) answers without a page.
+async fn note_post(State(s): State<Shared>, Path(key): Path<String>, h: HeaderMap, body: Bytes) -> Response<Body> {
+    use pages::notes::{SURE, TAGS, WHY_MAX};
+    let (u, f) = match gate_login(&s, &h, &body, "/atomicdb/") {
+        Gate::Ok(u, f) => (u, f),
+        Gate::Answer(r) => return r,
+    };
+    let Some(w) = &s.writer else { return busy(WriteError::Unsupported) };
+    let field = |n: &str| f.get(n).map(String::as_str).unwrap_or_default();
+    let gone = field("gone") == "1";
+    let result = field("result");
+    // A note on a position solved since can still be taken back.
+    let known = if gone { s.site.shown_value(&key).is_some() } else { s.site.takes_note(&key) };
+    if !known || !(gone || ["WHITE_WIN", "DRAW", "BLACK_WIN"].contains(&result)) {
+        return redirect(StatusCode::FOUND, "/atomicdb/");
+    }
+    let op = if gone {
+        let account = Some(field("account")).filter(|a| u.is_staff && !a.is_empty()).map_or(u.username, str::to_string);
+        MetaWrite::NoteGone { account, key }
+    } else {
+        let sure = field("sure").parse().ok().filter(|v| SURE.iter().any(|s| s.0 == *v)).unwrap_or(1);
+        let tags = TAGS.iter().enumerate().filter(|(i, _)| field(&format!("tag{i}")) == "1").map(|(_, t)| t.to_string()).collect();
+        let why: String = field("why").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(WHY_MAX).collect();
+        MetaWrite::Note { account: u.username, key, result: result.to_string(), sure, tags, why }
+    };
+    if let Err(e) = w.meta(op) {
+        return busy(e);
+    }
+    if field("quick") == "1" {
+        return Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap_or_default();
+    }
+    let back = Some(field("back")).filter(|b| b.starts_with("/atomicdb/")).unwrap_or("/atomicdb/");
+    redirect(StatusCode::FOUND, back)
+}
+
+/// `note/next/`: a position where the player's note helps most.
+async fn note_next(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap) -> Response<Body> {
+    let Some(u) = account(&s, &h) else { return redirect(StatusCode::FOUND, "/login/?next=/atomicdb/note/next/") };
+    let next = s.site.next_note(q.get("after").map_or("", String::as_str), &u.username);
+    redirect(StatusCode::FOUND, &next.map_or("/atomicdb/endgames/".into(), |k| format!("/atomicdb/explore/{k}/")))
+}
+
 /// `sitemap.xml` (v1 `views.sitemap`): the overview pages, the docs and every
 /// named opening present in the tree.
 async fn sitemap(State(s): State<Shared>) -> Response<Body> {
@@ -1762,6 +1808,8 @@ pub fn router(state: Shared) -> Router {
             .route("/atomicdb/queue/subscribe/", post(queue_subscribe).get(post_only))
             .route("/atomicdb/notifications/", post(notifications_post))
             .route("/atomicdb/follow/{key}/", post(follow_post).get(post_only))
+            .route("/atomicdb/note/next/", get(note_next))
+            .route("/atomicdb/note/{key}/", post(note_post).get(post_only))
             .route("/atomicdb/queue/batch/{id}/", post(queue_batch).get(post_only))
             .route("/atomicdb/notifications/settings/", post(account_settings_post))
             .route("/atomicdb/campaign/{id}/vote/", post(campaign_vote).get(post_only))
@@ -2328,6 +2376,7 @@ mod tests {
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),
+            ("notes.js", include_str!("../assets/notes.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =
@@ -2525,6 +2574,51 @@ mod tests {
     }
 
     /// Max, 27-Dec-2026: follow a position from its page, and stop.
+    /// A note on an endgame: the first click, the whole form, taking it back,
+    /// and what is not one.
+    #[tokio::test]
+    async fn note_doors() {
+        let site = Arc::new(FixtureSite::load().unwrap());
+        let key = site.next_note("", "x").expect("the sample has an endgame");
+        let w = Arc::new(FakeWriter::default());
+        let app =
+            router(state_with_writer(site, Arc::new(Approver), Some(w.clone()), FsPath::new("does-not-exist"), "https://example.org"));
+        let tok = "abcdefghijklmnopqrstuvwxyzABCDEF";
+        let cookie = format!("sessionid=mod; csrftoken={tok}");
+        let ok = [("cookie", cookie.as_str()), ("origin", "https://example.org")];
+        let door = format!("/atomicdb/note/{key}/");
+        let last = || w.log.lock().unwrap().last().cloned().unwrap_or_default();
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW&quick=1"), &ok).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert!(last().contains("result: \"DRAW\", sure: 1, tags: [], why: \"\""), "{}", last());
+        let back = format!("%2Fatomicdb%2Fexplore%2F{key}%2F");
+        let body = format!("csrfmiddlewaretoken={tok}&result=WHITE_WIN&sure=3&tag0=1&tag2=1&why=+a%0Ab+&back={back}");
+        let r = post_form(&app, &door, &body, &ok).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        assert!(last().contains("sure: 3, tags: [\"Pawn race\", \"Zugzwang\"], why: \"a b\""), "{}", last());
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&gone=1"), &ok).await;
+        assert!(last().starts_with("NoteGone { account: \"belzedar\""), "{}", last());
+        // Not a result, a position with too many men, a visitor.
+        let before = w.log.lock().unwrap().len();
+        post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=MAYBE"), &ok).await;
+        let start = "/atomicdb/note/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/";
+        post_form(&app, start, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &ok).await;
+        let anon_cookie = format!("csrftoken={tok}");
+        let anon = [("cookie", anon_cookie.as_str()), ("origin", "https://example.org")];
+        let r = post_form(&app, &door, &format!("csrfmiddlewaretoken={tok}&result=DRAW"), &anon).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        assert_eq!(w.log.lock().unwrap().len(), before);
+        // "Next one", and the page: the line for an account only.
+        let r = get(&app, "/atomicdb/note/next/", &[("cookie", "sessionid=mod")]).await;
+        assert_eq!(r.headers()[header::LOCATION], format!("/atomicdb/explore/{key}/"));
+        let r = get(&app, "/atomicdb/note/next/", &[]).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/login/"));
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
+        assert!(page.contains("Who wins here?") && page.contains("With the notes") && page.contains("KPPPP v KPPP"), "{page}");
+        let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[]).await).await;
+        assert!(!page.contains("Who wins here?") && page.contains("right in 12 of 14"));
+    }
+
     #[tokio::test]
     async fn follow_doors() {
         let site = Arc::new(FixtureSite::load().unwrap());

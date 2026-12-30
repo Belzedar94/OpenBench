@@ -33,7 +33,10 @@ use std::sync::{Arc, RwLock};
 /// The workers page, the home's live sections, the roots page and the
 /// campaigns' reach from their real sources.
 mod live;
+/// What players say of endgames.
+mod notes;
 pub use live::{CatalogueEntry, Census, ReachRow, catalogue_entries, measure_census, measure_reach};
+pub use notes::NoteRules;
 
 /// v1 `ingest.REQUEST_LADDER`.
 const LADDER: [u64; 5] = [64_000_000, 128_000_000, 512_000_000, 2_000_000_000, 10_000_000_000];
@@ -159,6 +162,8 @@ pub struct StoreSite {
     pub(crate) map_days: Option<crate::conquest::Days>,
     /// The finished tables of endings.
     endings: Option<av2_tb::endings::Endings>,
+    /// Whose notes on endgames count; `None` while the notes are off.
+    notes: Option<NoteRules>,
     /// The positions with an accepted proof, and the last event read: tens of
     /// thousands, and a page asks for them at every position inside one.
     proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
@@ -418,6 +423,7 @@ impl StoreSite {
             quick: None,
             map_days: None,
             endings: None,
+            notes: None,
             proved: Default::default(),
         }
     }
@@ -1540,7 +1546,7 @@ impl SiteRead for StoreSite {
                     Some(newest ^ shown >> 24)
                 });
                 // Shift the record versions up so the queue generation still counts.
-                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names
+                v.unwrap_or(0).wrapping_mul(1 << 20) ^ qgen ^ names ^ self.notes_version(k)
             }
             (PageKind::Static, _) => 0,
             _ => self.epoch() ^ (qgen << 40),
@@ -1714,6 +1720,7 @@ impl SiteRead for StoreSite {
             .and_then(|m| m.description(key).ok().flatten())
             .map(|d| OpeningDescription { text: d.text, link: d.link });
         Some(ExplorerView {
+            notes: self.notes_view(key, &raw.fen, closed),
             entropy_attacker,
             proof_file,
             proof_above,
@@ -2123,6 +2130,14 @@ impl SiteRead for StoreSite {
                 })
                 .collect()
         })
+    }
+
+    fn takes_note(&self, key: &str) -> bool {
+        self.note_here(key)
+    }
+
+    fn next_note(&self, after: &str, user: &str) -> Option<String> {
+        self.note_after(after, user)
     }
 
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
@@ -2852,6 +2867,41 @@ pub(crate) mod tests {
         assert_eq!(site.backlog_viewer("eve"), BacklogViewer { places: 500.0, ..Default::default() });
         assert!(crate::pages::milestones::render(site.roots(), site.milestones(), "").body.contains("Nothing solved yet."));
         done(site, s, dir);
+    }
+
+    /// jean_heibig, 29-Dec-2026: a note climbs beside the evals, and the page
+    /// above it changes; without the switch nothing does.
+    #[test]
+    fn a_note_shows_on_the_page_above() {
+        use av2_facts::meta::{Meta, MetaOp};
+        let (s, dir) = store();
+        let db = dir.join("meta.sqlite");
+        let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
+        let site = |on: bool| {
+            let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap())).inline_snapshots();
+            if on { site.with_notes(NoteRules { count: ["jean".to_string()].into(), next: vec![] }) } else { site }
+        };
+        let start = site(true).root_key();
+        let below = site(true).explorer(&start, &[]).unwrap().rows.iter().find(|r| r.uci == "e2e4").unwrap().key.clone();
+        let version = |on: bool| site(on).page_version(PageKind::Explorer, Some(&start));
+        let (off, before) = (version(false), version(true));
+        for (seq, who) in [(1, "bob"), (2, "jean")] {
+            let op =
+                MetaOp::Note { account: who.into(), key: below.clone(), result: "WHITE_WIN".into(), sure: 2, tags: vec![], why: "".into() };
+            p.apply_frame(seq, &[Meta::new(1, op).to_fact()]).unwrap();
+            p.commit().unwrap();
+            let shown = site(true).explorer(&start, &[]).unwrap();
+            let want = (who == "jean").then_some([Status::Unknown, Status::WhiteWin, Status::WhiteWin]);
+            assert_eq!(shown.notes.and_then(|n| n.levels), want);
+            assert_eq!(shown.pos.score, Some(545), "the eval stays");
+            assert_eq!(version(true) != before, who == "jean");
+        }
+        // Too many men for a note of its own; and the switch off.
+        let (page, below) = (site(true).explorer(&start, &[]).unwrap().notes.unwrap(), site(true).takes_note(&below));
+        assert!(!page.ask && page.rows.is_empty() && page.ending.is_empty() && !below);
+        assert!(site(false).explorer(&start, &[]).unwrap().notes.is_none());
+        assert_eq!(version(false), off);
+        done(p, s, dir);
     }
 
     #[test]

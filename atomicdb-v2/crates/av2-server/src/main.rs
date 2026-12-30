@@ -1426,6 +1426,10 @@ mod web {
                 MetaWrite::Follow { account, key, route, value, status, on } => {
                     PeopleInput::Meta { now, op: MetaOp::Follow { account, key, route, value, status, on } }
                 }
+                MetaWrite::Note { account, key, result, sure, tags, why } => {
+                    PeopleInput::Meta { now, op: MetaOp::Note { account, key, result, sure, tags, why } }
+                }
+                MetaWrite::NoteGone { account, key } => PeopleInput::Meta { now, op: MetaOp::NoteGone { account, key } },
                 MetaWrite::CampaignVote { campaign, token, name } => {
                     PeopleInput::Meta { now, op: MetaOp::CampaignVote { campaign, token, name } }
                 }
@@ -1553,6 +1557,17 @@ mod web {
         if let Some(endings) = av2_tb::endings::Endings::from_env() {
             println!("av2-server: {} tables of endings on the site", endings.list.len());
             site = site.with_endings(endings);
+        }
+        // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
+        // accounts whose notes count; the file next to the store, the
+        // positions "Next one" goes through.
+        let count: std::collections::HashSet<String> =
+            std::env::var("AV2_NOTES").unwrap_or_default().split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+        if !count.is_empty() {
+            let file = arg("--db").and_then(|db| std::fs::read_to_string(std::path::Path::new(&db).with_file_name("notes-next.keys")).ok());
+            let next: Vec<String> = file.unwrap_or_default().split_whitespace().map(str::to_string).collect();
+            println!("av2-server: notes on endgames, {} accounts count, {} positions wait", count.len(), next.len());
+            site = site.with_notes(av2_web::store_site::NoteRules { count, next });
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));

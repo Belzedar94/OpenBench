@@ -111,6 +111,10 @@ pub enum MetaWrite {
     /// `follow/<key>/`: follow the position, or stop (Max, 27-Dec-2026);
     /// `value` and `status` are the ones shown now.
     Follow { account: String, key: String, route: String, value: Option<i32>, status: String, on: bool },
+    /// `note/<key>/`: what the player says of an endgame (jean_heibig,
+    /// 29-Dec-2026); see `MetaOp::Note`.
+    Note { account: String, key: String, result: String, sure: u8, tags: Vec<String>, why: String },
+    NoteGone { account: String, key: String },
     /// `campaign/<id>/vote/`: one vote per campaign and voter cookie.
     CampaignVote { campaign: u64, token: String, name: String },
 }
