@@ -1,0 +1,220 @@
+//! Shown wins that workers try to prove (Max and jean_heibig, 30-Dec-2026).
+//!
+//! 2.4 million open positions show a win.  406,000 of them stand on top: a
+//! line from the start reaches them past no other shown win, so a proof of one
+//! also takes off the list what is only reached through it.  With
+//! `AV2_PROVE_WINS="60 20"` one lease in 20 brings one of them to a worker
+//! that can: provari gets 60 seconds of one thread beside the search, and a
+//! proof comes in through `api/proof` like any other.
+//!
+//! `prove-wins/`, next to the store:
+//! - `list.txt`: one position a line, its key first (what `av2-tree-sizes
+//!   --tops` writes).  Another file in its place starts from its top.
+//! - `given.txt`: the key of every position given.  Those that stay open are
+//!   what the next list leaves out, and what stands below them comes instead.
+//! - `state.json`: how far the list is.
+
+use super::http::obj;
+use av2_model::{GraphRead, PosId};
+use av2_store::Reader;
+use av2_view::json::Json;
+use std::collections::VecDeque;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, UNIX_EPOCH};
+
+/// Positions that wait for a lease, and how much of the list is read at once.
+const READY: usize = 64;
+const CHUNK: u64 = 8 * 1024;
+/// The memory of a worker's provari for one of them.
+const MEMORY_MB: i64 = 300;
+
+struct Win {
+    key: String,
+    fen: String,
+    /// The list goes on here after it.
+    end: u64,
+}
+
+/// What `state.json` keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Place {
+    /// Length and time of the list this belongs to.
+    pub list: (u64, u64),
+    /// It goes on at this byte.
+    pub at: u64,
+    pub given: u64,
+}
+
+#[derive(Default)]
+struct State {
+    ready: VecDeque<Win>,
+    /// Read up to here.
+    read: u64,
+    place: Place,
+    saved: Place,
+    leases: u64,
+}
+
+pub struct Wins {
+    dir: PathBuf,
+    seconds: u32,
+    /// One lease in this many.
+    every: u64,
+    state: Mutex<State>,
+    given: Mutex<std::fs::File>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `AV2_PROVE_WINS`: seconds, and one lease in how many.
+pub fn parse(said: &str) -> Option<(u32, u64)> {
+    let (seconds, every) = said.trim().split_once(' ')?;
+    let (seconds, every) = (seconds.parse().ok()?, every.trim().parse().ok()?);
+    (seconds > 0 && every > 0).then_some((seconds, every))
+}
+
+/// Open, and an open position leads to it.
+fn wanted(v: &dyn GraphRead, id: PosId, up: &mut Vec<PosId>) -> bool {
+    if !v.core(id).is_open() {
+        return false;
+    }
+    up.clear();
+    v.parents(id, up);
+    up.is_empty() || up.iter().any(|p| v.core(*p).is_open())
+}
+
+impl Wins {
+    pub fn open(dir: &Path, (seconds, every): (u32, u64)) -> std::io::Result<Wins> {
+        std::fs::create_dir_all(dir)?;
+        let given = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("given.txt"))?;
+        let place: Place = match std::fs::read_to_string(dir.join("state.json")) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Place::default(),
+            Err(e) => return Err(e),
+        };
+        let state = State { read: place.at, place, saved: place, ..State::default() };
+        Ok(Wins { dir: dir.to_path_buf(), seconds, every, state: Mutex::new(state), given: Mutex::new(given) })
+    }
+
+    pub fn place(&self) -> Place {
+        locked(&self.state).place
+    }
+
+    /// A position for this lease, as the worker reads it, when it is its turn.
+    pub fn take(&self) -> Option<Json> {
+        let win = {
+            let mut st = locked(&self.state);
+            st.leases += 1;
+            if !st.leases.is_multiple_of(self.every) {
+                return None;
+            }
+            let win = st.ready.pop_front()?;
+            st.place.at = win.end;
+            st.place.given += 1;
+            win
+        };
+        if let Err(e) = locked(&self.given).write_all(format!("{}\n", win.key).as_bytes()) {
+            eprintln!("av2-server: wins to prove: given.txt: {e}");
+        }
+        Some(obj(vec![("fen", Json::str(win.fen)), ("seconds", Json::Int(i64::from(self.seconds))), ("memory_mb", Json::Int(MEMORY_MB))]))
+    }
+
+    /// Reads on in the list when few wait; whether it read something.
+    pub fn step(&self, reader: &Reader) -> std::io::Result<bool> {
+        let path = self.dir.join("list.txt");
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let written = meta.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let list = (meta.len(), written);
+        let from = {
+            let mut st = locked(&self.state);
+            if st.place.list != list {
+                (st.place, st.read) = (Place { list, ..Place::default() }, 0);
+                st.ready.clear();
+            }
+            if st.ready.len() >= READY || st.read >= meta.len() {
+                return Ok(false);
+            }
+            st.read
+        };
+        let mut file = std::fs::File::open(&path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut raw = Vec::new();
+        file.take(CHUNK).read_to_end(&mut raw)?;
+        // Whole lines only; the last one may have no end.
+        let whole = raw.iter().rposition(|b| *b == b'\n').map_or(raw.len(), |n| n + 1);
+        let mut lines = Vec::new();
+        let mut at = from;
+        for line in raw[..whole].split_inclusive(|b| *b == b'\n') {
+            at += line.len() as u64;
+            if let Some(key) = std::str::from_utf8(line).ok().and_then(|l| l.split_whitespace().next()) {
+                lines.push((key.to_string(), at));
+            }
+        }
+        let mut found = Vec::new();
+        reader.read(|v| {
+            found.clear();
+            let mut up = Vec::new();
+            for (key, end) in &lines {
+                if let Some(id) = super::public::by_key(v, key)
+                    && wanted(v, id, &mut up)
+                    && let Some(fen) = v.fen(id)
+                {
+                    found.push(Win { key: key.clone(), fen, end: *end });
+                }
+            }
+        });
+        let mut st = locked(&self.state);
+        st.read = at;
+        st.ready.extend(found);
+        Ok(true)
+    }
+
+    /// Writes `state.json` when something changed.
+    pub fn save(&self) -> std::io::Result<()> {
+        let place = {
+            let mut st = locked(&self.state);
+            if st.place == st.saved {
+                return Ok(());
+            }
+            st.saved = st.place;
+            st.place
+        };
+        let (path, tmp) = (self.dir.join("state.json"), self.dir.join("state.tmp"));
+        std::fs::write(&tmp, serde_json::to_string(&place).expect("numbers"))?;
+        std::fs::rename(&tmp, &path)
+    }
+}
+
+/// The thread that reads the list and keeps its place.
+pub fn spawn(wins: Arc<Wins>, reader: Reader) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("av2-wins".into()).spawn(move || {
+        for second in 0u64.. {
+            let kept = if second.is_multiple_of(60) { wins.save() } else { Ok(()) };
+            if let Err(e) = wins.step(&reader).and(kept) {
+                eprintln!("av2-server: wins to prove: {e}");
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setting() {
+        assert_eq!(parse("60 20"), Some((60, 20)));
+        assert_eq!([parse("60"), parse("0 20"), parse("60 0"), parse("")], [None; 4]);
+    }
+}

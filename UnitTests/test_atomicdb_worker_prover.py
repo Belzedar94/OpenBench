@@ -199,6 +199,19 @@ class ProverTests(unittest.TestCase):
         self.assertEqual(fens, [WHITE])
         self.assertEqual([data['fen'] for _, data, _ in self.sent], [WHITE])
 
+    def test_it_takes_a_win_only_when_it_has_nothing_to_do(self):
+        begun, go = threading.Event(), threading.Event()
+        self.prover._prove = lambda *a: begun.set() or go.wait(20) and None
+        self.assertEqual(self.prover.spare(), {'wins': '1'})
+        self.prover.ask(WHITE, ASKED)
+        self.assertTrue(begun.wait(20))
+        self.assertEqual(self.prover.spare(), {})
+        go.set()
+        self.prover.finish()
+        self.assertEqual(self.prover.spare(), {'wins': '1'})
+        self.prover._failures = worker.PROVER_FAILURES
+        self.assertEqual(self.prover.spare(), {})
+
     def test_a_drain_does_not_wait_for_a_busy_server(self):
         self.replies = [_reply(503, {'Retry-After': '30'})]
         self.prover._prove = lambda *a: self.drain.set() or b'proof'

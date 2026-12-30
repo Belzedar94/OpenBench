@@ -78,7 +78,7 @@ from urllib3.util.retry import Retry
 # start.  Such a worker refuses any file that does not speak its protocol,
 # so it never installs this build and never takes that path because of it.
 ATOMICDB_WORKER_UPDATE_PROTOCOL = 2
-ATOMICDB_WORKER_BUILD = 2026123103
+ATOMICDB_WORKER_BUILD = 2027010101
 WORKER_UPDATE_INTERVAL_SECONDS = 30 * 60
 # Windows restart: how long the new worker must stay up before this one
 # hands over and exits.  Failures of the restart itself (a mangled command
@@ -3789,8 +3789,8 @@ def leaves_a_win(fen, lines):
 
 
 class Prover:
-    """provari on this machine, after a search that ends with a win (Max,
-    30-Dec-2026).
+    """provari on this machine, after a search that ends with a win and for
+    the wins that come with a task (Max, 30-Dec-2026).
 
     It gets a few seconds, and what comes out is a complete proof, which the
     server checks like an upload.  One runs at a time, in a thread of its
@@ -3819,6 +3819,13 @@ class Prover:
             self._searches.put(functools.partial(
                 self._search, fen, int(asked['seconds']),
                 int(asked['memory_mb']), prefix))
+
+    def spare(self):
+        """The words of a lease that say provari has nothing to do: the
+        server may send a win that nobody proved yet along with a task."""
+        idle = (self._failures < PROVER_FAILURES
+                and not self._searches.waiting())
+        return {'wins': '1'} if idle else {}
 
     def finish(self):
         """Wait for the proof on its way, before the last job leaves; when
@@ -4182,7 +4189,9 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
             continue
         try:
             tasks, upcoming = (upcoming or _request_tasks(
-                a.S, {**auth, **provenance}, lease_session)), []
+                a.S, {**auth, **provenance,
+                      **(prover.spare() if prover is not None else {})},
+                lease_session)), []
         except LeaseRequestError as e:
             if not e.ambiguous:
                 lease_session = secrets.token_urlsafe(24)
@@ -4224,6 +4233,8 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                                alive=lambda: _engine_alive(eng))
             t0 = time.time()
             print(format_task_start(t, username, slot, jobs), flush=True)
+            if prover is not None and t.get('win'):
+                prover.ask(t['win']['fen'], t['win'], prefix)
             if verbose:
                 print(f"[{slot}] task {t['id']}: fen {t['fen']} | multipv "
                       f"{t['multipv']} | searchmoves "
@@ -4420,7 +4431,9 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 sender.wait(stop)
                 if ask_next:
                     payload.update(next='1', lease_session=lease_session,
-                                   age=_age_seconds())
+                                   age=_age_seconds(),
+                                   **(prover.spare() if prover is not None
+                                      else {}))
                 came = deliver(t, payload, lines, searched, search_seconds, t0)
                 if came is not None:
                     # That lease request was answered; without an answer the

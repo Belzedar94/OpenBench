@@ -243,6 +243,12 @@ fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Accou
         let asked = vec![("seconds", Json::Int(i64::from(st.prove_seconds))), ("memory_mb", Json::Int(PROVE_MEMORY_MB))];
         task.push(("prove", obj(asked)));
     }
+    // A shown win for the same provari, when it has nothing to do.
+    if f.get("wins") == Some("1")
+        && let Some(win) = st.wins.as_ref().and_then(|w| w.take())
+    {
+        task.push(("win", win));
+    }
     // Workers from build 2026123102 on answer it with the result.
     if looks
         && !grant.improve
