@@ -227,6 +227,7 @@ fn main() {
                     max_budget: None,
                     tb: true,
                     batch: 0,
+                    only: None,
                 };
                 let input = Input::Lease(r);
                 let t = Instant::now();

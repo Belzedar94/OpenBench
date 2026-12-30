@@ -659,6 +659,53 @@ impl QueueState {
         self.tx.sweep = true;
     }
 
+    /// The search a lease gives, and the ones that come with it.
+    fn choose(&mut self, r: &LeaseReq, env: &dyn QueueEnv, refill: &mut dyn Refill) -> (Option<u64>, Vec<u64>) {
+        let now = r.now;
+        let mut chosen = None;
+        let ctx = ServeCtx::new(self, &r.account, &r.machine);
+        // Community poll, 3-Dec-2026: the server's clear-wins re-searches
+        // (the sweep16 share) run only when no user request is waiting.
+        // "Waiting" = the normal order would hand THIS lease a USER row
+        // (same gates, deep cap honoured: a capped requester's deep row is
+        // served after server work anyway).  Only then is the share
+        // skipped, and its counter does not move, so the share is a
+        // fraction of the leases that had no user request to serve.
+        let normal = self.choose_pending(r, &ctx, env, true, false);
+        let normal = self.own_extra_before(r, &ctx, env, normal, &[]).or(normal);
+        let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
+        if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
+            chosen = self.choose_pending(r, &ctx, env, true, true);
+            if chosen.is_none() {
+                self.sweep_note_waiting(false, now);
+            }
+        }
+        if chosen.is_none() {
+            chosen = normal;
+        }
+        if chosen.is_none() && !ctx.personal && r.max_budget.map(|m| m >= SERVER_PICKED_MIN_NODES).unwrap_or(true) {
+            let plan = refill.next_tasks(self, env, TASK_REFILL_COUNT, now);
+            self.apply_mint(&plan, now, env);
+            chosen = self.choose_pending(r, &ctx, env, true, false);
+        }
+        if chosen.is_none() {
+            chosen = self.choose_pending(r, &ctx, env, false, false);
+        }
+        let with = chosen.map_or_else(Vec::new, |first| self.choose_with(r, &ctx, env, first));
+        (chosen, with)
+    }
+
+    /// The first search of `pos` that waits and that this worker may run.
+    fn waiting_at(&self, r: &LeaseReq, pos: u64, env: &dyn QueueEnv) -> Option<u64> {
+        let trusted = env.account_trusted(&r.account);
+        let mut ids: Vec<u64> = self.idx.by_pos.get(&pos).into_iter().flatten().copied().collect();
+        ids.sort_unstable();
+        ids.into_iter().find(|id| {
+            let t = &self.tasks[id];
+            t.state == TState::Pending && self.may_run(r, t, trusted, env) && (r.tb || !env.tb_applicable(pos))
+        })
+    }
+
     /// The lease (Q-2.1..Q-2.29).
     pub(crate) fn lease(&mut self, r: &LeaseReq, env: &dyn QueueEnv, refill: &mut dyn Refill) -> LeaseOut {
         // D8: a build that cannot hold a token gets nothing (and leaves no ping).
@@ -688,37 +735,10 @@ impl QueueState {
             }
         }
         if replayed.is_empty() && held.is_none() && !self.machine_at_lease_cap(&r.machine) {
-            let ctx = ServeCtx::new(self, &r.account, &r.machine);
-            // Community poll, 3-Dec-2026: the server's clear-wins re-searches
-            // (the sweep16 share) run only when no user request is waiting.
-            // "Waiting" = the normal order would hand THIS lease a USER row
-            // (same gates, deep cap honoured: a capped requester's deep row is
-            // served after server work anyway).  Only then is the share
-            // skipped, and its counter does not move, so the share is a
-            // fraction of the leases that had no user request to serve.
-            let normal = self.choose_pending(r, &ctx, env, true, false);
-            let normal = self.own_extra_before(r, &ctx, env, normal, &[]).or(normal);
-            let user_waiting = normal.map(|id| self.tasks[&id].source == Source::User).unwrap_or(false);
-            if !user_waiting && !ctx.personal && self.sweep_take_share(now, env) {
-                chosen = self.choose_pending(r, &ctx, env, true, true);
-                if chosen.is_none() {
-                    self.sweep_note_waiting(false, now);
-                }
-            }
-            if chosen.is_none() {
-                chosen = normal;
-            }
-            if chosen.is_none() && !ctx.personal && r.max_budget.map(|m| m >= SERVER_PICKED_MIN_NODES).unwrap_or(true) {
-                let plan = refill.next_tasks(self, env, TASK_REFILL_COUNT, now);
-                self.apply_mint(&plan, now, env);
-                chosen = self.choose_pending(r, &ctx, env, true, false);
-            }
-            if chosen.is_none() {
-                chosen = self.choose_pending(r, &ctx, env, false, false);
-            }
-            if let Some(first) = chosen {
-                with = self.choose_with(r, &ctx, env, first);
-            }
+            (chosen, with) = match r.only {
+                Some(pos) => (self.waiting_at(r, pos, env), Vec::new()),
+                None => self.choose(r, env, refill),
+            };
         }
         let again = !replayed.is_empty();
         let ids: Vec<u64> = if again { replayed } else { chosen.into_iter().chain(with).collect() };

@@ -70,6 +70,20 @@ fn auth(st: &ApiState, f: &Form) -> Option<Account> {
     st.auth(f.str("username"), f.str("password"))
 }
 
+/// Who calls a worker's door: a worker signs in with every call; a browser
+/// that searches the page it shows ("Search here") has the site's session, and
+/// then the call must come from the site's own pages.
+fn who(st: &ApiState, req: &Req, f: &Form) -> Result<Account, Resp> {
+    let signs_in = !f.str("username").is_empty() || !f.str("password").is_empty();
+    if signs_in || req.method != "POST" || req.cookie("sessionid").is_none() {
+        return auth(st, f).ok_or_else(bad_credentials);
+    }
+    match super::site::csrf_check(st, req) {
+        Some(refused) => Err(refused),
+        None => super::site::session_user(st, req).ok_or_else(bad_credentials),
+    }
+}
+
 /// `request.POST.get('machine', user.username)[:64]` (`_touch_worker`).
 fn machine_of(f: &Form, user: &Account) -> String {
     cut(f.get("machine").unwrap_or(&user.username), 64)
@@ -128,7 +142,10 @@ pub fn live_moves(g: &dyn GraphRead, pos: PosId) -> Vec<String> {
 /// the same code with an empty form and is answered 403.
 pub fn lease(st: &ApiState, req: &Req) -> Resp {
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     match next_tasks(st, &f, &user) {
         Ok(tasks) => Resp::json(200, &obj(vec![("tasks", Json::Arr(tasks))])),
         Err(r) => r,
@@ -148,6 +165,13 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
     if told_to_stop(st, f, user) {
         return Ok(Vec::new());
     }
+    let only = match f.get("only") {
+        None => None,
+        Some(key) => match st.reader.read(|g| super::public::by_key(g, key)) {
+            Some(id) => Some(id.0),
+            None => return Err(Resp::error(404, "no position with that key")),
+        },
+    };
     let input = Input::Lease(LeaseReq {
         now: st.now(),
         account: user.username.clone(),
@@ -159,6 +183,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         max_budget,
         tb: f.get("tb") == Some("1"),
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
+        only,
     });
     match queue_input(st, input)?.0 {
         Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),
@@ -265,7 +290,10 @@ pub fn heartbeat(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let Ok(nps) = parse_nps(f.get("nps")) else { return Resp::error(400, "invalid nps") };
     let raw_task = f.str("task_id");
     let task = if raw_task.is_empty() {
@@ -335,7 +363,10 @@ fn check_lines(raw: &str) -> Result<(), String> {
 pub fn submit(st: &ApiState, req: &Req) -> Resp {
     let started = Instant::now();
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     // `int(request.POST['task_id'])`, `request.POST['lines']`, then the rules.
     let Some(raw_task) = f.get("task_id") else { return malformed("'task_id'") };
     let task = match py_int_wide(raw_task) {
@@ -452,7 +483,10 @@ pub fn release(st: &ApiState, req: &Req) -> Resp {
         return post_required();
     }
     let f = req.form();
-    let Some(user) = auth(st, &f) else { return bad_credentials() };
+    let user = match who(st, req, &f) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
     let machine = machine_of(&f, &user);
     // `json.loads(raw or '[]')`.
     let raw = f.get("leases").filter(|s| !s.is_empty());

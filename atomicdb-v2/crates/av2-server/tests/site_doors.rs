@@ -285,6 +285,48 @@ fn csrf_and_methods() {
     assert!(api::handle(&t.st, &get("/atomicdb/request/", &[])).is_none());
 }
 
+/// "Search here": a signed-in browser takes the search of the page it shows
+/// and brings it back through the workers' doors, with the site's session.
+#[test]
+fn a_browser_searches_its_position() {
+    let t = server();
+    let (start, key) = (t.start(), t.walk(&["g1f3"]));
+    let boss = Some("boss-session");
+    for k in [&start, &key] {
+        assert_eq!(t.send(&post(&format!("/atomicdb/request/{k}/"), &[("budget", "8000000")], Some("ana-session"))).status, 200);
+    }
+    let lease = |k: &str| {
+        let f = [("machine", "browser-1f2e"), ("worker_build", "2026123199"), ("lease_session", "s"), ("only", k)];
+        post("/atomicdb/api/lease", &f, boss)
+    };
+    // Not from another site, not with a GET, not without a session.
+    let mut r = lease(&key);
+    r.headers.retain(|(k, _)| k != "x-csrftoken");
+    assert_eq!(t.send(&r).status, 403);
+    let mut r = lease(&key);
+    r.method = "GET".into();
+    assert_eq!(t.send(&r).status, 403);
+    let mut r = lease(&key);
+    r.headers.iter_mut().filter(|(k, _)| k == "cookie").for_each(|(_, v)| *v = cookies(None));
+    assert_eq!((t.send(&r).status, body(&t.send(&r))["error"].as_str()), (403, Some("bad credentials")));
+    assert_eq!(t.send(&lease("abc")).status, 404);
+    // The one it asked for, though the other one waits longer.
+    let task = body(&t.send(&lease(&key)))["tasks"][0].clone();
+    assert_eq!(T::key_of(task["fen"].as_str().unwrap()), key, "{task}");
+    let (id, token) = (task["id"].to_string(), task["lease_token"].as_str().unwrap());
+    let base = [("machine", "browser-1f2e"), ("task_id", id.as_str()), ("lease_token", token)];
+    let beat = body(&t.send(&post("/atomicdb/api/heartbeat", &[&base[..], &[("nps", "2500000")]].concat(), boss)));
+    assert_eq!((beat["ok"].as_bool(), beat["current_task_id"].to_string()), (Some(true), id.clone()));
+    let lines = r#"[{"move": "f7f6", "eval_cp": 300, "mate": null, "pv": ["f7f6"], "raw": "info depth 20"}]"#;
+    let done = [&base[..], &[("lines", lines), ("nodes", "8000000"), ("elapsed", "3.2")]].concat();
+    let a = body(&t.send(&post("/atomicdb/api/submit", &done, boss)));
+    assert_eq!(a["summary"]["queued"].as_bool(), Some(true), "{a}");
+    // Nothing waits there now; the other search is still for the workers.
+    let mut again = lease(&key);
+    again.body = urlencode(&[("machine", "browser-9a"), ("worker_build", "2026123199"), ("lease_session", "t"), ("only", &key)]);
+    assert_eq!(body(&t.send(&again))["tasks"], serde_json::json!([]));
+}
+
 // ------------------------------------------------------------ fen/
 
 /// `test_public_fen.py`, `test_opening_lookup.py`, `test_explorer_header.py`:
