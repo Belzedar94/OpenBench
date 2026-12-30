@@ -115,7 +115,8 @@
 //! of every position solved since, little-endian), `searched` (sorted, the id
 //! of every search finished since, the same way) and `max` (the last id of
 //! that moment).  Standard input: ids searched since; a line for the position
-//! up to `--up` moves before each, open at that moment.
+//! up to `--up` moves before each, open at that moment.  With `--solved`: a
+//! position of White that was solved since, with two moves or more to choose from.
 //!
 //! `--choices` takes `--max-men N`: only positions of up to N men.
 
@@ -538,6 +539,17 @@ fn as_of(v: &View<'_>, s: &Since, root: PosId, cap: usize) -> Option<serde_json:
 fn then(v: &View<'_>, a: &Args) {
     let s = Since::read(&a.path("as-of"));
     let (want, cap, up) = (a.n("want", 1_000), a.n("cap", 12_000) as usize, a.n("up", 8));
+    // Only White's positions that were solved since, with two or more moves searched then: which move was the one?
+    let solved = a.get("solved").is_some();
+    let fits = |id: PosId| {
+        let c = v.core(id);
+        if c.black_to_move() || c.status() != Status::WhiteWin || !s.solved(v, id) {
+            return false;
+        }
+        let mut kids = Vec::new();
+        v.children(id, &mut kids);
+        kids.iter().filter(|e| e.child.0 < v.len() && v.core(e.child).eval().is_some() && s.open(v, e.child)).count() >= 2
+    };
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 6));
     let (mut seen, mut got, mut over, mut none) = (HashSet::new(), 0u64, 0u64, 0u64);
     for (n, id) in std::io::stdin().lines().map_while(Result::ok).filter_map(|l| l.trim().parse::<u64>().ok()).enumerate() {
@@ -546,7 +558,8 @@ fn then(v: &View<'_>, a: &Args) {
         }
         let (mut at, mut z) = (PosId(id), (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut best = (id < v.len() && s.open(v, at)).then_some(at);
-        for _ in 0..(z >> 32) % (up + 1) {
+        let mut fit: Vec<PosId> = best.filter(|r| solved && fits(*r)).into_iter().collect();
+        for _ in 0..if solved { up } else { (z >> 32) % (up + 1) } {
             let mut parents = Vec::new();
             v.parents(at, &mut parents);
             parents.retain(|p| p.0 < v.len() && s.open(v, *p));
@@ -556,6 +569,12 @@ fn then(v: &View<'_>, a: &Args) {
             z = (z ^ (z >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             at = parents[(z >> 33) as usize % parents.len()];
             best = Some(at);
+            if solved && fits(at) {
+                fit.push(at);
+            }
+        }
+        if solved {
+            best = (!fit.is_empty()).then(|| fit[(z >> 17) as usize % fit.len()]);
         }
         let Some(root) = best.filter(|r| seen.insert(*r)) else {
             none += 1;
