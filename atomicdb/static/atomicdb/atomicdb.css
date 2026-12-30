@@ -5282,7 +5282,7 @@ span.line-go { opacity: .35; }
 .fold-row button .ev { color: var(--ink-muted); }
 
 #msbar { bottom: 0; z-index: 2; gap: .3rem; margin: 0; padding: .45rem 16px; border-radius: 0 0 14px 14px; background: var(--surface-1); }
-#msbar:not(.live) > :not(.ms-picks), #msbar:not(.live) #msclear { display: none; }
+.pos-page #msbar:not(.live) > :not(.ms-picks), .pos-page #msbar:not(.live) #msclear { display: none; }
 #msbar .reqbtn.ghost { padding: .35rem .55rem; color: var(--ink-muted); }
 #msbar .reqbtn.ghost:hover:not(:disabled) { color: var(--ink-strong); }
 
