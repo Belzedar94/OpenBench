@@ -1062,7 +1062,7 @@ impl Projector {
         };
         let ts = match v.get("ts") {
             Some(serde_json::Value::Number(n)) => n.as_i64(),
-            Some(serde_json::Value::String(s)) => crate::import::parse_ts(s),
+            Some(serde_json::Value::String(s)) => crate::ts::parse_ts(s),
             _ => None,
         }
         .unwrap_or(self.clock);

@@ -1,9 +1,6 @@
-//! `av2-projection`: build, follow and measure `meta.sqlite`.
+//! `av2-projection`: follow, compact and measure `meta.sqlite`.
 //!
 //! ```text
-//! av2-projection import   --csv DIR --db meta.sqlite [--seq N]
-//! av2-projection import-delta --csv DIR --db meta.sqlite --seq N [--counts DIR/counts.csv] [--dry-run]
-//! av2-projection verify   --db meta.sqlite --counts counts.csv [--at-least]
 //! av2-projection catch-up --store DIR --db meta.sqlite [--frames-per-tx 512] [--follow] [--poll-ms 500]
 //! av2-projection stats    --db meta.sqlite
 //! av2-projection compact  --store DIR --db meta.sqlite --out NEW.sqlite [--sample 20000] [--mb-per-sec 40]
@@ -11,13 +8,6 @@
 //!                         [--inputs-per-frame 8] [--iters 200] [--keep]
 //! ```
 //!
-//! `import` reads the CSV files of `sql/export.sql` (a restored backup,
-//! never the live database) or of `sql/projection_bulk.sql` (the cut-over's
-//! bulk, on the live v1 before the pause).  `import-delta` applies the
-//! cut-over's delta (`sql/projection_delta.sql`, v1 quiescent) onto such a
-//! file in one transaction, checks v1's row counts and sets `applied_seq`
-//! (docs/projection.md 7).  `verify` compares v1's counts with the file
-//! (`table,rows[,max_id]`; `--at-least`: the file may hold more rows, after the switch).
 //! `catch-up` reads `log/` and `archive/` of a
 //! store directory without opening the store; keys of v2 ids come from
 //! `PositionCreated` facts and, when `DIR/graph` is there, from its files.
@@ -57,10 +47,6 @@ fn num(args: &[String], name: &str, default: u64) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let r = match args.get(1).map(String::as_str) {
-        Some("import") => cmd_import(&args),
-        Some("import-delta") => cmd_import_delta(&args),
-        Some("verify") => cmd_verify(&args),
-        Some("meta-unseen") => cmd_meta_unseen(&args),
         Some("catch-up") => cmd_catch_up(&args),
         Some("stats") => cmd_stats(&args),
         Some("compact") => cmd_compact(&args),
@@ -103,7 +89,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            eprintln!("usage: av2-projection import|import-delta|verify|catch-up|stats|compact|bench ... (see the module docs)");
+            eprintln!("usage: av2-projection catch-up|stats|compact|bench ... (see the module docs)");
             std::process::exit(2);
         }
     };
@@ -117,114 +103,6 @@ type Res = Result<(), Box<dyn std::error::Error>>;
 
 fn need(args: &[String], name: &str) -> Result<String, Box<dyn std::error::Error>> {
     arg(args, name).ok_or_else(|| format!("missing {name}").into())
-}
-
-fn cmd_import(args: &[String]) -> Res {
-    let csv = PathBuf::from(need(args, "--csv")?);
-    let db = PathBuf::from(need(args, "--db")?);
-    if db.exists() {
-        return Err(format!("{} exists: import into a fresh file", db.display()).into());
-    }
-    let seq = num(args, "--seq", 0);
-    let mut conn = rusqlite::Connection::open(&db)?;
-    av2_projection::schema::prepare_writer(&conn)?;
-    // A fresh file that a failure throws away: no journal, no syncs, a large
-    // cache for the random-key indexes (task.key, closure_provenance's key).
-    // Back to WAL at the end, as the projector expects.
-    conn.pragma_update(None, "journal_mode", "OFF")?;
-    conn.pragma_update(None, "synchronous", "OFF")?;
-    conn.pragma_update(None, "cache_size", -import_cache_kib())?;
-    let rep = av2_projection::import::import_dir(&mut conn, &csv, seq, |f, n| eprintln!("  {f}: {n} rows"))?;
-    for (f, n) in &rep.loaded {
-        println!("{f:28} {n:>12}");
-    }
-    for f in &rep.missing {
-        println!("{f:28} (missing)");
-    }
-    for (f, t, rows, in_table) in &rep.row_diffs {
-        println!("ROWS DIFFER {f}: {rows} rows in the file, {in_table} in {t} (duplicate keys in the export)");
-    }
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-    // Fold the WAL into the file so that it can be moved alone.
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    println!("imported in {:.1} s; applied_seq = {seq}", rep.seconds);
-    Ok(())
-}
-
-/// The page cache of `import` and `import-delta`, KiB: `AV2_PROJ_CACHE_MB`
-/// (default 1024).
-fn import_cache_kib() -> i64 {
-    std::env::var("AV2_PROJ_CACHE_MB").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1024) * 1024
-}
-
-fn print_checks(checks: &[av2_projection::import::CountCheck]) -> bool {
-    let mut ok = true;
-    for c in checks {
-        println!("count {:24} v1 {:>12} meta {:>12} {}", c.table, c.v1, c.meta, if c.ok() { "ok" } else { "DIFFERS" });
-        ok &= c.ok();
-    }
-    ok
-}
-
-fn cmd_import_delta(args: &[String]) -> Res {
-    let csv = PathBuf::from(need(args, "--csv")?);
-    let db = PathBuf::from(need(args, "--db")?);
-    if !db.exists() {
-        return Err(format!("{}: no such file (import the bulk first)", db.display()).into());
-    }
-    let seq: u64 = need(args, "--seq")?.parse().map_err(|_| "--seq: not a number")?;
-    let opt =
-        av2_projection::import::DeltaOptions { seq, counts: arg(args, "--counts").map(PathBuf::from), dry_run: flag(args, "--dry-run") };
-    let mut conn = rusqlite::Connection::open(&db)?;
-    av2_projection::schema::prepare_writer(&conn)?;
-    conn.pragma_update(None, "cache_size", -import_cache_kib())?;
-    let rep = av2_projection::import::import_delta(&mut conn, &csv, &opt, |f, n| eprintln!("  {f}: {n} rows"))?;
-    for (f, n) in &rep.loaded {
-        println!("{f:28} {n:>12}");
-    }
-    for f in &rep.missing {
-        println!("{f:28} (not in the delta: kept from the bulk)");
-    }
-    println!("open tasks deleted by v1 since the bulk: {}", rep.deleted_tasks);
-    println!("notifications seen since the bulk: {}", rep.seen_marked);
-    print_checks(&rep.checks);
-    if rep.committed {
-        // Fold the WAL into the file so that it can be moved alone.
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        println!("delta imported in {:.1} s; applied_seq = {seq}", rep.seconds);
-    } else {
-        println!("dry run: delta applied and checked in {:.1} s, then rolled back (file unchanged)", rep.seconds);
-    }
-    Ok(())
-}
-
-/// `meta_unseen.csv` for the delta: the file's unseen notifications below
-/// the watermark per (account, block of ids).
-fn cmd_meta_unseen(args: &[String]) -> Res {
-    let db = PathBuf::from(need(args, "--db")?);
-    let floor: i64 = need(args, "--floor")?.parse().map_err(|_| "--floor: not a number")?;
-    let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    println!("username,b,n");
-    let mut w = csv::Writer::from_writer(std::io::stdout());
-    for (u, b, n) in av2_projection::import::meta_unseen_blocks(&c, floor)? {
-        w.write_record([u, b.to_string(), n.to_string()])?;
-    }
-    w.flush()?;
-    Ok(())
-}
-
-fn cmd_verify(args: &[String]) -> Res {
-    let db = PathBuf::from(need(args, "--db")?);
-    let counts = PathBuf::from(need(args, "--counts")?);
-    let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let checks = av2_projection::import::verify_counts(&c, &counts, flag(args, "--at-least"))?;
-    if print_checks(&checks) {
-        println!("all {} counts equal", checks.len());
-        Ok(())
-    } else {
-        Err("row counts differ from v1".into())
-    }
 }
 
 /// Keys from the files of `DIR/graph`, mapped read-only.  They may be older

@@ -334,20 +334,6 @@ fn main() {
             Service::start_classified(store, rules, scfg, |i| !matches!(i, PipelineInput::Queue(_) | PipelineInput::Maint(_)))
                 .expect("start");
         register_projection(&svc, _projection.as_ref());
-        // The one-off v1 reconcile (`reconcile.rs`): files under
-        // `<store>/../reconcile/`, `POST /admin/reconcile` on the listener.
-        {
-            let weak = Arc::downgrade(&svc);
-            let dir = db.parent().map(|p| p.join("reconcile")).unwrap_or_else(|| db.join("reconcile"));
-            svc.add_admin(
-                "/admin/reconcile",
-                Box::new(move |q: &str| {
-                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-                    av2_server::reconcile::admin(&s, &dir, q, now as _)
-                }),
-            );
-        }
         // The trusted-account list (`trust_admin.rs`): `POST /admin/trust-add`
         // and `/admin/trust-remove` on the listener; with `--django-db` an
         // add is checked against the active accounts.
@@ -359,20 +345,11 @@ fn main() {
             av2_server::trust_admin::register(&svc, trust_people, accounts);
             svc.add_metrics(Box::new(move || line_counts.metrics_text()));
         }
-        // The one-off v1 ladder backfill (`ladder_backfill.rs`): files under
-        // `<store>/../ladder-backfill/`, `POST /admin/ladder-backfill` and
-        // `POST /admin/absorb-covered` on the listener.
+        // Doors that read a list from `<store>/../ladder-backfill/`:
+        // `POST /admin/new-net` and `POST /admin/absorb-covered`.
         {
             let dir = db.parent().map(|p| p.join("ladder-backfill")).unwrap_or_else(|| db.join("ladder-backfill"));
             let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-            let (weak, d) = (Arc::downgrade(&svc), dir.clone());
-            svc.add_admin(
-                "/admin/ladder-backfill",
-                Box::new(move |q: &str| {
-                    let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    av2_server::ladder_backfill::admin(&s, &d, q, now_ms() as _)
-                }),
-            );
             let (weak, d) = (Arc::downgrade(&svc), dir.clone());
             svc.add_admin(
                 "/admin/new-net",
@@ -386,7 +363,7 @@ fn main() {
                 "/admin/absorb-covered",
                 Box::new(move |q: &str| {
                     let Some(s) = weak.upgrade() else { return Err((503, "stopping".into())) };
-                    av2_server::ladder_backfill::admin_absorb(&s, &dir, q, now_ms() as _)
+                    av2_server::admin_file::admin_absorb(&s, &dir, q, now_ms() as _)
                 }),
             );
         }

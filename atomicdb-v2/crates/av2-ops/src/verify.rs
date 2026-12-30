@@ -21,7 +21,7 @@ pub struct Options {
 /// Verify the store in `dir`; `Ok(report)` with `"ok": true|false`.
 pub fn verify(dir: &Path, o: &Options) -> Result<Value, String> {
     let t0 = Instant::now();
-    let store = crate::rollback::open_quiet(dir)?;
+    let store = crate::open_quiet(dir)?;
     let open_ms = t0.elapsed().as_secs_f64() * 1e3;
     let rec = store.recovery.clone();
     let last = store.last_seq();
