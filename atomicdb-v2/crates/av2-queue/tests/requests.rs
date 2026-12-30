@@ -87,6 +87,64 @@ fn folded_rows_keep_the_ladder_in_the_ext_record() {
     assert_eq!(av2_queue::Ladder::from_ext(&e), av2_queue::Ladder { bought: Some(128_000_000), searched: None });
 }
 
+/// The requests that a solved position ended without a search leave memory an
+/// hour later, the withdrawn ones after a week (29-Dec-2026: a million of
+/// the two, read from the disk one by one by the first `Tick` of a start).
+#[test]
+fn requests_that_ended_without_a_search_leave_memory() {
+    let mut h = H::new();
+    let (solved, open, back) = (h.pos(), h.pos(), h.pos());
+    for p in [solved, open, back] {
+        assert_eq!(h.request("a", p, |_| {}).status, "queued");
+    }
+    let ids = [solved, open, back].map(|p| live(&h, p).id);
+    let tick = |h: &mut H| match h.apply(Input::Tick { now: h.now }) {
+        Applied { output: Output::Tick { pruned, .. }, ladder, .. } => (pruned, ladder),
+        o => panic!("{o:?}"),
+    };
+    h.env.close(solved, Status::WhiteWin);
+    h.apply(Input::PositionClosed { now: h.now, pos: solved });
+    assert!(h.t(ids[0]).is_absorbed());
+    for id in &ids[1..] {
+        assert_eq!(h.status(Input::Withdraw { now: h.now, account: "a".into(), task: *id }), "cancelled");
+    }
+    assert_eq!(tick(&mut h), (0, vec![]), "less than an hour ago");
+    h.advance(2 * HOUR);
+    assert_eq!(tick(&mut h), (1, vec![]), "it never ran: no rung to keep");
+    assert!(h.q.task(ids[0]).is_none());
+    assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: ids[2] }), "restored");
+    h.advance(7 * DAY);
+    assert_eq!(tick(&mut h).0, 1);
+    assert_eq!(h.status(Input::Undo { now: h.now, account: "a".into(), task: ids[1] }), "nothing-to-undo");
+    assert_eq!(h.request("a", open, |_| {}).status, "queued");
+    assert_eq!((live(&h, open).budget, live(&h, back).id), (B64, ids[2]));
+}
+
+/// One `Tick` looks at a bounded number of old rows and the next goes on
+/// from there, so the first one after a start does not hold the writer.
+#[test]
+fn a_tick_looks_at_a_bounded_number_of_old_rows() {
+    let mut h = H::new();
+    let old = h.now;
+    let n = PRUNE_STEP as u64 + 10;
+    for _ in 0..n {
+        let id = h.row(B64, |t| {
+            t.state = TState::Completed;
+            t.completed = Some(old);
+        });
+        let pos = h.t(id).pos;
+        h.env.info(pos).visits = 1;
+    }
+    let waiting = h.user("a", B64);
+    h.advance(2 * HOUR);
+    let mut tick = || match h.apply(Input::Tick { now: h.now }).output {
+        Output::Tick { pruned, .. } => pruned,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!((tick(), tick(), tick()), (PRUNE_STEP, 10, 0));
+    assert_eq!((h.q.retained_count(), h.t(waiting).state), (1, TState::Pending));
+}
+
 /// test_frontier.py::LadderExhaustionTests::test_ladder_exhausted_reports_only_the_spent_top_rung
 #[test]
 fn ladder_exhausted_reports_only_the_spent_top_rung() {

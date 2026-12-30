@@ -157,6 +157,9 @@ pub struct StoreSite {
     pub(crate) map_days: Option<crate::conquest::Days>,
     /// The finished tables of endings.
     endings: Option<av2_tb::endings::Endings>,
+    /// The positions with an accepted proof, and the last event read: tens of
+    /// thousands, and a page asks for them at every position inside one.
+    proved: std::sync::RwLock<(i64, std::collections::HashSet<PosId>)>,
 }
 
 /// (key, route, fallback) -> (when computed, label).
@@ -314,7 +317,7 @@ impl StoreSite {
     /// The home page's openings in the tree with their values now, best for
     /// White first.
     fn main_openings(&self) -> Vec<MainOpening> {
-        self.reader.read(|v| {
+        let mut rows = self.reader.read(|v| {
             let one = |&(name, play, line): &(&str, &str, &str)| -> Option<MainOpening> {
                 let mut fen = av2_chess::start_fen();
                 for mv in play.split(',') {
@@ -335,7 +338,15 @@ impl StoreSite {
             let mut rows: Vec<MainOpening> = MAIN_OPENINGS.iter().filter_map(one).collect();
             rows.sort_by_key(|o| std::cmp::Reverse(o.value));
             rows
-        })
+        });
+        // The best one stands over the big board, which names every position by
+        // its opening: "2N" became "Two Knights" on the way back to it (torom).
+        if let Some(o) = rows.first_mut()
+            && let Some(name) = self.opening_name(&o.key)
+        {
+            o.name = name;
+        }
+        rows
     }
 
     pub fn new(reader: av2_store::Reader, proofs: Option<av2_proof::SharedProofs>, queue: Option<SharedQueue>) -> StoreSite {
@@ -357,6 +368,7 @@ impl StoreSite {
             looks: None,
             map_days: None,
             endings: None,
+            proved: Default::default(),
         }
     }
 
@@ -745,9 +757,17 @@ impl StoreSite {
     /// The nearest uploaded proof above `id` that goes through it: a proof has
     /// every reply of the loser and one move of the winner, the best one.
     fn proof_above(&self, id: PosId) -> Option<ProofAbove> {
-        let keys = self.meta.as_ref()?.accepted_proof_keys().ok()?;
+        let seen = self.proved.read().unwrap_or_else(|e| e.into_inner()).0;
+        let new = self.meta.as_ref()?.accepted_proof_keys(seen).ok()?;
+        if let Some(last) = new.iter().map(|e| e.0).max() {
+            let ids = self.reader.read(|v| new.iter().filter_map(|(_, k)| Self::lookup(v, k)).collect::<Vec<_>>());
+            let mut proved = self.proved.write().unwrap_or_else(|e| e.into_inner());
+            proved.0 = proved.0.max(last);
+            proved.1.extend(ids);
+        }
+        let proved = self.proved.read().unwrap_or_else(|e| e.into_inner());
+        let proved = &proved.1;
         let (key, plies) = self.reader.read(|v| {
-            let proved: std::collections::HashSet<PosId> = keys.iter().filter_map(|k| Self::lookup(v, k)).collect();
             let win = v.core(id).status();
             let (mut seen, mut level) = (std::collections::HashSet::from([id]), vec![id]);
             let (mut ps, mut es) = (Vec::new(), Vec::new());
@@ -2670,6 +2690,7 @@ pub(crate) mod tests {
         let reader = s.reader();
         let (_, k) = kids(&reader);
         let (nf3, e3) = (key_hex(&reader, kid(&k, "g1f3")), key_hex(&reader, kid(&k, "e2e3")));
+        let root_key = av2_chess::root_key().to_hex();
         let (db, c) = meta_db(&dir);
         let put = |ts: i64, kind: &str, key: &str, payload: serde_json::Value| {
             c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (?1, ?2, ?3, ?4)", (ts, kind, key, payload.to_string()))
@@ -2715,6 +2736,16 @@ pub(crate) mod tests {
         assert_eq!((ts(None, "size", 0, 9), ts(None, "-size", 0, 9)), (vec![1_000, 2_000, 3_000], vec![2_000, 1_000, 3_000]));
         assert_eq!((ts(None, "mate", 0, 9), ts(None, "-mate", 0, 1)), (vec![1_000, 3_000, 2_000], vec![1_000]));
         assert_eq!(meta.proof_upload_counts("eve").unwrap(), (1, 2));
+        // The operator's proofs come by the ten thousand: on its own page only.
+        let c = av2_projection::rusqlite::Connection::open(&db).unwrap();
+        let add = "INSERT INTO db_event(ts, kind, key, source, payload) VALUES (7000, 'PROVARI_ACCEPTED', ?1, 'operator', ?2)";
+        for key in [&nf3, &root_key] {
+            c.execute(add, (key, ok("AtomicDB", "closed", 0, 9, 5).to_string())).unwrap();
+        }
+        assert_eq!((ts(None, "", 0, 9), ts(Some("AtomicDB"), "", 0, 9)), (vec![3_000, 2_000, 1_000], vec![7_000, 7_000]));
+        assert!(meta.proof_uploads(None, "size", 0, 9).unwrap().iter().all(|(_, more)| more.is_empty()));
+        c.execute("DELETE FROM db_event WHERE source = 'operator'", []).unwrap();
+        drop(c);
         assert_eq!(meta.proof_upload_counts("amy").unwrap(), (0, 0));
         let page = crate::pages::feeds::proofs(all, None, "size", 1).body;
         assert!(page.contains(">private<") && page.contains("a &lt;b&gt;bad&lt;/b&gt; move"), "{page}");
@@ -2789,11 +2820,14 @@ pub(crate) mod tests {
         let (db, c) = meta_db(&dir);
         let start = key_hex(&reader, root);
         let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 1_240, "positions": 9});
-        c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (&start, payload.to_string()))
-            .unwrap();
-        drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let above = |id: PosId| site.explorer(&key_hex(&reader, id), &[]).unwrap().proof_above;
+        let add = "INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)";
+        c.execute(add, (&key_hex(&reader, e3), payload.to_string())).unwrap();
+        assert_eq!(above(nf3), None, "no proof goes through it");
+        // A proof that comes after the first look at the list is found too.
+        c.execute(add, (&start, payload.to_string())).unwrap();
+        drop(c);
         assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
         assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
         assert_eq!(above(root), None, "it has its own");
@@ -3125,6 +3159,27 @@ pub(crate) mod tests {
         done((site, told, reader, cat), s, dir);
     }
 
+    /// The opening over the big board goes by its own name, the small boards
+    /// by the short one (torom, 29-Dec-2026).
+    #[test]
+    fn the_best_opening_has_its_full_name() {
+        let (s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let mut cat = av2_view::openings::Catalog::default();
+        for uci in ["d2d4", "e2e4"] {
+            cat.names.insert(key_hex(&reader, kid(&k, uci)), format!("The {uci}"));
+        }
+        let cat = Arc::new(cat);
+        let names = cat.clone();
+        let site = StoreSite::new(reader.clone(), None, None).with_names(Arc::new(move || names.clone()));
+        let rows = site.main_openings();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, format!("The {}", rows[0].play));
+        assert_eq!(rows[1].name, &rows[1].play[2..]);
+        assert!(StoreSite::new(reader.clone(), None, None).main_openings().iter().all(|o| o.name.len() == 2));
+        done((site, reader, cat), s, dir);
+    }
     /// The home's counters, progress, proof health, attribution and running
     /// campaign card; the census and a campaign's reach.
     #[test]

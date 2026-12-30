@@ -55,12 +55,9 @@ fn followed_row(r: &Followed) -> AnyView {
     let name = if r.opening.is_empty() { "Position".to_string() } else { r.opening.clone() };
     let pawns = |v: Option<i32>| v.map_or("no eval yet".to_string(), crate::format::pawns_white);
     let (now, css) = match r.status {
-        Status::WhiteWin => ("White wins".to_string(), "won"),
-        Status::BlackWin => ("Black wins".to_string(), "lost"),
-        Status::Draw => ("Draw".to_string(), "draw"),
         Status::Unknown => (pawns(r.value), "open"),
+        s => (crate::format::solved_text(s, r.mate), super::milestones::result_css(s)),
     };
-    let now = r.mate.map_or_else(|| now.clone(), |m| format!("{now} \u{b7} {}", crate::format::verdict_mate(m)));
     let since = match (r.status, r.was) {
         (Status::Unknown, (Some(x), Status::Unknown)) => match r.value.map(|v| v - x) {
             Some(0) | None => "no change".to_string(),

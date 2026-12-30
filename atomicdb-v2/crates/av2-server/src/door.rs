@@ -279,12 +279,13 @@ impl PipelineRules {
             Verdict::Accepted(r) => r,
             Verdict::Rejected(reason) => {
                 let reason: String = reason.chars().take(500).collect();
-                facts.push(opaque(
-                    "PROVARI_REJECTED",
-                    serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
-                                       "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
-                                       "provari_sha256": p.sha256, "bytes": p.blob.len()}),
-                ));
+                let mut event = serde_json::json!({"key": key, "account": p.account, "reason": reason, "stage": "check",
+                                                   "provari_version": PROVARI_VERSION, "provari_commit": PROVARI_COMMIT,
+                                                   "provari_sha256": p.sha256, "bytes": p.blob.len()});
+                if p.account == av2_closure::provari::OPERATOR {
+                    event["source"] = av2_closure::provari::OPERATOR_SOURCE.into();
+                }
+                facts.push(opaque("PROVARI_REJECTED", event));
                 let summary = av2_closure::provari::ProvariSummary { rejected: Some(reason), ..Default::default() };
                 return Ok(DoorProofOut { pos: None, seeded: false, summary });
             }

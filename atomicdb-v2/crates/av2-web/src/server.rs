@@ -2532,7 +2532,7 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/login/?next=/atomicdb/following/");
         let page = text(get(&app, "/atomicdb/following/", &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains("+1.21 since you followed it") && page.contains("Unfollow"), "{page}");
-        assert!(page.contains("White wins") && page.contains("M12"), "{page}");
+        assert!(page.contains(">+M12<"), "{page}");
         let page = text(get(&app, &format!("/atomicdb/explore/{key}/"), &[("cookie", "sessionid=mod")]).await).await;
         assert!(page.contains(&format!("action=\"{door}\"")), "the button");
     }

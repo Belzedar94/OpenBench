@@ -46,6 +46,9 @@ pub struct Limits {
 }
 pub const UNTRUSTED_LIMITS: Limits = Limits { at_once: 1, hour_ms: 10 * 60_000 };
 pub const TRUSTED_LIMITS: Limits = Limits { at_once: 2, hour_ms: 40 * 60_000 };
+/// The operator's files ([`admin_files`]) come one after the other, at the
+/// pace of whoever sends them.
+const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
 /// What a check costs at least: the upload has a price beyond its check (the
 /// writer's part, the stored file), and this caps the number of uploads.
 const MIN_COST_MS: u64 = 1_000;
@@ -67,8 +70,8 @@ struct Book {
 }
 
 impl Book {
-    fn admit(&mut self, account: &str, trusted: bool, now: i64, max_running: usize) -> Result<(), Resp> {
-        let Limits { at_once, hour_ms } = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
+    fn admit(&mut self, account: &str, limits: Limits, now: i64, max_running: usize) -> Result<(), Resp> {
+        let Limits { at_once, hour_ms } = limits;
         let u = self.accounts.entry(account.to_string()).or_default();
         while u.recent.front().is_some_and(|(t, _)| *t <= now - HOUR_MS) {
             u.recent.pop_front();
@@ -177,8 +180,8 @@ impl ProvariDoor {
 
     /// A place for one check by `account`, or the refusal.  The check's time
     /// is charged when the place is freed, whatever the verdict.
-    pub fn admit(&self, account: &str, trusted: bool, now: i64) -> Result<Slot<'_>, Resp> {
-        self.book.lock().unwrap_or_else(|e| e.into_inner()).admit(account, trusted, now, self.max_running)?;
+    pub fn admit(&self, account: &str, limits: Limits, now: i64) -> Result<Slot<'_>, Resp> {
+        self.book.lock().unwrap_or_else(|e| e.into_inner()).admit(account, limits, now, self.max_running)?;
         Ok(Slot { door: self, account: account.to_string(), admitted: now, started: Instant::now() })
     }
 }
@@ -263,14 +266,15 @@ pub fn upload(st: &ApiState, req: &Req) -> Resp {
     };
     let trusted =
         user.is_staff || st.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username));
-    let from = Sender { account: &user.username, trusted, ip: req.client_ip(), now: st.now() };
+    let limits = if trusted { TRUSTED_LIMITS } else { UNTRUSTED_LIMITS };
+    let from = Sender { account: &user.username, limits, ip: req.client_ip(), now: st.now() };
     check_and_apply(&door, &|i| st.write(i).map(|a| a.output), from, &fen, blob)
 }
 
 /// Who sends a proof, and when.
 struct Sender<'a> {
     account: &'a str,
-    trusted: bool,
+    limits: Limits,
     ip: String,
     now: i64,
 }
@@ -288,9 +292,16 @@ fn check_and_apply(
         return Resp::error(400, "that FEN could not be read");
     };
     let now = from.now;
-    let slot = match door.admit(from.account, from.trusted, now) {
-        Ok(s) => s,
-        Err(r) => return r,
+    // The operator's proofs may come by the ten thousand, a fraction of a
+    // second each: an upload waits for its turn between them.
+    let mut waits = if from.account == OPERATOR { 0 } else { 50 };
+    let slot = loop {
+        match door.admit(from.account, from.limits, now) {
+            Ok(s) => break s,
+            Err(r) if r.status == 503 && waits > 0 => waits -= 1,
+            Err(r) => return r,
+        }
+        std::thread::sleep(Duration::from_millis(100));
     };
     let verdict = door.checker.check(blob, &new.fen);
     drop(slot);
@@ -344,7 +355,7 @@ fn check_and_apply(
 }
 
 /// The name on the proofs page for the operator's files.
-pub const OPERATOR: &str = "AtomicDB";
+pub use av2_closure::provari::OPERATOR;
 
 /// `POST /admin/proof-file?file=NAME` (belzedar_, 26-Dec-2026; loopback peers
 /// only): the operator's proof files, for wins the tree holds with a bad
@@ -371,7 +382,7 @@ pub fn admin_files(
     }
     let fen = av2_chess::checked_fen(String::from_utf8_lossy(&fen).trim()).map_err(|e| (400, e.detail.to_string()))?;
     let write = |i| svc.submit_wait(i).map(|a| a.output).map_err(|e| Resp::error(503, &format!("writer refused the proof: {e}")));
-    let from = Sender { account: OPERATOR, trusted: true, ip: String::new(), now };
+    let from = Sender { account: OPERATOR, limits: OPERATOR_LIMITS, ip: String::new(), now };
     let r = check_and_apply(door, &write, from, &fen, &blob);
     let body = serde_json::from_slice(&r.body).unwrap_or_else(|_| String::from_utf8_lossy(&r.body).into());
     if r.status == 200 { Ok(body) } else { Err((r.status, body.to_string())) }
@@ -383,32 +394,33 @@ mod tests {
 
     /// How many checks of `took` each, one after the other, an account gets
     /// before the first refusal.
-    fn room(trusted: bool, took: Duration) -> usize {
+    fn room(limits: Limits, took: Duration) -> usize {
         let mut b = Book::default();
-        (0..10_000).take_while(|i| b.admit("eve", trusted, *i, 1).map(|()| b.release("eve", *i, took)).is_ok()).count()
+        (0..10_000).take_while(|i| b.admit("eve", limits, *i, 1).map(|()| b.release("eve", *i, took)).is_ok()).count()
     }
 
     /// seaside_cliff, 23-Dec-2026: small proofs are cheap, long ones are not.
     #[test]
     fn the_hour_counts_checking_time() {
-        assert_eq!(room(false, Duration::from_millis(50)), 600, "a small proof costs a second");
-        assert_eq!(room(true, Duration::from_millis(50)), 2_400);
-        assert_eq!(room(false, Duration::from_secs(120)), 5);
-        assert_eq!(room(true, Duration::from_secs(120)), 20);
+        assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_millis(50)), 600, "a small proof costs a second");
+        assert_eq!(room(TRUSTED_LIMITS, Duration::from_millis(50)), 2_400);
+        assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
+        assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
+        assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
     }
 
     #[test]
     fn a_used_up_hour_comes_back_and_is_one_account_s() {
         let mut b = Book::default();
         for _ in 0..5 {
-            b.admit("eve", false, 0, 1).unwrap();
+            b.admit("eve", UNTRUSTED_LIMITS, 0, 1).unwrap();
             b.release("eve", 0, Duration::from_secs(120));
         }
-        assert_eq!(b.admit("eve", false, 1, 1).unwrap_err().status, 429);
-        b.admit("bob", false, 1, 1).unwrap();
-        assert_eq!(b.admit("bob", false, 1, 1).unwrap_err().status, 429, "one at a time");
-        assert_eq!(b.admit("amy", false, 1, 1).unwrap_err().status, 503, "the server's own places");
+        assert_eq!(b.admit("eve", UNTRUSTED_LIMITS, 1, 1).unwrap_err().status, 429);
+        b.admit("bob", UNTRUSTED_LIMITS, 1, 1).unwrap();
+        assert_eq!(b.admit("bob", UNTRUSTED_LIMITS, 1, 1).unwrap_err().status, 429, "one at a time");
+        assert_eq!(b.admit("amy", UNTRUSTED_LIMITS, 1, 1).unwrap_err().status, 503, "the server's own places");
         b.release("bob", 1, Duration::ZERO);
-        b.admit("eve", false, HOUR_MS, 1).unwrap();
+        b.admit("eve", UNTRUSTED_LIMITS, HOUR_MS, 1).unwrap();
     }
 }

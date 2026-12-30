@@ -503,6 +503,15 @@ retention: `prune` keeps a COMPLETED row while it still shadows a PENDING row
 of its position, so a pass sees every covering row v1 would.  The writer runs
 it hourly, as production's cron does.
 
+**What leaves memory** (`prune`, `Input::Tick`).  Searched rows below the
+position's visits, an hour after they landed; since 29-Dec-2026 also the
+requests that a solved position ended without a search, after an hour, and the
+withdrawn ones after 7 days (`KEEP_CANCELLED`: until then *Undo* works).  One
+`Tick` asks the graph about at most 5,000 rows (`PRUNE_STEP`) and the next one
+goes on from there.  Before, the first `Tick` after a start read the records
+of 577,000 rows from the disk in one input, and for a minute nobody could
+write.
+
 ## 11. Backlog loaders (v1 `backlog.py` "filling the lists", `atomicdb_backlog`)
 
 The spec has no numbered rule for them (test-map rows `Q-10` / `Q-6` of
@@ -520,7 +529,7 @@ loader rows of `::ClearWins` / `::ClearWinsTiers`).  Code:
 | `scan_shallow_step` / `scan_shallow` (`scan-shallow`) | `scan_shallow_step(q, env, history, cursor, batch, stop_below)` / `scan_shallow(...)` | `BacklogLoad { SHALLOW }` |
 | `scan_deep_step`, `order_deep_wins`, `deep_tree_match` (`load-deep-wins [--tree] [--below-mate]`) | `scan_deep_step(...)`, `walk_deep_tree(graph, root, ...)`, `order_deep_wins(found, tree, below_mate)` | `BacklogLoad { DEEP_WINS }` |
 | `walk_best_line`, `best_line_check` (`load-best-line`) | `walk_best_line(graph, root, ...)`, `best_line_check(q, env, keys)` | `BacklogLoad { BEST_LINE }` |
-| v2 only (Eclipsia, 23-Dec-2026): the unsearched replies that hold evals back | `held::HeldWalk`, `held::held_step`, `QueueState::held_changes` | `BacklogHeld` |
+| v2 only (Eclipsia, 23-Dec-2026): the unsearched replies that hold evals back; after them the last open replies of positions elsewhere (Max, 29-Dec-2026; `last-replies.keys`) | `held::HeldWalk`, `held::held_step`, `QueueState::held_changes` | `BacklogHeld` |
 
 - **Task history.** The scans read `AnalysisTask(state=COMPLETED)` in an id
   window; the step takes the history rows of the window (`HistoryRow`, the

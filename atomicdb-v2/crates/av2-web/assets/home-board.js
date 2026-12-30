@@ -16,6 +16,7 @@
   const root = document.documentElement;
   const analyze = document.querySelector(".home-analyze");
   const today = document.querySelector(".home-today");
+  const hint = document.querySelector(".home-hint");
   const split = (play) => (play ? play.split(",") : []);
   const views = new Map();
   // The names met so far, by line: a position without one goes by the last
@@ -33,7 +34,8 @@
     return e;
   };
   const evalText = (n) => {
-    if (n.won) return n.won === "draw" ? "Draw" : (n.won === "white" ? "White" : "Black") + " wins" + (n.mate ? " M" + n.mate : "");
+    if (n.won === "draw") return "Draw";
+    if (n.won) return n.mate ? (n.won === "white" ? "+" : "\u2212") + "M" + n.mate : (n.won === "white" ? "White" : "Black") + " wins";
     return n.cp == null ? "" : (n.cp > 0 ? "+" : n.cp < 0 ? "\u2212" : "") + (Math.abs(n.cp) / 100).toFixed(2);
   };
   // From White's side, to put the best move of the player first.
@@ -74,6 +76,9 @@
 
   // The name and eval of the position on the board, its moves below.
   function heading(v, line) {
+    line.forEach((m, i) => {
+      if (m.name) names.set(line.slice(0, i + 1).map((x) => x.uci).join(","), m.name);
+    });
     const link = el("a", "", nameOf(at)), big = el("strong"), moves = el("span", "dim");
     if (v.key) link.href = page(v.key);
     big.append(link, " ", evalText(v));
@@ -101,7 +106,8 @@
     close.setAttribute("aria-label", close.title);
     close.addEventListener("click", rest);
     head.append(close);
-    const box = el("div");
+    const named = (v.kids || []).some((k) => k.name);
+    const box = el("div", named ? "" : "bare");
     const side = black(v.fen) ? -1 : 1;
     const has = (n) => worth(n) != null;
     const rows = (v.kids || []).slice().sort((a, b) => has(b) - has(a) || (has(a) ? side * (worth(b) - worth(a)) : 0));
@@ -110,7 +116,7 @@
       row.type = "button";
       const move = el("strong", "", k.san);
       move.dataset.uci = k.uci;
-      row.append(move, el("span", "", k.name || ""), el("b", "", evalText(k) || "\u2014"));
+      row.append(move, ...(named ? [el("span", "", k.name || "")] : []), el("b", "", evalText(k) || "\u2014"));
       if (k.name) row.title = k.name;
       row.addEventListener("click", () => go(at.concat(k.uci), k));
       row.addEventListener("pointerenter", () => arrow(k.uci));
@@ -122,6 +128,7 @@
     scroll.append(box);
     panel.replaceChildren(head, scroll);
     panel.hidden = false;
+    if (hint) hint.classList.remove("on");
     if (others) others.hidden = true;
     notation();
   }
@@ -181,6 +188,7 @@
     play = at = longest = split(on.dataset.play);
     shown = view = null;
     panel.hidden = true;
+    if (hint) hint.classList.add("on");
     if (others) others.hidden = false;
     if (analyze) analyze.href = on.getAttribute("href");
     board({ fen: on.dataset.fen });
@@ -235,6 +243,16 @@
     const fresh = () => ground.state.dom.bounds.clear();
     host.addEventListener("mousedown", fresh, { capture: true, passive: true });
     host.addEventListener("touchstart", fresh, { capture: true, passive: true });
+    // Until somebody plays, a click that picks no man up opens the position,
+    // as on the small boards (math_god).
+    let down = null;
+    host.addEventListener("pointerdown", (e) => {
+      down = e.button || ground.state.selected ? null : [e.clientX, e.clientY];
+    }, { capture: true, passive: true });
+    host.addEventListener("click", (e) => {
+      const still = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4;
+      if (still && shown === null && !ground.state.selected && analyze) location.assign(analyze.href);
+    });
     if (today) {
       today.addEventListener("click", () => {
         today.setAttribute("aria-pressed", String(today.getAttribute("aria-pressed") !== "true"));

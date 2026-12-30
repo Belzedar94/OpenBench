@@ -73,6 +73,10 @@ pub struct LineMove {
     pub uci: String,
     pub san: String,
     pub key: String,
+    /// The name of the position after it: one further on without a name of
+    /// its own goes by the last of these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The kept days, and the one in memory.
@@ -180,7 +184,12 @@ impl StoreSite {
                 let mut es = Vec::new();
                 v.children(at, &mut es);
                 let e = es.iter().find(|e| &e.mv.to_uci() == uci)?;
-                out.push(LineMove { san: san(&v.fen(at)?, uci), uci: uci.clone(), key: Key::of_canonical_fen(&v.fen(e.child)?).to_hex() });
+                out.push(LineMove {
+                    san: san(&v.fen(at)?, uci),
+                    uci: uci.clone(),
+                    key: Key::of_canonical_fen(&v.fen(e.child)?).to_hex(),
+                    name: None,
+                });
                 at = e.child;
             }
             Some(out)
@@ -275,6 +284,7 @@ impl StoreSite {
             n.kids.iter_mut().for_each(dress);
         }
         view.line = line.unwrap_or_default();
+        view.line.iter_mut().for_each(|m| m.name = self.opening_name(&m.key));
         view.since = week.map(|(d, _)| d);
         Some(view)
     }
@@ -370,6 +380,14 @@ mod tests {
         assert_eq!(site.map_below("line", &["g1f3".into()]).unwrap().at.key, nf3.key);
         assert_eq!(site.map_below("line", &[]).unwrap().at.kids.len(), 20);
         assert!(site.map_below("line", &["e2e5".into()]).is_none());
+        // The moves of the line carry their names (Max, 29-Dec-2026): a
+        // position without one goes by the last of them.
+        assert_eq!(below.line[0].name, None);
+        let mut cat = av2_view::openings::Catalog::default();
+        cat.names.insert(nf3.key.clone(), "King's Knight Opening".into());
+        let cat = Arc::new(cat);
+        let site = site.with_names(Arc::new(move || cat.clone()));
+        assert_eq!(site.map_below("line", &["g1f3".into()]).unwrap().line[0].name.as_deref(), Some("King's Knight Opening"));
         drop(site);
         drop(s);
         let _ = std::fs::remove_dir_all(dir);

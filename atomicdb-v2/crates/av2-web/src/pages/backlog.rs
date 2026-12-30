@@ -46,7 +46,7 @@ pub fn more_of(name: &str) -> Option<&'static str> {
             "Open positions White reaches by always playing the move the tree rates best, whatever Black replies, whose shown search ran fewer than 128M nodes and stopped before depth 14. Each one is searched again at 128M nodes."
         }
         "held-replies" => {
-            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here, at 64M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. The list is made again every day."
+            "White always plays the move the tree rates best; Black plays any reply. On these lines some evals cannot change yet, because Black still has replies that nobody searched. Only Black's replies are listed: to prove a White win, every one of them needs an answer. Each search here, at 64M nodes, is one of those replies, or a position on these lines that has no search of its own. The lines where Black gave away the least come first. At the end come replies from anywhere in the tree that nobody searched and that are the only open one left in their position. The list is made again every day."
         }
         _ => return None,
     })

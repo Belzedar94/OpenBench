@@ -281,7 +281,11 @@ impl QueueState {
     pub(crate) fn served_ranks(&self, now: Ms) -> BTreeMap<String, u32> {
         let cutoff = now - SERVED_WINDOW;
         let mut last: BTreeMap<&str, Ms> = BTreeMap::new();
-        for &(at, id) in self.idx.served.range((cutoff, 0)..) {
+        // The newest first: one stamp of each account is enough.
+        for &(at, id) in self.idx.served.range((cutoff, 0)..).rev() {
+            if last.len() == self.idx.user_by_eff.len() {
+                break;
+            }
             let t = &self.tasks[&id];
             if t.source != Source::User {
                 continue;
@@ -291,17 +295,28 @@ impl QueueState {
                 continue;
             }
             let acct = t.effective_account();
-            if !self.idx.user_by_eff.contains_key(acct) {
+            if last.contains_key(acct) || !self.idx.user_by_eff.contains_key(acct) || self.on_own_machine(acct, t) {
                 continue;
             }
-            let e = last.entry(acct).or_insert(at);
-            if at > *e {
-                *e = at;
-            }
+            last.insert(acct, at);
         }
         let stamps: BTreeSet<Ms> = last.values().copied().collect();
         let rank: BTreeMap<Ms, u32> = stamps.iter().enumerate().map(|(i, s)| (*s, i as u32 + 1)).collect();
         last.into_iter().map(|(a, s)| (a.to_string(), rank[&s])).collect()
+    }
+
+    /// Does (or did) `account` run `t` on a machine of its own?  Such a
+    /// search takes nothing from the others, so it does not count in the
+    /// turns that the account gets on their machines (cz_eclipsia,
+    /// 29-Dec-2026: with one search on each of many small workers the account
+    /// got almost none).  Two accounts may use one machine name: a search
+    /// whose holder is not certain counts.
+    fn on_own_machine(&self, account: &str, t: &Task) -> bool {
+        match t.state {
+            TState::Leased => self.lease_account(t) == Some(account),
+            TState::Completed => !account.is_empty() && t.delivered_by == account,
+            _ => false,
+        }
     }
 
     /// Whether a row passes this worker's row filter (house, personal,
@@ -370,7 +385,9 @@ impl QueueState {
                     continue;
                 }
                 let ahead = lane_ahead(cum, part);
-                cum = cum.saturating_add(t.budget);
+                if !self.on_own_machine(acct, t) {
+                    cum = cum.saturating_add(t.budget);
+                }
                 if t.state != TState::Pending {
                     continue;
                 }
@@ -726,6 +743,7 @@ fn class_of(ctx: &ServeCtx, t: &Task, starved: Ms) -> Class {
 /// One partition walked once in window order, handing its rows out by class.
 pub(crate) struct Walker<'a> {
     iter: std::collections::btree_set::Iter<'a, (u8, bool, i64, u64)>,
+    account: &'a str,
     cum: u64,
     /// Its part of the connection's turns (`shared_parts`).
     part: (u64, u64),
@@ -778,7 +796,7 @@ impl Merge<'_> {
             let served = ranks.get(acct.as_str()).copied().unwrap_or(0);
             let (part, served) = parts.get(acct.as_str()).copied().unwrap_or(((1, 0), served));
             let w = self.walkers.len();
-            self.walkers.push(Walker { iter: rows.iter(), cum: 0, part, served, remaining, queues: BTreeMap::new() });
+            self.walkers.push(Walker { iter: rows.iter(), account: acct, cum: 0, part, served, remaining, queues: BTreeMap::new() });
             let classes: Vec<Class> = self.walkers[w].remaining.keys().copied().collect();
             for c in classes {
                 self.refill(w, c);
@@ -810,7 +828,9 @@ impl Merge<'_> {
                 continue;
             }
             let ahead = lane_ahead(walker.cum, walker.part);
-            walker.cum = walker.cum.saturating_add(t.budget);
+            if !q.on_own_machine(walker.account, t) {
+                walker.cum = walker.cum.saturating_add(t.budget);
+            }
             if let Some(k) = class {
                 let key: OrderKey = (
                     ctx.tier(t),

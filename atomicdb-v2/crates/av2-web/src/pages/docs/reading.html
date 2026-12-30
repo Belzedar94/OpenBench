@@ -120,10 +120,11 @@ show too), or a dash where no search has reached it yet.</p>
 about one pawn). Switch the eval to Pawns in the settings to see it in pawns
 from White's side instead (9500 becomes 95.00).</p>
 <ul>
-<li id="col-state"><strong>White wins M12</strong>, <strong>Black wins M3</strong>,
-  <strong>Draw</strong>: a proven result, with mate in at most that many moves,
-  counting this move. Without a number no mate distance is known yet: the
-  6-piece tablebases, for example, only tell win, draw or loss.</li>
+<li id="col-state"><strong>+M12</strong>: White wins, with mate in at most
+  12 moves, counting this move. <strong>&minus;M3</strong>: Black wins, in at
+  most 3. These are proven results. <strong>White wins</strong> without a
+  number: no mate distance is known yet. The 6-piece tablebases, for example,
+  only tell win, draw or loss.</li>
 <li>Hover a proven result to see how it was solved: mate found (a mate line
   checked move by move), from its moves (proven moves below it), tablebase,
   proof (a full proof replayed on the server) or game over. A result that comes
@@ -186,9 +187,12 @@ side to move here: <span class="chip won"></span> proven win,
 proven draw. Open moves are coloured by the size of their value, for either
 side: <span class="chip hot"></span> 500 or more, <span class="chip warm"></span>
 200 to 499, <span class="chip cold"></span> less than 200 or no value.</p>
-<p id="col-wdl">The thin bar under a value splits it into win, draw and loss
-for the side to move here: green, blue and red, left to right. Hover it for
-the numbers.</p>
+<p id="col-wdl">The thin bar under a value compares it with the best move
+that is still open. The best move has a full bar, a move 3 pawns behind it
+has half a bar, a move 6 pawns behind it a quarter.</p>
+<p>With <strong>Settings &rsaquo; Bars show &rsaquo; W/D/L</strong> the bar
+splits the value into win, draw and loss for the side to move here: green,
+blue and red, left to right. Hover it for the numbers.</p>
 <ul>
 <li>A proven result (mate, tablebase, minimax, a finished game) and a
   <strong>repetition</strong> (a draw) fill the bar with that one
@@ -202,7 +206,7 @@ the numbers.</p>
   +1000 98 / 2 / 0. A move with no value has no bar.</li>
 <li>With the eval switched to Pawns, the bar is turned to White's side too:
   its left end is White's.</li>
-<li><strong>Settings &rsaquo; Explorer columns &rsaquo; W/D/L bars</strong>
+<li><strong>Settings &rsaquo; Explorer columns &rsaquo; Bars under evals</strong>
   hides or shows every bar; the choice is remembered in your browser.</li>
 </ul>
 

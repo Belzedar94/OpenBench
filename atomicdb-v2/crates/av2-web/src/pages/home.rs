@@ -71,10 +71,7 @@ fn today(t: &TodayNews) -> impl IntoView + use<> {
     let o = &t.opening;
     let words = match (o.status, o.value) {
         (Status::Unknown, Some(v)) => format!("{} \u{2192} {}", pawns_white(t.before), pawns_white(v)),
-        (s, _) => match t.mate {
-            Some(m) => format!("{} \u{b7} {}", crate::format::result_words(s.v1()), crate::format::verdict_mate(m)),
-            None => crate::format::result_words(s.v1()).to_string(),
-        },
+        (s, _) => crate::format::solved_text(s, t.mate),
     };
     let what = if o.status == Status::Unknown { "Today: " } else { "Solved today: " };
     view! {
@@ -96,6 +93,7 @@ pub fn render(h: HomeView) -> Page {
                     <div>
                         {best_board(&o, false)}
                         {shown.map(|t| best_board(&t.opening, true))}
+                        <p class="home-hint dim">"Play a move on the board"</p>
                         <div class="home-under">
                             {shown.map(today)}
                             <span class="home-steps" hidden>
