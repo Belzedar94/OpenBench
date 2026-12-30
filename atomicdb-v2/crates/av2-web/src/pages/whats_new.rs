@@ -26,7 +26,13 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 34] = [
+const CHANGES: [Change; 35] = [
+    change(
+        "2026-12-31",
+        "contributors",
+        "/atomicdb/contributors/",
+        "The contributors page counts the positions that your searches solved, and shows the longest mate.",
+    ),
     change(
         "2026-12-31",
         "queue-top",
