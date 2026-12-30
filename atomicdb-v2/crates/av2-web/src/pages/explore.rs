@@ -1460,13 +1460,19 @@ pub fn search_here() -> Option<&'static InBrowser> {
 /// of the page "Run a worker" does not need it.
 fn search_on_page() -> Option<&'static InBrowser> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    search_here().filter(|_| *ON.get_or_init(|| std::env::var("AV2_SEARCH_ON_PAGE").is_ok_and(|v| v == "1")))
+    search_here().filter(|_| switched_on(&ON, "AV2_SEARCH_ON_PAGE"))
 }
-/// The site hands out shown wins to prove (`AV2_PROVE_WINS`, av2-server's
-/// `api/wins.rs`): after a proof the line offers the next one.
+
+fn switched_on(once: &std::sync::OnceLock<bool>, name: &str) -> bool {
+    *once.get_or_init(|| std::env::var(name).is_ok_and(|v| v == "1"))
+}
+
+/// After a proof the line offers the next shown win (`AV2_PROVE_NEXT=1`, for a
+/// site that hands them out: `AV2_PROVE_WINS`, av2-server's `api/wins.rs`).
+/// Its own switch, for the same reason as `AV2_SEARCH_ON_PAGE`.
 pub fn prove_next() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AV2_PROVE_WINS").is_ok_and(|v| !v.trim().is_empty()))
+    switched_on(&ON, "AV2_PROVE_NEXT")
 }
 
 /// The engine and the size of its search, where "Search here" is offered:
