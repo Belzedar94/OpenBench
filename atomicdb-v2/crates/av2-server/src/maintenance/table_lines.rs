@@ -10,9 +10,12 @@
 //! (`apply_prepared_line`).  No position is searched again.
 //!
 //! By hand: `POST /admin/table-lines?file=NAME[&dry_run=1][&limit=N]
-//! [&pause_ms=N]`, a list of keys, one a line, in the ladder-backfill
-//! directory.  Who sent a stored search is not in the tree, so the list must
-//! hold only searches of trusted accounts: the line is taken as theirs.
+//! [&pause_ms=N]`, a list in the ladder-backfill directory, `KEY SHOWCASE` on
+//! each line.  Who sent a stored search is not in the tree, so the list must
+//! hold only searches of trusted accounts: their lines are taken as theirs.
+//! SHOWCASE is the number of the stored showcase that was looked at (its
+//! [`BlobRef`], as `av2-tb-lines` prints it); a position with another one by
+//! now is left alone, whoever sent it.
 
 use super::{Ctx, JobMetrics, MaintInput, MaintOutput};
 use av2_chess::mate::Steps;
@@ -49,6 +52,16 @@ pub struct TableLines {
     running: AtomicBool,
 }
 
+/// The list: a key and the showcase that was looked at, one a line.
+pub fn parse_list(text: &str) -> Result<Vec<(Key, BlobRef)>, String> {
+    let row = |(i, l): (usize, &str)| {
+        let (key, showcase) = l.split_once(' ').ok_or(format!("line {}: no showcase", i + 1))?;
+        let key = Key::from_hex(key).map_err(|_| format!("line {}: not a key", i + 1))?;
+        Ok((key, BlobRef(showcase.trim().parse().map_err(|_| format!("line {}: the showcase is a number", i + 1))?)))
+    };
+    text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(row).collect()
+}
+
 /// What a read finds of one position.
 struct Found {
     pos: PosId,
@@ -58,13 +71,19 @@ struct Found {
     edges: Vec<Edge>,
 }
 
-fn find(g: &dyn GraphRead, key: &Key) -> Result<Found, &'static str> {
+fn find(g: &dyn GraphRead, (key, showcase): &(Key, BlobRef)) -> Result<Found, &'static str> {
     let pos = g.lookup(&key.fingerprint()).ok_or("unknown")?;
     if !g.core(pos).is_open() {
         return Err("not_open");
     }
     let analysis = g.ext(pos).unwrap_or_default().analysis;
-    let stored = (!analysis.is_none()).then(|| g.blob(analysis)).flatten().and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
+    if analysis.is_none() {
+        return Err("no_lines");
+    }
+    if analysis != *showcase {
+        return Err("another_search");
+    }
+    let stored = g.blob(analysis).and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok());
     let lines = Stored::split(&stored.ok_or("no_lines")?).current;
     let mut edges = Vec::new();
     g.children(pos, &mut edges);
@@ -93,25 +112,25 @@ impl TableLines {
 
     /// The counts: `closed` positions, and `only_a_move` where a move closed
     /// and the position did not.
-    pub fn run(&self, ctx: &Ctx, keys: &[Key], dry_run: bool, limit: Option<u64>, pause: Duration) -> Result<Value, String> {
+    pub fn run(&self, ctx: &Ctx, rows: &[(Key, BlobRef)], dry_run: bool, limit: Option<u64>, pause: Duration) -> Result<Value, String> {
         let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
-        'all: for (n, part) in keys.chunks(READ).enumerate() {
+        'all: for (n, part) in rows.chunks(READ).enumerate() {
             if n > 0 && n % 100 == 0 {
-                eprintln!("av2-server: table_lines: {}/{} of the list, {counts:?}", n * READ, keys.len());
+                eprintln!("av2-server: table_lines: {}/{} of the list, {counts:?}", n * READ, rows.len());
             }
             // The read may run again: it starts from nothing each time.
             let mut found = Vec::new();
             ctx.host.read(&mut |g| found = part.iter().map(|k| find(g, k)).collect());
-            let mut rows = Vec::new();
+            let mut stand = Vec::new();
             for f in found {
                 match f.map(|f| self.prepare(f)) {
                     Err(why) => *counts.entry(why).or_default() += 1,
                     Ok(None) => *counts.entry("no_line_stands").or_default() += 1,
                     Ok(Some(_)) if dry_run => *counts.entry("would_apply").or_default() += 1,
-                    Ok(Some(r)) => rows.push(r),
+                    Ok(Some(r)) => stand.push(r),
                 }
             }
-            for w in rows.chunks(BATCH) {
+            for w in stand.chunks(BATCH) {
                 if ctx.stopping() {
                     return Err(format!("stopped, {counts:?}"));
                 }
@@ -130,8 +149,8 @@ impl TableLines {
                 std::thread::sleep(pause);
             }
         }
-        ctx.metrics.checked.inc(keys.len() as u64);
-        Ok(json!({"dry_run": dry_run, "entry_rule": self.tables.tb_line_entry, "listed": keys.len(), "positions": counts}))
+        ctx.metrics.checked.inc(rows.len() as u64);
+        Ok(json!({"dry_run": dry_run, "entry_rule": self.tables.tb_line_entry, "listed": rows.len(), "positions": counts}))
     }
 }
 
@@ -153,18 +172,17 @@ pub fn admin(
     let name = value("file").filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.'));
     let path = job.dir.join(name.ok_or((400, "file=NAME, a plain name inside the ladder-backfill directory".to_string()))?);
     let text = std::fs::read_to_string(&path).map_err(|e| (404, format!("{}: {e}", path.display())))?;
-    let keys: Result<Vec<Key>, _> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(Key::from_hex).collect();
-    let keys = keys.map_err(|_| (400, "not a list of keys".to_string()))?;
+    let rows = parse_list(&text).map_err(|e| (400, e))?;
     if job.running.swap(true, Ordering::SeqCst) {
         return Err((409, "a run is going on".into()));
     }
-    let (dry_run, listed) = (value("dry_run") == Some("1"), keys.len());
+    let (dry_run, listed) = (value("dry_run") == Some("1"), rows.len());
     let (j, host, stop, m) = (job.clone(), host.clone(), stop.clone(), metrics.clone());
     let spawned = std::thread::Builder::new().name("av2-maint-tb-lines".into()).spawn(move || {
         m.running.store(true, Ordering::Relaxed);
         m.last_start_ms.store(host.now_ms().max(0) as u64, Ordering::Relaxed);
         let t = Instant::now();
-        let r = j.run(&Ctx { host: &*host, stop: &stop, metrics: &m }, &keys, dry_run, limit, Duration::from_millis(pause));
+        let r = j.run(&Ctx { host: &*host, stop: &stop, metrics: &m }, &rows, dry_run, limit, Duration::from_millis(pause));
         m.last_seconds_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
         m.running.store(false, Ordering::Relaxed);
         m.runs.inc(1);

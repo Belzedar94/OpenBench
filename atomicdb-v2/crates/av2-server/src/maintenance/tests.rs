@@ -1562,17 +1562,32 @@ fn stored_lines_into_the_tables_close_their_positions() {
     let bare = f.pos("6k1/3p4/8/8/8/8/8/KQ6 w - - 0 1");
     let entry_fen = play(&play(&after, "g8h8"), "d4d7");
     assert_eq!(av2_chess::piece_count(&entry_fen), 3, "{entry_fen}");
-    let keys: Vec<Key> = [&fen, &f.g.fen(bare).unwrap(), &after].map(|x| Key::of_canonical_fen(x)).to_vec();
+    let seen = f.ext(top).analysis;
+    let list = [&fen, &f.g.fen(bare).unwrap(), &after].map(|x| format!("{} {}\n", Key::of_canonical_fen(x).to_hex(), seen.0)).concat();
+    let list = table_lines::parse_list(&list).unwrap();
+    assert!(table_lines::parse_list(&Key::of_canonical_fen(&fen).to_hex()).is_err(), "a key alone is not enough");
     let host = TestHost::new(f.g, true);
     let run = |entry: bool, dry: bool| {
         host.state.lock().unwrap().1.tables = Some(tables(entry));
         let job = table_lines::TableLines::new(tables(entry), std::path::PathBuf::new());
         let (stop, metrics) = (AtomicBool::new(false), JobMetrics::default());
-        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, &keys, dry, None, Duration::ZERO).unwrap()["positions"].clone()
+        job.run(&Ctx { host: &host, stop: &stop, metrics: &metrics }, &list, dry, None, Duration::ZERO).unwrap()["positions"].clone()
     };
     assert_eq!(run(false, false), json!({"no_line_stands": 1, "no_lines": 2}));
     assert_eq!(run(true, true), json!({"would_apply": 1, "no_lines": 2}));
     assert!(host.g().core(child).is_open(), "a dry run writes nothing");
+    // Another search came after the list was made: its lines are not taken.
+    host.edit(|g| {
+        let mut e = g.ext(top).unwrap();
+        e.analysis = g.put_blob(line.as_bytes()).unwrap();
+        g.put_ext(top, e).unwrap();
+    });
+    assert_eq!(run(true, false), json!({"another_search": 1, "no_lines": 2}));
+    host.edit(|g| {
+        let mut e = g.ext(top).unwrap();
+        e.analysis = seen;
+        g.put_ext(top, e).unwrap();
+    });
     assert_eq!(run(true, false), json!({"closed": 1, "only_a_move": 0, "changed_meanwhile": 0, "no_lines": 2}));
     let g = host.g();
     assert_eq!((g.core(child).status(), g.core(child).proof()), (Status::WhiteWin, Proof::TbLine));
