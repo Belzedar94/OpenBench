@@ -245,6 +245,16 @@ html {
   scrollbar-gutter: stable;
 }
 
+/* Fields and ticks without a style of their own: the site's colours, not the
+   browser's grey and blue. */
+:root { accent-color: var(--accent); }
+:where(input:is([type="number"], [type="text"], [type="search"], :not([type])), select, textarea) {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
 body {
   min-height: 100vh;
   background: var(--canvas);
