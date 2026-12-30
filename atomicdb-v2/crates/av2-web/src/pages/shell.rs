@@ -250,7 +250,7 @@ const PREPAINT: &str = r##"<script>
 pub const START_EXPLORE_URL: &str = "/atomicdb/explore/b1791d7fc9ae3d38966568c257ffb3a02cbf8394cdb4805bc70f64fc3c0b6879/";
 
 const HEADER_START: &str = r##"<header>
-  <h1><a class="atomicdb-brand" href="/atomicdb/"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 64 64"><rect x="24" y="4" width="16" height="16" rx="1.5" fill="#d0700f" transform="rotate(-7 32 12)"/><rect x="44" y="24" width="16" height="16" rx="1.5" fill="#d0700f" transform="rotate(6 52 32)"/><rect x="24" y="44" width="16" height="16" rx="1.5" fill="#d0700f" transform="rotate(-6 32 52)"/><rect x="4" y="24" width="16" height="16" rx="1.5" fill="#d0700f" transform="rotate(8 12 32)"/><rect x="48.5" y="1.5" width="14" height="14" rx="1.5" fill="#ffc079" transform="rotate(14 55.5 8.5)"/><rect x="48.5" y="48.5" width="14" height="14" rx="1.5" fill="#ffc079" transform="rotate(-12 55.5 55.5)"/><rect x="1.5" y="48.5" width="14" height="14" rx="1.5" fill="#ffc079" transform="rotate(13 8.5 55.5)"/><rect x="1.5" y="1.5" width="14" height="14" rx="1.5" fill="#ffc079" transform="rotate(-15 8.5 8.5)"/></svg>Atomic<span>DB</span></a></h1>
+  <h1><a class="atomicdb-brand" href="/atomicdb/">Atomic<span>DB</span></a></h1>
   <button type="button" class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Menu</span></button>
   <nav id="site-nav">
     <span class="navgroup">
