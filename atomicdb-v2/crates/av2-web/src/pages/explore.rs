@@ -539,8 +539,9 @@ fn line_start(e: &ExplorerView) -> Option<String> {
 }
 
 /// The game in one line under the board, between "one move back" and "the
-/// best move" (vote of 30-Dec-2026).
-fn line_strip(e: &ExplorerView) -> impl IntoView + use<> {
+/// best move" (vote of 30-Dec-2026).  `ahead`: where the best move leads,
+/// also on a solved position.
+fn line_strip(e: &ExplorerView, ahead: Option<String>) -> impl IntoView + use<> {
     let back = match e.line.len() {
         0 => None,
         1 => line_start(e),
@@ -554,7 +555,7 @@ fn line_strip(e: &ExplorerView) -> impl IntoView + use<> {
         <div class="line-strip">
             {go(back, "One move back", "\u{2039}")}
             {line_box(e)}
-            {go(e.best_line.first().map(|s| s.url.clone()), "Play the best move", "\u{203a}")}
+            {go(ahead, "Play the best move", "\u{203a}")}
         </div>
     }
 }
@@ -1170,6 +1171,8 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
             })
             .collect(),
     };
+    let ahead = playline.rows.iter().find(|r| Some(r.uci) == playline.best).map(|r| r.url.clone());
+    let ahead = ahead.or_else(|| e.best_line.first().map(|s| s.url.clone()));
     let playline_json = serde_json::to_string(&playline).unwrap_or_default();
 
     // Signed in, the moves that are not in the tree yet count too: the click
@@ -1293,7 +1296,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                         <span class="evalbar" aria-hidden="true"><span style=format!("height:{}%", white_share(&p))></span></span>
                         <Board props=board_props/>
                     </div>
-                    {line_strip(&e)}
+                    {line_strip(&e, ahead)}
                 </div>
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 <div class="pos-actions">
@@ -1821,7 +1824,13 @@ mod lost_to_move_tests {
         let mut won = e;
         (won.pos.status, won.pos.closure) = (Status::WhiteWin, Some("MINIMAX".into()));
         assert_eq!(white_share(&won.pos), 100);
-        assert!(!render(won, &[]).body.contains(">Best line</span>"));
+        assert!(!render(won.clone(), &[]).body.contains(">Best line</span>"));
+        // The sign after the line still plays the move that wins.
+        won.best_line = vec![];
+        won.pos.best_move = Some("e8d8".into());
+        won.rows = vec![ChildRow { uci: "e8d8".into(), san: "Kd8".into(), key: "d8".into(), ..Default::default() }];
+        let html = render(won, &["g1f3".to_string(), "f7f6".to_string()]).body;
+        assert!(html.contains("href=\"/atomicdb/explore/d8/?play=g1f3%2Cf7f6%2Ce8d8\" title=\"Play the best move\""), "{html}");
     }
 
     /// Max, 28-Dec-2026: no state column, the result in the place of the
