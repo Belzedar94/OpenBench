@@ -503,6 +503,20 @@ const FOOTER: &str = r##"<footer>AtomicDB, a practical solving effort for Atomic
       var open = document.body.classList.toggle("nav-open");
       navToggle.setAttribute("aria-expanded", open ? "true" : "false");
     });
+    // On a phone the name and "Sign out" stand in the menu (vote of
+    // 30-Dec-2026), so that the bar is one row.
+    var phone = window.matchMedia("(max-width: 560px)");
+    var menu = document.getElementById("site-nav");
+    var settings = document.getElementById("settings-wrap");
+    var own = document.querySelectorAll(".identity-user, .identity-out");
+    var place = function () {
+      Array.prototype.forEach.call(own, function (el) {
+        if (phone.matches) menu.appendChild(el);
+        else settings.parentNode.insertBefore(el, settings);
+      });
+    };
+    place();
+    if (phone.addEventListener) phone.addEventListener("change", place);
   }
   // A menu of the top bar closes on a click or Escape anywhere else.
   function closeMenus(except) {
