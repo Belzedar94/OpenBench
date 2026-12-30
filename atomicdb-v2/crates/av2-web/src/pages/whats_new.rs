@@ -26,21 +26,19 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 41] = [
+const CHANGES: [Change; 39] = [
     change(
         "2026-12-30",
         "browser-worker",
         "/atomicdb/docs/contributing/",
         "You can run a worker in your browser: one click, and nothing to install.",
     ),
-    change("2026-12-30", "new-home", "/atomicdb/", "The home page has a board you can play on, with the moves and their evals next to it."),
     change(
         "2026-12-30",
         "notes",
         "/atomicdb/endgames/",
         "You can say who wins an ending, and why. The notes climb the tree next to the evals and do not change them.",
     ),
-    change("2026-12-30", "settings-tabs", START, "The settings are in three tabs, and every change shows at once."),
     change(
         "2026-12-30",
         "new-position",
