@@ -3746,12 +3746,15 @@ class _Sender:
         self._name = name
         self._jobs = queue.Queue()
         self._thread = None
+        self._starting = threading.Lock()
 
     def put(self, job):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, daemon=True,
-                                            name=self._name)
-            self._thread.start()
+        # provari's senders are shared: two slots may bring the first job.
+        with self._starting:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True,
+                                                name=self._name)
+                self._thread.start()
         self._jobs.put(job)
 
     def _run(self):

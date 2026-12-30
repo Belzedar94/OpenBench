@@ -60,6 +60,31 @@ class WhenTests(SimpleTestCase):
                               (fen, line))
 
 
+class SharedSenderTests(SimpleTestCase):
+    def test_two_slots_may_bring_the_first_job(self):
+        sender, ran, made = worker._Sender('shared'), [], []
+        thread, both = threading.Thread, threading.Barrier(2, timeout=10)
+
+        def slow(*args, **kwargs):
+            # Long enough for the other slot to come in.
+            threading.Event().wait(0.2)
+            made.append(thread(*args, **kwargs))
+            return made[-1]
+
+        def slot(n):
+            both.wait()
+            sender.put(lambda: ran.append(n))
+
+        slots = [thread(target=slot, args=(n,)) for n in range(2)]
+        with mock.patch.object(worker.threading, 'Thread', slow):
+            for one in slots:
+                one.start()
+            for one in slots:
+                one.join()
+        sender.wait(threading.Event())
+        self.assertEqual((sorted(ran), len(made)), ([0, 1], 1))
+
+
 class ProverTests(SimpleTestCase):
     def setUp(self):
         self.sent, self.replies, self.command = [], [], None
