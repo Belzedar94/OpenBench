@@ -144,7 +144,7 @@ fn answers(db: &Path, now: i64) -> Vec<String> {
     out.push(format!("{:?} {:?}", r.events_of("k", 50).unwrap(), r.provenance("k").unwrap()));
     out.push(format!("{:?}", r.milestones(8).unwrap()));
     out.push(format!("{:?} {:?}", r.attribution(now).unwrap(), r.activity(now).unwrap()));
-    let mut by: Vec<_> = r.closures_by_source().unwrap().into_iter().collect();
+    let mut by: Vec<_> = r.closures_by_source(i64::MIN, i64::MAX).unwrap().into_iter().collect();
     by.sort();
     out.push(format!("{by:?} {} {:?}", r.event_count("NODE_CLOSED").unwrap(), r.human_close_latency(now).unwrap()));
     out

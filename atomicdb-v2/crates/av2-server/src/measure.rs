@@ -27,7 +27,7 @@
 use crate::people::{PeopleInput, PeopleOutput, SharedPeople};
 use av2_facts::meta::{MetaOp, Row};
 use av2_model::{Closure, Core, Edge, GraphRead, Key, PosId, Proof, Status};
-use av2_projection::query::{CLOSURE_SOURCES, Extreme, MetaReader};
+use av2_projection::query::{CLOSURE_SOURCES, Extreme, MetaReader, TaskTotals};
 use av2_proof::graph::{Node, ProofGraph, ValueInfo};
 use av2_proof::{SharedProofs, frontier};
 use av2_store::Reader;
@@ -372,7 +372,7 @@ pub fn proof_headline_by<R: GraphReads + ?Sized>(reads: &R, proofs: &SharedProof
 /// The parts of a `ProgressSnapshot` row that are not positions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Other {
-    pub tasks: av2_projection::query::TaskTotals,
+    pub tasks: TaskTotals,
     pub rejections: u64,
     pub workers: av2_projection::query::WorkerMetrics,
     pub proof: ProofHeadline,
@@ -418,6 +418,26 @@ pub fn progress_row(bucket: Ms, captured_at: Ms, counts: &Counts, full: bool, o:
     row.insert("human_close_median_seconds".into(), o.human_close.0.into());
     row.insert("human_close_samples".into(), o.human_close.1.into());
     row
+}
+
+/// The task totals and the closures by source of a stored progress row and
+/// the moment they reach to; `None` for a row that does not say.
+fn facts_of(row: &Value) -> Option<(TaskTotals, HashMap<Option<String>, u64>, Ms)> {
+    let n = |k: &str| row.get(k).and_then(Value::as_i64);
+    let tasks = TaskTotals {
+        engine_nodes_total: n("engine_nodes_total")?,
+        engine_seconds_total: row.get("engine_seconds_total")?.as_f64()?,
+        analyses_completed: n("analyses_completed")?,
+        tasks_pending: 0,
+        tasks_leased: 0,
+        tasks_retried: n("tasks_retried")?,
+        lease_retries_total: n("lease_retries_total")?,
+    };
+    let closures = CLOSURE_SOURCES
+        .iter()
+        .map(|s| Some((Some(s.to_string()), row.get(format!("closures_{}", s.to_ascii_lowercase()))?.as_u64()?)))
+        .collect::<Option<_>>()?;
+    Some((tasks, closures, n("facts_until")?))
 }
 
 /// The frontier statistics of a stored progress row, `None` when it has none.
@@ -625,15 +645,37 @@ impl Measurer {
         Ok(!self.meta.progress_breakdown_between(bucket - FULL_BREAKDOWN_EVERY_MS, bucket).map_err(err)?)
     }
 
-    /// Everything of the row but the positions, observed at `now`.
+    /// The searches and the closures before the hour `until`: all of them, or
+    /// the ones since `last`'s and `last`'s numbers.
+    fn facts_until(&self, until: Ms, last: Option<&Value>) -> Result<(TaskTotals, HashMap<Option<String>, u64>), String> {
+        let Some((t, mut closures, from)) = last.and_then(facts_of).filter(|l| l.2 <= until) else {
+            return Ok((self.meta.task_totals(until).map_err(err)?, self.meta.closures_by_source(i64::MIN, until).map_err(err)?));
+        };
+        let new = self.meta.task_totals_between(from, until).map_err(err)?;
+        for (source, n) in self.meta.closures_by_source(from, until).map_err(err)? {
+            *closures.entry(source).or_default() += n;
+        }
+        let tasks = TaskTotals {
+            engine_nodes_total: t.engine_nodes_total + new.engine_nodes_total,
+            engine_seconds_total: t.engine_seconds_total + new.engine_seconds_total,
+            analyses_completed: t.analyses_completed + new.analyses_completed,
+            tasks_pending: new.tasks_pending,
+            tasks_leased: new.tasks_leased,
+            ..t
+        };
+        Ok((tasks, closures))
+    }
+
+    /// Everything of the row but the positions, observed at `now`.  `last` is
+    /// the row before it, `None` to measure all again (once a day, with the
+    /// full breakdown).
     ///
-    /// The frontier statistics are measured with the full breakdown, once a
-    /// day, and the hours between repeat them: they read 10 of the 16 million
-    /// open rows, 200 MB/s for ten minutes of every hour, with slow pages all
-    /// that time (30-Dec-2026), for a line behind "More numbers".
-    pub fn other_values(&self, now: Ms, full: bool) -> Result<Other, String> {
-        let last = if full { None } else { self.meta.progress_latest().map_err(err)?.as_ref().and_then(frontier_of) };
-        let proof = match last {
+    /// The hours between repeat its frontier statistics: they read 10 of the
+    /// 16 million open rows, 200 MB/s for ten minutes of every hour, with slow
+    /// pages all that time (30-Dec-2026), for a line behind "More numbers".
+    pub fn other_values(&self, now: Ms, last: Option<&Value>) -> Result<Other, String> {
+        let (tasks, closures) = self.facts_until(utc_hour(now), last)?;
+        let proof = match last.and_then(frontier_of) {
             Some(f) => {
                 let (root_pn, root_dn) = self.reader.read(|v| self.proofs.read().unwrap_or_else(|e| e.into_inner()).headline_numbers(v));
                 ProofHeadline { root_pn, root_dn, frontier: Some(f) }
@@ -641,11 +683,11 @@ impl Measurer {
             None => proof_headline(&self.reader, &self.proofs),
         };
         Ok(Other {
-            tasks: self.meta.task_totals().map_err(err)?,
+            tasks,
             rejections: self.meta.event_count("TB_REJECTED").map_err(err)?,
             workers: self.meta.worker_metrics(now).map_err(err)?,
             proof,
-            closures: self.meta.closures_by_source().map_err(err)?,
+            closures,
             human_close: self.meta.human_close_latency(now).map_err(err)?,
         })
     }
@@ -657,10 +699,12 @@ impl Measurer {
     /// hours between go by the store's open counter.
     pub fn measure_progress(&self, now: Ms, full: bool) -> Result<Row, String> {
         let last = if full { None } else { self.meta.progress_latest().map_err(err)? };
-        let (counts, open) = last.and_then(|row| counts_since(&self.reader, &row)).unwrap_or_else(|| census(&self.reader, full));
-        let other = self.other_values(now, full)?;
+        let since = last.as_ref().and_then(|row| counts_since(&self.reader, row));
+        let (counts, open) = since.unwrap_or_else(|| census(&self.reader, full));
+        let other = self.other_values(now, last.as_ref())?;
         let mut row = progress_row(utc_hour(now), (self.clock)(), &counts, full, &other);
         row.insert("open_counter".into(), open.into());
+        row.insert("facts_until".into(), utc_hour(now).into());
         Ok(row)
     }
 

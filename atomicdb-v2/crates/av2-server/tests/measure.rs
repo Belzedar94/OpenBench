@@ -159,15 +159,18 @@ fn the_hourly_capture_lands_in_the_projection() {
     let mut row = next.clone();
     row.insert("bucket_start".into(), (H + 2 * HOUR_MS).into());
     let stats = [("frontier_and_nodes", 227), ("frontier_dn_median", 76), ("frontier_dn_thin", 48), ("frontier_saturated", 1)];
-    for (k, n) in stats {
+    // And so do the retries, and the searches and closures before the row.
+    let sums = [("tasks_retried", 5), ("engine_nodes_total", 9_000), ("analyses_completed", 3), ("closures_user", 12)];
+    for (k, n) in stats.into_iter().chain(sums) {
         row.insert(k.into(), n.into());
     }
     let input = PeopleInput::Meta { now: now + 2 * HOUR_MS, op: MetaOp::Progress { row } };
     let ack = svc.submit_wait(PipelineInput::People(Box::new(input))).unwrap();
     assert!(projection.wait_for(ack.seq, Duration::from_secs(10)));
     let later = m.capture(now + 3 * HOUR_MS).unwrap().progress.unwrap();
-    assert!(stats.iter().all(|&(k, n)| later[k] == n), "{later:?}");
-    let other = m.other_values(now + 3 * HOUR_MS, true).unwrap();
+    assert!(stats.iter().chain(&sums).all(|&(k, n)| later[k] == n), "{later:?}");
+    assert_eq!((later["tasks_pending"].as_i64(), later["facts_until"].as_i64()), (Some(1), Some(H + 3 * HOUR_MS)));
+    let other = m.other_values(now + 3 * HOUR_MS, None).unwrap();
     assert_eq!(other.proof.frontier.unwrap().and_nodes, 0, "measured again with the breakdown");
     drop(m);
     drop(projection);

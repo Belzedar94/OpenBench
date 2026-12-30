@@ -2244,19 +2244,20 @@ impl MetaReader {
     }
 
     /// The `AnalysisTask` aggregate of the hourly capture
-    /// (`capture_atomicdb_progress._other_values`), over the whole history.
-    pub fn task_totals(&self) -> Result<TaskTotals> {
+    /// (`capture_atomicdb_progress._other_values`), over the whole history up
+    /// to the searches that completed before `to`: every row is read.
+    pub fn task_totals(&self, to: i64) -> Result<TaskTotals> {
         self.with(|c| {
             c.query_row(
-                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN nodes_searched END), 0),
-                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN elapsed_seconds END), 0.0),
-                        COUNT(CASE WHEN state = 'COMPLETED' THEN 1 END),
+                "SELECT COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN nodes_searched END), 0),
+                        COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN elapsed_seconds END), 0.0),
+                        COUNT(CASE WHEN state = 'COMPLETED' AND COALESCE(completed, 0) < ?1 THEN 1 END),
                         COUNT(CASE WHEN state = 'PENDING' THEN 1 END),
                         COUNT(CASE WHEN state = 'LEASED' THEN 1 END),
                         COUNT(CASE WHEN attempts > 1 THEN 1 END),
                         COALESCE(SUM(CASE WHEN attempts > 1 THEN attempts - 1 ELSE 0 END), 0)
                  FROM task",
-                [],
+                [to],
                 |r| {
                     Ok(TaskTotals {
                         engine_nodes_total: r.get(0)?,
@@ -2272,6 +2273,30 @@ impl MetaReader {
         })
     }
 
+    /// The searches that completed in `from..to`, and the queue as it is now:
+    /// what [`MetaReader::task_totals`] needs every row for (the retries) is
+    /// zero here.
+    pub fn task_totals_between(&self, from: i64, to: i64) -> Result<TaskTotals> {
+        self.with(|c| {
+            let (nodes, seconds, done) = c
+                .prepare_cached(
+                    "SELECT COALESCE(SUM(nodes_searched), 0), COALESCE(SUM(elapsed_seconds), 0.0), COUNT(*)
+                     FROM task WHERE state = 'COMPLETED' AND completed >= ?1 AND completed < ?2",
+                )?
+                .query_row([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let mut in_state = c.prepare_cached("SELECT COUNT(*) FROM task WHERE state = ?1")?;
+            let mut count = |s: &str| in_state.query_row([s], |r| r.get::<_, i64>(0));
+            Ok(TaskTotals {
+                engine_nodes_total: nodes,
+                engine_seconds_total: seconds,
+                analyses_completed: done,
+                tasks_pending: count("PENDING")?,
+                tasks_leased: count("LEASED")?,
+                ..TaskTotals::default()
+            })
+        })
+    }
+
     /// `DBEvent.objects.filter(kind=kind).count()`.
     pub fn event_count(&self, kind: &str) -> Result<u64> {
         self.with(|c| {
@@ -2284,10 +2309,16 @@ impl MetaReader {
         })
     }
 
-    /// `metrics._source_groups(None)[0]`: every `NODE_CLOSED` by its
-    /// `payload.source` (`None`: no source), all time.
-    pub fn closures_by_source(&self) -> Result<HashMap<Option<String>, u64>> {
-        self.with(|c| Ok(closed_by_source(c, i64::MIN, i64::MAX)?.0))
+    /// `metrics._source_groups(None)[0]`: the `NODE_CLOSED` of `from..to` by
+    /// their `payload.source` (`None`: no source).
+    pub fn closures_by_source(&self, from: i64, to: i64) -> Result<HashMap<Option<String>, u64>> {
+        self.with(|c| {
+            let (mut all, later) = closed_by_source(c, from, to)?;
+            for (source, n) in later {
+                *all.entry(source).or_default() -= n;
+            }
+            Ok(all)
+        })
     }
 
     /// `metrics.human_close_latency(now)`: the median of the seconds from the

@@ -1275,12 +1275,21 @@ fn the_hourly_capture_reads_v1s_numbers() {
     let db = dir.path().join("m.sqlite");
     p.conn().execute("VACUUM INTO ?1", [db.to_str().unwrap()]).unwrap();
     let r = MetaReader::open(&db).unwrap();
-    let t = r.task_totals().unwrap();
+    let t = r.task_totals(i64::MAX).unwrap();
     assert_eq!((t.engine_nodes_total, t.engine_seconds_total, t.analyses_completed), (3_700, 51.5, 2));
     assert_eq!((t.tasks_pending, t.tasks_leased, t.tasks_retried, t.lease_retries_total), (1, 1, 2, 3));
+    // Up to a moment, and what came after it: together, the whole.
+    let cut = now - 86_400_000;
+    let (before, after) = (r.task_totals(cut).unwrap(), r.task_totals_between(cut, i64::MAX).unwrap());
+    assert_eq!((before.engine_nodes_total, before.engine_seconds_total, before.analyses_completed), (700, 1.5, 1));
+    assert_eq!((after.engine_nodes_total, after.engine_seconds_total, after.analyses_completed), (3_000, 50.0, 1));
+    assert_eq!((after.tasks_pending, after.tasks_leased, after.tasks_retried), (1, 1, 0));
+    assert_eq!(r.task_totals_between(cut, cut).unwrap().analyses_completed, 0);
     assert_eq!(r.event_count("TB_REJECTED").unwrap(), 1);
-    let by = r.closures_by_source().unwrap();
+    let by = r.closures_by_source(i64::MIN, i64::MAX).unwrap();
     assert_eq!((by[&Some("USER".to_string())], by[&Some("AUTO".to_string())], by[&Some("NONE".to_string())]), (4, 1, 1));
+    let user = |from, to| r.closures_by_source(from, to).unwrap().get(&Some("USER".to_string())).copied();
+    assert_eq!((user(i64::MIN, cut), user(cut, i64::MAX), user(now, i64::MAX)), (Some(1), Some(3), None));
     // 10: first requested 300.5 s before the closure that counts (its
     // oldest in the window), truncated to 300; 13: 20 s; 11 was requested
     // after it closed, 12 never.
