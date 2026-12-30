@@ -213,7 +213,8 @@
     } else if (r.phase === 'run') {
       out.push(el('span', r.stopped ? 'Stopping' : 'Proving'));
       where();
-      out.push(el('b', clock(performance.now() - r.since)), el('span', count(r.nodes), 'dim'));
+      out.push(el('b', clock(performance.now() - r.since)));
+      if (r.nodes >= 1000) { out.push(el('span', count(r.nodes), 'dim')); }
       if (!r.stopped) { out.push(button('Stop', '', stop)); }
     } else if (r.phase === 'fail') {
       const why = el('span', 'provari does not run in this browser', 'dim');
@@ -221,7 +222,7 @@
       out.push(why);
       if (open) { out.push(go('Try again')); }
     } else if (r.phase === 'none') {
-      out.push(el('span', 'No win found'));
+      out.push(el('span', r.stopped ? 'Stopped' : 'No win found'));
       where();
       out.push(el('b', clock(r.ms)), el('span', count(r.nodes), 'dim'));
       if (open) { out.push(go('Prove here')); }

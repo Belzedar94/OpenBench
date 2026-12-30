@@ -129,6 +129,7 @@ computer to do the analysis.</p>
   analysis</strong> button. Requests jump to the front of the worker queue, so
   pointing the search at a line you care about is one click.</li>
 <li>Limits apply per visitor to keep the queue healthy.</li>
+__SMALL_FIRST__
 <li>Asking again buys a genuinely deeper search: 64M, 128M, 512M and then 2B nodes.</li>
 <li>After that, a request queues up to __SUBTREE_CAP__ searches of 64M on the lines below the position, the best lines first.</li>
 <li>Asking for a position somebody else already asked for joins their request
