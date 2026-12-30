@@ -886,7 +886,7 @@ fn start_maintenance(
             arg("--min-line-depth").as_deref(),
             std::env::var("AV2_MIN_LINE_DEPTH").ok().as_deref(),
         );
-        let dir = db.parent().unwrap_or(&db).join("ladder-backfill");
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
         let pass = Arc::new(m::own_mate::OwnMatePass::new(m::own_mate::OwnMateConfig { min_line_depth, dir, ..Default::default() }));
         let metrics = Arc::new(m::JobMetrics::default());
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
@@ -900,7 +900,7 @@ fn start_maintenance(
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
     }
     if let Some(tables) = server_tables() {
-        let dir = db.parent().unwrap_or(&db).join("ladder-backfill");
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
         let (job, metrics) = (Arc::new(m::table_lines::TableLines::new(tables, dir)), Arc::new(m::JobMetrics::default()));
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lines", Box::new(move |q: &str| m::table_lines::admin(&job, &h, &s, &mm, q)));
