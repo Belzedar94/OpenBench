@@ -190,23 +190,6 @@ pub fn render(h: HomeView) -> Page {
                 {number("/atomicdb/campaigns/", Some(h.campaigns_proposed_total.to_string()), "campaigns", Some("Campaigns to vote on".into()))}
             </nav>
         };
-        let side = view! {
-            <section class="home-panel">
-                <div class="home-head">
-                    <h2>"Moves"</h2><span class="home-where"></span>
-                    <span class="home-hint">"Play a move on the board"</span>
-                    <span class="home-steps" hidden>
-                        <button type="button" title="Start position" aria-label="Start position">{icon("M18 6l-7 6 7 6M7 6v12")}</button>
-                        <button type="button" title="One move back" aria-label="One move back">{icon("M15 6l-7 6 7 6")}</button>
-                        <button type="button" title="One move on" aria-label="One move on">{icon("M9 6l7 6-7 6")}</button>
-                    </span>
-                </div>
-                <div class="home-list">{moves(&start)}</div>
-                {openings}
-                <div class="home-lines">{h.today.as_ref().map(today)}{solved}{people}</div>
-                {numbers}
-            </section>
-        };
         // v1 `has_frontier` (the snapshot measured the AND frontier),
         // `has_human_close` and `has_attribution` (some closure labelled).
         let has_frontier = h.health.as_ref().is_some_and(|x| x.and_nodes > 0);
@@ -243,10 +226,25 @@ pub fn render(h: HomeView) -> Page {
             });
             view! { <details class="proof-health"><summary class="dim">"More numbers"</summary><div class="progress">{root}{hl}{at}</div></details> }
         });
-        view! {
-            <div class="home-cols">{board}{side}</div>
-            {more}
-        }
+        let side = view! {
+            <section class="home-panel">
+                <div class="home-head">
+                    <h2>"Moves"</h2><span class="home-where"></span>
+                    <span class="home-hint">"Play a move on the board"</span>
+                    <span class="home-steps" hidden>
+                        <button type="button" title="Start position" aria-label="Start position">{icon("M18 6l-7 6 7 6M7 6v12")}</button>
+                        <button type="button" title="One move back" aria-label="One move back">{icon("M15 6l-7 6 7 6")}</button>
+                        <button type="button" title="One move on" aria-label="One move on">{icon("M9 6l7 6-7 6")}</button>
+                    </span>
+                </div>
+                <div class="home-list">{moves(&start)}</div>
+                {openings}
+                <div class="home-lines">{h.today.as_ref().map(today)}{solved}{people}</div>
+                {numbers}
+                {more}
+            </section>
+        };
+        view! { <div class="home-cols">{board}{side}</div> }
     });
     Page {
         meta: Meta {
