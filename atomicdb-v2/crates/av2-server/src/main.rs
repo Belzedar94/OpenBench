@@ -1559,15 +1559,15 @@ mod web {
             site = site.with_endings(endings);
         }
         // Notes on endgames (jean_heibig, 29-Dec-2026): `AV2_NOTES` names the
-        // accounts whose notes count; the file next to the store, the
-        // positions "Next one" goes through.
-        let count: std::collections::HashSet<String> =
+        // accounts whose notes come before all others; the file next to the
+        // store, the positions "Next one" goes through.
+        let first: std::collections::HashSet<String> =
             std::env::var("AV2_NOTES").unwrap_or_default().split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
-        if !count.is_empty() {
+        if !first.is_empty() {
             let file = arg("--db").and_then(|db| std::fs::read_to_string(std::path::Path::new(&db).with_file_name("notes-next.keys")).ok());
             let next: Vec<String> = file.unwrap_or_default().split_whitespace().map(str::to_string).collect();
-            println!("av2-server: notes on endgames, {} accounts count, {} positions wait", count.len(), next.len());
-            site = site.with_notes(av2_web::store_site::NoteRules { count, next });
+            println!("av2-server: notes on endgames, {} accounts come first, {} positions wait", first.len(), next.len());
+            site = site.with_notes(av2_web::store_site::NoteRules { first, next });
         }
         let min_votes = av2_server::moderation::min_votes_setting(std::env::var("ATOMICDB_NAME_REVIEW_MIN_VOTES").ok().as_deref());
         site = site.with_min_votes(u32::try_from(min_votes).unwrap_or(u32::MAX));

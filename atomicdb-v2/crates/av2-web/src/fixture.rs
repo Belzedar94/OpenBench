@@ -203,6 +203,8 @@ fn sample_notes(fen: &str) -> Option<NotesView> {
         ending: ending(fen),
         tags: own_tags(fen),
         levels: Some([Status::Unknown, Status::Draw, Status::Draw]),
+        flag: false,
+        visitors: [3, 1, 0],
         rows: vec![
             row("Rookie", Status::Draw, 2, (14, 12), "Only ...h4 holds. Both sides get a queen, and every other move loses the race."),
             row("Fusebox", Status::WhiteWin, 1, (5, 3), "White gets the queen one move earlier."),
@@ -852,8 +854,17 @@ impl SiteRead for FixtureSite {
         self.positions.get(key).is_some_and(|p| !p.status.is_closed() && men(&p.fen) <= MAX_MEN)
     }
 
+    fn noted(&self, _key: &str, account: &str) -> bool {
+        account == "t:oldvisitor-0123456789"
+    }
+
     fn next_note(&self, after: &str, _user: &str) -> Option<String> {
         self.positions.keys().find(|k| *k != after && self.takes_note(k)).cloned()
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        let shown = self.positions.iter().filter(|(k, _)| crate::pages::notes::on() && self.takes_note(k));
+        shown.take(1).map(|(k, p)| (k.clone(), ending(&p.fen))).collect()
     }
 
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {

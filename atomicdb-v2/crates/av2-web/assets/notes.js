@@ -7,6 +7,22 @@
     if (!form) { return; }
     form.dataset.bound = "1";
     const button = form.querySelector(".reqbtn.main");
+    // Without an account the page is the same for everybody, so the browser
+    // remembers what this visitor picked.
+    const mine = form.dataset.visitor && "atomicdb-note-" + form.dataset.visitor;
+    const keep = function (picked) {
+      if (!mine) { return; }
+      try { if (picked) { localStorage.setItem(mine, picked); } else { localStorage.removeItem(mine); } } catch (_e) { /* private window */ }
+      form.elements.gone.hidden = !picked;
+    };
+    const picks = () => [...form.querySelectorAll(".note-pick input:checked")].map((i) => i.name + "=" + i.value).join("&");
+    const before = mine && (() => { try { return localStorage.getItem(mine); } catch (_e) { return null; } })();
+    if (before) {
+      const was = before.split("&");
+      form.querySelectorAll(".note-pick input").forEach((i) => { i.checked = was.includes(i.name + "=" + i.value); });
+      form.dataset.saved = "1";
+      form.elements.gone.hidden = false;
+    }
     // The save under way, one at a time: the last pick is what stays.
     let saving = null;
     let again = false;
@@ -20,6 +36,7 @@
           if (r.status !== 204) { throw new Error(r.status); }
         } while (again);
         form.dataset.saved = "1";
+        keep(picks());
       } catch (_e) {
         button.textContent = "Not saved yet: save";
       }
@@ -36,7 +53,10 @@
       if (saving) { again = true; } else { saving = save(); }
     });
     form.addEventListener("submit", function (e) {
-      if (!saving) { return; }
+      if (!saving) {
+        keep(e.submitter && e.submitter.name === "gone" ? "" : picks());
+        return;
+      }
       e.preventDefault();
       saving.then(() => form.requestSubmit(e.submitter));
     });

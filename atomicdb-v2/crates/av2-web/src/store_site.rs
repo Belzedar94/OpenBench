@@ -1521,6 +1521,8 @@ impl SiteRead for StoreSite {
             (PageKind::Roots, _) => every(30) ^ names,
             (PageKind::Contributors, _) => every(60),
             (PageKind::Milestones, _) => every(60) ^ names,
+            // The positions where the notes of players disagree.
+            (PageKind::Endgames, _) => every(60),
             (PageKind::Explorer, Some(k)) => {
                 let v = self.reader.read(|v| {
                     let id = Self::lookup(v, k)?;
@@ -2138,6 +2140,14 @@ impl SiteRead for StoreSite {
 
     fn next_note(&self, after: &str, user: &str) -> Option<String> {
         self.note_after(after, user)
+    }
+
+    fn noted(&self, key: &str, account: &str) -> bool {
+        self.meta.as_ref().and_then(|m| m.notes(Some(key)).ok()).is_some_and(|rows| rows.iter().any(|n| n.account == account))
+    }
+
+    fn note_flags(&self) -> Vec<(String, String)> {
+        self.disagreements()
     }
 
     fn shown_value(&self, key: &str) -> Option<(Option<i32>, Status)> {
@@ -2879,15 +2889,15 @@ pub(crate) mod tests {
         let mut p = av2_projection::Projector::open(&db, Box::new(av2_projection::NoResolver)).unwrap();
         let site = |on: bool| {
             let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap())).inline_snapshots();
-            if on { site.with_notes(NoteRules { count: ["jean".to_string()].into(), next: vec![] }) } else { site }
+            if on { site.with_notes(NoteRules { first: ["jean".to_string()].into(), next: vec![] }) } else { site }
         };
         let start = site(true).root_key();
         let below = site(true).explorer(&start, &[]).unwrap().rows.iter().find(|r| r.uci == "e2e4").unwrap().key.clone();
         let version = |on: bool| site(on).page_version(PageKind::Explorer, Some(&start));
         let (off, before) = (version(false), version(true));
-        for (seq, who) in [(1, "bob"), (2, "jean")] {
-            let op =
-                MetaOp::Note { account: who.into(), key: below.clone(), result: "WHITE_WIN".into(), sure: 2, tags: vec![], why: "".into() };
+        // bob and eve differ, and jean settles it.
+        for (seq, who, result) in [(1, "bob", "DRAW"), (2, "eve", "WHITE_WIN"), (3, "jean", "WHITE_WIN")] {
+            let op = MetaOp::Note { account: who.into(), key: below.clone(), result: result.into(), sure: 2, tags: vec![], why: "".into() };
             p.apply_frame(seq, &[Meta::new(1, op).to_fact()]).unwrap();
             p.commit().unwrap();
             let shown = site(true).explorer(&start, &[]).unwrap();
@@ -2895,6 +2905,8 @@ pub(crate) mod tests {
             assert_eq!(shown.notes.and_then(|n| n.levels), want);
             assert_eq!(shown.pos.score, Some(545), "the eval stays");
             assert_eq!(version(true) != before, who == "jean");
+            let flags = site(true).note_flags();
+            assert_eq!(flags.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), if who == "eve" { vec![below.as_str()] } else { vec![] });
         }
         // bob's record: a note of theirs on a position that is solved.
         let e = site(true).explorer(&start, &[]).unwrap();
@@ -2902,7 +2914,7 @@ pub(crate) mod tests {
         let of = |k: &str| site(true).page_version(PageKind::Explorer, Some(k));
         let below_before = of(&below);
         let op = MetaOp::Note { account: "bob".into(), key: solved, result: "DRAW".into(), sure: 1, tags: vec![], why: "".into() };
-        p.apply_frame(3, &[Meta::new(2, op).to_fact()]).unwrap();
+        p.apply_frame(4, &[Meta::new(2, op).to_fact()]).unwrap();
         p.commit().unwrap();
         assert_ne!(of(&below), below_before, "a page with a note of bob's shows the new record");
         // Too many men for a note of its own; and the switch off.

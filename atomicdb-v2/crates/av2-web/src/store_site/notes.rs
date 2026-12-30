@@ -3,7 +3,7 @@
 //! for each level of certainty, beside the evals and never into them.
 
 use super::StoreSite;
-use crate::pages::notes::{MAX_MEN, ending, men, own_tags};
+use crate::pages::notes::{MAX_MEN, RESULTS, ending, is_visitor, men, own_tags};
 use crate::read::{NoteRow, NotesView, Status};
 use av2_model::{GraphRead, PosId};
 use av2_projection::query::Note;
@@ -16,16 +16,43 @@ const FRESH: Duration = Duration::from_secs(60);
 /// The most positions that one level may reach above its notes.
 const REACH: usize = 20_000;
 
-/// Whose notes count, and the positions where the next one helps most.
+/// The accounts whose notes come before all others, and the positions where
+/// the next note helps most.
 #[derive(Clone, Debug, Default)]
 pub struct NoteRules {
-    pub count: HashSet<String>,
+    pub first: HashSet<String>,
     pub next: Vec<String>,
+}
+
+/// Who speaks before whom (jean_heibig, 30-Dec-2026): the accounts of
+/// [`NoteRules::first`], then the trusted ones, then every account, then the
+/// visitors without one.
+#[derive(Debug, Default)]
+pub struct Groups {
+    pub first: HashSet<String>,
+    pub trusted: HashSet<String>,
+}
+
+const GROUPS: u8 = 4;
+
+impl Groups {
+    fn of(&self, account: &str) -> u8 {
+        if self.first.contains(account) {
+            0
+        } else if self.trusted.contains(account) {
+            1
+        } else {
+            2 + u8::from(is_visitor(account))
+        }
+    }
 }
 
 /// What the notes say now.
 #[derive(Debug, Default, PartialEq)]
 pub struct Said {
+    /// Open positions where two notes of the group that speaks differ, by
+    /// key, with the group: no note counts there.
+    pub flags: Vec<(String, u8)>,
     /// An open position: its result with the provable notes, with the
     /// confident ones too, and with all of them.
     pub at: HashMap<PosId, [Status; 3]>,
@@ -71,9 +98,8 @@ fn from_moves(look: Look<'_>, id: PosId, said: &HashMap<PosId, Status>) -> Statu
     }
 }
 
-/// The notes at their positions, and what they decide above them.
-fn climb(look: Look<'_>, mut said: HashMap<PosId, Status>) -> HashMap<PosId, Status> {
-    let mut todo: Vec<PosId> = said.keys().copied().collect();
+/// What the positions of `todo`, new in `said`, decide above them.
+fn climb(look: Look<'_>, said: &mut HashMap<PosId, Status>, mut todo: Vec<PosId>) {
     while let Some(id) = todo.pop() {
         let mut open = Vec::new();
         look(&mut |v| {
@@ -83,30 +109,39 @@ fn climb(look: Look<'_>, mut said: HashMap<PosId, Status>) -> HashMap<PosId, Sta
         });
         for p in open {
             if said.len() >= REACH {
-                return said;
+                return;
             }
             if said.contains_key(&p) {
                 continue;
             }
-            let r = from_moves(look, p, &said);
+            let r = from_moves(look, p, said);
             if r.is_closed() {
                 said.insert(p, r);
                 todo.push(p);
             }
         }
     }
-    said
 }
 
-/// What `notes` say, with those of the accounts in `count` climbing.
-pub fn measure(look: Look<'_>, notes: &[Note], count: &HashSet<String>) -> Said {
+/// What `notes` say.  At one position the highest group with a note speaks;
+/// what a group decides anywhere stands before the next group is heard.
+pub fn measure(look: Look<'_>, notes: &[Note], groups: &Groups) -> Said {
     let mut out = Said::default();
-    let mut open: Vec<(PosId, &Note)> = Vec::new();
+    let mut open: HashMap<PosId, (u8, Vec<&Note>)> = HashMap::new();
     for n in notes {
         let mut at = None;
         look(&mut |v| at = StoreSite::lookup(v, &n.key).map(|id| (id, Status::from(v.core(id).status()))));
         match at {
-            Some((id, Status::Unknown)) if count.contains(&n.account) => open.push((id, n)),
+            Some((id, Status::Unknown)) => {
+                let g = groups.of(&n.account);
+                let at = open.entry(id).or_insert((g, Vec::new()));
+                if g < at.0 {
+                    *at = (g, Vec::new());
+                }
+                if g == at.0 {
+                    at.1.push(n);
+                }
+            }
             Some((_, real)) if real.is_closed() => {
                 let r = out.right.entry(n.account.clone()).or_default();
                 r.0 += 1;
@@ -115,28 +150,27 @@ pub fn measure(look: Look<'_>, notes: &[Note], count: &HashSet<String>) -> Said 
             _ => {}
         }
     }
+    open.retain(|_, (g, notes)| {
+        let one = notes.iter().all(|n| n.result == notes[0].result);
+        if !one {
+            out.flags.push((notes[0].key.clone(), *g));
+        }
+        one
+    });
+    out.flags.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
     for (level, least) in [3u8, 2, 1].into_iter().enumerate() {
-        // At one position the surest note speaks; two as sure that differ
-        // say nothing.
-        let mut seeds: HashMap<PosId, (u8, Status)> = HashMap::new();
-        for &(id, n) in open.iter().filter(|(_, n)| n.sure >= least) {
-            let new = (n.sure, super::status_word(&n.result));
-            match seeds.entry(id) {
-                Entry::Vacant(e) => {
-                    e.insert(new);
-                }
-                Entry::Occupied(mut e) => {
-                    let old = *e.get();
-                    if old.0 < new.0 {
-                        e.insert(new);
-                    } else if old.0 == new.0 && old.1 != new.1 {
-                        e.insert((old.0, Status::Unknown));
-                    }
+        let mut said: HashMap<PosId, Status> = HashMap::new();
+        for g in 0..GROUPS {
+            let mut new = Vec::new();
+            for (&id, (_, notes)) in open.iter().filter(|(_, o)| o.0 == g && o.1.iter().any(|n| n.sure >= least)) {
+                if let Entry::Vacant(e) = said.entry(id) {
+                    e.insert(super::status_word(&notes[0].result));
+                    new.push(id);
                 }
             }
+            climb(look, &mut said, new);
         }
-        let seeds = seeds.into_iter().filter(|(_, (_, s))| s.is_closed()).map(|(id, (_, s))| (id, s)).collect();
-        for (id, s) in climb(look, seeds) {
+        for (id, s) in said {
             out.at.entry(id).or_default()[level] = s;
         }
     }
@@ -144,19 +178,27 @@ pub fn measure(look: Look<'_>, notes: &[Note], count: &HashSet<String>) -> Said 
 }
 
 impl StoreSite {
-    /// Notes on endgames; those of the accounts of `rules` climb the tree.
+    /// Notes on endgames, with the accounts that come first.
     pub fn with_notes(mut self, rules: NoteRules) -> StoreSite {
         self.notes = Some(rules);
         self
     }
 
     fn said(&self) -> Option<std::sync::Arc<Said>> {
-        let count = self.notes.as_ref()?.count.clone();
+        let first = self.notes.as_ref()?.first.clone();
         let (meta, reader) = (self.meta.clone()?, self.reader.clone());
         self.live.notes.get(FRESH, false, self.background, move || {
             let look = |f: &mut dyn FnMut(&dyn GraphRead)| reader.read(|v| f(v));
-            measure(&look, &meta.notes(None).unwrap_or_default(), &count)
+            let groups = Groups { first, trusted: meta.trusted().unwrap_or_default().into_iter().collect() };
+            measure(&look, &meta.notes(None).unwrap_or_default(), &groups)
         })
+    }
+
+    /// The group of `account`, 0 the first to speak.
+    fn note_group(&self, account: &str) -> u8 {
+        let first = self.notes.as_ref().map(|r| r.first.clone()).unwrap_or_default();
+        let trusted = self.meta.as_ref().and_then(|m| m.trusted().ok()).unwrap_or_default().into_iter().collect();
+        Groups { first, trusted }.of(account)
     }
 
     /// Changes when a note changes the page of the position.
@@ -169,6 +211,9 @@ impl StoreSite {
         // "right in 12 of 14" moves when a position elsewhere is solved.
         for (all, right) in rows.iter().filter_map(|n| said.right.get(&n.account)) {
             h = mix(h, u64::from(*all) << 32 | u64::from(*right));
+        }
+        if let Some((_, g)) = said.flags.iter().find(|f| f.0 == key) {
+            h = mix(h, 16 + u64::from(*g));
         }
         said.at.get(&id).map_or(h, |l| l.iter().fold(h, |h, s| mix(h, 1 + *s as u64)))
     }
@@ -183,10 +228,14 @@ impl StoreSite {
     }
 
     /// The first position after `after` in the list, and round, where `user`
-    /// has no note yet.
+    /// has no note yet: first the flags that a note of theirs can settle,
+    /// then the list of the file.
     pub(super) fn note_after(&self, after: &str, user: &str) -> Option<String> {
-        let list = &self.notes.as_ref()?.next;
         let m = self.meta.as_ref()?;
+        let rules = self.notes.as_ref()?;
+        let group = self.note_group(user);
+        let flags = self.said().map(|s| s.flags.iter().filter(|f| group < f.1).map(|f| f.0.clone()).collect::<Vec<_>>());
+        let list: Vec<String> = flags.unwrap_or_default().into_iter().chain(rules.next.iter().cloned()).collect();
         let at = list.iter().position(|k| k == after).map_or(0, |i| i + 1);
         let mut round = list[at..].iter().chain(&list[..at]).filter(|k| *k != after && self.note_here(k));
         round.find(|k| m.notes(Some(k)).is_ok_and(|rows| rows.iter().all(|n| n.account != user))).cloned()
@@ -201,8 +250,12 @@ impl StoreSite {
         if !few && levels.is_none() {
             return None;
         }
-        let mut rows = if few { self.meta.as_ref()?.notes(Some(key)).unwrap_or_default() } else { Vec::new() };
-        rows.sort_by_key(|n| std::cmp::Reverse(n.sure));
+        let rows = if few { self.meta.as_ref()?.notes(Some(key)).unwrap_or_default() } else { Vec::new() };
+        // Visitors have no name: only how many of them say what.
+        let (visitors, mut rows): (Vec<Note>, Vec<Note>) = rows.into_iter().partition(|n| is_visitor(&n.account));
+        let visitors = RESULTS.map(|(s, _)| visitors.iter().filter(|n| super::status_word(&n.result) == s).count() as u32);
+        rows.sort_by_cached_key(|n| (self.note_group(&n.account), std::cmp::Reverse(n.sure)));
+        let flag = said.as_ref().is_some_and(|s| !closed && s.flags.iter().any(|f| f.0 == key));
         let row = |n: Note| NoteRow {
             right: said.as_ref().and_then(|s| s.right.get(&n.account).copied()),
             result: super::status_word(&n.result),
@@ -217,8 +270,17 @@ impl StoreSite {
             ending: if few { ending(fen) } else { String::new() },
             tags: if few { own_tags(fen) } else { Vec::new() },
             levels,
+            flag,
+            visitors,
             rows: rows.into_iter().map(row).collect(),
         })
+    }
+
+    /// The positions where notes of one group differ: key and men.
+    pub(super) fn disagreements(&self) -> Vec<(String, String)> {
+        let Some(said) = self.said() else { return Vec::new() };
+        let fen = |k: &str| self.reader.read(|v| Self::lookup(v, k).and_then(|id| v.fen(id)));
+        said.flags.iter().filter_map(|(k, _)| Some((k.clone(), ending(&fen(k)?)))).collect()
     }
 }
 
@@ -249,40 +311,65 @@ mod tests {
         (f, ids)
     }
 
-    fn run(f: &Fixture, notes: &[Note], count: &[&str]) -> Said {
-        measure(&|look| look(&f.g), notes, &count.iter().map(|s| s.to_string()).collect())
+    /// jean comes first, tom is trusted, bob and eve have an account.
+    fn run(f: &Fixture, notes: &[Note]) -> Said {
+        let of = |a: &str| HashSet::from([a.to_string()]);
+        measure(&|look| look(&f.g), notes, &Groups { first: of("jean"), trusted: of("tom") })
     }
 
     #[test]
     fn a_note_climbs_once_for_each_level() {
         let (f, ids) = line();
-        let s = run(&f, &[note(LAST, "jean", "WHITE_WIN", 2)], &["jean"]);
+        let s = run(&f, &[note(LAST, "bob", "WHITE_WIN", 2)]);
         let w = Some(&[Status::Unknown, Status::WhiteWin, Status::WhiteWin]);
         assert_eq!((s.at.get(&ids[2]), s.at.get(&ids[1])), (w, w), "one winning move is enough");
         // Black loses once every legal move loses, and only then.
         let only = av2_chess::legal_moves(&format!("{TOP} 0 1")).unwrap() == ["a8a7"];
         assert_eq!(s.at.get(&ids[0]), if only { w } else { None });
         // A draw below says nothing yet: White has other moves.
-        let s = run(&f, &[note(LAST, "jean", "DRAW", 3)], &["jean"]);
+        let s = run(&f, &[note(LAST, "jean", "DRAW", 3)]);
         assert_eq!((s.at.len(), s.at[&ids[2]]), (1, [Status::Draw; 3]));
-        // The note of somebody else stays where it is written.
-        assert!(run(&f, &[note(LAST, "bob", "WHITE_WIN", 3)], &["jean"]).at.is_empty());
     }
 
     #[test]
-    fn the_surest_note_speaks_and_two_as_sure_that_differ_do_not() {
+    fn the_highest_group_speaks() {
         let (f, ids) = line();
-        let s = run(&f, &[note(TOP, "a", "WHITE_WIN", 1), note(TOP, "b", "DRAW", 2)], &["a", "b"]);
-        assert_eq!(s.at[&ids[0]], [Status::Unknown, Status::Draw, Status::Draw]);
-        assert!(run(&f, &[note(TOP, "a", "WHITE_WIN", 1), note(TOP, "b", "DRAW", 1)], &["a", "b"]).at.is_empty());
+        let all =
+            [note(TOP, "t:x", "WHITE_WIN", 3), note(TOP, "bob", "DRAW", 3), note(TOP, "tom", "BLACK_WIN", 2), note(TOP, "jean", "DRAW", 1)];
+        let last = |notes: &[Note]| run(&f, notes).at[&ids[0]];
+        let (no, draw) = (Status::Unknown, Status::Draw);
+        assert_eq!(last(&all), [no, no, draw], "even when it is less sure");
+        assert_eq!(last(&all[..3]), [no, Status::BlackWin, Status::BlackWin]);
+        assert_eq!(last(&all[..2]), [draw; 3]);
+        assert_eq!(last(&all[..1]), [Status::WhiteWin; 3], "a visitor, when nobody else wrote");
+        // What a higher group says below stands before a lower one's note.
+        let s = run(&f, &[note(BELOW, "bob", "DRAW", 3), note(LAST, "tom", "WHITE_WIN", 3)]);
+        assert_eq!(s.at[&ids[1]], [Status::WhiteWin; 3]);
+        let s = run(&f, &[note(BELOW, "tom", "DRAW", 3), note(LAST, "bob", "WHITE_WIN", 3)]);
+        assert_eq!(s.at[&ids[1]], [draw; 3]);
+    }
+
+    #[test]
+    fn two_of_one_group_that_differ_raise_a_flag() {
+        let (f, ids) = line();
+        let two = [note(TOP, "bob", "WHITE_WIN", 3), note(TOP, "eve", "DRAW", 1)];
+        let s = run(&f, &two);
+        assert_eq!((s.at.len(), &s.flags), (0, &vec![(key(TOP), 2)]), "no note counts there");
+        // The next group up settles it, and so do two that agree.
+        let s = run(&f, &[two[0].clone(), two[1].clone(), note(TOP, "tom", "DRAW", 2)]);
+        assert_eq!((s.at[&ids[0]], s.flags.len()), ([Status::Unknown, Status::Draw, Status::Draw], 0));
+        let s = run(&f, &[two[0].clone(), note(TOP, "eve", "WHITE_WIN", 1)]);
+        assert_eq!((s.at[&ids[0]], s.flags.len()), ([Status::WhiteWin; 3], 0));
+        // A lower group does not.
+        assert_eq!(run(&f, &[two[0].clone(), two[1].clone(), note(TOP, "t:x", "DRAW", 3)]).flags.len(), 1);
     }
 
     #[test]
     fn a_solved_position_says_who_was_right() {
         let (mut f, ids) = line();
         f.close(ids[0], av2_model::Status::Draw, Closure::Tb, Proof::None);
-        let s = run(&f, &[note(TOP, "a", "WHITE_WIN", 3), note(TOP, "b", "DRAW", 1)], &["a"]);
-        assert!(s.at.is_empty());
-        assert_eq!((s.right["a"], s.right["b"]), ((1, 0), (1, 1)));
+        let s = run(&f, &[note(TOP, "bob", "WHITE_WIN", 3), note(TOP, "eve", "DRAW", 1)]);
+        assert!(s.at.is_empty() && s.flags.is_empty());
+        assert_eq!((s.right["bob"], s.right["eve"]), ((1, 0), (1, 1)));
     }
 }

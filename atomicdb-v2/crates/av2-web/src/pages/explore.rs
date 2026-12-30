@@ -1305,7 +1305,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                     </div>
                     {line_strip(&e, ahead)}
                 </div>
-                {notes.zip(viewer).and_then(|(n, v)| super::notes::ask(n, &p.key, &back, &v.name))}
+                {notes.and_then(|n| super::notes::ask(n, &p.key, &back, viewer.map(|v| v.name.as_str())))}
                 <noscript><p class="dim">"Enable JavaScript for the interactive board; legal moves remain available in the move table."</p></noscript>
                 <div class="pos-actions">
                     {request}
@@ -1405,7 +1405,7 @@ fn render_inner(e: ExplorerView, route: &[String], viewer: Option<&Viewer>, answ
                 s.push("prove-here.js");
             }
             // With the notes on, the next position may take one.
-            if viewer.is_some() && super::notes::on() {
+            if super::notes::on() {
                 s.push("notes.js");
             }
             s

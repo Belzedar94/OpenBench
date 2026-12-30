@@ -13,14 +13,25 @@ pub const WHY_MAX: usize = 600;
 pub const TAGS: [&str; 3] = ["Pawn race", "Pawn cluster", "Zugzwang"];
 /// How sure, the surest first: the number a note keeps, and its word.
 pub const SURE: [(u8, &str); 3] = [(3, "Provable"), (2, "Confident"), (1, "Intuition")];
-const RESULTS: [(Status, &str); 3] = [(Status::WhiteWin, "White"), (Status::Draw, "Draw"), (Status::BlackWin, "Black")];
+pub const RESULTS: [(Status, &str); 3] = [(Status::WhiteWin, "White"), (Status::Draw, "Draw"), (Status::BlackWin, "Black")];
+
+/// The note of a visitor without an account is kept under this and the
+/// visitor's cookie; no page shows it.
+pub const VISITOR: &str = "t:";
+
+pub fn is_visitor(account: &str) -> bool {
+    account.starts_with(VISITOR)
+}
 
 /// Notes on endgames are on: the server's own switch (`AV2_NOTES`, the
-/// accounts whose notes count), read once.
+/// accounts whose notes come first), read once.
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AV2_NOTES").is_ok_and(|v| !v.trim().is_empty()))
 }
+
+const ORDER: &str = "What players say, here or further down. Players who prove endings count first, then trusted accounts, \
+    then other accounts, then visitors. The eval does not change.";
 
 fn board(fen: &str) -> &str {
     fen.split(' ').next().unwrap_or_default()
@@ -101,12 +112,13 @@ pub fn kind(n: &NotesView) -> Option<impl IntoView + use<>> {
     })
 }
 
-/// "Who wins here?", under the board, for an account.
-pub fn ask(n: &NotesView, key: &str, back: &str, user: &str) -> Option<impl IntoView + use<>> {
+/// "Who wins here?", under the board.  Without an account (`user` is `None`)
+/// there is no reason to write, and notes.js keeps what the visitor picked.
+pub fn ask(n: &NotesView, key: &str, back: &str, user: Option<&str>) -> Option<impl IntoView + use<>> {
     if !n.ask {
         return None;
     }
-    let mine = n.rows.iter().find(|r| r.account == user).cloned();
+    let mine = user.and_then(|u| n.rows.iter().find(|r| r.account == u)).cloned();
     let saved = mine.is_some();
     let mine = mine.unwrap_or(NoteRow { sure: 1, ..Default::default() });
     let results = RESULTS
@@ -136,26 +148,36 @@ pub fn ask(n: &NotesView, key: &str, back: &str, user: &str) -> Option<impl Into
             <a class="note-next" href=format!("/atomicdb/note/next/?after={key}") title="A position where your note helps most">"Next one \u{203a}"</a>
         }
     });
-    let gone = saved.then(|| view! { <button type="submit" class="reqbtn ghost" name="gone" value="1">"Delete"</button> });
+    let gone = (saved || user.is_none())
+        .then(|| view! { <button type="submit" class="reqbtn ghost" name="gone" value="1" hidden=!saved>"Delete"</button> });
+    let why = match user {
+        Some(_) => view! {
+            <label for="note-why">"Why"</label>
+            <textarea id="note-why" name="why" rows="2" maxlength=WHY_MAX.to_string()>{mine.why}</textarea>
+        }
+        .into_any(),
+        None => view! { <span>"Why"</span><p><a href=format!("/login/?next={}", crate::format::query_value(back))>"Sign in"</a>" to say why."</p> }.into_any(),
+    };
     Some(view! {
-        <form class="note" method="post" action=format!("/atomicdb/note/{key}/") data-saved=saved.then_some("1")>
+        <form class="note" method="post" action=format!("/atomicdb/note/{key}/") data-saved=saved.then_some("1")
+            data-visitor=user.is_none().then(|| key.to_string())>
             <input type="hidden" name="csrfmiddlewaretoken" value=""/>
             <input type="hidden" name="back" value=back.to_string()/>
             <div class="note-ask"><span>"Who wins here?"</span><div class="note-pick">{results}</div>{next}</div>
             <div class="note-more">
                 <span>"How sure"</span><div class="note-pick">{sure}</div>
                 <span>"Tags"</span><div class="note-pick">{tags}</div>
-                <label for="note-why">"Why"</label>
-                <textarea id="note-why" name="why" rows="2" maxlength=WHY_MAX.to_string()>{mine.why}</textarea>
+                {why}
                 <span></span><div><button type="submit" class="reqbtn main">"Save"</button>{gone}</div>
             </div>
         </form>
     })
 }
 
-/// Beside the eval: the result with the notes of each level.
+/// Beside the eval: the result with the notes of each level, and the flag.
 pub fn levels(n: &NotesView) -> Option<impl IntoView + use<>> {
-    n.levels.map(|l| {
+    let flag = n.flag.then(|| view! { <p class="note-flag">"\u{2691} Players disagree here, so no note counts yet."</p> });
+    let cells = n.levels.map(|l| {
         let cells = SURE
             .iter()
             .zip(l)
@@ -166,18 +188,20 @@ pub fn levels(n: &NotesView) -> Option<impl IntoView + use<>> {
             })
             .collect_view();
         view! {
-            <div class="note-levels" title="What the notes of players say, here or further down. The eval does not count them">
+            <div class="note-levels" title=ORDER>
                 <span>"With the notes"</span>{cells}
             </div>
         }
-    })
+    });
+    (cells.is_some() || flag.is_some()).then(|| view! { {cells}{flag} })
 }
 
 /// The notes of the position, below its moves.  `viewer`: the account, and
 /// whether it moderates.  Its own note is deleted here once the position is
 /// solved and has no line under the board.
 pub fn list(n: &NotesView, key: &str, back: &str, viewer: Option<(&str, bool)>) -> Option<impl IntoView + use<>> {
-    if n.rows.is_empty() {
+    let visitors: u32 = n.visitors.iter().sum();
+    if n.rows.is_empty() && visitors == 0 {
         return None;
     }
     let sure = |v: u8| SURE.iter().find(|s| s.0 == v).map_or("", |s| s.1);
@@ -208,7 +232,12 @@ pub fn list(n: &NotesView, key: &str, back: &str, viewer: Option<(&str, bool)>) 
             }
         })
         .collect_view();
-    Some(view! { <section class="notes"><h3>"Notes"</h3><ul>{rows}</ul></section> })
+    let visitors = (visitors > 0).then(|| {
+        let say =
+            RESULTS.iter().zip(n.visitors).filter(|(_, k)| *k > 0).map(|(r, k)| format!("{} {k}", r.1)).collect::<Vec<_>>().join(", ");
+        view! { <li><div><span>"Without an account"</span><b>{say}</b></div></li> }
+    });
+    Some(view! { <section class="notes"><h3>"Notes"</h3><ul>{rows}{visitors}</ul></section> })
 }
 
 #[cfg(test)]
@@ -242,6 +271,8 @@ mod tests {
             ending: "KP v K".into(),
             tags: vec!["only pawns".into()],
             levels: Some([Status::Unknown, Status::Draw, Status::WhiteWin]),
+            flag: false,
+            visitors: [2, 0, 1],
             rows: if user_note { vec![row("Rookie", 2), row("Fusebox", 1)] } else { vec![] },
         }
     }
@@ -250,14 +281,23 @@ mod tests {
     fn the_line_the_levels_and_the_list() {
         let html = |v: AnyView| Owner::new().with(|| v.to_html()).replace("<!>", "");
         let n = view(true);
-        let h = html(ask(&n, "ab", "/atomicdb/explore/ab/", "Rookie").unwrap().into_any());
+        let h = html(ask(&n, "ab", "/atomicdb/explore/ab/", Some("Rookie")).unwrap().into_any());
         assert!(h.contains("data-saved=\"1\"") && h.contains(">Delete<") && h.contains("Only ...h4 holds</textarea>"), "{h}");
         assert!(h.contains("value=\"DRAW\" checked") && h.contains("name=\"tag0\" value=\"1\" checked"), "{h}");
-        let h = html(ask(&view(false), "ab", "/", "Rookie").unwrap().into_any());
-        assert!(!h.contains("data-saved") && !h.contains(">Delete<"), "{h}");
+        let h = html(ask(&view(false), "ab", "/", Some("Rookie")).unwrap().into_any());
+        assert!(!h.contains("data-saved") && !h.contains(">Delete<") && !h.contains("data-visitor"), "{h}");
+        let h = html(ask(&n, "ab", "/atomicdb/explore/ab/", None).unwrap().into_any());
+        assert!(!h.contains("textarea") && !h.contains("value=\"DRAW\" checked") && h.contains("data-visitor=\"ab\""), "{h}");
+        assert!(h.contains("href=\"/login/?next=%2Fatomicdb%2Fexplore%2Fab%2F\"") && h.contains("hidden") && h.contains(">Delete<"), "{h}");
         let h = html(levels(&n).unwrap().into_any());
         assert!(h.contains("<small>Provable</small><b>\u{2013}</b>") && h.contains("<small>+ Intuition</small><b>White</b>"), "{h}");
+        assert!(!h.contains("disagree"), "{h}");
+        let flag = NotesView { flag: true, levels: None, ..n.clone() };
+        let h = html(levels(&flag).unwrap().into_any());
+        assert!(h.contains("Players disagree here") && !h.contains("With the notes"), "{h}");
+        assert!(levels(&NotesView { levels: None, ..n.clone() }).is_none());
         let h = html(list(&n, "ab", "/", Some(("Rookie", false))).unwrap().into_any());
+        assert!(h.contains("Without an account</span><b>White 2, Black 1</b>"), "{h}");
         assert!(h.contains(">You</a><b>Draw</b><span>confident, pawn race</span>") && h.contains("right in 12 of 14"), "{h}");
         assert!(h.contains("href=\"/atomicdb/contributors/Fusebox/\""), "{h}");
         assert!(!h.contains(">Delete<"), "{h}");
@@ -266,6 +306,6 @@ mod tests {
         let solved = NotesView { ask: false, levels: None, ..n };
         let h = html(list(&solved, "ab", "/", Some(("Rookie", false))).unwrap().into_any());
         assert!(h.matches(">Delete<").count() == 1 && h.contains("name=\"account\" value=\"Rookie\""), "its own: {h}");
-        assert!(list(&view(false), "ab", "/", None).is_none());
+        assert!(list(&NotesView { visitors: [0; 3], ..view(false) }, "ab", "/", None).is_none());
     }
 }

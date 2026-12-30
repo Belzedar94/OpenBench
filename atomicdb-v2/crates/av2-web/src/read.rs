@@ -399,6 +399,10 @@ pub struct NotesView {
     /// The result with the provable notes, with the confident ones too, and
     /// with all of them.
     pub levels: Option<[Status; 3]>,
+    /// Two notes of the group that speaks differ.
+    pub flag: bool,
+    /// How many visitors without an account say White, draw and Black.
+    pub visitors: [u32; 3],
     pub rows: Vec<NoteRow>,
 }
 
@@ -1712,6 +1716,7 @@ pub enum PageKind {
     Workers,
     Contributor,
     Clubs,
+    Endgames,
     /// Pages that change only with a deploy (docs).
     Static,
 }
@@ -1811,6 +1816,14 @@ pub trait SiteRead: Send + Sync {
     /// The next position of the notes' list, after `after`, for `user`.
     fn next_note(&self, _after: &str, _user: &str) -> Option<String> {
         None
+    }
+    /// `account` has a note on the position.
+    fn noted(&self, _key: &str, _account: &str) -> bool {
+        false
+    }
+    /// The positions where notes of one group differ: key and ending.
+    fn note_flags(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
     /// The value (White's side) and status a position shows; `None` when it
     /// is not in the tree.
