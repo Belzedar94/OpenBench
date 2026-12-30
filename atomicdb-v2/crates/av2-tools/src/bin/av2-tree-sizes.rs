@@ -95,7 +95,8 @@
 //! the ones an open way leads to from KEY without passing another of them.
 //! When White wins the tops, nobody needs the rest.  `--skip FILE`: keys whose
 //! win was tried and not found, so the ways go on through them; `--list FILE`
-//! gets the tops, `key group fen` a line.
+//! gets the tops, `key group fen` a line.  `--won-moves` says for each key on
+//! standard input which open replies show the win: `key` and their keys.
 //!
 //! With `--any` (Max, 29-Dec-2026) open positions at random, whatever they
 //! are, until there are `--want` of each number of men up to `--max-men`,
@@ -1429,6 +1430,16 @@ fn main() {
     if let Some(key) = a.get("reached") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
         return reached(&v, root, a.get("list"));
+    }
+    if a.flag("won-moves") {
+        for l in std::io::stdin().lines().map_while(Result::ok) {
+            let key = l.split(' ').next().unwrap_or(&l);
+            let Some(id) = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).filter(|id| v.core(*id).is_open()) else { continue };
+            let wins = replies(&v, id).into_iter().filter(|e| v.core(e.child).is_open() && shown(&v, e.child).is_some_and(|e| e >= 9_000));
+            let keys: Vec<String> = wins.filter_map(|e| v.fen(e.child)).map(|f| Key::of_canonical_fen(&f).to_hex()).collect();
+            println!("{key} {}", keys.join(" "));
+        }
+        return;
     }
     if let Some(key) = a.get("tops") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
