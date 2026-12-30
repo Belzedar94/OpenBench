@@ -89,6 +89,14 @@
 //! them are solved.  A line for each: `id side own shown searches nodes open
 //! without fen` (`open` replies, `without` a value).
 //!
+//! With `--tops KEY` (Max, 30-Dec-2026: "first the ones with no other shown win
+//! above them") standard input has the keys that `--claims` gave.  From them up
+//! come all the open positions whose page shows that White wins; the tops are
+//! the ones an open way leads to from KEY without passing another of them.
+//! When White wins the tops, nobody needs the rest.  `--skip FILE`: keys whose
+//! win was tried and not found, so the ways go on through them; `--list FILE`
+//! gets the tops, `key group fen` a line.
+//!
 //! With `--any` (Max, 29-Dec-2026) open positions at random, whatever they
 //! are, until there are `--want` of each number of men up to `--max-men`,
 //! from `--min-men` on: a line each, and how many open positions of each
@@ -1258,6 +1266,92 @@ fn reached(v: &View<'_>, root: PosId, list: Option<&str>) {
     println!("{}", json!({"by": by, "looked": looked}));
 }
 
+/// `--tops`.
+fn tops(v: &View<'_>, root: PosId, skip: Option<&str>, list: Option<&str>) {
+    use std::io::Write;
+    const WIN: i32 = 9_000;
+    let find = |key: &str| Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).filter(|id| v.core(*id).is_open());
+    let skip: HashSet<PosId> = skip.map_or_else(HashSet::new, |f| {
+        std::fs::read_to_string(f).unwrap_or_else(|e| die(&e.to_string())).lines().filter_map(|l| find(l.split(' ').next()?)).collect()
+    });
+    let (mut wins, mut todo, mut lines) = (HashSet::new(), Vec::new(), 0u64);
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        lines += 1;
+        if let Some(id) = find(l.split(' ').next().unwrap_or(&l)).filter(|id| shown(v, *id).is_some_and(|e| e >= WIN))
+            && wins.insert(id)
+        {
+            todo.push(id);
+        }
+    }
+    let sources: HashSet<PosId> = wins.clone();
+    while let Some(id) = todo.pop() {
+        let mut up = Vec::new();
+        v.parents(id, &mut up);
+        for q in up {
+            if q.0 < v.len() && v.core(q).is_open() && !wins.contains(&q) && shown(v, q).is_some_and(|e| e >= WIN) && wins.insert(q) {
+                todo.push(q);
+            }
+        }
+    }
+    eprintln!("{lines} lines, {} sources, {} show a win", sources.len(), wins.len());
+    let mut list = list.map(|f| std::io::BufWriter::new(std::fs::File::create(f).unwrap_or_else(|e| die(&e.to_string()))));
+    // An open position without a win: true when an open way leads to it.
+    let mut known = std::collections::HashMap::from([(root, true)]);
+    let (mut by, mut rest) = (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new());
+    for &id in &wins {
+        let c = v.core(id);
+        let e = shown(v, id).unwrap_or_default();
+        let group = format!(
+            "{}-{}-{}",
+            if c.black_to_move() { "b" } else { "w" },
+            if e > av2_rules::bands::TB_TOP { "mate" } else { "tables" },
+            if sources.contains(&id) { "own" } else { "below" },
+        );
+        let (mut from, mut todo, mut hit) = (std::collections::HashMap::from([(id, id)]), vec![id], None);
+        'up: while let Some(p) = todo.pop() {
+            let mut up = Vec::new();
+            v.parents(p, &mut up);
+            for q in up {
+                if q.0 >= v.len() || from.contains_key(&q) || !v.core(q).is_open() || (wins.contains(&q) && !skip.contains(&q)) {
+                    continue;
+                }
+                from.insert(q, p);
+                match known.get(&q) {
+                    Some(true) => {
+                        hit = Some(q);
+                        break 'up;
+                    }
+                    Some(false) => {}
+                    None => todo.push(q),
+                }
+            }
+        }
+        // `id` itself stays out of `known`: a way stops at it.
+        let top = hit.is_some();
+        if let Some(mut q) = hit {
+            while q != id {
+                known.insert(q, true);
+                q = from[&q];
+            }
+        } else {
+            from.keys().filter(|q| **q != id).for_each(|q| {
+                known.insert(*q, false);
+            });
+        }
+        if skip.contains(&id) {
+            *by.entry("tried before".into()).or_default() += 1;
+        } else if top {
+            *by.entry(group.clone()).or_default() += 1;
+            if let (Some(f), Some(fen)) = (list.as_mut(), v.fen(id)) {
+                let _ = writeln!(f, "{} {group} {fen}", Key::of_canonical_fen(&fen).to_hex());
+            }
+        } else {
+            *rest.entry(group).or_default() += 1;
+        }
+    }
+    println!("{}", json!({"lines": lines, "sources": sources.len(), "show_a_win": wins.len(), "tops": by, "the_rest": rest}));
+}
+
 fn main() {
     let a = Args::parse();
     let maps = Maps::open_read_only(&a.path("db").join("graph")).unwrap_or_else(|e| die(&e.to_string()));
@@ -1335,6 +1429,10 @@ fn main() {
     if let Some(key) = a.get("reached") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
         return reached(&v, root, a.get("list"));
+    }
+    if let Some(key) = a.get("tops") {
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        return tops(&v, root, a.get("skip"), a.get("list"));
     }
     if let Some(key) = a.get("leaves") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
