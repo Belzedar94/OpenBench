@@ -344,7 +344,7 @@ fn check_and_apply(
 }
 
 /// The name on the proofs page for the operator's files.
-pub const OPERATOR: &str = "AtomicDB";
+pub use av2_closure::provari::OPERATOR;
 
 /// `POST /admin/proof-file?file=NAME` (belzedar_, 26-Dec-2026; loopback peers
 /// only): the operator's proof files, for wins the tree holds with a bad

@@ -1356,7 +1356,8 @@ impl MetaReader {
     }
 
     /// The checked proof uploads (`PROVARI_ACCEPTED`, `PROVARI_REJECTED`) of
-    /// one account, or of everybody, `limit` positions after the first
+    /// one account, or of everybody but the operator (`source`, in the
+    /// index: its proofs are not read), `limit` positions after the first
     /// `skip`.  A position with several proofs is there once, with the
     /// smallest one, and the others beside it, the smallest first (Max,
     /// 29-Dec-2026).  `sort`: `size` (positions in the proof) or `mate` (its length), the
@@ -1381,6 +1382,7 @@ impl MetaReader {
                        SELECT id, ts, kind, key, payload, {number} AS number, COUNT(*) OVER same AS proofs, MAX(ts) OVER same AS latest,
                               ROW_NUMBER() OVER (PARTITION BY {one} ORDER BY {SIZE} IS NULL, {SIZE}, id DESC) AS place
                        FROM db_event WHERE kind IN ('PROVARI_ACCEPTED', 'PROVARI_REJECTED')
+                       AND (?1 IS NOT NULL OR source IS NOT 'operator')
                        AND (?1 IS NULL OR json_extract(payload, '$.account') = ?1)
                        WINDOW same AS (PARTITION BY {one}))
                      WHERE place = 1 ORDER BY number IS NULL, number {way}, latest DESC, id DESC LIMIT ?2 OFFSET ?3",
@@ -1391,6 +1393,7 @@ impl MetaReader {
                 .collect::<rusqlite::Result<_>>()?;
             let mut others = c.prepare_cached(&format!(
                 "SELECT id, ts, kind, key, payload FROM db_event WHERE key = ?1 AND +kind = 'PROVARI_ACCEPTED' AND id <> ?2
+                 AND (?3 IS NOT NULL OR source IS NOT 'operator')
                  AND (?3 IS NULL OR json_extract(payload, '$.account') = ?3) ORDER BY {SIZE} IS NULL, {SIZE}, id DESC"
             ))?;
             rows.into_iter()
@@ -1428,10 +1431,13 @@ impl MetaReader {
         })
     }
 
-    /// The positions with an accepted proof upload.
-    pub fn accepted_proof_keys(&self) -> Result<Vec<String>> {
+    /// The positions of the accepted proof uploads after event `after`, with
+    /// their events.
+    pub fn accepted_proof_keys(&self, after: i64) -> Result<Vec<(i64, String)>> {
         self.with(|c| {
-            c.prepare_cached("SELECT DISTINCT key FROM db_event WHERE kind = 'PROVARI_ACCEPTED'")?.query_map([], |r| r.get(0))?.collect()
+            c.prepare_cached("SELECT id, key FROM db_event WHERE kind = 'PROVARI_ACCEPTED' AND +id > ?1 AND key IS NOT NULL")?
+                .query_map([after], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
         })
     }
 

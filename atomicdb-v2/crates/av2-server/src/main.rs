@@ -143,6 +143,7 @@ fn restored_rules(
     // The losing side's own mate (the 17-Dec-2026 poll): on unless `AV2_LOSER_OWN_MATE=0`.
     rules.own_mate = std::env::var("AV2_LOSER_OWN_MATE").map(|v| v.trim() != "0").unwrap_or(true);
     eprintln!("av2-server: the losing side's own mate closes the position: {}", rules.own_mate);
+    rules.tables = server_tables();
     let every = Duration::from_secs(arg("--snapshot-secs").and_then(|v| v.parse().ok()).unwrap_or(600));
     let h = av2_server::restart::spawn_snapshotter(
         db.to_path_buf(),
@@ -694,6 +695,41 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
         .clone()
 }
 
+/// The server's own tables (TB-2.2, TB-2.3), memory-mapped and opened once:
+/// v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
+/// The landings' preparers probe them, and the writer at the end of a line
+/// that ends in them (MPV-5.4).
+fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
+    static TABLES: std::sync::OnceLock<Option<Arc<av2_prepare::tb::ServerTables>>> = std::sync::OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let tb = av2_tb::Tablebases::open_list_with(&arg("--tb-paths")?, av2_tb::Access::Mmap);
+            let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
+            eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
+            // Second opinion, finding 2(a) (approved by jean, 21-Dec-2026):
+            // a TB closure's clock margin comes from the server's own DTZ
+            // tables up to five men, and is none beyond them.
+            // `AV2_SERVER_DTZ=0` takes the worker's DTZ as sent, as v1.
+            let server_dtz = std::env::var("AV2_SERVER_DTZ").map(|v| v.trim() != "0").unwrap_or(true);
+            eprintln!(
+                "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
+                av2_prepare::tb::SERVER_DTZ_MEN
+            );
+            // TB-3.1 at the tables' entry (jean's fifty-move question,
+            // 21-Dec-2026): off until decided; the rejection events say
+            // what it would find either way.
+            let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
+            eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
+            if !tb.is_open() {
+                return None;
+            }
+            let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
+            let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
+            Some(Arc::new(tables.with_lengths(table_lengths()).with_own(own_tables().map(|t| t.0))))
+        })
+        .clone()
+}
+
 /// v1's scheduled maintenance jobs (`maintenance.rs`, docs/ops.md 15), each
 /// on its own thread, on v1's schedule.  On by default: the stale-backed
 /// sweep (every 15 min; `--no-maint-sweep`) and `recertify_mates` (03:10
@@ -718,6 +754,9 @@ fn own_tables() -> Option<(Arc<av2_tb::sure::SureSet>, std::path::PathBuf)> {
 /// The mate lengths of the positions provari proofs closed, where a shorter
 /// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
 /// the same way.
+///
+/// The stored lines that end in the tables (`maintenance::table_lines`), by
+/// hand only: `POST /admin/table-lines?file=NAME`, `?dry_run=1` counts.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -859,6 +898,13 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
+    }
+    if let Some(tables) = server_tables() {
+        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
+        let (job, metrics) = (Arc::new(m::table_lines::TableLines::new(tables, dir)), Arc::new(m::JobMetrics::default()));
+        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
+        svc.add_admin("/admin/table-lines", Box::new(move |q: &str| m::table_lines::admin(&job, &h, &s, &mm, q)));
+        svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lines", metrics.clone())])));
     }
     if let Some((own, dir)) = own_tables() {
         // Beyond Syzygy's 6 men only our own tables answer.
@@ -1872,32 +1918,7 @@ mod api_main {
             // REV-2.1 / TB-2.2 trust from the writer's people tables, read at
             // every preparation (a trust change is seen by the next landing).
             let mut lander = av2_server::landing::Lander::new(svc.reader()).with_people(people);
-            // The server's own tables (TB-2.2, TB-2.3), memory-mapped:
-            // v1's ATOMICDB_TB_PATHS (`;`-separated) and ATOMICDB_TB_SERVER_MAX_MEN.
-            if let Some(paths) = arg("--tb-paths") {
-                let tb = av2_tb::Tablebases::open_list_with(&paths, av2_tb::Access::Mmap);
-                let max_men = arg("--tb-server-max-men").and_then(|v| v.parse().ok()).unwrap_or(6);
-                eprintln!("av2-server: tablebases: {} files, server max men {max_men}", tb.files());
-                // Second opinion, finding 2(a) (approved by jean, 21-Dec-2026):
-                // a TB closure's clock margin comes from the server's own DTZ
-                // tables up to five men, and is none beyond them.
-                // `AV2_SERVER_DTZ=0` takes the worker's DTZ as sent, as v1.
-                let server_dtz = std::env::var("AV2_SERVER_DTZ").map(|v| v.trim() != "0").unwrap_or(true);
-                eprintln!(
-                    "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
-                    av2_prepare::tb::SERVER_DTZ_MEN
-                );
-                // TB-3.1 at the tables' entry (jean's fifty-move question,
-                // 21-Dec-2026): off until decided; the rejection events say
-                // what it would find either way.
-                let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
-                eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
-                if tb.is_open() {
-                    let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
-                    let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
-                    lander.tables = Some(Arc::new(tables.with_lengths(super::table_lengths()).with_own(super::own_tables().map(|t| t.0))));
-                }
-            }
+            lander.tables = super::server_tables();
             // A search writes the positions of its best line (MoKy's idea,
             // approved by jean, 22-Dec-2026, as a trial below one position):
             // off unless `AV2_WRITE_LINES_BELOW` names that position's FEN
