@@ -4880,12 +4880,12 @@ html cg-board {
 .moves-foot { display: flex; justify-content: space-between; margin-top: .35rem; font-size: .75rem; }
 .moves-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2.6rem; align-items: start; }
 .moves-lists .lb-table { width: 100%; }
-.moves-lists th.n { width: 5.5rem; }
+.moves-lists .n { width: 5.5rem; }
 .moves-lists tr[data-mv] { cursor: pointer; }
 .moves-lists tr.on > td { background: var(--surface-2); }
 .moves-head .up, .moves-lists .up { color: var(--accent); }
 .moves-replies { margin-left: .9rem; color: var(--ink-muted); font-size: .85rem; }
-.lb-table .moves-replies a { margin-right: .7rem; color: inherit; font-weight: 400; }
+.lb-table .moves-replies a { display: inline-block; margin-right: .7rem; color: inherit; font-weight: 400; white-space: nowrap; }
 @media (max-width: 760px) {
   .moves-plot svg { height: 230px; }
   .moves-lists { grid-template-columns: 1fr; }

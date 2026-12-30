@@ -68,7 +68,9 @@
     });
     return [found, ago];
   }
-  plot.addEventListener("pointermove", function (e) { var n = near(e); light(n[0], n[1]); });
+  ["pointerdown", "pointermove"].forEach(function (kind) {
+    plot.addEventListener(kind, function (e) { var n = near(e); light(n[0], n[1]); });
+  });
   plot.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") light(null); });
   // A finger lights a line; the mouse, which has lit it already, opens it.
   plot.addEventListener("click", function (e) {
