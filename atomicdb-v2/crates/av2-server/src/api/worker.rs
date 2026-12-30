@@ -212,6 +212,7 @@ fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Accou
         let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
         (fen, live_moves(v, id), look)
     });
+    let lease = (grant.token.clone(), grant.id, grant.replayed);
     let mut task = vec![
         ("id", Json::Int(grant.id as i64)),
         ("fen", Json::str(fen)),
@@ -245,7 +246,7 @@ fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Accou
     }
     // A shown win for the same provari, when it has nothing to do.
     if f.get("wins") == Some("1")
-        && let Some(win) = st.wins.as_ref().and_then(|w| w.take())
+        && let Some(win) = st.wins.as_ref().and_then(|w| w.take(&st.reader, &lease.0, lease.1, lease.2))
     {
         task.push(("win", win));
     }

@@ -29,8 +29,13 @@ const READY: usize = 64;
 const CHUNK: u64 = 8 * 1024;
 /// The memory of a worker's provari for one of them.
 const MEMORY_MB: i64 = 300;
+/// The last ones given are kept: a worker whose answer got lost asks for the
+/// same lease again.
+const SENT_MOST: usize = 256;
 
+#[derive(Clone)]
 struct Win {
+    id: PosId,
     key: String,
     fen: String,
     /// The list goes on here after it.
@@ -51,6 +56,8 @@ pub struct Place {
 #[derive(Default)]
 struct State {
     ready: VecDeque<Win>,
+    /// Lease token and task, and what went with them.
+    sent: VecDeque<(String, u64, Win)>,
     /// Read up to here.
     read: u64,
     place: Place,
@@ -105,23 +112,40 @@ impl Wins {
         locked(&self.state).place
     }
 
-    /// A position for this lease, as the worker reads it, when it is its turn.
-    pub fn take(&self) -> Option<Json> {
+    /// A position for this lease, as the worker reads it, when it is its
+    /// turn; a lease answered `again` gets what it got.
+    pub fn take(&self, reader: &Reader, token: &str, task: u64, again: bool) -> Option<Json> {
+        if again {
+            let st = locked(&self.state);
+            return st.sent.iter().find(|s| s.0 == token && s.1 == task).map(|s| self.said(&s.2));
+        }
         let win = {
             let mut st = locked(&self.state);
             st.leases += 1;
             if !st.leases.is_multiple_of(self.every) {
                 return None;
             }
-            let win = st.ready.pop_front()?;
+            // Another proof may have closed it, or what led to it.
+            let win = loop {
+                let win = st.ready.pop_front()?;
+                if reader.read(|v| wanted(v, win.id, &mut Vec::new())) {
+                    break win;
+                }
+            };
             st.place.at = win.end;
             st.place.given += 1;
+            st.sent.truncate(SENT_MOST - 1);
+            st.sent.push_front((token.to_string(), task, win.clone()));
             win
         };
         if let Err(e) = locked(&self.given).write_all(format!("{}\n", win.key).as_bytes()) {
             eprintln!("av2-server: wins to prove: given.txt: {e}");
         }
-        Some(obj(vec![("fen", Json::str(win.fen)), ("seconds", Json::Int(i64::from(self.seconds))), ("memory_mb", Json::Int(MEMORY_MB))]))
+        Some(self.said(&win))
+    }
+
+    fn said(&self, win: &Win) -> Json {
+        obj(vec![("fen", Json::str(&win.fen)), ("seconds", Json::Int(i64::from(self.seconds))), ("memory_mb", Json::Int(MEMORY_MB))])
     }
 
     /// Reads on in the list when few wait; whether it read something.
@@ -168,7 +192,7 @@ impl Wins {
                     && wanted(v, id, &mut up)
                     && let Some(fen) = v.fen(id)
                 {
-                    found.push(Win { key: key.clone(), fen, end: *end });
+                    found.push(Win { id, key: key.clone(), fen, end: *end });
                 }
             }
         });
@@ -211,6 +235,20 @@ pub fn spawn(wins: Arc<Wins>, reader: Reader) -> std::io::Result<std::thread::Jo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use av2_model::{Closure, Proof, Status};
+    use av2_rules::testkit::Fixture;
+
+    #[test]
+    fn only_open_positions_that_an_open_one_leads_to() {
+        let mut f = Fixture::new();
+        let start = f.pos("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        let below = f.child(start, "g1f3");
+        let last = f.child(below, "f7f6");
+        let all = |f: &Fixture| [start, below, last].map(|id| wanted(&f.g, id, &mut Vec::new()));
+        assert_eq!(all(&f), [true; 3]);
+        f.close(below, Status::WhiteWin, Closure::Solve, Proof::Provari);
+        assert_eq!(all(&f), [true, false, false]);
+    }
 
     #[test]
     fn the_setting() {

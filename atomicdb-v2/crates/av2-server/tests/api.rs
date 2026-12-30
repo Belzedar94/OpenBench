@@ -662,15 +662,17 @@ fn a_lease_can_bring_a_win_to_prove() {
         let form = [("machine", machine), ("threads", "8"), ("worker_build", "2147483647"), ("lease_session", machine), ("wins", says)];
         call("lease", &form)["tasks"][0].clone()
     };
-    let given = [lease("m1", "1"), lease("m2", ""), lease("m3", "1")].map(|t| (t["id"].is_u64(), t.get("win").cloned()));
+    // The last one asks again, as after an answer that got lost.
+    let given = [lease("m1", "1"), lease("m2", ""), lease("m3", "1"), lease("m3", "1")];
+    let given = given.map(|t| (t["id"].is_u64(), t.get("win").cloned()));
     let win = serde_json::json!({ "fen": fens[1], "seconds": 60, "memory_mb": 300 });
-    assert_eq!(given, [(true, None), (true, None), (true, Some(win))]);
+    assert_eq!(given, [(true, None), (true, None), (true, Some(win.clone())), (true, Some(win))]);
     assert_eq!(std::fs::read_to_string(dir.join("given.txt")).unwrap(), format!("{}\n", key(&fens[1])));
     // It goes on there after a restart, and at the top of another list.
     wins.save().unwrap();
     let again = api::wins::Wins::open(&dir, (60, 1)).unwrap();
     assert!(again.step(&reader).unwrap());
-    let next = || again.take().map(|w| w.get("fen").unwrap().as_str().unwrap().to_string());
+    let next = || again.take(&reader, "token", 1, false).map(|w| w.get("fen").unwrap().as_str().unwrap().to_string());
     assert_eq!((next(), next()), (Some(fens[2].clone()), None));
     std::fs::write(dir.join("list.txt"), key(&fens[0])).unwrap();
     assert!(again.step(&reader).unwrap());
