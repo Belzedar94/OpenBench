@@ -97,6 +97,43 @@ pub fn kind_of(c: &Connection, x: &Closing, by: &By) -> Result<i64> {
     Ok(c.last_insert_rowid())
 }
 
+/// What the searches of an account closed in some time (`solved_hour`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Solved {
+    pub n: u64,
+    /// The longest mate among them, in plies; 0: none had one.
+    pub mate: u64,
+    /// The position of that mate.
+    pub key: [u8; 32],
+}
+
+impl Solved {
+    pub fn add(&mut self, x: &Closing) {
+        let mate = x.mate_in.unwrap_or(0).unsigned_abs();
+        if self.n == 0 || mate > self.mate {
+            (self.mate, self.key) = (mate, x.key);
+        }
+        self.n += 1;
+    }
+
+    pub fn key_hex(&self) -> String {
+        hex::encode(self.key)
+    }
+
+    /// Adds these to the hour's row of the account.
+    pub fn save(&self, c: &Connection, account: &str, hour: i64) -> Result<()> {
+        c.prepare_cached(
+            "INSERT INTO solved_hour(account, hour, n, mate, key) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (account, hour) DO UPDATE SET
+                 n = n + excluded.n,
+                 key = CASE WHEN excluded.mate > mate THEN excluded.key ELSE key END,
+                 mate = MAX(mate, excluded.mate)",
+        )?
+        .execute(params![account, hour, self.n as i64, self.mate as i64, self.key])?;
+        Ok(())
+    }
+}
+
 /// The number of the next event, in either table.
 pub fn next_event(c: &Connection) -> Result<i64> {
     c.prepare_cached("SELECT 1 + MAX(IFNULL((SELECT MAX(id) FROM db_event), 0), IFNULL((SELECT MAX(id) FROM closing), 0))")?

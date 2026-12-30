@@ -17,6 +17,10 @@ fn key(i: u64) -> String {
     format!("{:016x}{i:048x}", i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
+fn closing_key(i: u64) -> [u8; 32] {
+    av2_projection::closing::key_bytes(&key(i)).unwrap()
+}
+
 /// Frame `i`: a new position, a request on it and an event about it.
 fn frame(i: u64) -> Vec<Fact> {
     let now = T0 + i as i64;
@@ -236,10 +240,25 @@ fn compact_packs_the_closings_written_as_text_and_every_answer_stays() {
     assert!(before[0].contains("ann") && before[1].contains("fay") && before[21].contains("dan"), "{before:?}");
     assert_eq!(before[3].matches("NODE_CLOSED").count(), 3);
 
+    // What each account closed: the text rows are counted while they are
+    // packed, those of the projector are not counted again.
+    let solved = |db: &Path| {
+        let (by, first) = MetaReader::open(db).unwrap().solved(0).unwrap();
+        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.mate, s.key == closing_key(2))).collect();
+        by.sort();
+        (by, first)
+    };
+    let hour = Some(t0.div_euclid(3_600_000) * 3_600_000);
+    let row = |who: &str, mate, second| (who.to_string(), 1, mate, second);
+    assert_eq!(solved(&db), (vec![row("fay", 0, true)], hour));
+    let all = vec![row("ann", 0, false), row("bob", 21, true), row("cat", 0, false), row("fay", 0, true)];
+    assert_eq!(solved(&out), (all.clone(), hour));
+
     // Compacting twice changes nothing, and both go on alike.
     let twice = d.path().join("twice.sqlite");
     let rep = compact(&out, &twice, &|id| Some(key(id)), 50, 0, |_, _| {}).unwrap();
     assert_eq!((rep.packed, count(&Connection::open(&twice).unwrap(), "closing")), (0, 15));
+    assert_eq!(solved(&twice).0, all);
     let mut p = Projector::open(&twice, Box::new(FnResolver(|id| Some(key(id))))).unwrap();
     apply(&mut live, 13..20);
     apply(&mut p, 13..20);

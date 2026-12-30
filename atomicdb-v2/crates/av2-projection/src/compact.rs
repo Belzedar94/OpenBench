@@ -228,6 +228,8 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     let mut st = c.prepare("SELECT id, ts, kind, key, source, payload FROM src.db_event ORDER BY id")?;
     let mut rows = st.query([])?;
     let (mut kept, mut n) = (0, 0);
+    // What each account closed, by the kind of the closing and the hour.
+    let mut solved: HashMap<(i64, i64), closing::Solved> = HashMap::new();
     while let Some(r) = rows.next()? {
         n += 1;
         pace.row(n)?;
@@ -243,6 +245,7 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
         let (kind, task) = match old.of(&x, ts, &kinds) {
             Some(found) => {
                 rep.with_provenance += 1;
+                solved.entry((found.0, ts.div_euclid(crate::query::HOUR_MS))).or_default().add(&x);
                 found
             }
             None => (kinds.id(c, &x, &By::default())?, None),
@@ -253,6 +256,12 @@ fn copy_events(c: &Connection, pace: &Pace, rep: &mut Report, progress: &mut imp
     progress("db_event", kept);
     rep.tables.push(("db_event".into(), kept));
     progress("closing (packed)", rep.packed);
+    for ((kind, hour), s) in &solved {
+        let account = &kinds.words[kind][4];
+        if !account.is_empty() {
+            s.save(c, account, *hour)?;
+        }
+    }
 
     let mut keep = c.prepare(
         "INSERT OR IGNORE INTO main.closure_provenance SELECT * FROM src.closure_provenance WHERE key >= ?1 AND key < ?1 || 'g'",

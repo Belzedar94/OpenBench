@@ -969,6 +969,28 @@ impl MetaReader {
         Ok(leaderboard_of(&f, now_ms, limit, all_time_limit, with_today))
     }
 
+    /// The same from totals up to five minutes old, for a page that a person
+    /// waits for.
+    pub fn leaderboard_at_hand(&self, now_ms: i64, limit: usize) -> Result<Vec<Board>> {
+        let f = self.with(|c| self.fleet_snapshot(c, now_ms))?;
+        Ok(leaderboard_of(&f, now_ms, limit, Some(limit), true))
+    }
+
+    /// What the searches of each account closed since `from_ms`, in whole
+    /// hours, and the hour (Unix ms) of the first closing counted at all.
+    pub fn solved(&self, from_ms: i64) -> Result<(HashMap<String, crate::closing::Solved>, Option<i64>)> {
+        self.with(|c| {
+            let first: Option<i64> = c.query_row("SELECT MIN(hour) FROM solved_hour", [], |r| r.get(0))?;
+            // `key` is the one of the row with the longest mate.
+            let mut st = c.prepare_cached("SELECT account, SUM(n), MAX(mate), key FROM solved_hour WHERE hour >= ?1 GROUP BY account")?;
+            let rows = st.query_map([(from_ms + HOUR_MS - 1).div_euclid(HOUR_MS)], |r| {
+                let solved = crate::closing::Solved { n: r.get::<_, i64>(1)? as u64, mate: r.get::<_, i64>(2)? as u64, key: r.get(3)? };
+                Ok((r.get(0)?, solved))
+            })?;
+            Ok((rows.collect::<rusqlite::Result<_>>()?, first.map(|h| h * HOUR_MS)))
+        })
+    }
+
     /// `contributors.clubs` (each account in its highest club only).
     pub fn clubs(&self, now_ms: i64) -> Result<Vec<Club>> {
         self.with(|c| {

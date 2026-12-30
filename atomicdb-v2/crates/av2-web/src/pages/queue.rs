@@ -82,16 +82,22 @@ fn hour_bar(rows: &[QueueRow], own: Option<&str>) -> AnyView {
         return ().into_any();
     }
     got.sort_by(|a, b| b.served.cmp(&a.served).then_with(|| a.user.cmp(&b.user)));
-    let all: u64 = got.iter().map(|r| r.served).sum();
-    let parts = got
+    let part = |r: &QueueRow| (name_of(&r.user).to_string(), page_of(&r.user), r.served, own == Some(r.user.as_str()));
+    share_bar(got.into_iter().map(part).collect())
+}
+
+/// Accounts with their nodes as one bar, in the order given: the name, its
+/// page, the nodes, and whether it is the reader's own.
+pub fn share_bar(parts: Vec<(String, String, u64, bool)>) -> AnyView {
+    let all: u64 = parts.iter().map(|p| p.2).sum();
+    let parts = parts
         .into_iter()
-        .map(|r| {
-            let share = 100.0 * r.served as f64 / all as f64;
-            let title = format!("{}: {} nodes, {share:.1}%", name_of(&r.user), human(r.served));
-            let own = own == Some(r.user.as_str());
+        .map(|(name, page, nodes, own)| {
+            let share = 100.0 * nodes as f64 / all.max(1) as f64;
+            let title = format!("{name}: {} nodes, {share:.1}%", human(nodes));
             view! {
-                <a href=page_of(&r.user) class=own.then_some("own") style=format!("flex-grow:{share:.3}") title=title.clone() aria-label=title>
-                    {(share >= 7.0).then(|| name_of(&r.user).to_string())}
+                <a href=page class=own.then_some("own") style=format!("flex-grow:{share:.3}") title=title.clone() aria-label=title>
+                    {(share >= 7.0).then_some(name)}
                 </a>
             }
         })
