@@ -2820,37 +2820,17 @@ pub(crate) mod tests {
         let (db, c) = meta_db(&dir);
         let start = key_hex(&reader, root);
         let payload = serde_json::json!({"account": "amy", "outcome": "closed", "bytes": 1_240, "positions": 9});
-        c.execute("INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)", (&start, payload.to_string()))
-            .unwrap();
-        drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let above = |id: PosId| site.explorer(&key_hex(&reader, id), &[]).unwrap().proof_above;
+        let add = "INSERT INTO db_event(ts, kind, key, payload) VALUES (1, 'PROVARI_ACCEPTED', ?1, ?2)";
+        c.execute(add, (&key_hex(&reader, e3), payload.to_string())).unwrap();
+        assert_eq!(above(nf3), None, "no proof goes through it");
+        // A proof that comes after the first look at the list is found too.
+        c.execute(add, (&start, payload.to_string())).unwrap();
+        drop(c);
         assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
         assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
         assert_eq!(above(root), None, "it has its own");
-        // A proof that arrives later is found too.
-        let c = rusqlite::Connection::open(&db).unwrap();
-        let mut b = s.batch();
-        let kid_of = reader.read(|v| {
-            let mut e = Vec::new();
-            v.children(nf3, &mut e);
-            e.first().map(|e| e.child)
-        });
-        if let Some(id) = kid_of {
-            let mut core = b.core(id);
-            core.set_status(Status::WhiteWin, Closure::Solve, Proof::Provari);
-            b.put_core(id, core).unwrap();
-        }
-        s.commit(b, &[]).unwrap();
-        c.execute(
-            "INSERT INTO db_event(ts, kind, key, payload) VALUES (2, 'PROVARI_ACCEPTED', ?1, ?2)",
-            (key_hex(&reader, nf3), payload.to_string()),
-        )
-        .unwrap();
-        drop(c);
-        if let Some(id) = kid_of {
-            assert_eq!(above(id).map(|p| (p.key, p.plies)), Some((key_hex(&reader, nf3), 1)));
-        }
         done((site, reader), s, dir);
     }
 
