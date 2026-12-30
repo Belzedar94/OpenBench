@@ -1178,7 +1178,7 @@ fn run<I: Send + 'static, O: Send + Clone + 'static>(svc: Arc<Service<I, O>>, mk
 mod web {
     use super::{PipelineRules, arg};
     use av2_web::store_site::{QueueCopy, SharedQueue, StoreSite};
-    use std::sync::{Arc, RwLock};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     /// How often the queue copy is refreshed at most (a clone of the queue
@@ -1239,7 +1239,7 @@ mod web {
         if arg("--web").is_none() {
             return (None, None);
         }
-        let queue: SharedQueue = Arc::new(RwLock::new(QueueCopy::default()));
+        let queue: SharedQueue = Arc::new(av2_queue::Published::new(QueueCopy::default()));
         let copy = queue.clone();
         let mut last: Option<Instant> = None;
         rules.publish = Some(Box::new(move |q, seq| {
@@ -1247,10 +1247,7 @@ mod web {
                 return;
             }
             last = Some(Instant::now());
-            if let Ok(mut c) = copy.write() {
-                c.state = q.clone();
-                c.generation = seq;
-            }
+            copy.set(QueueCopy { state: q.clone(), generation: seq });
         }));
         (Some(rules.proofs.clone()), Some(queue))
     }

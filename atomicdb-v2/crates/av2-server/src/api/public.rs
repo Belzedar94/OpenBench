@@ -89,22 +89,22 @@ struct StoreSource<'a> {
     names: Option<&'a av2_view::openings::Catalog>,
     /// Display-only proof entropy (`api/query`'s `est_proof_mn`,
     /// `entropy_bits`): nothing else reads it.
-    proofs: Option<&'a av2_proof::Proofs>,
+    proofs: Option<&'a av2_proof::SharedProofs>,
 }
 
 impl ViewSource for StoreSource<'_> {
     fn proof_entropy(&self, id: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.entropy_for(self.g, id))
+        av2_proof::look_up(self.proofs, |p| p.entropy_for(self.g, id))
     }
     fn move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> Option<f64> {
-        self.proofs.and_then(|p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
+        av2_proof::look_up(self.proofs, |p| p.row_entropy(self.g, parent, &av2_model::Edge { child, mv }))
     }
     fn shown_move_entropy(&self, parent: PosId, mv: av2_model::Move, child: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
+        let s = av2_proof::look_up(self.proofs, |p| p.row_entropy_with_source(self.g, parent, &av2_model::Edge { child, mv }));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn shown_proof_entropy(&self, id: PosId) -> (Option<f64>, bool) {
-        let s = self.proofs.and_then(|p| p.entropy_with_source(self.g, id));
+        let s = av2_proof::look_up(self.proofs, |p| p.entropy_with_source(self.g, id));
         (s.map(|x| x.0), s.is_some_and(|x| x.1))
     }
     fn serves_entropy(&self) -> bool {
@@ -127,11 +127,8 @@ fn read_view(st: &ApiState, req: &Req) -> Resp {
     let guard = st.queue.read().unwrap_or_else(|e| e.into_inner());
     let q = &*guard;
     let names = st.openings.as_ref().map(|o| o.current());
-    // As the site does (`store_site.rs`): the writer publishes the queue copy
-    // before it takes the proofs' write lock, never inside it.
-    let proofs = st.proofs.as_ref().map(|p| p.read().unwrap_or_else(|e| e.into_inner()));
     let answer = st.reader.read(|v| {
-        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: proofs.as_deref() };
+        let src = StoreSource { g: v, q: &q.state, names: names.as_deref(), proofs: st.proofs.as_ref() };
         av2_view::api::get(&src, &req.path, &req.query)
     });
     match answer {
