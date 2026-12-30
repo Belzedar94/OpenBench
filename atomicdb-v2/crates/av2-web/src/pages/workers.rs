@@ -439,8 +439,7 @@ pub fn render(v: WorkersView) -> Page {
             .into_any()
         };
         view! {
-            <h2 style="margin-top:0" title=format!("Every worker with a heartbeat in the last {LIVE_MINUTES} minutes")>"Active workers "
-                <a href="/atomicdb/queue/" style="font-size:.8rem;font-weight:400" title="Requests still waiting for a worker">"queue"</a></h2>
+            {super::contributors::top(None, "")}
             {content}
         }
     });
@@ -503,6 +502,15 @@ mod tests {
         assert!(html.contains("1.0M nodes"), "the budget stays: {html}");
         assert!(html.contains("open-line") && html.contains("/atomicdb/user/carol/"), "{html}");
         assert!(!html.contains("/atomicdb/explore//"), "no link to an empty key: {html}");
+    }
+
+    /// Max, 30-Dec-2026: "put it in there as a 4th tab".
+    #[test]
+    fn what_runs_now_is_a_tab_of_the_contributors() {
+        let html = render(WorkersView { workers: vec![w("ann", "a1", 100, None)], quiet: vec![], now: 0 }).body.replace("<!>", "");
+        assert!(html.contains(">Contributors</h2>") && html.contains("<a href=\"/atomicdb/workers/\" aria-current=\"true\">Now</a>"), "{html}");
+        assert!(html.contains("<a href=\"/atomicdb/contributors/\">24 hours</a>") && html.contains("?since=week\">7 days<"), "{html}");
+        assert_eq!(html.matches("aria-current").count(), 1, "{html}");
     }
 
     /// Max, 28-Dec-2026: the header has the words, the rows the numbers.
