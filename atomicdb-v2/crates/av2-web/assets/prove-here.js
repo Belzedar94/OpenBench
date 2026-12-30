@@ -1,9 +1,10 @@
-// "Prove here": provari in the visitor's own browser (jean_heibig; the line
-// is Max's design, 29-Dec-2026).  One line under the buttons that changes:
-// start, running, done.  Nothing loads before the click.
+// "Prove here": provari in the visitor's own browser (jean_heibig; Max's
+// design, 29 and 30-Dec-2026).  A button of the row, only where a win is
+// close, and one line under the row that changes while it runs and says how it
+// ended.  Nothing loads before the click.
 //
-// "Search here", on the same line, is the workers' engine (search-here.js):
-// one of the two runs at a time.
+// "Search on this computer", in the menu of the row, is the workers' engine
+// (search-here.js) on the same line: one of the two runs at a time.
 //
 // The search belongs to the window, not to the position on the page: it goes
 // on while the visitor walks through the tree (explore-nav.js), and the line
@@ -15,7 +16,7 @@
 // provari's worker (web/worker.js of its release) answers one request at a
 // time and is stopped through a shared word, so the page has to be
 // cross-origin isolated (server.rs `isolated`).  Where the browser does not
-// have that, the line stays hidden.
+// have that, the buttons stay hidden.
 (function () {
   'use strict';
   const SECONDS = 3600;
@@ -305,7 +306,7 @@
   }
 
   // The line while the engine searches, and after it.
-  function searched(r, out, where, here, again) {
+  function searched(r, out, where, here) {
     const show = () => button('Show it', '', function () {
       run = null;
       if (window.atomicdbRenew) { window.atomicdbRenew(); } else { location.reload(); }
@@ -321,7 +322,7 @@
       out.push(el('span', 'Searched'));
       where();
       out.push(el('b', pawns(r.best)), el('span', 'saved', 'dim'));
-      if (here) { out.push(show()); } else { again(); }
+      if (here) { out.push(show()); }
     } else if (r.phase === 'old' && here) {
       out.push(el('span', 'The site has a newer search', 'dim'), show());
     } else {
@@ -331,8 +332,14 @@
         : r.said ? 'Not searched: ' + r.why : 'The engine did not finish', 'dim');
       if (r.why) { why.title = r.why; }
       out.push(why);
-      again();
     }
+  }
+
+  // The buttons of this page that start something here, and what.
+  function offers(b) {
+    const all = [[document.getElementById('provebtn'), 'prove']];
+    if (window.atomicdbSearchHere) { all.push([document.getElementById('searchhere'), 'search']); }
+    return all.filter(o => o[0]);
   }
 
   function draw() {
@@ -344,13 +351,7 @@
     const busy = !!r && ['load', 'run', 'save'].includes(r.phase);
     const side = x => x.white ? 'White' : 'Black';
     const out = [];
-    const again = b.dataset.base ? [text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
-      + ' wins, on this computer, with half of its cores', () => press('prove', b))] : [];
-    if (b.dataset.search && window.atomicdbSearchHere) {
-      again.push(() => button('Search here', 'the engine searches this position for ' + b.dataset.search
-        + ' nodes on this computer, with half of its cores, and the site keeps the result', () => press('search', b)));
-    }
-    const go = text => again.map(one => one(text));
+    offers(b).forEach(o => { o[0].disabled = busy || !!chain; });
     const onward = () => b.dataset.next ? [button('Prove the next one', 'goes on from one shown win to the next until you press Stop',
       () => { onwards(b); })] : [];
     const tally = c => c.proved + ' of ' + c.tried + ' proved';
@@ -382,14 +383,13 @@
       out.push(el('span', said[0].toUpperCase() + said.slice(1)));
       if (ended.tried) { out.push(el('b', tally(ended))); }
       if (!ended.over) { out.push(...onward()); }
-      if (open) { out.push(...go('Prove here')); }
     } else if (!r) {
-      out.push(el('span', 'On this computer'), ...go('Prove here'));
+      // Nothing to say yet.
     } else if (r.phase === 'load') {
       out.push(el('span', r.kind === 'search' ? 'Loading the engine' : 'Loading provari'),
         el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
     } else if (r.kind === 'search') {
-      searched(r, out, where, here, () => { if (open) { out.push(...go('Prove here')); } });
+      searched(r, out, where, here);
     } else if (r.phase === 'run') {
       out.push(el('span', r.stopped ? 'Stopping' : 'Proving'));
       where();
@@ -400,12 +400,10 @@
       const why = el('span', 'provari does not run in this browser', 'dim');
       why.title = r.why;
       out.push(why);
-      if (open) { out.push(...go('Try again')); }
     } else if (r.phase === 'none') {
       out.push(el('span', r.stopped ? 'Stopped' : 'No win found'));
       where();
       out.push(el('b', clock(r.ms)), el('span', count(r.nodes), 'dim'), ...onward());
-      if (open && !(here && !r.stopped && b.dataset.next)) { out.push(...go('Prove here')); }
     } else {
       out.push(el('span', side(r) + ' wins'), el('b', (r.white ? '+M' : '\u2212M') + r.mate));
       where();
@@ -422,10 +420,9 @@
         file.download = r.key.slice(0, 12) + '-M' + r.mate + '.pvr';
         out.push(file);
       }
-      if (open && !here && !busy) { out.push(...go('Prove here')); }
     }
     b.replaceChildren(...out);
-    b.hidden = !(open || busy || chain || ended || (r && !here));
+    b.hidden = !out.length || !(open || busy || chain || ended || !here);
   }
 
   function tick() {
@@ -437,6 +434,19 @@
   window.atomicdbProveHere = function () {
     const b = document.getElementById('provehere');
     if (!b || !window.crossOriginIsolated || !window.WebAssembly) { return; }
+    offers(b).forEach(function (o) {
+      const [button, kind] = o;
+      if (kind === 'prove') {
+        button.title = 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
+          + ' wins, on this computer, with half of its cores';
+      }
+      button.onclick = function () {
+        const menu = button.closest('details');
+        if (menu) { menu.open = false; }
+        press(kind, b);
+      };
+      button.hidden = false;
+    });
     draw();
   };
 }());

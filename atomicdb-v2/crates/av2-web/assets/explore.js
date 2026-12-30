@@ -78,10 +78,23 @@ window.atomicdbExploreInit = function () {
       const PLAY_MAX_PLIES = 40;
       const PLAY_MARGIN_CP = 30;
       const PLAY_STEP_MS = 900;
-      const buttons = {best: document.getElementById('play-best'),
-                       random: document.getElementById('play-random')};
-      const labels = {best: buttons.best.textContent,
-                      random: buttons.random.textContent};
+      // v2: a triangle in the line under the board and an entry of the menu;
+      // a solved position, where a line ends, has neither.
+      const best = document.getElementById('play-best');
+      const random = document.getElementById('play-random');
+      const labels = {best: best && best.title, random: random && random.textContent};
+      // The mode in play, or ''.
+      function paint(mode) {
+        if (best) {
+          best.setAttribute('aria-pressed', mode ? 'true' : 'false');
+          best.title = mode ? 'Stop' : labels.best;
+          best.setAttribute('aria-label', best.title);
+        }
+        if (random) {
+          random.textContent = mode === 'random' ? 'Stop' : labels.random;
+          random.disabled = mode === 'best';
+        }
+      }
       const note = document.getElementById('playnote');
       let timer = null;
       function load() {
@@ -125,20 +138,11 @@ window.atomicdbExploreInit = function () {
       function idle(text) {
         clearTimeout(timer);
         timer = null;
-        ['best', 'random'].forEach(mode => {
-          buttons[mode].textContent = labels[mode];
-          buttons[mode].disabled = false;
-          buttons[mode].removeAttribute('aria-pressed');
-        });
+        paint('');
         say(text);
       }
       function playing(state) {
-        ['best', 'random'].forEach(mode => {
-          const on = mode === state.mode;
-          buttons[mode].textContent = on ? 'Stop' : labels[mode];
-          buttons[mode].disabled = !on;
-          buttons[mode].setAttribute('aria-pressed', on ? 'true' : 'false');
-        });
+        paint(state.mode);
         say('Playing the ' + lineName(state.mode) + ': ' + plies(state.ply)
             + ' of at most ' + state.max);
       }
@@ -178,11 +182,8 @@ window.atomicdbExploreInit = function () {
         playing(state);
         step();
       }
-      ['best', 'random'].forEach(mode => {
-        buttons[mode].addEventListener('click', function () {
-          if (!stop()) { start(mode); }
-        });
-      });
+      if (best) { best.addEventListener('click', function () { if (!stop()) { start('best'); } }); }
+      if (random) { random.addEventListener('click', function () { if (!stop()) { start('random'); } }); }
       // Esc and the history keys end a line in play (the keys script below).
       window.atomicdbStopLine = stop;
       function resume() {
@@ -343,12 +344,13 @@ window.atomicdbExploreInit = function () {
 };
 
 
-// ---- The column of the board stays on screen while the moves scroll, all of
-// it when it fits (seaside_cliff, 28-Dec-2026); atomicdb.css does the rest.
+// ---- The column of the board stays on screen while the moves scroll, in one
+// piece (seaside_cliff, 28-Dec-2026; math_god, 30-Dec-2026: nothing goes under
+// the board); atomicdb.css does the rest.
     (function () {
       let col = null;
       const grown = window.ResizeObserver && new ResizeObserver(function () {
-        if (col.classList.contains('whole')) { col.style.setProperty('--col-h', col.offsetHeight + 'px'); }
+        col.style.setProperty('--col-h', col.offsetHeight + 'px');
       });
       window.atomicdbFitColumn = function () {
         const now = document.querySelector('.cols > .board-col');
@@ -359,13 +361,11 @@ window.atomicdbExploreInit = function () {
           grown.observe(col);
         }
         col.classList.add('whole');
-        if (col.offsetHeight + 20 > window.innerHeight) { col.classList.remove('whole'); }
       };
-      window.addEventListener('resize', () => window.atomicdbFitColumn());
     }());
 
 // ---- A click on a line of the table plays its move (vote of 30-Dec-2026);
-// the first cell ticks it.  The menu beside the title closes on a click
+// the first cell ticks it.  The menu under the board closes on a click
 // elsewhere and on Escape.
     document.addEventListener('click', function (event) {
       const at = event.target;

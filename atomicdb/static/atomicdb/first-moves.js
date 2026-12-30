@@ -12,7 +12,7 @@
   document.querySelectorAll("tr[data-mv]").forEach(function (r) { rows[r.dataset.mv] = r; });
   var lines = Array.prototype.map.call(svg.querySelectorAll(".mv"), function (p) {
     return {
-      path: p, id: p.dataset.mv, row: rows[p.dataset.mv],
+      path: p, row: rows[p.dataset.mv], name: plot.querySelector('.moves-name[data-mv="' + p.dataset.mv + '"]'),
       days: p.dataset.days.split(",").map(function (d) { d = d.split(":"); return [+d[0], +d[1]]; })
     };
   });
@@ -33,8 +33,7 @@
   function put(el, ago, v) { el.style.left = left(ago) + "%"; el.style.top = top(v) + "%"; el.hidden = false; }
   function light(line, ago) {
     if (lit && lit !== line) {
-      lit.path.classList.remove("on");
-      if (lit.row) lit.row.classList.remove("on");
+      [lit.path, lit.row, lit.name].forEach(function (e) { if (e) e.classList.remove("on"); });
     }
     lit = line;
     plot.classList.toggle("lit", !!line);
@@ -43,9 +42,8 @@
       dots.forEach(function (d) { d.hidden = true; });
       return;
     }
-    line.path.classList.add("on");
+    [line.path, line.row, line.name].forEach(function (e) { if (e) e.classList.add("on"); });
     line.path.parentNode.appendChild(line.path);
-    if (line.row) line.row.classList.add("on");
     var best = line.days[0], worst = line.days[0];
     line.days.forEach(function (d) {
       if (d[1] > best[1]) best = d;

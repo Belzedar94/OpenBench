@@ -1,7 +1,8 @@
 //! The start position and its first moves on the openings page: one chart of
 //! 30 days with a line each, the start position's the thick one, and a plain
-//! row for each move (Max, 30-Dec-2026).  All the lines are grey; the one
-//! under the pointer, or of the row under it, is lit (`first-moves.js`).
+//! row for each move (Max, 30-Dec-2026).  All the lines are grey, the best
+//! six lighter and with their names at the end; the one under the pointer, or
+//! of the row under it, is lit (`first-moves.js`).
 
 use super::roots::{GRAPH_DAYS, solved_h, url, week_words};
 use super::{help, root_chart::fmt};
@@ -12,6 +13,9 @@ const W: f64 = 1000.0;
 const H: f64 = 340.0;
 /// A verdict: no eval to draw a scale from.
 const VERDICT: i32 = 10_000;
+/// The lines with a name, and the least room between two names, 0 to 1.
+const NAMED: usize = 6;
+const NAME_ROOM: f64 = 0.046;
 
 /// The days of a line, today's with the value of now; a move that did not
 /// change is flat.
@@ -54,6 +58,39 @@ fn path(days: &[(u32, i32)], scale: (i32, i32)) -> String {
         d.push_str(&if d.is_empty() { format!("M{x} {y}") } else { format!("H{x}V{y}") });
     }
     d + &format!("H{W}")
+}
+
+/// Where the names of the best lines stand: `(move, name, top)`, at the end
+/// of the line; those that would touch stand around the middle of theirs.
+fn names(moves: &[&RootRow], s: (i32, i32)) -> Vec<(usize, String, f64)> {
+    let mut best: Vec<(usize, i32)> = moves.iter().enumerate().filter_map(|(i, r)| Some((i, r.value?))).collect();
+    best.sort_by_key(|&(i, v)| (-v, i));
+    best.truncate(NAMED);
+    // Groups of names that touch: where the first one stands, and how many.
+    let mut groups: Vec<(f64, usize)> = Vec::new();
+    for &(_, v) in &best {
+        let mut g = (top(s, v), 1);
+        while let Some(&(at, n)) = groups.last().filter(|&&(at, n)| at + n as f64 * NAME_ROOM > g.0) {
+            groups.pop();
+            // The middle of the lines of both, each less its place in the group.
+            let all = (n + g.1) as f64;
+            g = ((at * n as f64 + (g.0 - n as f64 * NAME_ROOM) * g.1 as f64) / all, n + g.1);
+        }
+        groups.push(g);
+    }
+    let mut tops: Vec<f64> = groups.iter().flat_map(|&(at, n)| (0..n).map(move |i| at + i as f64 * NAME_ROOM)).collect();
+    // None beyond the edges of the chart.
+    let (mut above, mut below) = (0.0, 1.0);
+    for t in tops.iter_mut() {
+        *t = t.max(above);
+        above = *t + NAME_ROOM;
+    }
+    for t in tops.iter_mut().rev() {
+        *t = t.min(below);
+        below = *t - NAME_ROOM;
+    }
+    let name = |i: usize| moves[i].label.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ' ')).to_string();
+    best.iter().zip(tops).map(|(&(i, _), t)| (i, name(i), t)).collect()
 }
 
 /// `days` for the script: `30:1284,24:1299`.
@@ -103,9 +140,16 @@ pub fn view(v: &RootsView) -> impl IntoView + use<> {
             let side = if x < 0.7 { format!("left:{}", percent(x)) } else { format!("right:{}", percent(1.0 - x)) };
             view! { <span class="moves-mark" style=side>{words.clone()}</span> }
         }).collect_view();
+        let rows: Vec<&RootRow> = moves.iter().map(|m| &m.0).collect();
+        let named = names(&rows, s);
         let lines = moves.iter().map(|(r, _)| (r, days(r))).enumerate().filter(|(_, (_, d))| !d.is_empty()).map(|(i, (r, d))| {
-            view! { <path class="mv" d=path(&d, s) data-mv=i data-name=r.label.clone() data-days=words(&d)></path> }
+            let class = if named.iter().any(|n| n.0 == i) { "mv top" } else { "mv" };
+            view! { <path class=class d=path(&d, s) data-mv=i data-name=r.label.clone() data-days=words(&d)></path> }
         }).collect_view();
+        let ends = named
+            .iter()
+            .map(|(i, name, t)| view! { <span class="moves-name" data-mv=*i style=format!("top:{}", percent(*t)) aria-hidden="true">{name.clone()}</span> })
+            .collect_view();
         view! {
             <div class="moves-chart">
                 <div class="moves-plot" id="moves-plot">
@@ -117,6 +161,7 @@ pub fn view(v: &RootsView) -> impl IntoView + use<> {
                         {lines}
                     </svg>
                     {mark_words}
+                    {ends}
                     <i class="moves-dot" hidden=true></i>
                     <i class="moves-dot" hidden=true></i>
                     <span class="moves-tip" hidden=true></span>
@@ -181,6 +226,35 @@ pub fn view(v: &RootsView) -> impl IntoView + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Max, 30-Dec-2026: the best six lines have their names at the end.
+    #[test]
+    fn the_names_at_the_end_of_the_lines_do_not_touch() {
+        let row = |label: &str, value: Option<i32>| RootRow { label: label.into(), value, ..Default::default() };
+        let rows = [
+            row("1.Nf3", Some(1_082)),
+            row("1.Nh3", Some(592)),
+            row("1.a4", None),
+            row("1.e4", Some(303)),
+            row("1.e3", Some(398)),
+            row("1.d4", Some(396)),
+            row("1.Nc3", Some(230)),
+            row("1.f3", Some(-40)),
+        ];
+        let refs: Vec<&RootRow> = rows.iter().collect();
+        let got = names(&refs, (0, 1_100));
+        assert_eq!(got.iter().map(|n| n.1.as_str()).collect::<Vec<_>>(), ["Nf3", "Nh3", "e3", "d4", "e4", "Nc3"]);
+        assert_eq!(got.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 1, 4, 5, 3, 6]);
+        assert!(got.windows(2).all(|w| w[1].2 - w[0].2 >= NAME_ROOM - 1e-9), "{got:?}");
+        assert!((got[0].2 - top((0, 1_100), 1_082)).abs() < 1e-9, "at the end of its line");
+        // e3 and d4 end at the same place: one name above it, one below it.
+        let end = |v| top((0, 1_100), v);
+        assert!(got[2].2 < end(398) && got[3].2 > end(396) && (got[2].2 + got[3].2 - end(398) - end(396)).abs() < 1e-9, "{got:?}");
+        // All at the bottom: they go up from the edge.
+        let low: Vec<RootRow> = (0..6).map(|i| row("1.a3", Some(i))).collect();
+        let got = names(&low.iter().collect::<Vec<_>>(), (0, 1_100));
+        assert!(got.iter().all(|n| (0.0..=1.0).contains(&n.2)) && got.windows(2).all(|w| w[1].2 - w[0].2 >= NAME_ROOM - 1e-9), "{got:?}");
+    }
     use crate::read::{RootChartData, Status};
 
     fn row(label: &str, route: &[&str], value: i32, days: &[(u32, i32)]) -> RootRow {
@@ -219,7 +293,10 @@ mod tests {
         let html = view(&v).to_html().replace("<!>", "");
         // The scale is -10 to +10 pawns with a twentieth more on each side.
         assert!(html.contains("data-lo=\"-1100\" data-hi=\"1100\""), "{html}");
-        assert_eq!(html.matches("class=\"mv\"").count(), 3);
+        // Three lines, each with its name at the end.
+        assert_eq!((html.matches("class=\"mv top\"").count(), html.matches("class=\"mv\"").count()), (3, 0));
+        assert_eq!(html.matches("class=\"moves-name\"").count(), 3);
+        assert!(html.contains("%;\">Nf3</span>"), "{html}");
         assert!(html.contains("d=\"M0 30.9H871V15.5H967.7V15.5H1000\" class=\"mv-start\""), "{html}");
         assert!(html.contains("data-name=\"1. Nf3\" data-days=\"30:900,3:1000,0:1000\""), "{html}");
         assert!(html.contains("data-name=\"1. c4\" data-days=\"30:-1000\""), "a flat line: {html}");
