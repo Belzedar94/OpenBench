@@ -206,7 +206,7 @@ fn main() {
     let cfg = Config {
         // Simulation of a slower disk (production: 16 ms per fdatasync).
         fsync_delay: Duration::from_secs_f64(arg("--fsync-delay-ms").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 1e3),
-        // The page checksums are for a scrub of this store (`av2-check`);
+        // The page checksums are for a scrub of this store;
         // backups do not carry them.  At every checkpoint they re-read about
         // 21 GB of changed chunks, 12 TB in 58 hours (22-Dec-2026).
         manifest_every: std::env::var("AV2_MANIFEST_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MANIFEST_EVERY),

@@ -11,9 +11,8 @@ locally; nothing in this document has been applied to production.
 | systemd units (writer, site, backup, drill), env file, users, directories | `atomicdb-v2/deploy/{systemd,etc,sysusers,tmpfiles}/` |
 | nginx: upstreams, modes, proposed site file, test | `atomicdb-v2/deploy/nginx/` |
 | Ops scripts | `atomicdb-v2/deploy/scripts/` (`install`, `switch-nginx`, `backup`, `restore-drill`, `publish-worker`) |
-| Operator's tools | `crates/av2-ops` (`rollback-export`, `restore-verify`, `explain`, `follow-cursor`, `inject`, `create`) |
+| Operator's tools | `crates/av2-ops` (`restore-verify`, `explain`) |
 | Service listener: `/status`, `/explain`, `/admin/backup`, perf sink | `crates/av2-server` (`lib.rs`, `explain.rs`, `perf.rs`, `http.rs`) |
-| v1's side of the rollback | `atomicdb/management/commands/atomicdb_v2_replay.py`, test `atomicdb/test_v2_rollback_replay.py` |
 
 ## 1. Release build
 
@@ -23,11 +22,10 @@ tags `av2-*`), the artifact `atomicdb-v2-<sha12>-x86_64-linux-musl.tar.gz`:
 ```
 bin/            static x86_64-unknown-linux-musl binaries (no interpreter, no NEEDED):
                 av2-server (built with --features web) av2-web av2-ops
-                av2-compat av2-load av2-check av2-replay av2-crashtest av2-perf av2-climb
+                av2-compat av2-replay av2-crashtest av2-perf av2-climb av2-impact av2-shown
                 av2-projection (mimalloc, like av2-server)
 site/           the assembled site (av2-web assemble: v1's static files + v2's islands)
 deploy/         this directory's units, nginx files, env file and scripts
-sql/            the queries that exported v1's tables
 tests/golden/   normalize.json + v1-20261128/responses.jsonl.gz (av2-compat's live check)
 docs/ops.md     this file
 VERSION         commit and ref
@@ -101,7 +99,7 @@ connection, at most 16 at once):
 |---|---|
 | `GET /metrics` | Prometheus text: per-stage histograms (`queue_wait`, `compute`, `finalize`, `write`, `fsync`, `apply`, `batch`), submit-to-visible, batch and frame sizes, counters, queue depth, positions, live bytes per graph file, log and archive bytes, checkpoints (docs/server.md has the list) |
 | `GET /healthz` | `ok` |
-| `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is `null` (the follower's cursor is read from the log: `av2-ops follow-cursor`) |
+| `GET /status` | JSON for scripts: `last_seq` (the store's, from the start), `applied_seq`, `positions`, `queue_depth`, `inputs_total`, `batches_total`, `rejected_total`, `uptime_seconds`, log/archive bytes, checkpoints, the configured directories; `follow` is always `null` |
 | `GET /explain?key=HEX` or `?id=N` [`&history=1&limit=200&edges=64`] | section 9 |
 | `POST /admin/backup[?name=NAME]` | section 6; loopback peers only (403 otherwise); 403 without `--backup-root`; 409 if NAME exists or a backup is running |
 | `POST /admin/backup?name=NAME&hold=1`, then `/admin/backup/finish?name=NAME` or `/admin/backup/release?name=NAME` | section 6, "Nothing copied locally"; a held backup is given up after 6 h |
@@ -226,9 +224,8 @@ proposed site file (section 5). `nginx -t` must pass or everything is
 undone. Every replaced file is saved first and `rollback.sh` is written next
 to the backup directory, the production convention.
 
-Before the first start the store must exist: it is loaded from a restored
-backup (plan 8.1-8.3, `av2-load` and `av2-check`, never from the live
-database), then follows v1 (plan 7.4).
+Before the first start the store must exist: restored from a backup (section
+7), or an empty one made with `av2-server --create`.
 
 ### 4.1 The worker
 
@@ -318,8 +315,9 @@ refuses to start inside `AV2_QUIET_WINDOWS`, default 04:30-07:15):
 4. `meta.sqlite` (the projection: task history, events, notices, names,
    leaderboards; projection.md) copied next to the graph copy with SQLite's
    online backup (consistent while the projector writes, `quick_check`ed)
-   and shipped every day, tag `av2-meta`. It can be rebuilt from the v1
-   export + the archive, but that takes hours; the copy is the fast path.
+   and shipped every day, tag `av2-meta`. To rebuild it from
+   the v1 export (restic, tag `av2-v1-export`) and the archive, build
+   `av2-projection` at commit dfd6781f, which still has the import; it takes hours.
 5. The one-time v1 CSV export the projection was imported from
    (`AV2_V1_EXPORT`, projection.md 7) shipped once, tags `av2-v1-export` and
    `av2-keep` (again only if its listing changes), so the history v1 kept
@@ -442,7 +440,9 @@ Done on 30-Nov-2026.  v1 is gone since 8-Dec-2026.  What brought its data over a
 (the follower, the shadow, the golden replays, the Python shim, the queue import
 and the cut-over scripts) left the repository on 29-Dec-2026; commit 2322ceec is
 the last one with it.  The way back to v1 (`rollback.sh`), the import of its tables
-and v1's own code followed on 30-Dec-2026; commit 9293d343 is the last one with them.
+and v1's own code followed on 30-Dec-2026; commit 9293d343 is the last one with them.  The loader of its dump, the import of
+its tables into `meta.sqlite` and the repairs of November left the Rust code after
+that; commit dfd6781f is the last one with them.
 
 ## 9. Observability
 
@@ -511,7 +511,7 @@ whole binary (`--features mimalloc-override`), measured on production at
   `--features av2-server/mimalloc-override` in the release (CI fails if
   `mi_malloc` is missing from either binary); the preparer pool is 6 threads
   on production's 12 (`AV2_FOLLOW_ARGS`, and the writer's preparers when it
-  takes the worker protocol).  Production's need (`fullscale.md` 10, about
+  takes the worker protocol).  Production's need (measured 29-Nov-2026, about
   130,000 proof steps/s) is met by 4 threads with room to spare.
 
 **fsync and group commit on production's disk** (installed release
@@ -526,36 +526,6 @@ whole binary (`--features mimalloc-override`), measured on production at
 
 Production's peak is about 13 searches a second: more than 100x headroom.
 ## 12. Results
-
-**Rehearsal of 28-Nov-2026 on the tower** (`rehearse.ps1`, all ten steps
-passed):
-
-- v1: fresh SQLite, root expanded, two AUTO tasks, leased by two worker
-  machines through v1's own `api/lease`.
-- v2: store with the same three positions; `av2-server` with
-  `--backup-root --perf-dir`; `POST /admin/backup` while running (0.14 s);
-  `/status` reported `last_seq 3` from the start; `explain` of A pointed at
-  batch 2 with the one fact naming it.
-- Cut-over record: v2 seq 3, v1 max task id 2. After it, v2 "accepted"
-  (`av2-ops inject`) the searches of both v1 tasks, a USER request + search
-  on A1 (a child of A that v1 only creates when it applies A's search; not
-  in the v2 store, so exported without FEN), a v2 task on X (a position
-  only v2 had) and a lease event.
-- Restore drill on the backup copy: `ok`, recovery 46 ms.
-- Rollback: export 4 searches (2 with their request), 4 facts reported as
-  not replayed (2 `request_queued`, 1 `position_created`, 1 `lease_event`);
-  replay into v1 with v1's `process_ingest_queue` running: 4 `replayed`,
-  exit 0, 39 s (it waited for A's job to be applied before A1's line, as
-  designed). v1 afterwards: tasks 1-4 `COMPLETED` (3 and 4 new rows, 3 with
-  `source USER`), jobs 1-4 `DONE` with 0 failed attempts, A, B, A1 and X
-  searched and expanded (visits 1, nodes 900k/800k/7M/500k), and v1's
-  public `api/query` answering them (A: 20 moves, A1: 19, X: 6).
-- Rerun of the replay: `already-done 4`, nothing written.
-- Perf: a 5 s `av2-server` bench (16 clients, 16 ms simulated fsync)
-  wrote v1-format events; v1's own `atomicdb_perf_report.py` (through
-  `av2_perf_report.py`) produced its tables from them: 2,096 searches,
-  34.9 a second over the busy minute, submit to visible p50 38 ms / p99
-  46 ms, 262 batches of up to 15.
 
 **Online backup under load** (tower, `av2-server` bench, 64 clients, 16 ms
 simulated fsync, stub landings, 870k positions at the end): a backup taken
@@ -572,19 +542,9 @@ warm) 0.29 s. `/status` ~1 ms.
 
 **Release build**: pure-Rust binaries cross-compiled to musl on the tower
 with `rust-lld` in 3 min (`-j 6`): `av2-server` 23.9 MB, `av2-ops` 10.8 MB,
-`av2-replay` 8.7 MB, `av2-load` 8.1 MB (release profile with line tables).
+`av2-replay` 8.7 MB (release profile with line tables).
 The full artifact (with `av2-web` and `av2-compat`, which need a musl C
 compiler) is built by CI.
-
-**Tests**: `cargo test -p av2-server -p av2-ops` (perf lines, civil
-dates, status/explain/backup/perf end to end with a backup taken while 120
-landings commit, admin refusals, `/status` from the start, rollback export
-order and bounds, verify of a backup copy with equal digests); `manage.py
-test atomicdb.test_v2_rollback_replay` (7 tests: the replayed job equals
-the job `api_submit` writes for the same form; odd values parsed like the
-view; idempotence; v2 tasks; positions from FEN; `--inline` applies with
-v1's code; the required max task id). CI adds the nginx test, shellcheck
-and `systemd-analyze verify`.
 
 ## 13. Production's nightly dump (proposal, not applied)
 
