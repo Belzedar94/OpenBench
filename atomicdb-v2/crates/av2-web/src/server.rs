@@ -539,11 +539,12 @@ async fn explore(
 ) -> Response<Body> {
     let (route, r) = explore_req(&s, &h, &uri, q, key, Output::Html);
     let page = serve(&s, &h, &uri, route, r);
-    if crate::pages::explore::prove_here().is_some() { isolated(page) } else { page }
+    let threads = crate::pages::explore::prove_here().is_some() || crate::pages::explore::search_here().is_some();
+    if threads { isolated(page) } else { page }
 }
 
-/// The page may share memory with its workers, which provari's threads need
-/// (prove-here.js).  In exchange the browser refuses what other sites do not
+/// The page may share memory with its workers, which the threads of provari and
+/// of the engine need (prove-here.js).  In exchange the browser refuses what other sites do not
 /// offer on purpose, and the position page asks other sites for nothing.
 fn isolated(mut page: Response<Body>) -> Response<Body> {
     let h = page.headers_mut();
@@ -2328,6 +2329,7 @@ mod tests {
             ("line-sweep.js", include_str!("../assets/line-sweep.js")),
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),
+            ("search-here.js", include_str!("../assets/search-here.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =

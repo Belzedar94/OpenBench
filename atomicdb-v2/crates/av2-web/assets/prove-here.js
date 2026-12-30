@@ -2,6 +2,9 @@
 // is Max's design, 29-Dec-2026).  One line under the buttons that changes:
 // start, running, done.  Nothing loads before the click.
 //
+// "Search here", on the same line, is the workers' engine (search-here.js):
+// one of the two runs at a time.
+//
 // The search belongs to the window, not to the position on the page: it goes
 // on while the visitor walks through the tree (explore-nav.js), and the line
 // then says which position it is about.  It takes half of the cores.  A proof
@@ -84,7 +87,26 @@
 
   // ------------------------------------------------------------ the search
 
+  async function search(b) {
+    const r = run = {
+      kind: 'search', key: b.dataset.key, fen: b.dataset.fen, depth: b.dataset.search,
+      url: location.pathname + location.search,
+      phase: 'load', share: 0, nodes: 0, budget: 0, ms: 0, since: performance.now(), stopped: false};
+    if (engine) { shut(engine, 'closed'); }
+    if (!ticking) { ticking = setInterval(tick, 1000); }
+    draw();
+    try {
+      await window.atomicdbSearchHere(r, b);
+    } catch (error) {
+      if (run !== r) { return; }
+      r.phase = 'fail';
+      r.why = error.message;
+    }
+    draw();
+  }
+
   async function start(b) {
+    if (window.atomicdbSearchHere) { window.atomicdbSearchHere.close(); }
     const r = run = {
       key: b.dataset.key, fen: b.dataset.fen, white: b.dataset.attacker !== 'black',
       signed: b.dataset.signed === '1', url: location.pathname + location.search,
@@ -127,7 +149,12 @@
 
   function stop() {
     if (!run) { return; }
-    if (run.phase === 'load') {
+    if (run.kind === 'search') {
+      const r = run;
+      r.stopped = r.halted = true;
+      if (r.phase === 'load') { run = null; }
+      if (r.halt) { r.halt(); }
+    } else if (run.phase === 'load') {
       run = null;
       if (engine) { shut(engine, 'stopped'); }
     } else if (engine) {
@@ -187,17 +214,54 @@
     return e;
   }
 
+  function pawns(best) {
+    const n = Math.abs(best[1]);
+    return (best[1] < 0 ? '\u2212' : '+') + (best[0] === 'mate' ? 'M' + n : (n / 100).toFixed(2));
+  }
+
+  // The line while the engine searches, and after it.
+  function searched(r, out, where, here, again) {
+    if (r.phase === 'run' || r.phase === 'save') {
+      const part = Math.min(100, Math.floor(100 * r.nodes / r.budget));
+      out.push(el('span', r.stopped ? 'Stopping' : 'Searching'));
+      where();
+      if (r.best) { out.push(el('b', pawns(r.best))); }
+      out.push(el('span', r.phase === 'save' ? 'sending it' : part + '% of ' + count(r.budget), 'dim'));
+      if (r.phase === 'run' && !r.stopped) { out.push(button('Stop', '', stop)); }
+    } else if (r.phase === 'searched') {
+      out.push(el('span', 'Searched'));
+      where();
+      out.push(el('b', pawns(r.best)), el('span', 'saved', 'dim'));
+      if (!here) { again(); return; }
+      out.push(button('Show it', '', function () {
+        run = null;
+        if (window.atomicdbRenew) { window.atomicdbRenew(); } else { location.reload(); }
+      }));
+    } else {
+      const why = el('span', r.phase === 'taken' ? 'A worker is searching it already'
+        : r.phase === 'back' ? 'Stopped. A worker will search it' : 'The engine did not finish', 'dim');
+      if (r.why) { why.title = r.why; }
+      out.push(why);
+      again();
+    }
+  }
+
   function draw() {
     const b = document.getElementById('provehere');
     if (!b) { return; }
     const open = b.dataset.open === '1';
     const r = run;
     const here = !!r && r.key === b.dataset.key;
-    const busy = !!r && (r.phase === 'load' || r.phase === 'run' || r.phase === 'save');
+    const busy = !!r && ['load', 'run', 'save'].includes(r.phase);
     const side = x => x.white ? 'White' : 'Black';
     const out = [];
-    const go = text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
-      + ' wins, on this computer, with half of its cores', () => start(b));
+    const again = b.dataset.base ? [text => button(text, 'provari looks for a proof that ' + (b.dataset.attacker === 'black' ? 'Black' : 'White')
+      + ' wins, on this computer, with half of its cores', () => start(b))] : [];
+    if (b.dataset.search && window.atomicdbSearchHere) {
+      again.push(() => button('Search here', 'the engine searches this position for ' + b.dataset.search
+        + ' nodes on this computer, with half of its cores, and the site keeps the result', () => search(b)));
+    }
+    const go = text => again.map(one => one(text));
     // The position the line is about, when it is not the one on the page.
     const where = () => {
       if (here) { return; }
@@ -206,10 +270,14 @@
       out.push(a);
     };
     if (!r) {
-      out.push(el('span', 'On this computer'), go('Prove here'));
-      if (!engine) { out.push(el('span', 'first time: ' + b.dataset.mb + ' MB', 'dim')); }
+      const mb = [b.dataset.mb, b.dataset.search && b.dataset.emb].filter(Boolean).join(' / ');
+      out.push(el('span', 'On this computer'), ...go('Prove here'));
+      if (!engine) { out.push(el('span', 'first time: ' + mb + ' MB', 'dim')); }
     } else if (r.phase === 'load') {
-      out.push(el('span', 'Loading provari'), el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
+      out.push(el('span', r.kind === 'search' ? 'Loading the engine' : 'Loading provari'),
+        el('b', Math.round(100 * r.share) + '%'), button('Stop', '', stop));
+    } else if (r.kind === 'search') {
+      searched(r, out, where, here, () => { if (open) { out.push(...go('Prove here')); } });
     } else if (r.phase === 'run') {
       out.push(el('span', r.stopped ? 'Stopping' : 'Proving'));
       where();
@@ -220,12 +288,12 @@
       const why = el('span', 'provari does not run in this browser', 'dim');
       why.title = r.why;
       out.push(why);
-      if (open) { out.push(go('Try again')); }
+      if (open) { out.push(...go('Try again')); }
     } else if (r.phase === 'none') {
       out.push(el('span', r.stopped ? 'Stopped' : 'No win found'));
       where();
       out.push(el('b', clock(r.ms)), el('span', count(r.nodes), 'dim'));
-      if (open) { out.push(go('Prove here')); }
+      if (open) { out.push(...go('Prove here')); }
     } else {
       out.push(el('span', side(r) + ' wins'), el('b', (r.white ? '+M' : '\u2212M') + r.mate));
       where();
@@ -241,14 +309,15 @@
         file.download = r.key.slice(0, 12) + '-M' + r.mate + '.pvr';
         out.push(file);
       }
-      if (open && !here && !busy) { out.push(go('Prove here')); }
+      if (open && !here && !busy) { out.push(...go('Prove here')); }
     }
     b.replaceChildren(...out);
     b.hidden = !(open || busy || (r && !here));
   }
 
   function tick() {
-    if (run && run.phase === 'run') { draw(); }
+    const search = run && run.kind === 'search' && ['load', 'save'].includes(run.phase);
+    if (run && (run.phase === 'run' || search)) { draw(); }
     else if (!run || (run.phase !== 'load' && run.phase !== 'save')) { clearInterval(ticking); ticking = null; }
   }
 
