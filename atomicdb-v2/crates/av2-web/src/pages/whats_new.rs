@@ -26,7 +26,13 @@ const START: &str = crate::pages::shell::START_EXPLORE_URL;
 const NF3: &str = "/atomicdb/explore/05d0959198faa0410b36326cccb84d3b1f4ccbaf9824f9d5088bda723e97cf61/?play=g1f3";
 
 /// Newest first.
-const CHANGES: [Change; 39] = [
+const CHANGES: [Change; 40] = [
+    change(
+        "2026-12-31",
+        "here",
+        START,
+        "Your own browser can search a position or look for a proof: \"On this computer\", under the board.",
+    ),
     change(
         "2026-12-30",
         "browser-worker",
