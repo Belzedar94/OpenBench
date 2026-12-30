@@ -3,7 +3,7 @@
 //! copies are rejected, a binary that does not match the pin is refused,
 //! and the wall clock and the memory cap are enforced.
 //!
-//! The binary is `AV2_PROVARI_BIN` (provari 0.8.0, commit 8f8c47be); its pin
+//! The binary is `AV2_PROVARI_BIN` (provari 0.10.0, commit e9cfa8a3); its pin
 //! is `AV2_PROVARI_SHA256`, or the file's own hash when that is unset.
 //! Without `AV2_PROVARI_BIN` every test here returns at once (skipped).
 
@@ -62,6 +62,9 @@ fn jeans_two_proofs_are_accepted() {
     assert_eq!(r.bound(), Some(16));
     assert_eq!((r.version.as_str(), r.commit.as_str()), (PROVARI_VERSION, PROVARI_COMMIT));
     assert_eq!(r.sha256, c.sha256);
+    // A proof of format version 3.
+    let r = accepted(c.check(&fixture("turned-v3.pvr"), "7K/4k3/8/8/2P5/8/8/6R1 w - - 44 1"));
+    assert_eq!((r.attacker_white, r.moves, r.won_positions), (true, 8, 249));
     // The tree's canonical FEN (counters 0 1) is the same position.
     let r = accepted(c.check(&fixture("jean-m84.pvr"), &av2_chess::canonical_fen(M84_FEN)));
     assert_eq!((r.attacker_white, r.moves, r.won_positions), (true, 84, 651_124));
@@ -140,7 +143,7 @@ fn the_memory_cap_is_enforced() {
     c.limits = Limits { process_cap_mb: 40, ..Limits::default() };
     let e = rejected(c.check(&fixture("jean-m84.pvr"), M84_FEN));
     assert!(e.contains("without a verdict"), "{e}");
-    // provari's own walk memory (`--memory`): 2,000 positions a MB.
+    // provari's own walk memory (`--memory`): 5,000 positions a MB.
     c.limits = Limits { memory_mb: 20, ..Limits::default() };
     let e = rejected(c.check(&fixture("jean-m84.pvr"), M84_FEN));
     assert!(e.contains("provari"), "{e}");

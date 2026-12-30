@@ -4,9 +4,9 @@
 //! proof says.
 //!
 //! - An open position closes as `closure = SOLVE`, `proof = PROVARI`, the win
-//!   of the side to move, with `mate_in` = `M<=moves` (in plies) or, when its
-//!   lines may end in the tablebases, no mate distance.  A proof whose
-//!   attacker is not the side to move does not close an open position.
+//!   of the proof's attacker, whoever is to move: with the other side to move
+//!   the proof has every reply.  `mate_in` = `M<=moves` (in plies) or, when its
+//!   lines may end in the tablebases, no mate distance.
 //! - A position already won by the attacker takes the proof's bound when it
 //!   is lower than the one it holds (or it holds none), as a PROVARI closure
 //!   of the same status; otherwise the proof is recorded and changes nothing
@@ -29,6 +29,12 @@ use av2_rules::climb::{ClimbEnv, climb};
 use av2_rules::conv::{closure_is_independent, mate_moves_to_plies};
 use av2_rules::read::{by_provari, proof_length, set_proof_length};
 use serde_json::{Value, json};
+
+/// The account of the operator's own proof files (`/admin/proof-file`).
+pub const OPERATOR: &str = "AtomicDB";
+/// `source` in the events of its proofs: they come by the ten thousand, and
+/// the page of everybody's uploads leaves them out.
+pub const OPERATOR_SOURCE: &str = "operator";
 
 /// One accepted proof as the writer receives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +81,9 @@ fn payload(key: String, p: &ProvariProof, extra: Vec<(&str, Value)>) -> Value {
     for (k, v) in provenance(p) {
         m.insert(k, v);
     }
+    if p.account == OPERATOR {
+        m.insert("source".into(), json!(OPERATOR_SOURCE));
+    }
     m.insert("won_positions".into(), json!(r.won_positions));
     m.insert("highest_counter".into(), r.highest_counter.map(Value::from).unwrap_or(Value::Null));
     m.insert("bytes".into(), json!(r.bytes));
@@ -101,10 +110,6 @@ pub fn apply_provari(g: &mut dyn GraphWrite, env: &mut ClimbEnv, out: &mut Out, 
         s.rejected = Some(reason);
     };
     if c.is_open() {
-        if r.attacker_white != stm_white {
-            refuse(out, &mut s, "the proof's attacker is not the side to move, and the position is not already won for it".into());
-            return Ok(s);
-        }
         c.set_status(win, Closure::Solve, Proof::Provari);
         c.mate_in = plies.unwrap_or(NO_MATE);
         g.put_core(p.pos, c)?;

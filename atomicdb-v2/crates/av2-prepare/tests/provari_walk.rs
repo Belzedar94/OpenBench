@@ -1,5 +1,7 @@
 //! The walk of a provari proof against the checker's own counts, on jean's
-//! two proofs.
+//! two proofs (format version 2) and on one of version 3 (`turned-v3.pvr`,
+//! provari 0.10.0's own `tests/data/atomic-v3.pvr`), whose lines come back to
+//! positions turned and mirrored.
 
 use av2_prepare::provari_walk::{How, LAST_COUNTER as LAST, walk};
 use std::collections::HashSet;
@@ -10,12 +12,28 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provari").join(name)).unwrap()
 }
 
-/// provari 0.8.0 says `won_positions` 19000 for this file, and reads it to
-/// the last move only when every move is numbered as it numbers them.
+/// provari 0.10.0 says `won_positions` 19000 and 249 for these files, and
+/// reads them to the last move only when every move is numbered as it numbers
+/// them.
 #[test]
 fn it_counts_what_the_checker_counts() {
-    let w = walk(&fixture("jean-m16.pvr"), None, MOST).unwrap();
-    assert_eq!((w.won, w.moves), (19_000, 16));
+    for (name, won, moves) in [("jean-m16.pvr", 19_000, 16), ("turned-v3.pvr", 249, 8)] {
+        let w = walk(&fixture(name), None, MOST).unwrap();
+        assert_eq!((w.won, w.moves), (won, moves), "{name}");
+    }
+}
+
+/// A file of version 3 read as one of version 2 does not hold, nor the other
+/// way round: which positions count as one decides where the moves go.
+#[test]
+fn the_two_versions_are_not_the_same_walk() {
+    for (name, is, other) in [("jean-m16.pvr", "\"provari\":2", "\"provari\":3"), ("turned-v3.pvr", "\"provari\":3", "\"provari\":2")] {
+        let good = fixture(name);
+        let end = good.iter().position(|b| *b == b'\n').unwrap();
+        let mut bad = String::from_utf8_lossy(&good[..end]).replace(is, other).into_bytes();
+        bad.extend_from_slice(&good[end..]);
+        assert!(walk(&bad, None, MOST).is_err(), "{name}");
+    }
 }
 
 #[test]
@@ -29,11 +47,18 @@ fn the_long_proof_too() {
 /// move has all of its replies, and each move shortens the win.
 #[test]
 fn the_listing_is_a_proof_tree() {
-    let w = walk(&fixture("jean-m16.pvr"), None, MOST).unwrap();
+    for (name, moves) in [("jean-m16.pvr", 16), ("turned-v3.pvr", 8)] {
+        proof_tree(name, moves);
+    }
+}
+
+fn proof_tree(name: &str, moves: u32) {
+    let w = walk(&fixture(name), None, MOST).unwrap();
     for most in [1, 200, 3_000, MOST] {
         let l = w.list(most);
         assert!(l.winner_rows <= most, "{} over {most}", l.winner_rows);
-        assert_eq!(l.complete, most == MOST);
+        assert_eq!(l.complete, l.winner_rows >= w.distinct(), "{name} {most}");
+        assert!(l.complete || most < MOST);
         let mut seen = HashSet::from([0usize]);
         for (i, r) in l.rows.iter().enumerate() {
             assert!(seen.contains(&i), "row {i} hangs from nothing");
@@ -65,7 +90,7 @@ fn the_listing_is_a_proof_tree() {
             }
         }
         assert_eq!(seen.len(), l.rows.len());
-        assert_eq!(l.rows[0].step.unwrap().length, 16);
+        assert_eq!(l.rows[0].step.unwrap().length, moves);
     }
 }
 
