@@ -157,6 +157,13 @@
     return go(href, true).then(done => { if (!done) { location.assign(href); } });
   };
 
+  // The same position again, in place: a setting that the server's page or an
+  // island reads only once (shell.rs renew()).
+  window.atomicdbRenew = function () {
+    cache.delete(location.pathname + location.search);
+    return go(location.href, false);
+  };
+
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
     const a = e.target.closest && e.target.closest('a[href]');
