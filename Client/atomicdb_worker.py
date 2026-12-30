@@ -126,6 +126,15 @@ LEASE_RETRY_MAX_SECONDS = 60
 # gives, and one that does not know the word gives one.
 LEASE_BATCH = 8
 HEARTBEAT_INTERVAL_SECONDS = 60
+# provari after a search that ends with a win the site cannot check by itself
+# (§ Prover): the program and its files, the proofs that may wait to be sent,
+# how often a busy server is asked again, the failures in a row after which
+# it is not run any more, and the memory left free besides its own.
+PROVER_MANIFEST_PATH = '/atomicdb/engines/provari.json'
+PROVER_KEEP = 100
+PROVER_TRIES = 8
+PROVER_FAILURES = 3
+PROVER_FREE_MB = 512
 # The least time a search may go without a new UCI ``nodes`` counter before
 # the heartbeat stops renewing its lease.  The engine prints that counter only
 # at the end of an iteration (or per line with MultiPV), and each iteration of
@@ -3760,6 +3769,174 @@ class _Sender:
             pass
 
 
+def leaves_a_win(fen, lines):
+    """Whether the best line wins for White and the site cannot close the
+    position with it: a win in the tables, or a mate seen by the side that
+    is mated."""
+    best = lines[0]
+    if best.get('mate') is not None:
+        return best['mate'] > 0 and fen.split()[1] == 'b'
+    cp = engine_cp(best)
+    return cp is not None and cp >= ENGINE_TB_MIN_CP
+
+
+class Prover:
+    """provari on this machine, after a search that ends with a win (Max,
+    30-Dec-2026).
+
+    It gets a few seconds, and what comes out is a complete proof, which the
+    server checks like an upload.  One runs at a time, whatever the jobs.
+    The program is downloaded the first time the server asks for it, with
+    the same checks as the engine; the searches go on meanwhile.
+    """
+
+    def __init__(self, server, auth, tables='', directory='Engines'):
+        self._server = server.rstrip('/')
+        self._account = {k: auth.get(k, '') for k in ('username', 'password')}
+        self._tables = tables
+        self._directory = Path(directory)
+        self._lock = threading.Lock()
+        self._turn = threading.Lock()
+        self._fetching = None
+        self._files = None
+        self._failures = 0
+        self._waiting = 0
+        self._sender = _Sender('atomicdb-proofs')
+
+    def run(self, fen, asked, threads, stop, prefix=''):
+        """Search a proof for as long as the server said, and send it."""
+        if self._failures >= PROVER_FAILURES:
+            return
+        with self._lock:
+            if self._fetching is None:
+                self._fetching = threading.Thread(
+                    target=self._fetch, daemon=True, name='atomicdb-provari')
+                self._fetching.start()
+        if self._files is None:
+            return
+        seconds, memory = int(asked['seconds']), int(asked['memory_mb'])
+        free = memory_mb()[1]
+        if free is not None and free < memory + PROVER_FREE_MB:
+            return
+        if not self._turn.acquire(timeout=seconds):
+            return
+        try:
+            proof = self._prove(fen, seconds, memory, threads, stop)
+            self._failures = 0
+        except Exception as exc:                     # noqa: BLE001
+            self._failures += 1
+            print(f'{prefix}provari failed: {ascii_text(exc)}'
+                  + ('; it will not run again until the worker restarts'
+                     if self._failures >= PROVER_FAILURES else ''), flush=True)
+            return
+        finally:
+            self._turn.release()
+        with self._lock:
+            if proof is None or self._waiting >= PROVER_KEEP:
+                return
+            self._waiting += 1
+        self._sender.put(functools.partial(self._send, fen, proof, prefix))
+
+    def _fetch(self):
+        try:
+            man = _http_session().get(
+                self._server + PROVER_MANIFEST_PATH,
+                timeout=(HTTP_CONNECT_TIMEOUT_SECONDS, 60)).json()
+            key = _engine_platform_key()
+            if key not in man['binaries']:
+                raise EngineUpdateError(f'there is none for {key}')
+            program = _engine_entry(man['binaries'][key], key)
+            self._directory.mkdir(exist_ok=True)
+            files = [self._directory / _engine_local_name(program)]
+            _download_verified(self._server, program, files[0])
+            for name in ('network', 'model'):
+                entry = _engine_entry(man[name], name)
+                files.append(self._directory / entry['file'])
+                _download_verified(self._server, entry, files[-1])
+            files = [str(path.resolve()) for path in files]
+            subprocess.run([files[0], 'version'], check=True, timeout=60,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            self._files = files
+        except Exception as exc:                     # noqa: BLE001
+            self._failures = PROVER_FAILURES
+            print(f'provari does not run here: {ascii_text(exc)}', flush=True)
+
+    def _prove(self, fen, seconds, memory, threads, stop):
+        """The bytes of a proof that White wins, or None."""
+        program, network, model = self._files
+        # The same work whatever the threads of the job.
+        seconds = max(1.0, seconds / threads)
+        with tempfile.TemporaryDirectory(prefix='atomicdb-') as folder:
+            proof = Path(folder) / 'proof.pvr'
+            command = [program, 'prove', fen, '--attacker', 'white',
+                       '--seconds', f'{seconds:g}', '--threads', str(threads),
+                       '--memory', str(memory), '--network', network,
+                       '--model', model, '--json', '--proofs', str(proof)]
+            if self._tables:
+                command += ['--tablebases', self._tables, '--tablebase-wins']
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, **_engine_process_options())
+            limit = time.monotonic() + seconds + 30
+            try:
+                while process.poll() is None:
+                    if stop.wait(0.05):
+                        return None
+                    if time.monotonic() > limit:
+                        raise RuntimeError('it did not end in time')
+                if process.returncode:
+                    raise RuntimeError(f'exit code {process.returncode}')
+                found = json.loads(process.stdout.read())['found']
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(10)
+                process.stdout.close()
+            return proof.read_bytes() if found else None
+
+    def _send(self, fen, proof, prefix):
+        try:
+            for _ in range(PROVER_TRIES):
+                delay = 30
+                try:
+                    reply = _http_session().post(
+                        self._server + '/atomicdb/api/proof',
+                        data={**self._account, 'fen': fen, 'worker': '1'},
+                        files={'proof': ('proof.pvr', proof)},
+                        timeout=(SUBMIT_CONNECT_TIMEOUT_SECONDS,
+                                 SUBMIT_READ_TIMEOUT_SECONDS))
+                except requests.RequestException:
+                    pass
+                else:
+                    if reply.status_code not in (429, 502, 503, 504):
+                        break
+                    try:
+                        delay = int(reply.headers.get('Retry-After', 30))
+                    except ValueError:
+                        pass
+                # Not all the workers at the same second.
+                time.sleep(delay * random.uniform(0.5, 1.5))
+            else:
+                print(f'{prefix}proof not sent: the server is busy',
+                      flush=True)
+                return
+            body = _reply_body(reply)
+            body = body if isinstance(body, dict) else {}
+            if body.get('outcome') == 'closed':
+                said = 'provari proved the win, position solved'
+            elif body.get('status') == 'accepted':
+                said = 'provari proved the win'
+            else:
+                said = 'proof not accepted: ' + ascii_text(
+                    body.get('reason') or body.get('error')
+                    or f'HTTP {reply.status_code}')
+            print(f'{prefix}{said} ({short_fen(fen)})', flush=True)
+        finally:
+            with self._lock:
+                self._waiting -= 1
+
+
 def _reply_body(response):
     """The JSON body of a server reply, or None when it has none."""
     try:
@@ -3835,7 +4012,8 @@ def _hand_back(server, auth, machine, task, held=None, slot=0,
 
 
 def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
-                   owns_updates, engines=None, held=None, jobs=1, drain=None):
+                   owns_updates, engines=None, held=None, jobs=1, drain=None,
+                   prover=None):
     """One independent leaseholder: its own engine, lease and heartbeat.
 
     A slot is a worker in every sense the server cares about.  It has its own
@@ -4240,6 +4418,10 @@ def _analysis_slot(slot, a, tb, auth, provenance, engine_threads, stop,
                 sender.put(functools.partial(
                     deliver, t, payload, lines, searched, search_seconds, t0))
             current_task.clear()
+            if (prover is not None and t.get('prove') and not t.get('improve')
+                    and (drain is None or not drain.is_set())
+                    and leaves_a_win(t['fen'], lines)):
+                prover.run(t['fen'], t['prove'], engine_threads, stop, prefix)
         sender.wait(stop)
         if a.once:
             break
@@ -4747,6 +4929,10 @@ def main():
                     help='minutes between checks for a newly published '
                          'engine (default %(default)g, minimum '
                          f'{ENGINE_UPDATE_MIN_SECONDS // 60})')
+    ap.add_argument('--no-provari', action='store_true',
+                    help='do not run provari.  Without this, a search that '
+                         'ends with a win is followed by a few seconds of '
+                         'provari when the site needs a proof of it')
     ap.add_argument('--max-budget', type=parse_node_count, default=None,
                     metavar='N',
                     help='take only tasks of at most N nodes, e.g. 128M, '
@@ -4904,6 +5090,10 @@ def main():
         auth_base['batch'] = str(LEASE_BATCH)
     # Blocks of quick looks may come with a big search (``look_block``).
     auth_base['look_blocks'] = '1'
+    prover = None
+    if not a.once and not a.no_provari:
+        prover = Prover(a.S, auth_base, a.syzygy)
+        auth_base['prover'] = '1'
     # Only with --max-budget: without it every request is the same as before.
     # The server reads it on api/lease and api/solve/acquire; the other
     # calls carry it and ignore it.
@@ -5014,7 +5204,8 @@ def main():
                            threads=slot_threads[slot]),
                       provenance, slot_threads[slot], stop, slot == 0,
                       engines),
-                kwargs={'held': held, 'jobs': jobs, 'drain': drain},
+                kwargs={'held': held, 'jobs': jobs, 'drain': drain,
+                        'prover': prover},
                 name=f'atomicdb-analysis-{slot}')
             for slot in range(jobs)]
         graceful.threads = threads + helpers

@@ -296,6 +296,10 @@ pub struct ApiState {
     /// The most small searches a worker that can hold them gets at once
     /// (`AV2_LEASE_BATCH`; Max, 29-Dec-2026).  1 gives one, as before.
     pub lease_batch: usize,
+    /// Seconds of provari that a worker gives a search that ends with a win
+    /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
+    /// 30-Dec-2026).  0 asks for none.
+    pub prove_seconds: u32,
 }
 
 /// Which open positions are searched with a line for every legal move, so
@@ -377,6 +381,7 @@ impl ApiState {
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,
+            prove_seconds: 0,
         }
     }
 

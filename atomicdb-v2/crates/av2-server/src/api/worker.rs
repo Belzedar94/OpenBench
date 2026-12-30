@@ -161,8 +161,8 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
         batch: f.str("batch").parse::<usize>().unwrap_or(1).min(st.lease_batch),
     });
     match queue_input(st, input)?.0 {
-        Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, grant, looks_for(f), user)]),
-        Output::Lease(LeaseOut::Batch { grants }) => Ok(grants.into_iter().map(|g| task_of(st, g, false, user)).collect()),
+        Output::Lease(LeaseOut::Task { grant }) => Ok(vec![task_of(st, f, grant, looks_for(f), user)]),
+        Output::Lease(LeaseOut::Batch { grants }) => Ok(grants.into_iter().map(|g| task_of(st, f, g, false, user)).collect()),
         Output::Lease(LeaseOut::Busy { .. }) | Output::Lease(LeaseOut::Empty) => Ok(Vec::new()),
         Output::Lease(LeaseOut::UpgradeRequired) => Err(Resp::error(400, "upgrade-required")),
         other => Err(unexpected(other)),
@@ -175,9 +175,12 @@ fn looks_for(f: &Form) -> bool {
     f.get("look_blocks") == Some("1") && av2_model::nets::is_new(&sha_field(f.str("engine_sha")))
 }
 
+/// The memory of a worker's provari: enough for the seconds it gets.
+const PROVE_MEMORY_MB: i64 = 150;
+
 /// One granted task as the worker reads it; `looks`: with a block of quick
 /// looks, when the search is a big one and there is a block.
-fn task_of(st: &ApiState, grant: LeaseGrant, looks: bool, user: &Account) -> Json {
+fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Account) -> Json {
     let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
         let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
         let fen = v.fen(id).unwrap_or_default();
@@ -209,6 +212,12 @@ fn task_of(st: &ApiState, grant: LeaseGrant, looks: bool, user: &Account) -> Jso
     // before build 2026122802 ignore the word.
     if look && st.look_nodes > 0 {
         task.push(("look", Json::Int(i64::from(st.look_nodes))));
+    }
+    // If the search ends with a win that the site cannot check, the worker
+    // looks for a proof and sends it to `api/proof`.
+    if st.prove_seconds > 0 && !grant.improve && f.get("prover") == Some("1") {
+        let asked = vec![("seconds", Json::Int(i64::from(st.prove_seconds))), ("memory_mb", Json::Int(PROVE_MEMORY_MB))];
+        task.push(("prove", obj(asked)));
     }
     // Workers from build 2026123102 on answer it with the result.
     if looks

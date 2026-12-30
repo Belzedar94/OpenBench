@@ -44,6 +44,8 @@ struct H {
     loops: NoLoops,
     attr: Attribution,
     out: Out,
+    account: &'static str,
+    worker: bool,
 }
 
 impl H {
@@ -56,6 +58,8 @@ impl H {
             loops: NoLoops,
             attr: Attribution { source: ClosureSource::Solve, provenance: None },
             out: Out::default(),
+            account: "jean",
+            worker: false,
         }
     }
 
@@ -68,7 +72,7 @@ impl H {
             loops: &mut self.loops,
             attribution: &self.attr,
         };
-        let p = ProvariProof { pos, report: r, blob: BlobRef(42), account: "jean" };
+        let p = ProvariProof { pos, report: r, blob: BlobRef(42), account: self.account, worker: self.worker };
         apply_provari(g, &mut env, &mut self.out, &p).unwrap()
     }
 
@@ -142,6 +146,18 @@ fn a_proof_with_the_loser_to_move_closes_an_open_position() {
     assert_eq!(h.events("PROVARI_ACCEPTED")[0]["outcome"], "closed");
     // Its replies need not be in the tree.
     assert!(!c.expanded());
+}
+
+/// Those of the operator and of the workers say so; an upload has no source.
+#[test]
+fn the_event_says_where_the_proof_came_from() {
+    for (account, worker, source) in [("jean", false, None), ("jean", true, Some("worker")), ("AtomicDB", false, Some("operator"))] {
+        let mut g = MemGraph::new();
+        let p = position(&mut g);
+        let mut h = H { account, worker, ..H::new() };
+        h.apply(&mut g, p, &report(true, 16, 0));
+        assert_eq!(h.events("PROVARI_ACCEPTED")[0].get("source").and_then(|s| s.as_str()), source);
+    }
 }
 
 #[test]

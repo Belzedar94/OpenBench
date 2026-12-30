@@ -250,6 +250,12 @@ Success, **200**:
   of a search of 64M nodes or more: positions that nobody searched, for a few
   nodes each. The answer goes with that search's result (2.4, `looks`); a
   worker may leave it out.
+- **v2 only:** with `AV2_WORKER_PROVARI` set (off by default) a worker that
+  says `prover=1` gets `"prove": {"seconds": 10, "memory_mb": 150}` in the
+  task. When the search ends with a win for White in the tables, or with a
+  mate and Black to move, the worker may give provari that many
+  thread-seconds and send the proof to `api/proof` with `worker=1`: checked
+  like any upload, and left out of the page of everybody's uploads.
 - Otherwise `tasks` holds **zero or one** task. An empty list means "nothing for you
   now, ask again later": no work, the machine already holds
   `LEASES_PER_MACHINE = 32` slots with a live analysis lease, or a live
