@@ -927,6 +927,9 @@ pub struct ProfileSuggestion {
     /// `approved`, `rejected`, `pending`.
     pub status: String,
     pub key: String,
+    /// The moves it was sent with; empty shows the tree's own line.
+    #[serde(default)]
+    pub play: String,
     pub san: String,
     pub full: String,
     pub when: String,

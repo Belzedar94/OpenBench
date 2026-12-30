@@ -542,7 +542,7 @@ pub fn render(c: ContributorView, is_self: bool, query: &HashMap<String, String>
                     view! {
                         <tr>
                             <td>{name}<div class="dim contrib-spec">{r.when.clone()}</div></td>
-                            <td><a class="qline" href=format!("/atomicdb/explore/{}/", r.key) title=r.full.clone()>{r.san.clone()}</a></td>
+                            <td><a class="qline" href=play_href(&r.key, &r.play) title=r.full.clone()>{r.san.clone()}</a></td>
                             <td><span class=format!("chip {css}")></span>{r.status.clone()}</td>
                         </tr>
                     }
