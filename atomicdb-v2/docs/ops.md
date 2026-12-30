@@ -355,7 +355,7 @@ the live files:
    directory is shipped with the tag `av2-graph-log`, and only then is the
    first snapshot renamed `av2-graph`. Both carry the tag `graph-<stamp>`.
 4. `meta.sqlite` and `meta.sqlite-wal` are read while `sqlite-held.py` keeps a
-   read transaction open, then `quick_check`ed on the live database.
+   read transaction open; the drill runs `quick_check` on the copy.
 
 `restore-drill.sh --from restic` puts the pieces together, in this mode or the
 other.
