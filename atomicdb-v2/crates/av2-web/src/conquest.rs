@@ -274,7 +274,6 @@ impl StoreSite {
             }
             Some(MapView { at, more, line: Vec::new(), since: None })
         })?;
-        drop(proofs);
         // Names and the week do not need the tree.
         let dress = |n: &mut MapNode| {
             n.name = self.opening_name(&n.key);
