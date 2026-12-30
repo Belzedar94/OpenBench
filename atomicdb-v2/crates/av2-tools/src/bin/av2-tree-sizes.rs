@@ -82,6 +82,13 @@
 //! shows lower (-32000: without a value).  `--from N` goes on where a cut
 //! pass said `at N`.
 //!
+//! With `--claims` (Max, 30-Dec-2026) the whole tree, once: the open
+//! positions whose page shows that White wins (a mate or the tables), and of
+//! them the ones where that comes from: with White to move no open move shows
+//! it, with Black to move some reply does not.  When White wins those, all of
+//! them are solved.  A line for each: `id side own shown searches nodes open
+//! without fen` (`open` replies, `without` a value).
+//!
 //! With `--any` (Max, 29-Dec-2026) open positions at random, whatever they
 //! are, until there are `--want` of each number of men up to `--max-men`,
 //! from `--min-men` on: a line each, and how many open positions of each
@@ -898,6 +905,53 @@ fn never(v: &View<'_>, least: i32, from: u64) {
     eprintln!("{}", json!({"tree": v.len(), "last_open": seen.len(), "never_searched": never, "solve_1_10_100_1000_10000": sizes}));
 }
 
+/// `--claims`.
+fn claims(v: &View<'_>, from: u64) {
+    use std::io::Write;
+    const WIN: i32 = 9_000;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let (mut all, mut sources, mut lost) = (BTreeMap::<String, u64>::new(), BTreeMap::<String, u64>::new(), 0u64);
+    let band = |e: i32| if e > av2_rules::bands::TB_TOP { "mate" } else { "tables" };
+    for i in from..v.len() {
+        if i % (1 << 24) == 0 {
+            let _ = out.flush();
+            eprintln!("at {i}");
+        }
+        let id = PosId(i);
+        let c = v.core(id);
+        if !c.is_open() {
+            continue;
+        }
+        let Some(e) = shown(v, id) else { continue };
+        lost += u64::from(e <= -WIN);
+        if e < WIN {
+            continue;
+        }
+        let side = if c.black_to_move() { "b" } else { "w" };
+        *all.entry(format!("{side} {}", band(e))).or_default() += 1;
+        let open: Vec<Option<i32>> = replies(v, id).iter().filter(|k| v.core(k.child).is_open()).map(|k| shown(v, k.child)).collect();
+        let wins = open.iter().filter(|e| e.is_some_and(|e| e >= WIN)).count();
+        let without = open.iter().filter(|e| e.is_none()).count();
+        if if c.black_to_move() { !open.is_empty() && wins == open.len() } else { wins > 0 } {
+            continue;
+        }
+        let own = c.eval().map(i32::from);
+        let (visits, nodes) = v.ext(id).map_or((0, 0), |x| (x.visits, x.nodes_invested));
+        let why = match own {
+            Some(o) if o >= WIN => "own",
+            _ if c.black_to_move() && wins + without == open.len() => "unsearched",
+            _ => "other",
+        };
+        *sources.entry(format!("{side} {} {why} {}", band(e), visits.min(3))).or_default() += 1;
+        if let Some(fen) = v.fen(id) {
+            let own = own.unwrap_or(-32_000);
+            let _ = writeln!(out, "{i} {side} {own} {e} {visits} {nodes} {} {without} {fen}", open.len());
+        }
+    }
+    let _ = out.flush();
+    eprintln!("{}", json!({"tree": v.len(), "show_a_win": all, "from": sources, "show_a_loss": lost}));
+}
+
 /// `--under`: from the open positions that the tables decide, up while the
 /// answer follows by the moves alone, then all that hangs below.
 fn under(v: &View<'_>, list: Option<&str>) {
@@ -1096,6 +1150,9 @@ fn main() {
     }
     if a.flag("parents") {
         return parents_of_new(&v, &a);
+    }
+    if a.flag("claims") {
+        return claims(&v, a.n("from", 0));
     }
     if a.flag("never") {
         let num = |k: &str| a.get(k).and_then(|n| n.parse::<u64>().ok());
