@@ -292,12 +292,7 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
         <span class="visually-hidden">Settings</span>
       </button>
       <div class="settings-panel" id="settings-panel" hidden>
-        <div class="settings-tabs" role="tablist" aria-label="Settings">
-          <button type="button" role="tab" id="settings-tab-look" data-settingstab="look" aria-controls="settings-look" aria-selected="true">Look</button>
-          <button type="button" role="tab" id="settings-tab-moves" data-settingstab="moves" aria-controls="settings-moves" aria-selected="false" tabindex="-1">Moves</button>
-          <button type="button" role="tab" id="settings-tab-buttons" data-settingstab="buttons" aria-controls="settings-buttons" aria-selected="false" tabindex="-1">Buttons</button>
-        </div>
-        <div class="settings-group" id="settings-look" role="tabpanel" aria-labelledby="settings-tab-look">
+        <div class="settings-panel-head">Settings</div>
         <fieldset class="settings-row">
           <legend>Theme</legend>
           <div class="settings-choice">
@@ -320,25 +315,14 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
           </div>
         </fieldset>
         <fieldset class="settings-row" title="The colours of won and lost: green and red, or blue and orange (easier to tell apart if you are colour-blind)">
-          <legend>Won and lost</legend>
+          <legend>Won / lost colours</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-palette" value="std" checked><span>Green / red</span></label>
             <label><input type="radio" name="settings-palette" value="cb"><span>Blue / orange</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row settings-board">
-          <legend>Board</legend>
-          <div class="settings-colours">
-            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
-            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
-            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
-            <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
-          </div>
-        </fieldset>
-        </div>
-        <div class="settings-group" id="settings-moves" role="tabpanel" aria-labelledby="settings-tab-moves" hidden>
         <fieldset class="settings-row">
-          <legend>Notation</legend>
+          <legend>Move notation</legend>
           <div class="settings-choice">
             <label><input type="radio" name="settings-notation" value="san" checked><span>SAN</span></label>
             <label><input type="radio" name="settings-notation" value="uci"><span>UCI</span></label>
@@ -358,13 +342,6 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-eval" value="white" checked><span>Pawns</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
-          <legend>Sort moves</legend>
-          <div class="settings-choice">
-            <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
-            <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
-          </div>
-        </fieldset>
         <fieldset class="settings-row" title="What the explorer's proof column shows: the proof / disproof numbers, or the entropy: log10 of the estimated number of positions in the finished proof (display only)">
           <legend>Proof column</legend>
           <div class="settings-choice">
@@ -372,37 +349,18 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-proofcol" value="pn"><span>pn / dn</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Columns shown in the explorer's move table">
-          <legend>Columns</legend>
-          <div class="settings-cols">
-            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Proof</span></label>
-            <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
-            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars</span></label>
-          </div>
-        </fieldset>
-        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
-          <legend>Bars</legend>
+        <fieldset class="settings-row" title="Order of the explorer's move table: by value (the default), or by entropy from the side to move: cheapest first for the campaign's side, hardest first (no estimate first) for the defender">
+          <legend>Sort moves</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
-            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
+            <label><input type="radio" name="settings-movesort" value="eval" checked><span>By eval</span></label>
+            <label><input type="radio" name="settings-movesort" value="est"><span>By entropy</span></label>
           </div>
         </fieldset>
-        </div>
-        <div class="settings-group" id="settings-buttons" role="tabpanel" aria-labelledby="settings-tab-buttons" hidden>
-        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
-          <legend>Show</legend>
-          <div class="settings-cols">
-            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
-            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
-            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
-            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
-          </div>
-        </fieldset>
-        <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
-          <legend>Under the board</legend>
+        <fieldset class="settings-row" title="Signed in, you can tick moves of a position and request them together: on open positions only, or on solved positions too">
+          <legend>Tick moves</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-under" value="all" checked><span>Everything</span></label>
-            <label><input type="radio" name="settings-under" value="buttons"><span>Buttons only</span></label>
+            <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
+            <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row" title="What one click on Verify PV checks: one line, or every engine line that is at most this many centipawns behind the best one (50 centipawns = 0.50 pawns)">
@@ -420,18 +378,50 @@ const SETTINGS_START: &str = r##"    <div class="settings-wrap" id="settings-wra
             <label><input type="radio" name="settings-then-verify" value="1"><span>Verify the line</span></label>
           </div>
         </fieldset>
-        <fieldset class="settings-row" title="Signed in, you can tick moves of a position and request them together: on open positions only, or on solved positions too">
-          <legend>Tick moves</legend>
+        <fieldset class="settings-row" title="Columns shown in the explorer's move table">
+          <legend>Explorer columns</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-col" value="pn" checked><span>Entropy or pn / dn</span></label>
+            <label><input type="checkbox" class="settings-col" value="depth" checked><span>Depth</span></label>
+            <label title="The bar under each move's eval"><input type="checkbox" class="settings-col" value="wdl" checked><span>Bars under evals</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="The bar under each move's eval. Against the best move: the best move has a full bar, and a move 3 pawns behind it has half a bar">
+          <legend>Bars show</legend>
           <div class="settings-choice">
-            <label><input type="radio" name="settings-ticks" value="open" checked><span>Open positions</span></label>
-            <label><input type="radio" name="settings-ticks" value="always"><span>Always</span></label>
+            <label><input type="radio" name="settings-bars" value="best" checked><span>Against best move</span></label>
+            <label><input type="radio" name="settings-bars" value="wdl"><span>W/D/L</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="Buttons under the board of an open position. The keys keep working">
+          <legend>Explorer buttons</legend>
+          <div class="settings-cols">
+            <label><input type="checkbox" class="settings-btn" value="pv" checked><span>Verify PV</span></label>
+            <label><input type="checkbox" class="settings-btn" value="sweep" checked><span>Sweep line</span></label>
+            <label><input type="checkbox" class="settings-btn" value="all" checked><span>Request unanalysed</span></label>
+            <label><input type="checkbox" class="settings-btn" value="add" checked><span>Add all replies</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="settings-row" title="What the explorer shows under the board: also the texts (keys, visits, engine output), or only the buttons">
+          <legend>Under the board</legend>
+          <div class="settings-choice">
+            <label><input type="radio" name="settings-under" value="all" checked><span>Everything</span></label>
+            <label><input type="radio" name="settings-under" value="buttons"><span>Buttons only</span></label>
           </div>
         </fieldset>
         <fieldset class="settings-row settings-keys">
           <legend>Keyboard</legend>
           <button type="button" class="settings-reset" data-keysedit>Change keys</button>
         </fieldset>
-        </div>
+        <fieldset class="settings-row settings-board">
+          <legend>Board</legend>
+          <div class="settings-colours">
+            <label><input type="color" id="settings-board-l" value="#d6b98f"><span>Light</span></label>
+            <label><input type="color" id="settings-board-d" value="#7d5839"><span>Dark</span></label>
+            <label title="Colour of the engine's best-move arrow"><input type="color" id="settings-board-arrow" value="#ff9d2e"><span>Arrow</span></label>
+            <button type="button" class="settings-reset" id="settings-board-reset">Reset</button>
+          </div>
+        </fieldset>
 "##;
 
 const HEADER_END: &str = r##"      </div>
