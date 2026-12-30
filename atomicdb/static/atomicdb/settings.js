@@ -86,8 +86,6 @@
       const toggle = document.getElementById('theme-toggle');
       if (toggle) {
         toggle.click();
-        // The switch stands outside the panel: its click closed it.
-        show(true);
         return;
       }
       root.dataset.theme = input.value;
