@@ -870,19 +870,24 @@ html[data-theme="light"] .theme-toggle .theme-toggle-moon {
   border-radius: .45rem;
 }
 
+/* A name that does not fit goes to a second line, out of sight. */
 .queue-bar a {
+  display: flex;
   flex: 1 1 0;
+  flex-wrap: wrap;
+  justify-content: center;
   min-width: 3px;
+  height: 2.75rem;
   overflow: hidden;
   background: color-mix(in srgb, var(--ink-muted) 22%, var(--surface-1));
   color: var(--ink);
   font-size: .88rem;
   line-height: 2.75rem;
-  text-align: center;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.queue-bar a::before { content: ""; width: 1px; height: 100%; }
+.queue-bar a > span { padding: 0 .35rem; }
 .queue-bar a:nth-child(1) { background: color-mix(in srgb, var(--ink-muted) 52%, var(--surface-1)); color: var(--ink-strong); }
 .queue-bar a:nth-child(2) { background: color-mix(in srgb, var(--ink-muted) 42%, var(--surface-1)); }
 .queue-bar a:nth-child(3) { background: color-mix(in srgb, var(--ink-muted) 32%, var(--surface-1)); }
@@ -3852,6 +3857,46 @@ tr.fleet-quiet-row td {
     font-size: .7rem;
     letter-spacing: 0;
   }
+}
+
+/* Contributors (Max, 30-Dec-2026): the queue's bar over one line per account;
+   the reader's own row is there even when it is folded. */
+.lead-row {
+  display: grid;
+  grid-template-columns: 2.6rem minmax(0, 1fr) 6rem 5rem 6rem 7rem minmax(0, 1.35fr);
+  gap: 1rem;
+  align-items: center;
+  min-height: 2.6rem;
+  padding: 0 .75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.lead-row > :nth-child(1) { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.lead-row > :nth-child(n+3):nth-child(-n+6) { text-align: right; font-variant-numeric: tabular-nums; }
+.lead-row .lead-name,
+.lead-row .lead-solved { color: var(--ink-strong); }
+.lead-row > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-next { margin-left: .7rem; color: var(--ink-muted); font-size: .88rem; }
+.lead-best { display: flex; gap: .8rem; min-width: 0; color: var(--ink); }
+.lead-best b { flex: 0 0 2.6rem; color: var(--ink-strong); font-weight: 500; }
+.lead-best span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-row > :nth-child(7) { padding-left: 1.2rem; }
+.lead-head { min-height: 2.1rem; color: var(--ink-muted); font-size: .85rem; }
+.lead-head a { color: inherit; }
+.lead-head a[aria-current] { color: var(--ink); }
+.lead-row.mine { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+.lead-more > summary { margin: 0; padding: .7rem .75rem; color: var(--ink-muted); cursor: pointer; }
+.lead-more > summary:hover { color: var(--ink); }
+.lead-more[open] + .lead-own { display: none; }
+
+@media (max-width: 700px) {
+  .lead-row { grid-template-columns: 1.5rem minmax(0, 1fr) 4.2rem 5rem; gap: .1rem .5rem; padding: .45rem .4rem; }
+  .lead-row > :nth-child(4),
+  .lead-row > :nth-child(5),
+  .lead-head > :nth-child(7) { display: none; }
+  .lead-row > :nth-child(2) { white-space: normal; }
+  .lead-row > :nth-child(7) { grid-column: 2 / -1; padding: 0; font-size: .88rem; }
+  .lead-next { display: block; margin: 0; }
 }
 
 /* Docs: a sidebar of pages beside the text, stacked above it on a phone. */

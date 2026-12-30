@@ -1241,6 +1241,17 @@ const LABEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 const LABEL_CAP: usize = 8192;
 
 impl StoreSite {
+    fn boards(&self, boards: Option<av2_projection::query::Result<Vec<av2_projection::query::Board>>>) -> Leaderboard {
+        match boards {
+            Some(Ok(b)) => Leaderboard {
+                last_24h: board_rows(&b, "Last 24 hours"),
+                week: board_rows(&b, "Last 7 days"),
+                all_time: board_rows(&b, "All time"),
+            },
+            _ => self.rest(|f| f.leaderboard()),
+        }
+    }
+
     /// [`label`], remembered for [`LABEL_TTL`].  The
     /// canonical line of a position is a lineage walk (`av2_view::lineage`,
     /// up to 1024 positions and 96 plies) that costs about 0.2 s on the
@@ -1770,19 +1781,57 @@ impl SiteRead for StoreSite {
     }
 
     /// Projection (`MetaReader::leaderboard`, v1 `contributors.leaderboard`,
-    /// the week included); the fixture without one.  Every board gets up to
-    /// 500 rows (v1 cut the last 24 hours at ten): the page shows
-    /// ten and folds the rest behind "Show N more".
+    /// the week included); the fixture without one.  Every board has every
+    /// account: the page orders them, shows ten and folds the rest behind
+    /// "Show N more".
     fn leaderboard(&self) -> Leaderboard {
-        use av2_projection::query::FULL_LEADERBOARD_ROWS;
-        match self.meta.as_ref().map(|m| m.leaderboard(now_ms(), FULL_LEADERBOARD_ROWS, Some(FULL_LEADERBOARD_ROWS), true)) {
-            Some(Ok(b)) => Leaderboard {
-                last_24h: board_rows(&b, "Last 24 hours"),
-                week: board_rows(&b, "Last 7 days"),
-                all_time: board_rows(&b, "All time"),
-            },
-            _ => self.rest(|f| f.leaderboard()),
-        }
+        self.boards(self.meta.as_ref().map(|m| m.leaderboard(now_ms(), usize::MAX, None, true)))
+    }
+
+    fn leaderboard_at_hand(&self) -> Leaderboard {
+        self.boards(self.meta.as_ref().map(|m| m.leaderboard_at_hand(now_ms(), usize::MAX)))
+    }
+
+    /// Projection (`MetaReader::solved`), each mate named and measured from
+    /// the graph: it may be shorter by now, or gone.
+    fn solved(&self, since: &str) -> SolvedBoard {
+        use av2_projection::query::DAY_MS;
+        let Some(m) = &self.meta else { return self.rest(|f| f.solved(since)) };
+        let now = now_ms();
+        let from = match since {
+            // Like the nodes: today (UTC) and the six days before.
+            "week" => now.div_euclid(DAY_MS) * DAY_MS - 6 * DAY_MS,
+            "all" => 0,
+            _ => now - DAY_MS,
+        };
+        let Ok((solved, first)) = m.solved(from) else { return SolvedBoard::default() };
+        let discreet = self.discreet_set();
+        let by = self.reader.read(|v| {
+            let best = |longest: &[(u64, String)]| {
+                let now = |key: &str| Some(u64::from(v.core(Self::lookup(v, key)?).mate()?));
+                let mut best: Option<(u64, &String)> = None;
+                for (then, key) in longest {
+                    // The rest were shorter from the start.
+                    if best.is_some_and(|b| b.0 >= *then) {
+                        break;
+                    }
+                    best = best.max(now(key).map(|m| (m, key)));
+                }
+                let (mate, key) = best?;
+                let l = self.label_cached(v, key, "", "the start position");
+                let name = if l.opening.is_empty() { l.full } else { l.opening };
+                Some(BestSolve { key: key.clone(), name, mate: mate.div_ceil(2) })
+            };
+            solved
+                .iter()
+                .map(|(user, s)| {
+                    let best = if discreet.contains(user) { None } else { best(&s.longest) };
+                    (user.clone(), SolvedRow { n: s.n, best })
+                })
+                .collect()
+        });
+        let began = first.filter(|f| *f > from).map(|f| crate::pages::milestones::day(f / 1000));
+        SolvedBoard { by, note: began.map(|day| format!("Solved positions are counted since {day}.")) }
     }
 
     /// The queue copy's pings and leases, the projection's speeds
@@ -2877,6 +2926,43 @@ pub(crate) mod tests {
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None, "", 0), None, "", 1).body;
         assert!(page.contains(&format!("href=\"/atomicdb/api/proof?key={shut}&amp;upload=1\"")), "{page}");
+        done((site, reader), s, dir);
+    }
+
+    /// Max, 30-Dec-2026: what each account's searches solved, the mate as the
+    /// tree has it now; a discreet account shows the number only.
+    #[test]
+    fn solved_positions_of_the_contributors() {
+        let (mut s, dir) = store();
+        let reader = s.reader();
+        let (_, k) = kids(&reader);
+        let (nf3, e3) = (kid(&k, "g1f3"), kid(&k, "e2e3"));
+        let mut b = s.batch();
+        let mut c = b.core(nf3);
+        c.set_status(av2_model::Status::WhiteWin, av2_model::Closure::MatePv, av2_model::Proof::Engine);
+        c.mate_in = 41;
+        b.put_core(nf3, c).unwrap();
+        s.commit(b, &[]).unwrap();
+        let (db, c) = meta_db(&dir);
+        let hour = now_ms() / 3_600_000;
+        for (who, ago, n, mate, id) in
+            [("eve", 0, 6, 55, e3), ("eve", 1, 1, 49, nf3), ("eve", 90, 5, 3, e3), ("bob", 1, 2, 49, nf3), ("amy", 2, 1, 9, e3)]
+        {
+            let key = av2_projection::closing::key_bytes(&key_hex(&reader, id)).unwrap();
+            c.execute("INSERT INTO solved_hour VALUES (?1, ?2, ?3, ?4, ?5)", (who, hour - ago, n, mate, key)).unwrap();
+        }
+        c.execute("INSERT INTO discreet_account (account, since) VALUES ('bob', 1)", []).unwrap();
+        drop(c);
+        let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
+        let day = site.solved("");
+        let best = BestSolve { key: key_hex(&reader, nf3), name: "1. Nf3".into(), mate: 21 };
+        assert_eq!(day.by["eve"], SolvedRow { n: 7, best: Some(best) }, "1. e3 is open again: the next one, as long as it is now");
+        assert_eq!(day.by["bob"], SolvedRow { n: 2, best: None }, "discreet");
+        assert_eq!(day.by["amy"], SolvedRow { n: 1, best: None }, "open again");
+        assert_eq!(day.note, None);
+        let all = site.solved("all");
+        assert_eq!(all.by["eve"].n, 12);
+        assert!(all.note.is_some_and(|n| n.starts_with("Solved positions are counted since ") && n.ends_with('.')));
         done((site, reader), s, dir);
     }
 

@@ -700,6 +700,49 @@ fn closures_events_provenance_and_claims() {
     assert_eq!(ids, (2, 3));
 }
 
+/// Max, 30-Dec-2026: how many positions the searches of an account closed,
+/// by hour, and the longest mate among them.
+#[test]
+fn solved_positions_by_account() {
+    const HOUR: i64 = 3_600_000;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("meta.sqlite");
+    let mut p = Projector::open(&db, resolver()).unwrap();
+    let t0 = T0.div_euclid(HOUR) * HOUR;
+    let closed = |i: u64, account: &str, mate: Option<i64>| {
+        Fact::Closure(Closure {
+            key: key(i),
+            status: "WHITE_WIN".into(),
+            closure: "MATE_PV".into(),
+            source: "USER".into(),
+            account: account.into(),
+            extra: mate.map(|m| ("mate_in".to_string(), serde_json::json!(m))).into_iter().collect(),
+            ..Default::default()
+        })
+    };
+    apply_all(
+        &mut p,
+        &[
+            vec![Fact::Clock(Clock { ms: t0 + 5 }), closed(1, "ann", None), closed(2, "ann", Some(9)), closed(3, "", Some(99))],
+            vec![Fact::Clock(Clock { ms: t0 + 9 }), closed(4, "ann", Some(9)), closed(5, "bob", Some(3))],
+            vec![Fact::Clock(Clock { ms: t0 + HOUR }), closed(6, "ann", Some(21)), closed(7, "ann", Some(20))],
+        ],
+    );
+    drop(p);
+    let r = av2_projection::query::MetaReader::open(&db).unwrap();
+    let of = |from: i64| {
+        let (by, first) = r.solved(from).unwrap();
+        assert_eq!(first, Some(t0));
+        let mut by: Vec<_> = by.into_iter().map(|(who, s)| (who, s.n, s.longest)).collect();
+        by.sort();
+        by
+    };
+    assert_eq!(of(0), [("ann".to_string(), 5, vec![(21, key(6)), (9, key(2))]), ("bob".to_string(), 1, vec![(3, key(5))])]);
+    // Whole hours: none before the time asked for.
+    assert_eq!(of(t0 + 1), [("ann".to_string(), 2, vec![(21, key(6))])]);
+    assert!(of(t0 + HOUR + 1).is_empty());
+}
+
 fn backlog(items: &[(u64, u64, ItemState, &str)]) -> Fact {
     let deltas = items
         .iter()

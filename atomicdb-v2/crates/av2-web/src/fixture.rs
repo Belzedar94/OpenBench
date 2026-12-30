@@ -460,6 +460,14 @@ impl SiteRead for FixtureSite {
         Leaderboard { last_24h: pick("Last 24"), week: pick("Last 24"), all_time: pick("All time") }
     }
 
+    fn solved(&self, _since: &str) -> SolvedBoard {
+        let row = |(i, r): (usize, &ContributorRow)| {
+            let best = BestSolve { key: self.root_key(), name: "Lesha Spam".into(), mate: 25u64.saturating_sub(i as u64).max(2) };
+            (r.user.clone(), SolvedRow { n: 11 * r.tasks, best: Some(best) })
+        };
+        SolvedBoard { by: self.leaderboard().all_time.iter().enumerate().map(row).collect(), note: None }
+    }
+
     fn workers(&self) -> WorkersView {
         WorkersView { workers: self.people.workers.clone(), quiet: self.people.quiet.clone(), now: self.people.now }
     }

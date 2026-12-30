@@ -693,6 +693,33 @@ pub struct Leaderboard {
     pub all_time: Vec<ContributorRow>,
 }
 
+/// What the searches of an account solved (Max, 30-Dec-2026).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SolvedRow {
+    /// Positions closed.
+    pub n: u64,
+    /// The longest mate among them; none for an account with "Discreet
+    /// requests" on.
+    pub best: Option<BestSolve>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct BestSolve {
+    pub key: String,
+    /// The opening's name, or the line without one.
+    pub name: String,
+    /// In moves.
+    pub mate: u64,
+}
+
+/// [`SolvedRow`] by account, for one of the times of the contributors page.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SolvedBoard {
+    pub by: std::collections::HashMap<String, SolvedRow>,
+    /// Said under the table when the count began within that time.
+    pub note: Option<String>,
+}
+
 /// What a live worker is searching (v1 `active_workers._task_rows`): the
 /// line already readable.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -1656,6 +1683,15 @@ pub trait SiteRead: Send + Sync {
         BacklogViewer::default()
     }
     fn leaderboard(&self) -> Leaderboard;
+    /// The same with totals some minutes old, for a page somebody waits for.
+    fn leaderboard_at_hand(&self) -> Leaderboard {
+        self.leaderboard()
+    }
+    /// What each account's searches solved: `since` as in the page's address
+    /// (`""` a day, `week`, `all`).  Default: nothing.
+    fn solved(&self, _since: &str) -> SolvedBoard {
+        SolvedBoard::default()
+    }
     fn workers(&self) -> WorkersView;
     fn totals(&self) -> TreeTotals;
     fn home(&self) -> HomeView;

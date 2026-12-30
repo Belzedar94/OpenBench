@@ -261,6 +261,16 @@ CREATE TABLE IF NOT EXISTS closing_kind (
     engine_sha TEXT NOT NULL,
     UNIQUE (status, closure, proof, source, account, engine_sha)
 );
+-- What the searches of each account closed, hour by hour (the contributors
+-- page): how many, and the longest mate among them, in plies (0: none).
+CREATE TABLE IF NOT EXISTS solved_hour (
+    account TEXT NOT NULL,
+    hour    INTEGER NOT NULL,
+    n       INTEGER NOT NULL,
+    mate    INTEGER NOT NULL,
+    key     BLOB NOT NULL,
+    PRIMARY KEY (account, hour)
+) WITHOUT ROWID;
 
 -- ClosureProvenance (one row per closed position, latest closure wins) up to
 -- 31-Dec-2026.  Nothing is added: newer closings are in `closing`.

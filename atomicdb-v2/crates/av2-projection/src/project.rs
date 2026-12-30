@@ -1095,6 +1095,11 @@ impl Projector {
         let by = By { proof: &c.proof, account: &c.account, engine_sha: &c.engine_sha };
         let kind = closing::kind_of(&self.conn, &row, &by)?;
         row.insert(&self.conn, closing::next_event(&self.conn)?, self.clock, kind, c.task.map(|t| t as i64))?;
+        if !c.account.is_empty() {
+            let mut one = closing::Solved::default();
+            one.add(row.key, row.mate_in);
+            one.save(&self.conn, &c.account, self.clock.div_euclid(crate::query::HOUR_MS))?;
+        }
         self.stats.events += 1;
         let winner = match c.status.as_str() {
             "WHITE_WIN" => "WHITE",
