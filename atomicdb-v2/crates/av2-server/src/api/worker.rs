@@ -181,18 +181,17 @@ const PROVE_MEMORY_MB: i64 = 150;
 /// One granted task as the worker reads it; `looks`: with a block of quick
 /// looks, when the search is a big one and there is a block.
 fn task_of(st: &ApiState, f: &Form, grant: LeaseGrant, looks: bool, user: &Account) -> Json {
-    let (fen, searchmoves, multipv, look) = st.reader.read(|v| {
+    let (fen, searchmoves, look) = st.reader.read(|v| {
         let (id, c) = (PosId(grant.pos), v.core(PosId(grant.pos)));
         let fen = v.fen(id).unwrap_or_default();
-        let multipv = st.all_lines.lines(grant.multipv, c.is_open(), c.black_to_move(), &fen);
         let look = c.is_open() && c.black_to_move() && !grant.improve && grant.multipv > 1;
-        (fen, live_moves(v, id), multipv, look)
+        (fen, live_moves(v, id), look)
     });
     let mut task = vec![
         ("id", Json::Int(grant.id as i64)),
         ("fen", Json::str(fen)),
         ("budget_nodes", Json::Int(grant.budget as i64)),
-        ("multipv", Json::Int(multipv as i64)),
+        ("multipv", Json::Int(grant.multipv as i64)),
         ("searchmoves", Json::Arr(searchmoves.into_iter().map(Json::Str).collect())),
         ("lease_token", Json::str(grant.token)),
         ("source", Json::str(source_word(grant.source))),

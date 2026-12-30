@@ -285,8 +285,6 @@ pub struct ApiState {
     /// `POST /atomicdb/api/proof` (`proof.rs`): `None` keeps the door closed
     /// (`AV2_PROVARI`, off by default).
     pub provari: Option<Arc<proof::ProvariDoor>>,
-    /// The searches that list every legal move (`AV2_ALL_LINES`, off).
-    pub all_lines: AllLines,
     /// Nodes of the quick look at every reply a search with Black to move
     /// did not list (`AV2_LOOK_NODES`; Max, 28-Dec-2026).  0 asks for none.
     pub look_nodes: u32,
@@ -300,49 +298,6 @@ pub struct ApiState {
     /// the site cannot check by itself (`AV2_WORKER_PROVARI`; Max,
     /// 30-Dec-2026).  0 asks for none.
     pub prove_seconds: u32,
-}
-
-/// Which open positions are searched with a line for every legal move, so
-/// that each gets a number (proposed by Torom and jean_heibig, 23-Dec-2026;
-/// it goes with `av2_rules::config::three_rules`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AllLines {
-    /// With Black to move, with White to move.
-    pub black: bool,
-    pub white: bool,
-    /// Only half of those positions ([`AllLines::in_half`]): the trial, whose
-    /// other half is searched on the same days as before.
-    pub half: bool,
-}
-
-impl AllLines {
-    /// `AV2_ALL_LINES`: `black`, `both`, `black-half` or `both-half`;
-    /// anything else is off.
-    pub fn parse(raw: Option<&str>) -> AllLines {
-        let raw = raw.unwrap_or_default().trim();
-        let (side, half) = raw.strip_suffix("-half").map_or((raw, false), |side| (side, true));
-        match side {
-            "black" => AllLines { black: true, white: false, half },
-            "both" => AllLines { black: true, white: true, half },
-            _ => AllLines::default(),
-        }
-    }
-
-    /// The half of the trial: the 23rd hex character of the key is even
-    /// (`substr(key, 23, 1) IN ('0','2','4','6','8','a','c','e')` in SQL), so
-    /// it does not follow the line trial's half (`line_trial::in_half`).
-    pub fn in_half(key: &av2_model::Key) -> bool {
-        key.fingerprint().0[11] & 0x10 == 0
-    }
-
-    /// The lines a task on the position `fen` asks for: `asked`, or every one
-    /// (the engine stops at the legal moves).  A search for one line is after
-    /// one move or a mate.
-    pub fn lines(self, asked: u32, open: bool, black: bool, fen: &str) -> u32 {
-        let side = if black { self.black } else { self.white };
-        let every = side && open && asked > 1 && (!self.half || Self::in_half(&av2_model::Key::of_canonical_fen(fen)));
-        if every { av2_queue::consts::MAX_SUBMIT_LINES as u32 } else { asked }
-    }
 }
 
 impl ApiState {
@@ -377,7 +332,6 @@ impl ApiState {
             people: None,
             places: Default::default(),
             provari: None,
-            all_lines: AllLines::default(),
             look_nodes: 0,
             look_blocks: None,
             lease_batch: 1,

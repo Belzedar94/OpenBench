@@ -538,11 +538,10 @@ fn request_children_without_a_search_only_adds() {
     assert!(v.get("added").is_none(), "only a search=0 answer has it: {v}");
 }
 
-/// `AV2_ALL_LINES=black` (Torom, jean_heibig, 23-Dec-2026): a search with
-/// Black to move lists every legal move, and more than 32 lines land.
+/// A search with more than v1's 32 lines lands (23-Dec-2026).
 #[test]
-fn a_black_search_lists_every_reply() {
-    let s = server_with(false, |st, _| st.all_lines = api::AllLines::parse(Some("black")));
+fn a_search_with_34_lines_lands() {
+    let s = server(false);
     let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
     let mut call = |door: &str, extra: &[(&str, &str)]| {
         let mut f: Vec<(String, String)> = vec![("username".into(), USER.into()), ("password".into(), PASSWORD.into())];
@@ -561,7 +560,6 @@ fn a_black_search_lists_every_reply() {
         assert_eq!((status, v["tasks"][0]["fen"].as_str()), (200, Some(fen)), "{v}");
         tasks.push(v["tasks"][0].clone());
     }
-    assert_eq!((tasks[0]["multipv"].as_i64(), tasks[1]["multipv"].as_i64()), (Some(5), Some(256)));
     let moves: Vec<String> = av2_landing::link::prepare_moves(black).unwrap().iter().map(|(m, _)| m.to_uci()).collect();
     assert!(moves.len() > 32, "{}", moves.len());
     let lines: Vec<serde_json::Value> = moves
@@ -822,34 +820,6 @@ fn shown_evals_change_the_answers_and_not_the_store() {
     assert_eq!((own(), of_root().eval_cp), (50, 60));
     file.set_old_counts(100);
     assert_eq!(own(), 60);
-}
-
-/// The trial takes half of the positions, by the key's 23rd character.
-#[test]
-fn the_trial_of_all_lines_takes_half() {
-    let on = |raw: &str| api::AllLines::parse(Some(raw));
-    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"; // key b1791d7fc9ae3d38966568...
-    let key = av2_model::Key::of_canonical_fen(start);
-    assert_eq!(api::AllLines::in_half(&key), "02468ace".contains(&key.to_string()[22..23]));
-    let mut taken = 0;
-    for file in 0..8 {
-        for rank in 2..8 {
-            let row = |n: usize| if n == 0 { String::new() } else { n.to_string() };
-            let mut rows = vec!["k7".to_string(), "8".into(), "8".into(), "8".into(), "8".into(), "8".into(), "8".into(), "7K".into()];
-            rows[rank - 1] = format!("{}q{}", row(file), row(7 - file));
-            let fen = format!("{} b - - 0 1", rows.join("/"));
-            let half = on("black-half").lines(5, true, true, &fen);
-            assert_eq!(half == 256, api::AllLines::in_half(&av2_model::Key::of_canonical_fen(&fen)));
-            assert_eq!(on("black").lines(5, true, true, &fen), 256);
-            taken += (half == 256) as u32;
-        }
-    }
-    assert!((12..=36).contains(&taken), "{taken} of 48");
-    // One line, a closed position, the other side and an unknown word: as asked.
-    assert_eq!(on("both").lines(1, true, true, start), 1);
-    assert_eq!(on("both").lines(5, false, false, start), 5);
-    assert_eq!((on("black").lines(5, true, false, start), on("both").lines(5, true, false, start)), (5, 256));
-    assert_eq!(on("yes"), api::AllLines::default());
 }
 
 /// `api/request` with `improve=1` (cz_eclipsia, 23-Dec-2026): one more search

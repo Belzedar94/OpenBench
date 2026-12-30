@@ -56,7 +56,6 @@
 //!   AV2_COMPLETE_DISCREPANCIES=0           (a complete branch records no discrepancy, as v1; on by default)
 //!   AV2_SMALL_FIRST=2-12                   (the first search of a position with 2 to 12 pieces is 8M nodes, not 64M; `all`: of every position; off by default)
 //!   AV2_THREE_RULES=1                      (a position is worth its best move once every move has a number, its own search before; off by default)
-//!   AV2_ALL_LINES=black                    (searches with Black to move list every legal move; `both`: White's too; `-half` after either: half of the positions; off by default)
 //!   AV2_CONNECTION_PART=1                  (accounts that ask from the same connection share the turns of one account; off by default)
 //!   AV2_LOOK_NODES=10000                   (after a search with Black to move the worker gives every reply it did not list this many nodes and sends the mates; off by default)
 //!   AV2_LOOK_BLOCKS=256                    (a worker that can gets this many replies nobody searched with a big search and gives each AV2_LOOK_NODES nodes, 10000 without it; what it saw is kept in looks/, next to the store; off by default)
@@ -66,7 +65,6 @@
 //!   AV2_WALKED_ONE_PLY=0                   (a walked value climbs any number of plies, as v1; on by default)
 //!   AV2_REPLIES_SEARCHED=0                 (a Black position nobody searched is a floor even with every reply searched, as v1; on by default)
 //!   AV2_PN_LOOPS=exact                     (a move that comes back is never the minimum of a proof number and costs nothing extra in a sum; off by default, as v1)
-//!   AV2_LINE_STANDS=1                      (the parent's line stands over a child's shallower search; off by default, as v1)
 //!   AV2_LENGTHS_DIR=DIR                    (aiorla's `*.atomic.dtw.vbt` tables: a TB closure of so few men gets its mate length; off by default)
 //!   AV2_ENDGAMES_DIR=DIR                   (the finished tables of endings that the page endgames/ shows, `.sure` and `.could`; none by default)
 //!   AV2_ENDGAMES_SYZYGY=DIR[;DIR]          (the Syzygy tables of up to 5 men, for the captures on that page)
@@ -76,7 +74,6 @@
 //!   AV2_MANIFEST_EVERY=240                 (checkpoints between two passes of the page checksums; 0 = never)
 //!   AV2_PACK_BLOBS=1                       (write analyses packed; older builds then refuse the store)
 //!   AV2_SHOWN_EVALS=FILE                  (pages and answers show the evals av2-shown keeps in FILE; the rules, the queue and the store keep theirs; off by default)
-//!   AV2_TB_LINE_ENTRY=1                    (a TB line refused for no clock margin at its end stands when it does where it enters the tables; off by default)
 //! ``
 
 // The release's allocator (feature mimalloc-override, docs/ops.md 11.2).
@@ -194,13 +191,6 @@ fn main() {
     let walked = std::env::var("AV2_WALKED_ONE_PLY").map(|v| v.trim() != "0").unwrap_or(true);
     av2_rules::config::set_walked_one_ply(walked);
     eprintln!("av2-server: a walked value counts for one ply: {walked}");
-    // math_god / Eclipsia / jean, 20-Dec-2026 (BKD-1.5): the parent's line
-    // stands over a child searched shallower than it; `AV2_LINE_STANDS=1`
-    // turns it on (off since 23-Dec-2026: the child decides, as in v1).  Set
-    // before anything decides a value.
-    let line_rule = std::env::var("AV2_LINE_STANDS").is_ok_and(|v| v.trim() == "1");
-    av2_rules::config::set_line_stands(line_rule);
-    eprintln!("av2-server: the parent's line stands over a shallower child: {line_rule}");
     // jean, 22-Dec-2026 (BKD-3.5): a Black position whose every reply is
     // searched needs no search of its own; `AV2_REPLIES_SEARCHED=0`.
     let replies = std::env::var("AV2_REPLIES_SEARCHED").map(|v| v.trim() != "0").unwrap_or(true);
@@ -716,15 +706,10 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
                 "av2-server: a tablebase margin comes from the server's own DTZ tables (up to {} men): {server_dtz}",
                 av2_prepare::tb::SERVER_DTZ_MEN
             );
-            // TB-3.1 at the tables' entry (jean's fifty-move question,
-            // 21-Dec-2026): off until decided; the rejection events say
-            // what it would find either way.
-            let tb_line_entry = std::env::var("AV2_TB_LINE_ENTRY").map(|v| v.trim() == "1").unwrap_or(false);
-            eprintln!("av2-server: a tablebase line refused at its end is checked where it enters the tables: {tb_line_entry}");
             if !tb.is_open() {
                 return None;
             }
-            let tables = av2_prepare::tb::ServerTables::new(tb, max_men).with_tb_line_entry(tb_line_entry);
+            let tables = av2_prepare::tb::ServerTables::new(tb, max_men);
             let tables = if server_dtz { tables } else { tables.with_worker_dtz() };
             Some(Arc::new(tables.with_lengths(table_lengths()).with_own(own_tables().map(|t| t.0))))
         })
@@ -755,9 +740,6 @@ fn server_tables() -> Option<Arc<av2_prepare::tb::ServerTables>> {
 /// The mate lengths of the positions provari proofs closed, where a shorter
 /// mate is known (`maintenance::proof_lengths`): `POST /admin/proof-lengths`,
 /// the same way.
-///
-/// The stored lines that end in the tables (`maintenance::table_lines`), by
-/// hand only: `POST /admin/table-lines?file=NAME`, `?dry_run=1` counts.
 ///
 /// The one-off own-mate pass (`maintenance::own_mate`), by hand only: `POST
 /// /admin/own-mate-pass` starts it, `?dry_run=1` reports what it would close,
@@ -899,13 +881,6 @@ fn start_maintenance(
         let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
         svc.add_admin("/admin/table-lengths", Box::new(move |q: &str| m::table_lengths::admin(&job, &h, &s, &mm, q)));
         svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lengths", metrics.clone())])));
-    }
-    if let Some(tables) = server_tables() {
-        let dir = std::path::PathBuf::from(arg("--db").unwrap_or_default()).with_file_name("ladder-backfill");
-        let (job, metrics) = (Arc::new(m::table_lines::TableLines::new(tables, dir)), Arc::new(m::JobMetrics::default()));
-        let (h, s, mm) = (host.clone(), stop.clone(), metrics.clone());
-        svc.add_admin("/admin/table-lines", Box::new(move |q: &str| m::table_lines::admin(&job, &h, &s, &mm, q)));
-        svc.add_metrics(Box::new(move || m::metrics_text(&[("table_lines", metrics.clone())])));
     }
     if let Some((own, dir)) = own_tables() {
         // Beyond Syzygy's 6 men only our own tables answer.
@@ -1751,11 +1726,9 @@ mod api_main {
         let mut st = ApiState::new(svc.clone(), queue);
         st.reader = svc.reader().showing(super::shown_evals());
         // my-queue's `max_queue_tasks`: the trusted accounts the writer's cap reads.
-        st.all_lines = api::AllLines::parse(std::env::var("AV2_ALL_LINES").ok().as_deref());
         st.look_nodes = std::env::var("AV2_LOOK_NODES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         st.lease_batch = std::env::var("AV2_LEASE_BATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1).max(1);
         st.prove_seconds = std::env::var("AV2_WORKER_PROVARI").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        eprintln!("av2-server: searches that list every legal move: {:?}", st.all_lines);
         eprintln!("av2-server: small searches in one lease: up to {}", st.lease_batch);
         st.people = Some(people.clone());
         // The display-only proof entropy of `api/query` (est_proof_mn, entropy_bits).
