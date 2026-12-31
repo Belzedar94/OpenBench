@@ -149,7 +149,14 @@
 //! with `--two` one that is open now.  `ids` are the ids of the rows, to put two
 //! readings of the same tree together.
 //!
-//! `--choices` takes `--max-men N`: only positions of up to N men.
+//! With `--held KEY` (math_god, 31-Dec-2026: "some old nodes still have
+//! leftovers") the positions whose eval waits for replies nobody searched
+//! (BKD-4.4, the list "Unsearched replies"): in random windows of the whole
+//! tree, and on the ways from KEY where Black plays any reply and White a move
+//! at most so many centipawns worse than the best, for each of `--white
+//! 0,25,50`.  `best`: the best reply is searched, `replies` are the ones that
+//! are missing; `first`: that best reply is not; `never`: no search of its own.
+//!//! `--choices` takes `--max-men N`: only positions of up to N men.
 
 use av2_model::{Closure, Edge, Fingerprint, GraphRead, Key, PosId, Status};
 use av2_store::mapped::Maps;
@@ -978,6 +985,93 @@ fn last(v: &View<'_>, a: &Args) {
     );
 }
 
+/// `--held`: what the list "Unsearched replies" says of a position with Black
+/// to move (av2-queue `held::held_rows`): the kind and how many searches.
+fn waits(v: &View<'_>, id: PosId, c: &av2_model::Core) -> Option<(usize, u64)> {
+    let value = c.backed().map(i32::from)?;
+    let show = av2_rules::backed::showcase_from_graph(v, id);
+    let hold = av2_rules::backed::held_value(c, &show, av2_rules::config::three_rules()).or(c.eval().map(i32::from));
+    if hold != Some(value) {
+        return None;
+    }
+    let kids = av2_rules::backed::children_of(v, id, &mut Vec::new());
+    let missing = kids.iter().filter(|k| k.value.is_none()).count() as u64;
+    if kids.iter().filter_map(|k| k.value).min().is_none_or(|best| best <= value) || (c.expanded() && missing == 0) {
+        return None;
+    }
+    if v.ext(id).is_none_or(|x| x.visits == 0) {
+        return Some((2, 1));
+    }
+    Some(match kids.iter().find(|k| k.mv == c.best_move) {
+        Some(k) if k.value.is_none() => (1, 1),
+        _ => (0, missing),
+    })
+}
+
+/// Positions and searches of each kind.
+fn kinds(n: &[[u64; 2]; 3]) -> serde_json::Value {
+    let of = |k: usize| json!({"positions": n[k][0], "replies": n[k][1]});
+    json!({"best": of(0), "first": of(1), "never": of(2)})
+}
+
+/// `--held`.
+fn held(v: &View<'_>, root: PosId, white: &[i32], cap: usize, seconds: u64) {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let (mut x, mut looked, mut black, mut n) = (1u64, 0u64, 0u64, [[0u64; 2]; 3]);
+    while Instant::now() < end {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let window = (z ^ (z >> 31)) % v.len().div_ceil(WINDOW);
+        for i in window * WINDOW..((window + 1) * WINDOW).min(v.len()) {
+            looked += 1;
+            let c = v.core(PosId(i));
+            if !c.is_open() || !c.black_to_move() || !c.flag(av2_model::record::F_REACHABLE) {
+                continue;
+            }
+            black += 1;
+            if let Some((kind, many)) = waits(v, PosId(i), &c) {
+                n[kind][0] += 1;
+                n[kind][1] += many;
+            }
+        }
+    }
+    println!("{}", json!({"tree": v.len(), "looked": looked, "open_black_to_move": black, "waiting": kinds(&n)}));
+    for &by in white {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let (mut seen, mut level, mut n, mut plies) = (HashSet::from([root]), vec![root], [[0u64; 2]; 3], 0);
+        let mut near = [[0u64; 2]; 3];
+        while !level.is_empty() && seen.len() < cap && Instant::now() < end {
+            let mut next = Vec::new();
+            for id in level {
+                let c = v.core(id);
+                if c.black_to_move()
+                    && let Some((kind, many)) = waits(v, id, &c)
+                {
+                    for n in [Some(&mut n), (plies <= 30).then_some(&mut near)].into_iter().flatten() {
+                        n[kind][0] += 1;
+                        n[kind][1] += many;
+                    }
+                }
+                let mut kids = Vec::new();
+                v.children(id, &mut kids);
+                let open: Vec<(i32, PosId)> = kids
+                    .iter()
+                    .filter(|e| e.child.0 < v.len() && v.core(e.child).is_open())
+                    .filter_map(|e| Some((av2_rules::conv::best_known_eval(&v.edge_core(id, e))?.into(), e.child)))
+                    .collect();
+                let best = open.iter().map(|k| k.0).max().unwrap_or(0);
+                next.extend(open.iter().filter(|k| c.black_to_move() || best - k.0 <= by).map(|k| k.1).filter(|k| seen.insert(*k)));
+            }
+            plies += 1;
+            level = next;
+        }
+        println!(
+            "{}",
+            json!({"white": by, "whole": level.is_empty(), "plies": plies, "positions": seen.len(), "waiting": kinds(&n), "in_30_plies": kinds(&near)})
+        );
+    }
+}
 /// `--any`.
 fn any(v: &View<'_>, a: &Args) {
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 3));
@@ -1526,6 +1620,11 @@ fn main() {
     }
     if let Some(dir) = a.get("known") {
         return known(&v, std::path::Path::new(dir), a.n("cap", 20_000) as usize);
+    }
+    if let Some(key) = a.get("held") {
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        let white: Vec<i32> = a.get("white").unwrap_or("0,25,50").split(',').filter_map(|n| n.parse().ok()).collect();
+        return held(&v, root, &white, a.n("cap", 20_000_000) as usize, a.n("seconds", 60));
     }
     if a.flag("any") {
         return any(&v, &a);
