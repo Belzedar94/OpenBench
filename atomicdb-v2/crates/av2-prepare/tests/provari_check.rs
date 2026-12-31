@@ -71,6 +71,37 @@ fn jeans_two_proofs_are_accepted() {
     assert_eq!(r.bound(), Some(84));
 }
 
+/// jean_heibig, 31-Dec-2026: a proof whose lines end in our own pawn tables of
+/// 7 and 8 men.  The released provari refuses it; ours (`AV2_PROVARI_OWN_BIN`,
+/// `AV2_PROVARI_OWN_TABLES` with `:` between the folders) reads the tables,
+/// next to the Syzygy ones (`AV2_PROVARI_SYZYGY`).
+#[test]
+fn a_proof_that_ends_in_our_own_tables() {
+    let Some(mut c) = checker() else { return };
+    let (proof, fen) = (fixture("own-tables.pvr"), "8/8/1p1P3p/pP3Pp1/P5PP/8/8/2K2k2 b - - 0 1");
+    assert!(rejected(c.check(&proof, fen)).contains("ends lines in 8-piece tablebases"));
+    let own = |name: &str| std::env::var_os(name).filter(|s| !s.is_empty());
+    let (Some(bin), Some(tables)) = (own("AV2_PROVARI_OWN_BIN"), own("AV2_PROVARI_OWN_TABLES")) else {
+        eprintln!("skipped: AV2_PROVARI_OWN_BIN or AV2_PROVARI_OWN_TABLES is not set");
+        return;
+    };
+    let bin = PathBuf::from(bin);
+    c = Checker::new(bin.clone(), &file_sha256(&bin).unwrap(), Sandbox::None).unwrap();
+    c.work_dir = tempfile_dir();
+    let folders = |v: &std::ffi::OsStr| std::env::split_paths(v).collect::<Vec<PathBuf>>();
+    let syzygy = own("AV2_PROVARI_SYZYGY").expect("AV2_PROVARI_SYZYGY goes with them");
+    (c.tb_max_men, c.tablebases, c.own_tables) = (16, folders(&syzygy), folders(&tables));
+    let r = accepted(c.check(&proof, fen));
+    assert_eq!((r.attacker_white, r.moves, r.tablebases, r.bound()), (true, 10, 8, None));
+    assert_eq!(r.version, format!("{PROVARI_VERSION}+own"));
+    // Another position, and a changed line.
+    assert!(rejected(c.check(&proof, "8/8/1p1P3p/pP3Pp1/P5PP/8/8/2K1k3 b - - 0 1")).contains("is not this position"));
+    let mut bad = proof.clone();
+    let at = bad.len() - 40;
+    bad[at] ^= 0x5a;
+    rejected(c.check(&bad, fen));
+}
+
 #[test]
 fn byte_mutated_copies_are_rejected() {
     let Some(c) = checker() else { return };
@@ -164,6 +195,7 @@ fn tablebase_proofs_past_the_servers_tables_are_refused() {
         limits: Limits::default(),
         tablebases: Vec::new(),
         tb_max_men: 0,
+        own_tables: Vec::new(),
         work_dir: std::env::temp_dir(),
     };
     let mut blob =

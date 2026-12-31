@@ -26,7 +26,7 @@ use super::http::{Req, Resp, obj};
 use crate::door::{DoorInput, DoorOutput, DoorProof};
 use crate::pipeline::{PipelineInput, PipelineOutput};
 use av2_model::GraphRead;
-use av2_prepare::provari_check::{Checker, MAX_PROOF_BYTES, PROVARI_VERSION, Sandbox, Verdict};
+use av2_prepare::provari_check::{Checker, MAX_PROOF_BYTES, PROVARI_VERSION, Sandbox, Verdict, parse_header};
 use av2_view::json::Json;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -52,6 +52,9 @@ const OPERATOR_LIMITS: Limits = Limits { at_once: 1, hour_ms: u64::MAX };
 /// How long the check of one of them may take: nginx does not wait for it.
 /// MoKy1978's proof of 42 million positions takes 500 s (30-Dec-2026).
 const OPERATOR_WALL: Duration = Duration::from_secs(1_800);
+/// The most men of a proof's tables when they are ours: the header counts the
+/// men of the biggest table that a line ends in.
+const OWN_TABLES_MEN: u32 = 16;
 /// What a check costs at least: the upload has a price beyond its check (the
 /// writer's part, the stored file), and this caps the number of uploads.
 const MIN_COST_MS: u64 = 1_000;
@@ -110,6 +113,9 @@ impl Book {
 /// The open door: the checker and the admission book.
 pub struct ProvariDoor {
     pub checker: Checker,
+    /// The provari that also reads our own pawn tables, for the operator's
+    /// proofs that end in them (jean_heibig, 31-Dec-2026).
+    own: Option<Checker>,
     pub max_running: usize,
     book: Mutex<Book>,
 }
@@ -130,7 +136,7 @@ impl Drop for Slot<'_> {
 
 impl ProvariDoor {
     pub fn new(checker: Checker) -> ProvariDoor {
-        ProvariDoor { checker, max_running: MAX_RUNNING, book: Mutex::new(Book::default()) }
+        ProvariDoor { checker, own: None, max_running: MAX_RUNNING, book: Mutex::new(Book::default()) }
     }
 
     /// The door from the deploy config, `None` (closed) unless
@@ -141,7 +147,10 @@ impl ProvariDoor {
     /// - `AV2_PROVARI_SHA256`: its pinned sha256;
     /// - `AV2_PROVARI_SANDBOX`: `namespaces` (the default on Linux) or `none`;
     /// - `AV2_PROVARI_SLOTS`: checks at once (default 1: the writer's memory is shared);
-    /// - `AV2_PROVARI_WORK`: the scratch directory (default the temp dir).
+    /// - `AV2_PROVARI_WORK`: the scratch directory (default the temp dir);
+    /// - `AV2_PROVARI_OWN_BIN`, `AV2_PROVARI_OWN_SHA256`, `AV2_PROVARI_OWN_TABLES`
+    ///   (`;` between folders): the provari that reads our own pawn tables, and
+    ///   the tables.  Unset or wrong: proofs that end in them are refused.
     ///
     /// `tb_paths` / `tb_max_men` are the server's own tables (`--tb-paths`,
     /// `--tb-server-max-men`), for proofs whose lines end in them.
@@ -171,6 +180,27 @@ impl ProvariDoor {
             checker.tb_max_men = tb_max_men;
         }
         let mut door = ProvariDoor::new(checker);
+        door.own = get("AV2_PROVARI_OWN_BIN").filter(|s| !s.trim().is_empty()).and_then(|bin| {
+            let sha = get("AV2_PROVARI_OWN_SHA256").unwrap_or_default();
+            let tables = get("AV2_PROVARI_OWN_TABLES").unwrap_or_default();
+            let tables: Vec<PathBuf> = tables.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+            if tables.is_empty() {
+                eprintln!("error: proofs that end in our own tables stay closed: AV2_PROVARI_OWN_TABLES is not set");
+                return None;
+            }
+            match Checker::new(PathBuf::from(bin.trim()), &sha, sandbox) {
+                Ok(c) => {
+                    eprintln!("av2-server: proofs that end in our own tables: provari sha256 {}, {} folders", c.sha256, tables.len());
+                    let like = &door.checker;
+                    let (tablebases, work_dir) = (like.tablebases.clone(), like.work_dir.clone());
+                    Some(Checker { own_tables: tables, tb_max_men: OWN_TABLES_MEN, tablebases, work_dir, ..c })
+                }
+                Err(e) => {
+                    eprintln!("error: proofs that end in our own tables stay closed: {e}");
+                    None
+                }
+            }
+        });
         if let Some(n) = get("AV2_PROVARI_SLOTS").and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0) {
             door.max_running = n;
         }
@@ -179,6 +209,15 @@ impl ProvariDoor {
             door.checker.sha256, door.max_running
         );
         Some(Arc::new(door))
+    }
+
+    /// Who checks this proof: the released provari, and the one with our own
+    /// tables for a proof of the operator's that ends in bigger ones.
+    fn checker_for(&self, account: &str, blob: &[u8]) -> &Checker {
+        match &self.own {
+            Some(own) if account == OPERATOR && parse_header(blob).is_ok_and(|h| h.tablebases > self.checker.tb_max_men) => own,
+            _ => &self.checker,
+        }
     }
 
     /// A place for one check by `account`, or the refusal.  The check's time
@@ -310,8 +349,9 @@ fn check_and_apply(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let wall = if from.account == OPERATOR { OPERATOR_WALL } else { door.checker.limits.wall };
-    let verdict = door.checker.check_within(blob, &new.fen, wall);
+    let checker = door.checker_for(from.account, blob);
+    let wall = if from.account == OPERATOR { OPERATOR_WALL } else { checker.limits.wall };
+    let verdict = checker.check_within(blob, &new.fen, wall);
     drop(slot);
     let key = new.key.to_hex();
     let accepted = matches!(verdict, Verdict::Accepted(_));
@@ -323,7 +363,7 @@ fn check_and_apply(
         new: new.clone(),
         moves,
         verdict: verdict.clone(),
-        sha256: door.checker.sha256.clone(),
+        sha256: checker.sha256.clone(),
         blob: if accepted { blob.to_vec() } else { Vec::new() },
     };
     let output = match write(PipelineInput::Api(Box::new(DoorInput::Proof(Box::new(input))))) {
@@ -416,6 +456,31 @@ mod tests {
         assert_eq!(room(UNTRUSTED_LIMITS, Duration::from_secs(120)), 5);
         assert_eq!(room(TRUSTED_LIMITS, Duration::from_secs(120)), 20);
         assert_eq!(room(OPERATOR_LIMITS, Duration::from_secs(120)), 10_000, "its own pace");
+    }
+
+    /// jean_heibig, 31-Dec-2026: the operator's proofs may end in our tables.
+    #[test]
+    fn only_the_operator_s_bigger_tables_go_to_the_other_checker() {
+        let checker = |sha: &str, tb_max_men| Checker {
+            bin: PathBuf::new(),
+            sha256: sha.into(),
+            sandbox: Sandbox::None,
+            limits: Default::default(),
+            tablebases: Vec::new(),
+            tb_max_men,
+            own_tables: Vec::new(),
+            work_dir: PathBuf::new(),
+        };
+        let mut door = ProvariDoor::new(checker("released", 6));
+        let proof = |men: u32| {
+            format!(r#"{{"provari":3,"variant":"atomic","root":"x","attacker":"white","tablebases":{men},"moves":5,"positions":9}}"#) + "\n"
+        };
+        let who = |door: &ProvariDoor, account: &str, men| door.checker_for(account, proof(men).as_bytes()).sha256.clone();
+        assert_eq!(who(&door, OPERATOR, 8), "released", "no such provari in the config");
+        door.own = Some(checker("ours", OWN_TABLES_MEN));
+        assert_eq!([6, 7, 8].map(|men| who(&door, OPERATOR, men)), ["released", "ours", "ours"]);
+        assert_eq!(who(&door, "bob", 8), "released");
+        assert_eq!(door.checker_for(OPERATOR, b"no header").sha256, "released");
     }
 
     #[test]
