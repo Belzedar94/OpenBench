@@ -1117,6 +1117,100 @@ fn held(v: &View<'_>, root: PosId, white: &[i32], cap: usize, seconds: u64) {
         );
     }
 }
+/// `--main KEY` (math_god, 31-Dec-2026): from KEY down, by the evals the pages
+/// show, in the order of what both sides together gave away.  What would be
+/// searched when only the ends of the lines count: under a position whose
+/// search is the old net's, the moves nobody searched; a black reply without
+/// an eval counts as the last line of that search plus 1.
+fn main_lines(v: &View<'_>, root: PosId, most: usize, seconds: u64) {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut queue: Vec<Vec<PosId>> = vec![Vec::new(); most + 1];
+    queue[0].push(root);
+    let mut seen = HashSet::new();
+    // By what was given away: positions, of the old net, open replies without
+    // an eval below them, those that fit; White's best, White's others, Black's.
+    let mut n = vec![[0u64; 7]; most + 1];
+    let mut first: std::collections::HashMap<PosId, (usize, usize)> = std::collections::HashMap::new();
+    let (mut ends, mut no_bound, mut done) = (0u64, 0u64, most + 1);
+    'walk: for lost in 0..=most {
+        while let Some(id) = queue[lost].pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if Instant::now() >= end {
+                done = lost;
+                break 'walk;
+            }
+            let c = v.core(id);
+            let old = !c.flag(av2_model::record::F_NEW_NET);
+            let black = c.black_to_move();
+            n[lost][0] += 1;
+            n[lost][1] += u64::from(old);
+            let mut edges = Vec::new();
+            v.children(id, &mut edges);
+            edges.retain(|e| e.child.0 < v.len());
+            let (mut known, mut bare) = (Vec::new(), 0u64);
+            for e in &edges {
+                let k = v.edge_core(id, e);
+                match av2_rules::conv::best_known_eval(&k) {
+                    Some(x) => known.push((x, e.child, k.is_open())),
+                    None => bare += u64::from(k.is_open()),
+                }
+            }
+            if black && !c.expanded() {
+                let legal = v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).map_or(0, |m| m.len());
+                bare += legal.saturating_sub(edges.len()) as u64;
+            }
+            let bound = if black && bare > 0 {
+                av2_rules::backed::showcase_from_graph(v, id).bound.map(|b| v.of_search(id, b) + 1)
+            } else {
+                None
+            };
+            let evals = known.iter().map(|k| k.0).chain(bound);
+            let Some(best) = (if black { evals.min() } else { evals.max() }) else {
+                ends += u64::from(old);
+                continue;
+            };
+            let total = |x: i32| lost + x.abs_diff(best) as usize;
+            if black && old && bare > 0 {
+                n[lost][2] += bare;
+                match bound.map(total) {
+                    Some(t) if t <= most => n[t][3] += bare,
+                    Some(_) => {}
+                    None => no_bound += bare,
+                }
+            }
+            for (x, child, open) in known {
+                let t = total(x);
+                if !open || t > most {
+                    continue;
+                }
+                if v.ext(child).is_some_and(|x| x.visits > 0) || v.core(child).expanded() {
+                    queue[t].push(child);
+                } else if old {
+                    let kind = if black { 6 } else { 4 + usize::from(t > lost) };
+                    let now = first.entry(child).or_insert((t, kind));
+                    if t < now.0 {
+                        *now = (t, kind);
+                    }
+                }
+            }
+        }
+    }
+    for (t, kind) in first.into_values() {
+        n[t][kind] += 1;
+    }
+    println!("whole up to {}; {} old ends without moves, {} replies under a search with one line", done as i64 - 1, ends, no_bound);
+    println!("given away  positions  of the old net  replies without an eval  of them within  White's best  White's others  Black's with an eval");
+    let mut sum = [0u64; 7];
+    for (t, row) in n.iter().enumerate().take(done) {
+        sum.iter_mut().zip(row).for_each(|(s, x)| *s += x);
+        if t % 25 == 0 {
+            println!("{t} {sum:?}");
+        }
+    }
+}
+
 /// `--any`.
 fn any(v: &View<'_>, a: &Args) {
     let end = Instant::now() + Duration::from_secs(60 * a.n("minutes", 3));
@@ -1673,6 +1767,13 @@ fn main() {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
         let white: Vec<i32> = a.get("white").unwrap_or("0,25,50").split(',').filter_map(|n| n.parse().ok()).collect();
         return held(&v, root, &white, a.n("cap", 20_000_000) as usize, a.n("seconds", 60));
+    }
+    if let Some(key) = a.get("main") {
+        let shown = av2_store::shown::Shown::open(&a.path("values")).unwrap_or_else(|e| die(&e.to_string()));
+        let mut v = View::new(&maps);
+        v.shown = Some(&shown);
+        let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
+        return main_lines(&v, root, a.n("cap", 250) as usize, a.n("seconds", 300));
     }
     if a.flag("any") {
         return any(&v, &a);
