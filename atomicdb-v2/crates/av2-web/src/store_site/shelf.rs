@@ -6,13 +6,13 @@
 
 use crate::read::{PROOF_OPENS_MOST, ProofLook, ProofMove, ProofSeen};
 use av2_prepare::provari_walk::{Walked, walk};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 /// Positions with the winner to move of all proofs on the shelf: the walk of
 /// a million takes about 700 MB, and less stays.
 const ROOM: usize = 3_000_000;
-/// A proof that nobody clicked for this long goes at the next click.
+/// A proof that nobody clicked for this long goes.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 /// Proofs that may wait to be unpacked, one at a time.
 const WAITING: usize = 4;
@@ -37,6 +37,7 @@ struct Kept {
 pub struct Shelf {
     kept: Mutex<Vec<Kept>>,
     turn: Mutex<()>,
+    sweeper: Once,
 }
 
 impl Shelf {
@@ -44,11 +45,30 @@ impl Shelf {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn sweep(&self) {
+        self.kept().retain(|k| k.what.is_none() || k.last.elapsed() < IDLE);
+    }
+
+    /// Lets the idle ones go also when nobody clicks any more.
+    fn keep_sweeping(self: &Arc<Self>) {
+        self.sweeper.call_once(|| {
+            let shelf = Arc::downgrade(self);
+            let sweep = move || {
+                while let Some(s) = shelf.upgrade() {
+                    s.sweep();
+                    drop(s);
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            };
+            let _ = std::thread::Builder::new().name("proof-sweeper".into()).spawn(sweep);
+        });
+    }
+
     /// The proof in `blob`; the first call unpacks what `read` returns, on a
     /// thread of its own.
     pub fn open(self: &Arc<Self>, blob: u64, tables: Option<Tables>, read: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Opened {
+        self.keep_sweeping();
         let mut kept = self.kept();
-        kept.retain(|k| k.what.is_none() || k.last.elapsed() < IDLE);
         if let Some(k) = kept.iter_mut().find(|k| k.blob == blob) {
             k.last = Instant::now();
             return match &k.what {
@@ -159,7 +179,7 @@ mod tests {
         for k in shelf.kept().iter_mut() {
             k.last = Instant::now().checked_sub(IDLE).unwrap();
         }
-        assert!(matches!(shelf.open(99, None, || Some(proof())), Opened::Soon));
-        assert_eq!(shelf.kept().len(), 1);
+        shelf.sweep();
+        assert!(shelf.kept().is_empty());
     }
 }

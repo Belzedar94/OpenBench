@@ -111,7 +111,7 @@
         goal = null;
         // The address had moves that the proof does not know.
         if (!seen && next.length) { go([]); return; }
-        if (seen) tell();
+        if (seen) tell(); else say.textContent = "\u00a0";
         what.textContent = (v && v.error) || "No answer from the server. Try again.";
         return;
       }
