@@ -98,6 +98,14 @@
 //! gets the tops, `key group fen` a line.  `--won-moves` says for each key on
 //! standard input which open replies show the win: `key` and their keys.
 //!
+//! With `--lone` (Max, 31-Dec-2026: "take the ones first where its the last open
+//! reply of the position above") standard input has a key of a shown win a
+//! line.  From it the walk goes down while one proof is enough for all above:
+//! through a move of White that shows the win to the only open reply there,
+//! every legal reply in the tree.  A line for each: `key closed shown men open
+//! target fen`: the positions above the target that its proof closes too, and
+//! the target's value, pieces and open replies.
+//!
 //! With `--known DIR` (Max, 30-Dec-2026: "send the solved positions below that
 //! position") standard input has `key` or `key b` (Black wins) a line; the
 //! file `DIR/key.txt` gets the solved positions below it that its side wins,
@@ -1359,6 +1367,40 @@ fn tops(v: &View<'_>, root: PosId, skip: Option<&str>, list: Option<&str>) {
     println!("{}", json!({"lines": lines, "sources": sources.len(), "show_a_win": wins.len(), "tops": by, "the_rest": rest}));
 }
 
+/// `--lone`.
+fn lone(v: &View<'_>) {
+    use std::io::Write;
+    const WIN: i32 = 9_000;
+    let win = |id: PosId| v.core(id).is_open() && shown(v, id).is_some_and(|e| e >= WIN);
+    let open = |id: PosId| replies(v, id).iter().filter(|k| v.core(k.child).is_open()).map(|k| k.child).collect::<Vec<_>>();
+    // The only open reply, when every legal move is in the tree.
+    let only = |id: PosId| match open(id)[..] {
+        [one] if v.fen(id).and_then(|f| av2_chess::legal_moves(&f).ok()).is_some_and(|m| m.len() == replies(v, id).len()) => Some(one),
+        _ => None,
+    };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for l in std::io::stdin().lines().map_while(Result::ok) {
+        let key = l.split(' ').next().unwrap_or(&l);
+        let Some(id) = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).filter(|id| win(*id)) else { continue };
+        let (mut at, mut closed, mut seen) = (id, 0, HashSet::from([id]));
+        loop {
+            let next = if v.core(at).black_to_move() {
+                only(at).map(|n| (n, 1))
+            } else {
+                let moves = open(at).into_iter().filter(|c| win(*c));
+                moves.filter_map(only).max_by_key(|n| shown(v, *n)).map(|n| (n, 2))
+            };
+            let Some((n, k)) = next.filter(|(n, _)| win(*n) && seen.insert(*n)) else { break };
+            (at, closed) = (n, closed + k);
+        }
+        if let Some(fen) = v.fen(at) {
+            let men = fen.split(' ').next().unwrap_or_default().chars().filter(char::is_ascii_alphabetic).count();
+            let target = Key::of_canonical_fen(&fen).to_hex();
+            let _ = writeln!(out, "{key} {closed} {} {men} {} {target} {fen}", shown(v, at).unwrap_or_default(), open(at).len());
+        }
+    }
+}
+
 /// `--known`.
 fn known(v: &View<'_>, dir: &std::path::Path, cap: usize) {
     use std::io::Write;
@@ -1479,6 +1521,9 @@ fn main() {
             println!("{key} {}", keys.join(" "));
         }
         return;
+    }
+    if a.flag("lone") {
+        return lone(&v);
     }
     if let Some(key) = a.get("tops") {
         let root = Fingerprint::from_hex(key).ok().and_then(|f| v.lookup(&f)).unwrap_or_else(|| die("no such position"));
