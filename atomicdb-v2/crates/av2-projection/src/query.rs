@@ -1684,6 +1684,14 @@ impl MetaReader {
         })
     }
 
+    /// How many notes there are and when the last one changed: another pair
+    /// when a note came, changed or went.
+    pub fn notes_stamp(&self) -> Result<(i64, i64)> {
+        self.with(|c| {
+            c.prepare_cached("SELECT count(*), coalesce(max(updated), 0) FROM note")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+        })
+    }
+
     /// What every follower was last told, by position.
     pub fn told(&self) -> Result<Vec<Told>> {
         self.with(|c| {
