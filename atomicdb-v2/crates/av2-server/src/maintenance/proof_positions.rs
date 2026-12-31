@@ -31,7 +31,7 @@
 //! (no tables, a writer that says no) is tried again after a restart.
 
 use super::{Ctx, EventLog, LoggedEvent, MaintInput, MaintOutput, read};
-use av2_closure::proof_rows::{ProofRow, RowsOut};
+use av2_closure::proof_rows::{ProofRow, RowsOut, settled};
 use av2_closure::provari::OPERATOR_SOURCE;
 use av2_expand::NewPosition;
 use av2_model::record::NO_MATE;
@@ -245,6 +245,23 @@ pub fn keep(rows: Vec<ProofRow>, here: &[bool], line: bool) -> Vec<ProofRow> {
         out.push(r);
     }
     out
+}
+
+/// The rows the tree says already first (`there`), without their moves, and
+/// their positions; then the others in their order.
+pub fn settled_first(rows: Vec<ProofRow>, there: &[Option<PosId>]) -> (Vec<ProofRow>, Vec<PosId>) {
+    assert_eq!(rows.len(), there.len(), "one answer a row");
+    let ids: Vec<PosId> = there.iter().flatten().copied().collect();
+    let (mut first, mut rest) = (Vec::with_capacity(rows.len()), Vec::new());
+    let mut at = Vec::with_capacity(rows.len());
+    for (mut r, id) in rows.into_iter().zip(there) {
+        let (part, n) = if id.is_some() { (&mut first, 0) } else { (&mut rest, ids.len()) };
+        at.push((n + part.len()) as u32);
+        r.next = if id.is_some() { Vec::new() } else { r.next.iter().map(|(m, j)| (*m, at[*j as usize])).collect() };
+        part.push(r);
+    }
+    first.append(&mut rest);
+    (first, ids)
 }
 
 /// Why a proof was not written.
@@ -524,8 +541,25 @@ impl ProofPositions {
             let known = read(ctx.host, |g| g.lookup(&root.new.key.fingerprint()).and_then(|p| g.core(p).mate()));
             known.is_none_or(|k| root.mate.is_some_and(|m| m <= k))
         });
-        let rows = Arc::new(Rows(keep(rows, &here, line)));
-        let mut ids: Vec<PosId> = Vec::with_capacity(rows.0.len());
+        let rows = keep(rows, &here, line);
+        // Most of them are solved, often all but a few: only the rest goes to
+        // the writer, and the proof's own position always.
+        let mut there: Vec<Option<PosId>> = Vec::with_capacity(rows.len());
+        for part in rows.chunks(LOOK) {
+            if ctx.stopping() {
+                return Err(Stop::Now("stopping".into()));
+            }
+            there.extend(read(ctx.host, |g| {
+                let id = |r: &ProofRow| g.lookup(&r.new.key.fingerprint()).filter(|p| settled(g, win, r, *p));
+                part.iter().map(id).collect::<Vec<_>>()
+            }));
+        }
+        if let Some(root) = there.last_mut() {
+            *root = None;
+        }
+        let (rows, mut ids) = settled_first(rows, &there);
+        let settled = ids.len();
+        let rows = Arc::new(Rows(rows));
         let mut sum = RowsOut::default();
         while ids.len() < rows.0.len() {
             let from = ids.len();
@@ -561,7 +595,7 @@ impl ProofPositions {
             return Err(Stop::Never(json!({"error": "the tree got another proven result", "written": ids.len(),
                                           "conflicts": sum.conflicts.len(), "conflict_keys": named})));
         }
-        Ok(json!({"positions": rows.0.len(), "listed": listed, "winner_positions": winner_rows, "complete": complete,
+        Ok(json!({"positions": rows.0.len(), "settled": settled, "listed": listed, "winner_positions": winner_rows, "complete": complete,
                   "created": sum.created, "closed": sum.closed, "improved": sum.improved, "conflicts": sum.conflicts.len(), "conflict_keys": named}))
     }
 }

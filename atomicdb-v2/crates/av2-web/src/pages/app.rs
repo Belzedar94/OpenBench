@@ -66,7 +66,7 @@ mod tests {
     fn the_link_opens_the_app_and_says_how_to_keep_it() {
         let p = render("?v=1");
         assert!(p.body.contains(&format!("href=\"{START}\"")) && p.body.contains(">Open the app</a>"), "{}", p.body);
-        assert!(p.body.contains(r#"<img class="app-wide app-qr" src="/static/atomicdb/app-qr.svg?v=1""#), "{}", p.body);
+        assert!(p.body.contains("src=\"/static/atomicdb/app-qr.svg?v=1\"") && p.body.contains("app-wide app-qr"), "{}", p.body);
         let qr = include_str!("../../../../../atomicdb/static/atomicdb/app-qr.svg");
         assert!(qr.contains("<title>https://belzedar.duckdns.org/atomicdb/app/</title>"));
         assert!(p.meta.extra_head.contains("app.webmanifest?v=1"), "not on the other pages yet");
