@@ -1306,6 +1306,60 @@ fn a_proof_meets_the_positions_the_tree_has() {
     assert!((4..=5).contains(&edges.len()) && !g.core(ids[0]).expanded(), "{}", edges.len());
 }
 
+/// A proof too large to read writes the replies the tree has and the longest
+/// line that provari names, also one that was left out before; a line that
+/// cannot be read is said once.
+#[test]
+fn a_proof_too_large_to_read_writes_its_line() {
+    let said: Value = serde_json::from_str(include_str!("../../../av2-prepare/tests/fixtures/provari/jean-m16.line.json")).unwrap();
+    let run = |host: &TestHost, line: Option<Value>| {
+        let cfg = proof_positions::Config { walk: 10, ..Default::default() };
+        let mut job = proof_positions::ProofPositions::new(cfg, None);
+        job.line = line.map(|v| Box::new(move |_: &[u8]| Ok(v.clone())) as proof_positions::LineOf);
+        job.run(&Ctx { host, stop: &AtomicBool::new(false), metrics: &JobMetrics::default() }).unwrap();
+        host.log().of_kind(proof_positions::EVENT)
+    };
+    let (host, root, _) = proved();
+    let left = run(&host, None);
+    assert!(left[0]["error"].as_str().unwrap().starts_with("more than 10 "), "{}", left[0]);
+    assert_eq!(run(&host, None).len(), 1);
+    // One reply is in the tree: its length comes too.
+    let play = |fen: &str, san: &str| {
+        let moves = av2_chess::legal_moves(fen).unwrap();
+        let m = moves.into_iter().find(|m| av2_chess::san(fen, m).unwrap() == san.trim_end_matches(['+', '#'])).unwrap();
+        av2_chess::apply_move(fen, &m).unwrap()
+    };
+    let last = said["defences"].as_array().unwrap().last().unwrap();
+    let there = play(&play(&host.g().fen(root).unwrap(), said["move"].as_str().unwrap()), last[0].as_str().unwrap());
+    host.edit(|g| {
+        av2_expand::get_or_create_position(g, &av2_expand::NewPosition::from_fen(&there).unwrap(), None).unwrap();
+    });
+    let r = run(&host, Some(said.clone())).pop().unwrap();
+    assert_eq!((&r["error"], &r["conflicts"], &r["complete"]), (&Value::Null, &json!(0), &json!(false)), "{r}");
+    let g = host.g();
+    let c = g.core(g.lookup(&av2_chess::key_of(&there).fingerprint()).unwrap());
+    assert_eq!((c.status(), c.proof(), c.mate()), (Status::WhiteWin, Proof::Provari, Some(2 * last[1].as_u64().unwrap() as u16 - 1)));
+    // The longest line, one ply less each time, down to a mate in one.
+    let (mut p, mut mate, mut edges) = (root, 31, Vec::new());
+    while mate > 1 {
+        edges.clear();
+        g.children(p, &mut edges);
+        p = edges.iter().map(|e| e.child).max_by_key(|&k| g.core(k).mate()).unwrap();
+        mate -= 1;
+        let c = g.core(p);
+        assert_eq!((c.status(), c.closure(), c.proof(), c.mate()), (Status::WhiteWin, Closure::Solve, Proof::Provari, Some(mate)));
+        assert_eq!((c.slack(), c.best_move.is_none()), (Some(100 - mate as u8), mate % 2 == 0));
+    }
+    assert_eq!(run(&host, Some(said.clone())).len(), 2);
+
+    let (host, _, _) = proved();
+    let mut bad = said;
+    bad["line"] = json!("1. a5");
+    let r = run(&host, Some(bad.clone()));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("provari's line: a5 is not a move"), "{}", r[0]);
+    assert_eq!(run(&host, Some(bad)).len(), 1);
+}
+
 /// A receipt from before the list was fixed does not count.
 #[test]
 fn a_proof_with_an_old_receipt_is_written_again() {
