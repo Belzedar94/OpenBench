@@ -598,7 +598,8 @@ production; their shapes come from the v1 test suite
 
 ### 4.1 `POST /atomicdb/api/request`
 
-Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; only
+Fields: `fen` (required), `budget` (a ladder rung or `10000000000`; with
+`AV2_SMALL_FIRST` set also `8000000`, for a position nobody searched; only
 accounts allowed to choose have it honoured, others silently get the
 default), `username`/`password` (optional: none = anonymous; present but
 wrong = refused), `only_if_missing` (`1`/`true`), `priority` (`low`, the

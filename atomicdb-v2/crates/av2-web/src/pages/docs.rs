@@ -73,7 +73,9 @@ fn small_first_line(men: Option<(u32, u32)>) -> String {
     match men {
         None => String::new(),
         Some((_, hi)) if hi >= 32 => "<li>The first search of a position is a quick one, of 8M nodes.</li>\n".into(),
-        Some((_, hi)) => format!("<li>The first search of a position with {hi} pieces or fewer is a quick one, of 8M nodes.</li>\n"),
+        Some((_, hi)) => format!(
+            "<li>The first search of a position with {hi} pieces or fewer is a quick one, of 8M nodes. On other positions that nobody searched yet, 8M is one of the depths you can pick.</li>\n"
+        ),
     }
 }
 
@@ -180,7 +182,7 @@ mod tests {
         let has = |slug: &str, men, text: &str| render(slug, "", false, men, None).unwrap().body.contains(text);
         for slug in ["queue", "method"] {
             assert!(!has(slug, None, "quick one"), "{slug}");
-            assert!(has(slug, Some((2, 12)), "with 12 pieces or fewer is a quick one, of 8M nodes"), "{slug}");
+            assert!(has(slug, Some((2, 12)), "with 12 pieces or fewer is a quick one, of 8M nodes. On other"), "{slug}");
             assert!(has(slug, Some((2, 32)), "The first search of a position is a quick one, of 8M nodes"), "{slug}");
         }
         assert!(has("reading", None, "(requests are\n64M, 128M") && has("reading", Some((2, 32)), "(requests are\n8M, 64M, 128M"));
