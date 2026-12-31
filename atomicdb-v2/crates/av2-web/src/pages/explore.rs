@@ -969,7 +969,7 @@ fn proof_link(e: &ExplorerView) -> Option<impl IntoView + use<>> {
     let f = e.proof_file.or(above.map(|a| a.file))?;
     let key = above.map_or(&e.pos.key, |a| &a.key);
     // Inside the proof of a position above, it opens where this page is.
-    let walk = (f.positions <= PROOF_OPENS_MOST).then(|| {
+    let walk = f.opens.then(|| {
         let from = above.and_then(|a| e.line.iter().position(|s| s.key == a.key));
         let play: Vec<&str> = from.map_or(vec![], |i| e.line[i + 1..].iter().map(|s| s.uci.as_str()).collect());
         let at = if play.is_empty() { String::new() } else { format!("?play={}", play.join(",")) };
@@ -2143,11 +2143,11 @@ mod lost_to_move_tests {
     fn a_position_with_an_uploaded_proof_has_the_download() {
         let mut e = won("SOLVE", Some(87));
         assert!(!render(e.clone(), &[]).body.contains("proofget"));
-        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 });
+        e.proof_file = Some(ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={}\"", e.pos.key)), "{html}");
         assert!(html.contains("Download the proof") && html.contains("2,365,055 positions, 2.4 MB"), "{html}");
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 0, opens: true });
         assert!(render(e, &[]).body.contains(">1.2 kB<"));
     }
 
@@ -2156,18 +2156,19 @@ mod lost_to_move_tests {
     fn a_position_inside_a_proof_links_to_it() {
         let mut e = won("SOLVE", Some(51));
         let key = "ab".repeat(32);
-        e.proof_above = Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055 } });
+        e.proof_above =
+            Some(ProofAbove { key: key.clone(), plies: 3, file: ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false } });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/api/proof?key={key}\"")), "{html}");
         assert!(html.contains(&format!("href=\"/atomicdb/explore/{key}/\"")) && html.contains("3 plies up"), "{html}");
         assert!(!html.contains("Play through the proof"), "too large: {html}");
         let step = |uci: &str, key: &str| LineStep { uci: uci.into(), key: key.into(), ..Default::default() };
         e.line = vec![step("e2e4", &key), step("e7e5", "cd"), step("g1f3", &e.pos.key)];
-        e.proof_above.as_mut().unwrap().file.positions = 19_000;
+        e.proof_above.as_mut().unwrap().file.opens = true;
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/proof/{key}/?play=e7e5,g1f3\"")), "{html}");
         // Its own proof comes first.
-        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 9 });
+        e.proof_file = Some(ProofFile { bytes: 1_240, positions: 9, opens: true });
         let html = render(e.clone(), &[]).body;
         assert!(html.contains(&format!("href=\"/atomicdb/proof/{}/\"", e.pos.key)) && !html.contains(&format!("proof/{key}")), "{html}");
     }

@@ -899,7 +899,8 @@ impl StoreSite {
     fn proof_of(&self, key: &str) -> Option<ProofFile> {
         let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
         let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-        Some(ProofFile { bytes: number("bytes"), positions: number("positions") })
+        let opens = number("won_positions").max(number("positions")) <= PROOF_OPENS_MOST;
+        Some(ProofFile { bytes: number("bytes"), positions: number("positions"), opens })
     }
 
     /// The nearest uploaded proof above `id` that goes through it: a proof has
@@ -1657,14 +1658,13 @@ impl SiteRead for StoreSite {
     fn proof_head(&self, key: &str) -> Option<ProofHead> {
         let e = self.meta.as_ref()?.accepted_proof(key).ok().flatten()?;
         let number = |k: &str| e.payload.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-        let positions = number("positions");
         Some(ProofHead {
             fen: self.reader.read(|v| v.fen(Self::lookup(v, key)?))?,
             white_wins: e.payload.get("attacker").and_then(|v| v.as_str()) == Some("WHITE"),
             moves: number("moves"),
             tables: number("tablebases") > 0,
-            positions,
-            small: positions <= shelf::MOST,
+            positions: number("positions"),
+            small: number("won_positions").max(number("positions")) <= PROOF_OPENS_MOST,
         })
     }
 
@@ -1673,7 +1673,7 @@ impl SiteRead for StoreSite {
         let event = self.meta.as_ref().and_then(|m| m.accepted_proof(key).ok().flatten());
         let number = |k: &str| event.as_ref()?.payload.get(k)?.as_u64();
         let Some(blob) = number("proof_blob") else { return no("There is no proof of this position.") };
-        if number("positions").unwrap_or(0) > shelf::MOST {
+        if number("won_positions").max(number("positions")) > Some(PROOF_OPENS_MOST) {
             return no("This proof is too large to open here.");
         }
         let reader = self.reader.clone();
@@ -3276,7 +3276,7 @@ pub(crate) mod tests {
         drop(c);
         let site = StoreSite::new(s.reader(), None, None).with_meta(Arc::new(MetaReader::open(&db).unwrap()));
         let file = |key: &str| site.explorer(key, &[]).unwrap().proof_file;
-        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055 }));
+        assert_eq!(file(&shut), Some(ProofFile { bytes: 2_367_000, positions: 2_365_055, opens: false }));
         assert_eq!(file(&open), None);
         assert_eq!(file(&site.root_key()), None);
         let page = crate::pages::feeds::proofs(site.proofs(None, "", 0), None, "", 1).body;
@@ -3348,7 +3348,7 @@ pub(crate) mod tests {
         // A proof that comes after the first look at the list is found too.
         c.execute(add, (&start, payload.to_string())).unwrap();
         drop(c);
-        assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9 } }));
+        assert_eq!(above(nf3), Some(ProofAbove { key: start, plies: 1, file: ProofFile { bytes: 1_240, positions: 9, opens: true } }));
         assert_eq!(above(e3), None, "White's proof goes through 1. Nf3");
         assert_eq!(above(root), None, "it has its own");
         done((site, reader), s, dir);
@@ -3398,7 +3398,7 @@ pub(crate) mod tests {
         assert!(look(&["a1a1"]).is_err_and(|e| e.contains("this line")));
         assert!(matches!(site.proof_look(&site.root_key(), &[]), ProofLook::No(_)));
         // One that is too large is not even read.
-        payload["positions"] = 1_000_001.into();
+        payload["won_positions"] = 1_000_001.into();
         c.execute(add, (&key, payload.to_string())).unwrap();
         drop(c);
         assert!(!site.proof_head(&key).unwrap().small);

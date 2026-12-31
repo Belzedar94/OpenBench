@@ -432,6 +432,8 @@ pub struct ProofFile {
     pub bytes: u64,
     /// The positions it covers.
     pub positions: u64,
+    /// The site can open it (`proof/<key>/`).
+    pub opens: bool,
 }
 
 /// The nearest position above with an uploaded proof that goes through this
@@ -443,8 +445,9 @@ pub struct ProofAbove {
     pub file: ProofFile,
 }
 
-/// The most positions of a proof that the site opens (jean_heibig: "at least
-/// for small proof sizes under 1M"; all but one in 800).
+/// The most positions with the winner to move that a proof reaches, for the
+/// site to open it (jean_heibig: "at least for small proof sizes under 1M"):
+/// all but one in 1,000.  Each costs about 15 microseconds at the first click.
 pub const PROOF_OPENS_MOST: u64 = 1_000_000;
 
 /// An uploaded proof, for the page that clicks through it.

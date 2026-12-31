@@ -9,10 +9,8 @@ use av2_prepare::provari_walk::{Walked, walk};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Positions of a proof that is opened.
-pub const MOST: u64 = PROOF_OPENS_MOST;
-/// Positions with the winner to move of all proofs on the shelf, about 250
-/// bytes each.
+/// Positions with the winner to move of all proofs on the shelf: the walk of
+/// a million takes about 700 MB, and less stays.
 const ROOM: usize = 3_000_000;
 /// A proof that nobody clicked for this long goes at the next click.
 const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -70,7 +68,7 @@ impl Shelf {
             let unpack = || {
                 let bytes = read().ok_or("the proof is not stored")?;
                 let probe = |fen: &str, men: usize| tables.as_ref().and_then(|t| t.probe_wdl_en_passant(fen, men));
-                walk(&bytes, tables.is_some().then_some(&probe), 2 * MOST as usize)
+                walk(&bytes, tables.is_some().then_some(&probe), 2 * PROOF_OPENS_MOST as usize)
             };
             let what = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unpack)).unwrap_or_else(|_| Err("the walk panicked".into()));
             shelf.put(blob, what.map(Arc::new));
