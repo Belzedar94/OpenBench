@@ -5503,5 +5503,6 @@ html.ph-pos .ph-sheet .pos-actions .act-main { position: static; padding: 0; bor
 .app-page h1 { margin: 1rem 0 1.4rem; font-size: 24px; }
 .app-page a.app-open { display: block; padding: 15px; border-radius: 10px; background: var(--accent); color: var(--accent-contrast); font-size: 17px; font-weight: 600; text-decoration: none; }
 .app-page p { margin: 1.4rem 0 0; color: var(--ink); line-height: 1.6; }
-.app-page .app-wide { display: none; }
-@media (min-width: 821px) { .app-page .app-phone { display: none; } .app-page .app-wide { display: block; } }
+.app-page img.app-qr { width: 232px; height: 232px; margin: 0 auto; border-radius: 12px; }
+@media (max-width: 820px) { .app-page .app-wide { display: none; } }
+@media (min-width: 821px) { .app-page a.app-phone, .app-page .app-phone { display: none; } .app-page img.app-wide { display: block; } }
