@@ -7,7 +7,9 @@
 //! that can: provari gets 60 seconds of one thread beside the search, and a
 //! proof comes in through `api/proof` like any other.  `api/prove-next` hands
 //! them out too, to somebody signed in whose browser goes on from one to the
-//! next ("Prove the next one", Max).
+//! next ("Prove the next one", Max), and `api/prove-list` several at a time to
+//! a trusted account's machine that does nothing else (`--provari-only`,
+//! jean_heibig, 31-Dec-2026).
 //!
 //! `prove-wins/`, next to the store:
 //! - `list.txt`: one position a line, its key and its group (what
@@ -39,6 +41,8 @@ const SENT_MOST: usize = 256;
 /// A browser that asks again within this long, in milliseconds, without saying
 /// that it is done with the last one gets the same one: an answer got lost.
 const NEXT_MS: i64 = 5_000;
+/// The most in one answer of `api/prove-list`.
+const SEVERAL: usize = READY;
 
 #[derive(Clone)]
 struct Win {
@@ -152,6 +156,14 @@ impl Wins {
         st.browsers.truncate(SENT_MOST - 1);
         st.browsers.push_front((account.to_string(), now, win.clone()));
         Some(self.said(&win))
+    }
+
+    /// Up to `n` of them, for a machine that does nothing else.
+    pub fn several(&self, reader: &Reader, n: usize) -> Vec<Json> {
+        let mut st = locked(&self.state);
+        let wins: Vec<Win> = (0..n.min(SEVERAL)).map_while(|_| self.next(reader, &mut st)).collect();
+        drop(st);
+        wins.iter().map(|win| self.said(win)).collect()
     }
 
     /// The next one of the list, noted as given.
@@ -270,6 +282,22 @@ pub fn next(st: &ApiState, req: &Req) -> Resp {
         }
         None => Resp::error(403, "sign in first"),
     }
+}
+
+/// `POST /atomicdb/api/prove-list`: up to `n` of them in `wins`, for a worker
+/// that only runs provari.  What it takes it should try: no other gets it.
+pub fn list(st: &ApiState, req: &Req) -> Resp {
+    let Some(wins) = &st.wins else { return Resp::error(404, "there is no list of wins to prove") };
+    if req.method != "POST" {
+        return Resp::error(405, "POST only");
+    }
+    let f = req.form();
+    let Some(user) = st.auth(f.str("username"), f.str("password")) else { return Resp::error(403, "bad credentials") };
+    if !st.trusts(&user) {
+        return Resp::error(403, "only trusted accounts can take from this list: ask on Discord");
+    }
+    let n = f.str("n").parse().unwrap_or(1);
+    Resp::json(200, &obj(vec![("wins", Json::Arr(wins.several(&st.reader, n)))]))
 }
 
 /// The thread that reads the list and keeps its place.

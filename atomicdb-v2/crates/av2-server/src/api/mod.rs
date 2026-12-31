@@ -353,6 +353,11 @@ impl ApiState {
         a
     }
 
+    /// An account whose proofs and lists get more room.
+    pub fn trusts(&self, user: &django::Account) -> bool {
+        user.is_staff || self.people.as_ref().is_some_and(|p| p.read().unwrap_or_else(|e| e.into_inner()).trusted.contains(&user.username))
+    }
+
     /// One writer input, waiting for its batch to be durable and visible.
     /// `Err` is the 503 answer (the worker retries a 5xx with the same nonce).
     pub fn write(&self, input: PipelineInput) -> Result<Ack<PipelineOutput>, Resp> {
