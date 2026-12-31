@@ -312,7 +312,7 @@ pub struct ReturningChip {
 }
 
 /// A move of the route above the board (v1 `_numbered_line`).
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct LineStep {
     /// `"1."`, `"1..."` or empty.
     pub num: String,
