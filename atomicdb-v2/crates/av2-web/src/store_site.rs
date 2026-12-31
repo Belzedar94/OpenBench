@@ -1188,7 +1188,11 @@ fn notice_text(n: &av2_projection::query::Notice) -> String {
         ("workers", name) => {
             let on = if name.is_empty() { format!("{many} computers") } else { name.into() };
             // Every one with an old net: it gets no search until it is updated.
-            let why = if n.after == Some(1) { ": please update them" } else { "" };
+            let why = match n.after {
+                Some(1) => ": please update them",
+                Some(2) => ". On a Mac, use the browser for now",
+                _ => "",
+            };
             format!("Your workers on {on} stopped{why}")
         }
         _ => "Ready".into(),
@@ -2179,7 +2183,7 @@ impl SiteRead for StoreSite {
                     };
                     if at.is_empty() {
                         let workers = r.kind == "workers";
-                        return Notice { what, ago, seen: r.seen, workers, update: workers && r.after == Some(1), ..Default::default() };
+                        return Notice { what, ago, seen: r.seen, workers, update: workers && r.after.is_some_and(|a| a > 0), ..Default::default() };
                     }
                     let l = self.label_cached(v, at, route, "the start position");
                     let what = if r.key.is_empty() && shared.is_none() { format!("{what} (this is the first)") } else { what };
@@ -3965,6 +3969,7 @@ pub(crate) mod tests {
         assert_eq!(of("box", 1, None), "Your workers on box stopped");
         assert_eq!(of("", 3, Some(0)), "Your workers on 3 computers stopped");
         assert_eq!(of("box", 1, Some(1)), "Your workers on box stopped: please update them");
+        assert_eq!(of("box", 1, Some(2)), "Your workers on box stopped. On a Mac, use the browser for now");
         let n = Notice { workers: true, update: true, ..Default::default() };
         assert_eq!(n.href(), "/atomicdb/docs/contributing/");
     }

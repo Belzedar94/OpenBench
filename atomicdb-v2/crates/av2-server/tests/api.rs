@@ -767,7 +767,7 @@ fn a_submit_can_bring_the_next_task() {
 
 /// `AV2_NEW_NET_ONLY` (math_god, 31-Dec-2026): an engine with an old net gets
 /// no search, neither with a lease nor after its last one, which still
-/// counts.  macOS has no newer engine yet.
+/// counts.  The same for macOS, which has no newer engine yet (jean_heibig).
 #[test]
 fn an_old_net_gets_no_search() {
     use av2_model::{GraphRead, PosId};
@@ -777,7 +777,7 @@ fn an_old_net_gets_no_search() {
     let sha = |head: &str| format!("{head}{}", "0".repeat(64 - head.len()));
     let line = r#"[{"move": "a2a3", "eval_cp": 12, "mate": null, "pv": ["a2a3"], "raw": "info depth 9 multipv 1 score cp 12 nodes 5000 pv a2a3"}]"#;
     // The strict rule, the engine, whether it gets a search.
-    for (strict, engine, gets) in [(false, OLD, true), (true, OLD, false), (true, "74339e240af5", true), (true, "c59c0bebe8a2", true)] {
+    for (strict, engine, gets) in [(false, OLD, true), (true, OLD, false), (true, "74339e240af5", false), (true, "c59c0bebe8a2", true)] {
         let s = server_with(false, |st, _| st.new_net_only = strict);
         let mut t = HttpTransport::new(&s.base, 0.0, Duration::from_secs(60));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;

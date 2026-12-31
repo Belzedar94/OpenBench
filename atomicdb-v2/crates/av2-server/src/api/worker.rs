@@ -173,7 +173,7 @@ fn next_tasks(st: &ApiState, f: &Form, user: &Account) -> Result<Vec<Json>, Resp
     }
     let engine = sha_field(f.str("engine_sha"));
     let old_net = av2_model::nets::worker_is_old(&engine, build);
-    if st.new_net_only && old_net && !av2_model::nets::last_for_mac(&engine) {
+    if st.new_net_only && old_net {
         // Nothing leased and no WorkerPing either: half an hour later the
         // bell tells its account, and why (`Projector::stopped_workers`).
         return Err(Resp::error(400, "upgrade-required"));

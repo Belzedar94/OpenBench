@@ -1048,7 +1048,7 @@ pub struct Notice {
     /// It is about the account's workers.
     #[serde(default)]
     pub workers: bool,
-    /// They need the current version.
+    /// They need the current version, or the browser.
     #[serde(default)]
     pub update: bool,
 }

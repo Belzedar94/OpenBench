@@ -53,11 +53,6 @@ pub fn worker_is_old(engine_sha: &str, build: i64) -> bool {
     if engine_sha.is_empty() { build < NEW_NET_BUILD } else { !is_new(engine_sha) }
 }
 
-/// The last engine for macOS: there is none with the new net.
-pub fn last_for_mac(engine_sha: &str) -> bool {
-    engine_sha.starts_with("74339e240af5")
-}
-
 /// The net of the engine with this sha256.
 pub fn net_of(engine_sha: &str) -> Option<&'static str> {
     let head = engine_sha.get(..12)?;
@@ -118,7 +113,5 @@ mod tests {
         assert!(worker_is_old(old, 2026112501) && worker_is_old(old, 2027010201) && worker_is_old("", 2026112501));
         assert!(!worker_is_old(new, 2026112501) && !worker_is_old(new, 2027010201) && !worker_is_old("", NEW_NET_BUILD));
         assert!(!worker_is_old("0123456789ab", 2026112501), "an engine that nobody knows is a later one");
-        let macs: Vec<&str> = ENGINES.iter().map(|e| e.0).filter(|sha| last_for_mac(sha)).collect();
-        assert_eq!(macs.len(), 1, "take it out when macOS gets the new net");
     }
 }
