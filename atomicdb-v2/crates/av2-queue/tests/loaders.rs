@@ -1235,6 +1235,25 @@ fn the_main_lines_list_the_moves_nobody_searched() {
     assert_eq!(QueueState::restore(&h.q.snapshot()).unwrap().digest(), h.q.digest());
 }
 
+/// Only the best moves are in the list; the others come up as it empties.
+#[test]
+fn the_main_lines_list_is_short() {
+    let t = main_tree();
+    let mut h = H::new();
+    let mut state = RefillState::default();
+    let cfg = RefillConfig { held_root: Some(t.root), held_every: 0, main_every: HOUR, main_rows: 2, ..Default::default() };
+    let rep = main_run(&mut h, &t.g.g, &cfg, &mut state);
+    assert_eq!((rep.main_found, rep.main_listed), (5, 2));
+    assert_eq!(main_open(&h), [t.quiet, t.after_old]);
+    let mut x = t.g.g.ext(PosId(t.quiet)).unwrap();
+    x.visits = 1;
+    let mut g = t.g;
+    g.g.put_ext(PosId(t.quiet), x).unwrap();
+    h.now += HOUR;
+    main_run(&mut h, &g.g, &cfg, &mut state);
+    assert_eq!(main_open(&h), [t.after_old, t.low]);
+}
+
 /// A higher limit lists more, and what was listed stays.
 #[test]
 fn a_higher_limit_adds_lines() {

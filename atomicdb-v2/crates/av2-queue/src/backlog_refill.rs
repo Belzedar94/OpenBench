@@ -53,7 +53,7 @@ use crate::backlog_load::*;
 use crate::env::QueueEnv;
 use crate::held::{HELD_BATCH, HELD_MAX_POSITIONS, HeldRow, HeldStep, HeldWalk, LAST, Rank, held_step};
 use crate::history_walk::HistoryRow;
-use crate::main_lines::{MainCounts, TOTAL_CP, main_step};
+use crate::main_lines::{MAIN_ROWS, MainCounts, TOTAL_CP, main_step};
 use crate::{Input, Ms, Output, QueueState};
 use av2_model::GraphRead;
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,8 @@ pub struct RefillConfig {
     pub main_every: Ms,
     /// What both sides together may give away on them, in centipawns.
     pub main_total: i64,
+    /// The most rows of their list.
+    pub main_rows: usize,
     /// Where both walks start; `None` = the start position.
     pub held_root: Option<u64>,
     /// Read only: count what would be written, send nothing (v1 `--dry-run`).
@@ -152,6 +154,7 @@ impl Default for RefillConfig {
             held_every: 86_400_000,
             main_every: 0,
             main_total: TOTAL_CP,
+            main_rows: MAIN_ROWS,
             held_root: None,
             dry_run: false,
         }
@@ -272,10 +275,11 @@ pub struct RefillReport {
     pub held_gone: usize,
     /// The main lines: positions walked; those whose own search is the old
     /// net's; of these, those with replies that are not in the tree; the moves
-    /// listed, rows opened or moved, rows dropped.
+    /// found and, best first, those listed; rows opened or moved, rows dropped.
     pub main_walked: usize,
     pub main_old: usize,
     pub main_absent: usize,
+    pub main_found: usize,
     pub main_listed: usize,
     pub main_written: usize,
     pub main_gone: usize,
@@ -607,7 +611,9 @@ impl Run<'_> {
         self.rep.main_walked = walk.positions();
         (self.rep.main_old, self.rep.main_absent) = (counts.old, counts.absent);
         let complete = walk.complete();
-        let found = walk.into_rows();
+        let mut found = walk.into_rows();
+        self.rep.main_found = found.len();
+        found.truncate(self.cfg.main_rows);
         self.rep.main_listed = found.len();
         let (done, whole) = self.bring(q, MAIN_LINES, &found, complete)?;
         (self.rep.main_written, self.rep.main_gone) = done;

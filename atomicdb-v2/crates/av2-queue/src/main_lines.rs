@@ -32,6 +32,11 @@ use av2_rules::conv::best_known_eval;
 /// The most that both sides together give away on a line, in centipawns.
 pub const TOTAL_CP: i64 = 150;
 
+/// The list holds the best moves only, twice what the machines search in an
+/// hour: it is made again every hour, and the whole of it (380,000 with a
+/// limit of 200) would travel with every copy of the queue.
+pub const MAIN_ROWS: usize = 50_000;
+
 /// What one read met.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MainCounts {
