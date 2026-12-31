@@ -1167,6 +1167,28 @@ fn a_later_proof_is_written_by_the_same_job() {
     assert_eq!((run().as_str(), written()), ("0 proofs written", 2));
 }
 
+/// Whoever uploaded a proof looks at the page: the operator's proofs, that
+/// come by the ten thousand, wait, also when they came first.
+#[test]
+fn the_operator_s_proofs_are_written_last() {
+    let (host, root, _) = proved_as(json!({"outcome": "closed", "margin_proved": true, "source": "operator"}));
+    let key = hex_of(&host.g(), root);
+    let push = |source: Option<&str>| {
+        let mut blob = av2_model::BlobRef(0);
+        host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+        let mut event = json!({"outcome": "unchanged", "margin_proved": true, "key": key, "proof_blob": blob.0});
+        if let Some(s) = source {
+            event["source"] = json!(s);
+        }
+        host.log().push(T0, "PROVARI_ACCEPTED", event);
+        json!(blob.0)
+    };
+    let [operator, worker, upload] = [Some("operator"), Some("worker"), None].map(push);
+    write_proofs(&host, usize::MAX);
+    let order: Vec<Value> = host.log().of_kind(proof_positions::EVENT).iter().map(|r| r["proof_blob"].clone()).collect();
+    assert_eq!((order.len(), &order[..2], &order[3]), (4, &[upload, worker][..], &operator));
+}
+
 /// Of the positions the tree lacks, only the longest line to the mate is
 /// created.
 #[test]
