@@ -1372,6 +1372,44 @@ fn a_proof_with_an_old_receipt_is_written_again() {
     check_proof(&host.g(), root);
 }
 
+/// What the tree has already does not go to the writer again: a second proof
+/// of the same position is one row, its own.
+#[test]
+fn the_writer_gets_only_the_rows_that_change_something() {
+    let (host, root, _) = proved();
+    all_there(&host);
+    let parts = || host.inputs.lock().unwrap().iter().filter(|i| i.starts_with("ProofRows")).count();
+    let r = write_proofs(&host, usize::MAX);
+    assert_eq!(r["settled"], json!(0), "{r}");
+    let (before, first) = (host.g(), parts());
+    assert!(first > 1, "{first}");
+    let again = |host: &TestHost| {
+        let mut event = host.log().of_kind("PROVARI_ACCEPTED")[0].clone();
+        let mut blob = av2_model::BlobRef(0);
+        host.edit(|g| blob = g.put_blob(&proof_file()).unwrap());
+        event["proof_blob"] = json!(blob.0);
+        host.log().push(T0, "PROVARI_ACCEPTED", event);
+        write_proofs(host, usize::MAX)
+    };
+    let r = again(&host);
+    assert_eq!((r["settled"].as_u64().unwrap() + 1, parts()), (r["positions"].as_u64().unwrap(), first + 1), "{r}");
+    assert_eq!((&r["created"], &r["closed"], &r["improved"]), (&json!(0), &json!(0), &json!(0)), "{r}");
+    let g = host.g();
+    assert!((0..g.len()).all(|p| g.core(PosId(p)) == before.core(PosId(p))));
+    // One that opened again is written, and nothing else.
+    let mut edges = Vec::new();
+    g.children(root, &mut edges);
+    let reply = edges[0].child;
+    host.edit(|g| {
+        let mut c = g.core(reply);
+        c.set_status(Status::Unknown, Closure::None, Proof::None);
+        g.put_core(reply, c).unwrap();
+    });
+    let r = again(&host);
+    assert_eq!((r["settled"].as_u64().unwrap() + 2, &r["closed"]), (r["positions"].as_u64().unwrap(), &json!(1)), "{r}");
+    assert_eq!(host.g().core(reply).status(), Status::WhiteWin);
+}
+
 /// Small proofs are written several at a time, large ones one by one; each of
 /// them once, also when one cannot be written.
 #[test]
