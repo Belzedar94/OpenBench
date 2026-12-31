@@ -1195,6 +1195,15 @@ async fn map_data(State(s): State<Shared>, Path(key): Path<String>, Query(q): Qu
     r
 }
 
+/// The moves to mate from a solved position as links, for the phone app;
+/// `?play=` names the line that leads to it.
+async fn mate_line(State(s): State<Shared>, Path(key): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response<Body> {
+    let line = s.site.mate_line(&key, q.get("play").map_or("", String::as_str));
+    let mut r = json_response(StatusCode::OK, serde_json::json!({"line": line}));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+    r
+}
+
 /// `endgames/` and `endgames/<ending>/`: the finished tables of endings.
 async fn endgames(State(s): State<Shared>, ending: Option<Path<String>>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
@@ -1703,13 +1712,17 @@ async fn suggestions(State(s): State<Shared>, Query(q): Query<HashMap<String, St
     }
 }
 
-/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/` and `new/`: static per
-/// deploy.
+/// `fun/`, `fun/alice-atomic/`, `fun/tictactoedb/`, `new/` and `app/`: static
+/// per deploy.
 async fn fun(State(s): State<Shared>, h: HeaderMap, uri: Uri) -> Response<Body> {
     fn render(s: &AppState, r: &Req) -> (Page, StatusCode) {
         let v = s.assets.v();
         let page = match r.path.as_str() {
             "/atomicdb/new/" => pages::whats_new::render(&v),
+            "/atomicdb/app/" if pages::shell::phone_app() == pages::shell::PhoneApp::Off => {
+                return (pages::missing(None), StatusCode::NOT_FOUND);
+            }
+            "/atomicdb/app/" => pages::app::render(&v),
             "/atomicdb/fun/alice-atomic/" => pages::fun::alice(&v),
             "/atomicdb/fun/tictactoedb/" => pages::fun::tictactoedb(&v),
             _ => pages::fun::index(&v),
@@ -1824,11 +1837,13 @@ pub fn router(state: Shared) -> Router {
         .route("/atomicdb/suggestions/", get(suggestions))
         .route("/atomicdb/fun/", get(fun))
         .route("/atomicdb/new/", get(fun))
+        .route("/atomicdb/app/", get(fun))
         .route("/atomicdb/fun/alice-atomic/", get(fun))
         .route("/atomicdb/fun/tictactoedb/", get(fun))
         .route("/atomicdb/contributors/", get(contributors))
         .route("/atomicdb/map/", get(map))
         .route("/atomicdb/map/{key}/", get(map_data))
+        .route("/atomicdb/mate-line/{key}/", get(mate_line))
         .route("/atomicdb/endgames/", get(endgames))
         .route("/atomicdb/endgames/look/", get(endgames_look))
         .route("/atomicdb/endgames/{ending}/", get(endgames))
@@ -1879,6 +1894,7 @@ pub fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
         "svg" => "image/svg+xml",
+        "webmanifest" => "application/manifest+json",
         "wasm" => "application/wasm",
         "webp" => "image/webp",
         "png" => "image/png",
@@ -2361,6 +2377,8 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             assert!(text(r).await.contains(needle), "{uri}: {needle}");
         }
+        // Its switch is off.
+        assert_eq!(get(&app, "/atomicdb/app/", &[]).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2433,6 +2451,7 @@ mod tests {
             ("conquest.js", include_str!("../assets/conquest.js")),
             ("prove-here.js", include_str!("../assets/prove-here.js")),
             ("notes.js", include_str!("../assets/notes.js")),
+            ("phone.js", include_str!("../assets/phone.js")),
         ] {
             let last = src.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap();
             let name =

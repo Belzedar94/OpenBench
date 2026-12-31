@@ -6,6 +6,7 @@
 //! two renders at the same epoch are byte-identical and share one `ETag`.
 
 pub mod account_queue;
+pub mod app;
 pub mod backlog;
 pub mod clubs;
 pub mod contributor;
